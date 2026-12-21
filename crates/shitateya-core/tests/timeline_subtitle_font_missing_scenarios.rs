@@ -65,6 +65,7 @@ fn scenario_subtitles_without_any_usable_font_fail_instead_of_disappearing() {
             fade_in_ms: 0,
             fade_out_ms: 0,
             muted: false,
+            fit_mode: None,
         },
         ClipPlacementMode::Exact,
         "gui",

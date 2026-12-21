@@ -8,8 +8,8 @@ use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use super::subtitle_renderer::{composite_subtitle, render_subtitle_cue_rgba};
 use crate::features::timeline::application::ports::TimelineFrameRendererPort;
 use crate::features::timeline::domain::{
-    ActiveFrameLayer, ClipColorAdjustment, ClipFitMode, EffectKind, RenderedTimelineFrame,
-    SubtitleMotionPlan, TimelineError, TimelineFrameSpec,
+    fit_target_box, ActiveFrameLayer, ClipColorAdjustment, ClipFitMode, EffectKind,
+    RenderedTimelineFrame, SubtitleMotionPlan, TimelineError, TimelineFrameSpec,
 };
 use crate::media_binaries::{resolve_media_binary, MediaBinary};
 
@@ -149,8 +149,8 @@ fn apply_crop_and_scale(
     };
 
     let (cw, ch) = cropped.dimensions();
-    let target_box_w = (f64::from(canvas_w) * tr.zoom).max(2.0);
-    let target_box_h = (f64::from(canvas_h) * tr.zoom).max(2.0);
+    let (target_box_w, target_box_h) =
+        fit_target_box(layer.fit_mode, canvas_w, canvas_h, tr.zoom, tr.rotation_deg);
     let scale_x = target_box_w / f64::from(cw.max(1));
     let scale_y = target_box_h / f64::from(ch.max(1));
 

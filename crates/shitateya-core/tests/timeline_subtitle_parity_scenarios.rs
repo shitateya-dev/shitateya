@@ -388,6 +388,7 @@ fn create_project_with_background(
             fade_in_ms: 0,
             fade_out_ms: 0,
             muted: false,
+            fit_mode: None,
         },
         ClipPlacementMode::Exact,
         "gui",

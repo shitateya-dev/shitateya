@@ -4,9 +4,9 @@ use crate::features::timeline::application::ports::{
 };
 use crate::features::timeline::domain::{
     export_cues_to_srt, import_cues_from_srt, AdjustmentClip, AudioMixPreset, AudioSplitEdit,
-    BeatDetectionOptions, ClipColorAdjustment, ClipPlacementMode, ClipTransform, DetectedBeats,
-    DuckingRule, EffectSpec, FrameRateMode, KeyframeSpec, RenderedTimelineFrame, SpeedRampSpec,
-    StyledTransitionSpec, SubtitleCue, TimelineClip, TimelineError, TimelineMarker,
+    BeatDetectionOptions, ClipColorAdjustment, ClipFitMode, ClipPlacementMode, ClipTransform,
+    DetectedBeats, DuckingRule, EffectSpec, FrameRateMode, KeyframeSpec, RenderedTimelineFrame,
+    SpeedRampSpec, StyledTransitionSpec, SubtitleCue, TimelineClip, TimelineError, TimelineMarker,
     TimelineMarkerKind, TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind,
     TransitionSpec, VideoEncodingSettings, VideoExportOutcome, VideoExportSpec,
 };
@@ -212,6 +212,30 @@ impl<'a> TimelineFlows<'a> {
         Ok(sequence)
     }
 
+    /// Chooses cover/contain for one clip (`None` = defer to the track and automatic rules).
+    pub fn set_clip_fit_mode(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        fit_mode: Option<ClipFitMode>,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.set_clip_fit_mode(clip_id, fit_mode)
+        })
+    }
+
+    /// Chooses the default cover/contain for a video track (`None` = automatic rules).
+    pub fn set_track_default_fit_mode(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        fit_mode: Option<ClipFitMode>,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.set_track_default_fit_mode(track_id, fit_mode)
+        })
+    }
+
     /// Silences or restores only the sound of a clip (picture, gain and fades stay).
     pub fn set_clip_muted(
         &self,
@@ -288,6 +312,7 @@ impl<'a> TimelineFlows<'a> {
                     fade_in_ms: 0,
                     fade_out_ms: 0,
                     muted: false,
+                    fit_mode: None,
                 };
                 sequence.place_clip(track_id, clip, placement_mode)?;
                 if placement_mode == ClipPlacementMode::Append {

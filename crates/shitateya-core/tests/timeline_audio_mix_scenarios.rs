@@ -150,6 +150,7 @@ fn new_audio_clip(
         fade_in_ms: 0,
         fade_out_ms: 0,
         muted: false,
+        fit_mode: None,
     }
 }
 
