@@ -27,7 +27,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "category": "Graphics",
+    "category": "Graphics and Design",
     "shortDescription": "Non-destructive photo, composite, and timeline video editor with AI MCP/CLI sync",
     "longDescription": "Shitateya combines non-destructive layered image/PSD editing, multi-track video and audio timeline editing with ducking and alternate mixes, and headless MCP/CLI live sync for AI agents.",
     "icon": [
