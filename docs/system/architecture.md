@@ -43,7 +43,7 @@ flowchart TD
 
 | スライス | 責務 |
 | :--- | :--- |
-| `features/project` | 非破壊プロジェクト集約、キャンバス仕様、レイヤー構成（表示・順序・不透明度・ブレンド・マスク）、色調補正、クロップ、Undo/Redo 履歴、JSON 永続化・PSD 読込 Port |
+| `features/project` | 非破壊プロジェクト集約、キャンバス仕様、レイヤー構成（表示・順序・不透明度・ブレンド・マスク）、色調補正、クロップ、Undo/Redo 履歴、JSON 永続化・PSD 読込 Port、素材の参照先（保存時の相対記録・読み込み時の復元・素材のまとめ・見つからない素材の一覧とつなぎ直し、`AssetFileStorePort`） |
 | `features/render` | リニア `f32` 非破壊合成・色調補正・クロップ評価、プレビュー用フレーム生成、静止画書き出し（PNG / JPEG / WebP） |
 | `features/timeline` | 複数ビデオ／オーディオ／汎用字幕トラック、衝突防止クリップ編集、キーフレーム＆エフェクトスタック、クリップ変換（クロップ・ズーム・パン・回転）、クリップ色調補正、トランジション、ダッキング規則、音声ミックスプリセット（`FullMix` / `MusicOnly` / `VoiceOnly`）、実フレームプレビュー＆FFmpeg 動画書き出しパイプライン |
 | `features/agent_bridge` | AI エージェント向け MCP ツール定義・コマンド変換、ヘッドレス CLI 応答整形、プロジェクト変更のライブ同期イベント管理 |
@@ -54,6 +54,7 @@ flowchart TD
 crates/shitateya-core/src/
   app/
     mod.rs                 # Composition Root（全 feature の組み立てと変換を担う唯一の地点）
+    project_assets.rs      # Photo とタイムラインの素材参照を集め、保存・読み込み・まとめ・つなぎ直しで同じ付け替えを両方へ当てる
   features/
     <feature>/
       mod.rs               # domain / application は pub、adapters は pub(crate)

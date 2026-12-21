@@ -309,6 +309,24 @@ shitateya cli apply ./poster.sht get_photo_histogram '{}'
 shitateya cli export-image ./poster.sht ./poster.png --format png
 ```
 
+### 4.3 作品一式を別のフォルダ・別の端末へ持ち運ぶ（CLI 例）
+
+`.sht` は、プロジェクトのフォルダの中にある素材を相対的な場所で記録します。素材をまとめてからフォルダごと移せば、移した先でもそのまま開いて書き出せます。
+
+```bash
+shitateya cli apply ./作品/sakuhin.sht collect_project_assets      # 素材を ./作品/sakuhin_assets/ へまとめる
+mv ./作品 /media/usb/作品                                          # フォルダごと移す
+shitateya cli apply /media/usb/作品/sakuhin.sht list_missing_assets # 見つからない素材が 0 件か確かめる
+shitateya cli export-video /media/usb/作品/sakuhin.sht ./out.mp4
+```
+
+素材フォルダを移してしまった場合は、`list_missing_assets` で欠けた素材と使っている箇所を確かめ、`relink_missing_assets` でつなぎ直します（`inspect` の `missing_assets` にも出ます）。同じ名前が複数ある素材や、記録した大きさと違う素材は自動ではつながず候補として返すので、`replacements` で明示して付け替えます。
+
+```bash
+shitateya cli apply ./sakuhin.sht relink_missing_assets '{"search_dir": "/media/usb/素材"}'
+shitateya cli apply ./sakuhin.sht relink_missing_assets '{"replacements": [{"from": "/old/stills/photo.png", "to": "/media/usb/素材/stills/photo.png"}]}'
+```
+
 ---
 
 ## 5. MCP ツール一覧（全 47 ツール）
@@ -324,6 +342,7 @@ shitateya cli export-image ./poster.sht ./poster.png --format png
 | **マルチトラック音声** | `upsert_ducking_rule`, `set_audio_mix_preset` | 声トラックに連動した BGM 自動ダッキング、`full_mix` / `music_only` / `voice_only` 非破壊切替 |
 | **汎用字幕・SRT** | `upsert_subtitle_cue`, `remove_subtitle_cue`, `import_subtitles_srt`, `export_subtitles_srt` | スタイル＆アニメーション付き日本語字幕キュー管理、標準 `.srt` 双方向入出力 |
 | **プレビュー・書き出し** | `render_timeline_frame`, `export_image`, `export_psd`, `export_video` | 任意時刻のタイムライン PNG プレビュー、PNG/JPEG/WebP 静止画書き出し、Photoshop 互換マルチレイヤー `.psd` 書き出し、FFmpeg MP4 動画書き出し |
+| **素材の持ち運び** | `list_missing_assets`, `collect_project_assets`, `relink_missing_assets` | 見つからない素材と使っている箇所の一覧、素材を `<プロジェクト名>_assets/` へまとめて相対参照で保存、同じ名前で探す／明示指定でのつなぎ直し |
 
 ---
 
