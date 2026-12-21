@@ -1,8 +1,8 @@
 use crate::features::timeline::application::ports::{TimelineRepositoryPort, VideoExporterPort};
 use crate::features::timeline::domain::{
     AudioMixPreset, ClipColorAdjustment, ClipTransform, DuckingRule, LyricsCue, TimelineClip,
-    TimelineError, TimelineSequence, TimelineTrack, TrackKind, TransitionSpec, VideoExportOutcome,
-    VideoExportSpec,
+    TimelineError, TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind, TransitionSpec,
+    VideoExportOutcome, VideoExportSpec,
 };
 
 pub struct TimelineFlows<'a> {
@@ -37,6 +37,32 @@ impl<'a> TimelineFlows<'a> {
         self.repository.load(project_id)
     }
 
+    /// Replaces the stored timeline sequence after validating all clips, rules, and cues
+    /// (used when hydrating persisted project JSON from disk or external live sync).
+    pub fn restore_timeline(
+        &self,
+        sequence: TimelineSequence,
+    ) -> Result<TimelineSequence, TimelineError> {
+        if sequence.width == 0 || sequence.height == 0 || sequence.fps == 0 {
+            return Err(TimelineError::InvalidSpec(
+                "Timeline dimensions and FPS must be positive".to_string(),
+            ));
+        }
+        for track in &sequence.tracks {
+            for clip in &track.clips {
+                clip.validate()?;
+            }
+            for cue in &track.lyrics_cues {
+                cue.validate()?;
+            }
+        }
+        for rule in &sequence.ducking_rules {
+            rule.validate()?;
+        }
+        self.repository.save(sequence.clone())?;
+        Ok(sequence)
+    }
+
     pub fn add_track(
         &self,
         project_id: &str,
@@ -44,12 +70,17 @@ impl<'a> TimelineFlows<'a> {
         name: String,
         kind: TrackKind,
     ) -> Result<TimelineSequence, TimelineError> {
-        if name.trim().is_empty() {
+        if id.trim().is_empty() || name.trim().is_empty() {
             return Err(TimelineError::InvalidSpec(
-                "Track name must not be empty".to_string(),
+                "Track id and name must not be empty".to_string(),
             ));
         }
         let mut sequence = self.repository.load(project_id)?;
+        if sequence.tracks.iter().any(|t| t.id == id) {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Track id already exists: {id}"
+            )));
+        }
         sequence.tracks.push(TimelineTrack {
             id,
             name: name.trim().to_string(),
@@ -202,14 +233,23 @@ impl<'a> TimelineFlows<'a> {
         Ok(sequence)
     }
 
+    pub fn plan_video_export(
+        &self,
+        project_id: &str,
+        spec: &VideoExportSpec,
+    ) -> Result<TimelineRenderPlan, TimelineError> {
+        spec.validate()?;
+        let sequence = self.repository.load(project_id)?;
+        sequence.build_render_plan(spec)
+    }
+
     pub fn export_video(
         &self,
         project_id: &str,
         spec: &VideoExportSpec,
     ) -> Result<VideoExportOutcome, TimelineError> {
-        spec.validate()?;
-        let sequence = self.repository.load(project_id)?;
-        self.exporter.export_video(&sequence, spec)
+        let plan = self.plan_video_export(project_id, spec)?;
+        self.exporter.export_video(&plan)
     }
 }
 

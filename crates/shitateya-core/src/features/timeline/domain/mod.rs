@@ -1,3 +1,9 @@
+pub mod render_plan;
+pub use render_plan::{
+    AudioClipPlan, AudioTrackPlan, DuckingWindow, FfmpegInputSpec, TimelineRenderPlan,
+    VideoLayerPlan,
+};
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -339,6 +345,69 @@ impl TimelineSequence {
             .collect()
     }
 
+    pub fn active_ducking_rules(&self, preset: AudioMixPreset) -> Vec<&DuckingRule> {
+        if preset != AudioMixPreset::FullMix {
+            return Vec::new();
+        }
+        let audible = self.audible_track_ids(preset);
+        self.ducking_rules
+            .iter()
+            .filter(|rule| {
+                rule.enabled
+                    && audible.contains(&rule.trigger_track_id)
+                    && audible.contains(&rule.target_track_id)
+            })
+            .collect()
+    }
+
+    /// Computes effective track gain (dB) at `time_ms` for `preset`, returning
+    /// `None` when the track is excluded by preset or muted/un-soloed.
+    pub fn effective_audio_gain_db(
+        &self,
+        track_id: &str,
+        time_ms: u32,
+        preset: AudioMixPreset,
+    ) -> Option<f64> {
+        let audible = self.audible_track_ids(preset);
+        if !audible.iter().any(|id| id == track_id) {
+            return None;
+        }
+        let track = self.tracks.iter().find(|t| t.id == track_id)?;
+        let active_rules = self.active_ducking_rules(preset);
+
+        let mut deepest_attenuation = 0.0_f64;
+        for rule in active_rules {
+            if rule.target_track_id != track_id {
+                continue;
+            }
+            let Some(trigger_track) = self.tracks.iter().find(|t| t.id == rule.trigger_track_id)
+            else {
+                continue;
+            };
+            for clip in trigger_track.clips.iter().filter(|c| !c.muted) {
+                let window = DuckingWindow {
+                    rule_id: rule.id.clone(),
+                    trigger_track_id: trigger_track.id.clone(),
+                    start_ms: clip.start_ms,
+                    end_ms: clip.end_ms(),
+                    attenuation_db: rule.attenuation_db,
+                    attack_ms: rule.attack_ms,
+                    release_ms: rule.release_ms,
+                };
+                deepest_attenuation = deepest_attenuation.min(window.attenuation_db_at(time_ms));
+            }
+        }
+
+        Some(track.volume_db + deepest_attenuation)
+    }
+
+    pub fn build_render_plan(
+        &self,
+        spec: &VideoExportSpec,
+    ) -> Result<TimelineRenderPlan, TimelineError> {
+        TimelineRenderPlan::from_sequence(self, spec)
+    }
+
     pub fn touch(&mut self) {
         self.revision = self.revision.saturating_add(1);
     }
@@ -390,4 +459,8 @@ pub struct VideoExportOutcome {
     pub duration_ms: u32,
     pub audible_track_ids: Vec<String>,
     pub ffmpeg_filter_summary: String,
+    #[serde(default)]
+    pub executed_ffmpeg: bool,
+    #[serde(default)]
+    pub ffmpeg_args: Vec<String>,
 }
