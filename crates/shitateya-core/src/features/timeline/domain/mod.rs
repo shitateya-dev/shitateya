@@ -1,8 +1,15 @@
+pub mod export_encoding;
 pub mod markers;
+pub mod media_sources;
 pub mod pro_edits;
 pub mod render_plan;
 pub mod subtitles;
 
+pub use export_encoding::{
+    AppliedColor, AppliedLoudness, AppliedVideoEncoding, EncoderSpeed, ExportQuality,
+    FrameRateMode, FrameRatePlan, LoudnessMeasurement, LoudnessPreset, LoudnessStatus,
+    LoudnessTarget, OutputLoudness, ResolvedVideoEncoding, VideoEncodingSettings, VideoRateControl,
+};
 pub use markers::{
     estimate_beats_from_mono_pcm, BeatDetectionOptions, DetectedBeats, TimelineMarker,
     TimelineMarkerKind,
@@ -13,13 +20,13 @@ pub use pro_edits::{
     MAX_SPEED_MULTIPLIER, MAX_TRANSITION_DURATION_MS, MIN_ADJUSTMENT_ZOOM, MIN_SPEED_MULTIPLIER,
 };
 pub use render_plan::{
-    AudioClipPlan, AudioTrackPlan, DuckingWindow, FfmpegInputSpec, TimelineRenderPlan,
-    VideoLayerPlan,
+    subtitle_overlay_duration_sec, AudioClipPlan, AudioTrackPlan, DuckingWindow, FfmpegInputSpec,
+    TimelineRenderPlan, VideoLayerPlan,
 };
 pub use subtitles::{
-    build_drawtext_filter, build_drawtext_filter_with_font, build_subtitle_overlay_svg,
-    cue_requires_cjk_font, export_cues_to_srt, format_srt_timestamp, import_cues_from_srt,
-    SubtitleAnimation, SubtitleCue, SubtitlePosition, SubtitleStyle,
+    build_subtitle_overlay_svg, export_cues_to_srt, format_srt_timestamp, import_cues_from_srt,
+    subtitle_scale, SubtitleAnimation, SubtitleCue, SubtitleMotion, SubtitleMotionPlan,
+    SubtitlePosition, SubtitleShift, SubtitleStyle,
 };
 
 use serde::{Deserialize, Serialize};
@@ -101,15 +108,31 @@ pub enum ClipFitMode {
     Cover,
 }
 
+impl ClipFitMode {
+    /// Parses the user-facing fit choice. `auto` (and an absent value) means "no explicit
+    /// choice", so the next level (track, then automatic rules) decides.
+    pub fn parse_choice(key: &str) -> Result<Option<Self>, TimelineError> {
+        match key {
+            "cover" => Ok(Some(Self::Cover)),
+            "contain" => Ok(Some(Self::Contain)),
+            "auto" => Ok(None),
+            other => Err(TimelineError::InvalidSpec(format!(
+                "Invalid fit mode '{other}' (expected one of: cover, contain, auto)"
+            ))),
+        }
+    }
+}
+
 /// Resolves whether a video/image clip should fit via `Cover` (fill target box
 /// without black bars) or `Contain` (letterbox inside target box).
 ///
-/// An explicit track-level `default_fit_mode` always wins; otherwise full-frame
-/// base background clips on portrait canvases (`out_height > out_width`, e.g.
-/// 9:16 vertical shorts) automatically default to `Cover` so landscape or 3:4
-/// footage fills the frame cleanly without leaving black bars, while PiP /
-/// framed / zoomed-out overlay clips stay `Contain`.
+/// Priority: the clip's own `fit_mode`, then the track-level `default_fit_mode`;
+/// otherwise full-frame base background clips on portrait canvases
+/// (`out_height > out_width`, e.g. 9:16 vertical shorts) automatically default to
+/// `Cover` so landscape or 3:4 footage fills the frame cleanly without leaving black
+/// bars, while PiP / framed / zoomed-out / rotated overlay clips stay `Contain`.
 pub fn resolve_clip_fit_mode(
+    clip_fit_mode: Option<ClipFitMode>,
     track_default_fit_mode: Option<ClipFitMode>,
     track_order: usize,
     out_width: u32,
@@ -117,7 +140,7 @@ pub fn resolve_clip_fit_mode(
     transform: &ClipTransform,
     effects: &[EffectSpec],
 ) -> ClipFitMode {
-    if let Some(explicit) = track_default_fit_mode {
+    if let Some(explicit) = clip_fit_mode.or(track_default_fit_mode) {
         return explicit;
     }
     let has_frame_effect = effects
@@ -132,6 +155,44 @@ pub fn resolve_clip_fit_mode(
         ClipFitMode::Cover
     } else {
         ClipFitMode::Contain
+    }
+}
+
+/// Size (px) of the box a clip's picture is scaled into before rotation and placement.
+///
+/// `Contain` letterboxes inside the zoomed canvas box. `Cover` fills the box that the
+/// zoomed canvas occupies *after* rotation: for a rotation of θ the box is the bounding
+/// box of the canvas rotated by θ, so the rotated picture still reaches every corner of
+/// the (zoomed) frame. With zoom < 1 the shrunken frame is covered and the area outside
+/// it stays empty on purpose.
+pub fn fit_target_box(
+    fit_mode: ClipFitMode,
+    canvas_w: u32,
+    canvas_h: u32,
+    zoom: f64,
+    rotation_deg: f64,
+) -> (f64, f64) {
+    let frame_w = (f64::from(canvas_w) * zoom).max(2.0);
+    let frame_h = (f64::from(canvas_h) * zoom).max(2.0);
+    match fit_mode {
+        ClipFitMode::Contain => (frame_w, frame_h),
+        ClipFitMode::Cover => {
+            let rad = rotation_deg.to_radians();
+            let (cos, sin) = (rad.cos().abs(), rad.sin().abs());
+            // Snap float noise so 0/90/180/270 degrees keep exact canvas-sized boxes.
+            let (cos, sin) = (snap_unit(cos), snap_unit(sin));
+            (frame_w * cos + frame_h * sin, frame_w * sin + frame_h * cos)
+        }
+    }
+}
+
+fn snap_unit(v: f64) -> f64 {
+    if v < 1e-9 {
+        0.0
+    } else if (1.0 - v).abs() < 1e-9 {
+        1.0
+    } else {
+        v
     }
 }
 
@@ -428,6 +489,34 @@ impl ClipColorAdjustment {
     }
 }
 
+pub const PRESET_KEYFRAME_ID_PREFIX: &str = "preset_kf:";
+pub const PRESET_EFFECT_ID_PREFIX: &str = "preset_fx:";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClipCropPatch {
+    pub crop_x: f64,
+    pub crop_y: f64,
+    pub crop_width: f64,
+    pub crop_height: f64,
+    pub fit_mode: ClipFitMode,
+}
+
+/// Atomic bundle of clip-level updates produced from a decomposed preset.
+///
+/// Only preset-owned keyframes/effects matching `slot_key` are replaced, so
+/// manually authored keyframes/effects and presets from other categories stay intact.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClipPresetPatch {
+    pub slot_key: String,
+    pub replace_slot_keyframes: bool,
+    pub replace_slot_effects: bool,
+    pub color_adjustment: Option<ClipColorAdjustment>,
+    pub crop: Option<ClipCropPatch>,
+    pub keyframes: Vec<KeyframeSpec>,
+    pub effects: Vec<EffectSpec>,
+    pub styled_transition: Option<StyledTransitionSpec>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TimelineClip {
     pub id: String,
@@ -450,7 +539,13 @@ pub struct TimelineClip {
     pub fade_in_ms: u32,
     #[serde(default)]
     pub fade_out_ms: u32,
+    /// Silences every sound taken from this clip (its own audio, J/L split audio and
+    /// detached split audio). The picture of a video/photo clip is still drawn.
     pub muted: bool,
+    /// Explicit cover/contain choice for this clip; `None` defers to the track default
+    /// and then to the automatic rules in [`resolve_clip_fit_mode`].
+    #[serde(default)]
+    pub fit_mode: Option<ClipFitMode>,
 }
 
 impl TimelineClip {
@@ -613,6 +708,8 @@ pub struct TimelineTrack {
     pub id: String,
     pub name: String,
     pub kind: TrackKind,
+    /// On an audio track this silences the track. On a video track it hides every
+    /// clip's picture as well (unlike `TimelineClip::muted`, which only drops sound).
     pub muted: bool,
     pub solo: bool,
     #[serde(default = "default_true")]
@@ -1101,6 +1198,42 @@ impl TimelineSequence {
         Some(track.effective_gain_db() + deepest_attenuation)
     }
 
+    /// Sets (or clears with `None`) the explicit cover/contain choice of one clip.
+    pub fn set_clip_fit_mode(
+        &mut self,
+        clip_id: &str,
+        fit_mode: Option<ClipFitMode>,
+    ) -> Result<(), TimelineError> {
+        let clip = self
+            .tracks
+            .iter_mut()
+            .flat_map(|track| track.clips.iter_mut())
+            .find(|c| c.id == clip_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+        clip.fit_mode = fit_mode;
+        Ok(())
+    }
+
+    /// Sets (or clears with `None`) the default cover/contain choice of a video track.
+    pub fn set_track_default_fit_mode(
+        &mut self,
+        track_id: &str,
+        fit_mode: Option<ClipFitMode>,
+    ) -> Result<(), TimelineError> {
+        let track = self
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == track_id)
+            .ok_or_else(|| TimelineError::TrackNotFound(track_id.to_string()))?;
+        if track.kind != TrackKind::Video {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Fit mode applies to video tracks only (track '{track_id}' is not a video track)"
+            )));
+        }
+        track.default_fit_mode = fit_mode;
+        Ok(())
+    }
+
     /// Sets track-level audio mixer gain (`gain_db` in `[-60.0, 24.0]`) and stereo pan
     /// (`pan` in `[-1.0, 1.0]`, where `-1.0` is hard left, `0.0` is center, `+1.0` is hard right).
     pub fn set_track_audio_mix(
@@ -1156,6 +1289,115 @@ impl TimelineSequence {
         clip.audio_gain_db = audio_gain_db;
         clip.fade_in_ms = fade_in_ms;
         clip.fade_out_ms = fade_out_ms;
+        Ok(())
+    }
+
+    /// Silences (or restores) the sound of a clip without touching its picture,
+    /// gain, or fades.
+    pub fn set_clip_muted(&mut self, clip_id: &str, muted: bool) -> Result<(), TimelineError> {
+        let clip = self
+            .tracks
+            .iter_mut()
+            .flat_map(|track| track.clips.iter_mut())
+            .find(|c| c.id == clip_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+        clip.muted = muted;
+        Ok(())
+    }
+
+    /// Applies a decomposed preset patch to a single video clip atomically.
+    ///
+    /// Replaces only previously preset-applied keyframes/effects in the same
+    /// category slot (`preset_kf:<slot_key>:` / `preset_fx:<slot_key>:`),
+    /// preserving manually authored keyframes/effects and presets from other slots.
+    pub fn apply_clip_preset_patch(
+        &mut self,
+        track_id: &str,
+        clip_id: &str,
+        patch: ClipPresetPatch,
+    ) -> Result<(), TimelineError> {
+        if patch.slot_key.trim().is_empty() {
+            return Err(TimelineError::InvalidSpec(
+                "ClipPresetPatch slot_key must not be empty".to_string(),
+            ));
+        }
+        if let Some(ref adj) = patch.color_adjustment {
+            adj.validate()?;
+        }
+        for kf in &patch.keyframes {
+            kf.validate()?;
+        }
+        for eff in &patch.effects {
+            eff.validate()?;
+        }
+        if let Some(ref styled) = patch.styled_transition {
+            if styled.clip_id != clip_id {
+                return Err(TimelineError::InvalidSpec(format!(
+                    "Styled transition clip_id '{}' does not match target clip '{clip_id}'",
+                    styled.clip_id
+                )));
+            }
+            styled.validate()?;
+        }
+
+        let track_idx = self
+            .tracks
+            .iter()
+            .position(|t| t.id == track_id)
+            .ok_or_else(|| TimelineError::TrackNotFound(track_id.to_string()))?;
+        if self.tracks[track_idx].kind != TrackKind::Video {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Presets can only be applied to video track clips (track '{track_id}' is not a video track)"
+            )));
+        }
+        let clip_idx = self.tracks[track_idx]
+            .clips
+            .iter()
+            .position(|c| c.id == clip_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+
+        let mut candidate = self.tracks[track_idx].clips[clip_idx].clone();
+        if let Some(adj) = patch.color_adjustment {
+            candidate.adjustment = adj;
+        }
+        if let Some(crop) = patch.crop {
+            candidate.transform.crop_x = crop.crop_x;
+            candidate.transform.crop_y = crop.crop_y;
+            candidate.transform.crop_width = crop.crop_width;
+            candidate.transform.crop_height = crop.crop_height;
+            candidate.fit_mode = Some(crop.fit_mode);
+        }
+        if patch.replace_slot_keyframes {
+            let prefix = format!("{PRESET_KEYFRAME_ID_PREFIX}{}:", patch.slot_key);
+            candidate.keyframes.retain(|kf| !kf.id.starts_with(&prefix));
+        }
+        for kf in patch.keyframes {
+            if let Some(existing) = candidate.keyframes.iter_mut().find(|item| item.id == kf.id) {
+                *existing = kf;
+            } else {
+                candidate.keyframes.push(kf);
+            }
+        }
+        candidate.keyframes.sort_by_key(|kf| kf.time_ms);
+
+        if patch.replace_slot_effects {
+            let prefix = format!("{PRESET_EFFECT_ID_PREFIX}{}:", patch.slot_key);
+            candidate.effects.retain(|eff| !eff.id.starts_with(&prefix));
+        }
+        for eff in patch.effects {
+            if let Some(existing) = candidate.effects.iter_mut().find(|item| item.id == eff.id) {
+                *existing = eff;
+            } else {
+                candidate.effects.push(eff);
+            }
+        }
+
+        candidate.validate()?;
+        self.tracks[track_idx].clips[clip_idx] = candidate;
+
+        if let Some(styled) = patch.styled_transition {
+            self.set_styled_transition(styled)?;
+        }
         Ok(())
     }
 
@@ -1419,6 +1661,7 @@ impl TimelineSequence {
             fade_in_ms: 0,
             fade_out_ms: orig.fade_out_ms.min(right_duration),
             muted: orig.muted,
+            fit_mode: orig.fit_mode,
         };
 
         track.clips[clip_idx] = left_clip;
@@ -1467,13 +1710,14 @@ impl TimelineSequence {
             if track.kind != TrackKind::Video || track.muted || !track.visible {
                 continue;
             }
-            for clip in track.clips.iter().filter(|c| !c.muted) {
+            for clip in &track.clips {
                 if time_ms >= clip.start_ms && time_ms < clip.end_ms() {
                     let local_time_ms = time_ms.saturating_sub(clip.start_ms);
                     let evaluated_transform = clip.evaluate_transform_at(local_time_ms);
                     let active_effects: Vec<EffectSpec> =
                         clip.effects.iter().filter(|e| e.enabled).cloned().collect();
                     let fit_mode = resolve_clip_fit_mode(
+                        clip.fit_mode,
                         track.default_fit_mode,
                         video_track_order,
                         out_width,
@@ -1501,7 +1745,7 @@ impl TimelineSequence {
             video_track_order += 1;
         }
 
-        let active_subtitles: Vec<SubtitleCue> = self
+        let mut active_subtitles: Vec<SubtitleCue> = self
             .tracks
             .iter()
             .filter(|t| t.kind == TrackKind::Subtitle && !t.muted && t.visible)
@@ -1509,6 +1753,8 @@ impl TimelineSequence {
             .filter(|cue| time_ms >= cue.start_ms && time_ms < cue.end_ms)
             .cloned()
             .collect();
+        // Same stacking order as the exported video's overlays.
+        active_subtitles.sort_by_key(|cue| (cue.start_ms, cue.end_ms));
 
         TimelineFrameSpec {
             project_id: self.project_id.clone(),
@@ -1681,7 +1927,7 @@ impl VideoExportSpec {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VideoExportOutcome {
     pub output_path: String,
     pub mix_preset: AudioMixPreset,
@@ -1694,4 +1940,7 @@ pub struct VideoExportOutcome {
     pub subtitles_burned_in: bool,
     #[serde(default)]
     pub ffmpeg_args: Vec<String>,
+    /// 実際に使った画質・フレームレート・色の記録・音の処理（計画だけで実行しなかった場合は `None`）。
+    #[serde(default)]
+    pub encoding: Option<AppliedVideoEncoding>,
 }

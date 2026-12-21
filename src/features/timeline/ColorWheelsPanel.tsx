@@ -1,9 +1,19 @@
-import { ClipboardPaste, Copy, RotateCcw } from "lucide-react";
-import { type PointerEvent, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, ClipboardPaste, Copy, RotateCcw } from "lucide-react";
+import { type PointerEvent, useMemo, useRef, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import { ZERO_CLIP_ADJUSTMENT } from "../../app/studioTypes";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { ClipColorAdjustmentDto, TimelineClipDto_Serialize } from "../../generated/bindings";
+import { clipLutActions, resolveClipLutGrading, useClipLutStore } from "../color/clipLutStore";
+import {
+  clampLutIntensity,
+  createDefaultLutGradingState,
+  LutBrowserPanel,
+  type LutGradingState,
+} from "../color/LutBrowserPanel";
+import { type ParsedLut, resolveActiveLut } from "../color/lutCubeEngine";
+import type { ScopeColorGradeParams } from "../scopes/scopeMath";
+import { type VideoScopeMode, VideoScopesPanel } from "../scopes/VideoScopesPanel";
 import {
   applyColorGradeClipboard,
   type ColorGradeClipboard,
@@ -19,11 +29,30 @@ import {
   ZERO_THREE_WAY_WHEELS,
 } from "./colorWheelsModel";
 
+export function buildClipScopeColorGrade(
+  adjustment: ClipColorAdjustmentDto | null | undefined,
+): ScopeColorGradeParams {
+  return {
+    exposure: adjustment?.exposure ?? 0,
+    contrast: adjustment?.contrast ?? 0,
+    saturation: adjustment?.saturation ?? 0,
+    temperature: adjustment?.temperature ?? 0,
+    tint: adjustment?.tint ?? 0,
+  };
+}
+
 export interface ColorWheelsPanelProps {
   studio: StudioStateController;
   selectedClip: TimelineClipDto_Serialize | null;
   clipboard?: ColorGradeClipboard | null;
   onCopyClipboard?: (clipboard: ColorGradeClipboard) => void;
+  initialScopesOpen?: boolean;
+  initialScopeMode?: VideoScopeMode;
+  initialLutOpen?: boolean;
+  clipLutGrading?: LutGradingState;
+  customLuts?: readonly ParsedLut[];
+  onClipLutChange?: (clipId: string, next: LutGradingState) => void;
+  onImportLut?: (lut: ParsedLut) => void;
 }
 
 interface WheelMeta {
@@ -261,13 +290,50 @@ export function ColorWheelsPanel({
   selectedClip,
   clipboard,
   onCopyClipboard,
+  initialScopesOpen = true,
+  initialScopeMode = "quad",
+  initialLutOpen = true,
+  clipLutGrading: controlledClipLutGrading,
+  customLuts: controlledCustomLuts,
+  onClipLutChange,
+  onImportLut,
 }: ColorWheelsPanelProps) {
   const [internalClipboard, setInternalClipboard] = useState<ColorGradeClipboard | null>(null);
   const [wheelsByClip, setWheelsByClip] = useState<Record<string, ThreeWayColorWheels>>({});
   const [statusNote, setStatusNote] = useState<{ clipId: string; text: string } | null>(null);
+  const [scopesOpen, setScopesOpen] = useState(initialScopesOpen);
+  const [lutOpen, setLutOpen] = useState(initialLutOpen);
+  const clipLutStore = useClipLutStore();
 
   const activeClipboard = clipboard !== undefined ? clipboard : internalClipboard;
   const clipAdj: ClipColorAdjustmentDto = selectedClip?.adjustment ?? ZERO_CLIP_ADJUSTMENT;
+  const scopeColorGrade = useMemo(() => buildClipScopeColorGrade(clipAdj), [clipAdj]);
+  const activeClipLutGrading: LutGradingState = useMemo(
+    () =>
+      selectedClip
+        ? (controlledClipLutGrading ?? resolveClipLutGrading(clipLutStore, selectedClip.id))
+        : createDefaultLutGradingState(),
+    [selectedClip, controlledClipLutGrading, clipLutStore],
+  );
+  const effectiveCustomLuts = controlledCustomLuts ?? clipLutStore.customLuts;
+  const activeClipLut = useMemo(
+    () => resolveActiveLut(activeClipLutGrading.selectedLutId, effectiveCustomLuts),
+    [activeClipLutGrading.selectedLutId, effectiveCustomLuts],
+  );
+  const clipLutIntensityPercent = Math.round(
+    clampLutIntensity(activeClipLutGrading.intensity) * 100,
+  );
+  const clipLutModified = Boolean(
+    selectedClip && activeClipLut && !activeClipLutGrading.bypassed && clipLutIntensityPercent > 0,
+  );
+  const clipLutImportError = selectedClip
+    ? (clipLutStore.importErrorByClip[selectedClip.id] ?? null)
+    : null;
+  const scopeTargetLabel = selectedClip
+    ? selectedClip.name.length > 20
+      ? `${selectedClip.name.slice(0, 19)}…`
+      : selectedClip.name
+    : "クリップ未選択";
 
   // Keep wheel vectors synchronized when clip changes or adjustment is edited externally
   const activeWheels: ThreeWayColorWheels = (() => {
@@ -306,12 +372,37 @@ export function ColorWheelsPanel({
     commitWheels(resetSingleColorWheel(activeWheels, wheelId));
   };
 
+  const handleClipLutChange = (next: LutGradingState) => {
+    if (!selectedClip) return;
+    if (!controlledClipLutGrading) {
+      clipLutActions.setClipLutGrading(selectedClip.id, next);
+    }
+    onClipLutChange?.(selectedClip.id, next);
+  };
+
+  const handleClipLutImport = (lut: ParsedLut) => {
+    if (!controlledCustomLuts) {
+      clipLutActions.addCustomLut(lut);
+    }
+    onImportLut?.(lut);
+  };
+
+  const handleResetClipLut = () => {
+    if (!selectedClip) return;
+    const defaults = createDefaultLutGradingState();
+    if (!controlledClipLutGrading) {
+      clipLutActions.resetClipLutGrading(selectedClip.id);
+    }
+    onClipLutChange?.(selectedClip.id, defaults);
+  };
+
   const handleResetAll = () => {
     if (!selectedClip) return;
     setWheelsByClip((prev) => ({
       ...prev,
       [selectedClip.id]: ZERO_THREE_WAY_WHEELS,
     }));
+    handleResetClipLut();
     void studio.updateSelectedClipAdjustment({ ...ZERO_CLIP_ADJUSTMENT });
     setStatusNote({ clipId: selectedClip.id, text: "色調をリセットしました" });
   };
@@ -323,6 +414,7 @@ export function ColorWheelsPanel({
       selectedClip.name,
       clipAdj,
       activeWheels,
+      activeClipLutGrading,
     );
     if (onCopyClipboard) {
       onCopyClipboard(entry);
@@ -343,6 +435,9 @@ export function ColorWheelsPanel({
         gain: { ...activeClipboard.wheels.gain },
       },
     }));
+    if (activeClipboard.lutGrading) {
+      handleClipLutChange(activeClipboard.lutGrading);
+    }
     void studio.updateSelectedClipAdjustment(pastedAdj);
     setStatusNote({
       clipId: selectedClip.id,
@@ -370,7 +465,7 @@ export function ColorWheelsPanel({
           </div>
           <button
             type="button"
-            disabled={!selectedClip || !isModified}
+            disabled={!selectedClip || (!isModified && !clipLutModified)}
             onClick={handleResetAll}
             title="全ホイールと色調をリセット"
             className="flex h-[20px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
@@ -503,6 +598,125 @@ export function ColorWheelsPanel({
             void studio.updateSelectedClipAdjustment({ ...clipAdj, contrast })
           }
         />
+      </div>
+
+      {/* Collapsible Per-Clip 3D LUT (.cube) Color Grading Section */}
+      <div
+        data-testid="timeline-color-lut-section"
+        className="overflow-hidden rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50"
+      >
+        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2">
+          <button
+            type="button"
+            data-testid="timeline-lut-toggle"
+            aria-expanded={lutOpen}
+            onClick={() => setLutOpen((o) => !o)}
+            className="flex min-w-0 items-center gap-1 text-[10px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            {lutOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="truncate">3D LUT (.cube)</span>
+            {selectedClip && activeClipLut && (
+              <span
+                data-testid="timeline-lut-badge"
+                className="rounded-[2px] bg-[var(--bg-panel)] px-1 text-[9px] font-mono text-[var(--text-muted)] tabular-nums"
+              >
+                {activeClipLutGrading.bypassed ? "バイパス" : `${clipLutIntensityPercent}%`}
+              </span>
+            )}
+            {clipLutModified && (
+              <span
+                aria-hidden="true"
+                data-testid="timeline-lut-modified-dot"
+                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={
+              !selectedClip ||
+              (!activeClipLut && !activeClipLutGrading.bypassed && clipLutIntensityPercent === 100)
+            }
+            data-testid="timeline-lut-reset-btn"
+            onClick={handleResetClipLut}
+            title="選択クリップの LUT 設定を初期化"
+            aria-label="クリップの LUT を初期化"
+            className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+          >
+            <RotateCcw className="h-2.5 w-2.5" />
+            <span>初期化</span>
+          </button>
+        </div>
+
+        {lutOpen && (
+          <div className="border-t border-[var(--border-subtle)] p-1.5">
+            <LutBrowserPanel
+              selectedLutId={activeClipLutGrading.selectedLutId}
+              intensity={activeClipLutGrading.intensity}
+              bypassed={activeClipLutGrading.bypassed}
+              customLuts={effectiveCustomLuts}
+              importError={clipLutImportError}
+              onDismissImportError={
+                selectedClip
+                  ? () => clipLutActions.clearClipImportError(selectedClip.id)
+                  : undefined
+              }
+              disabled={!selectedClip}
+              onChange={handleClipLutChange}
+              onImportLut={handleClipLutImport}
+              className="border-0 bg-transparent p-0"
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Collapsible DaVinci Video Scopes (Live Synced with Selected Clip Grade) */}
+      <div
+        data-testid="timeline-color-scopes-section"
+        className="overflow-hidden rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50"
+      >
+        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2">
+          <button
+            type="button"
+            data-testid="timeline-scopes-toggle"
+            aria-expanded={scopesOpen}
+            onClick={() => setScopesOpen((o) => !o)}
+            className="flex min-w-0 items-center gap-1 text-[10px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            {scopesOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="truncate">映像計器 (Waveform / Parade / Vectorscope)</span>
+            {isModified && (
+              <span
+                aria-hidden="true"
+                data-testid="timeline-scopes-modified-dot"
+                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
+          </button>
+          <span className="shrink-0 font-timecode text-[9px] text-[var(--text-muted)]">
+            {selectedClip ? "LIVE" : "待機"}
+          </span>
+        </div>
+
+        {scopesOpen && (
+          <div className="border-t border-[var(--border-subtle)] p-1.5">
+            <VideoScopesPanel
+              colorGrade={scopeColorGrade}
+              initialMode={initialScopeMode}
+              targetLabel={scopeTargetLabel}
+              compact
+            />
+          </div>
+        )}
       </div>
     </div>
   );

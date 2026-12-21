@@ -113,6 +113,36 @@ impl<'a> PresetLibraryFlows<'a> {
         Ok(custom)
     }
 
+    /// Resolves a preset by exact ID first, then by exact display name
+    /// (case-insensitive fallback) across built-in and saved custom presets.
+    pub fn resolve_preset(&self, id_or_name: &str) -> Result<CreativePreset, PresetError> {
+        let query = id_or_name.trim();
+        if query.is_empty() {
+            return Err(PresetError::NotFound(id_or_name.to_string()));
+        }
+        if let Some(builtin) = find_builtin_preset(query) {
+            return Ok(builtin);
+        }
+        if validate_preset_id(query).is_ok() {
+            if let Some(mut custom) = self.store.load_preset(query)? {
+                custom.is_builtin = false;
+                return Ok(custom);
+            }
+        }
+        let all = self.list_all()?;
+        if let Some(exact_name) = all.iter().find(|preset| preset.name.trim() == query) {
+            return Ok(exact_name.clone());
+        }
+        let lower = query.to_lowercase();
+        if let Some(ci_name) = all
+            .iter()
+            .find(|preset| preset.name.trim().to_lowercase() == lower)
+        {
+            return Ok(ci_name.clone());
+        }
+        Err(PresetError::NotFound(query.to_string()))
+    }
+
     /// Produces a tuned derivative preset in memory without modifying the source preset.
     pub fn tune_preset(
         &self,

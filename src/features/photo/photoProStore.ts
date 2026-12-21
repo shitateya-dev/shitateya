@@ -10,7 +10,28 @@ import type {
   ShapeLayerSpecDto_Serialize,
   TextLayerSpecDto_Serialize,
 } from "../../generated/bindings";
+import {
+  deserializeCustomLutsFromStorage,
+  normalizeLutGradingState,
+  resolveLutStorage,
+  serializeCustomLutsForStorage,
+} from "../color/clipLutStore";
+import {
+  applyImportedCubeText,
+  clampLutIntensity,
+  createDefaultLutGradingState,
+  type LutGradingState,
+  type LutImportOutcome,
+} from "../color/LutBrowserPanel";
+import { type ParsedLut, resolveActiveLut } from "../color/lutCubeEngine";
+import {
+  createDefaultHslMixerState,
+  createDefaultLevelsState,
+  type HslMixerState,
+  type LevelsState,
+} from "../inspector/PhotoLevelsHslPanel";
 import { createDefaultToneCurve, type ToneCurveState } from "../inspector/toneCurveMath";
+import type { PhotoErrorDiagnostic } from "./photoErrorDiagnostics";
 import {
   type BrushStrokeRecord,
   clampBrushSettings,
@@ -19,8 +40,111 @@ import {
   type SelectionRegion,
   type SelectionShape,
 } from "./selectionGeometry";
+import {
+  addSmartFilter,
+  createEmptySmartFilterStack,
+  duplicateSmartFilter,
+  moveSmartFilter,
+  removeSmartFilter,
+  reorderSmartFilter,
+  resetSmartFilterEntry,
+  type SmartFilterEntry,
+  type SmartFilterKind,
+  type SmartFilterStack,
+  setSmartFilterStackBypass,
+  toggleSmartFilterEnabled,
+  updateSmartFilterEntry,
+} from "./smartFilterMath";
+import {
+  addAnchorToPath,
+  createFreehandLassoSelection,
+  createPolygonalLassoSelection,
+  createVectorAnchor,
+  createVectorPenPath,
+  flattenVectorPenPath,
+  type LassoSelectionMode,
+  type LassoSelectionPath,
+  moveAnchorInPath,
+  type PathFillRule,
+  type Point2D,
+  polygonToSvgD,
+  rasterizePathSelectionMask,
+  removeAnchorFromPath,
+  toggleVectorPathClosed,
+  updateAnchorHandlesInPath,
+  type VectorAnchorPoint,
+  type VectorPenPath,
+  vectorPenPathToSvgD,
+} from "./vectorPathMath";
 
-export type ExtendedPhotoToolId = PhotoToolId | "brush" | "mask" | "marquee" | "shape";
+export type ExtendedPhotoToolId =
+  | PhotoToolId
+  | "brush"
+  | "mask"
+  | "marquee"
+  | "pen"
+  | "lasso"
+  | "polygonal_lasso"
+  | "shape"
+  | "healing"
+  | "clone";
+
+export type VectorPathSelectionSource = "pen" | "lasso" | "polygonal_lasso";
+
+export interface DraftLassoState {
+  mode: LassoSelectionMode;
+  points: Point2D[];
+}
+
+export interface PathSelectionMaskState {
+  source: VectorPathSelectionSource;
+  width: number;
+  height: number;
+  featherPx: number;
+  fillRule: PathFillRule;
+  alphaMask: Uint8Array;
+  svgPathD: string;
+  bounds: { x: number; y: number; width: number; height: number };
+}
+
+export interface RetouchPoint {
+  x: number;
+  y: number;
+}
+
+export interface SpotHealingPatchRecord {
+  id: string;
+  points: RetouchPoint[];
+  radiusPx: number;
+  opacity: number;
+  hardness: number;
+  sampleRingMultiplier?: number;
+  clipSelection: SelectionRegion | null;
+}
+
+export interface CloneStampSource {
+  x: number;
+  y: number;
+}
+
+export interface CloneStampStrokeRecord {
+  id: string;
+  sourceOrigin: CloneStampSource;
+  destOrigin: RetouchPoint;
+  points: RetouchPoint[];
+  radiusPx: number;
+  opacity: number;
+  hardness: number;
+  clipSelection: SelectionRegion | null;
+}
+
+export type RulerGuideAxis = "h" | "v";
+
+export interface RulerGuideLine {
+  id: string;
+  axis: RulerGuideAxis;
+  positionPx: number;
+}
 
 export const DEFAULT_LAYER_TRANSFORM: LayerTransformDto = {
   offsetX: 0,
@@ -64,6 +188,13 @@ export interface PhotoProState {
   marqueeShape: SelectionShape;
   marqueeFeatherPx: number;
   selection: SelectionRegion | null;
+  draftPenPath: VectorPenPath | null;
+  committedPenPath: VectorPenPath | null;
+  draftLasso: DraftLassoState | null;
+  committedLasso: LassoSelectionPath | null;
+  pathFeatherPx: number;
+  pathFillRule: PathFillRule;
+  pathSelectionMask: PathSelectionMaskState | null;
   sampledColor: SampledPixelColor | null;
   foregroundHex: string;
   backgroundHex: string;
@@ -72,9 +203,23 @@ export interface PhotoProState {
   brushHardness: number;
   maskMode: "mask_hide" | "mask_reveal";
   strokes: BrushStrokeRecord[];
+  healingPatches: SpotHealingPatchRecord[];
+  cloneStrokes: CloneStampStrokeRecord[];
+  cloneSource: CloneStampSource | null;
+  guides: RulerGuideLine[];
   textDraft: TextLayerSpecDto_Serialize;
   shapeDraft: ShapeLayerSpecDto_Serialize;
   toneCurve: ToneCurveState;
+  levels: LevelsState;
+  hslMixer: HslMixerState;
+  levelsByProject: Record<string, LevelsState>;
+  hslMixerByProject: Record<string, HslMixerState>;
+  smartFilters: SmartFilterStack;
+  smartFiltersByProject: Record<string, SmartFilterStack>;
+  lutGrading: LutGradingState;
+  lutGradingByProject: Record<string, LutGradingState>;
+  customLuts: ParsedLut[];
+  lutImportError: string | null;
   layerTransforms: Record<string, LayerTransformDto>;
   layerEffects: Record<string, LayerEffectEntryDto[]>;
   layerTextSpecs: Record<string, TextLayerSpecDto_Serialize>;
@@ -82,14 +227,109 @@ export interface PhotoProState {
   removedLayerIds: Record<string, true>;
   tauriSnapshotOverride: ProjectSnapshotDto_Serialize | null;
   pendingAttachment: PendingLayerAttachment | null;
+  previewDiagnostic: PhotoErrorDiagnostic | null;
+  histogramDiagnostic: PhotoErrorDiagnostic | null;
+  eyedropperDiagnostic: PhotoErrorDiagnostic | null;
+  exportDiagnostic: PhotoErrorDiagnostic | null;
+  previewReloadNonce: number;
 }
 
-function createInitialState(): PhotoProState {
+const PHOTO_LUT_STORAGE_KEY = "shitateya.photo.lutGrading.v1";
+
+interface PersistedPhotoLutPayload {
+  lutGrading?: unknown;
+  lutGradingByProject?: Record<string, unknown>;
+  customLuts?: unknown;
+}
+
+function readPersistedPhotoLutState(): {
+  lutGrading: LutGradingState;
+  lutGradingByProject: Record<string, LutGradingState>;
+  customLuts: ParsedLut[];
+} {
+  const storage = resolveLutStorage();
+  if (!storage) {
+    return {
+      lutGrading: createDefaultLutGradingState(),
+      lutGradingByProject: {},
+      customLuts: [],
+    };
+  }
+  try {
+    const raw = storage.getItem(PHOTO_LUT_STORAGE_KEY);
+    if (!raw) {
+      return {
+        lutGrading: createDefaultLutGradingState(),
+        lutGradingByProject: {},
+        customLuts: [],
+      };
+    }
+    const parsed = JSON.parse(raw) as PersistedPhotoLutPayload;
+    const lutGrading = normalizeLutGradingState(parsed?.lutGrading);
+    const lutGradingByProject: Record<string, LutGradingState> = {};
+    if (parsed?.lutGradingByProject && typeof parsed.lutGradingByProject === "object") {
+      for (const [projectId, entry] of Object.entries(parsed.lutGradingByProject)) {
+        if (projectId) {
+          lutGradingByProject[projectId] = normalizeLutGradingState(entry);
+        }
+      }
+    }
+    const customLuts = deserializeCustomLutsFromStorage(parsed?.customLuts);
+    return { lutGrading, lutGradingByProject, customLuts };
+  } catch {
+    return {
+      lutGrading: createDefaultLutGradingState(),
+      lutGradingByProject: {},
+      customLuts: [],
+    };
+  }
+}
+
+function writePersistedPhotoLutState(current: PhotoProState): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    const payload = {
+      lutGrading: current.lutGrading,
+      lutGradingByProject: current.lutGradingByProject,
+      customLuts: serializeCustomLutsForStorage(current.customLuts),
+    };
+    storage.setItem(PHOTO_LUT_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota / private mode failures
+  }
+}
+
+function clearPersistedPhotoLutState(): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(PHOTO_LUT_STORAGE_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
+function createInitialState(hydrateStorage = true): PhotoProState {
+  const persistedLut = hydrateStorage
+    ? readPersistedPhotoLutState()
+    : {
+        lutGrading: createDefaultLutGradingState(),
+        lutGradingByProject: {},
+        customLuts: [],
+      };
   return {
     extendedTool: null,
     marqueeShape: "rect",
     marqueeFeatherPx: 0,
     selection: null,
+    draftPenPath: null,
+    committedPenPath: null,
+    draftLasso: null,
+    committedLasso: null,
+    pathFeatherPx: 0,
+    pathFillRule: "nonzero",
+    pathSelectionMask: null,
     sampledColor: null,
     foregroundHex: "#e6e8ec",
     backgroundHex: "#141518",
@@ -98,9 +338,23 @@ function createInitialState(): PhotoProState {
     brushHardness: 0.65,
     maskMode: "mask_hide",
     strokes: [],
+    healingPatches: [],
+    cloneStrokes: [],
+    cloneSource: null,
+    guides: [],
     textDraft: { ...DEFAULT_TEXT_SPEC },
     shapeDraft: { ...DEFAULT_SHAPE_SPEC },
     toneCurve: createDefaultToneCurve(),
+    levels: createDefaultLevelsState(),
+    hslMixer: createDefaultHslMixerState(),
+    levelsByProject: {},
+    hslMixerByProject: {},
+    smartFilters: createEmptySmartFilterStack(),
+    smartFiltersByProject: {},
+    lutGrading: persistedLut.lutGrading,
+    lutGradingByProject: persistedLut.lutGradingByProject,
+    customLuts: persistedLut.customLuts,
+    lutImportError: null,
     layerTransforms: {},
     layerEffects: {},
     layerTextSpecs: {},
@@ -108,6 +362,11 @@ function createInitialState(): PhotoProState {
     removedLayerIds: {},
     tauriSnapshotOverride: null,
     pendingAttachment: null,
+    previewDiagnostic: null,
+    histogramDiagnostic: null,
+    eyedropperDiagnostic: null,
+    exportDiagnostic: null,
+    previewReloadNonce: 0,
   };
 }
 
@@ -259,7 +518,247 @@ export function useSyncPendingLayerAttachment(project: ProjectSnapshotDto_Serial
 export function isExtendedOnlyTool(
   tool: ExtendedPhotoToolId,
 ): tool is Exclude<ExtendedPhotoToolId, PhotoToolId> {
-  return tool === "brush" || tool === "mask" || tool === "marquee" || tool === "shape";
+  return (
+    tool === "brush" ||
+    tool === "mask" ||
+    tool === "marquee" ||
+    tool === "pen" ||
+    tool === "lasso" ||
+    tool === "polygonal_lasso" ||
+    tool === "shape" ||
+    tool === "healing" ||
+    tool === "clone"
+  );
+}
+
+export function computePointsBoundingBox(
+  points: readonly Point2D[],
+  canvasWidth: number,
+  canvasHeight: number,
+): { x: number; y: number; width: number; height: number } | null {
+  if (points.length === 0) return null;
+  const safeW = Math.max(1, Math.floor(canvasWidth));
+  const safeH = Math.max(1, Math.floor(canvasHeight));
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const pt of points) {
+    if (pt.x < minX) minX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+  const x = Math.max(0, Math.min(safeW - 1, Math.floor(minX)));
+  const y = Math.max(0, Math.min(safeH - 1, Math.floor(minY)));
+  const right = Math.max(x + 1, Math.min(safeW, Math.ceil(maxX)));
+  const bottom = Math.max(y + 1, Math.min(safeH, Math.ceil(maxY)));
+  return {
+    x,
+    y,
+    width: Math.max(1, right - x),
+    height: Math.max(1, bottom - y),
+  };
+}
+
+function isPenPathClosable(path: VectorPenPath | null): boolean {
+  if (!path) return false;
+  if (path.anchors.length >= 3) return true;
+  if (path.anchors.length === 2) {
+    return path.anchors.some((anchor) => anchor.inHandle !== null || anchor.outHandle !== null);
+  }
+  return false;
+}
+
+function buildPathSelectionMaskFromState(
+  current: PhotoProState,
+  canvasWidth: number,
+  canvasHeight: number,
+  featherPx: number,
+  fillRule: PathFillRule,
+): PathSelectionMaskState | null {
+  const safeW = Math.max(1, Math.floor(canvasWidth));
+  const safeH = Math.max(1, Math.floor(canvasHeight));
+  const clampedFeather = clampFeatherPx(featherPx);
+
+  if (current.committedPenPath?.closed) {
+    const penPath: VectorPenPath = {
+      ...current.committedPenPath,
+      fillRule,
+    };
+    const sampledPoints = flattenVectorPenPath(penPath, 0.5);
+    const bounds = computePointsBoundingBox(sampledPoints, safeW, safeH);
+    if (!bounds || sampledPoints.length < 3) return null;
+    const alphaMask = rasterizePathSelectionMask(penPath, safeW, safeH, {
+      featherPx: clampedFeather,
+      fillRule,
+    });
+    return {
+      source: "pen",
+      width: safeW,
+      height: safeH,
+      featherPx: clampedFeather,
+      fillRule,
+      alphaMask,
+      svgPathD: vectorPenPathToSvgD(penPath),
+      bounds,
+    };
+  }
+
+  if (current.committedLasso?.closed) {
+    const lasso: LassoSelectionPath = {
+      ...current.committedLasso,
+      featherPx: clampedFeather,
+      fillRule,
+    };
+    const bounds = computePointsBoundingBox(lasso.points, safeW, safeH);
+    if (!bounds || lasso.points.length < 3) return null;
+    const alphaMask = rasterizePathSelectionMask(lasso, safeW, safeH, {
+      featherPx: clampedFeather,
+      fillRule,
+    });
+    return {
+      source: lasso.mode === "freehand" ? "lasso" : "polygonal_lasso",
+      width: safeW,
+      height: safeH,
+      featherPx: clampedFeather,
+      fillRule,
+      alphaMask,
+      svgPathD: polygonToSvgD(lasso.points, true),
+      bounds,
+    };
+  }
+
+  return null;
+}
+
+let penPathCounter = 0;
+
+function nextPenPathId(): string {
+  penPathCounter += 1;
+  return `pen_path_${penPathCounter}`;
+}
+
+export function resolveProjectLevels(
+  proState: PhotoProState,
+  projectId?: string | null,
+): LevelsState {
+  if (projectId && proState.levelsByProject[projectId]) {
+    return proState.levelsByProject[projectId];
+  }
+  return proState.levels;
+}
+
+export function resolveProjectHslMixer(
+  proState: PhotoProState,
+  projectId?: string | null,
+): HslMixerState {
+  if (projectId && proState.hslMixerByProject[projectId]) {
+    return proState.hslMixerByProject[projectId];
+  }
+  return proState.hslMixer;
+}
+
+export function resolveProjectSmartFilters(
+  proState: PhotoProState,
+  projectId?: string | null,
+): SmartFilterStack {
+  if (projectId && proState.smartFiltersByProject[projectId]) {
+    return proState.smartFiltersByProject[projectId];
+  }
+  return proState.smartFilters;
+}
+
+export function resolveProjectLutGrading(
+  proState: PhotoProState,
+  projectId?: string | null,
+): LutGradingState {
+  if (projectId && proState.lutGradingByProject[projectId]) {
+    return proState.lutGradingByProject[projectId];
+  }
+  return proState.lutGrading;
+}
+
+export function resolveProjectActiveLut(
+  proState: PhotoProState,
+  projectId?: string | null,
+): { readonly lut: ParsedLut; readonly intensity: number } | null {
+  const grading = resolveProjectLutGrading(proState, projectId);
+  if (grading.bypassed || !grading.selectedLutId) return null;
+  const intensity = clampLutIntensity(grading.intensity);
+  if (intensity <= 0) return null;
+  const lut = resolveActiveLut(grading.selectedLutId, proState.customLuts);
+  if (!lut) return null;
+  return { lut, intensity };
+}
+
+function updateProjectLutGrading(
+  projectId: string | null | undefined,
+  updater: (current: LutGradingState) => LutGradingState,
+): LutGradingState {
+  let nextGrading: LutGradingState = createDefaultLutGradingState();
+  setState((prev) => {
+    if (projectId) {
+      const current = prev.lutGradingByProject[projectId] ?? createDefaultLutGradingState();
+      nextGrading = normalizeLutGradingState(updater(current));
+      return {
+        ...prev,
+        lutImportError: null,
+        lutGradingByProject: { ...prev.lutGradingByProject, [projectId]: nextGrading },
+      };
+    }
+    const syncedProjectId = retouchSyncContext.projectId;
+    const current =
+      syncedProjectId && prev.lutGradingByProject[syncedProjectId]
+        ? prev.lutGradingByProject[syncedProjectId]
+        : prev.lutGrading;
+    nextGrading = normalizeLutGradingState(updater(current));
+    return {
+      ...prev,
+      lutImportError: null,
+      lutGrading: nextGrading,
+      ...(syncedProjectId
+        ? {
+            lutGradingByProject: { ...prev.lutGradingByProject, [syncedProjectId]: nextGrading },
+          }
+        : {}),
+    };
+  });
+  writePersistedPhotoLutState(state);
+  return nextGrading;
+}
+
+function updateProjectSmartFilterStack(
+  projectId: string | null | undefined,
+  updater: (current: SmartFilterStack) => SmartFilterStack,
+): SmartFilterStack {
+  let nextStack: SmartFilterStack = createEmptySmartFilterStack();
+  setState((prev) => {
+    if (projectId) {
+      const current = prev.smartFiltersByProject[projectId] ?? createEmptySmartFilterStack();
+      nextStack = updater(current);
+      return {
+        ...prev,
+        smartFiltersByProject: { ...prev.smartFiltersByProject, [projectId]: nextStack },
+      };
+    }
+    const syncedProjectId = retouchSyncContext.projectId;
+    const current =
+      syncedProjectId && prev.smartFiltersByProject[syncedProjectId]
+        ? prev.smartFiltersByProject[syncedProjectId]
+        : prev.smartFilters;
+    nextStack = updater(current);
+    return {
+      ...prev,
+      smartFilters: nextStack,
+      ...(syncedProjectId
+        ? {
+            smartFiltersByProject: { ...prev.smartFiltersByProject, [syncedProjectId]: nextStack },
+          }
+        : {}),
+    };
+  });
+  return nextStack;
 }
 
 export function useEffectivePhotoTool(studio: StudioStateController): {
@@ -445,12 +944,397 @@ export const photoProActions = {
     }
   },
   setSelection(selection: SelectionRegion | null): void {
-    setState((prev) => ({ ...prev, selection }));
+    setState((prev) => ({ ...prev, selection, pathSelectionMask: null }));
     syncSelectionToBackend(selection);
   },
   clearSelection(): void {
-    setState((prev) => ({ ...prev, selection: null }));
+    setState((prev) => ({ ...prev, selection: null, pathSelectionMask: null }));
     syncSelectionToBackend(null);
+  },
+  addPenAnchor(
+    x: number,
+    y: number,
+    options?: { id?: string; inHandle?: Point2D | null; outHandle?: Point2D | null },
+  ): VectorAnchorPoint {
+    const anchor = createVectorAnchor(x, y, options);
+    setState((prev) => {
+      const basePath =
+        prev.draftPenPath ??
+        createVectorPenPath([], {
+          id: nextPenPathId(),
+          closed: false,
+          fillRule: prev.pathFillRule,
+        });
+      return {
+        ...prev,
+        draftPenPath: addAnchorToPath(basePath, anchor),
+        committedPenPath: null,
+        draftLasso: null,
+        committedLasso: null,
+      };
+    });
+    return anchor;
+  },
+  dragPenAnchorHandle(
+    anchorId: string,
+    outHandleX: number,
+    outHandleY: number,
+    options?: { symmetric?: boolean },
+  ): void {
+    const symmetric = options?.symmetric !== false;
+    const applyDrag = (path: VectorPenPath): VectorPenPath => {
+      const target = path.anchors.find((item) => item.id === anchorId);
+      if (!target) return path;
+      const outHandle: Point2D = { x: outHandleX, y: outHandleY };
+      const inHandle: Point2D | null = symmetric
+        ? {
+            x: target.x * 2 - outHandleX,
+            y: target.y * 2 - outHandleY,
+          }
+        : target.inHandle;
+      return updateAnchorHandlesInPath(path, anchorId, { inHandle, outHandle });
+    };
+    setState((prev) => {
+      if (prev.draftPenPath?.anchors.some((item) => item.id === anchorId)) {
+        return { ...prev, draftPenPath: applyDrag(prev.draftPenPath) };
+      }
+      if (prev.committedPenPath?.anchors.some((item) => item.id === anchorId)) {
+        return { ...prev, committedPenPath: applyDrag(prev.committedPenPath) };
+      }
+      return prev;
+    });
+  },
+  updatePenAnchorHandles(
+    anchorId: string,
+    handles: { inHandle?: Point2D | null; outHandle?: Point2D | null },
+  ): void {
+    setState((prev) => {
+      if (prev.draftPenPath?.anchors.some((item) => item.id === anchorId)) {
+        return {
+          ...prev,
+          draftPenPath: updateAnchorHandlesInPath(prev.draftPenPath, anchorId, handles),
+        };
+      }
+      if (prev.committedPenPath?.anchors.some((item) => item.id === anchorId)) {
+        return {
+          ...prev,
+          committedPenPath: updateAnchorHandlesInPath(prev.committedPenPath, anchorId, handles),
+        };
+      }
+      return prev;
+    });
+  },
+  movePenAnchor(anchorId: string, dx: number, dy: number): void {
+    setState((prev) => {
+      if (prev.draftPenPath?.anchors.some((item) => item.id === anchorId)) {
+        return {
+          ...prev,
+          draftPenPath: moveAnchorInPath(prev.draftPenPath, anchorId, dx, dy),
+        };
+      }
+      if (prev.committedPenPath?.anchors.some((item) => item.id === anchorId)) {
+        return {
+          ...prev,
+          committedPenPath: moveAnchorInPath(prev.committedPenPath, anchorId, dx, dy),
+        };
+      }
+      return prev;
+    });
+  },
+  removeLastPenAnchor(): void {
+    setState((prev) => {
+      if (!prev.draftPenPath || prev.draftPenPath.anchors.length === 0) return prev;
+      const last = prev.draftPenPath.anchors[prev.draftPenPath.anchors.length - 1];
+      const next = removeAnchorFromPath(prev.draftPenPath, last.id);
+      return {
+        ...prev,
+        draftPenPath: next.anchors.length > 0 ? next : null,
+      };
+    });
+  },
+  commitPenPath(): VectorPenPath | null {
+    let committed: VectorPenPath | null = null;
+    setState((prev) => {
+      if (!isPenPathClosable(prev.draftPenPath) || !prev.draftPenPath) {
+        return prev;
+      }
+      committed = toggleVectorPathClosed(prev.draftPenPath, true);
+      return {
+        ...prev,
+        draftPenPath: null,
+        committedPenPath: committed,
+        draftLasso: null,
+        committedLasso: null,
+      };
+    });
+    return committed;
+  },
+  startFreehandLasso(point: Point2D): void {
+    setState((prev) => ({
+      ...prev,
+      draftPenPath: null,
+      committedPenPath: null,
+      draftLasso: {
+        mode: "freehand",
+        points: [{ x: point.x, y: point.y }],
+      },
+      committedLasso: null,
+    }));
+  },
+  appendLassoPoint(point: Point2D): void {
+    setState((prev) => {
+      if (!prev.draftLasso) return prev;
+      const last = prev.draftLasso.points[prev.draftLasso.points.length - 1];
+      if (last && Math.hypot(point.x - last.x, point.y - last.y) < 0.5) {
+        return prev;
+      }
+      return {
+        ...prev,
+        draftLasso: {
+          ...prev.draftLasso,
+          points: [...prev.draftLasso.points, { x: point.x, y: point.y }],
+        },
+      };
+    });
+  },
+  commitFreehandLasso(options?: { simplifyEpsilonPx?: number }): LassoSelectionPath | null {
+    let committed: LassoSelectionPath | null = null;
+    setState((prev) => {
+      if (prev.draftLasso?.mode !== "freehand") return prev;
+      const lasso = createFreehandLassoSelection(prev.draftLasso.points, {
+        simplifyEpsilonPx: options?.simplifyEpsilonPx ?? 1.5,
+        featherPx: prev.pathFeatherPx,
+        fillRule: prev.pathFillRule,
+      });
+      if (!lasso.closed) {
+        return { ...prev, draftLasso: null };
+      }
+      committed = lasso;
+      return {
+        ...prev,
+        draftPenPath: null,
+        committedPenPath: null,
+        draftLasso: null,
+        committedLasso: lasso,
+      };
+    });
+    return committed;
+  },
+  addPolygonalLassoVertex(point: Point2D): void {
+    setState((prev) => {
+      if (prev.draftLasso && prev.draftLasso.mode === "polygonal") {
+        const last = prev.draftLasso.points[prev.draftLasso.points.length - 1];
+        if (last && Math.hypot(point.x - last.x, point.y - last.y) < 1) {
+          return prev;
+        }
+        return {
+          ...prev,
+          draftLasso: {
+            mode: "polygonal",
+            points: [...prev.draftLasso.points, { x: point.x, y: point.y }],
+          },
+        };
+      }
+      return {
+        ...prev,
+        draftPenPath: null,
+        committedPenPath: null,
+        committedLasso: null,
+        draftLasso: {
+          mode: "polygonal",
+          points: [{ x: point.x, y: point.y }],
+        },
+      };
+    });
+  },
+  removeLastLassoVertex(): void {
+    setState((prev) => {
+      if (!prev.draftLasso || prev.draftLasso.points.length === 0) return prev;
+      const nextPoints = prev.draftLasso.points.slice(0, -1);
+      return {
+        ...prev,
+        draftLasso:
+          nextPoints.length > 0 ? { mode: prev.draftLasso.mode, points: nextPoints } : null,
+      };
+    });
+  },
+  commitPolygonalLasso(): LassoSelectionPath | null {
+    let committed: LassoSelectionPath | null = null;
+    setState((prev) => {
+      if (prev.draftLasso?.mode !== "polygonal") return prev;
+      const lasso = createPolygonalLassoSelection(prev.draftLasso.points, {
+        closed: true,
+        featherPx: prev.pathFeatherPx,
+        fillRule: prev.pathFillRule,
+      });
+      if (!lasso.closed) {
+        return { ...prev, draftLasso: null };
+      }
+      committed = lasso;
+      return {
+        ...prev,
+        draftPenPath: null,
+        committedPenPath: null,
+        draftLasso: null,
+        committedLasso: lasso,
+      };
+    });
+    return committed;
+  },
+  setPathFeatherPx(featherPx: number): void {
+    const clamped = clampFeatherPx(featherPx);
+    let syncedSelection: SelectionRegion | null = null;
+    let shouldSyncSelection = false;
+    setState((prev) => {
+      const nextCommittedLasso = prev.committedLasso
+        ? { ...prev.committedLasso, featherPx: clamped }
+        : null;
+      const draftState: PhotoProState = {
+        ...prev,
+        pathFeatherPx: clamped,
+        committedLasso: nextCommittedLasso,
+      };
+      let nextMask = prev.pathSelectionMask;
+      let nextSelection = prev.selection;
+      if (prev.pathSelectionMask) {
+        const rebuilt = buildPathSelectionMaskFromState(
+          draftState,
+          prev.pathSelectionMask.width,
+          prev.pathSelectionMask.height,
+          clamped,
+          prev.pathFillRule,
+        );
+        if (rebuilt) {
+          nextMask = rebuilt;
+          nextSelection = prev.selection
+            ? { ...prev.selection, featherPx: clamped }
+            : {
+                shape: "rect",
+                x: rebuilt.bounds.x,
+                y: rebuilt.bounds.y,
+                width: Math.max(2, rebuilt.bounds.width),
+                height: Math.max(2, rebuilt.bounds.height),
+                featherPx: clamped,
+              };
+          syncedSelection = nextSelection;
+          shouldSyncSelection = true;
+        }
+      }
+      return {
+        ...draftState,
+        pathSelectionMask: nextMask,
+        selection: nextSelection,
+      };
+    });
+    if (shouldSyncSelection) {
+      syncSelectionToBackend(syncedSelection);
+    }
+  },
+  setPathFillRule(fillRule: PathFillRule): void {
+    setState((prev) => {
+      const nextDraftPen = prev.draftPenPath ? { ...prev.draftPenPath, fillRule } : null;
+      const nextCommittedPen = prev.committedPenPath
+        ? { ...prev.committedPenPath, fillRule }
+        : null;
+      const nextCommittedLasso = prev.committedLasso ? { ...prev.committedLasso, fillRule } : null;
+      const draftState: PhotoProState = {
+        ...prev,
+        pathFillRule: fillRule,
+        draftPenPath: nextDraftPen,
+        committedPenPath: nextCommittedPen,
+        committedLasso: nextCommittedLasso,
+      };
+      const nextMask = prev.pathSelectionMask
+        ? buildPathSelectionMaskFromState(
+            draftState,
+            prev.pathSelectionMask.width,
+            prev.pathSelectionMask.height,
+            prev.pathFeatherPx,
+            fillRule,
+          )
+        : null;
+      return {
+        ...draftState,
+        pathSelectionMask: nextMask,
+      };
+    });
+  },
+  convertCommittedPathToSelectionMask(
+    canvasWidth: number,
+    canvasHeight: number,
+    options?: { featherPx?: number; fillRule?: PathFillRule },
+  ): PathSelectionMaskState | null {
+    let createdMask: PathSelectionMaskState | null = null;
+    let nextSelection: SelectionRegion | null = null;
+    setState((prev) => {
+      const featherPx =
+        options?.featherPx !== undefined ? clampFeatherPx(options.featherPx) : prev.pathFeatherPx;
+      const fillRule = options?.fillRule ?? prev.pathFillRule;
+      const mask = buildPathSelectionMaskFromState(
+        prev,
+        canvasWidth,
+        canvasHeight,
+        featherPx,
+        fillRule,
+      );
+      if (!mask) return prev;
+      createdMask = mask;
+      nextSelection = {
+        shape: "rect",
+        x: mask.bounds.x,
+        y: mask.bounds.y,
+        width: Math.max(2, mask.bounds.width),
+        height: Math.max(2, mask.bounds.height),
+        featherPx: mask.featherPx,
+      };
+      return {
+        ...prev,
+        pathFeatherPx: featherPx,
+        pathFillRule: fillRule,
+        committedLasso: prev.committedLasso
+          ? { ...prev.committedLasso, featherPx, fillRule }
+          : null,
+        pathSelectionMask: mask,
+        selection: nextSelection,
+      };
+    });
+    if (nextSelection) {
+      syncSelectionToBackend(nextSelection);
+    }
+    return createdMask;
+  },
+  cancelDraftPath(): void {
+    setState((prev) => ({
+      ...prev,
+      draftPenPath: null,
+      draftLasso: null,
+    }));
+  },
+  clearVectorPaths(options?: { keepSelectionMask?: boolean }): void {
+    let clearedSelection = false;
+    setState((prev) => {
+      const clearMask = options?.keepSelectionMask !== true;
+      const hadPathMask = prev.pathSelectionMask !== null;
+      if (clearMask && hadPathMask) {
+        clearedSelection = true;
+      }
+      return {
+        ...prev,
+        draftPenPath: null,
+        committedPenPath: null,
+        draftLasso: null,
+        committedLasso: null,
+        ...(clearMask
+          ? {
+              pathSelectionMask: null,
+              selection: hadPathMask ? null : prev.selection,
+            }
+          : {}),
+      };
+    });
+    if (clearedSelection) {
+      syncSelectionToBackend(null);
+    }
   },
   setSampledColor(
     sampledColor: SampledPixelColor | null,
@@ -509,6 +1393,340 @@ export const photoProActions = {
   clearBrushStrokes(): void {
     setState((prev) => ({ ...prev, strokes: [] }));
     syncClearBrushStrokesToBackend();
+  },
+  appendHealingPatch(patch: SpotHealingPatchRecord): void {
+    setState((prev) => ({ ...prev, healingPatches: [...prev.healingPatches, patch] }));
+  },
+  undoHealingPatch(): void {
+    setState((prev) => ({ ...prev, healingPatches: prev.healingPatches.slice(0, -1) }));
+  },
+  clearHealingPatches(): void {
+    setState((prev) => ({ ...prev, healingPatches: [] }));
+  },
+  setCloneSource(source: CloneStampSource | null): void {
+    setState((prev) => ({
+      ...prev,
+      cloneSource: source ? { x: Math.round(source.x), y: Math.round(source.y) } : null,
+    }));
+  },
+  appendCloneStroke(stroke: CloneStampStrokeRecord): void {
+    setState((prev) => ({ ...prev, cloneStrokes: [...prev.cloneStrokes, stroke] }));
+  },
+  undoCloneStroke(): void {
+    setState((prev) => ({ ...prev, cloneStrokes: prev.cloneStrokes.slice(0, -1) }));
+  },
+  clearCloneStrokes(): void {
+    setState((prev) => ({ ...prev, cloneStrokes: [] }));
+  },
+  addGuide(axis: RulerGuideAxis, positionPx: number, id?: string): RulerGuideLine {
+    const safePos = Number.isFinite(positionPx) ? Math.round(positionPx) : 0;
+    const guide: RulerGuideLine = {
+      id:
+        id ?? `guide_${axis}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      axis,
+      positionPx: safePos,
+    };
+    setState((prev) => ({ ...prev, guides: [...prev.guides, guide] }));
+    return guide;
+  },
+  moveGuide(id: string, positionPx: number): void {
+    const safePos = Number.isFinite(positionPx) ? Math.round(positionPx) : 0;
+    setState((prev) => ({
+      ...prev,
+      guides: prev.guides.map((guide) =>
+        guide.id === id ? { ...guide, positionPx: safePos } : guide,
+      ),
+    }));
+  },
+  removeGuide(id: string): void {
+    setState((prev) => ({
+      ...prev,
+      guides: prev.guides.filter((guide) => guide.id !== id),
+    }));
+  },
+  clearGuides(): void {
+    setState((prev) => ({ ...prev, guides: [] }));
+  },
+  setLevels(levels: LevelsState, projectId?: string | null): void {
+    setState((prev) => {
+      if (projectId) {
+        return {
+          ...prev,
+          levelsByProject: { ...prev.levelsByProject, [projectId]: levels },
+        };
+      }
+      const syncedProjectId = retouchSyncContext.projectId;
+      return {
+        ...prev,
+        levels,
+        ...(syncedProjectId
+          ? { levelsByProject: { ...prev.levelsByProject, [syncedProjectId]: levels } }
+          : {}),
+      };
+    });
+  },
+  resetLevels(projectId?: string | null): void {
+    const next = createDefaultLevelsState();
+    setState((prev) => {
+      if (projectId) {
+        return {
+          ...prev,
+          levelsByProject: { ...prev.levelsByProject, [projectId]: next },
+        };
+      }
+      const syncedProjectId = retouchSyncContext.projectId;
+      return {
+        ...prev,
+        levels: next,
+        ...(syncedProjectId
+          ? { levelsByProject: { ...prev.levelsByProject, [syncedProjectId]: next } }
+          : {}),
+      };
+    });
+  },
+  setHslMixer(hslMixer: HslMixerState, projectId?: string | null): void {
+    setState((prev) => {
+      if (projectId) {
+        return {
+          ...prev,
+          hslMixerByProject: { ...prev.hslMixerByProject, [projectId]: hslMixer },
+        };
+      }
+      const syncedProjectId = retouchSyncContext.projectId;
+      return {
+        ...prev,
+        hslMixer,
+        ...(syncedProjectId
+          ? { hslMixerByProject: { ...prev.hslMixerByProject, [syncedProjectId]: hslMixer } }
+          : {}),
+      };
+    });
+  },
+  resetHslMixer(projectId?: string | null): void {
+    const next = createDefaultHslMixerState();
+    setState((prev) => {
+      if (projectId) {
+        return {
+          ...prev,
+          hslMixerByProject: { ...prev.hslMixerByProject, [projectId]: next },
+        };
+      }
+      const syncedProjectId = retouchSyncContext.projectId;
+      return {
+        ...prev,
+        hslMixer: next,
+        ...(syncedProjectId
+          ? { hslMixerByProject: { ...prev.hslMixerByProject, [syncedProjectId]: next } }
+          : {}),
+      };
+    });
+  },
+  resetLevelsAndHsl(projectId?: string | null): void {
+    const nextLevels = createDefaultLevelsState();
+    const nextHsl = createDefaultHslMixerState();
+    setState((prev) => {
+      if (projectId) {
+        return {
+          ...prev,
+          levelsByProject: { ...prev.levelsByProject, [projectId]: nextLevels },
+          hslMixerByProject: { ...prev.hslMixerByProject, [projectId]: nextHsl },
+        };
+      }
+      const syncedProjectId = retouchSyncContext.projectId;
+      return {
+        ...prev,
+        levels: nextLevels,
+        hslMixer: nextHsl,
+        ...(syncedProjectId
+          ? {
+              levelsByProject: { ...prev.levelsByProject, [syncedProjectId]: nextLevels },
+              hslMixerByProject: { ...prev.hslMixerByProject, [syncedProjectId]: nextHsl },
+            }
+          : {}),
+      };
+    });
+  },
+  setSmartFilterStack(stack: SmartFilterStack, projectId?: string | null): SmartFilterStack {
+    return updateProjectSmartFilterStack(projectId, () => stack);
+  },
+  addSmartFilter(kind: SmartFilterKind, projectId?: string | null, id?: string): SmartFilterStack {
+    return updateProjectSmartFilterStack(projectId, (current) => addSmartFilter(current, kind, id));
+  },
+  updateSmartFilter(updated: SmartFilterEntry, projectId?: string | null): SmartFilterStack {
+    return updateProjectSmartFilterStack(projectId, (current) =>
+      updateSmartFilterEntry(current, updated),
+    );
+  },
+  removeSmartFilter(filterId: string, projectId?: string | null): SmartFilterStack {
+    return updateProjectSmartFilterStack(projectId, (current) =>
+      removeSmartFilter(current, filterId),
+    );
+  },
+  duplicateSmartFilter(
+    filterId: string,
+    projectId?: string | null,
+    newId?: string,
+  ): SmartFilterStack {
+    return updateProjectSmartFilterStack(projectId, (current) =>
+      duplicateSmartFilter(current, filterId, newId),
+    );
+  },
+  reorderSmartFilter(
+    fromIndex: number,
+    toIndex: number,
+    projectId?: string | null,
+  ): SmartFilterStack {
+    return updateProjectSmartFilterStack(projectId, (current) =>
+      reorderSmartFilter(current, fromIndex, toIndex),
+    );
+  },
+  moveSmartFilter(
+    filterId: string,
+    direction: "up" | "down",
+    projectId?: string | null,
+  ): SmartFilterStack {
+    return updateProjectSmartFilterStack(projectId, (current) =>
+      moveSmartFilter(current, filterId, direction),
+    );
+  },
+  toggleSmartFilterEnabled(
+    filterId: string,
+    enabled?: boolean,
+    projectId?: string | null,
+  ): SmartFilterStack {
+    return updateProjectSmartFilterStack(projectId, (current) =>
+      toggleSmartFilterEnabled(current, filterId, enabled),
+    );
+  },
+  setSmartFilterBypass(bypass: boolean, projectId?: string | null): SmartFilterStack {
+    return updateProjectSmartFilterStack(projectId, (current) =>
+      setSmartFilterStackBypass(current, bypass),
+    );
+  },
+  resetSmartFilter(filterId: string, projectId?: string | null): SmartFilterStack {
+    return updateProjectSmartFilterStack(projectId, (current) =>
+      resetSmartFilterEntry(current, filterId),
+    );
+  },
+  clearSmartFilters(projectId?: string | null): SmartFilterStack {
+    return updateProjectSmartFilterStack(projectId, () => createEmptySmartFilterStack());
+  },
+  setLutGrading(grading: LutGradingState, projectId?: string | null): LutGradingState {
+    return updateProjectLutGrading(projectId, () => grading);
+  },
+  selectLut(lutId: string | null, projectId?: string | null): LutGradingState {
+    return updateProjectLutGrading(projectId, (current) => ({
+      selectedLutId: lutId,
+      intensity: current.intensity,
+      bypassed: false,
+    }));
+  },
+  setLutIntensity(intensity: number, projectId?: string | null): LutGradingState {
+    return updateProjectLutGrading(projectId, (current) => ({
+      ...current,
+      intensity: clampLutIntensity(intensity),
+    }));
+  },
+  setLutBypass(bypassed: boolean, projectId?: string | null): LutGradingState {
+    return updateProjectLutGrading(projectId, (current) => ({
+      ...current,
+      bypassed: Boolean(bypassed),
+    }));
+  },
+  addCustomLut(lut: ParsedLut): ParsedLut {
+    setState((prev) => {
+      const deduped = prev.customLuts.filter((item) => item.id !== lut.id);
+      return {
+        ...prev,
+        customLuts: [lut, ...deduped],
+        lutImportError: null,
+      };
+    });
+    writePersistedPhotoLutState(state);
+    return lut;
+  },
+  importCustomLutText(
+    rawText: string,
+    fileName: string,
+    projectId?: string | null,
+  ): LutImportOutcome {
+    const current = resolveProjectLutGrading(state, projectId);
+    const outcome = applyImportedCubeText(rawText, fileName, current, state.customLuts);
+    if (!outcome.ok || !outcome.importedLut) {
+      setState((prev) => ({
+        ...prev,
+        lutImportError: outcome.errorMessage ?? ".cube ファイルの読み込みに失敗しました。",
+      }));
+      return outcome;
+    }
+
+    setState((prev) => {
+      if (projectId) {
+        return {
+          ...prev,
+          customLuts: [...outcome.nextCustomLuts],
+          lutImportError: null,
+          lutGradingByProject: {
+            ...prev.lutGradingByProject,
+            [projectId]: outcome.nextState,
+          },
+        };
+      }
+      const syncedProjectId = retouchSyncContext.projectId;
+      return {
+        ...prev,
+        customLuts: [...outcome.nextCustomLuts],
+        lutImportError: null,
+        lutGrading: outcome.nextState,
+        ...(syncedProjectId
+          ? {
+              lutGradingByProject: {
+                ...prev.lutGradingByProject,
+                [syncedProjectId]: outcome.nextState,
+              },
+            }
+          : {}),
+      };
+    });
+    writePersistedPhotoLutState(state);
+    return outcome;
+  },
+  removeCustomLut(lutId: string): void {
+    setState((prev) => {
+      const nextCustomLuts = prev.customLuts.filter((item) => item.id !== lutId);
+      const nextLutGrading =
+        prev.lutGrading.selectedLutId === lutId
+          ? { ...prev.lutGrading, selectedLutId: null }
+          : prev.lutGrading;
+      const nextByProject: Record<string, LutGradingState> = {};
+      for (const [pid, entry] of Object.entries(prev.lutGradingByProject)) {
+        nextByProject[pid] =
+          entry.selectedLutId === lutId ? { ...entry, selectedLutId: null } : entry;
+      }
+      return {
+        ...prev,
+        customLuts: nextCustomLuts,
+        lutGrading: nextLutGrading,
+        lutGradingByProject: nextByProject,
+      };
+    });
+    writePersistedPhotoLutState(state);
+  },
+  clearLutImportError(): void {
+    setState((prev) => ({ ...prev, lutImportError: null }));
+  },
+  resetLutGrading(projectId?: string | null): LutGradingState {
+    return updateProjectLutGrading(projectId, () => createDefaultLutGradingState());
+  },
+  hydrateLutFromStorage(): void {
+    const persisted = readPersistedPhotoLutState();
+    setState((prev) => ({
+      ...prev,
+      lutGrading: persisted.lutGrading,
+      lutGradingByProject: persisted.lutGradingByProject,
+      customLuts: persisted.customLuts,
+      lutImportError: null,
+    }));
   },
   setTextDraft(patch: Partial<TextLayerSpecDto_Serialize>): void {
     setState((prev) => ({ ...prev, textDraft: { ...prev.textDraft, ...patch } }));
@@ -594,10 +1812,60 @@ export const photoProActions = {
       tauriSnapshotOverride: snapshot,
     }));
   },
-  resetPhotoProState(): void {
+  setPreviewDiagnostic(previewDiagnostic: PhotoErrorDiagnostic | null): void {
+    setState((prev) => ({
+      ...prev,
+      previewDiagnostic,
+    }));
+  },
+  setHistogramDiagnostic(histogramDiagnostic: PhotoErrorDiagnostic | null): void {
+    setState((prev) => ({
+      ...prev,
+      histogramDiagnostic,
+    }));
+  },
+  setEyedropperDiagnostic(eyedropperDiagnostic: PhotoErrorDiagnostic | null): void {
+    setState((prev) => ({
+      ...prev,
+      eyedropperDiagnostic,
+    }));
+  },
+  setExportDiagnostic(exportDiagnostic: PhotoErrorDiagnostic | null): void {
+    setState((prev) => ({
+      ...prev,
+      exportDiagnostic,
+    }));
+  },
+  clearPhotoDiagnostics(): void {
+    setState((prev) => ({
+      ...prev,
+      previewDiagnostic: null,
+      histogramDiagnostic: null,
+      eyedropperDiagnostic: null,
+      exportDiagnostic: null,
+    }));
+  },
+  requestPreviewReload(): number {
+    let nextNonce = state.previewReloadNonce + 1;
+    setState((prev) => {
+      nextNonce = prev.previewReloadNonce + 1;
+      return {
+        ...prev,
+        previewDiagnostic: null,
+        histogramDiagnostic: null,
+        eyedropperDiagnostic: null,
+        previewReloadNonce: nextNonce,
+      };
+    });
+    return nextNonce;
+  },
+  resetPhotoProState(options?: { clearStorage?: boolean }): void {
+    if (options?.clearStorage !== false) {
+      clearPersistedPhotoLutState();
+    }
     retouchSyncContext = { ...DEFAULT_RETOUCH_SYNC_CONTEXT };
     retouchIpcBridge = null;
-    state = createInitialState();
+    state = createInitialState(false);
     emit();
   },
 };

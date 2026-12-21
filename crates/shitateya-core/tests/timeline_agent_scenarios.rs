@@ -246,6 +246,7 @@ fn scenario_timeline_photo_video_collage_keyframes_effects_ducking_and_music_onl
             fade_in_ms: 0,
             fade_out_ms: 0,
             muted: false,
+            fit_mode: None,
         },
         ClipPlacementMode::Append,
         "gui",
@@ -283,6 +284,7 @@ fn scenario_timeline_photo_video_collage_keyframes_effects_ducking_and_music_onl
             fade_in_ms: 0,
             fade_out_ms: 0,
             muted: false,
+            fit_mode: None,
         },
         ClipPlacementMode::Append,
         "gui",
@@ -398,6 +400,7 @@ fn scenario_timeline_photo_video_collage_keyframes_effects_ducking_and_music_onl
             fade_in_ms: 0,
             fade_out_ms: 0,
             muted: false,
+            fit_mode: None,
         },
         ClipPlacementMode::Append,
         "gui",
@@ -424,6 +427,7 @@ fn scenario_timeline_photo_video_collage_keyframes_effects_ducking_and_music_onl
             fade_in_ms: 0,
             fade_out_ms: 0,
             muted: false,
+            fit_mode: None,
         },
         ClipPlacementMode::Append,
         "gui",
@@ -450,6 +454,7 @@ fn scenario_timeline_photo_video_collage_keyframes_effects_ducking_and_music_onl
             fade_in_ms: 0,
             fade_out_ms: 0,
             muted: false,
+            fit_mode: None,
         },
         ClipPlacementMode::Append,
         "gui",
@@ -600,7 +605,14 @@ fn scenario_timeline_photo_video_collage_keyframes_effects_ducking_and_music_onl
 
     if has_ffmpeg {
         assert!(full_outcome.executed_ffmpeg);
-        assert!(full_args_joined.contains("mov_text"));
+        assert!(
+            full_outcome.subtitles_burned_in,
+            "字幕は確認用静止画と同じ絵として映像へ焼き込まれること"
+        );
+        assert!(
+            !full_args_joined.contains("mov_text"),
+            "焼き込んだ字幕と二重に表示される文字字幕トラックを入れないこと"
+        );
         let bytes = fs::read(&full_mp4).expect("read FullMix MP4");
         assert!(bytes.len() > 1024, "FullMix MP4 should be non-trivial");
         assert_eq!(&bytes[4..8], b"ftyp", "FullMix output must be valid MP4");
@@ -675,6 +687,7 @@ fn scenario_timeline_photo_video_collage_keyframes_effects_ducking_and_music_onl
                 fade_in_ms: 0,
                 fade_out_ms: 0,
                 muted: false,
+                fit_mode: None,
             },
             ClipPlacementMode::Append,
             "gui",
@@ -1026,6 +1039,7 @@ impl McpToolExecutorPort for CoreScenarioMcpExecutor<'_> {
                             fade_in_ms: 0,
                             fade_out_ms: 0,
                             muted: false,
+                            fit_mode: None,
                         },
                         ClipPlacementMode::Append,
                         "agent:mcp",
@@ -1337,6 +1351,7 @@ fn scenario_subtitle_burnin_dynamic_opacity_crop_keyframes_and_portrait_cover_fi
             fade_in_ms: 0,
             fade_out_ms: 0,
             muted: false,
+            fit_mode: None,
         },
         ClipPlacementMode::Append,
         "gui",
@@ -1510,6 +1525,7 @@ fn scenario_subtitle_burnin_dynamic_opacity_crop_keyframes_and_portrait_cover_fi
             fade_in_ms: 0,
             fade_out_ms: 0,
             muted: false,
+            fit_mode: None,
         },
         ClipPlacementMode::Append,
         "gui",
@@ -1599,6 +1615,7 @@ fn scenario_subtitle_burnin_dynamic_opacity_crop_keyframes_and_portrait_cover_fi
             fade_in_ms: 0,
             fade_out_ms: 0,
             muted: false,
+            fit_mode: None,
         },
         ClipPlacementMode::Append,
         "gui",

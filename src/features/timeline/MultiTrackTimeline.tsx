@@ -5,6 +5,7 @@ import {
   ChevronsLeft,
   Eye,
   EyeOff,
+  FolderOpen,
   Layers,
   Magnet,
   Maximize2,
@@ -14,10 +15,20 @@ import {
   Scissors,
   SlidersVertical,
   Trash2,
+  Ungroup,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
-import { type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
-import { formatTrackDisplayName } from "../../app/studioTypes";
+import {
+  type PointerEvent,
+  type MouseEvent as ReactMouseEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { formatTrackDisplayName, type ProjectAspectPresetId } from "../../app/studioTypes";
 import {
   computeDuckingGainAtMs,
   formatRulerLabel,
@@ -25,10 +36,30 @@ import {
 } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
+  SubtitleCueDto,
   TimelineClipDto_Serialize,
+  TimelineSnapshotDto_Serialize,
   TimelineTrackDto_Serialize,
 } from "../../generated/bindings";
 import { AudioMixerPanel, persistClipAudioMix } from "./AudioMixerPanel";
+import { CompoundSequenceBar } from "./CompoundSequenceBar";
+import {
+  type ActiveEditableContext,
+  compoundSequenceStoreActions,
+  createProjectSequencesState,
+  createSequenceFromTimelineSnapshot,
+  extractCompoundIdFromClip,
+  getActiveEditableContext,
+  getActiveSequence,
+  getCompoundSequenceState,
+  isCompoundProxyClip,
+  type ProjectSequencesState,
+  removeClipFromCompound,
+  type SequenceClipRef,
+  type SequencePresetId,
+  updateSequenceTracks,
+  useCompoundSequenceState,
+} from "./compoundSequenceStore";
 import {
   notifyShuttleStop,
   resolveClipAudioFade,
@@ -49,18 +80,24 @@ import {
 import {
   buildWaveformSvgGeometry,
   type ClipRef,
+  collectSubtitleSnapPoints,
   computeBatchMovePlan,
   computeCloseAllTrackGapsPlan,
   computeCloseGapPlan,
   computeFadeHandleDragMs,
   computeInOutRangeMetrics,
   computeRippleDeletePlan,
+  computeSubtitleCueMove,
+  computeSubtitleCueTrimLeft,
+  computeSubtitleCueTrimRight,
   detectAllTimelineGaps,
   detectTrackGaps,
   isClipInSelection,
+  MIN_SUBTITLE_CUE_DURATION_MS,
   pruneClipSelection,
   sampleAudioClipPeaks64,
   selectClipRangeOnTrack,
+  splitSubtitleCueAtTime,
   type TimelineGap,
   timelineEditingStoreActions,
   useTimelineEditingSession,
@@ -156,12 +193,188 @@ type ClipDragInteraction =
       currentStartMs: number;
       snapGuideMs: number | null;
       moved: boolean;
+    }
+  | {
+      kind: "subtitle-move";
+      trackId: string;
+      cue: SubtitleCueDto;
+      origStartMs: number;
+      origEndMs: number;
+      startClientX: number;
+      currentStartMs: number;
+      currentEndMs: number;
+      snapGuideMs: number | null;
+      moved: boolean;
+    }
+  | {
+      kind: "subtitle-trim-left";
+      trackId: string;
+      cue: SubtitleCueDto;
+      origStartMs: number;
+      origEndMs: number;
+      startClientX: number;
+      currentStartMs: number;
+      currentEndMs: number;
+      snapGuideMs: number | null;
+    }
+  | {
+      kind: "subtitle-trim-right";
+      trackId: string;
+      cue: SubtitleCueDto;
+      origStartMs: number;
+      origEndMs: number;
+      startClientX: number;
+      currentStartMs: number;
+      currentEndMs: number;
+      snapGuideMs: number | null;
     };
+
+export function mapSequencePresetToMonitorAspect(
+  presetId: SequencePresetId,
+): ProjectAspectPresetId {
+  if (presetId === "vertical_9_16") return "vertical_9_16";
+  if (presetId === "square_1_1") return "square_1_1";
+  return "landscape_16_9";
+}
+
+function syncPrimarySequenceWithStudioTimeline(
+  current: ProjectSequencesState,
+  studioTimeline: TimelineSnapshotDto_Serialize,
+): ProjectSequencesState | null {
+  const primarySeq = current.sequences[0];
+  if (
+    !primarySeq ||
+    current.activeSequenceId !== primarySeq.id ||
+    current.breadcrumbStack.length > 0 ||
+    Object.keys(primarySeq.compoundClips).length > 0
+  ) {
+    return null;
+  }
+  const rebuilt = createSequenceFromTimelineSnapshot(studioTimeline, {
+    id: primarySeq.id,
+    name: primarySeq.name,
+    presetId: primarySeq.presetId,
+  });
+  const updatedPrimary = {
+    ...rebuilt,
+    playheadMs: primarySeq.playheadMs,
+    reframeMeta: primarySeq.reframeMeta,
+    revision: Math.max(primarySeq.revision, studioTimeline.revision),
+  };
+  return {
+    ...current,
+    sequences: current.sequences.map((seq, idx) => (idx === 0 ? updatedPrimary : seq)),
+  };
+}
+
+function buildActiveTimelineSnapshot(
+  studioTimeline: TimelineSnapshotDto_Serialize,
+  context: ActiveEditableContext,
+): TimelineSnapshotDto_Serialize {
+  return {
+    ...studioTimeline,
+    width: context.sequence.width,
+    height: context.sequence.height,
+    fps: context.sequence.fps,
+    tracks: context.tracks,
+    totalDurationMs: context.totalDurationMs,
+  };
+}
+
+function applyTimelineClipMoveOnTracks(
+  tracks: TimelineTrackDto_Serialize[],
+  fromTrackId: string,
+  clipId: string,
+  toTrackId: string,
+  targetStartMs: number,
+): TimelineTrackDto_Serialize[] {
+  let movingClip: TimelineClipDto_Serialize | null = null;
+  const clampedStart = Math.max(0, Math.round(targetStartMs));
+  const stripped = tracks.map((track) => {
+    if (track.id !== fromTrackId) return track;
+    const found = track.clips.find((clip) => clip.id === clipId);
+    if (!found) return track;
+    movingClip = { ...found, startMs: clampedStart };
+    return {
+      ...track,
+      clips: track.clips.filter((clip) => clip.id !== clipId),
+    };
+  });
+  if (!movingClip) return tracks;
+  const placedClip = movingClip;
+  const targetExists = stripped.some((track) => track.id === toTrackId);
+  const resolvedTrackId = targetExists ? toTrackId : fromTrackId;
+  return stripped.map((track) => {
+    if (track.id !== resolvedTrackId) return track;
+    return {
+      ...track,
+      clips: [...track.clips, placedClip].sort((a, b) => a.startMs - b.startMs),
+    };
+  });
+}
+
+function applyTimelineClipTrimOnTracks(
+  tracks: TimelineTrackDto_Serialize[],
+  trackId: string,
+  clipId: string,
+  patch: { startMs?: number; durationMs?: number; sourceInMs?: number },
+): TimelineTrackDto_Serialize[] {
+  return tracks.map((track) => {
+    if (track.id !== trackId) return track;
+    return {
+      ...track,
+      clips: track.clips
+        .map((clip) => {
+          if (clip.id !== clipId) return clip;
+          return {
+            ...clip,
+            startMs:
+              patch.startMs !== undefined ? Math.max(0, Math.round(patch.startMs)) : clip.startMs,
+            durationMs:
+              patch.durationMs !== undefined
+                ? Math.max(100, Math.round(patch.durationMs))
+                : clip.durationMs,
+            sourceInMs:
+              patch.sourceInMs !== undefined
+                ? Math.max(0, Math.round(patch.sourceInMs))
+                : clip.sourceInMs,
+          };
+        })
+        .sort((a, b) => a.startMs - b.startMs),
+    };
+  });
+}
+
+function applySubtitleCueUpsertOnTracks(
+  tracks: TimelineTrackDto_Serialize[],
+  trackId: string,
+  cue: SubtitleCueDto,
+): TimelineTrackDto_Serialize[] {
+  return tracks.map((track) => {
+    if (track.id !== trackId) return track;
+    const exists = track.subtitleCues.some((item) => item.id === cue.id);
+    const nextCues = exists
+      ? track.subtitleCues.map((item) => (item.id === cue.id ? cue : item))
+      : [...track.subtitleCues, cue];
+    nextCues.sort((a, b) => a.startMs - b.startMs);
+    return {
+      ...track,
+      subtitleCues: nextCues,
+    };
+  });
+}
 
 function getTrackPalette(
   track: TimelineTrackDto_Serialize,
   clip?: TimelineClipDto_Serialize,
 ): TrackPalette {
+  if (clip && isCompoundProxyClip(clip)) {
+    return {
+      bg: "rgba(139, 92, 246, 0.24)",
+      bar: "#a78bfa",
+      selected: "#ddd6fe",
+    };
+  }
   if (track.kind === "video") {
     const ext = clip?.sourcePath.split(".").pop()?.toLowerCase() ?? "";
     const isPhoto =
@@ -214,10 +427,93 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
   const [dragState, setDragState] = useState<ClipDragInteraction | null>(null);
   const [rulerSnapGuideMs, setRulerSnapGuideMs] = useState<number | null>(null);
   const [mixerOpen, setMixerOpen] = useState(initialMixerOpen);
+  const [clipContextMenu, setClipContextMenu] = useState<{
+    trackId: string;
+    clipId: string;
+    clipName: string;
+    muted: boolean;
+    compoundId: string | null;
+    x: number;
+    y: number;
+  } | null>(null);
   const mixerState = useAudioMixerState();
   const proEdits = useProEditsState();
   const editingSession = useTimelineEditingSession();
-  const timeline = studio.timeline;
+  const compoundState = useCompoundSequenceState();
+  const lastSyncedTimelineRef = useRef<TimelineSnapshotDto_Serialize | null>(null);
+  const studioTimeline = studio.timeline;
+
+  useEffect(() => {
+    if (!studioTimeline) return;
+    const current = getCompoundSequenceState();
+    if (current.projectId !== studioTimeline.projectId) {
+      compoundSequenceStoreActions.initFromTimeline(studioTimeline);
+      lastSyncedTimelineRef.current = studioTimeline;
+      return;
+    }
+    if (lastSyncedTimelineRef.current === studioTimeline) {
+      return;
+    }
+    lastSyncedTimelineRef.current = studioTimeline;
+
+    const synced = syncPrimarySequenceWithStudioTimeline(current, studioTimeline);
+    if (synced) {
+      compoundSequenceStoreActions.hydrate(synced);
+    }
+  }, [studioTimeline]);
+
+  const isStoreAligned = Boolean(
+    studioTimeline && compoundState.projectId === studioTimeline.projectId,
+  );
+
+  const effectiveCompoundState = useMemo<ProjectSequencesState | null>(() => {
+    if (!studioTimeline) return null;
+    if (compoundState.projectId === studioTimeline.projectId) {
+      return compoundState;
+    }
+    return createProjectSequencesState({
+      projectId: studioTimeline.projectId,
+      initialTimeline: studioTimeline,
+    });
+  }, [compoundState, studioTimeline]);
+
+  const activeContext = useMemo<ActiveEditableContext | null>(
+    () => (effectiveCompoundState ? getActiveEditableContext(effectiveCompoundState) : null),
+    [effectiveCompoundState],
+  );
+
+  const primarySequenceId = effectiveCompoundState?.sequences[0]?.id ?? null;
+  const isOnPrimaryRootWithoutCompounds = Boolean(
+    activeContext &&
+      activeContext.depth === 0 &&
+      activeContext.sequence.id === primarySequenceId &&
+      Object.keys(activeContext.sequence.compoundClips).length === 0,
+  );
+  const hasPendingStudioTimelineSync = Boolean(
+    studioTimeline &&
+      lastSyncedTimelineRef.current !== null &&
+      lastSyncedTimelineRef.current !== studioTimeline,
+  );
+
+  const timeline = useMemo<TimelineSnapshotDto_Serialize | null>(() => {
+    if (!studioTimeline) return null;
+    if (!isStoreAligned || (isOnPrimaryRootWithoutCompounds && hasPendingStudioTimelineSync)) {
+      return studioTimeline;
+    }
+    return activeContext
+      ? buildActiveTimelineSnapshot(studioTimeline, activeContext)
+      : studioTimeline;
+  }, [
+    activeContext,
+    hasPendingStudioTimelineSync,
+    isOnPrimaryRootWithoutCompounds,
+    isStoreAligned,
+    studioTimeline,
+  ]);
+
+  const shouldRouteMutationsToStore = Boolean(
+    activeContext && isStoreAligned && !isOnPrimaryRootWithoutCompounds,
+  );
 
   const effectiveSelectedClips = useMemo<ClipRef[]>(() => {
     const pruned = pruneClipSelection(editingSession.selectedClips, timeline);
@@ -230,6 +526,257 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
     }
     return [];
   }, [editingSession.selectedClips, studio.selectedClipId, studio.selectedTrackId, timeline]);
+
+  const selectedCompoundClipId = useMemo<string | null>(() => {
+    if (!activeContext) return null;
+    const compounds = activeContext.sequence.compoundClips;
+    if (effectiveSelectedClips.length === 1) {
+      const onlyRef = effectiveSelectedClips[0];
+      if (compounds[onlyRef.clipId]) {
+        return onlyRef.clipId;
+      }
+      const track = timeline?.tracks.find((item) => item.id === onlyRef.trackId);
+      const clip = track?.clips.find((item) => item.id === onlyRef.clipId);
+      const extracted = clip ? extractCompoundIdFromClip(clip) : null;
+      if (extracted && compounds[extracted]) {
+        return extracted;
+      }
+    }
+    if (studio.selectedClipId && compounds[studio.selectedClipId]) {
+      return studio.selectedClipId;
+    }
+    return null;
+  }, [activeContext, effectiveSelectedClips, studio.selectedClipId, timeline]);
+
+  const ensureStoreSyncedForProject = (): ProjectSequencesState | null => {
+    if (!studioTimeline) return null;
+    const current = getCompoundSequenceState();
+    if (current.projectId !== studioTimeline.projectId) {
+      lastSyncedTimelineRef.current = studioTimeline;
+      return compoundSequenceStoreActions.initFromTimeline(studioTimeline);
+    }
+    if (lastSyncedTimelineRef.current !== studioTimeline) {
+      lastSyncedTimelineRef.current = studioTimeline;
+      const synced = syncPrimarySequenceWithStudioTimeline(current, studioTimeline);
+      if (synced) {
+        return compoundSequenceStoreActions.hydrate(synced);
+      }
+    }
+    return current;
+  };
+
+  const syncStudioToActiveSequence = (nextState: ProjectSequencesState) => {
+    const nextSeq = getActiveSequence(nextState);
+    studio.setMonitorAspectId(mapSequencePresetToMonitorAspect(nextSeq.presetId));
+    studio.setPlayheadMs(nextSeq.playheadMs);
+    timelineEditingStoreActions.clearClipSelection();
+    studio.clearClipSelection();
+  };
+
+  const handleSwitchSequence = (sequenceId: string) => {
+    const current = ensureStoreSyncedForProject();
+    if (!current) return;
+    compoundSequenceStoreActions.setSequencePlayhead(current.activeSequenceId, studio.playheadMs);
+    const nextState = compoundSequenceStoreActions.switchActiveSequence(sequenceId);
+    syncStudioToActiveSequence(nextState);
+  };
+
+  const handleCreateSequence = (presetId: SequencePresetId) => {
+    const current = ensureStoreSyncedForProject();
+    if (!current) return;
+    compoundSequenceStoreActions.setSequencePlayhead(current.activeSequenceId, studio.playheadMs);
+    compoundSequenceStoreActions.createSequence({ presetId });
+    syncStudioToActiveSequence(getCompoundSequenceState());
+  };
+
+  const handleDuplicateSequence = (sequenceId: string) => {
+    const current = ensureStoreSyncedForProject();
+    if (!current) return;
+    compoundSequenceStoreActions.setSequencePlayhead(current.activeSequenceId, studio.playheadMs);
+    compoundSequenceStoreActions.duplicateSequence(sequenceId);
+    syncStudioToActiveSequence(getCompoundSequenceState());
+  };
+
+  const handleRenameSequence = (sequenceId: string, nextName: string) => {
+    if (!ensureStoreSyncedForProject()) return;
+    compoundSequenceStoreActions.renameSequence(sequenceId, nextName);
+  };
+
+  const handleDeleteSequence = (sequenceId: string) => {
+    if (!ensureStoreSyncedForProject()) return;
+    const nextState = compoundSequenceStoreActions.deleteSequence(sequenceId);
+    syncStudioToActiveSequence(nextState);
+  };
+
+  const handleReframeToShort = (sourceSequenceId: string) => {
+    const current = ensureStoreSyncedForProject();
+    if (!current) return;
+    compoundSequenceStoreActions.setSequencePlayhead(current.activeSequenceId, studio.playheadMs);
+    const created = compoundSequenceStoreActions.reframeSequenceToVerticalShort(sourceSequenceId);
+    if (created) {
+      syncStudioToActiveSequence(getCompoundSequenceState());
+    }
+  };
+
+  const handleCreateCompoundClip = (selectedClips: readonly SequenceClipRef[]) => {
+    if (!ensureStoreSyncedForProject()) return;
+    const created = compoundSequenceStoreActions.nestClipsIntoCompound(selectedClips);
+    if (created) {
+      timelineEditingStoreActions.setSelectedClips([
+        { trackId: created.hostTrackId, clipId: created.id },
+      ]);
+      studio.selectClip(created.hostTrackId, created.id);
+    }
+  };
+
+  const handleOpenCompoundClip = (compoundId: string) => {
+    if (!ensureStoreSyncedForProject()) return;
+    compoundSequenceStoreActions.openCompoundClip(compoundId);
+    timelineEditingStoreActions.clearClipSelection();
+    studio.clearClipSelection();
+    studio.setPlayheadMs(0);
+  };
+
+  const handleDecomposeCompoundClip = (compoundId: string) => {
+    if (!ensureStoreSyncedForProject()) return;
+    const restored = compoundSequenceStoreActions.decomposeCompoundClip(compoundId);
+    if (restored.length > 0) {
+      timelineEditingStoreActions.setSelectedClips(restored);
+      studio.selectClip(restored[0].trackId, restored[0].clipId);
+    } else {
+      timelineEditingStoreActions.clearClipSelection();
+      studio.clearClipSelection();
+    }
+  };
+
+  const handleExitCompoundClip = () => {
+    const current = ensureStoreSyncedForProject();
+    if (!current) return;
+    const popped = current.breadcrumbStack[current.breadcrumbStack.length - 1];
+    compoundSequenceStoreActions.exitCompoundClip();
+    if (popped) {
+      timelineEditingStoreActions.setSelectedClips([
+        { trackId: popped.hostTrackId, clipId: popped.compoundId },
+      ]);
+      studio.selectClip(popped.hostTrackId, popped.compoundId);
+    } else {
+      timelineEditingStoreActions.clearClipSelection();
+      studio.clearClipSelection();
+    }
+  };
+
+  const handleExitToBreadcrumbDepth = (depth: number) => {
+    if (!ensureStoreSyncedForProject()) return;
+    compoundSequenceStoreActions.exitToBreadcrumbDepth(depth);
+    timelineEditingStoreActions.clearClipSelection();
+    studio.clearClipSelection();
+  };
+
+  const dispatchMoveClip = async (
+    fromTrackId: string,
+    clipId: string,
+    toTrackId: string,
+    targetStartMs: number,
+  ) => {
+    if (!shouldRouteMutationsToStore || !activeContext) {
+      await studio.moveTimelineClip(fromTrackId, clipId, toTrackId, targetStartMs);
+      return;
+    }
+    if (activeContext.currentCompound) {
+      compoundSequenceStoreActions.updateNestedClipInCompound(
+        activeContext.currentCompound.id,
+        fromTrackId,
+        clipId,
+        (clip) => ({ ...clip, startMs: Math.max(0, Math.round(targetStartMs)) }),
+      );
+      return;
+    }
+    if (activeContext.sequence.compoundClips[clipId]) {
+      compoundSequenceStoreActions.moveCompoundClipOnParent(clipId, targetStartMs, toTrackId);
+      return;
+    }
+    compoundSequenceStoreActions.hydrate(
+      updateSequenceTracks(getCompoundSequenceState(), activeContext.sequence.id, (tracks) =>
+        applyTimelineClipMoveOnTracks(tracks, fromTrackId, clipId, toTrackId, targetStartMs),
+      ),
+    );
+  };
+
+  const dispatchTrimClip = async (
+    trackId: string,
+    clipId: string,
+    patch: { startMs?: number; durationMs?: number; sourceInMs?: number },
+  ) => {
+    if (!shouldRouteMutationsToStore || !activeContext) {
+      await studio.trimTimelineClip(trackId, clipId, patch);
+      return;
+    }
+    if (activeContext.currentCompound) {
+      compoundSequenceStoreActions.updateNestedClipInCompound(
+        activeContext.currentCompound.id,
+        trackId,
+        clipId,
+        (clip) => ({
+          ...clip,
+          startMs:
+            patch.startMs !== undefined ? Math.max(0, Math.round(patch.startMs)) : clip.startMs,
+          durationMs:
+            patch.durationMs !== undefined
+              ? Math.max(100, Math.round(patch.durationMs))
+              : clip.durationMs,
+          sourceInMs:
+            patch.sourceInMs !== undefined
+              ? Math.max(0, Math.round(patch.sourceInMs))
+              : clip.sourceInMs,
+        }),
+      );
+      return;
+    }
+    compoundSequenceStoreActions.hydrate(
+      updateSequenceTracks(getCompoundSequenceState(), activeContext.sequence.id, (tracks) =>
+        applyTimelineClipTrimOnTracks(tracks, trackId, clipId, patch),
+      ),
+    );
+  };
+
+  const dispatchRemoveClip = async (trackId: string, clipId: string) => {
+    if (!shouldRouteMutationsToStore || !activeContext) {
+      await studio.removeTimelineClip(trackId, clipId);
+      return;
+    }
+    if (activeContext.currentCompound) {
+      compoundSequenceStoreActions.hydrate(
+        removeClipFromCompound(
+          getCompoundSequenceState(),
+          activeContext.currentCompound.id,
+          trackId,
+          clipId,
+        ),
+      );
+      return;
+    }
+    compoundSequenceStoreActions.hydrate(
+      updateSequenceTracks(getCompoundSequenceState(), activeContext.sequence.id, (tracks) =>
+        tracks.map((track) =>
+          track.id === trackId
+            ? { ...track, clips: track.clips.filter((clip) => clip.id !== clipId) }
+            : track,
+        ),
+      ),
+    );
+  };
+
+  const dispatchUpsertSubtitleCue = async (trackId: string, cue: SubtitleCueDto) => {
+    if (!shouldRouteMutationsToStore || !activeContext) {
+      await studio.upsertSubtitleCue(cue);
+      return;
+    }
+    compoundSequenceStoreActions.hydrate(
+      updateSequenceTracks(getCompoundSequenceState(), activeContext.sequence.id, (tracks) =>
+        applySubtitleCueUpsertOnTracks(tracks, trackId, cue),
+      ),
+    );
+  };
 
   const allTimelineGaps = useMemo<TimelineGap[]>(
     () => (timeline ? detectAllTimelineGaps(timeline) : []),
@@ -258,12 +805,7 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
       }
     }
     for (const step of steps) {
-      await studio.moveTimelineClip(
-        step.fromTrackId,
-        step.clipId,
-        step.toTrackId,
-        step.targetStartMs,
-      );
+      await dispatchMoveClip(step.fromTrackId, step.clipId, step.toTrackId, step.targetStartMs);
     }
     timelineEditingStoreActions.selectGap(null);
   };
@@ -277,15 +819,10 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
     if (effectiveSelectedClips.length === 0) return;
     const plan = computeRippleDeletePlan(timeline, effectiveSelectedClips);
     for (const rem of plan.removals) {
-      await studio.removeTimelineClip(rem.trackId, rem.clipId);
+      await dispatchRemoveClip(rem.trackId, rem.clipId);
     }
     for (const step of plan.shifts) {
-      await studio.moveTimelineClip(
-        step.fromTrackId,
-        step.clipId,
-        step.toTrackId,
-        step.targetStartMs,
-      );
+      await dispatchMoveClip(step.fromTrackId, step.clipId, step.toTrackId, step.targetStartMs);
     }
     timelineEditingStoreActions.clearClipSelection();
     studio.clearClipSelection();
@@ -294,8 +831,15 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
   const executeDeleteSelectedClips = async () => {
     if (effectiveSelectedClips.length > 1) {
       for (const ref of effectiveSelectedClips) {
-        await studio.removeTimelineClip(ref.trackId, ref.clipId);
+        await dispatchRemoveClip(ref.trackId, ref.clipId);
       }
+      timelineEditingStoreActions.clearClipSelection();
+      studio.clearClipSelection();
+      return;
+    }
+    if (shouldRouteMutationsToStore && effectiveSelectedClips.length === 1) {
+      const onlyRef = effectiveSelectedClips[0];
+      await dispatchRemoveClip(onlyRef.trackId, onlyRef.clipId);
       timelineEditingStoreActions.clearClipSelection();
       studio.clearClipSelection();
       return;
@@ -303,6 +847,79 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
     await studio.removeSelectedTimelineClip();
     timelineEditingStoreActions.clearClipSelection();
   };
+
+  const handleToggleClipMute = (
+    track: TimelineTrackDto_Serialize,
+    clip: TimelineClipDto_Serialize,
+  ) => {
+    if (!shouldRouteMutationsToStore || !activeContext) {
+      void studio.setClipMuted?.(track.id, clip.id, !clip.muted);
+      return;
+    }
+    if (activeContext.currentCompound) {
+      compoundSequenceStoreActions.updateNestedClipInCompound(
+        activeContext.currentCompound.id,
+        track.id,
+        clip.id,
+        (item) => ({ ...item, muted: !item.muted }),
+      );
+      return;
+    }
+    compoundSequenceStoreActions.hydrate(
+      updateSequenceTracks(getCompoundSequenceState(), activeContext.sequence.id, (tracks) =>
+        tracks.map((itemTrack) =>
+          itemTrack.id === track.id
+            ? {
+                ...itemTrack,
+                clips: itemTrack.clips.map((itemClip) =>
+                  itemClip.id === clip.id ? { ...itemClip, muted: !itemClip.muted } : itemClip,
+                ),
+              }
+            : itemTrack,
+        ),
+      ),
+    );
+  };
+
+  const handleClipContextMenu = (
+    e: ReactMouseEvent<HTMLButtonElement>,
+    track: TimelineTrackDto_Serialize,
+    clip: TimelineClipDto_Serialize,
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    studio.selectClip(track.id, clip.id);
+    const extractedCompoundId = extractCompoundIdFromClip(clip);
+    const resolvedCompoundId =
+      extractedCompoundId && activeContext?.sequence.compoundClips[extractedCompoundId]
+        ? extractedCompoundId
+        : null;
+    setClipContextMenu({
+      trackId: track.id,
+      clipId: clip.id,
+      clipName: clip.name,
+      muted: Boolean(clip.muted),
+      compoundId: resolvedCompoundId,
+      x: e.clientX,
+      y: e.clientY,
+    });
+  };
+
+  useEffect(() => {
+    if (!clipContextMenu) return;
+    const dismiss = () => setClipContextMenu(null);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setClipContextMenu(null);
+      }
+    };
+    window.addEventListener("pointerdown", dismiss);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", dismiss);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [clipContextMenu]);
 
   const shortcutHandlersRef = useRef({
     playheadMs: studio.playheadMs,
@@ -419,6 +1036,17 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
       proEdits.adjustmentClips,
       ignoreClipId,
     );
+
+  const subtitleSnapPointsMs = (ignoreCueId: string): number[] => {
+    const extraSnapPoints: number[] = [];
+    for (const marker of proEdits.markers) {
+      extraSnapPoints.push(marker.timeMs);
+    }
+    for (const adj of proEdits.adjustmentClips) {
+      extraSnapPoints.push(adj.startMs, adj.startMs + adj.durationMs);
+    }
+    return collectSubtitleSnapPoints(timeline, studio.playheadMs, extraSnapPoints, ignoreCueId);
+  };
 
   const applyMagneticSnap = (
     rawMs: number,
@@ -733,6 +1361,103 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
     });
   };
 
+  const executeSplitSubtitleCue = (
+    track: TimelineTrackDto_Serialize,
+    cue: SubtitleCueDto,
+    splitMs: number,
+  ): boolean => {
+    const existingIds = new Set(track.subtitleCues.map((item) => item.id));
+    const splitResult = splitSubtitleCueAtTime(cue, splitMs, {
+      minSegmentMs: MIN_SUBTITLE_CUE_DURATION_MS,
+      existingCueIds: existingIds,
+    });
+    if (!splitResult) return false;
+
+    void (async () => {
+      await dispatchUpsertSubtitleCue(track.id, splitResult.firstCue);
+      await dispatchUpsertSubtitleCue(track.id, splitResult.secondCue);
+      studio.setSelectedSubtitleCueId(splitResult.secondCue.id);
+    })();
+    return true;
+  };
+
+  const handleSubtitleBodyPointerDown = (
+    e: PointerEvent<HTMLButtonElement>,
+    track: TimelineTrackDto_Serialize,
+    cue: SubtitleCueDto,
+  ) => {
+    e.stopPropagation();
+
+    if (studio.timelineTool === "blade") {
+      const el = lanesRef.current;
+      if (el) {
+        const rect = el.getBoundingClientRect();
+        const offsetX = e.clientX - rect.left + el.scrollLeft;
+        const clickMs = Math.round((offsetX / pxPerSecond) * 1000);
+        if (executeSplitSubtitleCue(track, cue, clickMs)) {
+          return;
+        }
+      }
+    }
+
+    studio.setSelectedSubtitleCueId(cue.id);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDragState({
+      kind: "subtitle-move",
+      trackId: track.id,
+      cue,
+      origStartMs: cue.startMs,
+      origEndMs: cue.endMs,
+      startClientX: e.clientX,
+      currentStartMs: cue.startMs,
+      currentEndMs: cue.endMs,
+      snapGuideMs: null,
+      moved: false,
+    });
+  };
+
+  const handleSubtitleTrimLeftPointerDown = (
+    e: PointerEvent<HTMLButtonElement>,
+    track: TimelineTrackDto_Serialize,
+    cue: SubtitleCueDto,
+  ) => {
+    e.stopPropagation();
+    studio.setSelectedSubtitleCueId(cue.id);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDragState({
+      kind: "subtitle-trim-left",
+      trackId: track.id,
+      cue,
+      origStartMs: cue.startMs,
+      origEndMs: cue.endMs,
+      startClientX: e.clientX,
+      currentStartMs: cue.startMs,
+      currentEndMs: cue.endMs,
+      snapGuideMs: null,
+    });
+  };
+
+  const handleSubtitleTrimRightPointerDown = (
+    e: PointerEvent<HTMLButtonElement>,
+    track: TimelineTrackDto_Serialize,
+    cue: SubtitleCueDto,
+  ) => {
+    e.stopPropagation();
+    studio.setSelectedSubtitleCueId(cue.id);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDragState({
+      kind: "subtitle-trim-right",
+      trackId: track.id,
+      cue,
+      origStartMs: cue.startMs,
+      origEndMs: cue.endMs,
+      startClientX: e.clientX,
+      currentStartMs: cue.startMs,
+      currentEndMs: cue.endMs,
+      snapGuideMs: null,
+    });
+  };
+
   const handleClipPointerMove = (e: PointerEvent<HTMLButtonElement>) => {
     if (!dragState) return;
     const dx = e.clientX - dragState.startClientX;
@@ -850,6 +1575,64 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
         snapGuideMs: guideMs,
         moved,
       });
+      return;
+    }
+
+    if (dragState.kind === "subtitle-move") {
+      const moved = dragState.moved || Math.abs(dx) > 3;
+      const next = computeSubtitleCueMove({
+        origStartMs: dragState.origStartMs,
+        origEndMs: dragState.origEndMs,
+        deltaMs,
+        snapPointsMs: subtitleSnapPointsMs(dragState.cue.id),
+        snapEnabled: studio.snapEnabled,
+        snapThresholdMs: Math.max(120, pxToMs(10)),
+      });
+      setDragState({
+        ...dragState,
+        currentStartMs: next.startMs,
+        currentEndMs: next.endMs,
+        snapGuideMs: next.snapGuideMs,
+        moved,
+      });
+      return;
+    }
+
+    if (dragState.kind === "subtitle-trim-left") {
+      const next = computeSubtitleCueTrimLeft({
+        origStartMs: dragState.origStartMs,
+        origEndMs: dragState.origEndMs,
+        deltaMs,
+        minDurationMs: MIN_SUBTITLE_CUE_DURATION_MS,
+        snapPointsMs: subtitleSnapPointsMs(dragState.cue.id),
+        snapEnabled: studio.snapEnabled,
+        snapThresholdMs: Math.max(120, pxToMs(10)),
+      });
+      setDragState({
+        ...dragState,
+        currentStartMs: next.startMs,
+        currentEndMs: next.endMs,
+        snapGuideMs: next.snapGuideMs,
+      });
+      return;
+    }
+
+    if (dragState.kind === "subtitle-trim-right") {
+      const next = computeSubtitleCueTrimRight({
+        origStartMs: dragState.origStartMs,
+        origEndMs: dragState.origEndMs,
+        deltaMs,
+        minDurationMs: MIN_SUBTITLE_CUE_DURATION_MS,
+        snapPointsMs: subtitleSnapPointsMs(dragState.cue.id),
+        snapEnabled: studio.snapEnabled,
+        snapThresholdMs: Math.max(120, pxToMs(10)),
+      });
+      setDragState({
+        ...dragState,
+        currentStartMs: next.startMs,
+        currentEndMs: next.endMs,
+        snapGuideMs: next.snapGuideMs,
+      });
     }
   };
 
@@ -866,7 +1649,7 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
         const plan = computeBatchMovePlan(timeline, active.selectedClips, active.deltaMs);
         void (async () => {
           for (const step of plan.steps) {
-            await studio.moveTimelineClip(
+            await dispatchMoveClip(
               step.fromTrackId,
               step.clipId,
               step.toTrackId,
@@ -925,7 +1708,7 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
         active.moved &&
         (active.currentStartMs !== active.origStartMs || active.toTrackId !== active.fromTrackId)
       ) {
-        void studio.moveTimelineClip(
+        void dispatchMoveClip(
           active.fromTrackId,
           active.clipId,
           active.toTrackId,
@@ -940,7 +1723,7 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
         active.currentStartMs !== active.origStartMs ||
         active.currentDurationMs !== active.origDurationMs
       ) {
-        void studio.trimTimelineClip(active.trackId, active.clipId, {
+        void dispatchTrimClip(active.trackId, active.clipId, {
           startMs: active.currentStartMs,
           durationMs: active.currentDurationMs,
           sourceInMs: active.currentSourceInMs,
@@ -950,8 +1733,46 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
     }
 
     if (active.kind === "trim-right" && active.currentDurationMs !== active.origDurationMs) {
-      void studio.trimTimelineClip(active.trackId, active.clipId, {
+      void dispatchTrimClip(active.trackId, active.clipId, {
         durationMs: active.currentDurationMs,
+      });
+      return;
+    }
+
+    if (active.kind === "subtitle-move") {
+      if (!active.moved) {
+        studio.setPlayheadMs(active.origStartMs);
+        return;
+      }
+      if (
+        active.currentStartMs !== active.origStartMs ||
+        active.currentEndMs !== active.origEndMs
+      ) {
+        void dispatchUpsertSubtitleCue(active.trackId, {
+          ...active.cue,
+          startMs: active.currentStartMs,
+          endMs: active.currentEndMs,
+        });
+      }
+      return;
+    }
+
+    if (active.kind === "subtitle-trim-left") {
+      if (active.currentStartMs !== active.origStartMs) {
+        void dispatchUpsertSubtitleCue(active.trackId, {
+          ...active.cue,
+          startMs: active.currentStartMs,
+          endMs: active.currentEndMs,
+        });
+      }
+      return;
+    }
+
+    if (active.kind === "subtitle-trim-right" && active.currentEndMs !== active.origEndMs) {
+      void dispatchUpsertSubtitleCue(active.trackId, {
+        ...active.cue,
+        startMs: active.currentStartMs,
+        endMs: active.currentEndMs,
       });
     }
   };
@@ -966,7 +1787,7 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
     proEdits.adjustmentClips.length > 0 ||
     timeline.tracks.some((track) => track.clips.length > 0 || track.subtitleCues.length > 0);
 
-  const canSplitAtPlayhead = timeline.tracks.some(
+  const canSplitClipAtPlayhead = timeline.tracks.some(
     (track) =>
       track.kind !== "subtitle" &&
       track.clips.some(
@@ -975,11 +1796,84 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
       ),
   );
 
+  const splittableSubtitleAtPlayhead = (() => {
+    for (const track of timeline.tracks) {
+      if (track.kind !== "subtitle") continue;
+      if (studio.selectedSubtitleCueId) {
+        const selected = track.subtitleCues.find((cue) => cue.id === studio.selectedSubtitleCueId);
+        if (
+          selected &&
+          splitSubtitleCueAtTime(selected, studio.playheadMs, {
+            minSegmentMs: MIN_SUBTITLE_CUE_DURATION_MS,
+          }) !== null
+        ) {
+          return { track, cue: selected };
+        }
+      }
+    }
+    return null;
+  })();
+
+  const canSplitAtPlayhead = canSplitClipAtPlayhead || splittableSubtitleAtPlayhead !== null;
+
+  const handleSplitAtPlayheadClick = () => {
+    if (splittableSubtitleAtPlayhead && !studio.selectedClipId) {
+      executeSplitSubtitleCue(
+        splittableSubtitleAtPlayhead.track,
+        splittableSubtitleAtPlayhead.cue,
+        studio.playheadMs,
+      );
+      return;
+    }
+    if (canSplitClipAtPlayhead) {
+      void studio.splitClipAtPlayhead();
+      return;
+    }
+    if (splittableSubtitleAtPlayhead) {
+      executeSplitSubtitleCue(
+        splittableSubtitleAtPlayhead.track,
+        splittableSubtitleAtPlayhead.cue,
+        studio.playheadMs,
+      );
+    }
+  };
+
+  const activeDragSnapGuideMs =
+    dragState &&
+    (dragState.kind === "move" ||
+      dragState.kind === "batch-move" ||
+      dragState.kind === "adj-move" ||
+      dragState.kind === "subtitle-move" ||
+      dragState.kind === "subtitle-trim-left" ||
+      dragState.kind === "subtitle-trim-right")
+      ? dragState.snapGuideMs
+      : null;
+
   return (
     <section
       aria-label="マルチトラックタイムライン"
       className="flex min-h-[210px] flex-1 flex-col overflow-hidden border-t border-[var(--border-default)] bg-[var(--bg-panel)]"
     >
+      {/* Multi-Sequence Tabs & Compound Clip Breadcrumb Navigation Bar */}
+      {effectiveCompoundState && (
+        <CompoundSequenceBar
+          state={effectiveCompoundState}
+          selectedClips={effectiveSelectedClips}
+          selectedCompoundClipId={selectedCompoundClipId}
+          onSwitchSequence={handleSwitchSequence}
+          onCreateSequence={handleCreateSequence}
+          onDuplicateSequence={handleDuplicateSequence}
+          onRenameSequence={handleRenameSequence}
+          onDeleteSequence={handleDeleteSequence}
+          onReframeToShort={handleReframeToShort}
+          onCreateCompoundClip={handleCreateCompoundClip}
+          onOpenCompoundClip={handleOpenCompoundClip}
+          onDecomposeCompoundClip={handleDecomposeCompoundClip}
+          onExitCompoundClip={handleExitCompoundClip}
+          onExitToBreadcrumbDepth={handleExitToBreadcrumbDepth}
+        />
+      )}
+
       {/* Timeline Toolbar (28px) */}
       <div className="flex h-[28px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px]">
         <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
@@ -1016,8 +1910,8 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
           <button
             type="button"
             disabled={!canSplitAtPlayhead}
-            onClick={() => void studio.splitClipAtPlayhead()}
-            title="プレイヘッド位置でクリップを分割 (B / Cmd+B)"
+            onClick={handleSplitAtPlayheadClick}
+            title="プレイヘッド位置でクリップ・字幕を分割 (B / Cmd+B)"
             aria-label="プレイヘッドで分割"
             className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-40"
           >
@@ -1731,15 +2625,18 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
                               key={`${clip.id}-jl-bar`}
                               data-testid={`jl-cut-bar-${clip.id}`}
                               title={
-                                splitEdit.detached
+                                (splitEdit.detached
                                   ? `音声独立配置: ${formatRulerLabel(audioWin.startMs)} – ${formatRulerLabel(audioWin.endMs)}`
-                                  : `J/L カット: 先行 ${splitEdit.audioLeadInMs}ms / 残響 ${splitEdit.audioTrailOutMs}ms`
+                                  : `J/L カット: 先行 ${splitEdit.audioLeadInMs}ms / 残響 ${splitEdit.audioTrailOutMs}ms`) +
+                                (clip.muted ? "（クリップ消音により無音）" : "")
                               }
                               style={{
                                 left: `${msToPx(audioWin.startMs)}px`,
                                 width: `${Math.max(16, msToPx(audioWin.durationMs))}px`,
                               }}
-                              className="pointer-events-none absolute bottom-[1px] z-[15] flex h-[7px] items-center justify-between rounded-[1px] border border-[#4db6ac]/80 bg-[#1e4b47]/90 px-1 text-[7px] font-semibold text-[#9be7df] tabular-nums"
+                              className={`pointer-events-none absolute bottom-[1px] z-[15] flex h-[7px] items-center justify-between rounded-[1px] border border-[#4db6ac]/80 bg-[#1e4b47]/90 px-1 text-[7px] font-semibold text-[#9be7df] tabular-nums ${
+                                clip.muted ? "opacity-45 line-through" : ""
+                              }`}
                             >
                               <span>
                                 {splitEdit.detached
@@ -1774,6 +2671,9 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
                           (dragState !== null &&
                             dragState.kind !== "adj-move" &&
                             dragState.kind !== "batch-move" &&
+                            dragState.kind !== "subtitle-move" &&
+                            dragState.kind !== "subtitle-trim-left" &&
+                            dragState.kind !== "subtitle-trim-right" &&
                             dragState.clipId === clip.id);
                         const styledTransition = proEdits.styledTransitions[clip.id] ?? null;
                         const speedRamp = proEdits.speedRamps[clip.id] ?? null;
@@ -1864,10 +2764,19 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
                               )
                             : 0;
 
+                        const isClipMuted = Boolean(clip.muted);
+                        const compoundId = extractCompoundIdFromClip(clip);
+                        const compoundSpec =
+                          compoundId && activeContext
+                            ? (activeContext.sequence.compoundClips[compoundId] ?? null)
+                            : null;
+
                         return (
                           <div
                             key={clip.id}
                             data-clip-id={clip.id}
+                            data-compound-clip-id={compoundSpec ? compoundSpec.id : undefined}
+                            data-clip-muted={isClipMuted ? "true" : "false"}
                             data-multi-selected={
                               effectiveSelectedClips.length > 1 && isMultiSelected
                                 ? "true"
@@ -1877,7 +2786,11 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
                               left: `${leftPx}px`,
                               width: `${widthPx}px`,
                               backgroundColor: palette.bg,
-                              borderColor: isSelected ? palette.selected : "var(--border-default)",
+                              borderColor: isSelected
+                                ? palette.selected
+                                : isClipMuted
+                                  ? "rgba(248, 113, 113, 0.72)"
+                                  : "var(--border-default)",
                             }}
                             className={`group absolute bottom-[3px] top-[3px] overflow-hidden rounded-[2px] border text-left select-none ${
                               isDraggingThis
@@ -1890,10 +2803,24 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
                             {/* Main Clip Body Interactive Button */}
                             <button
                               type="button"
-                              aria-label={`${clip.name} (${formatRulerLabel(displayStartMs)})`}
+                              aria-label={`${clip.name} (${formatRulerLabel(displayStartMs)})${compoundSpec ? ` · 複合クリップ (${compoundSpec.containedClips.length} 件)` : ""}${isClipMuted ? " · 音声消音中" : ""}`}
+                              title={
+                                compoundSpec
+                                  ? `${clip.name} · 複合クリップ (${compoundSpec.containedClips.length} クリップ内包) · ダブルクリックで中身を編集`
+                                  : undefined
+                              }
                               onPointerDown={(e) => handleClipBodyPointerDown(e, track, clip)}
                               onPointerMove={handleClipPointerMove}
                               onPointerUp={handleClipPointerUp}
+                              onDoubleClick={
+                                compoundSpec
+                                  ? (e) => {
+                                      e.stopPropagation();
+                                      handleOpenCompoundClip(compoundSpec.id);
+                                    }
+                                  : undefined
+                              }
+                              onContextMenu={(e) => handleClipContextMenu(e, track, clip)}
                               className={`absolute inset-0 block h-full w-full border-0 bg-transparent p-0 text-left ${
                                 studio.timelineTool === "blade"
                                   ? "cursor-crosshair"
@@ -1944,12 +2871,64 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
                               />
                             )}
 
-                            {/* Clip Label + Pro Badges (Transition / Speed Ramp / J-L / FX) */}
-                            <div className="pointer-events-none relative z-10 flex items-center justify-between gap-1 px-2 pt-0.5">
-                              <span className="truncate text-[10px] font-medium text-[var(--text-primary)]">
-                                {clip.name}
+                            {/* Clip Label + Audio Mute Badge + Pro Badges (Transition / Speed Ramp / J-L / FX) */}
+                            <div
+                              className={`pointer-events-none relative z-20 flex items-center justify-between gap-1 pt-0.5 ${
+                                isAudio ? "px-3.5" : "px-2"
+                              }`}
+                            >
+                              <span className="flex min-w-0 items-center gap-1 truncate text-[10px] font-medium text-[var(--text-primary)]">
+                                {compoundSpec && (
+                                  <span
+                                    data-testid={`compound-clip-badge-${compoundSpec.id}`}
+                                    className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[#a78bfa]/70 bg-[#2e1065]/80 px-1 text-[8px] font-semibold text-[#ede9fe] tabular-nums"
+                                  >
+                                    <Layers className="h-2.5 w-2.5 text-[#c4b5fd]" />
+                                    <span>複合·{compoundSpec.containedClips.length}</span>
+                                  </span>
+                                )}
+                                <span className="truncate">{clip.name}</span>
                               </span>
                               <div className="flex shrink-0 items-center gap-0.5">
+                                <button
+                                  type="button"
+                                  data-testid={
+                                    isClipMuted
+                                      ? `clip-mute-badge-${clip.id}`
+                                      : `clip-mute-toggle-${clip.id}`
+                                  }
+                                  data-clip-mute-toggle={clip.id}
+                                  aria-pressed={isClipMuted}
+                                  aria-label={
+                                    isClipMuted
+                                      ? `${clip.name} の音声ミュートを解除`
+                                      : `${clip.name} の音声を消音`
+                                  }
+                                  title={
+                                    isClipMuted
+                                      ? "音声のみ消音中（映像は維持）· クリックで消音を解除"
+                                      : "クリックでクリップの音声のみを消音（映像は維持）"
+                                  }
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleToggleClipMute(track, clip);
+                                  }}
+                                  className={`pointer-events-auto relative z-30 flex h-[14px] items-center gap-0.5 rounded-[2px] px-1 text-[8px] font-semibold transition-opacity ${
+                                    isClipMuted
+                                      ? "border border-[#f87171]/85 bg-[#7f1d1d]/95 text-[#fee2e2] opacity-100 hover:bg-[#991b1b]"
+                                      : "border border-white/15 bg-[#141518]/75 text-[var(--text-secondary)] opacity-0 hover:border-white/40 hover:text-white group-hover:opacity-100 focus-visible:opacity-100"
+                                  }`}
+                                >
+                                  {isClipMuted ? (
+                                    <>
+                                      <VolumeX className="h-2.5 w-2.5 shrink-0" />
+                                      <span>消音</span>
+                                    </>
+                                  ) : (
+                                    <Volume2 className="h-2.5 w-2.5 shrink-0" />
+                                  )}
+                                </button>
                                 {styledTransition && (
                                   <span
                                     data-testid={`clip-transition-badge-${clip.id}`}
@@ -2029,10 +3008,13 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
                                 <svg
                                   data-testid={`audio-waveform-svg-${clip.id}`}
                                   data-waveform-points={waveformSvg.pointCount}
+                                  data-waveform-muted={isClipMuted ? "true" : "false"}
                                   viewBox="0 0 256 32"
                                   preserveAspectRatio="none"
                                   aria-hidden="true"
-                                  className="pointer-events-none absolute inset-x-0.5 bottom-0.5 top-3.5 h-[calc(100%-16px)] w-[calc(100%-4px)]"
+                                  className={`pointer-events-none absolute inset-x-0.5 bottom-0.5 top-3.5 h-[calc(100%-16px)] w-[calc(100%-4px)] transition-opacity ${
+                                    isClipMuted ? "opacity-30 saturate-0" : ""
+                                  }`}
                                 >
                                   <line
                                     x1="0"
@@ -2056,9 +3038,10 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
                                     data-testid={`audio-waveform-path-${clip.id}`}
                                     d={waveformSvg.mirrorPath}
                                     fill={palette.bar}
-                                    fillOpacity="0.68"
+                                    fillOpacity={isClipMuted ? "0.24" : "0.68"}
                                     stroke={palette.bar}
                                     strokeWidth="0.6"
+                                    strokeDasharray={isClipMuted ? "2 2" : undefined}
                                   />
                                   {waveformSvg.fadeInWidthPx > 0 && (
                                     <>
@@ -2165,40 +3148,124 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
                         );
                       })}
 
-                      {/* Subtitle Track Cues */}
+                      {/* Subtitle Track Cues (Direct Drag Move, Edge Trim & Blade Split) */}
                       {track.kind === "subtitle" &&
                         track.subtitleCues.map((cue) => {
                           const palette = getTrackPalette(track);
                           const isSelectedCue = studio.selectedSubtitleCueId === cue.id;
-                          const leftPx = msToPx(cue.startMs);
-                          const widthPx = Math.max(
-                            36,
-                            msToPx(Math.max(400, cue.endMs - cue.startMs)),
+                          const isDraggingCue =
+                            dragState !== null &&
+                            (dragState.kind === "subtitle-move" ||
+                              dragState.kind === "subtitle-trim-left" ||
+                              dragState.kind === "subtitle-trim-right") &&
+                            dragState.cue.id === cue.id;
+                          const displayStartMs = isDraggingCue
+                            ? dragState.currentStartMs
+                            : cue.startMs;
+                          const displayEndMs = isDraggingCue ? dragState.currentEndMs : cue.endMs;
+                          const displayDurationMs = Math.max(
+                            MIN_SUBTITLE_CUE_DURATION_MS,
+                            displayEndMs - displayStartMs,
                           );
+                          const leftPx = msToPx(displayStartMs);
+                          const widthPx = Math.max(24, msToPx(displayDurationMs));
+                          const durationSecLabel = `${(
+                            Math.max(0, displayEndMs - displayStartMs) / 1000
+                          ).toFixed(1)}s`;
+
                           return (
-                            <button
+                            <div
                               key={cue.id}
-                              type="button"
-                              onClick={() => {
-                                studio.setSelectedSubtitleCueId(cue.id);
-                                studio.setPlayheadMs(cue.startMs);
-                              }}
+                              data-testid={`subtitle-cue-${cue.id}`}
+                              data-subtitle-cue-id={cue.id}
+                              data-subtitle-start-ms={displayStartMs}
+                              data-subtitle-end-ms={displayEndMs}
                               style={{
                                 left: `${leftPx}px`,
                                 width: `${widthPx}px`,
                                 backgroundColor: palette.bg,
                                 borderColor: isSelectedCue ? palette.selected : palette.bar,
                               }}
-                              className="absolute bottom-[3px] top-[3px] overflow-hidden rounded-[2px] border px-1.5 text-left"
+                              className={`group absolute bottom-[3px] top-[3px] overflow-hidden rounded-[2px] border text-left select-none ${
+                                isDraggingCue
+                                  ? "z-30 shadow-lg ring-1 ring-[var(--accent-focus)]"
+                                  : isSelectedCue
+                                    ? "z-20"
+                                    : "z-10"
+                              }`}
                             >
+                              {/* Main Subtitle Body Interactive Button (Drag Move / Blade Split / Click Select) */}
+                              <button
+                                type="button"
+                                data-testid={`subtitle-cue-body-${cue.id}`}
+                                aria-label={`字幕「${cue.text}」 (${formatRulerLabel(displayStartMs)}–${formatRulerLabel(displayEndMs)})`}
+                                title={
+                                  studio.timelineTool === "blade"
+                                    ? `クリック位置で字幕を分割 · ${cue.text}`
+                                    : `ドラッグで字幕タイミングを移動 / クリックで選択 · ${formatRulerLabel(displayStartMs)}–${formatRulerLabel(displayEndMs)} (${durationSecLabel})`
+                                }
+                                onPointerDown={(e) => handleSubtitleBodyPointerDown(e, track, cue)}
+                                onPointerMove={handleClipPointerMove}
+                                onPointerUp={handleClipPointerUp}
+                                onClick={(e) => {
+                                  if (e.detail === 0) {
+                                    studio.setSelectedSubtitleCueId(cue.id);
+                                    studio.setPlayheadMs(cue.startMs);
+                                  }
+                                }}
+                                className={`absolute inset-0 block h-full w-full border-0 bg-transparent p-0 text-left ${
+                                  studio.timelineTool === "blade"
+                                    ? "cursor-crosshair"
+                                    : "cursor-grab active:cursor-grabbing"
+                                }`}
+                              />
+
+                              {/* Top 2px Subtitle Family Accent Bar */}
                               <span
-                                className="absolute inset-x-0 top-0 h-[2px]"
+                                className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
                                 style={{ backgroundColor: palette.bar }}
                               />
-                              <span className="block truncate text-[10px] font-medium text-[#f2e2c4]">
-                                {cue.text}
-                              </span>
-                            </button>
+
+                              {/* Left Edge Trim Handle */}
+                              <button
+                                type="button"
+                                data-testid={`subtitle-trim-left-${cue.id}`}
+                                aria-label={`字幕「${cue.text}」の左端をトリム`}
+                                onPointerDown={(e) =>
+                                  handleSubtitleTrimLeftPointerDown(e, track, cue)
+                                }
+                                onPointerMove={handleClipPointerMove}
+                                onPointerUp={handleClipPointerUp}
+                                title="左端ドラッグで字幕の開始時刻をトリム"
+                                className="absolute bottom-0 left-0 top-0 z-20 w-[7px] cursor-ew-resize border-0 bg-transparent p-0 hover:bg-white/25"
+                              />
+
+                              {/* Right Edge Trim Handle */}
+                              <button
+                                type="button"
+                                data-testid={`subtitle-trim-right-${cue.id}`}
+                                aria-label={`字幕「${cue.text}」の右端をトリム`}
+                                onPointerDown={(e) =>
+                                  handleSubtitleTrimRightPointerDown(e, track, cue)
+                                }
+                                onPointerMove={handleClipPointerMove}
+                                onPointerUp={handleClipPointerUp}
+                                title="右端ドラッグで字幕の終了時刻をトリム"
+                                className="absolute bottom-0 right-0 top-0 z-20 w-[7px] cursor-ew-resize border-0 bg-transparent p-0 hover:bg-white/25"
+                              />
+
+                              {/* Subtitle Text & Live Duration Label */}
+                              <div className="pointer-events-none relative z-10 flex h-full items-center justify-between gap-1 px-2 pt-[2px]">
+                                <span className="truncate text-[10px] font-medium text-[#f2e2c4]">
+                                  {cue.text}
+                                </span>
+                                {widthPx >= 72 && (
+                                  <span className="shrink-0 text-[8px] text-[#f2e2c4]/70 tabular-nums">
+                                    {durationSecLabel}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
                           );
                         })}
                     </div>
@@ -2215,22 +3282,10 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
                 )}
 
                 {/* Magnetic Snap Guide Line */}
-                {((dragState?.kind === "move" ||
-                  dragState?.kind === "batch-move" ||
-                  dragState?.kind === "adj-move") &&
-                  dragState.snapGuideMs !== null) ||
-                rulerSnapGuideMs !== null ? (
+                {activeDragSnapGuideMs !== null || rulerSnapGuideMs !== null ? (
                   <div
                     style={{
-                      left: `${msToPx(
-                        (dragState?.kind === "move" ||
-                        dragState?.kind === "batch-move" ||
-                        dragState?.kind === "adj-move"
-                          ? dragState.snapGuideMs
-                          : null) ??
-                          rulerSnapGuideMs ??
-                          0,
-                      )}px`,
+                      left: `${msToPx(activeDragSnapGuideMs ?? rulerSnapGuideMs ?? 0)}px`,
                     }}
                     className="pointer-events-none absolute bottom-0 top-0 z-20 w-[1px] bg-[var(--accent-focus)]"
                   />
@@ -2250,6 +3305,115 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
 
         {mixerOpen && <AudioMixerPanel studio={studio} compact={studio.density === "compact"} />}
       </div>
+
+      {/* Clip Context Menu (Quick Audio Mute / Delete) */}
+      {clipContextMenu && (
+        <div
+          role="menu"
+          data-testid="timeline-clip-context-menu"
+          aria-label={`${clipContextMenu.clipName} のクリップ操作`}
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{ left: `${clipContextMenu.x}px`, top: `${clipContextMenu.y}px` }}
+          className="fixed z-50 min-w-[216px] rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] py-1 text-[11px] shadow-xl"
+        >
+          <div className="truncate border-b border-[var(--border-subtle)] px-2.5 py-1 text-[10px] font-medium text-[var(--text-muted)]">
+            {clipContextMenu.clipName}
+          </div>
+          {clipContextMenu.compoundId && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="clip-context-open-compound"
+                onClick={() => {
+                  if (clipContextMenu.compoundId) {
+                    handleOpenCompoundClip(clipContextMenu.compoundId);
+                  }
+                  setClipContextMenu(null);
+                }}
+                className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[#ddd6fe] hover:bg-[var(--bg-hover)]"
+              >
+                <FolderOpen className="h-3.5 w-3.5 text-[#a78bfa]" />
+                <span>複合クリップの中身を開く</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="clip-context-decompose-compound"
+                onClick={() => {
+                  if (clipContextMenu.compoundId) {
+                    handleDecomposeCompoundClip(clipContextMenu.compoundId);
+                  }
+                  setClipContextMenu(null);
+                }}
+                className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[#fde68a] hover:bg-[var(--bg-hover)]"
+              >
+                <Ungroup className="h-3.5 w-3.5 text-[#fbbf24]" />
+                <span>複合クリップを展開（分解）</span>
+              </button>
+            </>
+          )}
+          {!clipContextMenu.compoundId && effectiveSelectedClips.length >= 2 && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="clip-context-nest-compound"
+              onClick={() => {
+                handleCreateCompoundClip(effectiveSelectedClips);
+                setClipContextMenu(null);
+              }}
+              className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[#ede9fe] hover:bg-[var(--bg-hover)]"
+            >
+              <Layers className="h-3.5 w-3.5 text-[#a78bfa]" />
+              <span>選択クリップを複合クリップ化 ({effectiveSelectedClips.length})</span>
+            </button>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="clip-context-mute-toggle"
+            onClick={() => {
+              const targetTrack = timeline.tracks.find((t) => t.id === clipContextMenu.trackId);
+              const targetClip = targetTrack?.clips.find((c) => c.id === clipContextMenu.clipId);
+              if (targetTrack && targetClip) {
+                handleToggleClipMute(targetTrack, targetClip);
+              } else {
+                void studio.setClipMuted?.(
+                  clipContextMenu.trackId,
+                  clipContextMenu.clipId,
+                  !clipContextMenu.muted,
+                );
+              }
+              setClipContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            {clipContextMenu.muted ? (
+              <>
+                <Volume2 className="h-3.5 w-3.5 text-[#34d399]" />
+                <span>クリップの消音を解除</span>
+              </>
+            ) : (
+              <>
+                <VolumeX className="h-3.5 w-3.5 text-[#f87171]" />
+                <span>クリップの音を消す（映像は維持）</span>
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              void dispatchRemoveClip(clipContextMenu.trackId, clipContextMenu.clipId);
+              setClipContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[#fca5a5] hover:bg-[var(--bg-hover)]"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>クリップを削除</span>
+          </button>
+        </div>
+      )}
     </section>
   );
 }

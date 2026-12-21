@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { renderTimelineFrameToCanvas } from "../app/canvasRenderer";
 import { createBrowserStudioClient } from "../app/studioClient";
 import type { StudioStateController } from "../app/useStudioState";
 import { ProgramMonitor } from "../features/timeline/ProgramMonitor";
@@ -684,5 +685,187 @@ describe("DaVinci 級モニター再生・リアルタイム音声ミキシン�
     expect(tauriHtml).toMatch(/<img[^>]*crossorigin="anonymous"/i);
     expect(tauriHtml).toContain("shitateya-media://localhost/timeline-frame/");
     expect(tauriHtml).toContain("LIVE FRAME");
+  });
+  it("シナリオ 5: AI エージェントが音だけ消音した動画クリップも、モニターと確認用静止画の描画対象に残る (Issue #60)", async () => {
+    resetAudioMixerState();
+    const client = createBrowserStudioClient();
+    const project = await client.createProject({
+      name: "Muted_Clip_Monitor_Scenario",
+      canvas: { width: 1080, height: 1920, fps: 30, backgroundHex: "#141518" },
+    });
+    const added = await client.addMediaAssets({
+      projectId: project.id,
+      paths: ["/media/clip_a_red_440.mp4"],
+    });
+    const placed = await client.appendMediaClips({
+      projectId: project.id,
+      trackId: "v1",
+      items: [{ assetId: added.addedAssets[0].id, durationMs: 3000 }],
+      placementMode: "append",
+    });
+    // AI エージェントが MCP の set_clip_audio_mix で muted: true を付けた状態（Rust 側の実データと同じ形）
+    const mutedTimeline = {
+      ...placed,
+      tracks: placed.tracks.map((track) =>
+        track.id === "v1"
+          ? { ...track, clips: track.clips.map((clip) => ({ ...clip, muted: true })) }
+          : track,
+      ),
+    };
+    const mutedClipId = mutedTimeline.tracks.find((t) => t.id === "v1")?.clips[0]?.id;
+    expect(mutedClipId).toBeTruthy();
+
+    const browserHtml = renderToStaticMarkup(
+      createElement(ProgramMonitor, {
+        studio: buildMonitorStudioStub(added.project, mutedTimeline, {
+          playheadMs: 1000,
+          isPlaying: false,
+        }),
+      }),
+    );
+    expect(browserHtml).not.toContain('data-monitor-state="gap"');
+    expect(browserHtml).not.toContain('data-testid="monitor-empty-state"');
+
+    const tauriHtml = renderToStaticMarkup(
+      createElement(ProgramMonitor, {
+        studio: buildMonitorStudioStub(added.project, mutedTimeline, {
+          clientMode: "tauri",
+          playheadMs: 1000,
+          isPlaying: false,
+        }),
+      }),
+    );
+    expect(tauriHtml).toContain("shitateya-media://localhost/timeline-frame/");
+    expect(tauriHtml).toContain("LIVE FRAME");
+
+    // ブラウザ版でも、消音クリップを置いたタイムラインの確認用静止画に、そのクリップが描画対象として入る
+    const mutedProject = await client.createProject({
+      name: "Muted_Clip_Still_Scenario",
+      canvas: { width: 1080, height: 1920, fps: 30, backgroundHex: "#141518" },
+    });
+    const sourceClip = placed.tracks.find((t) => t.id === "v1")?.clips[0];
+    expect(sourceClip).toBeTruthy();
+    const withMutedClip = await client.addTimelineClip({
+      projectId: mutedProject.id,
+      trackId: "v1",
+      clip: { ...(sourceClip as NonNullable<typeof sourceClip>), muted: true },
+    } as unknown as Parameters<typeof client.addTimelineClip>[0]);
+    const storedClip = withMutedClip.tracks.find((t) => t.id === "v1")?.clips[0];
+    expect(storedClip?.muted).toBe(true);
+    const still = await client.renderTimelineFrame({
+      projectId: mutedProject.id,
+      timeMs: 1000,
+      maxWidth: null,
+    });
+    expect(still.activeClipIds).toContain(storedClip?.id);
+
+    // ブラウザ版のモニター描画でも、空のプレイヘッド表示ではなくクリップが描かれる
+    const drawnTexts: string[] = [];
+    // 描画命令を受け流す 2D コンテキスト（グラデーション等の戻り値も同じく受け流す）
+    const inert: object = new Proxy(() => inert, {
+      get: () => inert,
+      apply: () => inert,
+      set: () => true,
+    });
+    const fakeCtx = new Proxy(
+      {},
+      {
+        get(_target, prop) {
+          if (prop === "fillText") return (text: string) => drawnTexts.push(text);
+          if (prop === "getImageData")
+            return () => ({ data: new Uint8ClampedArray(4), width: 1, height: 1 });
+          if (prop === "measureText") return () => ({ width: 0 });
+          return inert;
+        },
+        set: () => true,
+      },
+    );
+    const fakeCanvas = {
+      width: 1080,
+      height: 1920,
+      getContext: () => fakeCtx,
+    } as unknown as HTMLCanvasElement;
+    renderTimelineFrameToCanvas(fakeCanvas, withMutedClip, 1000, mutedProject, new Map(), null);
+    expect(drawnTexts).not.toContain("プレイヘッド位置に映像クリップがありません");
+  });
+
+  it("シナリオ 6: Tauri モードのモニターは字幕を画面側で重ねず、書き出しと同じコア描画フレームを 1 つだけ出す (Issue #62)", async () => {
+    const client = createBrowserStudioClient();
+    const project = await client.createProject({
+      name: "Subtitle_Monitor_Scenario",
+      canvas: { width: 1080, height: 1920, fps: 30, backgroundHex: "#000000" },
+    });
+    const added = await client.addMediaAssets({
+      projectId: project.id,
+      paths: ["/media/vertical_bg.mp4"],
+    });
+    await client.appendMediaClips({
+      projectId: project.id,
+      trackId: "v1",
+      items: [{ assetId: added.addedAssets[0].id, durationMs: 4000 }],
+      placementMode: "append",
+    });
+    const cueStyle = {
+      fontFamily: "Noto Serif CJK JP",
+      fontSize: 48,
+      colorHex: "#ffffff",
+      outlineColorHex: "#000000",
+      outlineWidth: 3,
+      backgroundHex: "#000000",
+      backgroundOpacity: 0.55,
+      position: "bottom" as const,
+      offsetX: 0,
+      offsetY: -0.05,
+      animation: "fade" as const,
+    };
+    await client.upsertSubtitleCue({
+      projectId: project.id,
+      trackId: "sub_1",
+      cue: { id: "s1", startMs: 0, endMs: 4000, text: "今夜の主役は、\nあなた。", style: cueStyle },
+    });
+    const timeline = await client.upsertSubtitleCue({
+      projectId: project.id,
+      trackId: "sub_1",
+      cue: { id: "s2", startMs: 5000, endMs: 7000, text: "映像の無い時間の字幕", style: cueStyle },
+    });
+
+    // 1. 映像と字幕が重なる時刻: コアが字幕まで描いた実フレームだけを出し、画面側の字幕は重ねない
+    const withVideoHtml = renderToStaticMarkup(
+      createElement(ProgramMonitor, {
+        studio: buildMonitorStudioStub(added.project, timeline, {
+          clientMode: "tauri",
+          playheadMs: 2000,
+          isPlaying: false,
+        }),
+      }),
+    );
+    expect(withVideoHtml).toContain("shitateya-media://localhost/timeline-frame/");
+    expect(withVideoHtml).not.toContain("今夜の主役は");
+
+    // 2. 映像の無い時刻でも、字幕があればコアの字幕入りフレームを取りに行く（字幕が消えない）
+    const subtitleOnlyHtml = renderToStaticMarkup(
+      createElement(ProgramMonitor, {
+        studio: buildMonitorStudioStub(added.project, timeline, {
+          clientMode: "tauri",
+          playheadMs: 6000,
+          isPlaying: false,
+        }),
+      }),
+    );
+    expect(subtitleOnlyHtml).toContain("shitateya-media://localhost/timeline-frame/");
+    expect(subtitleOnlyHtml).not.toContain("映像の無い時間の字幕");
+
+    // 3. 映像も字幕も無い時刻は、これまでどおりギャップ表示（フレームは取りに行かない）
+    const gapHtml = renderToStaticMarkup(
+      createElement(ProgramMonitor, {
+        studio: buildMonitorStudioStub(added.project, timeline, {
+          clientMode: "tauri",
+          playheadMs: 4500,
+          isPlaying: false,
+        }),
+      }),
+    );
+    expect(gapHtml).toContain('data-monitor-state="gap"');
+    expect(gapHtml).not.toContain("shitateya-media://localhost/timeline-frame/");
   });
 });

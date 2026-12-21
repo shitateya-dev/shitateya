@@ -37,3 +37,16 @@ pub trait ClockPort: Send + Sync {
 pub trait IdGeneratorPort: Send + Sync {
     fn next_id(&self, prefix: &str) -> String;
 }
+
+/// 素材ファイルの置き場所を調べ、複写する。
+pub trait AssetFileStorePort: Send + Sync {
+    /// 完全な場所に直す。実在すればシンボリックリンクをたどった実体の場所にする。
+    fn absolute_path(&self, path: &str) -> Result<String, ProjectError>;
+    fn is_file(&self, path: &str) -> bool;
+    fn file_size(&self, path: &str) -> Option<u64>;
+    fn same_content(&self, left: &str, right: &str) -> Result<bool, ProjectError>;
+    /// 途中で失敗しても複写先に中途半端なファイルを残さない。
+    fn copy_file(&self, from: &str, to: &str) -> Result<(), ProjectError>;
+    /// フォルダの下（下位のフォルダを含む）のファイルとその大きさ。
+    fn list_files(&self, dir: &str, limit: usize) -> Result<Vec<(String, u64)>, ProjectError>;
+}

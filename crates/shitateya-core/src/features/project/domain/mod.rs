@@ -1,3 +1,4 @@
+pub mod asset_links;
 pub mod layer_specs;
 pub mod retouch;
 

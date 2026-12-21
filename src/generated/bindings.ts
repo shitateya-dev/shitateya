@@ -91,6 +91,13 @@ export const commands = {
 	removeTimelineMarker: (input: RemoveTimelineMarkerInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_timeline_marker", { input }, options),
 	snapToNearestMarker: (input: SnapToNearestMarkerInput, options?: InvokeOptions) => __TAURI_INVOKE<SnapToNearestMarkerResultDto_Serialize>("snap_to_nearest_marker", { input }, options),
 	detectAudioBeatsToMarkers: (input: DetectAudioBeatsInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<DetectAudioBeatsResultDto_Serialize>("detect_audio_beats_to_markers", { input }, options),
+	listAudioDspPresets: (options?: InvokeOptions) => __TAURI_INVOKE<AudioDspPresetDto[]>("list_audio_dsp_presets", undefined, options),
+	evaluateAudioDspCurve: (input: EvaluateAudioDspCurveInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AudioDspCurveDto_Serialize>("evaluate_audio_dsp_curve", { input }, options),
+	processAudioDspFile: (input: ProcessAudioDspFileInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProcessAudioDspFileResultDto_Serialize>("process_audio_dsp_file", { input }, options),
+	measureAudioDspSpectrum: (input: MeasureAudioDspSpectrumInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AudioSpectrumAnalysisDto_Serialize>("measure_audio_dsp_spectrum", { input }, options),
+	inspectScene3dMeshFile: (input: InspectScene3DMeshFileInput, options?: InvokeOptions) => __TAURI_INVOKE<Scene3DMeshInfoDto_Serialize>("inspect_scene3d_mesh_file", { input }, options),
+	renderScene3dFramePng: (input: RenderScene3DFramePngInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<RenderScene3DFramePngResultDto>("render_scene3d_frame_png", { input }, options),
+	exportScene3dAnimationVideo: (input: ExportScene3DAnimationVideoInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ExportScene3DAnimationVideoResultDto>("export_scene3d_animation_video", { input }, options),
 };
 
 /* Types */
@@ -346,7 +353,59 @@ export type ApplyCropInput_Serialize = {
 	crop: CropRectDto | null,
 };
 
+export type AudioDspCurveDto = AudioDspCurveDto_Serialize | AudioDspCurveDto_Deserialize;
+
+export type AudioDspCurveDto_Deserialize = {
+	sampleRateHz: number,
+	points: FrequencyResponsePointDto[],
+	activeStageCount: number,
+	filterChain?: string | null,
+};
+
+export type AudioDspCurveDto_Serialize = {
+	sampleRateHz: number,
+	points: FrequencyResponsePointDto[],
+	activeStageCount: number,
+	filterChain: string | null,
+};
+
+export type AudioDspPresetDto = {
+	id: string,
+	slug: string,
+	name: string,
+	description: string,
+	chainJson: string,
+};
+
 export type AudioMixPresetDto = "full_mix" | "music_only" | "voice_only";
+
+export type AudioSpectrumAnalysisDto = AudioSpectrumAnalysisDto_Serialize | AudioSpectrumAnalysisDto_Deserialize;
+
+export type AudioSpectrumAnalysisDto_Deserialize = {
+	durationSec: number | null,
+	sampleRateHz: number,
+	channels: number,
+	rmsDb: number | null,
+	peakDb: number | null,
+	leftRmsDb?: number | null,
+	rightRmsDb?: number | null,
+	spectrumBands: SpectrumBandMeasurementDto[],
+	dominantFrequencyHz?: number | null,
+	eqResponseCurve?: FrequencyResponsePointDto[] | null,
+};
+
+export type AudioSpectrumAnalysisDto_Serialize = {
+	durationSec: number | null,
+	sampleRateHz: number,
+	channels: number,
+	rmsDb: number | null,
+	peakDb: number | null,
+	leftRmsDb: number | null,
+	rightRmsDb: number | null,
+	spectrumBands: SpectrumBandMeasurementDto[],
+	dominantFrequencyHz: number | null,
+	eqResponseCurve: FrequencyResponsePointDto[] | null,
+};
 
 export type AudioSplitEditDto = AudioSplitEditDto_Serialize | AudioSplitEditDto_Deserialize;
 
@@ -671,6 +730,18 @@ export type EffectSpecDto_Serialize = {
 	secondary: number | null,
 };
 
+export type EvaluateAudioDspCurveInput = EvaluateAudioDspCurveInput_Serialize | EvaluateAudioDspCurveInput_Deserialize;
+
+export type EvaluateAudioDspCurveInput_Deserialize = {
+	chainJson: string,
+	numPoints?: number | null,
+};
+
+export type EvaluateAudioDspCurveInput_Serialize = {
+	chainJson: string,
+	numPoints: number | null,
+};
+
 export type ExportImageInput = {
 	projectId: string,
 	outputPath: string,
@@ -700,6 +771,44 @@ export type ExportPsdResultDto = {
 	height: number,
 	layerCount: number,
 	byteSize: number,
+};
+
+export type ExportScene3DAnimationVideoInput = ExportScene3DAnimationVideoInput_Serialize | ExportScene3DAnimationVideoInput_Deserialize;
+
+export type ExportScene3DAnimationVideoInput_Deserialize = {
+	sceneJson: string,
+	startSecs?: number | null,
+	durationSecs: number | null,
+	fps: number,
+	outputPath: string,
+	format?: Scene3DVideoFormatDto | null,
+	width?: number | null,
+	height?: number | null,
+	supersample?: number | null,
+	backgroundImagePath?: string | null,
+};
+
+export type ExportScene3DAnimationVideoInput_Serialize = {
+	sceneJson: string,
+	startSecs: number | null,
+	durationSecs: number | null,
+	fps: number,
+	outputPath: string,
+	format: Scene3DVideoFormatDto | null,
+	width: number | null,
+	height: number | null,
+	supersample: number | null,
+	backgroundImagePath: string | null,
+};
+
+export type ExportScene3DAnimationVideoResultDto = {
+	outputPath: string,
+	frameCount: number,
+	fps: number,
+	durationSecs: number | null,
+	width: number,
+	height: number,
+	format: Scene3DVideoFormatDto,
 };
 
 export type ExportSubtitlesSrtInput = ExportSubtitlesSrtInput_Serialize | ExportSubtitlesSrtInput_Deserialize;
@@ -732,6 +841,11 @@ export type ExportVideoResultDto = {
 	ffmpegFilterSummary: string,
 };
 
+export type FrequencyResponsePointDto = {
+	frequencyHz: number | null,
+	magnitudeDb: number | null,
+};
+
 export type ImageExportFormatDto = "png" | "jpeg" | "webp";
 
 export type ImportPresetJsonInput = ImportPresetJsonInput_Serialize | ImportPresetJsonInput_Deserialize;
@@ -758,6 +872,10 @@ export type ImportSubtitlesSrtInput = {
 	trackId: string,
 	rawSrt: string,
 	replaceExisting: boolean,
+};
+
+export type InspectScene3DMeshFileInput = {
+	path: string,
 };
 
 export type KeyframePropertyDto = "pan_x" | "pan_y" | "zoom" | "rotation" | "opacity" | "crop_x" | "crop_y" | "crop_width" | "crop_height";
@@ -839,6 +957,22 @@ export type LayerTransformDto = {
 export type McpToolDescriptorDto = {
 	name: string,
 	description: string,
+};
+
+export type MeasureAudioDspSpectrumInput = MeasureAudioDspSpectrumInput_Serialize | MeasureAudioDspSpectrumInput_Deserialize;
+
+export type MeasureAudioDspSpectrumInput_Deserialize = {
+	inputPath: string,
+	startSec?: number | null,
+	endSec?: number | null,
+	previewChainJson?: string | null,
+};
+
+export type MeasureAudioDspSpectrumInput_Serialize = {
+	inputPath: string,
+	startSec: number | null,
+	endSec: number | null,
+	previewChainJson: string | null,
 };
 
 export type MediaAssetDto = MediaAssetDto_Serialize | MediaAssetDto_Deserialize;
@@ -1042,6 +1176,40 @@ export type PreviewMetaDto = {
 	byteSize: number,
 };
 
+export type ProcessAudioDspFileInput = ProcessAudioDspFileInput_Serialize | ProcessAudioDspFileInput_Deserialize;
+
+export type ProcessAudioDspFileInput_Deserialize = {
+	inputPath: string,
+	outputPath: string,
+	chainJson?: string | null,
+	presetSlug?: string | null,
+};
+
+export type ProcessAudioDspFileInput_Serialize = {
+	inputPath: string,
+	outputPath: string,
+	chainJson: string | null,
+	presetSlug: string | null,
+};
+
+export type ProcessAudioDspFileResultDto = ProcessAudioDspFileResultDto_Serialize | ProcessAudioDspFileResultDto_Deserialize;
+
+export type ProcessAudioDspFileResultDto_Deserialize = {
+	inputPath: string,
+	outputPath: string,
+	activeStageCount: number,
+	filterChain?: string | null,
+	metrics: AudioSpectrumAnalysisDto_Deserialize,
+};
+
+export type ProcessAudioDspFileResultDto_Serialize = {
+	inputPath: string,
+	outputPath: string,
+	activeStageCount: number,
+	filterChain: string | null,
+	metrics: AudioSpectrumAnalysisDto_Serialize,
+};
+
 export type ProjectSnapshotDto = ProjectSnapshotDto_Serialize | ProjectSnapshotDto_Deserialize;
 
 export type ProjectSnapshotDto_Deserialize = {
@@ -1166,6 +1334,36 @@ export type RenameLayerInput = {
 	newName: string,
 };
 
+export type RenderScene3DFramePngInput = RenderScene3DFramePngInput_Serialize | RenderScene3DFramePngInput_Deserialize;
+
+export type RenderScene3DFramePngInput_Deserialize = {
+	sceneJson: string,
+	timeSecs: number | null,
+	outputPath: string,
+	width?: number | null,
+	height?: number | null,
+	supersample?: number | null,
+	backgroundImagePath?: string | null,
+};
+
+export type RenderScene3DFramePngInput_Serialize = {
+	sceneJson: string,
+	timeSecs: number | null,
+	outputPath: string,
+	width: number | null,
+	height: number | null,
+	supersample: number | null,
+	backgroundImagePath: string | null,
+};
+
+export type RenderScene3DFramePngResultDto = {
+	outputPath: string,
+	width: number,
+	height: number,
+	opaquePixels: number,
+	timeSecs: number | null,
+};
+
 export type RenderTimelineFrameInput = RenderTimelineFrameInput_Serialize | RenderTimelineFrameInput_Deserialize;
 
 export type RenderTimelineFrameInput_Deserialize = {
@@ -1217,6 +1415,33 @@ export type SaveProjectInput = {
 	projectId: string,
 	path: string,
 };
+
+export type Scene3DBoundingBoxDto = {
+	min: Vec3Dto,
+	max: Vec3Dto,
+	size: Vec3Dto,
+	center: Vec3Dto,
+};
+
+export type Scene3DMeshInfoDto = Scene3DMeshInfoDto_Serialize | Scene3DMeshInfoDto_Deserialize;
+
+export type Scene3DMeshInfoDto_Deserialize = {
+	name: string,
+	path: string,
+	vertexCount: number,
+	triangleCount: number,
+	boundingBox?: Scene3DBoundingBoxDto | null,
+};
+
+export type Scene3DMeshInfoDto_Serialize = {
+	name: string,
+	path: string,
+	vertexCount: number,
+	triangleCount: number,
+	boundingBox: Scene3DBoundingBoxDto | null,
+};
+
+export type Scene3DVideoFormatDto = "mp4_h264" | "webm_vp9_alpha";
 
 export type SearchPresetsInput = SearchPresetsInput_Serialize | SearchPresetsInput_Deserialize;
 
@@ -1389,6 +1614,14 @@ export type SnapToNearestMarkerResultDto_Deserialize = {
 
 export type SnapToNearestMarkerResultDto_Serialize = {
 	snappedTimeMs: number | null,
+};
+
+export type SpectrumBandMeasurementDto = {
+	label: string,
+	lowHz: number | null,
+	highHz: number | null,
+	centerHz: number | null,
+	energyDb: number | null,
 };
 
 export type SpeedRampSegmentDto = {
@@ -1753,6 +1986,12 @@ export type UpsertSubtitleCueInput = {
 	projectId: string,
 	trackId: string,
 	cue: SubtitleCueDto,
+};
+
+export type Vec3Dto = {
+	x: number | null,
+	y: number | null,
+	z: number | null,
 };
 
 export type WorkspaceModeDto = "photo" | "timeline";

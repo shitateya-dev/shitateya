@@ -1,14 +1,22 @@
 import {
+  AlertTriangle,
   Check,
   ChevronsLeftRight,
+  Eye,
+  EyeOff,
   FilePlus2,
   FolderInput,
+  Grid2x2,
   ImagePlus,
   Layers,
   Maximize2,
   Minus,
   Plus,
+  RefreshCw,
   RotateCcw,
+  RotateCw,
+  Scissors,
+  Trash2,
   Upload,
   X,
 } from "lucide-react";
@@ -25,7 +33,10 @@ import {
 } from "react";
 import { type PhotoToolId, PROJECT_ASPECT_PRESETS } from "../../app/studioTypes";
 import type { StudioStateController } from "../../app/useStudioState";
+import type { LayerTransformDto } from "../../generated/bindings";
 import { convertPhotoHistogramDto } from "../inspector/RgbHistogram";
+import { SafeZoneOverlay, SafeZoneToolbar } from "../timeline/SafeZoneOverlay";
+import type { SafeZoneGuideModeId } from "../timeline/safeZoneGuides";
 import {
   type CropBox,
   type CropHandle,
@@ -34,25 +45,59 @@ import {
   setActiveDraftCrop,
   subscribeActiveDraftCrop,
 } from "./cropGeometry";
+import { type PhotoErrorDiagnostic, photoErrorCategoryLabel } from "./photoErrorDiagnostics";
 import {
   executeAddShapeLayer,
   executeAddTextLayer,
-  fetchTauriPhotoHistogram,
+  executeSetLayerTransform,
+  fetchTauriPhotoHistogramWithDiagnostic,
+  type PhotoDiagnosticsBackend,
+  probeTauriPhotoPreview,
+  retryTauriPhotoPreview,
 } from "./photoLayerCommands";
 import { renderPhotoProToCanvas } from "./photoProRenderer";
 import {
+  type CloneStampSource,
+  type CloneStampStrokeRecord,
+  computePointsBoundingBox,
   getPhotoProState,
   photoProActions,
+  type RulerGuideAxis,
+  resolveEffectiveLayerTransform,
   resolveEffectiveProject,
+  resolveProjectHslMixer,
+  resolveProjectLevels,
+  type SpotHealingPatchRecord,
   useEffectivePhotoTool,
   usePhotoProState,
   useSyncPendingLayerAttachment,
 } from "./photoProStore";
 import {
+  photoSafeZoneActions,
+  resolveEffectivePhotoSafeGuides,
+  usePhotoSafeZoneState,
+} from "./photoSafeZoneStore";
+import {
+  computeBrushCursorDiameterPx,
+  computeLayerBoundingBox,
+  computeLayerResizeTransform,
+  computeLayerRotationTransform,
+  estimateLayerBaseExtent,
+  executeClearSelection,
+  executeInvertSelection,
+  type ResizeHandleId,
+  resolvePhotoCanvasShortcut,
+  type SmartGuideLine,
+  setSelectionInverted,
+  snapLayerTranslationWithGuides,
+  useSelectionInverted,
+} from "./photoTransformHandles";
+import {
   type BrushStrokeRecord,
   computeSelectionFromDrag,
   createSampledColor,
 } from "./selectionGeometry";
+import { flattenVectorPenPath, polygonToSvgD, vectorPenPathToSvgD } from "./vectorPathMath";
 import {
   clampSplitRatio,
   clampViewportZoom,
@@ -70,6 +115,9 @@ export interface PhotoViewportProps {
   onDropImageFiles?: (files: File[]) => void | Promise<void>;
   onImportPsdFile?: (file: File) => void | Promise<void>;
   onRequestNewProject?: () => void;
+  previewDiagnostic?: PhotoErrorDiagnostic | null;
+  onRetryPreview?: () => void | Promise<void>;
+  previewBackend?: Pick<PhotoDiagnosticsBackend, "getPreviewMeta" | "getPhotoHistogram">;
 }
 
 const CROP_HANDLES: readonly {
@@ -127,6 +175,185 @@ const CROP_HANDLES: readonly {
   },
 ];
 
+const TRANSFORM_HANDLES: readonly {
+  id: ResizeHandleId;
+  label: string;
+  className: string;
+}[] = [
+  {
+    id: "nw",
+    label: "左上リサイズハンドル (Shift で縦横比固定)",
+    className: "-left-1.5 -top-1.5 h-2.5 w-2.5 cursor-nwse-resize",
+  },
+  {
+    id: "n",
+    label: "上辺リサイズハンドル",
+    className: "-top-1.5 left-1/2 h-2.5 w-2.5 -translate-x-1/2 cursor-ns-resize",
+  },
+  {
+    id: "ne",
+    label: "右上リサイズハンドル (Shift で縦横比固定)",
+    className: "-right-1.5 -top-1.5 h-2.5 w-2.5 cursor-nesw-resize",
+  },
+  {
+    id: "e",
+    label: "右辺リサイズハンドル",
+    className: "-right-1.5 top-1/2 h-2.5 w-2.5 -translate-y-1/2 cursor-ew-resize",
+  },
+  {
+    id: "se",
+    label: "右下リサイズハンドル (Shift で縦横比固定)",
+    className: "-bottom-1.5 -right-1.5 h-2.5 w-2.5 cursor-nwse-resize",
+  },
+  {
+    id: "s",
+    label: "下辺リサイズハンドル",
+    className: "-bottom-1.5 left-1/2 h-2.5 w-2.5 -translate-x-1/2 cursor-ns-resize",
+  },
+  {
+    id: "sw",
+    label: "左下リサイズハンドル (Shift で縦横比固定)",
+    className: "-bottom-1.5 -left-1.5 h-2.5 w-2.5 cursor-nesw-resize",
+  },
+  {
+    id: "w",
+    label: "左辺リサイズハンドル",
+    className: "-left-1.5 top-1/2 h-2.5 w-2.5 -translate-y-1/2 cursor-ew-resize",
+  },
+];
+
+export const RULER_THICKNESS_PX = 18;
+
+const NICE_RULER_MAJOR_STEPS = [
+  5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000, 10000,
+] as const;
+
+export interface RulerTickMark {
+  docPx: number;
+  screenPx: number;
+  major: boolean;
+  label?: string;
+}
+
+export interface RulerMetricsInput {
+  rulerLengthPx: number;
+  originInRulerPx: number;
+  scalePxPerDoc: number;
+}
+
+export function computeRulerOriginPx(
+  containerLengthPx: number,
+  stageDisplayLengthPx: number,
+  panOffsetPx: number,
+  rulerThicknessPx = RULER_THICKNESS_PX,
+): number {
+  return (containerLengthPx - stageDisplayLengthPx) / 2 + panOffsetPx - rulerThicknessPx;
+}
+
+export function computeRulerTicks(input: RulerMetricsInput): RulerTickMark[] {
+  const { rulerLengthPx, originInRulerPx, scalePxPerDoc } = input;
+  if (
+    !Number.isFinite(rulerLengthPx) ||
+    !Number.isFinite(originInRulerPx) ||
+    !Number.isFinite(scalePxPerDoc) ||
+    rulerLengthPx <= 0 ||
+    scalePxPerDoc <= 0
+  ) {
+    return [];
+  }
+
+  let majorStep: number = NICE_RULER_MAJOR_STEPS[NICE_RULER_MAJOR_STEPS.length - 1];
+  for (const candidate of NICE_RULER_MAJOR_STEPS) {
+    if (candidate * scalePxPerDoc >= 64) {
+      majorStep = candidate;
+      break;
+    }
+  }
+
+  let subdivisions = majorStep % 4 === 0 && majorStep < 100 ? 4 : 5;
+  while (subdivisions > 1 && (majorStep / subdivisions) * scalePxPerDoc < 8) {
+    subdivisions = subdivisions === 5 ? 2 : 1;
+  }
+  const minorStep = majorStep / subdivisions;
+
+  const minDoc = (0 - originInRulerPx) / scalePxPerDoc;
+  const maxDoc = (rulerLengthPx - originInRulerPx) / scalePxPerDoc;
+  const startIndex = Math.floor(minDoc / minorStep);
+  const endIndex = Math.ceil(maxDoc / minorStep);
+  const ticks: RulerTickMark[] = [];
+  const maxCount = 500;
+
+  for (let idx = startIndex; idx <= endIndex && ticks.length < maxCount; idx += 1) {
+    const docPx = idx * minorStep;
+    const screenPx = originInRulerPx + docPx * scalePxPerDoc;
+    if (screenPx < -2 || screenPx > rulerLengthPx + 2) continue;
+    const roundedDoc = Math.round(docPx);
+    const major = ((idx % subdivisions) + subdivisions) % subdivisions === 0;
+    ticks.push({
+      docPx: roundedDoc,
+      screenPx,
+      major,
+      ...(major ? { label: String(roundedDoc) } : {}),
+    });
+  }
+
+  return ticks;
+}
+
+export function clientCoordToGuideDocPx(
+  clientCoord: number,
+  stageStartClient: number,
+  stageDisplayLength: number,
+  docLength: number,
+): number {
+  const safeDisplay = Math.max(1, stageDisplayLength);
+  const ratio = (clientCoord - stageStartClient) / safeDisplay;
+  return Math.round(ratio * docLength);
+}
+
+export function isPointerOverRulerTrack(
+  clientCoord: number,
+  containerStartClient: number,
+  rulerThicknessPx = RULER_THICKNESS_PX,
+): boolean {
+  return clientCoord <= containerStartClient + rulerThicknessPx;
+}
+
+export function isPointNearPathOrigin(
+  point: Point2D,
+  origin: Point2D,
+  effectiveScale: number,
+  snapScreenPx = 12,
+): boolean {
+  const thresholdDocPx = Math.max(8, snapScreenPx / Math.max(0.1, effectiveScale));
+  return Math.hypot(point.x - origin.x, point.y - origin.y) <= thresholdDocPx;
+}
+
+export function computeFloatingPathBarPosition(
+  bounds: { x: number; y: number; width: number; height: number },
+  canvasWidth: number,
+  canvasHeight: number,
+): { leftPct: number; topPct: number; placement: "below" | "above" } {
+  const safeW = Math.max(1, canvasWidth);
+  const safeH = Math.max(1, canvasHeight);
+  const centerXRatio = (bounds.x + bounds.width / 2) / safeW;
+  const bottomRatio = (bounds.y + bounds.height) / safeH;
+  const topRatio = bounds.y / safeH;
+  const leftPct = Math.max(12, Math.min(88, centerXRatio * 100));
+  if (bottomRatio <= 0.84) {
+    return {
+      leftPct,
+      topPct: Math.max(10, Math.min(92, bottomRatio * 100 + 2)),
+      placement: "below",
+    };
+  }
+  return {
+    leftPct,
+    topPct: Math.max(8, Math.min(88, topRatio * 100 - 2)),
+    placement: "above",
+  };
+}
+
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
@@ -138,8 +365,12 @@ export function PhotoViewport({
   onDropImageFiles,
   onImportPsdFile,
   onRequestNewProject,
+  previewDiagnostic,
+  onRetryPreview,
+  previewBackend,
 }: PhotoViewportProps) {
   const proState = usePhotoProState();
+  const safeZoneState = usePhotoSafeZoneState();
   const { activeTool, selectTool } = useEffectivePhotoTool(studio);
   useSyncPendingLayerAttachment(studio.project);
 
@@ -161,7 +392,28 @@ export function PhotoViewport({
   const [containerSize, setContainerSize] = useState({ width: 960, height: 600 });
   const [draftCrop, setDraftCrop] = useState<CropBox | null>(null);
   const [activeStroke, setActiveStroke] = useState<BrushStrokeRecord | null>(null);
+  const [activeHealingPatch, setActiveHealingPatch] = useState<SpotHealingPatchRecord | null>(null);
+  const [activeCloneStroke, setActiveCloneStroke] = useState<CloneStampStrokeRecord | null>(null);
+  const [activeCloneSourcePreview, setActiveCloneSourcePreview] = useState<CloneStampSource | null>(
+    null,
+  );
+  const [cloneHintHud, setCloneHintHud] = useState<string | null>(null);
+  const cloneHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [draggingGuide, setDraggingGuide] = useState<{
+    id: string | null;
+    axis: RulerGuideAxis;
+    positionPx: number;
+    overRuler: boolean;
+  } | null>(null);
   const [tauriPreviewImage, setTauriPreviewImage] = useState<HTMLImageElement | null>(null);
+  const [retryingPreview, setRetryingPreview] = useState(false);
+  const [draftTransform, setDraftTransform] = useState<LayerTransformDto | null>(null);
+  const [activeSmartGuides, setActiveSmartGuides] = useState<SmartGuideLine[]>([]);
+  const [transformHudText, setTransformHudText] = useState<string | null>(null);
+  const [brushCursorPos, setBrushCursorPos] = useState<Point2D | null>(null);
+  const [pathCursorDoc, setPathCursorDoc] = useState<Point2D | null>(null);
+  const [brushRadiusHudPx, setBrushRadiusHudPx] = useState<number | null>(null);
+  const brushHudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const lastSyncedStudioZoomRef = useRef<number>(studio.zoom);
   const lastSyncedFitModeRef = useRef<boolean>(studio.fitMode);
@@ -184,9 +436,110 @@ export function PhotoViewport({
   const projectId = project?.id ?? null;
   const projectRevision = project?.revision ?? 0;
   const projectPreviewUri = project?.previewUri ?? null;
+  const effectivePreviewUri = useMemo(() => {
+    if (!projectPreviewUri) return null;
+    if (proState.previewReloadNonce <= 0) return projectPreviewUri;
+    const separator = projectPreviewUri.includes("?") ? "&" : "?";
+    return `${projectPreviewUri}${separator}reload=${proState.previewReloadNonce}`;
+  }, [projectPreviewUri, proState.previewReloadNonce]);
+  const activePreviewDiagnostic =
+    previewDiagnostic !== undefined ? previewDiagnostic : proState.previewDiagnostic;
   const hasProject = Boolean(project);
   const hasLayers = (project?.layers.length ?? 0) > 0;
   const setHistogram = studio.setHistogram;
+  const isSelectionInverted = useSelectionInverted(Boolean(proState.selection));
+
+  const effectiveActiveSafeGuides = useMemo(
+    () => resolveEffectivePhotoSafeGuides(safeZoneState, studio.showSafeGuides),
+    [safeZoneState, studio.showSafeGuides],
+  );
+  const hasActiveSafeGuides = effectiveActiveSafeGuides.length > 0;
+  const isSafeZoneVisible =
+    hasActiveSafeGuides && (safeZoneState.activeGuides.length > 0 ? safeZoneState.visible : true);
+
+  const prevShowSafeGuidesRef = useRef<boolean>(studio.showSafeGuides);
+  useEffect(() => {
+    const prev = prevShowSafeGuidesRef.current;
+    prevShowSafeGuidesRef.current = studio.showSafeGuides;
+    if (prev === studio.showSafeGuides) return;
+    if (safeZoneState.activeGuides.length === 0) return;
+    if (!studio.showSafeGuides && safeZoneState.visible) {
+      photoSafeZoneActions.setVisible(false);
+    } else if (studio.showSafeGuides && !safeZoneState.visible) {
+      photoSafeZoneActions.setVisible(true);
+    }
+  }, [safeZoneState.activeGuides.length, safeZoneState.visible, studio.showSafeGuides]);
+
+  const handleToggleSafeZoneToolbar = useCallback(() => {
+    photoSafeZoneActions.toggleToolbar();
+  }, []);
+
+  const handleToggleSafeZoneVisibility = useCallback(() => {
+    if (safeZoneState.activeGuides.length === 0 && studio.showSafeGuides) {
+      studio.setShowSafeGuides(false);
+      return;
+    }
+    const next = photoSafeZoneActions.toggleVisible();
+    studio.setShowSafeGuides(next.visible && next.activeGuides.length > 0);
+  }, [safeZoneState.activeGuides.length, studio]);
+
+  const handleToggleSafeZoneGuide = useCallback(
+    (guideId: SafeZoneGuideModeId) => {
+      const next = photoSafeZoneActions.toggleGuide(guideId, effectiveActiveSafeGuides);
+      studio.setShowSafeGuides(next.visible && next.activeGuides.length > 0);
+    },
+    [effectiveActiveSafeGuides, studio],
+  );
+
+  const handleSafeZoneOpacityChange = useCallback((nextOpacity: number) => {
+    photoSafeZoneActions.setOpacity(nextOpacity);
+  }, []);
+
+  const handleClearSafeZoneGuides = useCallback(() => {
+    photoSafeZoneActions.clearAllGuides();
+    studio.setShowSafeGuides(false);
+  }, [studio]);
+
+  const handleRetryPreview = useCallback(async () => {
+    if (retryingPreview) return;
+    setRetryingPreview(true);
+    try {
+      if (onRetryPreview) {
+        await onRetryPreview();
+        return;
+      }
+      if (studio.clientMode === "tauri" && projectId) {
+        const result = await retryTauriPhotoPreview(projectId, previewBackend);
+        if (result.ok) {
+          lastHistogramKeyRef.current = null;
+        }
+        return;
+      }
+      photoProActions.requestPreviewReload();
+    } finally {
+      setRetryingPreview(false);
+    }
+  }, [onRetryPreview, previewBackend, projectId, retryingPreview, studio.clientMode]);
+
+  const selectedLayer = useMemo(() => {
+    if (!project || project.layers.length === 0) return null;
+    if (studio.selectedLayerId) {
+      const found = project.layers.find((layer) => layer.id === studio.selectedLayerId);
+      if (found) return found;
+    }
+    return project.layers[project.layers.length - 1] ?? null;
+  }, [project, studio.selectedLayerId]);
+
+  const canvasWidth = project?.canvas.width ?? 1920;
+  const canvasHeight = project?.canvas.height ?? 1080;
+  const activeLevels = useMemo(
+    () => resolveProjectLevels(proState, projectId),
+    [proState, projectId],
+  );
+  const activeHslMixer = useMemo(
+    () => resolveProjectHslMixer(proState, projectId),
+    [proState, projectId],
+  );
 
   const applyViewportZoom = useCallback(
     (nextZoom: number, nextPan?: Point2D) => {
@@ -360,6 +713,118 @@ export function PhotoViewport({
     selectTool("select");
   }, [selectTool]);
 
+  // Direct Photo canvas shortcuts: [ / ] brush radius, Cmd/Ctrl+D deselect, Cmd/Ctrl+Shift+I invert
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (studio.workspace !== "photo") return;
+      if (isEditableElement(e.target)) return;
+
+      const action = resolvePhotoCanvasShortcut(e, getPhotoProState().brushRadiusPx);
+      if (!action) return;
+
+      e.preventDefault();
+      if (action.type === "brush_decrease" || action.type === "brush_increase") {
+        photoProActions.setBrushSettings({ radiusPx: action.radiusPx });
+        setBrushRadiusHudPx(action.radiusPx);
+        if (brushHudTimerRef.current) {
+          clearTimeout(brushHudTimerRef.current);
+        }
+        brushHudTimerRef.current = setTimeout(() => {
+          setBrushRadiusHudPx(null);
+        }, 900);
+      } else if (action.type === "selection_clear") {
+        void executeClearSelection(studio);
+      } else if (action.type === "selection_invert") {
+        void executeInvertSelection(studio, canvasWidth, canvasHeight);
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (brushHudTimerRef.current) {
+        clearTimeout(brushHudTimerRef.current);
+      }
+    };
+  }, [studio, canvasWidth, canvasHeight]);
+
+  // Clear floating brush cursor / path preview cursor when leaving relevant tools
+  useEffect(() => {
+    if (
+      activeTool !== "brush" &&
+      activeTool !== "mask" &&
+      activeTool !== "healing" &&
+      activeTool !== "clone"
+    ) {
+      setBrushCursorPos(null);
+    }
+    if (activeTool !== "pen" && activeTool !== "polygonal_lasso") {
+      setPathCursorDoc(null);
+    }
+  }, [activeTool]);
+
+  // Enter / Escape / Backspace shortcuts for Pen & Lasso interactive drawing
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const isVectorOrLassoTool =
+      activeTool === "pen" || activeTool === "lasso" || activeTool === "polygonal_lasso";
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (studio.workspace !== "photo") return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isEditableElement(e.target)) return;
+      const current = getPhotoProState();
+
+      if (e.key === "Escape") {
+        if (current.draftPenPath || current.draftLasso) {
+          e.preventDefault();
+          photoProActions.cancelDraftPath();
+          return;
+        }
+        if (isVectorOrLassoTool && (current.committedPenPath || current.committedLasso)) {
+          e.preventDefault();
+          photoProActions.clearVectorPaths();
+          return;
+        }
+        return;
+      }
+
+      if (!isVectorOrLassoTool) return;
+
+      if (e.key === "Enter") {
+        if (current.draftPenPath) {
+          e.preventDefault();
+          photoProActions.commitPenPath();
+        } else if (current.draftLasso?.mode === "polygonal") {
+          e.preventDefault();
+          photoProActions.commitPolygonalLasso();
+        } else if (current.committedPenPath || current.committedLasso) {
+          e.preventDefault();
+          photoProActions.convertCommittedPathToSelectionMask(canvasWidth, canvasHeight);
+        }
+      } else if (e.key === "Backspace" || e.key === "Delete") {
+        if (activeTool === "pen" && current.draftPenPath) {
+          e.preventDefault();
+          photoProActions.removeLastPenAnchor();
+        } else if (activeTool === "polygonal_lasso" && current.draftLasso?.mode === "polygonal") {
+          e.preventDefault();
+          photoProActions.removeLastLassoVertex();
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeTool, canvasWidth, canvasHeight, studio.workspace]);
+
+  useEffect(() => {
+    return () => {
+      if (cloneHintTimerRef.current) {
+        clearTimeout(cloneHintTimerRef.current);
+      }
+    };
+  }, []);
+
   // Enter to confirm / Escape to cancel while Crop tool is active
   useEffect(() => {
     if (activeTool !== "crop") return;
@@ -377,9 +842,19 @@ export function PhotoViewport({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [cancelCrop, confirmCrop, activeTool]);
 
-  // Preload Rust-rendered preview image in Tauri mode only when previewUri changes
+  // Preload Rust-rendered preview image in Tauri mode only when previewUri or reload nonce changes
   useEffect(() => {
-    if (studio.clientMode !== "tauri" || !hasLayers || !projectPreviewUri) {
+    if (!hasLayers) {
+      setTauriPreviewImage(null);
+      if (
+        getPhotoProState().previewDiagnostic !== null ||
+        getPhotoProState().histogramDiagnostic !== null
+      ) {
+        photoProActions.clearPhotoDiagnostics();
+      }
+      return;
+    }
+    if (studio.clientMode !== "tauri" || !effectivePreviewUri) {
       setTauriPreviewImage(null);
       return;
     }
@@ -392,18 +867,24 @@ export function PhotoViewport({
     img.onload = () => {
       if (active) {
         setTauriPreviewImage(img);
+        if (getPhotoProState().previewDiagnostic !== null) {
+          photoProActions.setPreviewDiagnostic(null);
+        }
       }
     };
     img.onerror = () => {
       if (active) {
         setTauriPreviewImage(null);
+        if (projectId) {
+          void probeTauriPhotoPreview(projectId, previewBackend);
+        }
       }
     };
-    img.src = projectPreviewUri;
+    img.src = effectivePreviewUri;
     return () => {
       active = false;
     };
-  }, [studio.clientMode, hasLayers, projectPreviewUri]);
+  }, [studio.clientMode, hasLayers, projectId, effectivePreviewUri, previewBackend]);
 
   // Render live composite canvas (After) + optional Before canvas for split comparison
   useEffect(() => {
@@ -427,8 +908,14 @@ export function PhotoViewport({
     const hist = renderPhotoProToCanvas(canvas, project, studio.loadedImages, {
       bypassAdjustment: false,
       toneCurve: proState.toneCurve,
+      levels: activeLevels,
+      hslMixer: activeHslMixer,
       strokes: proState.strokes,
       activeStroke,
+      healingPatches: proState.healingPatches,
+      activeHealingPatch,
+      cloneStrokes: proState.cloneStrokes,
+      activeCloneStroke,
       isTauriMode: isTauri,
       tauriPreviewImage: isTauri ? tauriPreviewImage : null,
     });
@@ -445,7 +932,11 @@ export function PhotoViewport({
       renderPhotoProToCanvas(beforeCanvas, project, studio.loadedImages, {
         bypassAdjustment: true,
         toneCurve: proState.toneCurve,
+        levels: null,
+        hslMixer: null,
         strokes: [],
+        healingPatches: [],
+        cloneStrokes: [],
         isTauriMode: isTauri,
         tauriPreviewImage: isTauri ? tauriPreviewImage : null,
       });
@@ -459,27 +950,46 @@ export function PhotoViewport({
     tauriPreviewImage,
     setHistogram,
     proState.toneCurve,
+    activeLevels,
+    activeHslMixer,
     proState.strokes,
     activeStroke,
+    proState.healingPatches,
+    activeHealingPatch,
+    proState.cloneStrokes,
+    activeCloneStroke,
   ]);
 
-  // Fetch real 256-bin Rust RGB histogram once per (projectId, revision) in Tauri desktop app
+  // Fetch real 256-bin Rust RGB histogram once per (projectId, revision, reloadNonce) in Tauri desktop app
   useEffect(() => {
     if (studio.clientMode !== "tauri" || !projectId || !hasLayers) return;
-    const key = `${projectId}:${projectRevision}`;
+    const key = `${projectId}:${projectRevision}:${proState.previewReloadNonce}`;
     if (lastHistogramKeyRef.current === key) return;
     lastHistogramKeyRef.current = key;
 
     let active = true;
-    void fetchTauriPhotoHistogram(projectId).then((dto) => {
-      if (active && dto) {
-        setHistogram(convertPhotoHistogramDto(dto));
+    void fetchTauriPhotoHistogramWithDiagnostic(projectId, previewBackend, {
+      notifyToast: true,
+    }).then((result) => {
+      if (!active) return;
+      if (result.ok) {
+        setHistogram(convertPhotoHistogramDto(result.histogram));
+      } else {
+        setHistogram(null);
       }
     });
     return () => {
       active = false;
     };
-  }, [studio.clientMode, projectId, projectRevision, hasLayers, setHistogram]);
+  }, [
+    studio.clientMode,
+    projectId,
+    projectRevision,
+    proState.previewReloadNonce,
+    hasLayers,
+    previewBackend,
+    setHistogram,
+  ]);
 
   if (!project) {
     return (
@@ -604,6 +1114,7 @@ export function PhotoViewport({
   const beginMarqueeDrag = (startClientX: number, startClientY: number) => {
     const startPt = clientToDocumentPoint(startClientX, startClientY);
     if (!startPt) return;
+    setSelectionInverted(false);
     const currentState = getPhotoProState();
     const shape = currentState.marqueeShape;
     const featherPx = currentState.marqueeFeatherPx;
@@ -630,6 +1141,138 @@ export function PhotoViewport({
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
+  };
+
+  const beginPenAnchorInteraction = (startClientX: number, startClientY: number) => {
+    const startPt = clientToDocumentPoint(startClientX, startClientY);
+    if (!startPt) return;
+
+    const currentDraft = getPhotoProState().draftPenPath;
+    if (currentDraft && currentDraft.anchors.length >= 2) {
+      const first = currentDraft.anchors[0];
+      const closable =
+        currentDraft.anchors.length >= 3 ||
+        currentDraft.anchors.some(
+          (anchor) => anchor.inHandle !== null || anchor.outHandle !== null,
+        );
+      if (closable && isPointNearPathOrigin(startPt, first, effectiveScale)) {
+        photoProActions.commitPenPath();
+        return;
+      }
+    }
+
+    const addedAnchor = photoProActions.addPenAnchor(startPt.x, startPt.y);
+    let draggingHandle = false;
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      const currPt = clientToDocumentPoint(ev.clientX, ev.clientY);
+      if (!currPt) return;
+      if (!draggingHandle && Math.hypot(currPt.x - startPt.x, currPt.y - startPt.y) < 3) {
+        return;
+      }
+      draggingHandle = true;
+      photoProActions.dragPenAnchorHandle(addedAnchor.id, currPt.x, currPt.y, {
+        symmetric: !ev.altKey,
+      });
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const beginPenAnchorMoveDrag = (
+    e: MouseEvent,
+    anchorId: string,
+    isOriginOfOpenDraft: boolean,
+  ) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const currentDraft = getPhotoProState().draftPenPath;
+    if (isOriginOfOpenDraft && currentDraft) {
+      const closable =
+        currentDraft.anchors.length >= 3 ||
+        currentDraft.anchors.some(
+          (anchor) => anchor.inHandle !== null || anchor.outHandle !== null,
+        );
+      if (closable) {
+        photoProActions.commitPenPath();
+        return;
+      }
+    }
+    let lastPt = clientToDocumentPoint(e.clientX, e.clientY);
+    if (!lastPt) return;
+    const onMove = (ev: globalThis.MouseEvent) => {
+      const currPt = clientToDocumentPoint(ev.clientX, ev.clientY);
+      if (!currPt || !lastPt) return;
+      const dx = currPt.x - lastPt.x;
+      const dy = currPt.y - lastPt.y;
+      if (dx === 0 && dy === 0) return;
+      photoProActions.movePenAnchor(anchorId, dx, dy);
+      lastPt = currPt;
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const beginPenHandleDrag = (e: MouseEvent, anchorId: string, handleKind: "in" | "out") => {
+    e.stopPropagation();
+    e.preventDefault();
+    const onMove = (ev: globalThis.MouseEvent) => {
+      const currPt = clientToDocumentPoint(ev.clientX, ev.clientY);
+      if (!currPt) return;
+      photoProActions.updatePenAnchorHandles(
+        anchorId,
+        handleKind === "in" ? { inHandle: currPt } : { outHandle: currPt },
+      );
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const beginFreehandLassoDrag = (startClientX: number, startClientY: number) => {
+    const startPt = clientToDocumentPoint(startClientX, startClientY);
+    if (!startPt) return;
+    photoProActions.startFreehandLasso(startPt);
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      const currPt = clientToDocumentPoint(ev.clientX, ev.clientY);
+      if (!currPt) return;
+      photoProActions.appendLassoPoint(currPt);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      photoProActions.commitFreehandLasso();
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const handlePolygonalLassoClick = (startClientX: number, startClientY: number) => {
+    const pt = clientToDocumentPoint(startClientX, startClientY);
+    if (!pt) return;
+    const currentLasso = getPhotoProState().draftLasso;
+    if (
+      currentLasso &&
+      currentLasso.mode === "polygonal" &&
+      currentLasso.points.length >= 3 &&
+      isPointNearPathOrigin(pt, currentLasso.points[0], effectiveScale)
+    ) {
+      photoProActions.commitPolygonalLasso();
+      return;
+    }
+    photoProActions.addPolygonalLassoVertex(pt);
   };
 
   const beginBrushOrMaskDrag = (
@@ -673,6 +1316,410 @@ export function PhotoViewport({
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
+  };
+
+  const showTemporaryCloneHint = (message: string) => {
+    setCloneHintHud(message);
+    if (cloneHintTimerRef.current) {
+      clearTimeout(cloneHintTimerRef.current);
+    }
+    cloneHintTimerRef.current = setTimeout(() => {
+      setCloneHintHud(null);
+    }, 1800);
+  };
+
+  const beginHealingDrag = (startClientX: number, startClientY: number) => {
+    const startPt = clientToDocumentPoint(startClientX, startClientY);
+    if (!startPt) return;
+    const currentState = getPhotoProState();
+    const patch: SpotHealingPatchRecord = {
+      id: `heal_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      points: [startPt],
+      radiusPx: currentState.brushRadiusPx,
+      opacity: currentState.brushOpacity,
+      hardness: currentState.brushHardness,
+      clipSelection: currentState.selection ? { ...currentState.selection } : null,
+    };
+    let latestPatch = patch;
+    setActiveHealingPatch(patch);
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      const pt = clientToDocumentPoint(ev.clientX, ev.clientY);
+      if (!pt) return;
+      const last = latestPatch.points[latestPatch.points.length - 1];
+      if (last && Math.hypot(pt.x - last.x, pt.y - last.y) < 2) return;
+      latestPatch = {
+        ...latestPatch,
+        points: [...latestPatch.points, pt],
+      };
+      setActiveHealingPatch(latestPatch);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      setActiveHealingPatch(null);
+      photoProActions.appendHealingPatch(latestPatch);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const beginCloneStampDrag = (
+    startClientX: number,
+    startClientY: number,
+    source: CloneStampSource,
+  ) => {
+    const startPt = clientToDocumentPoint(startClientX, startClientY);
+    if (!startPt) return;
+    const currentState = getPhotoProState();
+    const stroke: CloneStampStrokeRecord = {
+      id: `clone_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      sourceOrigin: { x: source.x, y: source.y },
+      destOrigin: { x: startPt.x, y: startPt.y },
+      points: [startPt],
+      radiusPx: currentState.brushRadiusPx,
+      opacity: currentState.brushOpacity,
+      hardness: currentState.brushHardness,
+      clipSelection: currentState.selection ? { ...currentState.selection } : null,
+    };
+    let latestStroke = stroke;
+    setActiveCloneStroke(stroke);
+    setActiveCloneSourcePreview({ x: source.x, y: source.y });
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      const pt = clientToDocumentPoint(ev.clientX, ev.clientY);
+      if (!pt) return;
+      setActiveCloneSourcePreview({
+        x: Math.round(source.x + (pt.x - startPt.x)),
+        y: Math.round(source.y + (pt.y - startPt.y)),
+      });
+      const last = latestStroke.points[latestStroke.points.length - 1];
+      if (last && Math.hypot(pt.x - last.x, pt.y - last.y) < 2) return;
+      latestStroke = {
+        ...latestStroke,
+        points: [...latestStroke.points, pt],
+      };
+      setActiveCloneStroke(latestStroke);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      setActiveCloneStroke(null);
+      setActiveCloneSourcePreview(null);
+      photoProActions.appendCloneStroke(latestStroke);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const beginRulerGuideDrag = (
+    e: MouseEvent,
+    axis: RulerGuideAxis,
+    existingGuideId: string | null,
+  ) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const containerEl = containerRef.current;
+    if (!containerEl) return;
+
+    const computeGuideSample = (clientX: number, clientY: number) => {
+      const containerRect = containerEl.getBoundingClientRect();
+      const stageEl = stageRef.current;
+      const stageRect = stageEl?.getBoundingClientRect();
+      const stageLeft =
+        stageRect?.left ?? containerRect.left + (containerSize.width - displayW) / 2 + panOffset.x;
+      const stageTop =
+        stageRect?.top ?? containerRect.top + (containerSize.height - displayH) / 2 + panOffset.y;
+      const stageW = stageRect?.width ?? displayW;
+      const stageH = stageRect?.height ?? displayH;
+
+      const overRuler =
+        axis === "h"
+          ? isPointerOverRulerTrack(clientY, containerRect.top)
+          : isPointerOverRulerTrack(clientX, containerRect.left);
+      const positionPx =
+        axis === "h"
+          ? clientCoordToGuideDocPx(clientY, stageTop, stageH, project.canvas.height)
+          : clientCoordToGuideDocPx(clientX, stageLeft, stageW, project.canvas.width);
+      return { positionPx, overRuler };
+    };
+
+    let latest = computeGuideSample(e.clientX, e.clientY);
+    setDraggingGuide({
+      id: existingGuideId,
+      axis,
+      positionPx: latest.positionPx,
+      overRuler: latest.overRuler,
+    });
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      latest = computeGuideSample(ev.clientX, ev.clientY);
+      setDraggingGuide({
+        id: existingGuideId,
+        axis,
+        positionPx: latest.positionPx,
+        overRuler: latest.overRuler,
+      });
+      if (existingGuideId) {
+        photoProActions.moveGuide(existingGuideId, latest.positionPx);
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      setDraggingGuide(null);
+      if (existingGuideId) {
+        if (latest.overRuler) {
+          photoProActions.removeGuide(existingGuideId);
+        } else {
+          photoProActions.moveGuide(existingGuideId, latest.positionPx);
+        }
+      } else if (!latest.overRuler) {
+        photoProActions.addGuide(axis, latest.positionPx);
+      }
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const resolveSelectedLayerBaseExtent = () => {
+    if (!selectedLayer) {
+      return { width: project.canvas.width, height: project.canvas.height };
+    }
+    const img = selectedLayer.sourcePath ? studio.loadedImages.get(selectedLayer.sourcePath) : null;
+    const imgSize =
+      img?.complete && img.naturalWidth > 0 && img.naturalHeight > 0
+        ? { width: img.naturalWidth, height: img.naturalHeight }
+        : null;
+    return estimateLayerBaseExtent(
+      selectedLayer,
+      project.canvas.width,
+      project.canvas.height,
+      imgSize,
+    );
+  };
+
+  const beginLayerMoveDrag = (startClientX: number, startClientY: number) => {
+    if (!selectedLayer || selectedLayer.locked) return;
+    const stageEl = stageRef.current;
+    if (!stageEl) return;
+    const rect = stageEl.getBoundingClientRect();
+    const stageW = Math.max(1, rect.width);
+    const stageH = Math.max(1, rect.height);
+    const startTransform = resolveEffectiveLayerTransform(selectedLayer, getPhotoProState());
+    const baseExtent = resolveSelectedLayerBaseExtent();
+    const snapThresholdDocPx = Math.max(6, Math.round(8 / Math.max(0.1, effectiveScale)));
+
+    let latestTransform = startTransform;
+    let moved = false;
+    let cancelled = false;
+
+    const cleanup = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("keydown", onKeyDown);
+      setDraftTransform(null);
+      setActiveSmartGuides([]);
+      setTransformHudText(null);
+    };
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        cancelled = true;
+        photoProActions.setLayerTransformOverride(selectedLayer.id, startTransform);
+        cleanup();
+      }
+    };
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      const dxScreen = ev.clientX - startClientX;
+      const dyScreen = ev.clientY - startClientY;
+      if (!moved && Math.hypot(dxScreen, dyScreen) < 2) return;
+      moved = true;
+
+      const deltaDocX = (dxScreen / stageW) * project.canvas.width;
+      const deltaDocY = (dyScreen / stageH) * project.canvas.height;
+      const result = snapLayerTranslationWithGuides(
+        baseExtent,
+        startTransform,
+        deltaDocX,
+        deltaDocY,
+        project.canvas.width,
+        project.canvas.height,
+        {
+          snapEnabled: !ev.altKey,
+          thresholdDocPx: snapThresholdDocPx,
+          lockAxis: ev.shiftKey,
+        },
+      );
+      latestTransform = result.transform;
+      setDraftTransform(result.transform);
+      setActiveSmartGuides(result.guides);
+      setTransformHudText(
+        `X:${Math.round(result.transform.offsetX ?? 0)} Y:${Math.round(result.transform.offsetY ?? 0)}`,
+      );
+      photoProActions.setLayerTransformOverride(selectedLayer.id, result.transform);
+    };
+
+    const onUp = () => {
+      cleanup();
+      if (!cancelled && moved) {
+        void executeSetLayerTransform(studio, selectedLayer, latestTransform);
+      }
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    window.addEventListener("keydown", onKeyDown);
+  };
+
+  const beginTransformResizeDrag = (e: MouseEvent, handle: ResizeHandleId) => {
+    if (!selectedLayer || selectedLayer.locked) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const stageEl = stageRef.current;
+    if (!stageEl) return;
+    const rect = stageEl.getBoundingClientRect();
+    const stageW = Math.max(1, rect.width);
+    const stageH = Math.max(1, rect.height);
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    const startTransform = resolveEffectiveLayerTransform(selectedLayer, getPhotoProState());
+    const baseExtent = resolveSelectedLayerBaseExtent();
+    const snapThresholdDocPx = Math.max(6, Math.round(8 / Math.max(0.1, effectiveScale)));
+
+    let latestTransform = startTransform;
+    let moved = false;
+    let cancelled = false;
+
+    const cleanup = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("keydown", onKeyDown);
+      setDraftTransform(null);
+      setActiveSmartGuides([]);
+      setTransformHudText(null);
+    };
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        cancelled = true;
+        photoProActions.setLayerTransformOverride(selectedLayer.id, startTransform);
+        cleanup();
+      }
+    };
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      moved = true;
+      const deltaDocX = ((ev.clientX - startClientX) / stageW) * project.canvas.width;
+      const deltaDocY = ((ev.clientY - startClientY) / stageH) * project.canvas.height;
+      const result = computeLayerResizeTransform(
+        baseExtent,
+        startTransform,
+        handle,
+        deltaDocX,
+        deltaDocY,
+        project.canvas.width,
+        project.canvas.height,
+        {
+          preserveAspect: ev.shiftKey,
+          snapEnabled: !ev.altKey,
+          thresholdDocPx: snapThresholdDocPx,
+        },
+      );
+      latestTransform = result.transform;
+      setDraftTransform(result.transform);
+      setActiveSmartGuides(result.guides);
+      const sxPct = Math.round((result.transform.scaleX ?? 1) * 100);
+      const syPct = Math.round((result.transform.scaleY ?? 1) * 100);
+      setTransformHudText(`${sxPct}% × ${syPct}%${ev.shiftKey ? " (比率固定)" : ""}`);
+      photoProActions.setLayerTransformOverride(selectedLayer.id, result.transform);
+    };
+
+    const onUp = () => {
+      cleanup();
+      if (!cancelled && moved) {
+        void executeSetLayerTransform(studio, selectedLayer, latestTransform);
+      }
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    window.addEventListener("keydown", onKeyDown);
+  };
+
+  const beginTransformRotateDrag = (e: MouseEvent) => {
+    if (!selectedLayer || selectedLayer.locked) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const stageEl = stageRef.current;
+    if (!stageEl) return;
+    const rect = stageEl.getBoundingClientRect();
+    const stageW = Math.max(1, rect.width);
+    const stageH = Math.max(1, rect.height);
+    const startTransform = resolveEffectiveLayerTransform(selectedLayer, getPhotoProState());
+    const centerDoc: Point2D = {
+      x: project.canvas.width / 2 + (startTransform.offsetX ?? 0),
+      y: project.canvas.height / 2 + (startTransform.offsetY ?? 0),
+    };
+    const toDocUnclamped = (clientX: number, clientY: number): Point2D => ({
+      x: ((clientX - rect.left) / stageW) * project.canvas.width,
+      y: ((clientY - rect.top) / stageH) * project.canvas.height,
+    });
+    const startPointerDoc = toDocUnclamped(e.clientX, e.clientY);
+
+    let latestTransform = startTransform;
+    let moved = false;
+    let cancelled = false;
+
+    const cleanup = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("keydown", onKeyDown);
+      setDraftTransform(null);
+      setActiveSmartGuides([]);
+      setTransformHudText(null);
+    };
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        cancelled = true;
+        photoProActions.setLayerTransformOverride(selectedLayer.id, startTransform);
+        cleanup();
+      }
+    };
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      moved = true;
+      const currentPointerDoc = toDocUnclamped(ev.clientX, ev.clientY);
+      const next = computeLayerRotationTransform(
+        centerDoc,
+        startPointerDoc,
+        currentPointerDoc,
+        startTransform,
+        { snapTo15Deg: ev.shiftKey },
+      );
+      latestTransform = next;
+      setDraftTransform(next);
+      setTransformHudText(`${Math.round(next.rotationDeg ?? 0)}°${ev.shiftKey ? " (15°)" : ""}`);
+      photoProActions.setLayerTransformOverride(selectedLayer.id, next);
+    };
+
+    const onUp = () => {
+      cleanup();
+      if (!cancelled && moved) {
+        void executeSetLayerTransform(studio, selectedLayer, latestTransform);
+      }
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    window.addEventListener("keydown", onKeyDown);
   };
 
   const beginCropHandleDrag = (e: MouseEvent, handle: CropHandle) => {
@@ -791,9 +1838,52 @@ export function PhotoViewport({
       return;
     }
 
+    if (activeTool === "pen") {
+      e.preventDefault();
+      beginPenAnchorInteraction(e.clientX, e.clientY);
+      return;
+    }
+
+    if (activeTool === "lasso") {
+      e.preventDefault();
+      beginFreehandLassoDrag(e.clientX, e.clientY);
+      return;
+    }
+
+    if (activeTool === "polygonal_lasso") {
+      e.preventDefault();
+      handlePolygonalLassoClick(e.clientX, e.clientY);
+      return;
+    }
+
     if (activeTool === "brush" || activeTool === "mask") {
       e.preventDefault();
       beginBrushOrMaskDrag(e.clientX, e.clientY, activeTool);
+      return;
+    }
+
+    if (activeTool === "healing") {
+      e.preventDefault();
+      beginHealingDrag(e.clientX, e.clientY);
+      return;
+    }
+
+    if (activeTool === "clone") {
+      e.preventDefault();
+      if (e.altKey) {
+        const docPt = clientToDocumentPoint(e.clientX, e.clientY);
+        if (docPt) {
+          photoProActions.setCloneSource(docPt);
+          showTemporaryCloneHint(`コピー元を設定: X:${docPt.x} Y:${docPt.y}`);
+        }
+        return;
+      }
+      const source = getPhotoProState().cloneSource;
+      if (!source) {
+        showTemporaryCloneHint("Alt+クリックで参照元を設定してください");
+        return;
+      }
+      beginCloneStampDrag(e.clientX, e.clientY, source);
       return;
     }
 
@@ -822,15 +1912,42 @@ export function PhotoViewport({
           offsetY,
         });
       }
+      return;
+    }
+
+    if (
+      (activeTool === "select" || activeTool === "move") &&
+      selectedLayer &&
+      selectedLayer.visible &&
+      !selectedLayer.locked &&
+      !studio.compareBefore
+    ) {
+      const stageEl = stageRef.current;
+      if (stageEl && target && stageEl.contains(target)) {
+        e.preventDefault();
+        beginLayerMoveDrag(e.clientX, e.clientY);
+      }
     }
   };
 
   const handleDoubleClick = (e: MouseEvent<HTMLDivElement>) => {
+    if (activeTool === "polygonal_lasso") {
+      const currentDraft = getPhotoProState().draftLasso;
+      if (currentDraft && currentDraft.mode === "polygonal" && currentDraft.points.length >= 3) {
+        e.preventDefault();
+        photoProActions.commitPolygonalLasso();
+      }
+      return;
+    }
     if (
       activeTool === "crop" ||
       activeTool === "brush" ||
       activeTool === "mask" ||
+      activeTool === "healing" ||
+      activeTool === "clone" ||
       activeTool === "marquee" ||
+      activeTool === "pen" ||
+      activeTool === "lasso" ||
       activeTool === "eyedropper"
     ) {
       return;
@@ -842,6 +1959,35 @@ export function PhotoViewport({
 
   const handleMouseMove = (e: MouseEvent<HTMLDivElement>) => {
     if (isPanning || !hasLayers) return;
+
+    if (
+      activeTool === "brush" ||
+      activeTool === "mask" ||
+      activeTool === "healing" ||
+      activeTool === "clone"
+    ) {
+      const stageEl = stageRef.current;
+      if (stageEl) {
+        const stageRect = stageEl.getBoundingClientRect();
+        if (
+          e.clientX >= stageRect.left &&
+          e.clientX <= stageRect.right &&
+          e.clientY >= stageRect.top &&
+          e.clientY <= stageRect.bottom
+        ) {
+          setBrushCursorPos({
+            x: e.clientX - stageRect.left,
+            y: e.clientY - stageRect.top,
+          });
+        } else {
+          setBrushCursorPos(null);
+        }
+      }
+    }
+
+    if (activeTool === "pen" || activeTool === "polygonal_lasso") {
+      setPathCursorDoc(clientToDocumentPoint(e.clientX, e.clientY));
+    }
 
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -973,28 +2119,172 @@ export function PhotoViewport({
     e.target.value = "";
   };
 
+  const isBrushLikeTool =
+    activeTool === "brush" ||
+    activeTool === "mask" ||
+    activeTool === "healing" ||
+    activeTool === "clone";
+
   const cursorStyle = isPanning
     ? "cursor-grabbing"
     : activeTool === "hand" || isSpacePanning
       ? "cursor-grab"
       : activeTool === "zoom"
         ? "cursor-zoom-in"
-        : activeTool === "crop" ||
-            activeTool === "marquee" ||
-            activeTool === "eyedropper" ||
-            activeTool === "brush" ||
-            activeTool === "mask" ||
-            activeTool === "shape"
-          ? "cursor-crosshair"
-          : activeTool === "text"
-            ? "cursor-text"
-            : "cursor-default";
+        : isBrushLikeTool && brushCursorPos
+          ? "cursor-none"
+          : activeTool === "crop" ||
+              activeTool === "marquee" ||
+              activeTool === "pen" ||
+              activeTool === "lasso" ||
+              activeTool === "polygonal_lasso" ||
+              activeTool === "eyedropper" ||
+              isBrushLikeTool ||
+              activeTool === "shape"
+            ? "cursor-crosshair"
+            : activeTool === "text"
+              ? "cursor-text"
+              : "cursor-default";
 
   const hasExactZoomPreset = VIEWPORT_ZOOM_PRESETS.some(
     (preset) => Math.abs(preset - effectiveZoom) < 0.005,
   );
 
+  const stageLeftInContainer = (containerSize.width - displayW) / 2 + panOffset.x;
+  const stageTopInContainer = (containerSize.height - displayH) / 2 + panOffset.y;
+  const pxPerDocX = displayW / Math.max(1, project.canvas.width);
+  const pxPerDocY = displayH / Math.max(1, project.canvas.height);
+  const horizontalRulerLengthPx = Math.max(1, containerSize.width - RULER_THICKNESS_PX);
+  const verticalRulerLengthPx = Math.max(1, containerSize.height - RULER_THICKNESS_PX);
+  const horizontalRulerOriginPx = computeRulerOriginPx(
+    containerSize.width,
+    displayW,
+    panOffset.x,
+    RULER_THICKNESS_PX,
+  );
+  const verticalRulerOriginPx = computeRulerOriginPx(
+    containerSize.height,
+    displayH,
+    panOffset.y,
+    RULER_THICKNESS_PX,
+  );
+  const horizontalRulerTicks = computeRulerTicks({
+    rulerLengthPx: horizontalRulerLengthPx,
+    originInRulerPx: horizontalRulerOriginPx,
+    scalePxPerDoc: pxPerDocX,
+  });
+  const verticalRulerTicks = computeRulerTicks({
+    rulerLengthPx: verticalRulerLengthPx,
+    originInRulerPx: verticalRulerOriginPx,
+    scalePxPerDoc: pxPerDocY,
+  });
+  const displayedCloneSource = activeCloneSourcePreview ?? proState.cloneSource;
+
   const selection = proState.selection;
+  const pathSelectionMask = proState.pathSelectionMask;
+  const activePenPath = proState.draftPenPath ?? proState.committedPenPath;
+  const activeDraftLasso = proState.draftLasso;
+  const activeCommittedLasso = proState.committedLasso;
+  const isVectorOrLassoTool =
+    activeTool === "pen" || activeTool === "lasso" || activeTool === "polygonal_lasso";
+  const pathStrokeWidth = Math.max(1.5, project.canvas.width / 540);
+  const anchorRadiusDoc = Math.max(3.5, project.canvas.width / 260);
+
+  const committedPathBarInfo = (() => {
+    if (proState.committedPenPath?.closed) {
+      const pts = flattenVectorPenPath(proState.committedPenPath, 0.5);
+      const bounds = computePointsBoundingBox(pts, project.canvas.width, project.canvas.height);
+      if (!bounds) return null;
+      return {
+        sourceLabel: `ベクターパス (${proState.committedPenPath.anchors.length}点)`,
+        position: computeFloatingPathBarPosition(
+          bounds,
+          project.canvas.width,
+          project.canvas.height,
+        ),
+      };
+    }
+    if (proState.committedLasso?.closed) {
+      const bounds = computePointsBoundingBox(
+        proState.committedLasso.points,
+        project.canvas.width,
+        project.canvas.height,
+      );
+      if (!bounds) return null;
+      const modeLabel =
+        proState.committedLasso.mode === "freehand" ? "自由なげなわ" : "多角形なげなわ";
+      return {
+        sourceLabel: `${modeLabel} (${proState.committedLasso.points.length}点)`,
+        position: computeFloatingPathBarPosition(
+          bounds,
+          project.canvas.width,
+          project.canvas.height,
+        ),
+      };
+    }
+    return null;
+  })();
+
+  const penRubberBandD = (() => {
+    if (
+      activeTool !== "pen" ||
+      !proState.draftPenPath ||
+      proState.draftPenPath.anchors.length === 0 ||
+      !pathCursorDoc
+    ) {
+      return null;
+    }
+    const last = proState.draftPenPath.anchors[proState.draftPenPath.anchors.length - 1];
+    if (last.outHandle) {
+      return `M ${last.x} ${last.y} C ${last.outHandle.x} ${last.outHandle.y} ${pathCursorDoc.x} ${pathCursorDoc.y} ${pathCursorDoc.x} ${pathCursorDoc.y}`;
+    }
+    return `M ${last.x} ${last.y} L ${pathCursorDoc.x} ${pathCursorDoc.y}`;
+  })();
+
+  const penOriginHoverClose = Boolean(
+    activeTool === "pen" &&
+      proState.draftPenPath &&
+      pathCursorDoc &&
+      (proState.draftPenPath.anchors.length >= 3 ||
+        (proState.draftPenPath.anchors.length === 2 &&
+          proState.draftPenPath.anchors.some(
+            (anchor) => anchor.inHandle !== null || anchor.outHandle !== null,
+          ))) &&
+      isPointNearPathOrigin(pathCursorDoc, proState.draftPenPath.anchors[0], effectiveScale),
+  );
+
+  const lassoOriginHoverClose = Boolean(
+    activeTool === "polygonal_lasso" &&
+      proState.draftLasso?.mode === "polygonal" &&
+      proState.draftLasso.points.length >= 3 &&
+      pathCursorDoc &&
+      isPointNearPathOrigin(pathCursorDoc, proState.draftLasso.points[0], effectiveScale),
+  );
+
+  const brushCursorDiameterPx = computeBrushCursorDiameterPx(
+    proState.brushRadiusPx,
+    displayW,
+    project.canvas.width,
+  );
+  const showTransformOverlay =
+    hasLayers &&
+    Boolean(selectedLayer) &&
+    Boolean(selectedLayer?.visible) &&
+    (activeTool === "select" || activeTool === "move") &&
+    !isSpacePanning &&
+    !studio.compareBefore;
+  const effectiveSelectedTransform = selectedLayer
+    ? (draftTransform ?? resolveEffectiveLayerTransform(selectedLayer, proState))
+    : null;
+  const selectedLayerBox =
+    showTransformOverlay && selectedLayer && effectiveSelectedTransform
+      ? computeLayerBoundingBox(
+          resolveSelectedLayerBaseExtent(),
+          effectiveSelectedTransform,
+          project.canvas.width,
+          project.canvas.height,
+        )
+      : null;
 
   return (
     <div
@@ -1003,6 +2293,10 @@ export function PhotoViewport({
       aria-label="Photo 編集ビューポート"
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
+      onMouseLeave={() => {
+        setBrushCursorPos(null);
+        setPathCursorDoc(null);
+      }}
       onDoubleClick={handleDoubleClick}
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
@@ -1026,23 +2320,242 @@ export function PhotoViewport({
         onChange={handlePsdFilePicked}
       />
 
-      {/* Top & Left 18px Pixel Rulers */}
+      {/* Top & Left 18px Zoom/Pan-Synced Pixel Rulers (drag out to create guides) */}
       {studio.showRulers && (
         <>
-          <div className="pointer-events-none absolute left-[18px] right-0 top-0 z-10 flex h-[18px] items-end justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 text-[9px] text-[var(--text-muted)] tabular-nums">
-            <span>0</span>
-            <span>{Math.round(project.canvas.width * 0.25)}</span>
-            <span>{Math.round(project.canvas.width * 0.5)}</span>
-            <span>{Math.round(project.canvas.width * 0.75)}</span>
-            <span>{project.canvas.width}px</span>
+          <button
+            type="button"
+            data-testid="photo-ruler-horizontal"
+            data-viewport-control="true"
+            data-ruler-scale={pxPerDocX.toFixed(4)}
+            data-ruler-origin={horizontalRulerOriginPx.toFixed(1)}
+            aria-label="水平ルーラー（下へドラッグして水平ガイド線を追加）"
+            title="下へドラッグして水平ガイド線を追加"
+            onMouseDown={(e) => beginRulerGuideDrag(e, "h", null)}
+            className="absolute left-[18px] right-0 top-0 z-20 block h-[18px] cursor-ns-resize select-none overflow-hidden border-0 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] p-0 text-left"
+          >
+            <svg
+              aria-hidden="true"
+              width={horizontalRulerLengthPx}
+              height={RULER_THICKNESS_PX}
+              className="block h-full w-full"
+            >
+              {horizontalRulerTicks.map((tick) => {
+                const x = Number(tick.screenPx.toFixed(1));
+                const tickTop = tick.major ? 2 : 11;
+                return (
+                  <g key={`h-tick-${tick.docPx}`}>
+                    <line
+                      x1={x}
+                      y1={tickTop}
+                      x2={x}
+                      y2={RULER_THICKNESS_PX}
+                      stroke="currentColor"
+                      strokeOpacity={tick.major ? 0.55 : 0.3}
+                      strokeWidth={1}
+                    />
+                    {tick.major && tick.label !== undefined && (
+                      <text
+                        x={x + 2.5}
+                        y={9.5}
+                        fill="currentColor"
+                        fontSize={8.5}
+                        className="fill-[var(--text-muted)] tabular-nums"
+                      >
+                        {tick.label}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+            </svg>
+          </button>
+          <button
+            type="button"
+            data-testid="photo-ruler-vertical"
+            data-viewport-control="true"
+            data-ruler-scale={pxPerDocY.toFixed(4)}
+            data-ruler-origin={verticalRulerOriginPx.toFixed(1)}
+            aria-label="垂直ルーラー（右へドラッグして垂直ガイド線を追加）"
+            title="右へドラッグして垂直ガイド線を追加"
+            onMouseDown={(e) => beginRulerGuideDrag(e, "v", null)}
+            className="absolute bottom-0 left-0 top-[18px] z-20 block w-[18px] cursor-ew-resize select-none overflow-hidden border-0 border-r border-[var(--border-subtle)] bg-[var(--bg-panel)] p-0 text-left"
+          >
+            <svg
+              aria-hidden="true"
+              width={RULER_THICKNESS_PX}
+              height={verticalRulerLengthPx}
+              className="block h-full w-full"
+            >
+              {verticalRulerTicks.map((tick) => {
+                const y = Number(tick.screenPx.toFixed(1));
+                const tickLeft = tick.major ? 2 : 11;
+                return (
+                  <g key={`v-tick-${tick.docPx}`}>
+                    <line
+                      x1={tickLeft}
+                      y1={y}
+                      x2={RULER_THICKNESS_PX}
+                      y2={y}
+                      stroke="currentColor"
+                      strokeOpacity={tick.major ? 0.55 : 0.3}
+                      strokeWidth={1}
+                    />
+                    {tick.major && tick.label !== undefined && (
+                      <text
+                        x={9}
+                        y={y + 3}
+                        fill="currentColor"
+                        fontSize={8}
+                        transform={`rotate(-90 9 ${y + 3})`}
+                        className="fill-[var(--text-muted)] tabular-nums"
+                      >
+                        {tick.label}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+            </svg>
+          </button>
+          <div
+            data-viewport-control="true"
+            title="定規単位: px（定規からドラッグしてガイド線を追加・定規へ戻して削除）"
+            className="absolute left-0 top-0 z-30 flex h-[18px] w-[18px] items-center justify-center border-b border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[8px] font-medium text-[var(--text-muted)] select-none"
+          >
+            px
           </div>
-          <div className="pointer-events-none absolute bottom-0 left-0 top-[18px] z-10 flex w-[18px] flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-panel)] py-4 text-[9px] text-[var(--text-muted)] tabular-nums">
-            <span>0</span>
-            <span>{Math.round(project.canvas.height * 0.5)}</span>
-            <span>{project.canvas.height}</span>
-          </div>
-          <div className="pointer-events-none absolute left-0 top-0 z-20 h-[18px] w-[18px] border-b border-r border-[var(--border-subtle)] bg-[var(--bg-surface)]" />
         </>
+      )}
+
+      {/* Draggable User Guide Lines (Horizontal & Vertical, synced to Zoom/Pan) */}
+      {(proState.guides.length > 0 || draggingGuide) && (
+        <div
+          data-testid="photo-guides-overlay"
+          className="pointer-events-none absolute inset-0 z-20 overflow-hidden"
+        >
+          {proState.guides.map((guide) => {
+            const isHorizontal = guide.axis === "h";
+            const screenPos = isHorizontal
+              ? stageTopInContainer + guide.positionPx * pxPerDocY
+              : stageLeftInContainer + guide.positionPx * pxPerDocX;
+            const isBeingDragged = draggingGuide?.id === guide.id;
+            const overRuler = isBeingDragged && Boolean(draggingGuide?.overRuler);
+            return (
+              <button
+                key={guide.id}
+                type="button"
+                data-testid="photo-guide-line"
+                data-guide-id={guide.id}
+                data-guide-axis={guide.axis}
+                data-guide-position={guide.positionPx}
+                data-viewport-control="true"
+                aria-label={
+                  isHorizontal
+                    ? `水平ガイド ${guide.positionPx}px`
+                    : `垂直ガイド ${guide.positionPx}px`
+                }
+                title={
+                  isHorizontal
+                    ? `水平ガイド ${guide.positionPx}px（ドラッグで移動・上ルーラーへ戻すかダブルクリックで削除）`
+                    : `垂直ガイド ${guide.positionPx}px（ドラッグで移動・左ルーラーへ戻すかダブルクリックで削除）`
+                }
+                onMouseDown={(e) => beginRulerGuideDrag(e, guide.axis, guide.id)}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  photoProActions.removeGuide(guide.id);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Delete" || e.key === "Backspace") {
+                    e.preventDefault();
+                    photoProActions.removeGuide(guide.id);
+                  } else if (isHorizontal && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+                    e.preventDefault();
+                    const step = e.shiftKey ? 10 : 1;
+                    photoProActions.moveGuide(
+                      guide.id,
+                      guide.positionPx + (e.key === "ArrowDown" ? step : -step),
+                    );
+                  } else if (!isHorizontal && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+                    e.preventDefault();
+                    const step = e.shiftKey ? 10 : 1;
+                    photoProActions.moveGuide(
+                      guide.id,
+                      guide.positionPx + (e.key === "ArrowRight" ? step : -step),
+                    );
+                  }
+                }}
+                className={
+                  isHorizontal
+                    ? "pointer-events-auto absolute left-[18px] right-0 h-[9px] -translate-y-1/2 cursor-ns-resize border-0 bg-transparent p-0"
+                    : "pointer-events-auto absolute bottom-0 top-[18px] w-[9px] -translate-x-1/2 cursor-ew-resize border-0 bg-transparent p-0"
+                }
+                style={isHorizontal ? { top: `${screenPos}px` } : { left: `${screenPos}px` }}
+              >
+                <span
+                  className={
+                    isHorizontal
+                      ? `pointer-events-none absolute left-0 right-0 top-1/2 h-[1px] -translate-y-1/2 ${
+                          overRuler
+                            ? "bg-[#f87171] shadow-[0_0_4px_rgba(248,113,113,0.85)]"
+                            : "bg-[#22d3ee] shadow-[0_0_4px_rgba(34,211,238,0.75)]"
+                        }`
+                      : `pointer-events-none absolute bottom-0 left-1/2 top-0 w-[1px] -translate-x-1/2 ${
+                          overRuler
+                            ? "bg-[#f87171] shadow-[0_0_4px_rgba(248,113,113,0.85)]"
+                            : "bg-[#22d3ee] shadow-[0_0_4px_rgba(34,211,238,0.75)]"
+                        }`
+                  }
+                />
+                {isBeingDragged && (
+                  <span
+                    className={`pointer-events-none absolute whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[9px] font-semibold tabular-nums shadow ${
+                      overRuler ? "bg-[#ef4444] text-white" : "bg-[#06b6d4] text-[#0b1120]"
+                    } ${isHorizontal ? "left-2 -top-5" : "left-2 top-2"}`}
+                  >
+                    {overRuler
+                      ? "ルーラーへ戻して削除"
+                      : `${isHorizontal ? "Y" : "X"}: ${guide.positionPx}px`}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+
+          {draggingGuide && draggingGuide.id === null && (
+            <div
+              data-testid="photo-guide-draft"
+              className={
+                draggingGuide.axis === "h"
+                  ? "pointer-events-none absolute left-[18px] right-0 h-[1px] bg-[#22d3ee] shadow-[0_0_5px_rgba(34,211,238,0.9)]"
+                  : "pointer-events-none absolute bottom-0 top-[18px] w-[1px] bg-[#22d3ee] shadow-[0_0_5px_rgba(34,211,238,0.9)]"
+              }
+              style={
+                draggingGuide.axis === "h"
+                  ? {
+                      top: `${stageTopInContainer + draggingGuide.positionPx * pxPerDocY}px`,
+                      opacity: draggingGuide.overRuler ? 0.35 : 0.95,
+                    }
+                  : {
+                      left: `${stageLeftInContainer + draggingGuide.positionPx * pxPerDocX}px`,
+                      opacity: draggingGuide.overRuler ? 0.35 : 0.95,
+                    }
+              }
+            >
+              <span
+                className={`absolute whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[9px] font-semibold tabular-nums shadow ${
+                  draggingGuide.overRuler
+                    ? "bg-[#ef4444] text-white"
+                    : "bg-[#06b6d4] text-[#0b1120]"
+                } ${draggingGuide.axis === "h" ? "left-2 -top-5" : "left-2 top-2"}`}
+              >
+                {draggingGuide.overRuler
+                  ? "キャンセル"
+                  : `${draggingGuide.axis === "h" ? "Y" : "X"}: ${draggingGuide.positionPx}px`}
+              </span>
+            </div>
+          )}
+        </div>
       )}
 
       {/* Empty Canvas Guidance (0 Layers: no synthetic sample imagery) */}
@@ -1096,6 +2609,9 @@ export function PhotoViewport({
         /* Document Stage with Checkerboard Transparency */
         <div
           ref={stageRef}
+          data-testid="photo-canvas-stage"
+          data-frame-size={`${project.canvas.width}x${project.canvas.height}`}
+          data-brush-cursor-diameter={isBrushLikeTool ? brushCursorDiameterPx : undefined}
           className="checkerboard-bg relative border border-[var(--border-default)] shadow-md"
           style={{
             width: `${displayW}px`,
@@ -1106,8 +2622,8 @@ export function PhotoViewport({
           {studio.clientMode === "tauri" ? (
             <>
               <img
-                key={project.previewUri}
-                src={project.previewUri}
+                key={effectivePreviewUri ?? project.previewUri}
+                src={effectivePreviewUri ?? project.previewUri}
                 crossOrigin="anonymous"
                 alt={project.name}
                 className="pointer-events-none absolute inset-0 h-full w-full object-contain"
@@ -1129,23 +2645,189 @@ export function PhotoViewport({
             />
           )}
 
-          {/* Selection Marquee Marching-Ants SVG Overlay */}
+          {/* In-Place Preview Error Diagnostic Overlay Card */}
+          {activePreviewDiagnostic && (
+            <div
+              role="alert"
+              aria-live="assertive"
+              data-testid="photo-preview-error-diagnostic"
+              data-diagnostic-category={activePreviewDiagnostic.category}
+              data-viewport-control="true"
+              className="absolute inset-0 z-30 flex items-center justify-center bg-[#141518]/92 p-4 backdrop-blur-[2px]"
+            >
+              <div className="w-full max-w-[460px] rounded-[4px] border border-[var(--status-danger)]/80 bg-[#23191b] p-4 text-left text-[12px] text-[var(--text-primary)] shadow-2xl">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle
+                    className="mt-0.5 h-5 w-5 shrink-0 text-[var(--status-danger)]"
+                    strokeWidth={1.8}
+                  />
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="rounded-[2px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#fecaca]">
+                        {photoErrorCategoryLabel(activePreviewDiagnostic.category)}
+                      </span>
+                      <h3 className="m-0 text-[13px] font-semibold leading-snug text-[var(--text-primary)]">
+                        {activePreviewDiagnostic.title}
+                      </h3>
+                    </div>
+
+                    <div className="space-y-1 rounded-[3px] border border-white/10 bg-black/25 px-2.5 py-2 text-[11px] leading-relaxed">
+                      <div className="font-semibold text-[#fecaca]">原因</div>
+                      <p className="m-0 whitespace-pre-wrap break-words text-[var(--text-primary)]/95">
+                        {activePreviewDiagnostic.reason}
+                      </p>
+                    </div>
+
+                    <div className="space-y-1 rounded-[3px] border border-[var(--accent-focus)]/35 bg-[#172130]/80 px-2.5 py-2 text-[11px] leading-relaxed">
+                      <div className="font-semibold text-[var(--accent-focus)]">直し方</div>
+                      <p className="m-0 whitespace-pre-wrap break-words text-[var(--text-primary)]/95">
+                        {activePreviewDiagnostic.remediation}
+                      </p>
+                    </div>
+
+                    {activePreviewDiagnostic.canRetry && (
+                      <div className="flex items-center justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          data-testid="photo-preview-retry-btn"
+                          data-viewport-control="true"
+                          disabled={retryingPreview}
+                          onClick={() => void handleRetryPreview()}
+                          className="flex h-[28px] items-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[#111318] hover:brightness-110 disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 ${retryingPreview ? "animate-spin" : ""}`}
+                          />
+                          <span>{retryingPreview ? "再読み込み中..." : "再読み込み"}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Inline Eyedropper Error Diagnostic Banner */}
+          {!activePreviewDiagnostic &&
+            activeTool === "eyedropper" &&
+            proState.eyedropperDiagnostic && (
+              <div
+                role="alert"
+                data-testid="photo-eyedropper-error-diagnostic"
+                data-diagnostic-category={proState.eyedropperDiagnostic.category}
+                data-viewport-control="true"
+                className="absolute bottom-2 left-2 right-2 z-30 flex items-start gap-2 rounded-[4px] border border-[var(--status-danger)]/80 bg-[#23191b]/95 px-3 py-2 text-[11px] text-[var(--text-primary)] shadow-xl"
+              >
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-danger)]" />
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="font-semibold text-[#fecaca]">
+                    {proState.eyedropperDiagnostic.title}
+                  </div>
+                  <p className="m-0 break-words text-[10px] leading-relaxed text-[var(--text-primary)]/90">
+                    {proState.eyedropperDiagnostic.reason}{" "}
+                    {proState.eyedropperDiagnostic.remediation}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-viewport-control="true"
+                  aria-label="スポイトエラー通知を閉じる"
+                  onClick={() => photoProActions.setEyedropperDiagnostic(null)}
+                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-white/10 hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            )}
+
+          {/* Selection Marquee Marching-Ants SVG Overlay (supports normal & inverted modes) */}
           {selection && (
             <svg
               data-testid="selection-marquee-overlay"
+              data-selection-inverted={isSelectionInverted ? "true" : "false"}
               viewBox={`0 0 ${project.canvas.width} ${project.canvas.height}`}
               preserveAspectRatio="none"
-              aria-label="選択範囲オーバーレイ"
+              aria-label={isSelectionInverted ? "反転選択範囲オーバーレイ" : "選択範囲オーバーレイ"}
               className="pointer-events-none absolute inset-0 z-20 h-full w-full"
             >
-              {selection.shape === "ellipse" ? (
+              {isSelectionInverted && (
+                <>
+                  <path
+                    fillRule="evenodd"
+                    fill="rgba(75, 141, 248, 0.14)"
+                    d={
+                      pathSelectionMask
+                        ? `M 0 0 H ${project.canvas.width} V ${project.canvas.height} H 0 Z ${pathSelectionMask.svgPathD}`
+                        : selection.shape === "ellipse"
+                          ? `M 0 0 H ${project.canvas.width} V ${project.canvas.height} H 0 Z M ${selection.x + selection.width / 2} ${selection.y} a ${selection.width / 2} ${selection.height / 2} 0 1 0 0 ${selection.height} a ${selection.width / 2} ${selection.height / 2} 0 1 0 0 ${-selection.height} Z`
+                          : `M 0 0 H ${project.canvas.width} V ${project.canvas.height} H 0 Z M ${selection.x} ${selection.y} H ${selection.x + selection.width} V ${selection.y + selection.height} H ${selection.x} Z`
+                    }
+                  />
+                  <rect
+                    x={0}
+                    y={0}
+                    width={project.canvas.width}
+                    height={project.canvas.height}
+                    fill="none"
+                    stroke="#000000"
+                    strokeWidth={Math.max(1.5, project.canvas.width / 420)}
+                  />
+                  <rect
+                    x={0}
+                    y={0}
+                    width={project.canvas.width}
+                    height={project.canvas.height}
+                    fill="none"
+                    stroke="#ffffff"
+                    strokeWidth={Math.max(1.5, project.canvas.width / 420)}
+                    strokeDasharray={`${Math.max(6, project.canvas.width / 120)} ${Math.max(6, project.canvas.width / 120)}`}
+                  >
+                    <animate
+                      attributeName="stroke-dashoffset"
+                      from="0"
+                      to={String(Math.max(12, project.canvas.width / 60))}
+                      dur="0.65s"
+                      repeatCount="indefinite"
+                    />
+                  </rect>
+                </>
+              )}
+              {pathSelectionMask ? (
+                <>
+                  <path
+                    data-testid="selection-path-marquee"
+                    data-selection-source={pathSelectionMask.source}
+                    d={pathSelectionMask.svgPathD}
+                    fillRule={pathSelectionMask.fillRule}
+                    fill={isSelectionInverted ? "none" : "rgba(75, 141, 248, 0.12)"}
+                    stroke="#000000"
+                    strokeWidth={Math.max(1.5, project.canvas.width / 420)}
+                  />
+                  <path
+                    d={pathSelectionMask.svgPathD}
+                    fill="none"
+                    stroke="#ffffff"
+                    strokeWidth={Math.max(1.5, project.canvas.width / 420)}
+                    strokeDasharray={`${Math.max(6, project.canvas.width / 120)} ${Math.max(6, project.canvas.width / 120)}`}
+                  >
+                    <animate
+                      attributeName="stroke-dashoffset"
+                      from="0"
+                      to={String(Math.max(12, project.canvas.width / 60))}
+                      dur="0.65s"
+                      repeatCount="indefinite"
+                    />
+                  </path>
+                </>
+              ) : selection.shape === "ellipse" ? (
                 <>
                   <ellipse
                     cx={selection.x + selection.width / 2}
                     cy={selection.y + selection.height / 2}
                     rx={selection.width / 2}
                     ry={selection.height / 2}
-                    fill="rgba(75, 141, 248, 0.08)"
+                    fill={isSelectionInverted ? "none" : "rgba(75, 141, 248, 0.08)"}
                     stroke="#000000"
                     strokeWidth={Math.max(1.5, project.canvas.width / 420)}
                   />
@@ -1175,7 +2857,7 @@ export function PhotoViewport({
                     y={selection.y}
                     width={selection.width}
                     height={selection.height}
-                    fill="rgba(75, 141, 248, 0.08)"
+                    fill={isSelectionInverted ? "none" : "rgba(75, 141, 248, 0.08)"}
                     stroke="#000000"
                     strokeWidth={Math.max(1.5, project.canvas.width / 420)}
                   />
@@ -1200,6 +2882,511 @@ export function PhotoViewport({
                 </>
               )}
             </svg>
+          )}
+
+          {/* Vector Pen & Freehand/Polygonal Lasso Interactive SVG Overlay */}
+          {!studio.compareBefore && (activePenPath || activeDraftLasso || activeCommittedLasso) && (
+            <svg
+              data-testid="vector-path-overlay"
+              viewBox={`0 0 ${project.canvas.width} ${project.canvas.height}`}
+              preserveAspectRatio="none"
+              aria-label="ベクターパス・なげなわオーバーレイ"
+              className="pointer-events-none absolute inset-0 z-20 h-full w-full"
+            >
+              {/* Active or Committed Vector Pen Bezier Path */}
+              {activePenPath && activePenPath.anchors.length > 0 && (
+                <g data-testid="vector-pen-group">
+                  <path
+                    data-testid="vector-pen-svg-path"
+                    data-path-closed={activePenPath.closed ? "true" : "false"}
+                    d={vectorPenPathToSvgD(activePenPath)}
+                    fillRule={activePenPath.fillRule}
+                    fill={activePenPath.closed ? "rgba(56, 189, 248, 0.12)" : "none"}
+                    stroke="#000000"
+                    strokeOpacity={0.55}
+                    strokeWidth={pathStrokeWidth * 1.9}
+                  />
+                  <path
+                    d={vectorPenPathToSvgD(activePenPath)}
+                    fill="none"
+                    stroke="#38bdf8"
+                    strokeWidth={pathStrokeWidth}
+                  />
+
+                  {penRubberBandD && (
+                    <path
+                      data-testid="vector-pen-preview-segment"
+                      d={penRubberBandD}
+                      fill="none"
+                      stroke="#38bdf8"
+                      strokeOpacity={0.75}
+                      strokeWidth={pathStrokeWidth * 0.9}
+                      strokeDasharray={`${pathStrokeWidth * 4} ${pathStrokeWidth * 3}`}
+                    />
+                  )}
+
+                  {activePenPath.anchors.map((anchor) => (
+                    <g key={anchor.id}>
+                      {anchor.inHandle && (
+                        <line
+                          x1={anchor.x}
+                          y1={anchor.y}
+                          x2={anchor.inHandle.x}
+                          y2={anchor.inHandle.y}
+                          stroke="#93c5fd"
+                          strokeWidth={pathStrokeWidth * 0.75}
+                        />
+                      )}
+                      {anchor.outHandle && (
+                        <line
+                          x1={anchor.x}
+                          y1={anchor.y}
+                          x2={anchor.outHandle.x}
+                          y2={anchor.outHandle.y}
+                          stroke="#93c5fd"
+                          strokeWidth={pathStrokeWidth * 0.75}
+                        />
+                      )}
+                    </g>
+                  ))}
+                </g>
+              )}
+
+              {/* Draft Freehand or Polygonal Lasso */}
+              {activeDraftLasso && activeDraftLasso.points.length > 0 && (
+                <g data-testid="lasso-draft-group">
+                  <path
+                    data-testid="lasso-draft-svg-path"
+                    data-lasso-mode={activeDraftLasso.mode}
+                    d={polygonToSvgD(activeDraftLasso.points, false)}
+                    fill="none"
+                    stroke="#000000"
+                    strokeOpacity={0.55}
+                    strokeWidth={pathStrokeWidth * 1.8}
+                  />
+                  <path
+                    d={polygonToSvgD(activeDraftLasso.points, false)}
+                    fill="none"
+                    stroke="#f59e0b"
+                    strokeWidth={pathStrokeWidth}
+                    strokeDasharray={`${pathStrokeWidth * 4} ${pathStrokeWidth * 2.5}`}
+                  />
+                  {activeDraftLasso.mode === "polygonal" && pathCursorDoc && (
+                    <line
+                      data-testid="polygonal-lasso-preview-line"
+                      x1={activeDraftLasso.points[activeDraftLasso.points.length - 1].x}
+                      y1={activeDraftLasso.points[activeDraftLasso.points.length - 1].y}
+                      x2={pathCursorDoc.x}
+                      y2={pathCursorDoc.y}
+                      stroke="#fbbf24"
+                      strokeOpacity={0.85}
+                      strokeWidth={pathStrokeWidth * 0.9}
+                      strokeDasharray={`${pathStrokeWidth * 3} ${pathStrokeWidth * 2.5}`}
+                    />
+                  )}
+                  {activeDraftLasso.mode === "polygonal" &&
+                    activeDraftLasso.points.map((pt, index) => (
+                      <circle
+                        key={`lasso-v-${pt.x}-${pt.y}`}
+                        data-lasso-vertex={index}
+                        cx={pt.x}
+                        cy={pt.y}
+                        r={
+                          index === 0 && lassoOriginHoverClose
+                            ? anchorRadiusDoc * 1.45
+                            : anchorRadiusDoc * 0.85
+                        }
+                        fill={index === 0 && lassoOriginHoverClose ? "#34d399" : "#fde68a"}
+                        stroke="#0b1120"
+                        strokeWidth={pathStrokeWidth * 0.75}
+                      />
+                    ))}
+                </g>
+              )}
+
+              {/* Committed Freehand or Polygonal Lasso */}
+              {activeCommittedLasso && activeCommittedLasso.points.length >= 3 && (
+                <g data-testid="lasso-committed-group">
+                  <path
+                    data-testid="lasso-committed-svg-path"
+                    data-lasso-mode={activeCommittedLasso.mode}
+                    d={polygonToSvgD(activeCommittedLasso.points, true)}
+                    fillRule={activeCommittedLasso.fillRule}
+                    fill="rgba(245, 158, 11, 0.12)"
+                    stroke="#000000"
+                    strokeOpacity={0.55}
+                    strokeWidth={pathStrokeWidth * 1.8}
+                  />
+                  <path
+                    d={polygonToSvgD(activeCommittedLasso.points, true)}
+                    fill="none"
+                    stroke="#fbbf24"
+                    strokeWidth={pathStrokeWidth}
+                    strokeDasharray={`${pathStrokeWidth * 4} ${pathStrokeWidth * 2.5}`}
+                  />
+                </g>
+              )}
+            </svg>
+          )}
+
+          {/* Interactive Vector Pen Anchor & Bezier Control Handle Buttons */}
+          {!studio.compareBefore && activePenPath && activePenPath.anchors.length > 0 && (
+            <div
+              data-testid="vector-pen-handles-layer"
+              className="pointer-events-none absolute inset-0 z-20"
+            >
+              {activePenPath.anchors.map((anchor, index) => {
+                const isOrigin = index === 0;
+                const isOpenDraft = !activePenPath.closed;
+                const anchorLeftPct = (anchor.x / Math.max(1, project.canvas.width)) * 100;
+                const anchorTopPct = (anchor.y / Math.max(1, project.canvas.height)) * 100;
+                return (
+                  <div key={anchor.id}>
+                    {anchor.inHandle && (
+                      <button
+                        type="button"
+                        aria-label="ベジェ入力制御ハンドル"
+                        data-pen-handle="in"
+                        data-anchor-id={anchor.id}
+                        data-viewport-control="true"
+                        onMouseDown={(ev) => beginPenHandleDrag(ev, anchor.id, "in")}
+                        className="pointer-events-auto absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 cursor-grab rounded-full border border-[#0b1120] bg-[#38bdf8] p-0 shadow hover:scale-125"
+                        style={{
+                          left: `${(anchor.inHandle.x / Math.max(1, project.canvas.width)) * 100}%`,
+                          top: `${(anchor.inHandle.y / Math.max(1, project.canvas.height)) * 100}%`,
+                        }}
+                      />
+                    )}
+                    {anchor.outHandle && (
+                      <button
+                        type="button"
+                        aria-label="ベジェ出力制御ハンドル"
+                        data-pen-handle="out"
+                        data-anchor-id={anchor.id}
+                        data-viewport-control="true"
+                        onMouseDown={(ev) => beginPenHandleDrag(ev, anchor.id, "out")}
+                        className="pointer-events-auto absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 cursor-grab rounded-full border border-[#0b1120] bg-[#38bdf8] p-0 shadow hover:scale-125"
+                        style={{
+                          left: `${(anchor.outHandle.x / Math.max(1, project.canvas.width)) * 100}%`,
+                          top: `${(anchor.outHandle.y / Math.max(1, project.canvas.height)) * 100}%`,
+                        }}
+                      />
+                    )}
+                    <button
+                      type="button"
+                      aria-label={
+                        isOrigin && isOpenDraft
+                          ? "ベクターパス始点アンカー（クリックで閉曲線確定）"
+                          : `ベクターパスアンカー ${index + 1}`
+                      }
+                      title={
+                        isOrigin && isOpenDraft
+                          ? "クリックで閉曲線確定 / ドラッグで移動"
+                          : "ドラッグでアンカー位置を移動"
+                      }
+                      data-pen-anchor={anchor.id}
+                      data-pen-anchor-origin={isOrigin ? "true" : undefined}
+                      data-viewport-control="true"
+                      onMouseDown={(ev) =>
+                        beginPenAnchorMoveDrag(ev, anchor.id, isOrigin && isOpenDraft)
+                      }
+                      className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 cursor-pointer rounded-full border p-0 shadow ${
+                        isOrigin && penOriginHoverClose
+                          ? "h-3.5 w-3.5 border-[#059669] bg-[#34d399]"
+                          : isOrigin
+                            ? "h-2.5 w-2.5 border-[#0ea5e9] bg-white"
+                            : "h-2.5 w-2.5 border-[#0b1120] bg-white hover:bg-[#38bdf8]"
+                      }`}
+                      style={{
+                        left: `${anchorLeftPct}%`,
+                        top: `${anchorTopPct}%`,
+                      }}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Floating Mini-Bar on Committed Vector Pen / Lasso Path */}
+          {!studio.compareBefore && committedPathBarInfo && (
+            <div
+              role="toolbar"
+              aria-label="確定パス操作バー"
+              data-testid="vector-path-action-bar"
+              data-viewport-control="true"
+              className="absolute z-30 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2 py-1 text-[10px] text-[var(--text-primary)] shadow-md backdrop-blur-sm"
+              style={{
+                left: `${committedPathBarInfo.position.leftPct}%`,
+                top: `${committedPathBarInfo.position.topPct}%`,
+                transform:
+                  committedPathBarInfo.position.placement === "above"
+                    ? "translate(-50%, -100%)"
+                    : "translate(-50%, 0)",
+              }}
+            >
+              <span className="font-medium text-[var(--text-secondary)] tabular-nums">
+                {committedPathBarInfo.sourceLabel}
+              </span>
+              {pathSelectionMask && (
+                <span
+                  data-testid="vector-path-mask-active-badge"
+                  className="rounded-[2px] bg-[var(--accent-tint)] px-1 py-0 text-[9px] font-medium text-[var(--text-primary)]"
+                >
+                  マスク適用中
+                </span>
+              )}
+              <button
+                type="button"
+                data-testid="vector-path-to-selection-btn"
+                onClick={() => {
+                  setSelectionInverted(false);
+                  photoProActions.convertCommittedPathToSelectionMask(
+                    project.canvas.width,
+                    project.canvas.height,
+                  );
+                }}
+                className="flex h-[20px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2 font-medium text-[#111318] hover:opacity-90"
+              >
+                <Scissors className="h-2.5 w-2.5" />
+                <span>選択範囲へ変換</span>
+              </button>
+              <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                <span>フェザー調整</span>
+                <input
+                  type="number"
+                  data-testid="vector-path-feather-input"
+                  aria-label="フェザー調整 (px)"
+                  min={0}
+                  max={100}
+                  value={proState.pathFeatherPx}
+                  onChange={(ev) => {
+                    const parsed = Number.parseInt(ev.target.value, 10);
+                    if (!Number.isNaN(parsed)) {
+                      photoProActions.setPathFeatherPx(parsed);
+                    }
+                  }}
+                  className="h-[20px] w-11 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
+                />
+                <span className="text-[var(--text-muted)]">px</span>
+              </label>
+              <button
+                type="button"
+                data-testid="vector-path-clear-btn"
+                onClick={() => photoProActions.clearVectorPaths()}
+                className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)]"
+              >
+                <Trash2 className="h-2.5 w-2.5" />
+                <span>クリア</span>
+              </button>
+            </div>
+          )}
+
+          {/* Vector Pen / Lasso Bottom-Left Tool Guidance HUD */}
+          {isVectorOrLassoTool && !studio.compareBefore && (
+            <div
+              data-testid="vector-path-tool-hint"
+              className="pointer-events-none absolute bottom-2 left-2 z-30 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)]/90 px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] shadow"
+            >
+              {activeTool === "pen"
+                ? "クリック: アンカー追加 · ドラッグ: 曲線ハンドル · 始点クリック/Enter: 閉曲線確定 · Esc: 取消"
+                : activeTool === "lasso"
+                  ? "ドラッグで自由選択 · 離して確定 · Esc: 取消"
+                  : "クリック: 頂点追加 · 始点クリック/ダブルクリック/Enter: 確定 · Esc: 取消"}
+            </div>
+          )}
+
+          {/* Direct Layer Free Transform Bounding Box, 8-Way Resize Handles & Rotation Handle */}
+          {selectedLayerBox && selectedLayer && (
+            <div
+              data-testid="layer-transform-overlay"
+              className="pointer-events-none absolute inset-0 z-20"
+            >
+              <div
+                data-testid="layer-transform-box"
+                data-layer-id={selectedLayer.id}
+                data-layer-locked={selectedLayer.locked ? "true" : "false"}
+                className={`absolute border ${
+                  selectedLayer.locked
+                    ? "border-dashed border-[var(--status-warn)]/80"
+                    : "border-[#4b8df8] shadow-[0_0_0_1px_rgba(0,0,0,0.45)]"
+                }`}
+                style={{
+                  left: `${(selectedLayerBox.left / Math.max(1, project.canvas.width)) * 100}%`,
+                  top: `${(selectedLayerBox.top / Math.max(1, project.canvas.height)) * 100}%`,
+                  width: `${(selectedLayerBox.width / Math.max(1, project.canvas.width)) * 100}%`,
+                  height: `${(selectedLayerBox.height / Math.max(1, project.canvas.height)) * 100}%`,
+                  transform:
+                    selectedLayerBox.rotationDeg !== 0
+                      ? `rotate(${selectedLayerBox.rotationDeg}deg)`
+                      : undefined,
+                  transformOrigin: "center center",
+                }}
+              >
+                {!selectedLayer.locked && (
+                  <>
+                    {/* Direct Move Drag Surface */}
+                    <button
+                      type="button"
+                      aria-label={`${selectedLayer.name} をドラッグ移動`}
+                      onMouseDown={(e) => {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        beginLayerMoveDrag(e.clientX, e.clientY);
+                      }}
+                      className="pointer-events-auto absolute inset-0 cursor-move border-0 bg-transparent p-0"
+                    />
+
+                    {/* Rotation Stem & Handle */}
+                    <div className="pointer-events-none absolute -top-6 left-1/2 h-6 w-[1px] -translate-x-1/2 bg-[#4b8df8]" />
+                    <button
+                      type="button"
+                      data-transform-handle="rotate"
+                      data-viewport-control="true"
+                      aria-label="レイヤーを回転 (Shift で15°スナップ)"
+                      title="ドラッグで回転 (Shift キーで 15° スナップ)"
+                      onMouseDown={beginTransformRotateDrag}
+                      className="pointer-events-auto absolute -top-9 left-1/2 flex h-5 w-5 -translate-x-1/2 cursor-grab items-center justify-center rounded-full border border-[#4b8df8] bg-[var(--bg-surface)] text-[#4b8df8] shadow hover:bg-[#4b8df8] hover:text-[#111318]"
+                    >
+                      <RotateCw className="h-2.5 w-2.5" strokeWidth={2.1} />
+                    </button>
+
+                    {/* 8-Way Resize Handles */}
+                    {TRANSFORM_HANDLES.map((handle) => (
+                      <button
+                        key={handle.id}
+                        type="button"
+                        data-transform-handle={handle.id}
+                        data-viewport-control="true"
+                        aria-label={handle.label}
+                        title={handle.label}
+                        onMouseDown={(e) => beginTransformResizeDrag(e, handle.id)}
+                        className={`pointer-events-auto absolute border border-[#4b8df8] bg-white p-0 shadow-[0_0_2px_rgba(0,0,0,0.7)] hover:bg-[#4b8df8] ${handle.className}`}
+                      />
+                    ))}
+
+                    {/* Center Pivot Indicator */}
+                    <span className="pointer-events-none absolute left-1/2 top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-[#4b8df8] bg-white/80" />
+                  </>
+                )}
+
+                {transformHudText && (
+                  <div
+                    data-testid="transform-live-hud"
+                    className="pointer-events-none absolute -bottom-7 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-[2px] border border-[#4b8df8]/70 bg-[var(--bg-canvas)]/90 px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] tabular-nums shadow"
+                  >
+                    {transformHudText}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Smart Guides Blue Snap Lines */}
+          {activeSmartGuides.length > 0 && (
+            <div
+              data-testid="smart-guides-overlay"
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-30"
+            >
+              {activeSmartGuides.map((guide) =>
+                guide.axis === "vertical" ? (
+                  <div
+                    key={`v-${guide.positionDoc}-${guide.label}`}
+                    data-smart-guide-axis="vertical"
+                    className="absolute bottom-0 top-0 w-[1px] bg-[#38bdf8] shadow-[0_0_4px_rgba(56,189,248,0.85)]"
+                    style={{
+                      left: `${(guide.positionDoc / Math.max(1, project.canvas.width)) * 100}%`,
+                    }}
+                  >
+                    <span className="absolute left-1 top-1.5 whitespace-nowrap rounded-[2px] bg-[#0ea5e9] px-1 py-0 text-[9px] font-semibold text-[#0b1120]">
+                      {guide.label}
+                    </span>
+                  </div>
+                ) : (
+                  <div
+                    key={`h-${guide.positionDoc}-${guide.label}`}
+                    data-smart-guide-axis="horizontal"
+                    className="absolute left-0 right-0 h-[1px] bg-[#38bdf8] shadow-[0_0_4px_rgba(56,189,248,0.85)]"
+                    style={{
+                      top: `${(guide.positionDoc / Math.max(1, project.canvas.height)) * 100}%`,
+                    }}
+                  >
+                    <span className="absolute left-1.5 top-1 whitespace-nowrap rounded-[2px] bg-[#0ea5e9] px-1 py-0 text-[9px] font-semibold text-[#0b1120]">
+                      {guide.label}
+                    </span>
+                  </div>
+                ),
+              )}
+            </div>
+          )}
+
+          {/* Real-Size Circular Brush / Mask / Healing / Clone Cursor Ring */}
+          {isBrushLikeTool && brushCursorPos && (
+            <div
+              data-testid="brush-cursor-ring"
+              data-brush-radius-px={proState.brushRadiusPx}
+              className="pointer-events-none absolute z-30 -translate-x-1/2 -translate-y-1/2 rounded-full"
+              style={{
+                left: `${brushCursorPos.x}px`,
+                top: `${brushCursorPos.y}px`,
+                width: `${brushCursorDiameterPx}px`,
+                height: `${brushCursorDiameterPx}px`,
+                border:
+                  activeTool === "mask"
+                    ? proState.maskMode === "mask_hide"
+                      ? "1.5px solid rgba(239, 68, 68, 0.95)"
+                      : "1.5px solid rgba(248, 250, 252, 0.95)"
+                    : activeTool === "healing"
+                      ? "1.5px solid rgba(52, 211, 153, 0.95)"
+                      : activeTool === "clone"
+                        ? "1.5px solid rgba(56, 189, 248, 0.95)"
+                        : "1.5px solid rgba(255, 255, 255, 0.95)",
+                boxShadow: "0 0 0 1px rgba(0, 0, 0, 0.8), inset 0 0 0 1px rgba(0, 0, 0, 0.65)",
+              }}
+            >
+              <span className="absolute left-1/2 top-1/2 h-1 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_0_2px_rgba(0,0,0,0.9)]" />
+            </div>
+          )}
+
+          {/* Clone Stamp Source Crosshair Marker (Alt+Click reference point) */}
+          {activeTool === "clone" && displayedCloneSource && (
+            <div
+              role="img"
+              data-testid="clone-source-marker"
+              data-clone-source-x={displayedCloneSource.x}
+              data-clone-source-y={displayedCloneSource.y}
+              aria-label={`コピースタンプ参照元 X:${displayedCloneSource.x} Y:${displayedCloneSource.y}`}
+              className="pointer-events-none absolute z-30 h-5 w-5 -translate-x-1/2 -translate-y-1/2"
+              style={{
+                left: `${(displayedCloneSource.x / Math.max(1, project.canvas.width)) * 100}%`,
+                top: `${(displayedCloneSource.y / Math.max(1, project.canvas.height)) * 100}%`,
+              }}
+            >
+              <span className="absolute inset-0 rounded-full border border-[#38bdf8] shadow-[0_0_0_1px_rgba(0,0,0,0.8)]" />
+              <span className="absolute left-1/2 top-0 bottom-0 w-[1px] -translate-x-1/2 bg-[#38bdf8] shadow-[0_0_2px_rgba(0,0,0,0.9)]" />
+              <span className="absolute top-1/2 left-0 right-0 h-[1px] -translate-y-1/2 bg-[#38bdf8] shadow-[0_0_2px_rgba(0,0,0,0.9)]" />
+            </div>
+          )}
+
+          {/* Clone Stamp Source Status / Hint HUD */}
+          {activeTool === "clone" && (cloneHintHud || !proState.cloneSource) && (
+            <div
+              data-testid="clone-source-hint"
+              className="pointer-events-none absolute bottom-2 left-2 z-30 rounded-[2px] border border-[#38bdf8]/70 bg-[var(--bg-canvas)]/90 px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] tabular-nums shadow"
+            >
+              {cloneHintHud ?? "Alt+クリックで参照元を指定"}
+            </div>
+          )}
+
+          {/* Brush Size Live Adjustment HUD ([ / ]) */}
+          {brushRadiusHudPx !== null && (
+            <div
+              data-testid="brush-radius-hud"
+              className="pointer-events-none absolute bottom-2 left-2 z-30 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)]/90 px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] tabular-nums shadow"
+            >
+              ブラシ半径 {brushRadiusHudPx}px ([ / ])
+            </div>
           )}
 
           {/* Eyedropper Sampled Marker */}
@@ -1265,17 +3452,16 @@ export function PhotoViewport({
             </div>
           )}
 
-          {/* Safe Guides Overlay */}
-          {studio.showSafeGuides && (
-            <div className="pointer-events-none absolute inset-0 z-10">
-              <div className="absolute inset-[5%] border border-dashed border-[#4b8df8]/60" />
-              <div className="absolute inset-[10%] border border-dashed border-[#d9a441]/60" />
-              <div className="absolute inset-y-0 left-1/3 w-[1px] bg-white/20" />
-              <div className="absolute inset-y-0 left-2/3 w-[1px] bg-white/20" />
-              <div className="absolute inset-x-0 top-1/3 h-[1px] bg-white/20" />
-              <div className="absolute inset-x-0 top-2/3 h-[1px] bg-white/20" />
-            </div>
-          )}
+          {/* Non-Destructive Composition & Safe-Zone SVG Overlay (matches zoom/pan, never baked into exports) */}
+          <SafeZoneOverlay
+            width={project.canvas.width}
+            height={project.canvas.height}
+            activeGuides={effectiveActiveSafeGuides}
+            opacity={safeZoneState.opacity}
+            visible={isSafeZoneVisible}
+            showLabels={safeZoneState.showLabels}
+            className="z-[15]"
+          />
 
           {/* Interactive / Passive Crop Frame Overlay */}
           {cropOverlayStyle && activeCropBox && (
@@ -1389,64 +3575,144 @@ export function PhotoViewport({
         </div>
       )}
 
-      {/* Bottom-Right Compact Zoom Control (10% - 800%) */}
+      {/* Bottom-Right Status Controls: Collapsible Safe-Zone Toolbar Popover + Compact Zoom Control */}
       <div
         data-viewport-control="true"
-        className="absolute bottom-2.5 right-2.5 z-20 flex h-[24px] items-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[11px] tabular-nums"
+        data-testid="photo-viewport-status-controls"
+        className="absolute bottom-2.5 right-2.5 z-20 flex flex-col items-end gap-1.5"
       >
-        <button
-          type="button"
-          onClick={() => applyViewportZoom(stepViewportZoom(effectiveZoom, "out"))}
-          title="縮小 (-)"
-          aria-label="ズーム縮小"
-          className="flex h-full w-6 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <Minus className="h-3 w-3" />
-        </button>
-        <select
-          aria-label="ズーム倍率"
-          value={studio.fitMode ? "fit" : String(effectiveZoom)}
-          onChange={(e) => {
-            if (e.target.value === "fit") {
-              resetToFit();
-            } else {
-              applyViewportZoom(Number(e.target.value));
-            }
-          }}
-          className="h-full border-x border-[var(--border-subtle)] bg-transparent px-1.5 text-[11px] text-[var(--text-primary)] outline-none"
-        >
-          <option value="fit" className="bg-[var(--bg-surface)]">
-            Fit ({Math.round(effectiveScale * 100)}%)
-          </option>
-          {!studio.fitMode && !hasExactZoomPreset && (
-            <option value={String(effectiveZoom)} className="bg-[var(--bg-surface)]">
-              {Math.round(effectiveZoom * 100)}%
-            </option>
-          )}
-          {VIEWPORT_ZOOM_PRESETS.map((z) => (
-            <option key={z} value={String(z)} className="bg-[var(--bg-surface)]">
-              {Math.round(z * 100)}%
-            </option>
-          ))}
-        </select>
-        <button
-          type="button"
-          onClick={() => applyViewportZoom(stepViewportZoom(effectiveZoom, "in"))}
-          title="拡大 (+)"
-          aria-label="ズーム拡大"
-          className="flex h-full w-6 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <Plus className="h-3 w-3" />
-        </button>
-        <button
-          type="button"
-          onClick={resetToFit}
-          title="画面にフィット (Cmd/Ctrl+0 / ダブルクリック)"
-          className="flex h-full items-center gap-1 border-l border-[var(--border-subtle)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <Maximize2 className="h-3 w-3" />
-          <span>Fit</span>
-        </button>
+        {safeZoneState.toolbarOpen && (
+          <div
+            data-testid="photo-safe-zone-popover"
+            data-viewport-control="true"
+            className="max-w-[min(calc(100vw-3rem),640px)]"
+          >
+            <SafeZoneToolbar
+              activeGuides={effectiveActiveSafeGuides}
+              opacity={safeZoneState.opacity}
+              onToggleGuide={handleToggleSafeZoneGuide}
+              onOpacityChange={handleSafeZoneOpacityChange}
+              onClearAll={handleClearSafeZoneGuides}
+              className="shadow-lg"
+            />
+          </div>
+        )}
+
+        <div className="flex items-center gap-1.5">
+          {/* Compact Composition & Safe-Zone Guide Toggle */}
+          <div
+            data-viewport-control="true"
+            className="flex h-[24px] items-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[11px]"
+          >
+            {hasActiveSafeGuides && (
+              <button
+                type="button"
+                data-testid="photo-safe-zone-visibility-toggle"
+                data-viewport-control="true"
+                onClick={handleToggleSafeZoneVisibility}
+                aria-pressed={isSafeZoneVisible}
+                aria-label={
+                  isSafeZoneVisible
+                    ? "構図・安全域ガイドを一時非表示"
+                    : "構図・安全域ガイドを再表示"
+                }
+                title={isSafeZoneVisible ? "ガイドを一時非表示" : "ガイドを再表示"}
+                className={`flex h-full w-6 items-center justify-center border-r border-[var(--border-subtle)] transition-colors ${
+                  isSafeZoneVisible
+                    ? "text-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+                    : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {isSafeZoneVisible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="photo-safe-zone-toggle"
+              data-viewport-control="true"
+              onClick={handleToggleSafeZoneToolbar}
+              aria-expanded={safeZoneState.toolbarOpen}
+              aria-pressed={safeZoneState.toolbarOpen || isSafeZoneVisible}
+              title="構図ガイド・放送安全域・SNS UI 被り禁止領域ツールバーを開閉"
+              className={`flex h-full items-center gap-1 px-2 text-[10px] transition-colors ${
+                safeZoneState.toolbarOpen || isSafeZoneVisible
+                  ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Grid2x2 className="h-3 w-3" />
+              <span className="hidden sm:inline">構図・安全枠</span>
+              {hasActiveSafeGuides && (
+                <span
+                  data-testid="photo-safe-zone-count"
+                  className="rounded-[2px] bg-[var(--accent-tint)] px-1 font-timecode text-[9px] font-semibold text-[var(--accent-focus)]"
+                >
+                  {effectiveActiveSafeGuides.length}
+                </span>
+              )}
+            </button>
+          </div>
+
+          {/* Bottom-Right Compact Zoom Control (10% - 800%) */}
+          <div
+            data-viewport-control="true"
+            className="flex h-[24px] items-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[11px] tabular-nums"
+          >
+            <button
+              type="button"
+              onClick={() => applyViewportZoom(stepViewportZoom(effectiveZoom, "out"))}
+              title="縮小 (-)"
+              aria-label="ズーム縮小"
+              className="flex h-full w-6 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <Minus className="h-3 w-3" />
+            </button>
+            <select
+              aria-label="ズーム倍率"
+              value={studio.fitMode ? "fit" : String(effectiveZoom)}
+              onChange={(e) => {
+                if (e.target.value === "fit") {
+                  resetToFit();
+                } else {
+                  applyViewportZoom(Number(e.target.value));
+                }
+              }}
+              className="h-full border-x border-[var(--border-subtle)] bg-transparent px-1.5 text-[11px] text-[var(--text-primary)] outline-none"
+            >
+              <option value="fit" className="bg-[var(--bg-surface)]">
+                Fit ({Math.round(effectiveScale * 100)}%)
+              </option>
+              {!studio.fitMode && !hasExactZoomPreset && (
+                <option value={String(effectiveZoom)} className="bg-[var(--bg-surface)]">
+                  {Math.round(effectiveZoom * 100)}%
+                </option>
+              )}
+              {VIEWPORT_ZOOM_PRESETS.map((z) => (
+                <option key={z} value={String(z)} className="bg-[var(--bg-surface)]">
+                  {Math.round(z * 100)}%
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => applyViewportZoom(stepViewportZoom(effectiveZoom, "in"))}
+              title="拡大 (+)"
+              aria-label="ズーム拡大"
+              className="flex h-full w-6 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <Plus className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={resetToFit}
+              title="画面にフィット (Cmd/Ctrl+0 / ダブルクリック)"
+              className="flex h-full items-center gap-1 border-l border-[var(--border-subtle)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <Maximize2 className="h-3 w-3" />
+              <span>Fit</span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );

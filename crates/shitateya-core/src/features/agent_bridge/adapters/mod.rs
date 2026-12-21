@@ -1,6 +1,7 @@
+use std::path::Path;
 use std::sync::RwLock;
 
-use crate::features::agent_bridge::application::ports::SyncEventBusPort;
+use crate::features::agent_bridge::application::ports::{AssetExistencePort, SyncEventBusPort};
 use crate::features::agent_bridge::domain::{AgentBridgeError, AgentSyncEvent};
 
 const MAX_RECENT_EVENTS: usize = 64;
@@ -30,5 +31,16 @@ impl SyncEventBusPort for InMemorySyncEventBus {
             .read()
             .map_err(|_| AgentBridgeError::SyncFailure("Event bus lock poisoned".to_string()))?;
         Ok(guard.clone())
+    }
+}
+
+/// Filesystem adapter verifying whether referenced media assets exist as regular files.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct LocalAssetExistenceAdapter;
+
+impl AssetExistencePort for LocalAssetExistenceAdapter {
+    fn asset_exists(&self, path: &str) -> bool {
+        let trimmed = path.trim();
+        !trimmed.is_empty() && Path::new(trimmed).is_file()
     }
 }

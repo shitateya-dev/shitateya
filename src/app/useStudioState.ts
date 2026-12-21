@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  classifyPhotoError,
+  extractBackendErrorMessage,
+} from "../features/photo/photoErrorDiagnostics";
 import { executeAddLayerEffect } from "../features/photo/photoLayerCommands";
+import { getPhotoProState, photoProActions } from "../features/photo/photoProStore";
 import { type CubicBezierCurve, detectNamedBezierId } from "../features/presets/bezierMath";
 import {
   type CreativePreset,
@@ -7,6 +12,7 @@ import {
   type PresetEffectTemplate,
   type PresetKeyframeTemplate,
 } from "../features/presets/presetCatalog";
+import { getRecoveryState } from "../features/recovery/recoveryStore";
 import type {
   AgentBridgeStatusDto_Serialize,
   AgentSyncEventDto,
@@ -751,7 +757,7 @@ export async function executePhotoPsdExport(
 }
 
 function isEditableKeyboardTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
+  if (typeof HTMLElement === "undefined" || !(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
@@ -793,12 +799,135 @@ function mediaAssetToPoolItem(
   };
 }
 
+export type StudioWorkspaceMode = "photo" | "timeline" | "audio" | "scene3d";
+
+export interface UseStudioStateOptions {
+  activeStudioMode?: StudioWorkspaceMode;
+  modalOpen?: boolean;
+}
+
+export interface StudioCaptureShortcutEventLike {
+  key: string;
+  code?: string;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  target: EventTarget | null;
+  preventDefault(): void;
+  stopImmediatePropagation(): void;
+}
+
+export interface StudioStateCaptureShortcutContext {
+  activeStudioMode: StudioWorkspaceMode;
+  presetsPanelOpen: boolean;
+  exportModalOpen: boolean;
+  modalOpen: boolean;
+  selectedClipId: string | null;
+  playheadMs: number;
+  timeline: TimelineSnapshotDto_Serialize | null;
+  togglePresetsPanel: () => void;
+  setPresetsPanelOpen: (open: boolean) => void;
+  saveProjectAs: () => Promise<void> | void;
+  openProject: () => Promise<void> | void;
+  removeSelectedTimelineClip: () => Promise<void> | void;
+  splitClipAtPlayhead: () => Promise<void> | void;
+}
+
+export function handleStudioStateCaptureKeyDown(
+  event: StudioCaptureShortcutEventLike,
+  ctx: StudioStateCaptureShortcutContext,
+): boolean {
+  if (isEditableKeyboardTarget(event.target)) return false;
+
+  const recovery = getRecoveryState();
+  const hasBlockingModal = Boolean(
+    recovery.pendingGuard || recovery.shortcutsModalOpen || ctx.exportModalOpen || ctx.modalOpen,
+  );
+  if (hasBlockingModal) {
+    return false;
+  }
+
+  const mod = event.metaKey || event.ctrlKey;
+  const key = event.key.toLowerCase();
+
+  if (!mod && !event.altKey && !event.shiftKey && key === "p") {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    ctx.togglePresetsPanel();
+    return true;
+  }
+
+  if (event.key === "Escape" && ctx.presetsPanelOpen) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    ctx.setPresetsPanelOpen(false);
+    return true;
+  }
+
+  if (mod && event.shiftKey && !event.altKey && key === "s") {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    void ctx.saveProjectAs();
+    return true;
+  }
+
+  if (mod && !event.shiftKey && !event.altKey && key === "o") {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    void ctx.openProject();
+    return true;
+  }
+
+  // Timeline destructive/split shortcuts MUST only fire when Timeline is the active workspace.
+  // Never intercept Shift+Delete / Shift+Backspace so MultiTrackTimeline ripple delete receives them.
+  if (ctx.activeStudioMode === "timeline") {
+    if (
+      !mod &&
+      !event.altKey &&
+      !event.shiftKey &&
+      (event.key === "Delete" || event.key === "Backspace") &&
+      ctx.selectedClipId
+    ) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      void ctx.removeSelectedTimelineClip();
+      return true;
+    }
+    if (mod && !event.altKey && !event.shiftKey && key === "b") {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      void ctx.splitClipAtPlayhead();
+      return true;
+    }
+    if (!mod && !event.altKey && !event.shiftKey && key === "b" && ctx.timeline) {
+      const targetMs = Math.round(ctx.playheadMs);
+      const hasSplitTarget = ctx.timeline.tracks.some(
+        (track) =>
+          track.kind !== "subtitle" &&
+          track.clips.some(
+            (clip) => targetMs > clip.startMs && targetMs < clip.startMs + clip.durationMs,
+          ),
+      );
+      if (hasSplitTarget) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        void ctx.splitClipAtPlayhead();
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 export interface StudioStateController {
   clientMode: "tauri" | "browser";
   appInfo: AppInfoDto;
   project: ProjectSnapshotDto_Serialize | null;
   timeline: TimelineSnapshotDto_Serialize | null;
   workspace: WorkspaceModeDto;
+  activeStudioMode?: StudioWorkspaceMode;
   density: LayoutDensity;
   viewportWidth: number;
   statusMessage: string;
@@ -820,6 +949,7 @@ export interface StudioStateController {
     fadeInMs: number,
     fadeOutMs: number,
   ) => Promise<void>;
+  setClipMuted?: (trackId: string, clipId: string, muted: boolean) => Promise<void>;
   lastExportSummary: string | null;
 
   // Photo state
@@ -895,6 +1025,7 @@ export interface StudioStateController {
   addMediaAssetsFromFiles: (files: FileList | File[]) => Promise<void>;
   removeMediaAsset: (assetId: string) => Promise<void>;
   addImageFromFile: (file: File) => Promise<void>;
+  addImageFromDataUrl?: (name: string, dataUrl: string) => Promise<void>;
   addImageViaDialog: () => Promise<void>;
   addLayerOfKind: (kind: LayerKindDto, name: string) => Promise<void>;
   importPsdViaDialog: () => Promise<void>;
@@ -971,7 +1102,10 @@ export interface StudioStateController {
   }) => Promise<ExportVideoResultDto | null>;
 }
 
-export function useStudioState(providedClient?: StudioClient): StudioStateController {
+export function useStudioState(
+  providedClient?: StudioClient,
+  options?: UseStudioStateOptions,
+): StudioStateController {
   const client = useMemo(() => providedClient ?? createDefaultStudioClient(), [providedClient]);
 
   const [appInfo, setAppInfo] = useState<AppInfoDto>(DEFAULT_APP_INFO);
@@ -1220,7 +1354,7 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
         if (okLabel) setStatusMessage(okLabel);
         return result;
       } catch (err) {
-        const message = err instanceof Error ? err.message : "操作に失敗しました";
+        const message = extractBackendErrorMessage(err, "操作に失敗しました");
         setLastError(message);
         setStatusMessage(message);
         return null;
@@ -1393,11 +1527,22 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     if (typeof Image === "undefined") return;
     const img = new Image();
     img.onload = () => {
+      if (getPhotoProState().previewDiagnostic !== null) {
+        photoProActions.setPreviewDiagnostic(null);
+      }
       setLoadedImages((prev) => {
         const next = new Map(prev);
         next.set(key, img);
         return next;
       });
+    };
+    img.onerror = () => {
+      photoProActions.setPreviewDiagnostic(
+        classifyPhotoError(
+          new Error(`Failed to decode layer image '${key}': corrupt or unreadable image`),
+          "preview",
+        ),
+      );
     };
     img.src = dataUrl;
   }, []);
@@ -1521,6 +1666,40 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
             sourcePath,
           }),
         `画像レイヤー追加: ${file.name}`,
+      );
+      if (updated) {
+        setProject(updated);
+        setSelectedLayerId(updated.layers[updated.layers.length - 1]?.id ?? null);
+        setIsDirty(true);
+      }
+    },
+    [client, project, registerBrowserImage, runAction],
+  );
+
+  const addImageFromDataUrl = useCallback(
+    async (name: string, dataUrl: string) => {
+      if (!project || !dataUrl.trim()) return;
+      const safeBase = name.trim().replace(/\.png$/i, "") || "3D_Composite";
+      const fileName = `${safeBase}.png`;
+      const sourcePath = `local://${fileName}`;
+      registerBrowserImage(sourcePath, dataUrl);
+
+      const mediaRes = await runAction(() =>
+        client.addMediaAssets({ projectId: project.id, paths: [sourcePath] }),
+      );
+      if (mediaRes) {
+        setProject(mediaRes.project);
+      }
+
+      const updated = await runAction(
+        () =>
+          client.addLayer({
+            projectId: project.id,
+            name: safeBase,
+            kind: "image",
+            sourcePath,
+          }),
+        `画像レイヤー追加: ${safeBase}`,
       );
       if (updated) {
         setProject(updated);
@@ -1733,6 +1912,7 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
       outputName: string,
     ): Promise<ExportImageResultDto | null> => {
       if (!project) return null;
+      photoProActions.setExportDiagnostic(null);
       const outputPath =
         client.mode === "tauri"
           ? ((await client.pickFilePath({
@@ -1743,38 +1923,54 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
             })) ?? `${outputName}.${format}`)
           : `${outputName}.${format}`;
 
-      const result = await runAction(
-        () =>
-          client.exportImage({
-            projectId: project.id,
-            outputPath,
-            format,
-          }),
-        `静止画書き出し完了: ${outputPath}`,
-      );
-      if (result) {
+      try {
+        setLastError(null);
+        const result = await client.exportImage({
+          projectId: project.id,
+          outputPath,
+          format,
+        });
+        setStatusMessage(`静止画書き出し完了: ${outputPath}`);
         setLastExportSummary(
           `${result.outputPath} (${result.width}×${result.height} · ${result.format.toUpperCase()} · ${Math.round(result.byteSize / 1024)} KB)`,
         );
+        return result;
+      } catch (err) {
+        const diagnostic = classifyPhotoError(err, "export");
+        photoProActions.setExportDiagnostic(diagnostic);
+        const detailedMessage = `${diagnostic.title} — ${diagnostic.reason} ${diagnostic.remediation}`;
+        setLastError(detailedMessage);
+        setStatusMessage(diagnostic.title);
+        return null;
       }
-      return result;
     },
-    [client, project, runAction],
+    [client, project],
   );
 
   const exportPhotoPsd = useCallback(
     async (outputName: string): Promise<ExportPsdResultDto | null> => {
       if (!project) return null;
-      const result = await runAction(() => executePhotoPsdExport(client, project.id, outputName));
-      if (result) {
-        setStatusMessage(`PSD 書き出し完了: ${result.outputPath}`);
-        setLastExportSummary(
-          `${result.outputPath} (${result.width}×${result.height} · PSD · ${result.layerCount} レイヤー · ${Math.round(result.byteSize / 1024)} KB)`,
-        );
+      photoProActions.setExportDiagnostic(null);
+      try {
+        setLastError(null);
+        const result = await executePhotoPsdExport(client, project.id, outputName);
+        if (result) {
+          setStatusMessage(`PSD 書き出し完了: ${result.outputPath}`);
+          setLastExportSummary(
+            `${result.outputPath} (${result.width}×${result.height} · PSD · ${result.layerCount} レイヤー · ${Math.round(result.byteSize / 1024)} KB)`,
+          );
+        }
+        return result;
+      } catch (err) {
+        const diagnostic = classifyPhotoError(err, "export");
+        photoProActions.setExportDiagnostic(diagnostic);
+        const detailedMessage = `${diagnostic.title} — ${diagnostic.reason} ${diagnostic.remediation}`;
+        setLastError(detailedMessage);
+        setStatusMessage(diagnostic.title);
+        return null;
       }
-      return result;
     },
-    [client, project, runAction],
+    [client, project],
   );
 
   // Timeline actions
@@ -2574,6 +2770,51 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     [client, project, runAction],
   );
 
+  const setClipMuted = useCallback(
+    async (trackId: string, clipId: string, muted: boolean) => {
+      if (!project) return;
+      const statusLabel = muted
+        ? "クリップの音声を消音しました（映像は維持）"
+        : "クリップの消音を解除しました";
+      const setClipMutedFn = (client as ExtendedStudioClient).setClipMuted;
+      const updated = await runAction(async () => {
+        if (setClipMutedFn) {
+          return setClipMutedFn({
+            projectId: project.id,
+            trackId,
+            clipId,
+            muted,
+          });
+        }
+        const current = timeline ?? (await client.getTimeline(project.id));
+        const ownerTrack =
+          current.tracks.find(
+            (track) => track.id === trackId && track.clips.some((clip) => clip.id === clipId),
+          ) ?? current.tracks.find((track) => track.clips.some((clip) => clip.id === clipId));
+        const existingClip = ownerTrack?.clips.find((clip) => clip.id === clipId);
+        if (!ownerTrack || !existingClip) {
+          throw new Error(`Clip not found: ${clipId}`);
+        }
+        await client.removeTimelineClip({
+          projectId: project.id,
+          trackId: ownerTrack.id,
+          clipId: existingClip.id,
+        });
+        return client.addTimelineClip({
+          projectId: project.id,
+          trackId: ownerTrack.id,
+          clip: { ...existingClip, muted },
+          placementMode: "exact",
+        });
+      }, statusLabel);
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction, timeline],
+  );
+
   const applyCreativePreset = useCallback(
     async (preset: CreativePreset) => {
       if (!project) return;
@@ -2636,73 +2877,30 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     ],
   );
 
+  const effectiveStudioMode: StudioWorkspaceMode = options?.activeStudioMode ?? workspace;
+  const externalModalOpen = Boolean(options?.modalOpen);
+
   // Capture-phase shortcuts for Cmd/Ctrl+Shift+S (Save As), Cmd/Ctrl+O (Open),
   // Presets & Macros drawer toggle (`P` / `Escape`),
-  // Timeline Delete clip, and Blade split at playhead (`B` / `Cmd+B`).
+  // Timeline Delete clip (excluding Shift+Delete ripple delete), and Blade split (`B` / `Cmd+B`).
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onCaptureKeyDown = (event: KeyboardEvent) => {
-      if (isEditableKeyboardTarget(event.target)) return;
-      const mod = event.metaKey || event.ctrlKey;
-      const key = event.key.toLowerCase();
-
-      if (!mod && !event.altKey && !event.shiftKey && key === "p") {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        togglePresetsPanel();
-        return;
-      }
-
-      if (event.key === "Escape" && presetsPanelOpen) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        setPresetsPanelOpen(false);
-        return;
-      }
-
-      if (mod && event.shiftKey && key === "s") {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        void saveProjectAs();
-        return;
-      }
-
-      if (mod && !event.shiftKey && key === "o") {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        void openProject();
-        return;
-      }
-
-      if (workspace === "timeline") {
-        if ((event.key === "Delete" || event.key === "Backspace") && selectedClipId) {
-          event.preventDefault();
-          event.stopImmediatePropagation();
-          void removeSelectedTimelineClip();
-          return;
-        }
-        if (mod && key === "b") {
-          event.preventDefault();
-          event.stopImmediatePropagation();
-          void splitClipAtPlayhead();
-          return;
-        }
-        if (!mod && !event.altKey && !event.shiftKey && key === "b" && timeline) {
-          const targetMs = Math.round(playheadMs);
-          const hasSplitTarget = timeline.tracks.some(
-            (track) =>
-              track.kind !== "subtitle" &&
-              track.clips.some(
-                (clip) => targetMs > clip.startMs && targetMs < clip.startMs + clip.durationMs,
-              ),
-          );
-          if (hasSplitTarget) {
-            event.preventDefault();
-            event.stopImmediatePropagation();
-            void splitClipAtPlayhead();
-          }
-        }
-      }
+      handleStudioStateCaptureKeyDown(event, {
+        activeStudioMode: effectiveStudioMode,
+        presetsPanelOpen,
+        exportModalOpen,
+        modalOpen: externalModalOpen,
+        selectedClipId,
+        playheadMs,
+        timeline,
+        togglePresetsPanel,
+        setPresetsPanelOpen,
+        saveProjectAs,
+        openProject,
+        removeSelectedTimelineClip,
+        splitClipAtPlayhead,
+      });
     };
 
     window.addEventListener("keydown", onCaptureKeyDown, true);
@@ -2710,6 +2908,9 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
       window.removeEventListener("keydown", onCaptureKeyDown, true);
     };
   }, [
+    effectiveStudioMode,
+    exportModalOpen,
+    externalModalOpen,
     openProject,
     playheadMs,
     presetsPanelOpen,
@@ -2719,7 +2920,6 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     splitClipAtPlayhead,
     timeline,
     togglePresetsPanel,
-    workspace,
   ]);
 
   return {
@@ -2728,6 +2928,7 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     project,
     timeline,
     workspace,
+    activeStudioMode: effectiveStudioMode,
     density,
     viewportWidth,
     statusMessage,
@@ -2744,6 +2945,7 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     applyCreativePreset,
     setTrackAudioMix,
     setClipAudioMix,
+    setClipMuted,
     lastExportSummary,
     activeTool,
     setActiveTool,
@@ -2811,6 +3013,7 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     addMediaAssetsFromFiles,
     removeMediaAsset,
     addImageFromFile,
+    addImageFromDataUrl,
     addImageViaDialog,
     addLayerOfKind,
     importPsdViaDialog,

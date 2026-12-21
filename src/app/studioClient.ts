@@ -72,9 +72,17 @@ import {
 } from "./studioTypes";
 import { isTrackExcludedByMixPreset } from "./timecode";
 
+export interface SetClipMutedInput {
+  projectId: string;
+  trackId: string;
+  clipId: string;
+  muted: boolean;
+}
+
 export interface ExtendedStudioClient extends StudioClient {
   setTrackAudioMix?: (input: SetTrackAudioMixInput) => Promise<TimelineSnapshotDto_Serialize>;
   setClipAudioMix?: (input: SetClipAudioMixInput) => Promise<TimelineSnapshotDto_Serialize>;
+  setClipMuted?: (input: SetClipMutedInput) => Promise<TimelineSnapshotDto_Serialize>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -934,6 +942,21 @@ export function createBrowserStudioClient(options?: {
       return deepClone(tl);
     },
 
+    async setClipMuted(input: SetClipMutedInput): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const track = tl.tracks.find((item) => item.id === input.trackId);
+      const targetClip =
+        track?.clips.find((clip) => clip.id === input.clipId) ??
+        tl.tracks.flatMap((item) => item.clips).find((clip) => clip.id === input.clipId);
+      if (!targetClip) {
+        throw new Error(`Clip not found: ${input.clipId}`);
+      }
+      targetClip.muted = input.muted;
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
     async addTimelineClip(input: AddClipInput_Deserialize): Promise<TimelineSnapshotDto_Serialize> {
       const record = requireRecord(input.projectId);
       const tl = record.timeline;
@@ -1379,10 +1402,8 @@ export function createBrowserStudioClient(options?: {
         .filter((t) => t.kind === "video" && t.visible && !t.muted)
         .flatMap((t) =>
           t.clips
-            .filter(
-              (c) =>
-                !c.muted && input.timeMs >= c.startMs && input.timeMs <= c.startMs + c.durationMs,
-            )
+            // A muted clip only loses its sound; its picture is still drawn.
+            .filter((c) => input.timeMs >= c.startMs && input.timeMs <= c.startMs + c.durationMs)
             .map((c) => c.id),
         );
       return {
@@ -1434,56 +1455,132 @@ export function createBrowserStudioClient(options?: {
   };
 }
 
-export function createTauriStudioClient(): ExtendedStudioClient {
+export function createTauriStudioClient(
+  tauriCommands: typeof commands = commands,
+): ExtendedStudioClient {
   return {
     mode: "tauri",
-    getAppInfo: () => commands.getAppInfo(),
-    getLaunchProjectPath: () => commands.getLaunchProjectPath(),
-    getAgentBridgeStatus: () => commands.getAgentBridgeStatus(),
-    listRecentSyncEvents: () => commands.listRecentSyncEvents(),
-    createProject: (input) => commands.createProject(input),
-    getProject: (projectId) => commands.getProject(projectId),
-    openProject: (input) => commands.openProject(input),
-    saveProject: (input) => commands.saveProject(input),
-    setWorkspace: (input) => commands.setWorkspace(input),
-    addMediaAssets: (input) => commands.addMediaAssets(input),
-    removeMediaAsset: (input) => commands.removeMediaAsset(input),
-    addLayer: (input) => commands.addLayer(input),
-    importPsd: (input) => commands.importPsd(input),
-    updateLayer: (input) => commands.updateLayer(input),
-    reorderLayers: (input) => commands.reorderLayers(input),
-    applyMasterAdjustment: (input) => commands.applyMasterAdjustment(input),
-    applyCrop: (input) => commands.applyCrop(input),
-    undoProject: (projectId) => commands.undoProject(projectId),
-    redoProject: (projectId) => commands.redoProject(projectId),
-    exportImage: (input) => commands.exportImage(input),
-    exportPsd: (input) => commands.exportPsd(input),
-    getTimeline: (projectId) => commands.getTimeline(projectId),
-    addTimelineTrack: (input) => commands.addTimelineTrack(input),
-    setTrackState: (input) => commands.setTrackState(input),
-    setTrackAudioMix: (input) => commands.setTrackAudioMix(input),
-    setClipAudioMix: (input) => commands.setClipAudioMix(input),
-    addTimelineClip: (input) => commands.addTimelineClip(input),
-    appendMediaClips: (input) => commands.appendMediaClips(input),
-    moveTimelineClip: (input) => commands.moveTimelineClip(input),
-    trimTimelineClip: (input) => commands.trimTimelineClip(input),
-    splitTimelineClip: (input) => commands.splitTimelineClip(input),
-    removeTimelineClip: (input) => commands.removeTimelineClip(input),
-    updateClipTransform: (input) => commands.updateClipTransform(input),
-    updateClipAdjustment: (input) => commands.updateClipAdjustment(input),
-    setClipTransition: (input) => commands.setClipTransition(input),
-    upsertClipKeyframe: (input) => commands.upsertClipKeyframe(input),
-    removeClipKeyframe: (input) => commands.removeClipKeyframe(input),
-    addClipEffect: (input) => commands.addClipEffect(input),
-    removeClipEffect: (input) => commands.removeClipEffect(input),
-    upsertDuckingRule: (input) => commands.upsertDuckingRule(input),
-    setAudioMixPreset: (input) => commands.setAudioMixPreset(input),
-    upsertSubtitleCue: (input) => commands.upsertSubtitleCue(input),
-    removeSubtitleCue: (input) => commands.removeSubtitleCue(input),
-    importSubtitlesSrt: (input) => commands.importSubtitlesSrt(input),
-    exportSubtitlesSrt: (input) => commands.exportSubtitlesSrt(input),
-    renderTimelineFrame: (input) => commands.renderTimelineFrame(input),
-    exportVideo: (input) => commands.exportVideo(input),
+    getAppInfo: () => tauriCommands.getAppInfo(),
+    getLaunchProjectPath: () => tauriCommands.getLaunchProjectPath(),
+    getAgentBridgeStatus: () => tauriCommands.getAgentBridgeStatus(),
+    listRecentSyncEvents: () => tauriCommands.listRecentSyncEvents(),
+    createProject: (input) => tauriCommands.createProject(input),
+    getProject: (projectId) => tauriCommands.getProject(projectId),
+    openProject: (input) => tauriCommands.openProject(input),
+    saveProject: (input) => tauriCommands.saveProject(input),
+    setWorkspace: (input) => tauriCommands.setWorkspace(input),
+    addMediaAssets: (input) => tauriCommands.addMediaAssets(input),
+    removeMediaAsset: (input) => tauriCommands.removeMediaAsset(input),
+    addLayer: (input) => tauriCommands.addLayer(input),
+    importPsd: (input) => tauriCommands.importPsd(input),
+    updateLayer: (input) => tauriCommands.updateLayer(input),
+    reorderLayers: (input) => tauriCommands.reorderLayers(input),
+    applyMasterAdjustment: (input) => tauriCommands.applyMasterAdjustment(input),
+    applyCrop: (input) => tauriCommands.applyCrop(input),
+    undoProject: (projectId) => tauriCommands.undoProject(projectId),
+    redoProject: (projectId) => tauriCommands.redoProject(projectId),
+    exportImage: (input) => tauriCommands.exportImage(input),
+    exportPsd: (input) => tauriCommands.exportPsd(input),
+    getTimeline: (projectId) => tauriCommands.getTimeline(projectId),
+    addTimelineTrack: (input) => tauriCommands.addTimelineTrack(input),
+    setTrackState: (input) => tauriCommands.setTrackState(input),
+    setTrackAudioMix: (input) => tauriCommands.setTrackAudioMix(input),
+    setClipAudioMix: (input) => tauriCommands.setClipAudioMix(input),
+    setClipMuted: async (input) => {
+      const current = await tauriCommands.getTimeline(input.projectId);
+      const ownerTrack =
+        current.tracks.find(
+          (track) =>
+            track.id === input.trackId && track.clips.some((clip) => clip.id === input.clipId),
+        ) ?? current.tracks.find((track) => track.clips.some((clip) => clip.id === input.clipId));
+      const existingClip = ownerTrack?.clips.find((clip) => clip.id === input.clipId);
+      if (!ownerTrack || !existingClip) {
+        throw new Error(`Clip not found: ${input.clipId}`);
+      }
+      if (existingClip.muted === input.muted) {
+        return current;
+      }
+
+      const preservedSplitEdit = current.audioSplitEdits?.find(
+        (edit) => edit.clipId === existingClip.id,
+      );
+      const preservedSpeedRamp = current.speedRamps?.find(
+        (ramp) => ramp.clipId === existingClip.id,
+      );
+      const preservedStyledTransition = current.styledTransitions?.find(
+        (tr) => tr.clipId === existingClip.id,
+      );
+
+      await tauriCommands.removeTimelineClip({
+        projectId: input.projectId,
+        trackId: ownerTrack.id,
+        clipId: existingClip.id,
+      });
+
+      let nextTimeline: TimelineSnapshotDto_Serialize;
+      try {
+        nextTimeline = await tauriCommands.addTimelineClip({
+          projectId: input.projectId,
+          trackId: ownerTrack.id,
+          clip: {
+            ...existingClip,
+            muted: input.muted,
+          },
+          placementMode: "exact",
+        });
+      } catch (err) {
+        await tauriCommands
+          .addTimelineClip({
+            projectId: input.projectId,
+            trackId: ownerTrack.id,
+            clip: existingClip,
+            placementMode: "exact",
+          })
+          .catch(() => {});
+        throw err;
+      }
+
+      if (preservedSplitEdit) {
+        nextTimeline = await tauriCommands.setAudioSplitEdit({
+          projectId: input.projectId,
+          edit: preservedSplitEdit,
+        });
+      }
+      if (preservedSpeedRamp) {
+        nextTimeline = await tauriCommands.setClipSpeedRamp({
+          projectId: input.projectId,
+          ramp: preservedSpeedRamp,
+        });
+      }
+      if (preservedStyledTransition) {
+        nextTimeline = await tauriCommands.setStyledTransition({
+          projectId: input.projectId,
+          transition: preservedStyledTransition,
+        });
+      }
+      return nextTimeline;
+    },
+    addTimelineClip: (input) => tauriCommands.addTimelineClip(input),
+    appendMediaClips: (input) => tauriCommands.appendMediaClips(input),
+    moveTimelineClip: (input) => tauriCommands.moveTimelineClip(input),
+    trimTimelineClip: (input) => tauriCommands.trimTimelineClip(input),
+    splitTimelineClip: (input) => tauriCommands.splitTimelineClip(input),
+    removeTimelineClip: (input) => tauriCommands.removeTimelineClip(input),
+    updateClipTransform: (input) => tauriCommands.updateClipTransform(input),
+    updateClipAdjustment: (input) => tauriCommands.updateClipAdjustment(input),
+    setClipTransition: (input) => tauriCommands.setClipTransition(input),
+    upsertClipKeyframe: (input) => tauriCommands.upsertClipKeyframe(input),
+    removeClipKeyframe: (input) => tauriCommands.removeClipKeyframe(input),
+    addClipEffect: (input) => tauriCommands.addClipEffect(input),
+    removeClipEffect: (input) => tauriCommands.removeClipEffect(input),
+    upsertDuckingRule: (input) => tauriCommands.upsertDuckingRule(input),
+    setAudioMixPreset: (input) => tauriCommands.setAudioMixPreset(input),
+    upsertSubtitleCue: (input) => tauriCommands.upsertSubtitleCue(input),
+    removeSubtitleCue: (input) => tauriCommands.removeSubtitleCue(input),
+    importSubtitlesSrt: (input) => tauriCommands.importSubtitlesSrt(input),
+    exportSubtitlesSrt: (input) => tauriCommands.exportSubtitlesSrt(input),
+    renderTimelineFrame: (input) => tauriCommands.renderTimelineFrame(input),
+    exportVideo: (input) => tauriCommands.exportVideo(input),
 
     async subscribeProjectUpdated(handler) {
       const unlisten = await listen<AgentSyncEventDto>("shitateya://project-updated", (event) => {

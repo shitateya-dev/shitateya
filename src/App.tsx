@@ -1,44 +1,1367 @@
-import { FolderOpen, SlidersHorizontal, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import {
+  AudioWaveform,
+  Download,
+  FolderOpen,
+  History,
+  Image as ImageIcon,
+  SlidersHorizontal,
+  X,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { isTauriRuntime } from "./app/studioClient";
-import type { StudioClient } from "./app/studioTypes";
+import {
+  inferAspectPresetFromCanvas,
+  type ProjectAspectPresetId,
+  type StudioClient,
+} from "./app/studioTypes";
 import { audioMixPresetLabel, formatTimecode } from "./app/timecode";
 import { useStudioShortcuts } from "./app/useStudioShortcuts";
-import { useStudioState } from "./app/useStudioState";
+import { type StudioStateController, useStudioState } from "./app/useStudioState";
 import {
   useDesktopWindowChrome,
   type WindowChromeController,
   WindowResizeHandles,
 } from "./app/WindowChrome";
+import {
+  createDefaultFairlightChain,
+  FAIRLIGHT_PRESETS,
+  type FairlightAudioChain,
+} from "./features/audio/audioDspTypes";
+import { FairlightRackPanel } from "./features/audio/FairlightRackPanel";
+import { type HistoryApplyReason, HistoryPanel } from "./features/history/HistoryPanel";
+import {
+  computeUndoStackSummary,
+  createHistoryStore,
+  type HistoryEntry,
+  type HistoryStore,
+  type HistoryWorkspaceKind,
+} from "./features/history/historyStore";
 import { PhotoInspector } from "./features/inspector/PhotoInspector";
 import { RgbHistogram } from "./features/inspector/RgbHistogram";
 import { LayersPanel } from "./features/layers/LayersPanel";
 import { PhotoOptionBar } from "./features/photo/PhotoOptionBar";
 import { PhotoToolBar } from "./features/photo/PhotoToolBar";
 import { PhotoViewport } from "./features/photo/PhotoViewport";
+import { formatPhotoDiagnosticSummary } from "./features/photo/photoErrorDiagnostics";
 import { createTauriPhotoRetouchBridge } from "./features/photo/photoLayerCommands";
-import { photoProActions } from "./features/photo/photoProStore";
+import {
+  getPhotoProState,
+  photoProActions,
+  usePhotoProState,
+} from "./features/photo/photoProStore";
 import { PresetsStudioPanel } from "./features/presets/PresetsStudioPanel";
 import { presetStoreActions } from "./features/presets/presetStore";
 import { createTauriPresetIpcBridge } from "./features/presets/tauriPresetBridge";
+import {
+  AUTOSAVE_DEBOUNCE_MS,
+  AUTOSAVE_INTERVAL_MS,
+  formatDraftClockLabel,
+  getRecoveryState,
+  handleStudioBeforeUnload,
+  recoveryStoreActions,
+  useRecoveryState,
+} from "./features/recovery/recoveryStore";
+import { StudioOverlays } from "./features/recovery/StudioOverlays";
+import { Scene3DStudioPanel } from "./features/scene3d/Scene3DStudioPanel";
+import type { Material3D, Transform3D } from "./features/scene3d/scene3dMath";
+import {
+  getScene3DState,
+  type Scene3DState,
+  scene3dActions,
+  subscribeScene3D,
+} from "./features/scene3d/scene3dStore";
 import { MediaPool } from "./features/timeline/MediaPool";
 import { MultiTrackTimeline } from "./features/timeline/MultiTrackTimeline";
 import { ProgramMonitor } from "./features/timeline/ProgramMonitor";
+import { type ProEditsIpcBridge, proEditsStoreActions } from "./features/timeline/proEditsStore";
 import { TimelineInspector } from "./features/timeline/TimelineInspector";
+import { useTimelineEditingSession } from "./features/timeline/timelineEditingMath";
 import { ExportModal } from "./features/topbar/ExportModal";
-import { TopBar } from "./features/topbar/TopBar";
+import {
+  buildInitialProjectSettings,
+  type ProjectSettingsDraft,
+  ProjectSettingsModal,
+} from "./features/topbar/ProjectSettingsModal";
+import { type ProStudioMode, TopBar } from "./features/topbar/TopBar";
+import {
+  type AddTimelineMarkerInput_Deserialize,
+  type ColorAdjustmentDto,
+  type CropRectDto,
+  commands,
+  type DetectAudioBeatsInput_Deserialize,
+  type DetectAudioBeatsResultDto_Serialize,
+  type RemoveAdjustmentClipInput,
+  type RemoveAudioSplitEditInput,
+  type RemoveClipSpeedRampInput,
+  type RemoveStyledTransitionInput,
+  type RemoveTimelineMarkerInput,
+  type SetAudioSplitEditInput_Deserialize,
+  type SetClipSpeedRampInput,
+  type SetStyledTransitionInput_Deserialize,
+  type TimelineSnapshotDto_Serialize,
+  type UpsertAdjustmentClipInput_Deserialize,
+} from "./generated/bindings";
+
+export interface Scene3DHistorySlice {
+  camera: Scene3DState["camera"];
+  lighting: Scene3DState["lighting"];
+  backgroundMode: Scene3DState["backgroundMode"];
+  selectedObjectId: string | null;
+  objectTransforms: Record<string, Transform3D>;
+  objectMaterials: Record<string, Material3D>;
+  objectVisibilities: Record<string, boolean>;
+}
+
+export interface StudioHistorySnapshot {
+  studioMode: ProStudioMode;
+  projectRevision: number;
+  masterAdjustment?: ColorAdjustmentDto;
+  crop?: CropRectDto | null;
+  timeline?: TimelineSnapshotDto_Serialize | null;
+  audioChains?: Record<string, FairlightAudioChain>;
+  activeAudioTargetId?: string;
+  scene3d?: Scene3DHistorySlice;
+  projectSettings?: ProjectSettingsDraft;
+}
+
+export interface AudioTargetOption {
+  id: string;
+  label: string;
+  durationMs: number;
+  trackId?: string;
+  clipId?: string;
+}
+
+export interface Captured3DCompositeAsset {
+  id: string;
+  name: string;
+  dataUrl: string;
+  width: number;
+  height: number;
+  capturedAtIso: string;
+}
+
+export interface ProEditsCommandsBackend {
+  upsertAdjustmentClip: (
+    input: UpsertAdjustmentClipInput_Deserialize,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
+  removeAdjustmentClip: (
+    input: RemoveAdjustmentClipInput,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
+  setAudioSplitEdit: (
+    input: SetAudioSplitEditInput_Deserialize,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
+  removeAudioSplitEdit: (
+    input: RemoveAudioSplitEditInput,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
+  setClipSpeedRamp: (input: SetClipSpeedRampInput) => Promise<TimelineSnapshotDto_Serialize>;
+  removeClipSpeedRamp: (input: RemoveClipSpeedRampInput) => Promise<TimelineSnapshotDto_Serialize>;
+  setStyledTransition: (
+    input: SetStyledTransitionInput_Deserialize,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
+  removeStyledTransition: (
+    input: RemoveStyledTransitionInput,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
+  addTimelineMarker: (
+    input: AddTimelineMarkerInput_Deserialize,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
+  removeTimelineMarker: (
+    input: RemoveTimelineMarkerInput,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
+  detectAudioBeatsToMarkers: (
+    input: DetectAudioBeatsInput_Deserialize,
+  ) => Promise<DetectAudioBeatsResultDto_Serialize>;
+}
+
+/**
+ * Connects `proEditsStoreActions` (adjustment clips, J/L split edits, speed ramps,
+ * 11 styled transitions, markers, beat detection) to the Rust Tauri IPC commands.
+ */
+export function createTauriProEditsIpcBridge(
+  getProjectId: () => string | null,
+  backend: ProEditsCommandsBackend = commands,
+): ProEditsIpcBridge {
+  const reportBridgeError = (actionLabel: string, err: unknown) => {
+    recoveryStoreActions.pushToast({
+      severity: "warning",
+      title: `${actionLabel}の同期に失敗しました`,
+      message: err instanceof Error ? err.message : "バックエンドへの保存に失敗しました",
+      autoDismissMs: 5000,
+    });
+  };
+
+  return {
+    async upsertAdjustmentClip(clip) {
+      const projectId = getProjectId();
+      if (!projectId) return;
+      try {
+        await backend.upsertAdjustmentClip({
+          projectId,
+          adjustment: {
+            id: clip.id,
+            name: clip.name,
+            startMs: clip.startMs,
+            durationMs: clip.durationMs,
+            enabled: clip.enabled,
+            colorAdjustment: {
+              exposure: clip.colorAdjustment.exposure,
+              contrast: clip.colorAdjustment.contrast,
+              highlights: 0,
+              shadows: 0,
+              saturation: clip.colorAdjustment.saturation,
+              temperature: clip.colorAdjustment.temperature,
+              tint: 0,
+            },
+            zoom: clip.zoom,
+            gaussianBlurSigma: clip.gaussianBlurSigma,
+            lightLeakIntensity: clip.lightLeakIntensity,
+            lightLeakColorHex: clip.lightLeakColorHex,
+            rgbGlitchPx: clip.rgbGlitchPx,
+            vignetteIntensity: clip.vignetteIntensity,
+            flashIntensity: clip.flashIntensity,
+            flashColorHex: clip.flashColorHex,
+            transitionStyle: clip.transitionStyle,
+          },
+        });
+      } catch (err) {
+        reportBridgeError("調整クリップ", err);
+      }
+    },
+
+    async removeAdjustmentClip(adjustmentId) {
+      const projectId = getProjectId();
+      if (!projectId) return;
+      try {
+        await backend.removeAdjustmentClip({ projectId, adjustmentId });
+      } catch (err) {
+        reportBridgeError("調整クリップ削除", err);
+      }
+    },
+
+    async setAudioSplitEdit(edit) {
+      const projectId = getProjectId();
+      if (!projectId) return;
+      try {
+        await backend.setAudioSplitEdit({
+          projectId,
+          edit: {
+            clipId: edit.clipId,
+            audioLeadInMs: edit.audioLeadInMs,
+            audioTrailOutMs: edit.audioTrailOutMs,
+            detached: edit.detached,
+            detachedStartMs: edit.detachedStartMs,
+            detachedDurationMs: edit.detachedDurationMs,
+            audioSourcePath: null,
+            audioGainDb: edit.audioGainDb,
+            fadeInMs: null,
+            fadeOutMs: null,
+            muted: edit.muted,
+          },
+        });
+      } catch (err) {
+        reportBridgeError("J/L カット設定", err);
+      }
+    },
+
+    async removeAudioSplitEdit(clipId) {
+      const projectId = getProjectId();
+      if (!projectId) return;
+      try {
+        await backend.removeAudioSplitEdit({ projectId, clipId });
+      } catch (err) {
+        reportBridgeError("J/L カット解除", err);
+      }
+    },
+
+    async setClipSpeedRamp(ramp) {
+      const projectId = getProjectId();
+      if (!projectId) return;
+      try {
+        await backend.setClipSpeedRamp({
+          projectId,
+          ramp: {
+            clipId: ramp.clipId,
+            segments: ramp.segments.map((seg) => ({
+              startMs: seg.startMs,
+              endMs: seg.endMs,
+              speed: seg.speed,
+            })),
+          },
+        });
+      } catch (err) {
+        reportBridgeError("スピードランプ設定", err);
+      }
+    },
+
+    async removeClipSpeedRamp(clipId) {
+      const projectId = getProjectId();
+      if (!projectId) return;
+      try {
+        await backend.removeClipSpeedRamp({ projectId, clipId });
+      } catch (err) {
+        reportBridgeError("スピードランプ解除", err);
+      }
+    },
+
+    async setStyledTransition(spec, clipId) {
+      const projectId = getProjectId();
+      if (!projectId) return;
+      try {
+        if (!spec) {
+          await backend.removeStyledTransition({ projectId, clipId });
+          return;
+        }
+        await backend.setStyledTransition({
+          projectId,
+          transition: {
+            clipId: spec.clipId || clipId,
+            style: spec.style,
+            durationMs: spec.durationMs,
+            intensity: spec.intensity,
+            colorHex: spec.colorHex,
+            angleDeg: spec.angleDeg,
+          },
+        });
+      } catch (err) {
+        reportBridgeError("トランジション設定", err);
+      }
+    },
+
+    async upsertMarker(marker) {
+      const projectId = getProjectId();
+      if (!projectId) return;
+      try {
+        await backend.addTimelineMarker({
+          projectId,
+          marker: {
+            id: marker.id,
+            timeMs: marker.timeMs,
+            label: marker.label,
+            colorHex: marker.colorHex,
+            kind: marker.kind,
+          },
+        });
+      } catch (err) {
+        reportBridgeError("タイムラインマーカー", err);
+      }
+    },
+
+    async removeMarker(markerId) {
+      const projectId = getProjectId();
+      if (!projectId) return;
+      try {
+        await backend.removeTimelineMarker({ projectId, markerId });
+      } catch (err) {
+        reportBridgeError("タイムラインマーカー削除", err);
+      }
+    },
+
+    async detectAudioBeatsToMarkers(req) {
+      const projectId = req.projectId ?? getProjectId();
+      if (!projectId || !req.sourcePath) {
+        return {
+          estimatedBpm: req.targetBpm ?? 120,
+          beatTimesMs: [],
+          sourceName: req.sourceName,
+        };
+      }
+      const res = await backend.detectAudioBeatsToMarkers({
+        projectId,
+        sourcePath: req.sourcePath,
+        timelineOffsetMs: Math.max(0, Math.round(req.timelineOffsetMs ?? 0)),
+        sourceInMs: null,
+        maxDurationMs: Math.max(1000, Math.round(req.durationMs)),
+        minBeatIntervalMs: null,
+        sensitivity: req.sensitivity ?? null,
+        markerColorHex: null,
+        replaceExistingBeats: req.replaceExistingBeats ?? true,
+      });
+      return {
+        estimatedBpm:
+          typeof res.estimatedBpm === "number" && Number.isFinite(res.estimatedBpm)
+            ? res.estimatedBpm
+            : (req.targetBpm ?? 120),
+        beatTimesMs: res.beatTimesMs,
+        sourceName: req.sourceName,
+      };
+    },
+  };
+}
+
+export async function materializeCaptured3DCompositeFrame(params: {
+  dataUrl: string;
+  width: number;
+  height: number;
+  sequenceNumber: number;
+  studio: Pick<StudioStateController, "addImageFromDataUrl" | "addImageFromFile">;
+}): Promise<Captured3DCompositeAsset | null> {
+  const trimmed = params.dataUrl.trim();
+  if (!trimmed.startsWith("data:image/")) {
+    return null;
+  }
+  const safeWidth = Math.max(1, Math.round(params.width));
+  const safeHeight = Math.max(1, Math.round(params.height));
+  const name = `3D合成_${safeWidth}x${safeHeight}_${params.sequenceNumber}`;
+  const asset: Captured3DCompositeAsset = {
+    id: `scene3d_frame_${params.sequenceNumber}_${Date.now().toString(36)}`,
+    name,
+    dataUrl: trimmed,
+    width: safeWidth,
+    height: safeHeight,
+    capturedAtIso: new Date().toISOString(),
+  };
+
+  if (params.studio.addImageFromDataUrl) {
+    await params.studio.addImageFromDataUrl(name, trimmed);
+  } else if (typeof File !== "undefined") {
+    const commaIdx = trimmed.indexOf(",");
+    const base64 = commaIdx >= 0 ? trimmed.slice(commaIdx + 1) : "";
+    const binary = typeof atob === "function" ? atob(base64) : "";
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const file = new File([bytes], `${name}.png`, { type: "image/png" });
+    await params.studio.addImageFromFile(file);
+  }
+
+  return asset;
+}
 
 export interface AppProps {
   client?: StudioClient;
   windowChrome?: WindowChromeController;
+  initialStudioMode?: ProStudioMode;
+  initialHistoryOpen?: boolean;
+  initialProjectSettingsOpen?: boolean;
+  historyStore?: HistoryStore<StudioHistorySnapshot>;
 }
 
-export function App({ client, windowChrome }: AppProps) {
-  const studio = useStudioState(client);
-  useStudioShortcuts(studio);
+function readInitialStudioModeFromQuery(fallback: ProStudioMode): ProStudioMode {
+  if (typeof window === "undefined") return fallback;
+  const params = new URLSearchParams(window.location.search);
+  const raw = (params.get("studio") ?? params.get("workspace") ?? "").toLowerCase();
+  if (raw === "audio" || raw === "fairlight") return "audio";
+  if (raw === "3d" || raw === "scene3d" || raw === "fusion") return "scene3d";
+  if (raw === "timeline" || raw === "video") return "timeline";
+  if (raw === "photo") return "photo";
+  return fallback;
+}
+
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (typeof HTMLElement === "undefined" || !(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+}
+
+function isMacShortcutPlatform(): boolean {
+  if (typeof navigator === "undefined") return true;
+  return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+}
+
+export function resolveAudioStudioTargets(
+  timeline: TimelineSnapshotDto_Serialize | null,
+  selectedTrackId: string | null,
+  selectedClipId: string | null,
+): AudioTargetOption[] {
+  const targets: AudioTargetOption[] = [];
+  const totalDurationMs = Math.max(1_000, timeline?.totalDurationMs ?? 30_000);
+
+  if (timeline && selectedTrackId && selectedClipId) {
+    const selTrack = timeline.tracks.find((track) => track.id === selectedTrackId);
+    const selClip = selTrack?.clips.find((clip) => clip.id === selectedClipId);
+    if (selTrack && selClip) {
+      targets.push({
+        id: `clip:${selClip.id}`,
+        label: `クリップ: ${selClip.name} (${selTrack.name})`,
+        durationMs: Math.max(1_000, selClip.durationMs),
+        trackId: selTrack.id,
+        clipId: selClip.id,
+      });
+    }
+  }
+
+  if (timeline) {
+    for (const track of timeline.tracks) {
+      if (
+        track.kind === "audio_bgm" ||
+        track.kind === "audio_ambient" ||
+        track.kind === "audio_sfx"
+      ) {
+        const trackEndMs = track.clips.reduce(
+          (max, clip) => Math.max(max, clip.startMs + clip.durationMs),
+          0,
+        );
+        targets.push({
+          id: `track:${track.id}`,
+          label: `トラック: ${track.name}`,
+          durationMs: Math.max(1_000, trackEndMs || totalDurationMs),
+          trackId: track.id,
+        });
+      }
+    }
+  }
+
+  targets.push({
+    id: "master",
+    label: "マスターバス (Master Bus)",
+    durationMs: totalDurationMs,
+  });
+
+  return targets;
+}
+
+export function resolveScene3DBackgroundPreviewUrl(studio: StudioStateController): string | null {
+  const layers = studio.project?.layers ?? [];
+  const selectedLayer = layers.find((layer) => layer.id === studio.selectedLayerId);
+  const candidateLayers = [
+    ...(selectedLayer ? [selectedLayer] : []),
+    ...[...layers].reverse().filter((layer) => layer.visible && layer.id !== selectedLayer?.id),
+  ];
+
+  for (const layer of candidateLayers) {
+    const sourcePath = layer.sourcePath;
+    if (!sourcePath) continue;
+    const loadedSrc = studio.loadedImages.get(sourcePath)?.src;
+    if (loadedSrc) return loadedSrc;
+    const thumb = studio.mediaThumbUrls.get(sourcePath);
+    if (thumb) return thumb;
+  }
+
+  for (const item of studio.mediaPool) {
+    if (item.previewDataUrl) return item.previewDataUrl;
+    const thumb = studio.mediaThumbUrls.get(item.sourcePath);
+    if (thumb) return thumb;
+  }
+
+  return null;
+}
+
+export function buildExportStudioController(
+  studio: StudioStateController,
+  projectSettings: ProjectSettingsDraft,
+  hasCustomSettings: boolean,
+): StudioStateController {
+  if (!hasCustomSettings) {
+    return studio;
+  }
+
+  const nextMonitorAspectId = (
+    projectSettings.width >= 3840 && projectSettings.height >= 2160
+      ? "uhd_4k"
+      : inferAspectPresetFromCanvas(projectSettings.width, projectSettings.height)
+  ) as ProjectAspectPresetId;
+
+  return {
+    ...studio,
+    monitorAspectId: nextMonitorAspectId,
+    project: studio.project
+      ? {
+          ...studio.project,
+          canvas: {
+            ...studio.project.canvas,
+            width: projectSettings.width,
+            height: projectSettings.height,
+            fps: projectSettings.fps,
+          },
+        }
+      : null,
+    timeline: studio.timeline
+      ? {
+          ...studio.timeline,
+          width: projectSettings.width,
+          height: projectSettings.height,
+          fps: projectSettings.fps,
+        }
+      : null,
+  };
+}
+
+export function computeTimelineHistoryFingerprint(
+  timeline: TimelineSnapshotDto_Serialize | null,
+): string {
+  if (!timeline) return "none";
+  const trackDigest = timeline.tracks.map((track) => ({
+    id: track.id,
+    muted: track.muted,
+    solo: track.solo,
+    visible: track.visible,
+    clips: track.clips.map((clip) => ({
+      id: clip.id,
+      startMs: clip.startMs,
+      durationMs: clip.durationMs,
+      sourceInMs: clip.sourceInMs,
+      effects: clip.effects.length,
+      keyframes: clip.keyframes.length,
+    })),
+    cues: track.subtitleCues.map((cue) => ({
+      id: cue.id,
+      startMs: cue.startMs,
+      endMs: cue.endMs,
+      text: cue.text,
+    })),
+  }));
+  return JSON.stringify({
+    width: timeline.width,
+    height: timeline.height,
+    fps: timeline.fps,
+    totalDurationMs: timeline.totalDurationMs,
+    activeMixPreset: timeline.activeMixPreset,
+    tracks: trackDigest,
+  });
+}
+
+export function captureScene3DHistorySlice(scene: Scene3DState): Scene3DHistorySlice {
+  const objectTransforms: Record<string, Transform3D> = {};
+  const objectMaterials: Record<string, Material3D> = {};
+  const objectVisibilities: Record<string, boolean> = {};
+  for (const obj of scene.objects) {
+    objectTransforms[obj.id] = {
+      position: { ...obj.transform.position },
+      rotationDeg: { ...obj.transform.rotationDeg },
+      scale: { ...obj.transform.scale },
+    };
+    objectMaterials[obj.id] = { ...obj.material };
+    objectVisibilities[obj.id] = obj.visible;
+  }
+  return {
+    camera: {
+      ...scene.camera,
+      target: { ...scene.camera.target },
+    },
+    lighting: {
+      ambient: { ...scene.lighting.ambient },
+      directional: {
+        ...scene.lighting.directional,
+        direction: { ...scene.lighting.directional.direction },
+      },
+      point: {
+        ...scene.lighting.point,
+        position: { ...scene.lighting.point.position },
+      },
+    },
+    backgroundMode: scene.backgroundMode,
+    selectedObjectId: scene.selectedObjectId,
+    objectTransforms,
+    objectMaterials,
+    objectVisibilities,
+  };
+}
+
+function computeScene3DHistoryFingerprint(scene: Scene3DState): string {
+  return JSON.stringify({
+    objectIds: scene.objects.map((o) => o.id),
+    slice: captureScene3DHistorySlice(scene),
+    objectKeyframes: scene.objects.map((o) => o.keyframes.length),
+    cameraKeyframes: scene.cameraKeyframes.length,
+    showWireframe: scene.showWireframe,
+  });
+}
+
+export function restoreScene3DHistorySlice(slice: Scene3DHistorySlice): void {
+  scene3dActions.updateCamera({
+    target: slice.camera.target,
+    distance: slice.camera.distance,
+    yawDeg: slice.camera.yawDeg,
+    pitchDeg: slice.camera.pitchDeg,
+    fovDeg: slice.camera.fovDeg,
+  });
+  scene3dActions.updateAmbientLight(slice.lighting.ambient);
+  scene3dActions.updateDirectionalLight({
+    ...slice.lighting.directional,
+    direction: slice.lighting.directional.direction,
+  });
+  scene3dActions.updatePointLight({
+    ...slice.lighting.point,
+    position: slice.lighting.point.position,
+  });
+  scene3dActions.setBackgroundMode(slice.backgroundMode);
+  scene3dActions.selectObject(slice.selectedObjectId);
+
+  const currentObjects = getScene3DState().objects;
+  for (const obj of currentObjects) {
+    const savedTransform = slice.objectTransforms[obj.id];
+    if (savedTransform) {
+      scene3dActions.updateObjectTransform(obj.id, savedTransform);
+    }
+    const savedMaterial = slice.objectMaterials[obj.id];
+    if (savedMaterial) {
+      scene3dActions.updateObjectMaterial(obj.id, savedMaterial);
+    }
+    const savedVisible = slice.objectVisibilities[obj.id];
+    if (typeof savedVisible === "boolean" && savedVisible !== obj.visible) {
+      scene3dActions.toggleObjectVisibility(obj.id);
+    }
+  }
+}
+
+export async function applyTimelineHistorySnapshot(
+  studio: StudioStateController,
+  currentTimeline: TimelineSnapshotDto_Serialize | null,
+  targetTimeline: TimelineSnapshotDto_Serialize,
+): Promise<void> {
+  if (!currentTimeline) return;
+
+  if (currentTimeline.activeMixPreset !== targetTimeline.activeMixPreset) {
+    await studio.setAudioMixPreset(targetTimeline.activeMixPreset);
+  }
+
+  for (const targetTrack of targetTimeline.tracks) {
+    const currentTrack = currentTimeline.tracks.find((track) => track.id === targetTrack.id);
+    if (!currentTrack) continue;
+    if (currentTrack.muted !== targetTrack.muted) {
+      studio.toggleTrackMute(targetTrack.id);
+    }
+    if (currentTrack.solo !== targetTrack.solo) {
+      studio.toggleTrackSolo(targetTrack.id);
+    }
+    if (currentTrack.visible !== targetTrack.visible) {
+      await studio.toggleTrackVisible(targetTrack.id);
+    }
+  }
+
+  const currentClipMap = new Map<
+    string,
+    { trackId: string; startMs: number; durationMs: number; sourceInMs: number }
+  >();
+  for (const track of currentTimeline.tracks) {
+    for (const clip of track.clips) {
+      currentClipMap.set(clip.id, {
+        trackId: track.id,
+        startMs: clip.startMs,
+        durationMs: clip.durationMs,
+        sourceInMs: clip.sourceInMs,
+      });
+    }
+  }
+
+  const targetClipIds = new Set<string>();
+  for (const track of targetTimeline.tracks) {
+    for (const clip of track.clips) {
+      targetClipIds.add(clip.id);
+      const existing = currentClipMap.get(clip.id);
+      if (existing) {
+        if (existing.trackId !== track.id || existing.startMs !== clip.startMs) {
+          await studio.moveTimelineClip(existing.trackId, clip.id, track.id, clip.startMs);
+        }
+        if (existing.durationMs !== clip.durationMs || existing.sourceInMs !== clip.sourceInMs) {
+          await studio.trimTimelineClip(track.id, clip.id, {
+            startMs: clip.startMs,
+            durationMs: clip.durationMs,
+            sourceInMs: clip.sourceInMs,
+          });
+        }
+      }
+    }
+  }
+
+  for (const [clipId, existing] of currentClipMap.entries()) {
+    if (!targetClipIds.has(clipId)) {
+      await studio.removeTimelineClip(existing.trackId, clipId);
+    }
+  }
+
+  const currentSubTrack = currentTimeline.tracks.find((track) => track.kind === "subtitle");
+  const targetSubTrack = targetTimeline.tracks.find((track) => track.kind === "subtitle");
+  if (currentSubTrack && targetSubTrack) {
+    const targetCueMap = new Map(targetSubTrack.subtitleCues.map((cue) => [cue.id, cue]));
+    const currentCueMap = new Map(currentSubTrack.subtitleCues.map((cue) => [cue.id, cue]));
+    for (const cue of currentSubTrack.subtitleCues) {
+      if (!targetCueMap.has(cue.id)) {
+        await studio.removeSubtitleCue(cue.id);
+      }
+    }
+    for (const cue of targetSubTrack.subtitleCues) {
+      const existing = currentCueMap.get(cue.id);
+      if (
+        !existing ||
+        existing.text !== cue.text ||
+        existing.startMs !== cue.startMs ||
+        existing.endMs !== cue.endMs
+      ) {
+        await studio.upsertSubtitleCue(cue);
+      }
+    }
+  }
+}
+
+function toHistoryWorkspaceKind(mode: ProStudioMode): HistoryWorkspaceKind {
+  return mode;
+}
+
+export function App({
+  client,
+  windowChrome,
+  initialStudioMode,
+  initialHistoryOpen = false,
+  initialProjectSettingsOpen = false,
+  historyStore: externalHistoryStore,
+}: AppProps) {
+  const [activeStudioMode, setActiveStudioMode] = useState<ProStudioMode>(
+    () => initialStudioMode ?? readInitialStudioModeFromQuery("photo"),
+  );
+  const [projectSettingsOpen, setProjectSettingsOpen] = useState<boolean>(
+    initialProjectSettingsOpen,
+  );
+  const studio = useStudioState(client, {
+    activeStudioMode,
+    modalOpen: projectSettingsOpen,
+  });
   const detectedWindowChrome = useDesktopWindowChrome(isTauriRuntime());
   const activeWindowChrome = windowChrome ?? detectedWindowChrome;
+  const recovery = useRecoveryState();
+  const photoProState = usePhotoProState();
+  const timelineEditing = useTimelineEditingSession();
+
   const [compactPhotoTab, setCompactPhotoTab] = useState<"adjust" | "layers">("adjust");
+  const [historyPanelOpen, setHistoryPanelOpen] = useState<boolean>(initialHistoryOpen);
+  const [captured3DFrames, setCaptured3DFrames] = useState<Captured3DCompositeAsset[]>([]);
+  const captured3DSeqRef = useRef(0);
+  const latestProjectIdRef = useRef<string | null>(null);
+  latestProjectIdRef.current = studio.project?.id ?? null;
+  const [projectSettings, setProjectSettings] = useState<ProjectSettingsDraft>(() =>
+    buildInitialProjectSettings(studio),
+  );
+  const [hasCustomProjectSettings, setHasCustomProjectSettings] = useState(false);
+  const [audioChainsByTarget, setAudioChainsByTarget] = useState<
+    Record<string, FairlightAudioChain>
+  >(() => ({
+    master: createDefaultFairlightChain(),
+  }));
+  const [selectedAudioTargetId, setSelectedAudioTargetId] = useState<string>("master");
+
+  const historyStore = useMemo(
+    () => externalHistoryStore ?? createHistoryStore<StudioHistorySnapshot>(),
+    [externalHistoryStore],
+  );
+  const historyState = useSyncExternalStore(
+    historyStore.subscribe,
+    historyStore.getState,
+    historyStore.getState,
+  );
+  const historySummary = useMemo(() => computeUndoStackSummary(historyState), [historyState]);
+
+  const prevStudioWorkspaceRef = useRef(studio.workspace);
+  const prevProjectIdRef = useRef<string | null>(null);
+  const prevProjectRevisionRef = useRef<number | null>(null);
+  const prevProjectAdjustmentRef = useRef<string>("");
+  const prevProjectCropRef = useRef<string>("");
+  const prevTimelineFingerprintRef = useRef<string>("");
+  const prevScene3DFingerprintRef = useRef<string>(
+    computeScene3DHistoryFingerprint(getScene3DState()),
+  );
+  const suppressProjectHistoryRef = useRef(false);
+  const suppressTimelineHistoryRef = useRef(false);
+  const suppressScene3DHistoryRef = useRef(false);
+
+  const wasDirtyRef = useRef(false);
+  const lastSurfacedErrorRef = useRef<string | null>(null);
+  const latestRecoverySnapshotRef = useRef({
+    isDirty: studio.isDirty,
+    project: studio.project,
+    timeline: studio.timeline,
+    workspace: studio.workspace,
+    playheadMs: studio.playheadMs,
+  });
+  latestRecoverySnapshotRef.current = {
+    isDirty: studio.isDirty,
+    project: studio.project,
+    timeline: studio.timeline,
+    workspace: studio.workspace,
+    playheadMs: studio.playheadMs,
+  };
+
+  // Sync external studio.workspace switches (e.g. Alt+1 / Alt+2 or project open)
+  useEffect(() => {
+    if (studio.workspace !== prevStudioWorkspaceRef.current) {
+      prevStudioWorkspaceRef.current = studio.workspace;
+      setActiveStudioMode(studio.workspace);
+    }
+  }, [studio.workspace]);
+
+  // Sync project settings when a new or different project loads
+  useEffect(() => {
+    const nextProjectId = studio.project?.id ?? null;
+    if (!nextProjectId || nextProjectId === prevProjectIdRef.current) return;
+    prevProjectIdRef.current = nextProjectId;
+    const defaults = buildInitialProjectSettings(studio);
+    setProjectSettings(defaults);
+    setHasCustomProjectSettings(false);
+  }, [studio]);
+
+  const audioTargets = useMemo(
+    () => resolveAudioStudioTargets(studio.timeline, studio.selectedTrackId, studio.selectedClipId),
+    [studio.selectedClipId, studio.selectedTrackId, studio.timeline],
+  );
+
+  const activeAudioTarget = useMemo(() => {
+    const matched = audioTargets.find((target) => target.id === selectedAudioTargetId);
+    return matched ?? audioTargets[0];
+  }, [audioTargets, selectedAudioTargetId]);
+
+  const activeAudioChain = useMemo(
+    () => audioChainsByTarget[activeAudioTarget.id] ?? createDefaultFairlightChain(),
+    [activeAudioTarget.id, audioChainsByTarget],
+  );
+
+  const buildHistorySnapshot = useCallback(
+    (overrides?: Partial<StudioHistorySnapshot>): StudioHistorySnapshot => ({
+      studioMode: overrides?.studioMode ?? activeStudioMode,
+      projectRevision: overrides?.projectRevision ?? studio.project?.revision ?? 0,
+      masterAdjustment: overrides?.masterAdjustment ?? studio.project?.masterAdjustment,
+      crop: overrides?.crop !== undefined ? overrides.crop : (studio.project?.crop ?? null),
+      timeline: overrides?.timeline !== undefined ? overrides.timeline : studio.timeline,
+      audioChains: overrides?.audioChains ?? audioChainsByTarget,
+      activeAudioTargetId: overrides?.activeAudioTargetId ?? activeAudioTarget.id,
+      scene3d: overrides?.scene3d ?? captureScene3DHistorySlice(getScene3DState()),
+      projectSettings: overrides?.projectSettings ?? projectSettings,
+    }),
+    [
+      activeAudioTarget.id,
+      activeStudioMode,
+      audioChainsByTarget,
+      projectSettings,
+      studio.project?.crop,
+      studio.project?.masterAdjustment,
+      studio.project?.revision,
+      studio.timeline,
+    ],
+  );
+
+  // Seed initial history entry & record Photo project revisions into HistoryStore
+  useEffect(() => {
+    const project = studio.project;
+    if (!project) return;
+    const adjDigest = JSON.stringify(project.masterAdjustment);
+    const cropDigest = JSON.stringify(project.crop ?? null);
+
+    if (prevProjectRevisionRef.current === null) {
+      prevProjectRevisionRef.current = project.revision;
+      prevProjectAdjustmentRef.current = adjDigest;
+      prevProjectCropRef.current = cropDigest;
+      if (historyStore.getState().entries.length === 0) {
+        historyStore.pushEntry({
+          label: "プロジェクト開始",
+          workspace: "photo",
+          summary: `${project.name} (${project.canvas.width}×${project.canvas.height})`,
+          origin: "system",
+          snapshot: buildHistorySnapshot({ projectRevision: project.revision }),
+        });
+      }
+      return;
+    }
+
+    if (project.revision === prevProjectRevisionRef.current) return;
+    const prevAdj = prevProjectAdjustmentRef.current;
+    const prevCrop = prevProjectCropRef.current;
+    prevProjectRevisionRef.current = project.revision;
+    prevProjectAdjustmentRef.current = adjDigest;
+    prevProjectCropRef.current = cropDigest;
+
+    if (suppressProjectHistoryRef.current) {
+      suppressProjectHistoryRef.current = false;
+      return;
+    }
+
+    let label = "Photo 編集";
+    let coalesceKey: string | undefined;
+    if (cropDigest !== prevCrop) {
+      label = project.crop
+        ? `クロップ適用 (${project.crop.width}×${project.crop.height})`
+        : "クロップ解除";
+    } else if (adjDigest !== prevAdj) {
+      label = "色調補正";
+      coalesceKey = "photo:master-adjustment";
+    } else {
+      label = `レイヤー・キャンバス更新 (${project.layers.length}層)`;
+    }
+
+    historyStore.pushEntry({
+      label,
+      workspace: "photo",
+      summary: `rev.${project.revision}`,
+      coalesceKey,
+      snapshot: buildHistorySnapshot({ projectRevision: project.revision }),
+    });
+  }, [buildHistorySnapshot, historyStore, studio.project]);
+
+  // Record Timeline mutations into HistoryStore so Timeline Undo/Redo & jump work
+  useEffect(() => {
+    const timeline = studio.timeline;
+    const nextFingerprint = computeTimelineHistoryFingerprint(timeline);
+    if (!timeline) return;
+
+    if (!prevTimelineFingerprintRef.current) {
+      prevTimelineFingerprintRef.current = nextFingerprint;
+      return;
+    }
+
+    if (nextFingerprint === prevTimelineFingerprintRef.current) return;
+    prevTimelineFingerprintRef.current = nextFingerprint;
+
+    if (suppressTimelineHistoryRef.current) {
+      suppressTimelineHistoryRef.current = false;
+      return;
+    }
+
+    const totalClips = timeline.tracks.reduce((sum, track) => sum + track.clips.length, 0);
+    historyStore.pushEntry({
+      label: "タイムライン編集",
+      workspace: "timeline",
+      summary: `${totalClips} クリップ · ${audioMixPresetLabel(timeline.activeMixPreset)}`,
+      coalesceKey: "timeline:edit",
+      snapshot: buildHistorySnapshot({ timeline }),
+    });
+  }, [buildHistorySnapshot, historyStore, studio.timeline]);
+
+  // Record 3D Studio edits into HistoryStore
+  useEffect(() => {
+    return subscribeScene3D(() => {
+      const currentScene = getScene3DState();
+      const nextFingerprint = computeScene3DHistoryFingerprint(currentScene);
+      if (nextFingerprint === prevScene3DFingerprintRef.current) return;
+      prevScene3DFingerprintRef.current = nextFingerprint;
+
+      if (suppressScene3DHistoryRef.current) {
+        suppressScene3DHistoryRef.current = false;
+        return;
+      }
+
+      historyStore.pushEntry({
+        label: currentScene.statusMessage || "3D シーン編集",
+        workspace: "scene3d",
+        summary: `オブジェクト ${currentScene.objects.length} 個`,
+        coalesceKey: "scene3d:edit",
+        snapshot: buildHistorySnapshot({
+          studioMode: "scene3d",
+          scene3d: captureScene3DHistorySlice(currentScene),
+        }),
+      });
+    });
+  }, [buildHistorySnapshot, historyStore]);
+
+  const handleSelectStudioMode = useCallback(
+    (mode: ProStudioMode) => {
+      setActiveStudioMode(mode);
+      if (mode === "photo" || mode === "timeline") {
+        prevStudioWorkspaceRef.current = mode;
+        if (studio.workspace !== mode) {
+          void studio.switchWorkspace(mode);
+        }
+      } else {
+        studio.setIsPlaying(false);
+      }
+      if (mode === "scene3d" && studio.timeline && studio.timeline.totalDurationMs > 0) {
+        scene3dActions.setTimelineDurationMs(studio.timeline.totalDurationMs);
+      }
+    },
+    [studio],
+  );
+
+  useStudioShortcuts(studio, {
+    activeStudioMode,
+    modalOpen: projectSettingsOpen,
+    onSelectStudioMode: handleSelectStudioMode,
+    onCloseModal: () => {
+      if (projectSettingsOpen) {
+        setProjectSettingsOpen(false);
+        return true;
+      }
+      return false;
+    },
+  });
+
+  const handleToggleHistoryPanel = useCallback(() => {
+    setHistoryPanelOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        studio.setPresetsPanelOpen?.(false);
+      }
+      return next;
+    });
+  }, [studio]);
+
+  const handleAudioChainChange = useCallback(
+    (nextChain: FairlightAudioChain) => {
+      const targetId = activeAudioTarget.id;
+      const targetLabel = activeAudioTarget.label;
+      setAudioChainsByTarget((prev) => {
+        const nextMap = { ...prev, [targetId]: nextChain };
+        const presetMeta = nextChain.activePresetId
+          ? FAIRLIGHT_PRESETS.find((item) => item.id === nextChain.activePresetId)
+          : null;
+        const label = presetMeta
+          ? `Fairlight プリセット: ${presetMeta.labelJa}`
+          : "Fairlight DSP 調整";
+        historyStore.pushEntry({
+          label,
+          workspace: "audio",
+          summary: `${targetLabel} · 出力 ${nextChain.outputGainDb >= 0 ? "+" : ""}${nextChain.outputGainDb.toFixed(1)}dB`,
+          coalesceKey: presetMeta ? undefined : `audio:${targetId}`,
+          snapshot: buildHistorySnapshot({
+            studioMode: "audio",
+            audioChains: nextMap,
+            activeAudioTargetId: targetId,
+          }),
+        });
+        return nextMap;
+      });
+    },
+    [activeAudioTarget.id, activeAudioTarget.label, buildHistorySnapshot, historyStore],
+  );
+
+  const handleApplyProjectSettings = useCallback(
+    (next: ProjectSettingsDraft) => {
+      setProjectSettings(next);
+      setHasCustomProjectSettings(true);
+      studio.setMonitorAspectId(inferAspectPresetFromCanvas(next.width, next.height));
+      historyStore.pushEntry({
+        label: `作品設定変更 (${next.width}×${next.height} · ${next.fps}fps)`,
+        workspace: toHistoryWorkspaceKind(activeStudioMode),
+        summary: `${next.colorSpace.toUpperCase()} · ${(next.audioSampleRateHz / 1000).toFixed(1)}kHz · ${next.resizePolicy}`,
+        snapshot: buildHistorySnapshot({ projectSettings: next }),
+      });
+    },
+    [activeStudioMode, buildHistorySnapshot, historyStore, studio],
+  );
+
+  const handleApplyHistoryEntry = useCallback(
+    (entry: HistoryEntry<StudioHistorySnapshot>, reason: HistoryApplyReason) => {
+      const snap = entry.snapshot;
+      if (!snap) return;
+
+      if (snap.audioChains) {
+        setAudioChainsByTarget(snap.audioChains);
+      }
+      if (snap.activeAudioTargetId) {
+        setSelectedAudioTargetId(snap.activeAudioTargetId);
+      }
+      if (snap.projectSettings) {
+        setProjectSettings(snap.projectSettings);
+        setHasCustomProjectSettings(true);
+        studio.setMonitorAspectId(
+          inferAspectPresetFromCanvas(snap.projectSettings.width, snap.projectSettings.height),
+        );
+      }
+      if (snap.scene3d) {
+        suppressScene3DHistoryRef.current = true;
+        restoreScene3DHistorySlice(snap.scene3d);
+        prevScene3DFingerprintRef.current = computeScene3DHistoryFingerprint(getScene3DState());
+      }
+
+      if (entry.workspace === "photo") {
+        suppressProjectHistoryRef.current = true;
+        if (reason === "undo" && studio.project?.canUndo) {
+          void studio.undo();
+        } else if (reason === "redo" && studio.project?.canRedo) {
+          void studio.redo();
+        } else if (studio.project) {
+          if (
+            snap.masterAdjustment &&
+            JSON.stringify(snap.masterAdjustment) !==
+              JSON.stringify(studio.project.masterAdjustment)
+          ) {
+            void studio.applyMasterAdjustment(snap.masterAdjustment);
+          }
+          if (
+            snap.crop !== undefined &&
+            JSON.stringify(snap.crop) !== JSON.stringify(studio.project.crop ?? null)
+          ) {
+            void studio.applyCrop(snap.crop);
+          }
+        }
+      }
+
+      if (snap.timeline && studio.timeline) {
+        const currentFp = computeTimelineHistoryFingerprint(studio.timeline);
+        const targetFp = computeTimelineHistoryFingerprint(snap.timeline);
+        if (currentFp !== targetFp) {
+          suppressTimelineHistoryRef.current = true;
+          void applyTimelineHistorySnapshot(studio, studio.timeline, snap.timeline);
+        }
+      }
+    },
+    [studio],
+  );
+
+  const handleUnifiedUndo = useCallback(() => {
+    if (historyStore.canUndo()) {
+      const restored = historyStore.undo();
+      if (restored) {
+        handleApplyHistoryEntry(restored, "undo");
+        return;
+      }
+    }
+    if (studio.project?.canUndo) {
+      void studio.undo();
+    }
+  }, [handleApplyHistoryEntry, historyStore, studio]);
+
+  const handleUnifiedRedo = useCallback(() => {
+    if (historyStore.canRedo()) {
+      const restored = historyStore.redo();
+      if (restored) {
+        handleApplyHistoryEntry(restored, "redo");
+        return;
+      }
+    }
+    if (studio.project?.canRedo) {
+      void studio.redo();
+    }
+  }, [handleApplyHistoryEntry, historyStore, studio]);
+
+  // Pro Studio keyboard shortcuts: Escape drawer/modal close,
+  // and Cmd/Ctrl+Z/Y unified undo/redo outside Photo-only native stack.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onProKeyDown = (event: KeyboardEvent) => {
+      if (isEditableKeyboardTarget(event.target)) return;
+      const mod = event.metaKey || event.ctrlKey;
+      const key = event.key.toLowerCase();
+      const recoveryState = getRecoveryState();
+
+      if (event.key === "Escape") {
+        if (recoveryState.pendingGuard || recoveryState.shortcutsModalOpen) {
+          return;
+        }
+        if (projectSettingsOpen) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          setProjectSettingsOpen(false);
+          return;
+        }
+        if (historyPanelOpen && !studio.exportModalOpen) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          setHistoryPanelOpen(false);
+          return;
+        }
+      }
+
+      if (
+        recoveryState.pendingGuard ||
+        recoveryState.shortcutsModalOpen ||
+        projectSettingsOpen ||
+        studio.exportModalOpen
+      ) {
+        return;
+      }
+
+      if (mod && !event.altKey && key === "z" && activeStudioMode !== "photo") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (event.shiftKey) {
+          handleUnifiedRedo();
+        } else {
+          handleUnifiedUndo();
+        }
+        return;
+      }
+      if (mod && !event.altKey && key === "y" && activeStudioMode !== "photo") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        handleUnifiedRedo();
+      }
+    };
+    window.addEventListener("keydown", onProKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", onProKeyDown, true);
+    };
+  }, [
+    activeStudioMode,
+    handleUnifiedRedo,
+    handleUnifiedUndo,
+    historyPanelOpen,
+    projectSettingsOpen,
+    studio.exportModalOpen,
+  ]);
+
+  // Detect any leftover autosave draft from a previous unclean shutdown on startup
+  useEffect(() => {
+    recoveryStoreActions.hydratePendingRecoveryDraft();
+  }, []);
+
+  // Clear autosave draft once dirty edits are cleanly saved or reset
+  useEffect(() => {
+    if (wasDirtyRef.current && !studio.isDirty) {
+      recoveryStoreActions.clearAutosaveDraft();
+    }
+    wasDirtyRef.current = studio.isDirty;
+  }, [studio.isDirty]);
+
+  // Debounced autosave when dirty project/timeline edits occur
+  useEffect(() => {
+    if (!studio.isDirty || !studio.project) return;
+    const projectSnap = studio.project;
+    const timelineSnap = studio.timeline;
+    const workspaceSnap = studio.workspace;
+    const timer = setTimeout(() => {
+      const snap = latestRecoverySnapshotRef.current;
+      if (snap.isDirty) {
+        recoveryStoreActions.saveAutosaveDraft({
+          project: projectSnap,
+          timeline: timelineSnap,
+          workspace: workspaceSnap,
+          playheadMs: snap.playheadMs,
+        });
+      }
+    }, AUTOSAVE_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [studio.isDirty, studio.project, studio.timeline, studio.workspace]);
+
+  // Periodic autosave heartbeat while unsaved edits are active
+  useEffect(() => {
+    if (!studio.isDirty || !studio.project) return;
+    const interval = setInterval(() => {
+      const snap = latestRecoverySnapshotRef.current;
+      if (snap.isDirty && snap.project) {
+        recoveryStoreActions.saveAutosaveDraft({
+          project: snap.project,
+          timeline: snap.timeline,
+          workspace: snap.workspace,
+          playheadMs: snap.playheadMs,
+        });
+      }
+    }, AUTOSAVE_INTERVAL_MS);
+    return () => clearInterval(interval);
+  }, [studio.isDirty, studio.project]);
+
+  // Warn before unloading when unsaved changes exist (and flush latest autosave draft)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      handleStudioBeforeUnload(event, latestRecoverySnapshotRef.current);
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => {
+      window.removeEventListener("beforeunload", onBeforeUnload);
+    };
+  }, []);
+
+  // Surface full error messages to the readable top-right toast stack
+  useEffect(() => {
+    if (studio.lastError && studio.lastError !== lastSurfacedErrorRef.current) {
+      lastSurfacedErrorRef.current = studio.lastError;
+      const exportDiag = getPhotoProState().exportDiagnostic;
+      if (exportDiag && studio.lastError.includes(exportDiag.title)) {
+        recoveryStoreActions.pushToast({
+          severity: "error",
+          title: exportDiag.title,
+          message: formatPhotoDiagnosticSummary(exportDiag),
+          autoDismissMs: null,
+        });
+      } else {
+        recoveryStoreActions.pushToast({
+          severity: "error",
+          title: "操作エラー",
+          message: studio.lastError,
+          autoDismissMs: null,
+        });
+      }
+    } else if (!studio.lastError) {
+      lastSurfacedErrorRef.current = null;
+    }
+  }, [studio.lastError]);
 
   const isCompact = studio.density === "compact";
   const rightDockWidthClass =
@@ -54,13 +1377,18 @@ export function App({ client, windowChrome }: AppProps) {
       presetStoreActions.setIpcBridge(createTauriPresetIpcBridge());
       void presetStoreActions.syncFromIpcBridge();
       photoProActions.setRetouchIpcBridge(createTauriPhotoRetouchBridge());
+      proEditsStoreActions.setIpcBridge(
+        createTauriProEditsIpcBridge(() => latestProjectIdRef.current),
+      );
       return () => {
         presetStoreActions.setIpcBridge(null);
         photoProActions.setRetouchIpcBridge(null);
+        proEditsStoreActions.setIpcBridge(null);
       };
     }
     presetStoreActions.setIpcBridge(null);
     photoProActions.setRetouchIpcBridge(null);
+    proEditsStoreActions.setIpcBridge(null);
     return undefined;
   }, [studio.clientMode]);
 
@@ -72,23 +1400,97 @@ export function App({ client, windowChrome }: AppProps) {
       enabled: studio.clientMode === "tauri",
       projectId: studio.project?.id ?? null,
       selectedLayerId: fallbackLayerId,
-      canvasWidth: studio.project?.canvas.width ?? 1920,
-      canvasHeight: studio.project?.canvas.height ?? 1080,
+      canvasWidth: projectSettings.width,
+      canvasHeight: projectSettings.height,
     });
   }, [
     fallbackLayerId,
+    projectSettings.height,
+    projectSettings.width,
     studio.clientMode,
-    studio.project?.canvas.height,
-    studio.project?.canvas.width,
     studio.project?.id,
   ]);
 
   const activePresetTargetLabel =
-    studio.workspace === "photo"
+    activeStudioMode === "photo"
       ? "適用先: Photo マスター色調 / レイヤー"
-      : studio.selectedClipId
-        ? "適用先: Timeline 選択クリップ / 字幕 / 音響"
-        : "適用先: Timeline 先頭クリップ / 字幕 / 音響";
+      : activeStudioMode === "audio"
+        ? `適用先: Fairlight 音響 (${activeAudioTarget.label})`
+        : activeStudioMode === "scene3d"
+          ? "適用先: 3D 空間スタジオ / 合成"
+          : studio.selectedClipId
+            ? "適用先: Timeline 選択クリップ / 字幕 / 音響"
+            : "適用先: Timeline 先頭クリップ / 字幕 / 音響";
+
+  const effectiveWidth = hasCustomProjectSettings
+    ? projectSettings.width
+    : (studio.project?.canvas.width ?? studio.timeline?.width ?? projectSettings.width);
+  const effectiveHeight = hasCustomProjectSettings
+    ? projectSettings.height
+    : (studio.project?.canvas.height ?? studio.timeline?.height ?? projectSettings.height);
+  const effectiveFps = hasCustomProjectSettings
+    ? projectSettings.fps
+    : (studio.timeline?.fps ?? studio.project?.canvas.fps ?? projectSettings.fps);
+
+  const exportStudio = useMemo(
+    () => buildExportStudioController(studio, projectSettings, hasCustomProjectSettings),
+    [hasCustomProjectSettings, projectSettings, studio],
+  );
+
+  const exportIoRangeMs = useMemo(() => {
+    const { inMs, outMs } = timelineEditing.inOutRange;
+    if (inMs === null && outMs === null) return null;
+    return { inPointMs: inMs, outPointMs: outMs };
+  }, [timelineEditing.inOutRange]);
+
+  const scene3dBackgroundUrl = useMemo(() => resolveScene3DBackgroundPreviewUrl(studio), [studio]);
+
+  const handleCapture3DCompositeFrame = useCallback(
+    (dataUrl: string) => {
+      const nextSeq = captured3DSeqRef.current + 1;
+      captured3DSeqRef.current = nextSeq;
+      void materializeCaptured3DCompositeFrame({
+        dataUrl,
+        width: effectiveWidth,
+        height: effectiveHeight,
+        sequenceNumber: nextSeq,
+        studio,
+      })
+        .then((asset) => {
+          if (!asset) {
+            recoveryStoreActions.pushToast({
+              severity: "warning",
+              title: "3D 合成フレーム取得エラー",
+              message: "有効な画像フレームを取得できませんでした。",
+            });
+            return;
+          }
+          setCaptured3DFrames((prev) => [asset, ...prev].slice(0, 8));
+          historyStore.pushEntry({
+            label: `3D 透過合成レイヤーを取り込み (${asset.name})`,
+            workspace: "scene3d",
+            summary: `${asset.width}×${asset.height} PNG レイヤー追加`,
+            snapshot: buildHistorySnapshot({ studioMode: "scene3d" }),
+          });
+          recoveryStoreActions.pushToast({
+            severity: "success",
+            title: "3D 合成フレームを取り込みました",
+            message: `「${asset.name}」(${asset.width}×${asset.height}) を Photo レイヤーおよび合成プレビューへ追加しました。`,
+          });
+        })
+        .catch((err) => {
+          recoveryStoreActions.pushToast({
+            severity: "error",
+            title: "3D 合成フレーム取り込み失敗",
+            message: err instanceof Error ? err.message : "フレームの取り込みに失敗しました",
+            autoDismissMs: null,
+          });
+        });
+    },
+    [buildHistorySnapshot, effectiveHeight, effectiveWidth, historyStore, studio],
+  );
+
+  const shortcutPlatform = isMacShortcutPlatform() ? "mac" : "win";
 
   return (
     <div
@@ -102,11 +1504,31 @@ export function App({ client, windowChrome }: AppProps) {
       {activeWindowChrome.config.showCustomResizeHandles && (
         <WindowResizeHandles onStartResize={activeWindowChrome.startResize} />
       )}
-      <TopBar studio={studio} windowChrome={activeWindowChrome} />
+      <TopBar
+        studio={studio}
+        windowChrome={activeWindowChrome}
+        activeStudioMode={activeStudioMode}
+        onSelectStudioMode={handleSelectStudioMode}
+        historyPanelOpen={historyPanelOpen}
+        onToggleHistoryPanel={handleToggleHistoryPanel}
+        historyStepCount={historySummary.totalCount}
+        historyCanUndo={historySummary.canUndo}
+        historyCanRedo={historySummary.canRedo}
+        onHistoryUndo={handleUnifiedUndo}
+        onHistoryRedo={handleUnifiedRedo}
+        projectSettings={{
+          width: effectiveWidth,
+          height: effectiveHeight,
+          fps: effectiveFps,
+          colorSpace: projectSettings.colorSpace,
+          audioSampleRateHz: projectSettings.audioSampleRateHz,
+        }}
+        onOpenProjectSettings={() => setProjectSettingsOpen(true)}
+      />
 
-      {/* Main Workspace Area + Dockable Presets & Custom Macros Drawer */}
+      {/* Main 4-Workspace Area + Dockable Presets & Unified History Drawers */}
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-        {studio.workspace === "photo" ? (
+        {activeStudioMode === "photo" ? (
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <PhotoOptionBar studio={studio} />
 
@@ -148,7 +1570,12 @@ export function App({ client, windowChrome }: AppProps) {
                       </div>
                       {compactPhotoTab === "adjust" ? (
                         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                          <RgbHistogram histogram={studio.histogram} compact />
+                          <RgbHistogram
+                            histogram={studio.histogram}
+                            compact
+                            diagnostic={photoProState.histogramDiagnostic}
+                            onRetry={() => photoProActions.requestPreviewReload()}
+                          />
                           <PhotoInspector studio={studio} />
                         </div>
                       ) : (
@@ -160,6 +1587,8 @@ export function App({ client, windowChrome }: AppProps) {
                       <RgbHistogram
                         histogram={studio.histogram}
                         compact={studio.density === "laptop"}
+                        diagnostic={photoProState.histogramDiagnostic}
+                        onRetry={() => photoProActions.requestPreviewReload()}
                       />
                       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                         <div className="flex min-h-0 flex-[52] flex-col overflow-hidden">
@@ -175,7 +1604,7 @@ export function App({ client, windowChrome }: AppProps) {
               )}
             </div>
           </div>
-        ) : (
+        ) : activeStudioMode === "timeline" ? (
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {/* Upper 3-Pane: Media Pool | Program Monitor | Inspector */}
             <div className="flex min-h-0 flex-[54] overflow-hidden">
@@ -230,6 +1659,117 @@ export function App({ client, windowChrome }: AppProps) {
               <MultiTrackTimeline studio={studio} />
             </div>
           </div>
+        ) : activeStudioMode === "audio" ? (
+          <div
+            data-testid="audio-studio-workspace"
+            className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]"
+          >
+            <div className="flex h-[32px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[11px]">
+              <div className="flex min-w-0 items-center gap-2">
+                <AudioWaveform
+                  className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]"
+                  strokeWidth={1.6}
+                />
+                <span className="shrink-0 font-semibold text-[var(--text-primary)]">
+                  Fairlight 音響 DSP スタジオ
+                </span>
+                <label className="flex items-center gap-1.5 text-[10px] text-[var(--text-secondary)]">
+                  <span className="shrink-0">編集対象:</span>
+                  <select
+                    data-testid="audio-studio-target-select"
+                    aria-label="Fairlight 編集対象トラック・クリップ"
+                    value={activeAudioTarget.id}
+                    onChange={(e) => setSelectedAudioTargetId(e.target.value)}
+                    className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                  >
+                    {audioTargets.map((target) => (
+                      <option key={target.id} value={target.id}>
+                        {target.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <div className="flex shrink-0 items-center gap-2 text-[10px] tabular-nums text-[var(--text-secondary)]">
+                <span>{(projectSettings.audioSampleRateHz / 1000).toFixed(1)} kHz</span>
+                <span className="text-[var(--text-muted)]">|</span>
+                <span>
+                  ミックス: {audioMixPresetLabel(studio.timeline?.activeMixPreset ?? "full_mix")}
+                </span>
+              </div>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto p-2.5">
+              <FairlightRackPanel
+                chain={activeAudioChain}
+                onChange={handleAudioChainChange}
+                targetLabel={activeAudioTarget.label}
+                durationMs={activeAudioTarget.durationMs}
+                compact={isCompact}
+              />
+            </div>
+          </div>
+        ) : (
+          <div
+            data-testid="scene3d-studio-workspace"
+            className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]"
+          >
+            <Scene3DStudioPanel
+              backgroundImageUrl={scene3dBackgroundUrl}
+              onCaptureCompositeFrame={handleCapture3DCompositeFrame}
+              className="min-h-0 flex-1 rounded-none border-0"
+            />
+            {captured3DFrames.length > 0 && (
+              <div
+                data-testid="scene3d-captured-composite-bar"
+                className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px]"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <img
+                    src={captured3DFrames[0].dataUrl}
+                    alt={captured3DFrames[0].name}
+                    className="h-7 w-11 shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] object-contain"
+                  />
+                  <div className="min-w-0">
+                    <div className="truncate font-medium text-[var(--text-primary)]">
+                      {captured3DFrames[0].name}
+                    </div>
+                    <div className="text-[10px] tabular-nums text-[var(--text-secondary)]">
+                      {captured3DFrames[0].width}×{captured3DFrames[0].height} PNG · Photo
+                      レイヤー追加済み（保持 {captured3DFrames.length} 件）
+                    </div>
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="scene3d-open-captured-in-photo"
+                    onClick={() => handleSelectStudioMode("photo")}
+                    className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <ImageIcon className="h-3 w-3" />
+                    <span>Photo で編集</span>
+                  </button>
+                  <a
+                    data-testid="scene3d-download-captured-png"
+                    href={captured3DFrames[0].dataUrl}
+                    download={`${captured3DFrames[0].name}.png`}
+                    className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Download className="h-3 w-3" />
+                    <span>PNG 保存</span>
+                  </a>
+                  <button
+                    type="button"
+                    aria-label="3D 合成プレビュー帯を閉じる"
+                    onClick={() => setCaptured3DFrames([])}
+                    className="flex h-[22px] w-[22px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         )}
 
         {studio.presetsPanelOpen && (
@@ -272,17 +1812,50 @@ export function App({ client, windowChrome }: AppProps) {
             />
           </aside>
         )}
+
+        {historyPanelOpen && (
+          <aside
+            data-testid="history-studio-drawer"
+            aria-label="統合ヒストリーパネルドロワー"
+            className="absolute inset-y-0 right-0 z-30 flex w-full max-w-full flex-col border-l border-[var(--border-default)] bg-[var(--bg-panel)] shadow-2xl sm:w-[340px]"
+          >
+            <div className="flex h-[30px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px]">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <History
+                  className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]"
+                  strokeWidth={1.6}
+                />
+                <span className="truncate font-semibold text-[var(--text-primary)]">
+                  統合履歴 / スナップショット
+                </span>
+              </div>
+              <button
+                type="button"
+                data-testid="history-drawer-close"
+                aria-label="履歴パネルを閉じる"
+                onClick={() => setHistoryPanelOpen(false)}
+                className="flex h-[20px] w-[20px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <HistoryPanel
+              store={historyStore}
+              onApplyEntry={handleApplyHistoryEntry}
+              shortcutPlatform={shortcutPlatform}
+              className="min-h-0 flex-1"
+            />
+          </aside>
+        )}
       </div>
 
       {/* Bottom 22px Micro Status Bar */}
       <footer className="flex h-[22px] shrink-0 items-center justify-between gap-3 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[10px] text-[var(--text-secondary)] tabular-nums">
         <div className="flex min-w-0 items-center gap-3 overflow-hidden">
-          {studio.workspace === "photo" ? (
+          {activeStudioMode === "photo" ? (
             <>
               <span className="shrink-0">
-                {studio.project
-                  ? `${studio.project.canvas.width} × ${studio.project.canvas.height} px · Linear f32`
-                  : "—"}
+                {studio.project ? `${effectiveWidth} × ${effectiveHeight} px · Linear f32` : "—"}
               </span>
               <span className="shrink-0 text-[var(--text-muted)]">|</span>
               <span className="shrink-0">
@@ -300,18 +1873,37 @@ export function App({ client, windowChrome }: AppProps) {
                 </>
               )}
             </>
+          ) : activeStudioMode === "audio" ? (
+            <>
+              <span className="shrink-0">Fairlight DSP · {activeAudioTarget.label}</span>
+              <span className="shrink-0 text-[var(--text-muted)]">|</span>
+              <span className="shrink-0">
+                {(projectSettings.audioSampleRateHz / 1000).toFixed(1)} kHz · 6-Band EQ / Dynamics /
+                FX
+              </span>
+            </>
+          ) : activeStudioMode === "scene3d" ? (
+            <>
+              <span className="shrink-0">3D 空間合成スタジオ (Fusion 3D)</span>
+              <span className="shrink-0 text-[var(--text-muted)]">|</span>
+              <span className="shrink-0">
+                出力解像度: {effectiveWidth}×{effectiveHeight} · {effectiveFps}fps
+              </span>
+              <span className="shrink-0 text-[var(--text-muted)]">|</span>
+              <span className="shrink-0">色域: {projectSettings.colorSpace.toUpperCase()}</span>
+            </>
           ) : (
             <>
               <span className="shrink-0">
                 {studio.timeline
-                  ? `${studio.timeline.width} × ${studio.timeline.height} · ${studio.timeline.fps}fps`
+                  ? `${effectiveWidth} × ${effectiveHeight} · ${effectiveFps}fps`
                   : "—"}
               </span>
               <span className="shrink-0 text-[var(--text-muted)]">|</span>
               <span className="shrink-0">
                 総尺:{" "}
                 {studio.timeline
-                  ? formatTimecode(studio.timeline.totalDurationMs, studio.timeline.fps)
+                  ? formatTimecode(studio.timeline.totalDurationMs, effectiveFps)
                   : "00:00:00:00"}
               </span>
               <span className="shrink-0 text-[var(--text-muted)]">|</span>
@@ -330,12 +1922,50 @@ export function App({ client, windowChrome }: AppProps) {
           >
             {studio.statusMessage}
           </span>
+          {recovery.lastAutosavedAtIso && studio.isDirty && (
+            <>
+              <span className="text-[var(--text-muted)]">·</span>
+              <span
+                data-testid="footer-autosave-indicator"
+                title={`自動保存ドラフト更新: ${formatDraftClockLabel(recovery.lastAutosavedAtIso)}`}
+                className="shrink-0 text-[var(--status-ok)]"
+              >
+                自動保存 {formatDraftClockLabel(recovery.lastAutosavedAtIso).slice(0, 5)}
+              </span>
+            </>
+          )}
           <span className="text-[var(--text-muted)]">·</span>
           <span className="text-[var(--text-secondary)]">rev.{studio.project?.revision ?? 0}</span>
         </div>
       </footer>
 
-      <ExportModal studio={studio} />
+      <ExportModal
+        studio={exportStudio}
+        initialTarget={
+          activeStudioMode === "timeline" || activeStudioMode === "audio" ? "video" : "photo"
+        }
+        initialRangeMode={
+          exportIoRangeMs &&
+          exportIoRangeMs.inPointMs !== null &&
+          exportIoRangeMs.outPointMs !== null &&
+          exportIoRangeMs.outPointMs > exportIoRangeMs.inPointMs
+            ? "io_range"
+            : "full"
+        }
+        ioRangeMs={exportIoRangeMs}
+        onOpenProjectSettings={() => {
+          studio.setExportModalOpen(false);
+          setProjectSettingsOpen(true);
+        }}
+      />
+      <ProjectSettingsModal
+        open={projectSettingsOpen}
+        studio={studio}
+        initialSettings={projectSettings}
+        onClose={() => setProjectSettingsOpen(false)}
+        onApply={handleApplyProjectSettings}
+      />
+      <StudioOverlays studio={studio} />
     </div>
   );
 }

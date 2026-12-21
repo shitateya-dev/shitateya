@@ -4,7 +4,16 @@
 //! translate bounded-context types across `project`, `render`, `timeline`,
 //! `presets`, and `agent_bridge`.
 
+mod edit_history;
+mod preset_application;
+mod project_assets;
+
+pub use preset_application::{AppliedPresetItem, ClipPresetApplicationOutcome, SkippedPresetItem};
+
 use std::path::PathBuf;
+
+use edit_history::{ProjectEditHistoryStore, UndoEntry};
+use preset_application::build_clip_preset_patch;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -21,8 +30,8 @@ use crate::features::presets::domain::{
     CreativePreset, CustomMacroInput, PresetError, PresetTuningOverrides,
 };
 use crate::features::project::adapters::{
-    HostMediaProbeAdapter, InMemoryProjectRepository, SequentialIdGenerator, SystemClock,
-    WalkingSkeletonPsdImporter,
+    HostMediaProbeAdapter, InMemoryProjectRepository, LocalAssetFileStore, SequentialIdGenerator,
+    SystemClock, WalkingSkeletonPsdImporter,
 };
 use crate::features::project::application::flows::{LayerPatch, ProjectFlows, ProjectSnapshot};
 use crate::features::project::application::ports::{ClockPort, IdGeneratorPort};
@@ -30,30 +39,32 @@ use crate::features::project::domain::{
     BlendMode, BrushStrokeMode, CanvasSelection, CanvasSpec, ColorAdjustment, ColorWheelsSpec,
     CropRect, LayerBrushStroke, LayerEffectEntry, LayerEffectKind, LayerKind, LayerTransform,
     MediaAsset, MediaAssetKind, ProjectDocument, ProjectError, ProjectToneCurve,
-    SelectionShape as ProjectSelectionShape, ShapeLayerSpec, TextLayerSpec, WorkspaceMode,
+    SelectionShape as ProjectSelectionShape, ShapeKind, ShapeLayerSpec, TextAlign, TextLayerSpec,
+    WorkspaceMode,
 };
-use crate::features::render::adapters::WalkingSkeletonRenderer;
+use crate::features::render::adapters::{SystemFontTextRasterizer, WalkingSkeletonRenderer};
 use crate::features::render::application::flows::RenderFlows;
 use crate::features::render::domain::{
     build_channel_lut, BrushPoint, BrushStrokeSpec, BrushTarget, CurvePoint, ImageExportFormat,
     ImageExportResult, LayerEffectSpec, LayerTransformSpec, ProLayerSpec, PsdExportResult,
     RenderAdjustment, RenderCropBounds, RenderError, RenderedPreview, RetouchLayerSpec,
     RetouchRenderRequest, RgbHistogram, SelectionShape as RenderSelectionShape, SelectionSpec,
-    ToneCurveSpec,
+    ShapeKindSpec, ShapeRenderSpec, TextAlignSpec, TextRenderSpec, ToneCurveSpec,
+    VectorContentSpec, VectorLayerSpec,
 };
 use crate::features::timeline::adapters::{
-    BeatDetectionAdapter, InMemoryTimelineRepository, RealTimelineFrameRenderer,
-    WalkingSkeletonVideoExporter,
+    BeatDetectionAdapter, FfprobeFrameRateProbe, InMemoryTimelineRepository,
+    RealTimelineFrameRenderer, WalkingSkeletonVideoExporter,
 };
 use crate::features::timeline::application::flows::{
     BatchClipDraft, TimelineFlows, TrackStatePatch,
 };
 use crate::features::timeline::domain::{
     AdjustmentClip, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipColorAdjustment,
-    ClipPlacementMode, ClipTransform, DetectedBeats, DuckingRule, EffectSpec, KeyframeSpec,
-    RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue, TimelineClip,
-    TimelineError, TimelineMarker, TimelineSequence, TrackKind, TransitionSpec, VideoExportOutcome,
-    VideoExportSpec,
+    ClipFitMode, ClipPlacementMode, ClipTransform, DetectedBeats, DuckingRule, EffectSpec,
+    KeyframeSpec, RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue,
+    TimelineClip, TimelineError, TimelineMarker, TimelineSequence, TrackKind, TransitionSpec,
+    VideoEncodingSettings, VideoExportOutcome, VideoExportSpec,
 };
 
 const SHT_FORMAT_MAGIC: &str = "shitateya-project";
@@ -149,15 +160,19 @@ pub struct ShitateyaApp {
     project_repo: InMemoryProjectRepository,
     psd_importer: WalkingSkeletonPsdImporter,
     media_probe: HostMediaProbeAdapter,
+    asset_files: LocalAssetFileStore,
     clock: SystemClock,
     id_gen: SequentialIdGenerator,
     renderer: WalkingSkeletonRenderer,
+    text_rasterizer: SystemFontTextRasterizer,
     timeline_repo: InMemoryTimelineRepository,
     video_exporter: WalkingSkeletonVideoExporter,
     frame_renderer: RealTimelineFrameRenderer,
+    frame_rate_probe: FfprobeFrameRateProbe,
     beat_detector: BeatDetectionAdapter,
     preset_store: Box<dyn PresetStorePort>,
     sync_bus: InMemorySyncEventBus,
+    edit_history: ProjectEditHistoryStore,
 }
 
 impl Default for ShitateyaApp {
@@ -184,15 +199,19 @@ impl ShitateyaApp {
             project_repo: InMemoryProjectRepository::default(),
             psd_importer: WalkingSkeletonPsdImporter::default(),
             media_probe: HostMediaProbeAdapter,
+            asset_files: LocalAssetFileStore::default(),
             clock: SystemClock,
             id_gen: SequentialIdGenerator::default(),
             renderer: WalkingSkeletonRenderer,
+            text_rasterizer: SystemFontTextRasterizer::default(),
             timeline_repo: InMemoryTimelineRepository::default(),
             video_exporter: WalkingSkeletonVideoExporter,
             frame_renderer: RealTimelineFrameRenderer,
+            frame_rate_probe: FfprobeFrameRateProbe,
             beat_detector: BeatDetectionAdapter,
             preset_store,
             sync_bus: InMemorySyncEventBus::default(),
+            edit_history: ProjectEditHistoryStore::default(),
         }
     }
 
@@ -207,7 +226,7 @@ impl ShitateyaApp {
     }
 
     pub fn render_flows(&self) -> RenderFlows<'_> {
-        RenderFlows::new(&self.renderer)
+        RenderFlows::new(&self.renderer, &self.text_rasterizer)
     }
 
     pub fn timeline_flows(&self) -> TimelineFlows<'_> {
@@ -216,6 +235,7 @@ impl ShitateyaApp {
             &self.video_exporter,
             &self.frame_renderer,
         )
+        .with_frame_rate_probe(&self.frame_rate_probe)
     }
 
     pub fn preset_flows(&self) -> PresetLibraryFlows<'_> {
@@ -239,6 +259,7 @@ impl ShitateyaApp {
             canvas.height,
             canvas.fps,
         )?;
+        self.edit_history.reset(&snapshot.document.id);
         self.record_sync(
             &snapshot.document.id,
             snapshot.document.revision,
@@ -256,11 +277,12 @@ impl ShitateyaApp {
         source: &str,
     ) -> Result<ProjectSnapshot, CoreError> {
         let raw = self.project_flows().load_raw_bundle(path)?;
-        let bundle: ShtProjectBundle = serde_json::from_str(&raw).map_err(|err| {
+        let mut bundle: ShtProjectBundle = serde_json::from_str(&raw).map_err(|err| {
             CoreError::Project(ProjectError::Storage(format!(
                 "Deserialize '{path}' failed: {err}"
             )))
         })?;
+        self.resolve_bundle_assets(&mut bundle, path)?;
 
         let snapshot = self
             .project_flows()
@@ -278,6 +300,7 @@ impl ShitateyaApp {
             )?;
         }
 
+        self.edit_history.reset(&snapshot.document.id);
         self.record_sync(
             &snapshot.document.id,
             snapshot.document.revision,
@@ -297,22 +320,25 @@ impl ShitateyaApp {
         let snapshot = self.project_flows().get_project(project_id)?;
         let timeline = self.timeline_flows().get_timeline(project_id)?;
 
-        let bundle = ShtProjectBundle {
+        let mut bundle = ShtProjectBundle {
             format: SHT_FORMAT_MAGIC.to_string(),
             format_version: SHT_FORMAT_VERSION,
             document: snapshot.document,
             timeline: Some(timeline),
         };
+        self.make_bundle_assets_portable(&mut bundle, path)?;
         let serialized = serde_json::to_string_pretty(&bundle).map_err(|err| {
             CoreError::Project(ProjectError::Storage(format!("Serialize failed: {err}")))
         })?;
-        Ok(self
+        let saved = self
             .project_flows()
-            .save_raw_bundle(project_id, &serialized, path)?)
+            .save_raw_bundle(project_id, &serialized, path)?;
+        Ok(self.with_history_flags(project_id, saved))
     }
 
     pub fn get_project(&self, project_id: &str) -> Result<ProjectSnapshot, CoreError> {
-        Ok(self.project_flows().get_project(project_id)?)
+        let snapshot = self.project_flows().get_project(project_id)?;
+        Ok(self.with_history_flags(project_id, snapshot))
     }
 
     pub fn set_workspace(
@@ -322,13 +348,7 @@ impl ShitateyaApp {
         source: &str,
     ) -> Result<ProjectSnapshot, CoreError> {
         let snapshot = self.project_flows().set_workspace(project_id, workspace)?;
-        self.record_sync(
-            project_id,
-            snapshot.document.revision,
-            source,
-            "Workspace switched",
-        )?;
-        Ok(snapshot)
+        self.finish_project_edit(project_id, snapshot, source, "Workspace switched")
     }
 
     pub fn add_media_assets(
@@ -338,9 +358,9 @@ impl ShitateyaApp {
         source: &str,
     ) -> Result<(ProjectSnapshot, Vec<MediaAsset>), CoreError> {
         let (snapshot, added) = self.project_flows().add_media_assets(project_id, paths)?;
-        self.record_sync(
+        let snapshot = self.finish_project_edit(
             project_id,
-            snapshot.document.revision,
+            snapshot,
             source,
             &format!("{} media asset(s) added", added.len()),
         )?;
@@ -356,13 +376,7 @@ impl ShitateyaApp {
         let snapshot = self
             .project_flows()
             .remove_media_asset(project_id, asset_id)?;
-        self.record_sync(
-            project_id,
-            snapshot.document.revision,
-            source,
-            "Media asset removed",
-        )?;
-        Ok(snapshot)
+        self.finish_project_edit(project_id, snapshot, source, "Media asset removed")
     }
 
     pub fn render_media_thumbnail(
@@ -388,13 +402,7 @@ impl ShitateyaApp {
         let snapshot = self
             .project_flows()
             .add_layer(project_id, name, kind, source_path)?;
-        self.record_sync(
-            project_id,
-            snapshot.document.revision,
-            source,
-            "Layer added",
-        )?;
-        Ok(snapshot)
+        self.finish_project_edit(project_id, snapshot, source, "Layer added")
     }
 
     pub fn add_text_layer(
@@ -407,13 +415,7 @@ impl ShitateyaApp {
         let snapshot = self
             .project_flows()
             .add_text_layer(project_id, name, spec)?;
-        self.record_sync(
-            project_id,
-            snapshot.document.revision,
-            source,
-            "Text layer added",
-        )?;
-        Ok(snapshot)
+        self.finish_project_edit(project_id, snapshot, source, "Text layer added")
     }
 
     pub fn add_shape_layer(
@@ -426,13 +428,7 @@ impl ShitateyaApp {
         let snapshot = self
             .project_flows()
             .add_shape_layer(project_id, name, spec)?;
-        self.record_sync(
-            project_id,
-            snapshot.document.revision,
-            source,
-            "Shape layer added",
-        )?;
-        Ok(snapshot)
+        self.finish_project_edit(project_id, snapshot, source, "Shape layer added")
     }
 
     pub fn duplicate_layer(
@@ -442,13 +438,7 @@ impl ShitateyaApp {
         source: &str,
     ) -> Result<ProjectSnapshot, CoreError> {
         let snapshot = self.project_flows().duplicate_layer(project_id, layer_id)?;
-        self.record_sync(
-            project_id,
-            snapshot.document.revision,
-            source,
-            "Layer duplicated",
-        )?;
-        Ok(snapshot)
+        self.finish_project_edit(project_id, snapshot, source, "Layer duplicated")
     }
 
     pub fn remove_layer(
@@ -458,13 +448,7 @@ impl ShitateyaApp {
         source: &str,
     ) -> Result<ProjectSnapshot, CoreError> {
         let snapshot = self.project_flows().remove_layer(project_id, layer_id)?;
-        self.record_sync(
-            project_id,
-            snapshot.document.revision,
-            source,
-            "Layer removed",
-        )?;
-        Ok(snapshot)
+        self.finish_project_edit(project_id, snapshot, source, "Layer removed")
     }
 
     pub fn rename_layer(
@@ -477,13 +461,7 @@ impl ShitateyaApp {
         let snapshot = self
             .project_flows()
             .rename_layer(project_id, layer_id, new_name)?;
-        self.record_sync(
-            project_id,
-            snapshot.document.revision,
-            source,
-            "Layer renamed",
-        )?;
-        Ok(snapshot)
+        self.finish_project_edit(project_id, snapshot, source, "Layer renamed")
     }
 
     pub fn set_layer_locked(
@@ -496,13 +474,7 @@ impl ShitateyaApp {
         let snapshot = self
             .project_flows()
             .set_layer_locked(project_id, layer_id, locked)?;
-        self.record_sync(
-            project_id,
-            snapshot.document.revision,
-            source,
-            "Layer lock updated",
-        )?;
-        Ok(snapshot)
+        self.finish_project_edit(project_id, snapshot, source, "Layer lock updated")
     }
 
     pub fn set_layer_transform(
@@ -515,13 +487,7 @@ impl ShitateyaApp {
         let snapshot = self
             .project_flows()
             .set_layer_transform(project_id, layer_id, transform)?;
-        self.record_sync(
-            project_id,
-            snapshot.document.revision,
-            source,
-            "Layer transform updated",
-        )?;
-        Ok(snapshot)
+        self.finish_project_edit(project_id, snapshot, source, "Layer transform updated")
     }
 
     pub fn add_layer_effect(
@@ -534,13 +500,7 @@ impl ShitateyaApp {
         let snapshot = self
             .project_flows()
             .add_layer_effect(project_id, layer_id, effect)?;
-        self.record_sync(
-            project_id,
-            snapshot.document.revision,
-            source,
-            "Layer effect added",
-        )?;
-        Ok(snapshot)
+        self.finish_project_edit(project_id, snapshot, source, "Layer effect added")
     }
 
     pub fn remove_layer_effect(
@@ -553,13 +513,7 @@ impl ShitateyaApp {
         let snapshot = self
             .project_flows()
             .remove_layer_effect(project_id, layer_id, effect_id)?;
-        self.record_sync(
-            project_id,
-            snapshot.document.revision,
-            source,
-            "Layer effect removed",
-        )?;
-        Ok(snapshot)
+        self.finish_project_edit(project_id, snapshot, source, "Layer effect removed")
     }
 
     pub fn import_psd(
@@ -569,13 +523,7 @@ impl ShitateyaApp {
         source: &str,
     ) -> Result<ProjectSnapshot, CoreError> {
         let snapshot = self.project_flows().import_psd(project_id, psd_path)?;
-        self.record_sync(
-            project_id,
-            snapshot.document.revision,
-            source,
-            "PSD imported",
-        )?;
-        Ok(snapshot)
+        self.finish_project_edit(project_id, snapshot, source, "PSD imported")
     }
 
     pub fn update_layer(
@@ -588,13 +536,7 @@ impl ShitateyaApp {
         let snapshot = self
             .project_flows()
             .update_layer(project_id, layer_id, patch)?;
-        self.record_sync(
-            project_id,
-            snapshot.document.revision,
-            source,
-            "Layer updated",
-        )?;
-        Ok(snapshot)
+        self.finish_project_edit(project_id, snapshot, source, "Layer updated")
     }
 
     pub fn reorder_layers(
@@ -606,13 +548,7 @@ impl ShitateyaApp {
         let snapshot = self
             .project_flows()
             .reorder_layers(project_id, ordered_layer_ids)?;
-        self.record_sync(
-            project_id,
-            snapshot.document.revision,
-            source,
-            "Layers reordered",
-        )?;
-        Ok(snapshot)
+        self.finish_project_edit(project_id, snapshot, source, "Layers reordered")
     }
 
     pub fn apply_master_adjustment(
@@ -624,13 +560,7 @@ impl ShitateyaApp {
         let snapshot = self
             .project_flows()
             .apply_master_adjustment(project_id, adjustment)?;
-        self.record_sync(
-            project_id,
-            snapshot.document.revision,
-            source,
-            "Master adjustment updated",
-        )?;
-        Ok(snapshot)
+        self.finish_project_edit(project_id, snapshot, source, "Master adjustment updated")
     }
 
     pub fn apply_crop(
@@ -640,13 +570,7 @@ impl ShitateyaApp {
         source: &str,
     ) -> Result<ProjectSnapshot, CoreError> {
         let snapshot = self.project_flows().apply_crop(project_id, crop)?;
-        self.record_sync(
-            project_id,
-            snapshot.document.revision,
-            source,
-            "Crop updated",
-        )?;
-        Ok(snapshot)
+        self.finish_project_edit(project_id, snapshot, source, "Crop updated")
     }
 
     pub fn set_tone_curve(
@@ -658,13 +582,7 @@ impl ShitateyaApp {
         let snapshot = self
             .project_flows()
             .set_tone_curve(project_id, tone_curve)?;
-        self.record_sync(
-            project_id,
-            snapshot.document.revision,
-            source,
-            "Tone curve updated",
-        )?;
-        Ok(snapshot)
+        self.finish_project_edit(project_id, snapshot, source, "Tone curve updated")
     }
 
     pub fn set_color_wheels(
@@ -676,13 +594,7 @@ impl ShitateyaApp {
         let snapshot = self
             .project_flows()
             .set_color_wheels(project_id, color_wheels)?;
-        self.record_sync(
-            project_id,
-            snapshot.document.revision,
-            source,
-            "Color wheels updated",
-        )?;
-        Ok(snapshot)
+        self.finish_project_edit(project_id, snapshot, source, "Color wheels updated")
     }
 
     pub fn set_selection(
@@ -692,13 +604,7 @@ impl ShitateyaApp {
         source: &str,
     ) -> Result<ProjectSnapshot, CoreError> {
         let snapshot = self.project_flows().set_selection(project_id, selection)?;
-        self.record_sync(
-            project_id,
-            snapshot.document.revision,
-            source,
-            "Canvas selection updated",
-        )?;
-        Ok(snapshot)
+        self.finish_project_edit(project_id, snapshot, source, "Canvas selection updated")
     }
 
     pub fn clear_selection(
@@ -707,13 +613,7 @@ impl ShitateyaApp {
         source: &str,
     ) -> Result<ProjectSnapshot, CoreError> {
         let snapshot = self.project_flows().clear_selection(project_id)?;
-        self.record_sync(
-            project_id,
-            snapshot.document.revision,
-            source,
-            "Canvas selection cleared",
-        )?;
-        Ok(snapshot)
+        self.finish_project_edit(project_id, snapshot, source, "Canvas selection cleared")
     }
 
     pub fn append_layer_brush_stroke(
@@ -726,13 +626,7 @@ impl ShitateyaApp {
         let snapshot = self
             .project_flows()
             .append_layer_brush_stroke(project_id, layer_id, stroke)?;
-        self.record_sync(
-            project_id,
-            snapshot.document.revision,
-            source,
-            "Layer brush stroke appended",
-        )?;
-        Ok(snapshot)
+        self.finish_project_edit(project_id, snapshot, source, "Layer brush stroke appended")
     }
 
     pub fn clear_layer_brush_strokes(
@@ -744,35 +638,79 @@ impl ShitateyaApp {
         let snapshot = self
             .project_flows()
             .clear_layer_brush_strokes(project_id, layer_id)?;
-        self.record_sync(
-            project_id,
-            snapshot.document.revision,
-            source,
-            "Layer brush strokes cleared",
-        )?;
-        Ok(snapshot)
+        self.finish_project_edit(project_id, snapshot, source, "Layer brush strokes cleared")
     }
 
     pub fn undo(&self, project_id: &str, source: &str) -> Result<ProjectSnapshot, CoreError> {
-        let snapshot = self.project_flows().undo(project_id)?;
-        self.record_sync(
-            project_id,
-            snapshot.document.revision,
-            source,
-            "Undo applied",
-        )?;
-        Ok(snapshot)
+        match self.edit_history.peek_undo(project_id) {
+            Some(UndoEntry::Timeline { before, .. }) => {
+                let restored = self.timeline_flows().restore_timeline(*before)?;
+                self.edit_history.commit_undo(project_id);
+                let snapshot = self
+                    .with_history_flags(project_id, self.project_flows().get_project(project_id)?);
+                self.record_sync(project_id, restored.revision, source, "Undo applied")?;
+                Ok(snapshot)
+            }
+            Some(UndoEntry::Project) => {
+                let snapshot = self.project_flows().undo(project_id)?;
+                self.edit_history.commit_undo(project_id);
+                let snapshot = self.with_history_flags(project_id, snapshot);
+                self.record_sync(
+                    project_id,
+                    snapshot.document.revision,
+                    source,
+                    "Undo applied",
+                )?;
+                Ok(snapshot)
+            }
+            None => {
+                let snapshot = self.project_flows().undo(project_id)?;
+                let snapshot = self.with_history_flags(project_id, snapshot);
+                self.record_sync(
+                    project_id,
+                    snapshot.document.revision,
+                    source,
+                    "Undo applied",
+                )?;
+                Ok(snapshot)
+            }
+        }
     }
 
     pub fn redo(&self, project_id: &str, source: &str) -> Result<ProjectSnapshot, CoreError> {
-        let snapshot = self.project_flows().redo(project_id)?;
-        self.record_sync(
-            project_id,
-            snapshot.document.revision,
-            source,
-            "Redo applied",
-        )?;
-        Ok(snapshot)
+        match self.edit_history.peek_redo(project_id) {
+            Some(UndoEntry::Timeline { after, .. }) => {
+                let restored = self.timeline_flows().restore_timeline(*after)?;
+                self.edit_history.commit_redo(project_id);
+                let snapshot = self
+                    .with_history_flags(project_id, self.project_flows().get_project(project_id)?);
+                self.record_sync(project_id, restored.revision, source, "Redo applied")?;
+                Ok(snapshot)
+            }
+            Some(UndoEntry::Project) => {
+                let snapshot = self.project_flows().redo(project_id)?;
+                self.edit_history.commit_redo(project_id);
+                let snapshot = self.with_history_flags(project_id, snapshot);
+                self.record_sync(
+                    project_id,
+                    snapshot.document.revision,
+                    source,
+                    "Redo applied",
+                )?;
+                Ok(snapshot)
+            }
+            None => {
+                let snapshot = self.project_flows().redo(project_id)?;
+                let snapshot = self.with_history_flags(project_id, snapshot);
+                self.record_sync(
+                    project_id,
+                    snapshot.document.revision,
+                    source,
+                    "Redo applied",
+                )?;
+                Ok(snapshot)
+            }
+        }
     }
 
     pub fn render_project_preview(&self, project_id: &str) -> Result<RenderedPreview, CoreError> {
@@ -858,11 +796,11 @@ impl ShitateyaApp {
         kind: TrackKind,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self
-            .timeline_flows()
-            .add_track(project_id, id, name, kind)?;
-        self.record_sync(project_id, seq.revision, source, "Timeline track added")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Timeline track added", || {
+            Ok(self
+                .timeline_flows()
+                .add_track(project_id, id, name, kind)?)
+        })
     }
 
     pub fn set_track_state(
@@ -872,11 +810,11 @@ impl ShitateyaApp {
         patch: TrackStatePatch,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self
-            .timeline_flows()
-            .set_track_state(project_id, track_id, patch)?;
-        self.record_sync(project_id, seq.revision, source, "Track state updated")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Track state updated", || {
+            Ok(self
+                .timeline_flows()
+                .set_track_state(project_id, track_id, patch)?)
+        })
     }
 
     pub fn set_track_audio_mix(
@@ -887,11 +825,11 @@ impl ShitateyaApp {
         pan: f64,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self
-            .timeline_flows()
-            .set_track_audio_mix(project_id, track_id, gain_db, pan)?;
-        self.record_sync(project_id, seq.revision, source, "Track audio mix updated")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Track audio mix updated", || {
+            Ok(self
+                .timeline_flows()
+                .set_track_audio_mix(project_id, track_id, gain_db, pan)?)
+        })
     }
 
     pub fn set_clip_audio_mix(
@@ -903,15 +841,62 @@ impl ShitateyaApp {
         fade_out_ms: u32,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self.timeline_flows().set_clip_audio_mix(
-            project_id,
-            clip_id,
-            audio_gain_db,
-            fade_in_ms,
-            fade_out_ms,
-        )?;
-        self.record_sync(project_id, seq.revision, source, "Clip audio mix updated")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Clip audio mix updated", || {
+            Ok(self.timeline_flows().set_clip_audio_mix(
+                project_id,
+                clip_id,
+                audio_gain_db,
+                fade_in_ms,
+                fade_out_ms,
+            )?)
+        })
+    }
+
+    pub fn set_clip_fit_mode(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        fit_mode: Option<ClipFitMode>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Clip fit mode updated", || {
+            Ok(self
+                .timeline_flows()
+                .set_clip_fit_mode(project_id, clip_id, fit_mode)?)
+        })
+    }
+
+    pub fn set_track_default_fit_mode(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        fit_mode: Option<ClipFitMode>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Track fit mode updated", || {
+            Ok(self
+                .timeline_flows()
+                .set_track_default_fit_mode(project_id, track_id, fit_mode)?)
+        })
+    }
+
+    pub fn set_clip_muted(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        muted: bool,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let summary = if muted {
+            "Clip sound muted"
+        } else {
+            "Clip sound unmuted"
+        };
+        self.record_timeline_edit(project_id, source, summary, || {
+            Ok(self
+                .timeline_flows()
+                .set_clip_muted(project_id, clip_id, muted)?)
+        })
     }
 
     pub fn add_timeline_clip(
@@ -922,11 +907,11 @@ impl ShitateyaApp {
         placement_mode: ClipPlacementMode,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self
-            .timeline_flows()
-            .add_clip(project_id, track_id, clip, placement_mode)?;
-        self.record_sync(project_id, seq.revision, source, "Timeline clip added")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Timeline clip added", || {
+            Ok(self
+                .timeline_flows()
+                .add_clip(project_id, track_id, clip, placement_mode)?)
+        })
     }
 
     /// Resolves MediaPool assets or file paths and batch-places them on the
@@ -1007,20 +992,20 @@ impl ShitateyaApp {
             .filter(|id| !id.trim().is_empty())
             .unwrap_or(if inferred_audio { "a_bgm" } else { "v1" });
 
-        let seq = self.timeline_flows().append_clips_batch(
+        self.record_timeline_edit(
             project_id,
-            target_track_id,
-            drafts,
-            options.placement_mode,
-            options.start_ms,
-        )?;
-        self.record_sync(
-            project_id,
-            seq.revision,
             source,
             &format!("{} clip(s) appended to timeline", items.len()),
-        )?;
-        Ok(seq)
+            || {
+                Ok(self.timeline_flows().append_clips_batch(
+                    project_id,
+                    target_track_id,
+                    drafts,
+                    options.placement_mode,
+                    options.start_ms,
+                )?)
+            },
+        )
     }
 
     pub fn move_timeline_clip(
@@ -1032,15 +1017,15 @@ impl ShitateyaApp {
         target_start_ms: u32,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self.timeline_flows().move_clip(
-            project_id,
-            from_track_id,
-            clip_id,
-            to_track_id,
-            target_start_ms,
-        )?;
-        self.record_sync(project_id, seq.revision, source, "Timeline clip moved")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Timeline clip moved", || {
+            Ok(self.timeline_flows().move_clip(
+                project_id,
+                from_track_id,
+                clip_id,
+                to_track_id,
+                target_start_ms,
+            )?)
+        })
     }
 
     pub fn trim_timeline_clip(
@@ -1051,16 +1036,16 @@ impl ShitateyaApp {
         patch: ClipTrimPatch,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self.timeline_flows().trim_clip(
-            project_id,
-            track_id,
-            clip_id,
-            patch.start_ms,
-            patch.duration_ms,
-            patch.source_in_ms,
-        )?;
-        self.record_sync(project_id, seq.revision, source, "Timeline clip trimmed")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Timeline clip trimmed", || {
+            Ok(self.timeline_flows().trim_clip(
+                project_id,
+                track_id,
+                clip_id,
+                patch.start_ms,
+                patch.duration_ms,
+                patch.source_in_ms,
+            )?)
+        })
     }
 
     pub fn split_timeline_clip(
@@ -1072,6 +1057,7 @@ impl ShitateyaApp {
         right_clip_id: Option<String>,
         source: &str,
     ) -> Result<(TimelineSequence, String), CoreError> {
+        let before = self.timeline_flows().get_timeline(project_id)?;
         let (seq, new_id) = self.timeline_flows().split_clip(
             project_id,
             track_id,
@@ -1079,6 +1065,8 @@ impl ShitateyaApp {
             split_at_ms,
             right_clip_id,
         )?;
+        self.edit_history
+            .record_timeline_edit(project_id, before, seq.clone());
         self.record_sync(project_id, seq.revision, source, "Timeline clip split")?;
         Ok((seq, new_id))
     }
@@ -1090,11 +1078,11 @@ impl ShitateyaApp {
         clip_id: &str,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self
-            .timeline_flows()
-            .remove_clip(project_id, track_id, clip_id)?;
-        self.record_sync(project_id, seq.revision, source, "Timeline clip removed")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Timeline clip removed", || {
+            Ok(self
+                .timeline_flows()
+                .remove_clip(project_id, track_id, clip_id)?)
+        })
     }
 
     pub fn update_clip_transform(
@@ -1105,11 +1093,11 @@ impl ShitateyaApp {
         transform: ClipTransform,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self
-            .timeline_flows()
-            .update_clip_transform(project_id, track_id, clip_id, transform)?;
-        self.record_sync(project_id, seq.revision, source, "Clip transform updated")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Clip transform updated", || {
+            Ok(self
+                .timeline_flows()
+                .update_clip_transform(project_id, track_id, clip_id, transform)?)
+        })
     }
 
     pub fn update_clip_adjustment(
@@ -1120,11 +1108,11 @@ impl ShitateyaApp {
         adjustment: ClipColorAdjustment,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self
-            .timeline_flows()
-            .update_clip_adjustment(project_id, track_id, clip_id, adjustment)?;
-        self.record_sync(project_id, seq.revision, source, "Clip adjustment updated")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Clip adjustment updated", || {
+            Ok(self
+                .timeline_flows()
+                .update_clip_adjustment(project_id, track_id, clip_id, adjustment)?)
+        })
     }
 
     pub fn set_clip_transition(
@@ -1135,11 +1123,11 @@ impl ShitateyaApp {
         transition: Option<TransitionSpec>,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self
-            .timeline_flows()
-            .set_transition(project_id, track_id, clip_id, transition)?;
-        self.record_sync(project_id, seq.revision, source, "Clip transition updated")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Clip transition updated", || {
+            Ok(self
+                .timeline_flows()
+                .set_transition(project_id, track_id, clip_id, transition)?)
+        })
     }
 
     pub fn upsert_clip_keyframe(
@@ -1150,11 +1138,11 @@ impl ShitateyaApp {
         keyframe: KeyframeSpec,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self
-            .timeline_flows()
-            .upsert_clip_keyframe(project_id, track_id, clip_id, keyframe)?;
-        self.record_sync(project_id, seq.revision, source, "Clip keyframe updated")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Clip keyframe updated", || {
+            Ok(self
+                .timeline_flows()
+                .upsert_clip_keyframe(project_id, track_id, clip_id, keyframe)?)
+        })
     }
 
     pub fn remove_clip_keyframe(
@@ -1165,14 +1153,14 @@ impl ShitateyaApp {
         keyframe_id: &str,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self.timeline_flows().remove_clip_keyframe(
-            project_id,
-            track_id,
-            clip_id,
-            keyframe_id,
-        )?;
-        self.record_sync(project_id, seq.revision, source, "Clip keyframe removed")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Clip keyframe removed", || {
+            Ok(self.timeline_flows().remove_clip_keyframe(
+                project_id,
+                track_id,
+                clip_id,
+                keyframe_id,
+            )?)
+        })
     }
 
     pub fn add_clip_effect(
@@ -1183,11 +1171,11 @@ impl ShitateyaApp {
         effect: EffectSpec,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self
-            .timeline_flows()
-            .add_clip_effect(project_id, track_id, clip_id, effect)?;
-        self.record_sync(project_id, seq.revision, source, "Clip effect added")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Clip effect added", || {
+            Ok(self
+                .timeline_flows()
+                .add_clip_effect(project_id, track_id, clip_id, effect)?)
+        })
     }
 
     pub fn remove_clip_effect(
@@ -1198,11 +1186,67 @@ impl ShitateyaApp {
         effect_id: &str,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self
+        self.record_timeline_edit(project_id, source, "Clip effect removed", || {
+            Ok(self
+                .timeline_flows()
+                .remove_clip_effect(project_id, track_id, clip_id, effect_id)?)
+        })
+    }
+
+    /// Resolves a built-in or saved custom preset by ID or display name,
+    /// decomposes it into clip-applicable parts, and applies them atomically
+    /// to a single video clip as one Undo/Redo step.
+    pub fn apply_preset_to_clip(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: &str,
+        preset_id_or_name: &str,
+        source: &str,
+    ) -> Result<(TimelineSequence, ClipPresetApplicationOutcome), CoreError> {
+        let preset = self.preset_flows().resolve_preset(preset_id_or_name)?;
+        let plan = preset.decompose_for_clip()?;
+
+        let before = self.timeline_flows().get_timeline(project_id)?;
+        let track = before
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or_else(|| TimelineError::TrackNotFound(track_id.to_string()))?;
+        if track.kind != TrackKind::Video {
+            return Err(CoreError::Timeline(TimelineError::InvalidSpec(format!(
+                "Presets can only be applied to video track clips (track '{track_id}' is not a video track)"
+            ))));
+        }
+        let clip = track
+            .clips
+            .iter()
+            .find(|c| c.id == clip_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+
+        let (patch, applied, skipped) = build_clip_preset_patch(&plan, clip_id, clip.duration_ms);
+        let after = self
             .timeline_flows()
-            .remove_clip_effect(project_id, track_id, clip_id, effect_id)?;
-        self.record_sync(project_id, seq.revision, source, "Clip effect removed")?;
-        Ok(seq)
+            .apply_clip_preset_patch(project_id, track_id, clip_id, patch)?;
+        self.edit_history
+            .record_timeline_edit(project_id, before, after.clone());
+        self.record_sync(
+            project_id,
+            after.revision,
+            source,
+            &format!("Preset '{}' applied to clip '{clip_id}'", plan.preset_id),
+        )?;
+
+        let outcome = ClipPresetApplicationOutcome {
+            preset_id: plan.preset_id,
+            preset_name: plan.preset_name,
+            category: plan.category,
+            track_id: track_id.to_string(),
+            clip_id: clip_id.to_string(),
+            applied,
+            skipped,
+        };
+        Ok((after, outcome))
     }
 
     pub fn upsert_ducking_rule(
@@ -1211,11 +1255,11 @@ impl ShitateyaApp {
         rule: DuckingRule,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self
-            .timeline_flows()
-            .upsert_ducking_rule(project_id, rule)?;
-        self.record_sync(project_id, seq.revision, source, "Ducking rule updated")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Ducking rule updated", || {
+            Ok(self
+                .timeline_flows()
+                .upsert_ducking_rule(project_id, rule)?)
+        })
     }
 
     pub fn set_audio_mix_preset(
@@ -1224,11 +1268,11 @@ impl ShitateyaApp {
         preset: AudioMixPreset,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self
-            .timeline_flows()
-            .set_audio_mix_preset(project_id, preset)?;
-        self.record_sync(project_id, seq.revision, source, "Audio mix preset changed")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Audio mix preset changed", || {
+            Ok(self
+                .timeline_flows()
+                .set_audio_mix_preset(project_id, preset)?)
+        })
     }
 
     pub fn upsert_subtitle_cue(
@@ -1238,11 +1282,11 @@ impl ShitateyaApp {
         cue: SubtitleCue,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self
-            .timeline_flows()
-            .upsert_subtitle_cue(project_id, track_id, cue)?;
-        self.record_sync(project_id, seq.revision, source, "Subtitle cue updated")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Subtitle cue updated", || {
+            Ok(self
+                .timeline_flows()
+                .upsert_subtitle_cue(project_id, track_id, cue)?)
+        })
     }
 
     pub fn remove_subtitle_cue(
@@ -1252,11 +1296,11 @@ impl ShitateyaApp {
         cue_id: &str,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self
-            .timeline_flows()
-            .remove_subtitle_cue(project_id, track_id, cue_id)?;
-        self.record_sync(project_id, seq.revision, source, "Subtitle cue removed")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Subtitle cue removed", || {
+            Ok(self
+                .timeline_flows()
+                .remove_subtitle_cue(project_id, track_id, cue_id)?)
+        })
     }
 
     pub fn import_subtitles_srt(
@@ -1267,14 +1311,14 @@ impl ShitateyaApp {
         replace_existing: bool,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self.timeline_flows().import_subtitles_srt(
-            project_id,
-            track_id,
-            raw_srt,
-            replace_existing,
-        )?;
-        self.record_sync(project_id, seq.revision, source, "Subtitles SRT imported")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Subtitles SRT imported", || {
+            Ok(self.timeline_flows().import_subtitles_srt(
+                project_id,
+                track_id,
+                raw_srt,
+                replace_existing,
+            )?)
+        })
     }
 
     pub fn export_subtitles_srt(
@@ -1311,17 +1355,29 @@ impl ShitateyaApp {
         Ok(self.timeline_flows().export_video(project_id, spec)?)
     }
 
+    /// 画質・コマ数の扱い・音の大きさなど、書き出しの仕上げの指定を付けて書き出す（MCP / CLI の入口）。
+    pub fn export_video_with_encoding(
+        &self,
+        project_id: &str,
+        spec: &VideoExportSpec,
+        settings: &VideoEncodingSettings,
+    ) -> Result<VideoExportOutcome, CoreError> {
+        Ok(self
+            .timeline_flows()
+            .export_video_with_encoding(project_id, spec, settings)?)
+    }
+
     pub fn upsert_adjustment_clip(
         &self,
         project_id: &str,
         adjustment: AdjustmentClip,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self
-            .timeline_flows()
-            .upsert_adjustment_clip(project_id, adjustment)?;
-        self.record_sync(project_id, seq.revision, source, "Adjustment clip updated")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Adjustment clip updated", || {
+            Ok(self
+                .timeline_flows()
+                .upsert_adjustment_clip(project_id, adjustment)?)
+        })
     }
 
     pub fn remove_adjustment_clip(
@@ -1330,11 +1386,11 @@ impl ShitateyaApp {
         adjustment_id: &str,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self
-            .timeline_flows()
-            .remove_adjustment_clip(project_id, adjustment_id)?;
-        self.record_sync(project_id, seq.revision, source, "Adjustment clip removed")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Adjustment clip removed", || {
+            Ok(self
+                .timeline_flows()
+                .remove_adjustment_clip(project_id, adjustment_id)?)
+        })
     }
 
     pub fn set_audio_split_edit(
@@ -1343,11 +1399,11 @@ impl ShitateyaApp {
         edit: AudioSplitEdit,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self
-            .timeline_flows()
-            .set_audio_split_edit(project_id, edit)?;
-        self.record_sync(project_id, seq.revision, source, "Audio split edit updated")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Audio split edit updated", || {
+            Ok(self
+                .timeline_flows()
+                .set_audio_split_edit(project_id, edit)?)
+        })
     }
 
     pub fn remove_audio_split_edit(
@@ -1356,11 +1412,11 @@ impl ShitateyaApp {
         clip_id: &str,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self
-            .timeline_flows()
-            .remove_audio_split_edit(project_id, clip_id)?;
-        self.record_sync(project_id, seq.revision, source, "Audio split edit removed")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Audio split edit removed", || {
+            Ok(self
+                .timeline_flows()
+                .remove_audio_split_edit(project_id, clip_id)?)
+        })
     }
 
     pub fn set_clip_speed_ramp(
@@ -1369,11 +1425,11 @@ impl ShitateyaApp {
         ramp: SpeedRampSpec,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self
-            .timeline_flows()
-            .set_clip_speed_ramp(project_id, ramp)?;
-        self.record_sync(project_id, seq.revision, source, "Clip speed ramp updated")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Clip speed ramp updated", || {
+            Ok(self
+                .timeline_flows()
+                .set_clip_speed_ramp(project_id, ramp)?)
+        })
     }
 
     pub fn remove_clip_speed_ramp(
@@ -1382,11 +1438,11 @@ impl ShitateyaApp {
         clip_id: &str,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self
-            .timeline_flows()
-            .remove_clip_speed_ramp(project_id, clip_id)?;
-        self.record_sync(project_id, seq.revision, source, "Clip speed ramp removed")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Clip speed ramp removed", || {
+            Ok(self
+                .timeline_flows()
+                .remove_clip_speed_ramp(project_id, clip_id)?)
+        })
     }
 
     pub fn set_styled_transition(
@@ -1395,16 +1451,11 @@ impl ShitateyaApp {
         spec: StyledTransitionSpec,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self
-            .timeline_flows()
-            .set_styled_transition(project_id, spec)?;
-        self.record_sync(
-            project_id,
-            seq.revision,
-            source,
-            "Styled transition updated",
-        )?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Styled transition updated", || {
+            Ok(self
+                .timeline_flows()
+                .set_styled_transition(project_id, spec)?)
+        })
     }
 
     pub fn remove_styled_transition(
@@ -1413,16 +1464,11 @@ impl ShitateyaApp {
         clip_id: &str,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self
-            .timeline_flows()
-            .remove_styled_transition(project_id, clip_id)?;
-        self.record_sync(
-            project_id,
-            seq.revision,
-            source,
-            "Styled transition removed",
-        )?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Styled transition removed", || {
+            Ok(self
+                .timeline_flows()
+                .remove_styled_transition(project_id, clip_id)?)
+        })
     }
 
     pub fn add_timeline_marker(
@@ -1431,9 +1477,9 @@ impl ShitateyaApp {
         marker: TimelineMarker,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self.timeline_flows().add_marker(project_id, marker)?;
-        self.record_sync(project_id, seq.revision, source, "Timeline marker added")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Timeline marker added", || {
+            Ok(self.timeline_flows().add_marker(project_id, marker)?)
+        })
     }
 
     pub fn remove_timeline_marker(
@@ -1442,9 +1488,9 @@ impl ShitateyaApp {
         marker_id: &str,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self.timeline_flows().remove_marker(project_id, marker_id)?;
-        self.record_sync(project_id, seq.revision, source, "Timeline marker removed")?;
-        Ok(seq)
+        self.record_timeline_edit(project_id, source, "Timeline marker removed", || {
+            Ok(self.timeline_flows().remove_marker(project_id, marker_id)?)
+        })
     }
 
     pub fn snap_to_nearest_marker(
@@ -1465,12 +1511,15 @@ impl ShitateyaApp {
         options: &BeatDetectionOptions,
         source: &str,
     ) -> Result<(TimelineSequence, DetectedBeats), CoreError> {
+        let before = self.timeline_flows().get_timeline(project_id)?;
         let (seq, detected) = self.timeline_flows().detect_audio_beats_to_markers(
             project_id,
             audio_path,
             options,
             &self.beat_detector,
         )?;
+        self.edit_history
+            .record_timeline_edit(project_id, before, seq.clone());
         self.record_sync(
             project_id,
             seq.revision,
@@ -1563,6 +1612,47 @@ impl ShitateyaApp {
         self.agent_bridge_flows().list_mcp_tools()
     }
 
+    fn finish_project_edit(
+        &self,
+        project_id: &str,
+        snapshot: ProjectSnapshot,
+        source: &str,
+        summary: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        self.edit_history.record_project_edit(project_id);
+        let snapshot = self.with_history_flags(project_id, snapshot);
+        self.record_sync(project_id, snapshot.document.revision, source, summary)?;
+        Ok(snapshot)
+    }
+
+    fn record_timeline_edit<F>(
+        &self,
+        project_id: &str,
+        source: &str,
+        summary: &str,
+        mutate: F,
+    ) -> Result<TimelineSequence, CoreError>
+    where
+        F: FnOnce() -> Result<TimelineSequence, CoreError>,
+    {
+        let before = self.timeline_flows().get_timeline(project_id)?;
+        let after = mutate()?;
+        self.edit_history
+            .record_timeline_edit(project_id, before, after.clone());
+        self.record_sync(project_id, after.revision, source, summary)?;
+        Ok(after)
+    }
+
+    fn with_history_flags(
+        &self,
+        project_id: &str,
+        mut snapshot: ProjectSnapshot,
+    ) -> ProjectSnapshot {
+        snapshot.can_undo = snapshot.can_undo || self.edit_history.can_undo(project_id);
+        snapshot.can_redo = snapshot.can_redo || self.edit_history.can_redo(project_id);
+        snapshot
+    }
+
     fn record_sync(
         &self,
         project_id: &str,
@@ -1619,6 +1709,12 @@ fn to_retouch_render_request(doc: &ProjectDocument) -> RetouchRenderRequest {
                     .map(to_brush_stroke_spec)
                     .collect(),
                 selection: None,
+                vector: to_vector_layer_spec(layer.text_spec.as_ref(), layer.shape_spec.as_ref())
+                    .map(|content| VectorLayerSpec {
+                        layout_width: doc.canvas.width,
+                        layout_height: doc.canvas.height,
+                        content,
+                    }),
             })
             .collect(),
         master_adjustment: to_render_adjustment(&doc.master_adjustment),
@@ -1632,6 +1728,42 @@ fn to_retouch_render_request(doc: &ProjectDocument) -> RetouchRenderRequest {
             height: crop.height,
         }),
     }
+}
+
+fn to_vector_layer_spec(
+    text: Option<&TextLayerSpec>,
+    shape: Option<&ShapeLayerSpec>,
+) -> Option<VectorContentSpec> {
+    if let Some(text) = text {
+        return Some(VectorContentSpec::Text(TextRenderSpec {
+            text: text.text.clone(),
+            font_family: text.font_family.clone(),
+            font_size: text.font_size,
+            color_hex: text.color_hex.clone(),
+            align: match text.align {
+                TextAlign::Left => TextAlignSpec::Left,
+                TextAlign::Center => TextAlignSpec::Center,
+                TextAlign::Right => TextAlignSpec::Right,
+            },
+            line_height: text.line_height,
+            outline_color_hex: text.outline_color_hex.clone(),
+            outline_width: text.outline_width,
+        }));
+    }
+    shape.map(|shape| {
+        VectorContentSpec::Shape(ShapeRenderSpec {
+            kind: match shape.kind {
+                ShapeKind::Rectangle => ShapeKindSpec::Rectangle,
+                ShapeKind::Ellipse => ShapeKindSpec::Ellipse,
+                ShapeKind::RoundedRect => ShapeKindSpec::RoundedRect,
+                ShapeKind::Line => ShapeKindSpec::Line,
+            },
+            fill_hex: shape.fill_hex.clone(),
+            stroke_hex: shape.stroke_hex.clone(),
+            stroke_width: shape.stroke_width,
+            corner_radius: shape.corner_radius,
+        })
+    })
 }
 
 fn compose_document_tone_curve(

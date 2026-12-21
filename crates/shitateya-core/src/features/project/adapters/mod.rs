@@ -1,3 +1,4 @@
+mod asset_files;
 mod media_probe;
 
 use std::collections::HashMap;
@@ -11,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use image::{ImageFormat, RgbaImage};
 use psd::{ColorMode, Psd};
 
+pub use asset_files::LocalAssetFileStore;
 pub use media_probe::HostMediaProbeAdapter;
 
 use crate::features::project::application::ports::{
@@ -165,10 +167,14 @@ impl PsdImporterPort for PsdFileImporter {
 
         let width = psd.width();
         let height = psd.height();
+        let raw_visibilities = extract_psd_layer_visibilities(&bytes)
+            .filter(|flags| flags.len() == psd.layers().len());
         let mut extracted_layers = Vec::new();
 
         // `psd::Psd::layers()` stores layers top-to-bottom; reverse into Shitateya's
         // bottom-to-top painter's order so compositing matches Photoshop stacking.
+        // Note: `psd` crate 0.3.5 inverts Adobe's Layer Record `flags` bit 1 (`0x02` = hidden),
+        // so read raw PSD Layer Record `flags` directly (`(flags & 0x02) == 0` means visible).
         for (idx, psd_layer) in psd.layers().iter().rev().enumerate() {
             let rgba_result = panic::catch_unwind(AssertUnwindSafe(|| psd_layer.rgba()));
             let Ok(rgba) = rgba_result else {
@@ -202,7 +208,10 @@ impl PsdImporterPort for PsdFileImporter {
                 LayerKind::Image,
                 Some(out_path.to_string_lossy().into_owned()),
             );
-            layer.visible = psd_layer.visible();
+            layer.visible = raw_visibilities
+                .as_ref()
+                .and_then(|flags| flags.get(idx).copied())
+                .unwrap_or_else(|| !psd_layer.visible());
             layer.opacity = opacity;
             layer.blend_mode = blend_mode;
             extracted_layers.push(layer);
@@ -248,6 +257,177 @@ fn parse_psd_safely(bytes: &[u8], psd_path: &str) -> Result<Psd, ProjectError> {
 
     parsed
         .map_err(|err| ProjectError::PsdImport(format!("Failed to parse PSD '{psd_path}': {err}")))
+}
+
+/// Adobe Photoshop Layer Record `flags` bit 1 (`0x02`):
+/// `0` = visible, `1` = hidden.
+const PSD_LAYER_FLAG_HIDDEN_BIT: u8 = 1 << 1;
+
+struct RawPsdCursor<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> RawPsdCursor<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, pos: 0 }
+    }
+
+    fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.pos)
+    }
+
+    fn read_slice(&mut self, len: usize) -> Option<&'a [u8]> {
+        let end = self.pos.checked_add(len)?;
+        let slice = self.bytes.get(self.pos..end)?;
+        self.pos = end;
+        Some(slice)
+    }
+
+    fn skip(&mut self, len: usize) -> Option<()> {
+        let end = self.pos.checked_add(len)?;
+        if end > self.bytes.len() {
+            return None;
+        }
+        self.pos = end;
+        Some(())
+    }
+
+    fn read_u8(&mut self) -> Option<u8> {
+        let b = *self.bytes.get(self.pos)?;
+        self.pos += 1;
+        Some(b)
+    }
+
+    fn read_u16(&mut self) -> Option<u16> {
+        let slice = self.read_slice(2)?;
+        Some(u16::from_be_bytes([slice[0], slice[1]]))
+    }
+
+    fn read_i16(&mut self) -> Option<i16> {
+        let slice = self.read_slice(2)?;
+        Some(i16::from_be_bytes([slice[0], slice[1]]))
+    }
+
+    fn read_u32(&mut self) -> Option<u32> {
+        let slice = self.read_slice(4)?;
+        Some(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
+    }
+}
+
+/// Reads each non-divider Layer Record's visibility directly from raw PSD Version 1 bytes
+/// (in bottom-to-top file order matching `psd.layers().iter().rev()`), using Adobe's spec:
+/// `(flags & 0x02) == 0` means visible, `(flags & 0x02) == 0x02` means hidden.
+fn extract_psd_layer_visibilities(bytes: &[u8]) -> Option<Vec<bool>> {
+    let mut cursor = RawPsdCursor::new(bytes);
+
+    // 1. File Header Section (26 bytes)
+    if cursor.read_slice(4)? != b"8BPS" {
+        return None;
+    }
+    if cursor.read_u16()? != 1 {
+        return None;
+    }
+    cursor.skip(20)?;
+
+    // 2. Color Mode Data Section
+    let color_mode_len = cursor.read_u32()? as usize;
+    cursor.skip(color_mode_len)?;
+
+    // 3. Image Resources Section
+    let image_resources_len = cursor.read_u32()? as usize;
+    cursor.skip(image_resources_len)?;
+
+    // 4. Layer and Mask Information Section
+    let section_len = cursor.read_u32()? as usize;
+    if section_len == 0 {
+        return Some(Vec::new());
+    }
+    let section_bytes = cursor.read_slice(section_len)?;
+    let mut section = RawPsdCursor::new(section_bytes);
+
+    let layer_info_len = section.read_u32()? as usize;
+    if layer_info_len == 0 {
+        return Some(Vec::new());
+    }
+    let layer_info_bytes = section.read_slice(layer_info_len)?;
+    let mut layer_info = RawPsdCursor::new(layer_info_bytes);
+
+    let signed_count = layer_info.read_i16()?;
+    let layer_count = usize::from(signed_count.unsigned_abs());
+    let mut visibilities = Vec::with_capacity(layer_count);
+
+    for _ in 0..layer_count {
+        layer_info.skip(16)?; // top, left, bottom, right
+        let channel_count = usize::from(layer_info.read_u16()?);
+        layer_info.skip(channel_count.checked_mul(6)?)?; // channel id (2) + length (4)
+        layer_info.skip(8)?; // blend mode signature ('8BIM') + blend key
+        layer_info.skip(2)?; // opacity (1) + clipping (1)
+        let flags = layer_info.read_u8()?;
+        let visible = (flags & PSD_LAYER_FLAG_HIDDEN_BIT) == 0;
+        layer_info.skip(1)?; // filler
+
+        let extra_len = layer_info.read_u32()? as usize;
+        let extra_bytes = layer_info.read_slice(extra_len)?;
+        if !extra_data_is_group_divider(extra_bytes) {
+            visibilities.push(visible);
+        }
+    }
+
+    Some(visibilities)
+}
+
+fn extra_data_is_group_divider(extra_bytes: &[u8]) -> bool {
+    let mut extra = RawPsdCursor::new(extra_bytes);
+
+    let Some(mask_len) = extra.read_u32() else {
+        return false;
+    };
+    if extra.skip(mask_len as usize).is_none() {
+        return false;
+    }
+
+    let Some(blending_len) = extra.read_u32() else {
+        return false;
+    };
+    if extra.skip(blending_len as usize).is_none() {
+        return false;
+    }
+
+    let Some(name_len) = extra.read_u8() else {
+        return false;
+    };
+    let padded_pascal_len = ((1 + usize::from(name_len)) + 3) & !3;
+    if extra.skip(padded_pascal_len - 1).is_none() {
+        return false;
+    }
+
+    while extra.remaining() >= 12 {
+        let Some(sig) = extra.read_slice(4) else {
+            break;
+        };
+        if sig != b"8BIM" && sig != b"8B64" {
+            break;
+        }
+        let Some(key) = extra.read_slice(4) else {
+            break;
+        };
+        let Some(block_len) = extra.read_u32() else {
+            break;
+        };
+        let Some(block_data) = extra.read_slice(block_len as usize) else {
+            break;
+        };
+        if key == b"lsct" && block_data.len() >= 4 {
+            let divider =
+                i32::from_be_bytes([block_data[0], block_data[1], block_data[2], block_data[3]]);
+            if matches!(divider, 1..=3) {
+                return true;
+            }
+        }
+    }
+
+    false
 }
 
 fn validate_psd_header(psd: &Psd, psd_path: &str) -> Result<(), ProjectError> {

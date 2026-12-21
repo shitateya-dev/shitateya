@@ -1,10 +1,241 @@
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
+use super::error_hints::suggest_candidates;
 use super::{AgentBridgeError, McpToolDescriptor};
 
 /// Upper bound on steps allowed in a single `batch_edit` MCP call.
 pub const MAX_BATCH_STEPS: usize = 64;
+
+const MAX_COMPACT_SUMMARY_CHARS: usize = 160;
+
+/// Response verbosity mode for `batch_edit` execution payloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BatchResponseMode {
+    /// Return every step's full JSON tool response payload.
+    #[default]
+    Full,
+    /// Return a compact one-line summary per step without duplicating full project payloads.
+    Compact,
+}
+
+impl BatchResponseMode {
+    pub fn parse_key(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "full" => Some(Self::Full),
+            "compact" => Some(Self::Compact),
+            _ => None,
+        }
+    }
+}
+
+/// Compact per-step summary entry emitted when `BatchResponseMode::Compact` is selected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactStepSummary {
+    pub index: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub tool: String,
+    pub status: String,
+    pub summary: String,
+}
+
+/// Result recorded for a single step inside `execute_atomic_batch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AtomicStepResult<R> {
+    pub index: usize,
+    pub output: R,
+}
+
+/// Failure metadata returned when `execute_atomic_batch` rolls back to the initial snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AtomicBatchFailure<E> {
+    pub failed_step_index: usize,
+    pub rolled_back_steps: usize,
+    pub error: E,
+    pub rolled_back: bool,
+}
+
+/// Transactional execution outcome returned by `execute_atomic_batch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AtomicBatchOutcome<R, E> {
+    pub committed: bool,
+    pub total_steps: usize,
+    pub completed_steps: Vec<AtomicStepResult<R>>,
+    pub failure: Option<AtomicBatchFailure<E>>,
+}
+
+/// Executes a sequence of state transitions transactionally against a cloned
+/// working copy of `state`.
+///
+/// If every step succeeds, `*state` is atomically replaced with the updated copy.
+/// If any step fails, `*state` remains completely unchanged at its pre-batch
+/// snapshot and the returned outcome reports the failing step index, underlying
+/// error, count of rolled-back steps, and `rolled_back == true`.
+pub fn execute_atomic_batch<S, T, R, E, F>(
+    state: &mut S,
+    steps: &[T],
+    mut apply_step: F,
+) -> AtomicBatchOutcome<R, E>
+where
+    S: Clone,
+    F: FnMut(&mut S, usize, &T) -> Result<R, E>,
+{
+    let mut working = state.clone();
+    let mut completed = Vec::with_capacity(steps.len());
+
+    for (index, step) in steps.iter().enumerate() {
+        match apply_step(&mut working, index, step) {
+            Ok(output) => completed.push(AtomicStepResult { index, output }),
+            Err(error) => {
+                return AtomicBatchOutcome {
+                    committed: false,
+                    total_steps: steps.len(),
+                    completed_steps: Vec::new(),
+                    failure: Some(AtomicBatchFailure {
+                        failed_step_index: index,
+                        rolled_back_steps: completed.len(),
+                        error,
+                        rolled_back: true,
+                    }),
+                };
+            }
+        }
+    }
+
+    *state = working;
+    AtomicBatchOutcome {
+        committed: true,
+        total_steps: steps.len(),
+        completed_steps: completed,
+        failure: None,
+    }
+}
+
+/// Summarizes an arbitrary tool response JSON payload into a lightweight
+/// `CompactStepSummary` suitable for long multi-step AI agent sessions.
+pub fn summarize_step_result(
+    index: usize,
+    label: Option<&str>,
+    tool: &str,
+    payload: &Value,
+) -> CompactStepSummary {
+    let mut parts: Vec<String> = Vec::new();
+
+    if let Some(obj) = payload.as_object() {
+        if let Some(rev) = obj
+            .get("revision")
+            .or_else(|| obj.get("document").and_then(|d| d.get("revision")))
+            .and_then(Value::as_u64)
+        {
+            parts.push(format!("rev={rev}"));
+        }
+
+        if let Some(layers) = obj.get("layer_count").and_then(Value::as_u64).or_else(|| {
+            obj.get("layers")
+                .or_else(|| obj.get("document").and_then(|d| d.get("layers")))
+                .and_then(Value::as_array)
+                .map(|arr| arr.len() as u64)
+        }) {
+            parts.push(format!("layers={layers}"));
+        }
+
+        if let Some(tracks) = obj.get("track_count").and_then(Value::as_u64).or_else(|| {
+            obj.get("tracks")
+                .or_else(|| obj.get("timeline").and_then(|t| t.get("tracks")))
+                .and_then(Value::as_array)
+                .map(|arr| arr.len() as u64)
+        }) {
+            parts.push(format!("tracks={tracks}"));
+        }
+
+        if let Some(dur) = obj
+            .get("total_duration_ms")
+            .or_else(|| obj.get("duration_ms"))
+            .and_then(Value::as_u64)
+        {
+            parts.push(format!("duration_ms={dur}"));
+        }
+
+        if let Some(ok) = obj.get("ok").and_then(Value::as_bool) {
+            parts.push(format!("ok={ok}"));
+        }
+        if let Some(errs) = obj.get("error_count").and_then(Value::as_u64) {
+            parts.push(format!("errors={errs}"));
+        }
+        if let Some(warns) = obj.get("warning_count").and_then(Value::as_u64) {
+            parts.push(format!("warnings={warns}"));
+        }
+
+        if let Some(out) = obj.get("output_path").and_then(Value::as_str) {
+            parts.push(format!("out={out}"));
+        } else if parts.is_empty() {
+            if let Some(id) = obj
+                .get("project_id")
+                .or_else(|| obj.get("id"))
+                .and_then(Value::as_str)
+            {
+                parts.push(format!("id={id}"));
+            }
+        }
+    }
+
+    let mut summary = if parts.is_empty() {
+        "ok".to_string()
+    } else {
+        parts.join(" ")
+    };
+
+    if summary.chars().count() > MAX_COMPACT_SUMMARY_CHARS {
+        let truncated: String = summary
+            .chars()
+            .take(MAX_COMPACT_SUMMARY_CHARS.saturating_sub(3))
+            .collect();
+        summary = format!("{truncated}...");
+    }
+
+    CompactStepSummary {
+        index,
+        label: label
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        tool: tool.to_string(),
+        status: "ok".to_string(),
+        summary,
+    }
+}
+
+/// Formats a single batch step result according to `BatchResponseMode`.
+pub fn format_batch_step_entry(
+    mode: BatchResponseMode,
+    index: usize,
+    label: Option<&str>,
+    tool: &str,
+    payload: &Value,
+) -> Value {
+    match mode {
+        BatchResponseMode::Full => json!({
+            "index": index,
+            "label": label,
+            "tool": tool,
+            "status": "ok",
+            "result": payload,
+        }),
+        BatchResponseMode::Compact => {
+            let summary = summarize_step_result(index, label, tool, payload);
+            serde_json::to_value(summary).unwrap_or_else(|_| {
+                json!({
+                    "index": index,
+                    "tool": tool,
+                    "status": "ok",
+                    "summary": "ok",
+                })
+            })
+        }
+    }
+}
 
 fn default_stop_on_error() -> bool {
     true
@@ -137,8 +368,15 @@ fn validate_single_step(
     }
 
     let Some(descriptor) = available_tools.iter().find(|t| t.name == tool_name) else {
+        let names: Vec<&str> = available_tools.iter().map(|t| t.name.as_str()).collect();
+        let suggestions = suggest_candidates(tool_name, &names, 3);
+        let hint = if suggestions.is_empty() {
+            String::new()
+        } else {
+            format!(" (did you mean: {})", suggestions.join(", "))
+        };
         return Err(vec![format!(
-            "Step {index}: unknown MCP tool '{tool_name}'"
+            "Step {index}: unknown MCP tool '{tool_name}'{hint}"
         )]);
     };
 

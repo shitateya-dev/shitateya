@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { buildDeterministicWaveform } from "../../app/timecode";
 import type {
   MediaAssetDto_Serialize,
+  SubtitleCueDto,
   TimelineClipDto_Serialize,
   TimelineSnapshotDto_Serialize,
   TimelineTrackDto_Serialize,
@@ -785,3 +786,379 @@ export const timelineEditingStoreActions = {
     emitSessionChange();
   },
 };
+
+// ---------------------------------------------------------------------------
+// 8. Subtitle Cue Direct Drag Move, Edge Trim & Blade Split Math (Issue #129)
+// ---------------------------------------------------------------------------
+
+export const MIN_SUBTITLE_CUE_DURATION_MS = 200;
+
+export interface SubtitleCueMoveParams {
+  origStartMs: number;
+  origEndMs: number;
+  deltaMs: number;
+  snapPointsMs?: readonly number[];
+  snapEnabled?: boolean;
+  snapThresholdMs?: number;
+}
+
+export interface SubtitleCueMoveResult {
+  startMs: number;
+  endMs: number;
+  durationMs: number;
+  snapGuideMs: number | null;
+}
+
+export interface SubtitleCueTrimParams {
+  origStartMs: number;
+  origEndMs: number;
+  deltaMs: number;
+  minDurationMs?: number;
+  snapPointsMs?: readonly number[];
+  snapEnabled?: boolean;
+  snapThresholdMs?: number;
+}
+
+export interface SubtitleCueTrimResult {
+  startMs: number;
+  endMs: number;
+  durationMs: number;
+  snapGuideMs: number | null;
+}
+
+export interface SubtitleCueSplitOptions {
+  minSegmentMs?: number;
+  secondCueId?: string;
+  existingCueIds?: ReadonlySet<string>;
+}
+
+export interface SubtitleCueSplitResult {
+  firstCue: SubtitleCueDto;
+  secondCue: SubtitleCueDto;
+  splitMs: number;
+}
+
+/**
+ * Collects magnetic snap targets for subtitle cue drag/trim operations,
+ * including 0ms, playhead, all media clips, extra timeline points (markers/adjustment clips),
+ * and other subtitle cues while excluding the cue currently being edited.
+ */
+export function collectSubtitleSnapPoints(
+  timeline: TimelineSnapshotDto_Serialize,
+  playheadMs: number,
+  extraSnapPoints: readonly number[] = [],
+  ignoreCueId?: string,
+): number[] {
+  const points = new Set<number>([0, sanitizeTimeMs(playheadMs)]);
+
+  for (const pt of extraSnapPoints) {
+    if (Number.isFinite(pt)) {
+      points.add(sanitizeTimeMs(pt));
+    }
+  }
+
+  for (const track of timeline.tracks) {
+    for (const clip of track.clips) {
+      const start = sanitizeTimeMs(clip.startMs);
+      const end = start + Math.max(0, Math.round(clip.durationMs));
+      points.add(start);
+      points.add(end);
+    }
+    for (const cue of track.subtitleCues) {
+      if (ignoreCueId && cue.id === ignoreCueId) continue;
+      points.add(sanitizeTimeMs(cue.startMs));
+      points.add(sanitizeTimeMs(cue.endMs));
+    }
+  }
+
+  return [...points];
+}
+
+/**
+ * Computes next start/end timestamps when dragging a subtitle cue bar horizontally,
+ * clamping start to >= 0ms and applying optional magnetic snap to both start and end edges.
+ */
+export function computeSubtitleCueMove({
+  origStartMs,
+  origEndMs,
+  deltaMs,
+  snapPointsMs = [],
+  snapEnabled = false,
+  snapThresholdMs = 120,
+}: SubtitleCueMoveParams): SubtitleCueMoveResult {
+  const safeOrigStart = sanitizeTimeMs(origStartMs);
+  const rawDuration = Math.round(origEndMs - origStartMs);
+  const durationMs =
+    Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : MIN_SUBTITLE_CUE_DURATION_MS;
+  const roundedDelta = Number.isFinite(deltaMs) ? Math.round(deltaMs) : 0;
+  const rawStartMs = Math.max(0, safeOrigStart + roundedDelta);
+
+  if (!snapEnabled || snapPointsMs.length === 0) {
+    return {
+      startMs: rawStartMs,
+      endMs: rawStartMs + durationMs,
+      durationMs,
+      snapGuideMs: null,
+    };
+  }
+
+  const threshold = Math.max(1, Math.round(snapThresholdMs));
+  let bestDist = threshold + 1;
+  let snappedStartMs = rawStartMs;
+  let snapGuideMs: number | null = null;
+
+  for (const rawPt of snapPointsMs) {
+    if (!Number.isFinite(rawPt)) continue;
+    const pt = sanitizeTimeMs(rawPt);
+
+    const startDist = Math.abs(rawStartMs - pt);
+    if (startDist < bestDist) {
+      bestDist = startDist;
+      snappedStartMs = pt;
+      snapGuideMs = pt;
+    }
+
+    const endDist = Math.abs(rawStartMs + durationMs - pt);
+    if (endDist < bestDist && pt >= durationMs) {
+      bestDist = endDist;
+      snappedStartMs = pt - durationMs;
+      snapGuideMs = pt;
+    }
+  }
+
+  const finalStartMs = Math.max(0, snappedStartMs);
+  return {
+    startMs: finalStartMs,
+    endMs: finalStartMs + durationMs,
+    durationMs,
+    snapGuideMs,
+  };
+}
+
+/**
+ * Computes next start/end timestamps when trimming a subtitle cue's left edge,
+ * keeping endMs fixed and guaranteeing startMs >= 0 and duration >= minDurationMs (default 200ms).
+ */
+export function computeSubtitleCueTrimLeft({
+  origStartMs,
+  origEndMs,
+  deltaMs,
+  minDurationMs = MIN_SUBTITLE_CUE_DURATION_MS,
+  snapPointsMs = [],
+  snapEnabled = false,
+  snapThresholdMs = 120,
+}: SubtitleCueTrimParams): SubtitleCueTrimResult {
+  const minDur = Math.max(1, Math.round(minDurationMs));
+  const safeOrigStart = sanitizeTimeMs(origStartMs);
+  const fixedEndMs = Math.max(minDur, sanitizeTimeMs(origEndMs));
+  const maxStartMs = Math.max(0, fixedEndMs - minDur);
+  const roundedDelta = Number.isFinite(deltaMs) ? Math.round(deltaMs) : 0;
+  const rawStartMs = Math.max(0, Math.min(maxStartMs, safeOrigStart + roundedDelta));
+
+  let finalStartMs = rawStartMs;
+  let snapGuideMs: number | null = null;
+
+  if (snapEnabled && snapPointsMs.length > 0) {
+    const threshold = Math.max(1, Math.round(snapThresholdMs));
+    let bestDist = threshold + 1;
+    for (const rawPt of snapPointsMs) {
+      if (!Number.isFinite(rawPt)) continue;
+      const pt = sanitizeTimeMs(rawPt);
+      if (pt < 0 || pt > maxStartMs) continue;
+      const dist = Math.abs(rawStartMs - pt);
+      if (dist < bestDist) {
+        bestDist = dist;
+        finalStartMs = pt;
+        snapGuideMs = pt;
+      }
+    }
+  }
+
+  return {
+    startMs: finalStartMs,
+    endMs: fixedEndMs,
+    durationMs: fixedEndMs - finalStartMs,
+    snapGuideMs,
+  };
+}
+
+/**
+ * Computes next start/end timestamps when trimming a subtitle cue's right edge,
+ * keeping startMs fixed and guaranteeing duration >= minDurationMs (default 200ms).
+ */
+export function computeSubtitleCueTrimRight({
+  origStartMs,
+  origEndMs,
+  deltaMs,
+  minDurationMs = MIN_SUBTITLE_CUE_DURATION_MS,
+  snapPointsMs = [],
+  snapEnabled = false,
+  snapThresholdMs = 120,
+}: SubtitleCueTrimParams): SubtitleCueTrimResult {
+  const minDur = Math.max(1, Math.round(minDurationMs));
+  const fixedStartMs = sanitizeTimeMs(origStartMs);
+  const minEndMs = fixedStartMs + minDur;
+  const safeOrigEnd = Math.max(minEndMs, sanitizeTimeMs(origEndMs));
+  const roundedDelta = Number.isFinite(deltaMs) ? Math.round(deltaMs) : 0;
+  const rawEndMs = Math.max(minEndMs, safeOrigEnd + roundedDelta);
+
+  let finalEndMs = rawEndMs;
+  let snapGuideMs: number | null = null;
+
+  if (snapEnabled && snapPointsMs.length > 0) {
+    const threshold = Math.max(1, Math.round(snapThresholdMs));
+    let bestDist = threshold + 1;
+    for (const rawPt of snapPointsMs) {
+      if (!Number.isFinite(rawPt)) continue;
+      const pt = sanitizeTimeMs(rawPt);
+      if (pt < minEndMs) continue;
+      const dist = Math.abs(rawEndMs - pt);
+      if (dist < bestDist) {
+        bestDist = dist;
+        finalEndMs = pt;
+        snapGuideMs = pt;
+      }
+    }
+  }
+
+  return {
+    startMs: fixedStartMs,
+    endMs: finalEndMs,
+    durationMs: finalEndMs - fixedStartMs,
+    snapGuideMs,
+  };
+}
+
+const SUBTITLE_PUNCTUATION_BREAKS = new Set(["。", "、", "！", "？", "!", "?", "・", "，", "．"]);
+const SUBTITLE_SPACE_BREAKS = new Set([" ", "\u3000", "\t"]);
+
+function splitSubtitleTextAtRatio(text: string, ratio: number): [string, string] {
+  const normalized = text.replace(/\r\n?/g, "\n");
+  const trimmed = normalized.trim();
+  if (trimmed.length === 0) {
+    return ["", ""];
+  }
+
+  const lines = trimmed
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (lines.length >= 2) {
+    const lineBreakIdx = Math.max(1, Math.min(lines.length - 1, Math.round(lines.length * ratio)));
+    return [lines.slice(0, lineBreakIdx).join("\n"), lines.slice(lineBreakIdx).join("\n")];
+  }
+
+  const chars = Array.from(trimmed);
+  if (chars.length <= 1) {
+    return [trimmed, trimmed];
+  }
+
+  const targetIdx = Math.max(1, Math.min(chars.length - 1, Math.round(chars.length * ratio)));
+  const searchRadius = Math.max(2, Math.floor(chars.length * 0.25));
+
+  let bestBreakIdx: number | null = null;
+  let bestDistance = searchRadius + 1;
+
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i];
+    let candidateBreak: number | null = null;
+    if (SUBTITLE_PUNCTUATION_BREAKS.has(ch)) {
+      candidateBreak = i + 1;
+    } else if (SUBTITLE_SPACE_BREAKS.has(ch)) {
+      candidateBreak = i;
+    }
+    if (candidateBreak === null || candidateBreak <= 0 || candidateBreak >= chars.length) {
+      continue;
+    }
+    const dist = Math.abs(candidateBreak - targetIdx);
+    if (dist < bestDistance) {
+      const left = chars.slice(0, candidateBreak).join("").trim();
+      const right = chars.slice(candidateBreak).join("").trim();
+      if (left.length > 0 && right.length > 0) {
+        bestDistance = dist;
+        bestBreakIdx = candidateBreak;
+      }
+    }
+  }
+
+  const finalBreakIdx = bestBreakIdx ?? targetIdx;
+  const firstText = chars.slice(0, finalBreakIdx).join("").trim();
+  const secondText = chars.slice(finalBreakIdx).join("").trim();
+  if (firstText.length === 0 || secondText.length === 0) {
+    return [trimmed, trimmed];
+  }
+  return [firstText, secondText];
+}
+
+function buildSplitSubtitleCueId(
+  baseId: string,
+  splitMs: number,
+  explicitId?: string,
+  existingCueIds?: ReadonlySet<string>,
+): string {
+  if (explicitId && !existingCueIds?.has(explicitId)) {
+    return explicitId;
+  }
+  const stem = `${baseId}_split_${splitMs}`;
+  if (!existingCueIds?.has(stem)) {
+    return stem;
+  }
+  let suffix = 2;
+  while (existingCueIds?.has(`${stem}_${suffix}`)) {
+    suffix += 1;
+  }
+  return `${stem}_${suffix}`;
+}
+
+/**
+ * Splits a subtitle cue into two contiguous cues at `rawSplitMs`,
+ * guarding minimum duration on both halves (default 200ms) and splitting text cleanly.
+ * Returns null if `rawSplitMs` is outside the splittable interior of the cue.
+ */
+export function splitSubtitleCueAtTime(
+  cue: SubtitleCueDto,
+  rawSplitMs: number,
+  options: SubtitleCueSplitOptions = {},
+): SubtitleCueSplitResult | null {
+  if (!Number.isFinite(rawSplitMs)) return null;
+  const minSeg = Math.max(1, Math.round(options.minSegmentMs ?? MIN_SUBTITLE_CUE_DURATION_MS));
+  const startMs = sanitizeTimeMs(cue.startMs);
+  const endMs = sanitizeTimeMs(cue.endMs);
+  const splitMs = Math.round(rawSplitMs);
+
+  if (splitMs < startMs + minSeg || splitMs > endMs - minSeg) {
+    return null;
+  }
+
+  const ratio = (splitMs - startMs) / Math.max(1, endMs - startMs);
+  const [firstText, secondText] = splitSubtitleTextAtRatio(cue.text, ratio);
+  const secondCueId = buildSplitSubtitleCueId(
+    cue.id,
+    splitMs,
+    options.secondCueId,
+    options.existingCueIds,
+  );
+
+  const firstCue: SubtitleCueDto = {
+    ...cue,
+    startMs,
+    endMs: splitMs,
+    text: firstText,
+    style: { ...cue.style },
+  };
+
+  const secondCue: SubtitleCueDto = {
+    ...cue,
+    id: secondCueId,
+    startMs: splitMs,
+    endMs,
+    text: secondText,
+    style: { ...cue.style },
+  };
+
+  return {
+    firstCue,
+    secondCue,
+    splitMs,
+  };
+}
