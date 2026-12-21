@@ -1331,6 +1331,23 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                 }
             }),
         ),
+        tool(
+            "apply_preset_to_clip",
+            "Apply a built-in or saved custom preset (transition, animation, effect, color_grade, crop_mask, or macro) by ID or display name directly to a video clip in a single atomic Undo step. Returns the updated project/timeline along with 'applied' and 'skipped' (with reasons for any unsupported parts). Subtitle and audio mix presets are rejected.",
+            json!({
+                "type": "object",
+                "required": ["project_path", "track_id", "clip_id", "preset_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "track_id": { "type": "string" },
+                    "clip_id": { "type": "string" },
+                    "preset_id": {
+                        "type": "string",
+                        "description": "Built-in or custom preset ID (or exact preset display name)"
+                    }
+                }
+            }),
+        ),
     ]
 }
 

@@ -299,6 +299,7 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
             "remove_timeline_marker" => self.tool_remove_timeline_marker(project_path, args),
             "snap_to_nearest_marker" => self.tool_snap_to_nearest_marker(project_path, args),
             "set_clip_fit_mode" => self.tool_set_clip_fit_mode(project_path, args),
+            "apply_preset_to_clip" => self.tool_apply_preset_to_clip(project_path, args),
             "detect_audio_beats_to_markers" => {
                 self.tool_detect_audio_beats_to_markers(project_path, args)
             }
@@ -2337,6 +2338,42 @@ impl ShitateyaMcpExecutor<'_> {
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
         let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
         Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_apply_preset_to_clip(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let track_id = required_str(args, "track_id")?;
+        let clip_id = required_str(args, "clip_id")?;
+        let preset_ref = optional_str(args, "preset_id")
+            .or_else(|| optional_str(args, "preset_name"))
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                AgentBridgeError::InvalidRequest(
+                    "Missing required string argument 'preset_id'".to_string(),
+                )
+            })?;
+
+        let (_, outcome) = self
+            .app
+            .apply_preset_to_clip(&project_id, track_id, clip_id, preset_ref, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        let mut resp = project_bundle_response(&saved_path, &snapshot, &timeline);
+        if let Value::Object(ref mut map) = resp {
+            map.insert("preset_id".to_string(), json!(outcome.preset_id));
+            map.insert("preset_name".to_string(), json!(outcome.preset_name));
+            map.insert("category".to_string(), json!(outcome.category));
+            map.insert("track_id".to_string(), json!(outcome.track_id));
+            map.insert("clip_id".to_string(), json!(outcome.clip_id));
+            map.insert("applied".to_string(), json!(outcome.applied));
+            map.insert("skipped".to_string(), json!(outcome.skipped));
+        }
+        Ok(resp)
     }
 }
 
