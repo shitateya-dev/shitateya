@@ -8,6 +8,17 @@ import type {
   ShapeLayerSpecDto_Serialize,
   TextLayerSpecDto_Serialize,
 } from "../../generated/bindings";
+import {
+  type ColorMatchWipeState,
+  hasActiveAutoWhiteBalance,
+  hasActiveShotColorMatch,
+} from "../color/clipColorMatchStore";
+import {
+  applyShotColorMatchToRgbaBuffer,
+  applyWhiteBalanceToRgbaBuffer,
+  compositeSplitScreenWipe,
+  type RgbaFrameBuffer,
+} from "../color/colorMatchEngine";
 import { clampLutIntensity, type LutGradingState } from "../color/LutBrowserPanel";
 import { applyLutToRgbaBuffer, type ParsedLut, resolveActiveLut } from "../color/lutCubeEngine";
 import {
@@ -34,6 +45,7 @@ import {
   type CloneStampStrokeRecord,
   getPhotoProState,
   type RetouchPoint,
+  resolveProjectColorMatchWipe,
   resolveProjectCropStraighten,
   resolveProjectLutGrading,
   resolveProjectSmartFilters,
@@ -65,6 +77,7 @@ export interface PhotoProRenderOptions {
   smartFilters?: SmartFilterStack | null;
   lutGrading?: LutGradingState | null;
   customLuts?: readonly ParsedLut[];
+  colorMatchWipe?: ColorMatchWipeState | null;
   layerStyles?: Readonly<Record<string, LayerStyleConfig>> | null;
   cropStraighten?: CropStraightenConfig | null;
   activeLayerId?: string | null;
@@ -944,6 +957,102 @@ function computeHistogramFromRgba(
   };
 }
 
+function resizeReferencePreviewNearest(
+  src: RgbaFrameBuffer,
+  targetWidth: number,
+  targetHeight: number,
+): Uint8ClampedArray {
+  if (src.width === targetWidth && src.height === targetHeight) {
+    return src.data;
+  }
+  const out = new Uint8ClampedArray(targetWidth * targetHeight * 4);
+  for (let y = 0; y < targetHeight; y += 1) {
+    const sy = Math.min(src.height - 1, Math.floor((y / targetHeight) * src.height));
+    for (let x = 0; x < targetWidth; x += 1) {
+      const sx = Math.min(src.width - 1, Math.floor((x / targetWidth) * src.width));
+      const srcOffset = (sy * src.width + sx) * 4;
+      const dstOffset = (y * targetWidth + x) * 4;
+      out[dstOffset] = src.data[srcOffset];
+      out[dstOffset + 1] = src.data[srcOffset + 1];
+      out[dstOffset + 2] = src.data[srcOffset + 2];
+      out[dstOffset + 3] = src.data[srcOffset + 3];
+    }
+  }
+  return out;
+}
+
+export function applyColorMatchToImageData(
+  imageData: PixelBufferLike,
+  colorMatch?: ColorMatchWipeState | null,
+): HistogramBuckets {
+  if (colorMatch && !colorMatch.bypassed) {
+    let working = imageData.data;
+    if (hasActiveAutoWhiteBalance(colorMatch)) {
+      working = applyWhiteBalanceToRgbaBuffer(
+        working,
+        colorMatch.whiteBalance,
+        colorMatch.whiteBalanceStrength,
+      );
+    }
+    if (hasActiveShotColorMatch(colorMatch) && colorMatch.referenceShot) {
+      working = applyShotColorMatchToRgbaBuffer(
+        working,
+        colorMatch.referenceShot.stats,
+        colorMatch.matchStrength,
+      );
+    }
+    if (working !== imageData.data) {
+      imageData.data.set(working);
+    }
+  }
+  return computeHistogramFromRgba(imageData.data, imageData.width, imageData.height);
+}
+
+export function applySplitScreenWipeToImageData(
+  imageData: PixelBufferLike,
+  beforeRgba: Uint8ClampedArray,
+  colorMatch?: ColorMatchWipeState | null,
+): HistogramBuckets {
+  if (colorMatch && !colorMatch.bypassed && colorMatch.wipeEnabled) {
+    const firstSideRgba =
+      colorMatch.wipeCompareMode === "reference-current" && colorMatch.referenceShot?.previewRgba
+        ? resizeReferencePreviewNearest(
+            colorMatch.referenceShot.previewRgba,
+            imageData.width,
+            imageData.height,
+          )
+        : beforeRgba;
+    const composited = compositeSplitScreenWipe(
+      firstSideRgba,
+      imageData.data,
+      imageData.width,
+      imageData.height,
+      colorMatch.wipePositionPct,
+      colorMatch.wipeOrientation,
+    );
+    imageData.data.set(composited);
+  }
+  return computeHistogramFromRgba(imageData.data, imageData.width, imageData.height);
+}
+
+export function applyColorMatchWipeToImageData(
+  imageData: PixelBufferLike,
+  colorMatch?: ColorMatchWipeState | null,
+  beforeRgbaOverride?: Uint8ClampedArray,
+): HistogramBuckets {
+  if (!colorMatch || colorMatch.bypassed) {
+    return computeHistogramFromRgba(imageData.data, imageData.width, imageData.height);
+  }
+  const beforeRgba = colorMatch.wipeEnabled
+    ? (beforeRgbaOverride ?? new Uint8ClampedArray(imageData.data))
+    : null;
+  let hist = applyColorMatchToImageData(imageData, colorMatch);
+  if (beforeRgba) {
+    hist = applySplitScreenWipeToImageData(imageData, beforeRgba, colorMatch);
+  }
+  return hist;
+}
+
 export function applyLutToImageData(
   imageData: PixelBufferLike,
   lut: ParsedLut | null | undefined,
@@ -1163,6 +1272,23 @@ export function renderPhotoProToCanvas(
       effectiveCropStraighten &&
       hasActiveCropStraighten(effectiveCropStraighten),
   );
+  const effectiveColorMatchWipe: ColorMatchWipeState | null =
+    options.colorMatchWipe !== undefined
+      ? options.colorMatchWipe
+      : resolveProjectColorMatchWipe(proState, project.id);
+  const hasColorMatchGrading = Boolean(
+    !options.bypassAdjustment &&
+      effectiveColorMatchWipe &&
+      !effectiveColorMatchWipe.bypassed &&
+      (hasActiveAutoWhiteBalance(effectiveColorMatchWipe) ||
+        hasActiveShotColorMatch(effectiveColorMatchWipe)),
+  );
+  const hasSplitScreenWipe = Boolean(
+    !options.bypassAdjustment &&
+      effectiveColorMatchWipe &&
+      !effectiveColorMatchWipe.bypassed &&
+      effectiveColorMatchWipe.wipeEnabled,
+  );
 
   const hasLocalBrowserImage = project.layers.some((layer) =>
     Boolean(layer.sourcePath && loadedImages.has(layer.sourcePath)),
@@ -1212,6 +1338,9 @@ export function renderPhotoProToCanvas(
     if (!options.bypassAdjustment) {
       try {
         const imageData = ctx.getImageData(0, 0, w, h);
+        const beforeWipeSnapshot = hasSplitScreenWipe
+          ? new Uint8ClampedArray(imageData.data)
+          : null;
         const fallbackLayerStyles = resolveFallbackLayerStylesToApply(
           project,
           effectiveLayerStyles,
@@ -1224,11 +1353,21 @@ export function renderPhotoProToCanvas(
         if (hasLevelsOrHsl) {
           hist = applyLevelsAndHslToImageData(imageData, options.levels, options.hslMixer);
         }
+        if (hasColorMatchGrading && effectiveColorMatchWipe) {
+          hist = applyColorMatchToImageData(imageData, effectiveColorMatchWipe);
+        }
         if (effectiveActiveLut && effectiveLutIntensity > 0) {
           hist = applyLutToImageData(imageData, effectiveActiveLut, effectiveLutIntensity);
         }
         if (hasSmartFilters && effectiveSmartFilters) {
           hist = applySmartFiltersToImageData(imageData, effectiveSmartFilters);
+        }
+        if (beforeWipeSnapshot && effectiveColorMatchWipe) {
+          hist = applySplitScreenWipeToImageData(
+            imageData,
+            beforeWipeSnapshot,
+            effectiveColorMatchWipe,
+          );
         }
         if (hasCropStraighten && effectiveCropStraighten) {
           const cropped = applyCropStraightenToRgbaBuffer(
@@ -1304,6 +1443,7 @@ export function renderPhotoProToCanvas(
   }
 
   const imageData = ctx.getImageData(0, 0, w, h);
+  const beforeWipeSnapshot = hasSplitScreenWipe ? new Uint8ClampedArray(imageData.data) : null;
   if (!options.bypassAdjustment && !appliedPerLayerStylesOffscreen) {
     const fallbackLayerStyles = resolveFallbackLayerStylesToApply(
       project,
@@ -1335,11 +1475,21 @@ export function renderPhotoProToCanvas(
   if (!options.bypassAdjustment && hasLevelsOrHsl) {
     finalHist = applyLevelsAndHslToImageData(imageData, options.levels, options.hslMixer);
   }
+  if (hasColorMatchGrading && effectiveColorMatchWipe) {
+    finalHist = applyColorMatchToImageData(imageData, effectiveColorMatchWipe);
+  }
   if (!options.bypassAdjustment && effectiveActiveLut && effectiveLutIntensity > 0) {
     finalHist = applyLutToImageData(imageData, effectiveActiveLut, effectiveLutIntensity);
   }
   if (!options.bypassAdjustment && hasSmartFilters && effectiveSmartFilters) {
     finalHist = applySmartFiltersToImageData(imageData, effectiveSmartFilters);
+  }
+  if (beforeWipeSnapshot && effectiveColorMatchWipe) {
+    finalHist = applySplitScreenWipeToImageData(
+      imageData,
+      beforeWipeSnapshot,
+      effectiveColorMatchWipe,
+    );
   }
   if (hasCropStraighten && effectiveCropStraighten) {
     const cropped = applyCropStraightenToRgbaBuffer(

@@ -4,6 +4,18 @@ import { PrecisionSlider } from "../../app/PrecisionSlider";
 import { ZERO_CLIP_ADJUSTMENT } from "../../app/studioTypes";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { ClipColorAdjustmentDto, TimelineClipDto_Serialize } from "../../generated/bindings";
+import { type ColorMatchWipeConfig, ColorMatchWipePanel } from "../color/ColorMatchWipePanel";
+import {
+  type ColorMatchWipeState,
+  clipColorMatchActions,
+  createDefaultColorMatchWipeState,
+  formatColorMatchBadgeLabel,
+  hasActiveColorMatchWipe,
+  isColorMatchWipeNonDefault,
+  mergeColorMatchPanelConfig,
+  resolveClipColorMatchWipe,
+  useClipColorMatchStore,
+} from "../color/clipColorMatchStore";
 import { clipLutActions, resolveClipLutGrading, useClipLutStore } from "../color/clipLutStore";
 import {
   clampLutIntensity,
@@ -49,10 +61,13 @@ export interface ColorWheelsPanelProps {
   initialScopesOpen?: boolean;
   initialScopeMode?: VideoScopeMode;
   initialLutOpen?: boolean;
+  initialColorMatchOpen?: boolean;
   clipLutGrading?: LutGradingState;
   customLuts?: readonly ParsedLut[];
+  clipColorMatch?: ColorMatchWipeState;
   onClipLutChange?: (clipId: string, next: LutGradingState) => void;
   onImportLut?: (lut: ParsedLut) => void;
+  onClipColorMatchChange?: (clipId: string, next: ColorMatchWipeState) => void;
 }
 
 interface WheelMeta {
@@ -293,17 +308,22 @@ export function ColorWheelsPanel({
   initialScopesOpen = true,
   initialScopeMode = "quad",
   initialLutOpen = true,
+  initialColorMatchOpen = true,
   clipLutGrading: controlledClipLutGrading,
   customLuts: controlledCustomLuts,
+  clipColorMatch: controlledClipColorMatch,
   onClipLutChange,
   onImportLut,
+  onClipColorMatchChange,
 }: ColorWheelsPanelProps) {
   const [internalClipboard, setInternalClipboard] = useState<ColorGradeClipboard | null>(null);
   const [wheelsByClip, setWheelsByClip] = useState<Record<string, ThreeWayColorWheels>>({});
   const [statusNote, setStatusNote] = useState<{ clipId: string; text: string } | null>(null);
   const [scopesOpen, setScopesOpen] = useState(initialScopesOpen);
   const [lutOpen, setLutOpen] = useState(initialLutOpen);
+  const [colorMatchOpen, setColorMatchOpen] = useState(initialColorMatchOpen);
   const clipLutStore = useClipLutStore();
+  const clipColorMatchStore = useClipColorMatchStore();
 
   const activeClipboard = clipboard !== undefined ? clipboard : internalClipboard;
   const clipAdj: ClipColorAdjustmentDto = selectedClip?.adjustment ?? ZERO_CLIP_ADJUSTMENT;
@@ -328,6 +348,23 @@ export function ColorWheelsPanel({
   );
   const clipLutImportError = selectedClip
     ? (clipLutStore.importErrorByClip[selectedClip.id] ?? null)
+    : null;
+  const activeClipColorMatch: ColorMatchWipeState = useMemo(
+    () =>
+      selectedClip
+        ? (controlledClipColorMatch ??
+          resolveClipColorMatchWipe(clipColorMatchStore, selectedClip.id))
+        : createDefaultColorMatchWipeState(),
+    [selectedClip, controlledClipColorMatch, clipColorMatchStore],
+  );
+  const clipColorMatchModified = Boolean(
+    selectedClip && hasActiveColorMatchWipe(activeClipColorMatch),
+  );
+  const clipColorMatchNonDefault = Boolean(
+    selectedClip && isColorMatchWipeNonDefault(activeClipColorMatch),
+  );
+  const clipColorMatchBadgeLabel = selectedClip
+    ? formatColorMatchBadgeLabel(activeClipColorMatch)
     : null;
   const scopeTargetLabel = selectedClip
     ? selectedClip.name.length > 20
@@ -396,6 +433,33 @@ export function ColorWheelsPanel({
     onClipLutChange?.(selectedClip.id, defaults);
   };
 
+  const handleClipColorMatchChange = (nextConfig: ColorMatchWipeConfig) => {
+    if (!selectedClip) return;
+    const merged = controlledClipColorMatch
+      ? mergeColorMatchPanelConfig(activeClipColorMatch, nextConfig)
+      : clipColorMatchActions.setClipColorMatchWipe(selectedClip.id, nextConfig);
+    onClipColorMatchChange?.(selectedClip.id, merged);
+  };
+
+  const handleToggleClipColorMatchBypass = () => {
+    if (!selectedClip) return;
+    const next = controlledClipColorMatch
+      ? { ...activeClipColorMatch, bypassed: !activeClipColorMatch.bypassed }
+      : clipColorMatchActions.setClipColorMatchBypass(
+          selectedClip.id,
+          !activeClipColorMatch.bypassed,
+        );
+    onClipColorMatchChange?.(selectedClip.id, next);
+  };
+
+  const handleResetClipColorMatch = () => {
+    if (!selectedClip) return;
+    const defaults = controlledClipColorMatch
+      ? createDefaultColorMatchWipeState()
+      : clipColorMatchActions.resetClipColorMatchWipe(selectedClip.id);
+    onClipColorMatchChange?.(selectedClip.id, defaults);
+  };
+
   const handleResetAll = () => {
     if (!selectedClip) return;
     setWheelsByClip((prev) => ({
@@ -403,6 +467,7 @@ export function ColorWheelsPanel({
       [selectedClip.id]: ZERO_THREE_WAY_WHEELS,
     }));
     handleResetClipLut();
+    handleResetClipColorMatch();
     void studio.updateSelectedClipAdjustment({ ...ZERO_CLIP_ADJUSTMENT });
     setStatusNote({ clipId: selectedClip.id, text: "色調をリセットしました" });
   };
@@ -465,7 +530,7 @@ export function ColorWheelsPanel({
           </div>
           <button
             type="button"
-            disabled={!selectedClip || (!isModified && !clipLutModified)}
+            disabled={!selectedClip || (!isModified && !clipLutModified && !clipColorMatchModified)}
             onClick={handleResetAll}
             title="全ホイールと色調をリセット"
             className="flex h-[20px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
@@ -669,6 +734,87 @@ export function ColorWheelsPanel({
               disabled={!selectedClip}
               onChange={handleClipLutChange}
               onImportLut={handleClipLutImport}
+              className="border-0 bg-transparent p-0"
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Collapsible Per-Clip Auto WB, Shot Color Match & Split-Screen Wipe Section */}
+      <div
+        data-testid="timeline-color-match-section"
+        className="overflow-hidden rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50"
+      >
+        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2">
+          <button
+            type="button"
+            data-testid="timeline-color-match-toggle"
+            aria-expanded={colorMatchOpen}
+            onClick={() => setColorMatchOpen((o) => !o)}
+            className="flex min-w-0 items-center gap-1 text-[10px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            {colorMatchOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="truncate">色合わせ &amp; 分割比較 (WB / Lab)</span>
+            {clipColorMatchBadgeLabel && (
+              <span
+                data-testid="timeline-color-match-badge"
+                className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+              >
+                {clipColorMatchBadgeLabel}
+              </span>
+            )}
+            {clipColorMatchModified && (
+              <span
+                aria-hidden="true"
+                data-testid="timeline-color-match-modified-dot"
+                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
+          </button>
+
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              disabled={!selectedClip || !clipColorMatchNonDefault}
+              data-testid="timeline-color-match-bypass-btn"
+              aria-pressed={activeClipColorMatch.bypassed}
+              onClick={handleToggleClipColorMatchBypass}
+              title="選択クリップの色合わせを一時バイパス"
+              className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+                activeClipColorMatch.bypassed
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              {activeClipColorMatch.bypassed ? "バイパス中" : "バイパス"}
+            </button>
+
+            <button
+              type="button"
+              disabled={!selectedClip || !clipColorMatchNonDefault}
+              data-testid="timeline-color-match-reset-btn"
+              onClick={handleResetClipColorMatch}
+              title="選択クリップの色合わせと分割比較を初期化"
+              aria-label="クリップの色合わせを初期化"
+              className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <RotateCcw className="h-2.5 w-2.5" />
+              <span>初期化</span>
+            </button>
+          </div>
+        </div>
+
+        {colorMatchOpen && (
+          <div className="border-t border-[var(--border-subtle)] p-1.5">
+            <ColorMatchWipePanel
+              config={activeClipColorMatch}
+              disabled={!selectedClip}
+              onChange={handleClipColorMatchChange}
+              onReset={handleResetClipColorMatch}
               className="border-0 bg-transparent p-0"
             />
           </div>
