@@ -1,0 +1,9 @@
+[Desktop Entry]
+Categories=Graphics;AudioVideo;AudioVideoEditing;
+Comment=Non-destructive photo, composite, and timeline video editor with AI MCP/CLI sync
+Exec=shitateya
+StartupWMClass=shitateya
+Icon=shitateya
+Name=Shitateya
+Terminal=false
+Type=Application
