@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use super::smooth_zoom::is_smooth_zoom_eligible;
 use super::subtitles::{SubtitleCue, SubtitleMotionPlan};
+use super::transitions::{plan_same_track_transitions, TrackClipTransitionInput};
 use super::{
     fit_target_box, resolve_clip_fit_mode, AdjustmentClip, AudioMixPreset, ClipColorAdjustment,
     ClipFitMode, ClipTransform, EasingKind, EffectKind, EffectSpec, KeyframeProperty, KeyframeSpec,
@@ -619,6 +620,19 @@ fn build_filter_graph(
 
     let mut current_video_label = "v_base".to_string();
 
+    let transition_inputs: Vec<TrackClipTransitionInput<'_>> = video_layers
+        .iter()
+        .map(|layer| TrackClipTransitionInput {
+            track_id: layer.track_id.as_str(),
+            clip_id: layer.clip_id.as_str(),
+            start_ms: layer.start_ms,
+            duration_ms: layer.duration_ms,
+            transition_in: layer.transition_in.as_ref(),
+            styled_transition_in: layer.styled_transition_in.as_ref(),
+        })
+        .collect();
+    let same_track_pairs = plan_same_track_transitions(&transition_inputs);
+
     for (idx, layer) in video_layers.iter().enumerate() {
         let input_idx = inputs.len();
         let source_duration_ms = if layer.is_still_image {
@@ -639,7 +653,28 @@ fn build_filter_graph(
 
         let start_sec = f64::from(layer.start_ms) / 1_000.0;
         let dur_sec = f64::from(layer.duration_ms) / 1_000.0;
-        let end_sec = f64::from(layer.start_ms.saturating_add(layer.duration_ms)) / 1_000.0;
+        let outgoing_pair = same_track_pairs
+            .iter()
+            .find(|pair| pair.outgoing_clip_id == layer.clip_id);
+        let outgoing_hold_ms = outgoing_pair.map_or(0, |pair| pair.outgoing_hold_ms);
+        let visible_end_ms = outgoing_pair.map_or_else(
+            || layer.start_ms.saturating_add(layer.duration_ms),
+            |pair| {
+                layer
+                    .start_ms
+                    .saturating_add(layer.duration_ms)
+                    .max(pair.window_end_ms)
+            },
+        );
+        let visible_end_sec = f64::from(visible_end_ms) / 1_000.0;
+        let incoming_pair = same_track_pairs
+            .iter()
+            .find(|pair| pair.incoming_clip_id == layer.clip_id);
+        let needs_full_canvas_dissolve_backdrop = incoming_pair.is_some_and(|pair| {
+            layer.track_order == 0
+                && pair.kind.uses_full_canvas_dissolve_backdrop()
+                && !is_guaranteed_full_canvas_opaque(layer, width, height)
+        });
         let is_smooth_zoom_stream = smooth_zoom_layers.contains(&idx);
 
         // Crop bounds: static, dynamic-position native crop, or dynamic-size/edge alpha crop mask
@@ -941,6 +976,23 @@ fn build_filter_graph(
             }
         }
 
+        if needs_full_canvas_dissolve_backdrop {
+            let (local_x_expr, local_y_expr) =
+                resolve_overlay_position_exprs(layer, is_smooth_zoom_stream, start_sec, true);
+            let raw_lbl = format!("vc_{idx}_dissolve_raw");
+            let bg_lbl = format!("vc_{idx}_dissolve_bg");
+            let canvas_lbl = format!("vc_{idx}_dissolve_canvas");
+            chain.push_str(&format!("[{raw_lbl}]"));
+            video_filters.push(chain);
+            video_filters.push(format!(
+                "color=c=black:s={width}x{height}:r={fps}:d={dur_sec:.3},format=rgba[{bg_lbl}]"
+            ));
+            video_filters.push(format!(
+                "[{bg_lbl}][{raw_lbl}]overlay=x='{local_x_expr}':y='{local_y_expr}':eof_action=pass:shortest=0,format=rgba[{canvas_lbl}]"
+            ));
+            chain = format!("[{canvas_lbl}]null");
+        }
+
         if let Some(ref styled) = layer.styled_transition_in {
             append_styled_transition_filters(
                 idx,
@@ -953,7 +1005,7 @@ fn build_filter_graph(
                 &mut video_filters,
             );
         } else if let Some(ref transition) = layer.transition_in {
-            let tr_sec = f64::from(transition.duration_ms) / 1_000.0;
+            let tr_sec = f64::from(transition.duration_ms.min(layer.duration_ms)) / 1_000.0;
             match transition.kind {
                 TransitionKind::Fade | TransitionKind::CrossDissolve => {
                     chain.push_str(&format!(",fade=t=in:st=0:d={tr_sec:.3}:alpha=1"));
@@ -965,51 +1017,29 @@ fn build_filter_graph(
             }
         }
 
+        if outgoing_hold_ms > 0 {
+            // フレーム丸めによる 1 コマ早い途切れを防ぐため、tpad 側だけ 100ms 余裕を持たせ、
+            // 実際の表示終了は下の overlay enable（visible_end_sec）で厳密に打ち切る。
+            let tpad_sec = (f64::from(outgoing_hold_ms) / 1_000.0) + 0.100;
+            chain.push_str(&format!(
+                ",tpad=stop_mode=clone:stop_duration={tpad_sec:.3}"
+            ));
+        }
+
         let clip_label = format!("vc{idx}");
         chain.push_str(&format!(",setpts=PTS+{start_sec:.3}/TB[{clip_label}]"));
         video_filters.push(chain);
 
         // Pan X / Pan Y (keyframed or static)
-        let (x_expr, y_expr) = if is_smooth_zoom_stream {
+        let (x_expr, y_expr) = if needs_full_canvas_dissolve_backdrop {
             ("0".to_string(), "0".to_string())
         } else {
-            let pan_x_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::PanX);
-            let pan_y_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::PanY);
-            let local_t = format!("(t-{start_sec:.3})");
-
-            let base_x = if pan_x_kfs.len() >= 2 {
-                let expr = build_keyframe_expr(&pan_x_kfs, &local_t);
-                format!("(W-w)/2+(({expr})*W)")
-            } else {
-                let px = pan_x_kfs.first().map_or(layer.transform.pan_x, |k| k.value);
-                format!("(W-w)/2+({px:.4}*W)")
-            };
-            let y_expr = if pan_y_kfs.len() >= 2 {
-                let expr = build_keyframe_expr(&pan_y_kfs, &local_t);
-                format!("(H-h)/2+(({expr})*H)")
-            } else {
-                let py = pan_y_kfs.first().map_or(layer.transform.pan_y, |k| k.value);
-                format!("(H-h)/2+({py:.4}*H)")
-            };
-
-            let x_expr = match layer.transition_in {
-                Some(TransitionSpec {
-                    kind: TransitionKind::Slide,
-                    duration_ms,
-                }) => {
-                    let tr_sec = f64::from(duration_ms) / 1_000.0;
-                    format!(
-                        "if(lt(t-{start_sec:.3},{tr_sec:.3}),W-(W-({base_x}))*(t-{start_sec:.3})/{tr_sec:.3},{base_x})"
-                    )
-                }
-                _ => base_x,
-            };
-            (x_expr, y_expr)
+            resolve_overlay_position_exprs(layer, is_smooth_zoom_stream, start_sec, false)
         };
 
         let next_label = format!("v_stage_{idx}");
         video_filters.push(format!(
-            "[{current_video_label}][{clip_label}]overlay=x='{x_expr}':y='{y_expr}':enable='between(t,{start_sec:.3},{end_sec:.3})':eof_action=pass:shortest=0[{next_label}]"
+            "[{current_video_label}][{clip_label}]overlay=x='{x_expr}':y='{y_expr}':enable='gte(t,{start_sec:.3})*lt(t,{visible_end_sec:.3})':eof_action=pass:shortest=0[{next_label}]"
         ));
         current_video_label = next_label;
     }
@@ -1177,6 +1207,82 @@ fn build_filter_graph(
         audio_filters,
         has_audio_output,
     }
+}
+
+fn is_guaranteed_full_canvas_opaque(layer: &VideoLayerPlan, canvas_w: u32, canvas_h: u32) -> bool {
+    if layer.fit_mode != ClipFitMode::Cover
+        || layer.scaled_width < canvas_w
+        || layer.scaled_height < canvas_h
+    {
+        return false;
+    }
+    if layer.transform.zoom < 0.999
+        || layer.transform.pan_x.abs() > 1e-4
+        || layer.transform.pan_y.abs() > 1e-4
+        || layer.transform.rotation_deg.abs() > 0.05
+        || layer.transform.opacity < 0.999
+        || !layer.keyframes.is_empty()
+    {
+        return false;
+    }
+    !layer.effects.iter().any(|eff| {
+        eff.enabled
+            && matches!(
+                eff.kind,
+                EffectKind::ChromaKey | EffectKind::Border | EffectKind::DropShadow
+            )
+    })
+}
+
+fn resolve_overlay_position_exprs(
+    layer: &VideoLayerPlan,
+    is_smooth_zoom_stream: bool,
+    start_sec: f64,
+    in_local_time: bool,
+) -> (String, String) {
+    if is_smooth_zoom_stream {
+        return ("0".to_string(), "0".to_string());
+    }
+    let pan_x_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::PanX);
+    let pan_y_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::PanY);
+    let local_t = if in_local_time {
+        "t".to_string()
+    } else {
+        format!("(t-{start_sec:.3})")
+    };
+
+    let base_x = if pan_x_kfs.len() >= 2 {
+        let expr = build_keyframe_expr(&pan_x_kfs, &local_t);
+        format!("(W-w)/2+(({expr})*W)")
+    } else {
+        let px = pan_x_kfs.first().map_or(layer.transform.pan_x, |k| k.value);
+        format!("(W-w)/2+({px:.4}*W)")
+    };
+    let y_expr = if pan_y_kfs.len() >= 2 {
+        let expr = build_keyframe_expr(&pan_y_kfs, &local_t);
+        format!("(H-h)/2+(({expr})*H)")
+    } else {
+        let py = pan_y_kfs.first().map_or(layer.transform.pan_y, |k| k.value);
+        format!("(H-h)/2+({py:.4}*H)")
+    };
+
+    let x_expr = if in_local_time {
+        base_x
+    } else {
+        match layer.transition_in {
+            Some(TransitionSpec {
+                kind: TransitionKind::Slide,
+                duration_ms,
+            }) => {
+                let tr_sec = f64::from(duration_ms) / 1_000.0;
+                format!(
+                    "if(lt(t-{start_sec:.3},{tr_sec:.3}),W-(W-({base_x}))*(t-{start_sec:.3})/{tr_sec:.3},{base_x})"
+                )
+            }
+            _ => base_x,
+        }
+    };
+    (x_expr, y_expr)
 }
 
 fn sorted_keyframes(keyframes: &[KeyframeSpec], property: KeyframeProperty) -> Vec<KeyframeSpec> {

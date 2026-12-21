@@ -5,6 +5,7 @@ pub mod pro_edits;
 pub mod render_plan;
 pub mod smooth_zoom;
 pub mod subtitles;
+pub mod transitions;
 
 pub use export_encoding::{
     AppliedColor, AppliedLoudness, AppliedVideoEncoding, EncoderSpeed, ExportQuality,
@@ -32,6 +33,10 @@ pub use subtitles::{
     build_subtitle_overlay_svg, export_cues_to_srt, format_srt_timestamp, import_cues_from_srt,
     subtitle_scale, SubtitleAnimation, SubtitleCue, SubtitleMotion, SubtitleMotionPlan,
     SubtitlePosition, SubtitleShift, SubtitleStyle,
+};
+pub use transitions::{
+    plan_same_track_transitions, resolve_incoming_transition, ActiveLayerTransition,
+    IncomingTransition, SameTrackTransitionPair, TrackClipTransitionInput,
 };
 
 use serde::{Deserialize, Serialize};
@@ -1711,49 +1716,95 @@ impl TimelineSequence {
 
         let mut active_layers = Vec::new();
         let mut video_track_order = 0usize;
+        let frame_step_ms = (1_000 / self.fps.max(1)).max(1);
         for track in &self.tracks {
             if track.kind != TrackKind::Video || track.muted || !track.visible {
                 continue;
             }
-            for clip in &track.clips {
+            let mut sorted_clips: Vec<&TimelineClip> = track.clips.iter().collect();
+            sorted_clips.sort_by_key(|clip| (clip.start_ms, clip.id.as_str()));
+
+            let transition_inputs: Vec<TrackClipTransitionInput<'_>> = sorted_clips
+                .iter()
+                .map(|clip| TrackClipTransitionInput {
+                    track_id: track.id.as_str(),
+                    clip_id: clip.id.as_str(),
+                    start_ms: clip.start_ms,
+                    duration_ms: clip.duration_ms,
+                    transition_in: clip.transition_in.as_ref(),
+                    styled_transition_in: self.styled_transition_for_clip(&clip.id),
+                })
+                .collect();
+            let same_track_pairs = plan_same_track_transitions(&transition_inputs);
+
+            for clip in &sorted_clips {
+                // このクリップが現在進行中の同トラック遷移の「前クリップ」なら、
+                // 次のクリップの直前にペアとして出力するため単独出力をスキップする。
+                let paired_as_outgoing_now = same_track_pairs.iter().any(|pair| {
+                    pair.outgoing_clip_id == clip.id && pair.progress_at(time_ms).is_some()
+                });
+                if paired_as_outgoing_now {
+                    continue;
+                }
+
                 if time_ms >= clip.start_ms && time_ms < clip.end_ms() {
-                    let local_time_ms = time_ms.saturating_sub(clip.start_ms);
-                    let evaluated_transform = clip.evaluate_transform_at(local_time_ms);
-                    let active_effects: Vec<EffectSpec> =
-                        clip.effects.iter().filter(|e| e.enabled).cloned().collect();
-                    let fit_mode = resolve_clip_fit_mode(
-                        clip.fit_mode,
-                        track.default_fit_mode,
-                        video_track_order,
-                        out_width,
-                        out_height,
-                        &clip.transform,
-                        &active_effects,
-                    );
-                    let smooth_zoom = is_smooth_zoom_eligible(
-                        &clip.keyframes,
-                        &clip.transform,
-                        &active_effects,
-                        clip.transition_in.as_ref(),
-                        self.styled_transition_for_clip(&clip.id),
-                        self.speed_ramp_for_clip(&clip.id),
-                    );
-                    let source_advance = self.speed_ramp_for_clip(&clip.id).map_or_else(
-                        || (f64::from(local_time_ms) * clip.effective_speed()).round() as u32,
-                        |ramp| ramp.map_output_to_source_ms(local_time_ms),
-                    );
-                    active_layers.push(ActiveFrameLayer {
-                        track_id: track.id.clone(),
-                        clip_id: clip.id.clone(),
-                        source_path: clip.source_path.clone(),
-                        is_still_image: is_still_image_path(&clip.source_path),
-                        source_time_ms: clip.source_in_ms.saturating_add(source_advance),
-                        transform: evaluated_transform,
-                        adjustment: clip.adjustment.clone(),
-                        effects: active_effects,
-                        fit_mode,
-                        smooth_zoom,
+                    let active_pair = same_track_pairs.iter().find_map(|pair| {
+                        (pair.incoming_clip_id == clip.id)
+                            .then(|| pair.progress_at(time_ms).map(|p| (pair, p)))
+                            .flatten()
                     });
+
+                    if let Some((pair, progress)) = active_pair {
+                        if let Some(outgoing_clip) = sorted_clips
+                            .iter()
+                            .copied()
+                            .find(|candidate| candidate.id == pair.outgoing_clip_id)
+                        {
+                            let outgoing_layer = self.build_active_frame_layer(
+                                track,
+                                outgoing_clip,
+                                video_track_order,
+                                out_width,
+                                out_height,
+                                time_ms,
+                                frame_step_ms,
+                                None,
+                            );
+                            active_layers.push(outgoing_layer);
+                        }
+                        let incoming_transition = pair.kind.to_preview_transition(progress, true);
+                        active_layers.push(self.build_active_frame_layer(
+                            track,
+                            clip,
+                            video_track_order,
+                            out_width,
+                            out_height,
+                            time_ms,
+                            frame_step_ms,
+                            Some(incoming_transition),
+                        ));
+                    } else {
+                        let local_time_ms = time_ms.saturating_sub(clip.start_ms);
+                        let standalone_transition = resolve_incoming_transition(
+                            clip.duration_ms,
+                            clip.transition_in.as_ref(),
+                            self.styled_transition_for_clip(&clip.id),
+                        )
+                        .and_then(|tr| {
+                            tr.progress_at(local_time_ms)
+                                .map(|progress| tr.to_preview_transition(progress, false))
+                        });
+                        active_layers.push(self.build_active_frame_layer(
+                            track,
+                            clip,
+                            video_track_order,
+                            out_width,
+                            out_height,
+                            time_ms,
+                            frame_step_ms,
+                            standalone_transition,
+                        ));
+                    }
                 }
             }
             video_track_order += 1;
@@ -1779,6 +1830,69 @@ impl TimelineSequence {
             background_hex,
             layers: active_layers,
             subtitles: active_subtitles,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_active_frame_layer(
+        &self,
+        track: &TimelineTrack,
+        clip: &TimelineClip,
+        video_track_order: usize,
+        out_width: u32,
+        out_height: u32,
+        time_ms: u32,
+        frame_step_ms: u32,
+        transition: Option<ActiveLayerTransition>,
+    ) -> ActiveFrameLayer {
+        let holding_tail = time_ms >= clip.end_ms();
+        let transform_local_ms = if holding_tail {
+            clip.duration_ms
+        } else {
+            time_ms.saturating_sub(clip.start_ms)
+        };
+        let sample_local_ms = if holding_tail {
+            // 動画素材の末尾フレームを確実に抽出するため、EOF を避けて 1 フレーム手前を参照する。
+            clip.duration_ms.saturating_sub(frame_step_ms)
+        } else {
+            transform_local_ms
+        };
+        let evaluated_transform = clip.evaluate_transform_at(transform_local_ms);
+        let active_effects: Vec<EffectSpec> =
+            clip.effects.iter().filter(|e| e.enabled).cloned().collect();
+        let fit_mode = resolve_clip_fit_mode(
+            clip.fit_mode,
+            track.default_fit_mode,
+            video_track_order,
+            out_width,
+            out_height,
+            &clip.transform,
+            &active_effects,
+        );
+        let smooth_zoom = is_smooth_zoom_eligible(
+            &clip.keyframes,
+            &clip.transform,
+            &active_effects,
+            clip.transition_in.as_ref(),
+            self.styled_transition_for_clip(&clip.id),
+            self.speed_ramp_for_clip(&clip.id),
+        );
+        let source_advance = self.speed_ramp_for_clip(&clip.id).map_or_else(
+            || (f64::from(sample_local_ms) * clip.effective_speed()).round() as u32,
+            |ramp| ramp.map_output_to_source_ms(sample_local_ms),
+        );
+        ActiveFrameLayer {
+            track_id: track.id.clone(),
+            clip_id: clip.id.clone(),
+            source_path: clip.source_path.clone(),
+            is_still_image: is_still_image_path(&clip.source_path),
+            source_time_ms: clip.source_in_ms.saturating_add(source_advance),
+            transform: evaluated_transform,
+            adjustment: clip.adjustment.clone(),
+            effects: active_effects,
+            fit_mode,
+            smooth_zoom,
+            transition,
         }
     }
 
@@ -1891,6 +2005,8 @@ pub struct ActiveFrameLayer {
     pub fit_mode: ClipFitMode,
     #[serde(default)]
     pub smooth_zoom: bool,
+    #[serde(default)]
+    pub transition: Option<ActiveLayerTransition>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
