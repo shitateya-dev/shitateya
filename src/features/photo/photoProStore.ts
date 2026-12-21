@@ -11,6 +11,25 @@ import type {
   TextLayerSpecDto_Serialize,
 } from "../../generated/bindings";
 import {
+  applyAutoWbToConfig,
+  type ColorMatchWipeConfig,
+  type ReferenceShotProfile,
+  registerReferenceShotInConfig,
+  updateWipeSettingsInConfig,
+  type WhiteBalanceMode,
+} from "../color/ColorMatchWipePanel";
+import {
+  type ColorMatchWipeState,
+  clampColorMatchStrength,
+  cloneColorMatchWipeState,
+  createDefaultColorMatchWipeState,
+  hasActiveColorMatchWipe,
+  mergeColorMatchPanelConfig,
+  normalizeColorMatchWipeState,
+  type PersistedColorMatchWipePayloadEntry,
+  serializeColorMatchWipeStateForStorage,
+} from "../color/clipColorMatchStore";
+import {
   deserializeCustomLutsFromStorage,
   normalizeLutGradingState,
   resolveLutStorage,
@@ -251,6 +270,8 @@ export interface PhotoProState {
   lutImportError: string | null;
   cropStraighten: CropStraightenConfig;
   cropStraightenByProject: Record<string, CropStraightenConfig>;
+  colorMatchWipe: ColorMatchWipeState;
+  colorMatchWipeByProject: Record<string, ColorMatchWipeState>;
   layerTransforms: Record<string, LayerTransformDto>;
   layerEffects: Record<string, LayerEffectEntryDto[]>;
   layerStyles: Record<string, LayerStyleConfig>;
@@ -270,6 +291,7 @@ export interface PhotoProState {
 const PHOTO_LUT_STORAGE_KEY = "shitateya.photo.lutGrading.v1";
 const PHOTO_LAYER_STYLES_STORAGE_KEY = "shitateya.photo.layerStyles.v1";
 const PHOTO_CROP_STRAIGHTEN_STORAGE_KEY = "shitateya.photo.cropStraighten.v1";
+const PHOTO_COLOR_MATCH_WIPE_STORAGE_KEY = "shitateya.photo.colorMatchWipe.v1";
 
 const VALID_CROP_ASPECT_PRESETS = new Set<CropAspectPresetId>(
   CROP_ASPECT_PRESETS.map((preset) => preset.id),
@@ -648,6 +670,77 @@ function clearPersistedPhotoCropStraightenState(): void {
   }
 }
 
+interface PersistedPhotoColorMatchWipePayload {
+  colorMatchWipe?: unknown;
+  colorMatchWipeByProject?: Record<string, unknown>;
+}
+
+function readPersistedPhotoColorMatchWipeState(): {
+  colorMatchWipe: ColorMatchWipeState;
+  colorMatchWipeByProject: Record<string, ColorMatchWipeState>;
+} {
+  const storage = resolveLutStorage();
+  if (!storage) {
+    return {
+      colorMatchWipe: createDefaultColorMatchWipeState(),
+      colorMatchWipeByProject: {},
+    };
+  }
+  try {
+    const raw = storage.getItem(PHOTO_COLOR_MATCH_WIPE_STORAGE_KEY);
+    if (!raw) {
+      return {
+        colorMatchWipe: createDefaultColorMatchWipeState(),
+        colorMatchWipeByProject: {},
+      };
+    }
+    const parsed = JSON.parse(raw) as PersistedPhotoColorMatchWipePayload;
+    const colorMatchWipe = normalizeColorMatchWipeState(parsed?.colorMatchWipe);
+    const colorMatchWipeByProject: Record<string, ColorMatchWipeState> = {};
+    if (parsed?.colorMatchWipeByProject && typeof parsed.colorMatchWipeByProject === "object") {
+      for (const [projectId, entry] of Object.entries(parsed.colorMatchWipeByProject)) {
+        if (projectId) {
+          colorMatchWipeByProject[projectId] = normalizeColorMatchWipeState(entry);
+        }
+      }
+    }
+    return { colorMatchWipe, colorMatchWipeByProject };
+  } catch {
+    return {
+      colorMatchWipe: createDefaultColorMatchWipeState(),
+      colorMatchWipeByProject: {},
+    };
+  }
+}
+
+function writePersistedPhotoColorMatchWipeState(current: PhotoProState): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    const colorMatchWipeByProject: Record<string, PersistedColorMatchWipePayloadEntry> = {};
+    for (const [projectId, entry] of Object.entries(current.colorMatchWipeByProject)) {
+      colorMatchWipeByProject[projectId] = serializeColorMatchWipeStateForStorage(entry);
+    }
+    const payload = {
+      colorMatchWipe: serializeColorMatchWipeStateForStorage(current.colorMatchWipe),
+      colorMatchWipeByProject,
+    };
+    storage.setItem(PHOTO_COLOR_MATCH_WIPE_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota / private mode failures
+  }
+}
+
+function clearPersistedPhotoColorMatchWipeState(): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(PHOTO_COLOR_MATCH_WIPE_STORAGE_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
 function createInitialState(hydrateStorage = true): PhotoProState {
   const persistedLut = hydrateStorage
     ? readPersistedPhotoLutState()
@@ -667,6 +760,12 @@ function createInitialState(hydrateStorage = true): PhotoProState {
     : {
         cropStraighten: createDefaultCropStraightenConfig(),
         cropStraightenByProject: {},
+      };
+  const persistedColorMatchWipe = hydrateStorage
+    ? readPersistedPhotoColorMatchWipeState()
+    : {
+        colorMatchWipe: createDefaultColorMatchWipeState(),
+        colorMatchWipeByProject: {},
       };
   return {
     extendedTool: null,
@@ -707,6 +806,8 @@ function createInitialState(hydrateStorage = true): PhotoProState {
     lutImportError: null,
     cropStraighten: persistedCropStraighten.cropStraighten,
     cropStraightenByProject: persistedCropStraighten.cropStraightenByProject,
+    colorMatchWipe: persistedColorMatchWipe.colorMatchWipe,
+    colorMatchWipeByProject: persistedColorMatchWipe.colorMatchWipeByProject,
     layerTransforms: {},
     layerEffects: {},
     layerStyles: persistedLayerStyles.layerStyles,
@@ -1048,6 +1149,60 @@ export function hasActiveCropStraightenForProject(
   projectId?: string | null,
 ): boolean {
   return hasActiveCropStraighten(resolveProjectCropStraighten(proState, projectId));
+}
+
+export function resolveProjectColorMatchWipe(
+  proState: PhotoProState,
+  projectId?: string | null,
+): ColorMatchWipeState {
+  if (projectId && proState.colorMatchWipeByProject[projectId]) {
+    return proState.colorMatchWipeByProject[projectId];
+  }
+  return proState.colorMatchWipe;
+}
+
+export function hasActiveColorMatchWipeForProject(
+  proState: PhotoProState,
+  projectId?: string | null,
+): boolean {
+  return hasActiveColorMatchWipe(resolveProjectColorMatchWipe(proState, projectId));
+}
+
+function updateProjectColorMatchWipe(
+  projectId: string | null | undefined,
+  updater: (current: ColorMatchWipeState) => ColorMatchWipeState,
+): ColorMatchWipeState {
+  let nextState: ColorMatchWipeState = createDefaultColorMatchWipeState();
+  setState((prev) => {
+    if (projectId) {
+      const current = prev.colorMatchWipeByProject[projectId] ?? createDefaultColorMatchWipeState();
+      nextState = normalizeColorMatchWipeState(updater(current));
+      return {
+        ...prev,
+        colorMatchWipeByProject: { ...prev.colorMatchWipeByProject, [projectId]: nextState },
+      };
+    }
+    const syncedProjectId = retouchSyncContext.projectId;
+    const current =
+      syncedProjectId && prev.colorMatchWipeByProject[syncedProjectId]
+        ? prev.colorMatchWipeByProject[syncedProjectId]
+        : prev.colorMatchWipe;
+    nextState = normalizeColorMatchWipeState(updater(current));
+    return {
+      ...prev,
+      colorMatchWipe: nextState,
+      ...(syncedProjectId
+        ? {
+            colorMatchWipeByProject: {
+              ...prev.colorMatchWipeByProject,
+              [syncedProjectId]: nextState,
+            },
+          }
+        : {}),
+    };
+  });
+  writePersistedPhotoColorMatchWipeState(state);
+  return cloneColorMatchWipeState(nextState);
 }
 
 function updateProjectCropStraighten(
@@ -2193,6 +2348,115 @@ export const photoProActions = {
       cropStraightenByProject: persisted.cropStraightenByProject,
     }));
   },
+  getColorMatchWipe(projectId?: string | null): ColorMatchWipeState {
+    return cloneColorMatchWipeState(resolveProjectColorMatchWipe(state, projectId));
+  },
+  setColorMatchWipe(
+    config: ColorMatchWipeState | ColorMatchWipeConfig,
+    projectId?: string | null,
+  ): ColorMatchWipeState {
+    return updateProjectColorMatchWipe(projectId, (current) =>
+      mergeColorMatchPanelConfig(current, config),
+    );
+  },
+  runAutoWhiteBalance(
+    rgba: Uint8ClampedArray,
+    mode: Exclude<WhiteBalanceMode, "none">,
+    options?: {
+      whitePointRgb?: readonly [number, number, number];
+      projectId?: string | null;
+    },
+  ): ColorMatchWipeState {
+    return updateProjectColorMatchWipe(options?.projectId, (current) => {
+      const { nextConfig } = applyAutoWbToConfig(current, rgba, mode, options?.whitePointRgb);
+      return {
+        ...nextConfig,
+        whiteBalanceEnabled: true,
+        matchEnabled: current.matchEnabled,
+        bypassed: false,
+      };
+    });
+  },
+  setWhiteBalanceEnabled(enabled: boolean, projectId?: string | null): ColorMatchWipeState {
+    return updateProjectColorMatchWipe(projectId, (current) => ({
+      ...current,
+      whiteBalanceEnabled: Boolean(enabled) && current.whiteBalanceMode !== "none",
+    }));
+  },
+  setWhiteBalanceStrength(strength: number, projectId?: string | null): ColorMatchWipeState {
+    return updateProjectColorMatchWipe(projectId, (current) => ({
+      ...current,
+      whiteBalanceStrength: clampColorMatchStrength(strength),
+    }));
+  },
+  setReferenceShot(
+    reference: ReferenceShotProfile | null,
+    projectId?: string | null,
+  ): ColorMatchWipeState {
+    return updateProjectColorMatchWipe(projectId, (current) => {
+      const nextConfig = registerReferenceShotInConfig(current, reference);
+      return {
+        ...nextConfig,
+        whiteBalanceEnabled: current.whiteBalanceEnabled,
+        matchEnabled: reference !== null,
+        bypassed: reference !== null ? false : current.bypassed,
+      };
+    });
+  },
+  setShotMatchEnabled(enabled: boolean, projectId?: string | null): ColorMatchWipeState {
+    return updateProjectColorMatchWipe(projectId, (current) => ({
+      ...current,
+      matchEnabled: Boolean(enabled) && current.referenceShot !== null,
+    }));
+  },
+  setShotMatchStrength(strength: number, projectId?: string | null): ColorMatchWipeState {
+    return updateProjectColorMatchWipe(projectId, (current) => ({
+      ...current,
+      matchStrength: clampColorMatchStrength(strength),
+    }));
+  },
+  updateColorMatchWipeSettings(
+    patch: Partial<
+      Pick<
+        ColorMatchWipeConfig,
+        "wipeEnabled" | "wipePositionPct" | "wipeOrientation" | "wipeCompareMode"
+      >
+    >,
+    projectId?: string | null,
+  ): ColorMatchWipeState {
+    return updateProjectColorMatchWipe(projectId, (current) => {
+      const nextConfig = updateWipeSettingsInConfig(current, patch);
+      return {
+        ...nextConfig,
+        whiteBalanceEnabled: current.whiteBalanceEnabled,
+        matchEnabled: current.matchEnabled,
+        bypassed: current.bypassed,
+      };
+    });
+  },
+  setColorMatchWipeBypass(bypassed: boolean, projectId?: string | null): ColorMatchWipeState {
+    return updateProjectColorMatchWipe(projectId, (current) => ({
+      ...current,
+      bypassed: Boolean(bypassed),
+    }));
+  },
+  toggleColorMatchWipeBypass(projectId?: string | null): ColorMatchWipeState {
+    return updateProjectColorMatchWipe(projectId, (current) => ({
+      ...current,
+      bypassed: !current.bypassed,
+    }));
+  },
+  resetColorMatchWipe(projectId?: string | null): ColorMatchWipeState {
+    return updateProjectColorMatchWipe(projectId, () => createDefaultColorMatchWipeState());
+  },
+  hydrateColorMatchWipeFromStorage(): void {
+    const persisted = readPersistedPhotoColorMatchWipeState();
+    setState((prev) => ({
+      ...prev,
+      colorMatchWipe: persisted.colorMatchWipe,
+      colorMatchWipeByProject: persisted.colorMatchWipeByProject,
+    }));
+  },
   setTextDraft(patch: Partial<TextLayerSpecDto_Serialize>): void {
     setState((prev) => ({ ...prev, textDraft: { ...prev.textDraft, ...patch } }));
   },
@@ -2425,6 +2689,7 @@ export const photoProActions = {
       clearPersistedPhotoLutState();
       clearPersistedPhotoLayerStylesState();
       clearPersistedPhotoCropStraightenState();
+      clearPersistedPhotoColorMatchWipeState();
     }
     retouchSyncContext = { ...DEFAULT_RETOUCH_SYNC_CONTEXT };
     retouchIpcBridge = null;

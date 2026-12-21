@@ -65,6 +65,7 @@ import {
   type RulerGuideAxis,
   resolveEffectiveLayerTransform,
   resolveEffectiveProject,
+  resolveProjectColorMatchWipe,
   resolveProjectCropStraighten,
   resolveProjectHslMixer,
   resolveProjectLevels,
@@ -545,6 +546,10 @@ export function PhotoViewport({
     () => resolveProjectCropStraighten(proState, projectId),
     [proState, projectId],
   );
+  const activeColorMatchWipe = useMemo(
+    () => resolveProjectColorMatchWipe(proState, projectId),
+    [proState, projectId],
+  );
 
   const applyViewportZoom = useCallback(
     (nextZoom: number, nextPan?: Point2D) => {
@@ -916,6 +921,7 @@ export function PhotoViewport({
       levels: activeLevels,
       hslMixer: activeHslMixer,
       layerStyles: proState.layerStyles,
+      colorMatchWipe: activeColorMatchWipe,
       cropStraighten: activeCropStraighten,
       activeLayerId: studio.selectedLayerId,
       strokes: proState.strokes,
@@ -943,6 +949,7 @@ export function PhotoViewport({
         levels: null,
         hslMixer: null,
         layerStyles: null,
+        colorMatchWipe: null,
         cropStraighten: null,
         strokes: [],
         healingPatches: [],
@@ -963,6 +970,7 @@ export function PhotoViewport({
     activeLevels,
     activeHslMixer,
     proState.layerStyles,
+    activeColorMatchWipe,
     activeCropStraighten,
     studio.selectedLayerId,
     proState.strokes,

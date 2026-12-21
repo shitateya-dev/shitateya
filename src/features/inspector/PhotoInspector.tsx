@@ -8,6 +8,15 @@ import type {
   LayerTransformDto,
   SetColorWheelsInput,
 } from "../../generated/bindings";
+import { type ColorMatchWipeConfig, ColorMatchWipePanel } from "../color/ColorMatchWipePanel";
+import {
+  type ColorMatchWipeState,
+  createDefaultColorMatchWipeState,
+  formatColorMatchBadgeLabel,
+  hasActiveColorMatchWipe,
+  isColorMatchWipeNonDefault,
+  mergeColorMatchPanelConfig,
+} from "../color/clipColorMatchStore";
 import {
   clampLutIntensity,
   createDefaultLutGradingState,
@@ -35,6 +44,7 @@ import {
   photoProActions,
   resolveEffectiveProject,
   resolveLayerStyle,
+  resolveProjectColorMatchWipe,
   resolveProjectCropStraighten,
   resolveProjectLutGrading,
   resolveProjectSmartFilters,
@@ -94,7 +104,7 @@ export type PhotoInspectorSectionId =
   "grade" | "transform" | "curve" | "wheels" | "levelsHsl" | "scopes" | "crop";
 
 export type PhotoInspectorExtendedSectionId =
-  PhotoInspectorSectionId | "filters" | "lut" | "layerStyles" | "cropStraighten";
+  PhotoInspectorSectionId | "filters" | "lut" | "colorMatch" | "layerStyles" | "cropStraighten";
 
 export interface PhotoInspectorProps {
   studio: StudioStateController;
@@ -108,12 +118,14 @@ export interface PhotoInspectorProps {
   smartFilters?: SmartFilterStack;
   lutGrading?: LutGradingState;
   customLuts?: readonly ParsedLut[];
+  colorMatchWipe?: ColorMatchWipeState;
   layerStyle?: LayerStyleConfig;
   copiedLayerStyle?: LayerStyleConfig | null;
   cropStraighten?: CropStraightenConfig;
   initialOpenSection?: PhotoInspectorExtendedSectionId | "all";
   initialFiltersOpen?: boolean;
   initialLutOpen?: boolean;
+  initialColorMatchOpen?: boolean;
   initialLayerStylesOpen?: boolean;
   initialCropStraightenOpen?: boolean;
   initialLevelsHslOpen?: boolean;
@@ -124,6 +136,7 @@ export interface PhotoInspectorProps {
   onSmartFiltersChange?: (next: SmartFilterStack) => void;
   onLutChange?: (next: LutGradingState) => void;
   onImportLut?: (lut: ParsedLut) => void;
+  onColorMatchWipeChange?: (next: ColorMatchWipeState) => void;
   onLayerStyleChange?: (layerId: string, next: LayerStyleConfig) => void;
   onCropStraightenChange?: (next: CropStraightenConfig) => void;
   onApplyCropStraighten?: (config: CropStraightenConfig) => void;
@@ -137,6 +150,7 @@ const INSPECTOR_SECTION_PILLS: ReadonlyArray<{
 }> = [
   { id: "grade", shortLabel: "基本色調" },
   { id: "lut", shortLabel: "LUT" },
+  { id: "colorMatch", shortLabel: "色合わせ" },
   { id: "layerStyles", shortLabel: "fx スタイル" },
   { id: "cropStraighten", shortLabel: "切り抜き" },
   { id: "transform", shortLabel: "変形/FX" },
@@ -160,12 +174,14 @@ export function PhotoInspector({
   smartFilters: controlledSmartFilters,
   lutGrading: controlledLutGrading,
   customLuts: controlledCustomLuts,
+  colorMatchWipe: controlledColorMatchWipe,
   layerStyle: controlledLayerStyle,
   copiedLayerStyle: controlledCopiedLayerStyle,
   cropStraighten: controlledCropStraighten,
   initialOpenSection = "grade",
   initialFiltersOpen,
   initialLutOpen,
+  initialColorMatchOpen,
   initialLayerStylesOpen,
   initialCropStraightenOpen,
   initialLevelsHslOpen,
@@ -176,6 +192,7 @@ export function PhotoInspector({
   onSmartFiltersChange,
   onLutChange,
   onImportLut,
+  onColorMatchWipeChange,
   onLayerStyleChange,
   onCropStraightenChange,
   onApplyCropStraighten,
@@ -185,6 +202,9 @@ export function PhotoInspector({
   const [gradeOpen, setGradeOpen] = useState(isAllOpenInitial || initialOpenSection === "grade");
   const [lutOpen, setLutOpen] = useState(
     initialLutOpen ?? (isAllOpenInitial || initialOpenSection === "lut"),
+  );
+  const [colorMatchOpen, setColorMatchOpen] = useState(
+    initialColorMatchOpen ?? (isAllOpenInitial || initialOpenSection === "colorMatch"),
   );
   const [layerStylesOpen, setLayerStylesOpen] = useState(
     initialLayerStylesOpen ?? (isAllOpenInitial || initialOpenSection === "layerStyles"),
@@ -209,6 +229,7 @@ export function PhotoInspector({
   const [cropOpen, setCropOpen] = useState(isAllOpenInitial || initialOpenSection === "crop");
   // 明示的に initial*Open=false が指定されない限り非表示時は DOM 状態を保持し、タブ切替時のチャンネル・計器モード維持と既存互換を両立する
   const [lutMounted, setLutMounted] = useState(initialLutOpen !== false);
+  const [colorMatchMounted, setColorMatchMounted] = useState(initialColorMatchOpen !== false);
   const [layerStylesMounted, setLayerStylesMounted] = useState(initialLayerStylesOpen !== false);
   const [cropStraightenMounted, setCropStraightenMounted] = useState(
     initialCropStraightenOpen !== false,
@@ -224,6 +245,7 @@ export function PhotoInspector({
   const openSectionStates: Record<PhotoInspectorExtendedSectionId, boolean> = {
     grade: gradeOpen,
     lut: lutOpen,
+    colorMatch: colorMatchOpen,
     layerStyles: layerStylesOpen,
     cropStraighten: cropStraightenOpen,
     transform: transformOpen,
@@ -238,6 +260,7 @@ export function PhotoInspector({
   const allSectionsOpen =
     gradeOpen &&
     lutOpen &&
+    colorMatchOpen &&
     layerStylesOpen &&
     cropStraightenOpen &&
     transformOpen &&
@@ -250,6 +273,7 @@ export function PhotoInspector({
   const focusSingleSection = (sectionId: PhotoInspectorExtendedSectionId) => {
     setGradeOpen(sectionId === "grade");
     setLutOpen(sectionId === "lut");
+    setColorMatchOpen(sectionId === "colorMatch");
     setLayerStylesOpen(sectionId === "layerStyles");
     setCropStraightenOpen(sectionId === "cropStraighten");
     setTransformOpen(sectionId === "transform");
@@ -261,6 +285,9 @@ export function PhotoInspector({
     setCropOpen(sectionId === "crop");
     if (sectionId === "lut") {
       setLutMounted(true);
+    }
+    if (sectionId === "colorMatch") {
+      setColorMatchMounted(true);
     }
     if (sectionId === "layerStyles") {
       setLayerStylesMounted(true);
@@ -286,6 +313,7 @@ export function PhotoInspector({
     }
     setGradeOpen(true);
     setLutOpen(true);
+    setColorMatchOpen(true);
     setLayerStylesOpen(true);
     setCropStraightenOpen(true);
     setTransformOpen(true);
@@ -295,6 +323,7 @@ export function PhotoInspector({
     setLevelsHslOpen(true);
     setScopesOpen(true);
     setLutMounted(true);
+    setColorMatchMounted(true);
     setLayerStylesMounted(true);
     setCropStraightenMounted(true);
     setFiltersMounted(true);
@@ -361,6 +390,37 @@ export function PhotoInspector({
       photoProActions.resetLutGrading(project.id);
     }
     onLutChange?.(defaults);
+  };
+
+  const activeColorMatchWipe = useMemo(
+    () => controlledColorMatchWipe ?? resolveProjectColorMatchWipe(proState, project?.id ?? null),
+    [controlledColorMatchWipe, proState, project?.id],
+  );
+  const colorMatchModified = hasActiveColorMatchWipe(activeColorMatchWipe);
+  const colorMatchHasNonDefault = isColorMatchWipeNonDefault(activeColorMatchWipe);
+  const colorMatchBadgeLabel = formatColorMatchBadgeLabel(activeColorMatchWipe);
+
+  const handleColorMatchConfigChange = (nextConfig: ColorMatchWipeConfig) => {
+    const merged = controlledColorMatchWipe
+      ? mergeColorMatchPanelConfig(activeColorMatchWipe, nextConfig)
+      : photoProActions.setColorMatchWipe(nextConfig, project?.id ?? null);
+    onColorMatchWipeChange?.(merged);
+  };
+
+  const handleToggleColorMatchBypass = () => {
+    if (!project) return;
+    const next = controlledColorMatchWipe
+      ? { ...activeColorMatchWipe, bypassed: !activeColorMatchWipe.bypassed }
+      : photoProActions.toggleColorMatchWipeBypass(project.id);
+    onColorMatchWipeChange?.(next);
+  };
+
+  const handleResetColorMatch = () => {
+    if (!project) return;
+    const defaults = controlledColorMatchWipe
+      ? createDefaultColorMatchWipeState()
+      : photoProActions.resetColorMatchWipe(project.id);
+    onColorMatchWipeChange?.(defaults);
   };
 
   const handleSmartFiltersChange = (next: SmartFilterStack) => {
@@ -563,6 +623,7 @@ export function PhotoInspector({
   const modifiedIndicators: Record<PhotoInspectorExtendedSectionId, boolean> = {
     grade: scopeGradeModified,
     lut: lutModified,
+    colorMatch: colorMatchModified,
     layerStyles: layerStylesModified,
     cropStraighten: cropStraightenModified,
     transform: Boolean(selectedLayer?.effects?.some((fx) => fx.enabled)),
@@ -845,6 +906,91 @@ export function PhotoInspector({
               disabled={!project}
               onChange={handleLutChange}
               onImportLut={handleImportLut}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Auto White Balance, CIE Lab Shot Color Match & Split-Screen Wipe Section */}
+      <div
+        data-testid="photo-inspector-color-match-section"
+        className="border-b border-[var(--border-subtle)]"
+      >
+        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+          <button
+            type="button"
+            data-testid="photo-color-match-toggle"
+            aria-expanded={colorMatchOpen}
+            onClick={() => {
+              setColorMatchOpen((o) => {
+                const next = !o;
+                if (next) setColorMatchMounted(true);
+                return next;
+              });
+            }}
+            className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            {colorMatchOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="truncate">色合わせ &amp; 分割比較</span>
+            {colorMatchBadgeLabel && (
+              <span
+                data-testid="photo-color-match-badge"
+                className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+              >
+                {colorMatchBadgeLabel}
+              </span>
+            )}
+            {colorMatchModified && (
+              <span
+                aria-hidden="true"
+                data-testid="photo-color-match-modified-dot"
+                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
+          </button>
+
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              disabled={!project || !colorMatchHasNonDefault}
+              data-testid="photo-color-match-bypass-btn"
+              aria-pressed={activeColorMatchWipe.bypassed}
+              onClick={handleToggleColorMatchBypass}
+              title="色合わせと分割比較を一時バイパス"
+              className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+                activeColorMatchWipe.bypassed
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              {activeColorMatchWipe.bypassed ? "バイパス中" : "バイパス"}
+            </button>
+
+            <button
+              type="button"
+              disabled={!project || !colorMatchHasNonDefault}
+              data-testid="photo-color-match-reset-btn"
+              onClick={handleResetColorMatch}
+              title="自動ホワイトバランス・ショットカラーマッチ・分割比較を初期化"
+              aria-label="色合わせを初期化"
+              className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <RotateCcw className="h-2.5 w-2.5" />
+              <span>初期化</span>
+            </button>
+          </div>
+        </div>
+        {(colorMatchMounted || colorMatchOpen) && (
+          <div hidden={!colorMatchOpen} className={colorMatchOpen ? "p-2" : "hidden"}>
+            <ColorMatchWipePanel
+              config={activeColorMatchWipe}
+              disabled={!project}
+              onChange={handleColorMatchConfigChange}
+              onReset={handleResetColorMatch}
             />
           </div>
         )}
