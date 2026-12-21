@@ -105,10 +105,12 @@ pub(super) fn video_encoding_args(encoding: &ResolvedVideoEncoding) -> Vec<Strin
             args.extend(["-crf".into(), crf.to_string()]);
         }
         VideoRateControl::AverageBitrateCap { kbps, .. } => {
-            // 平均と上限を同じ値にし、1 秒分のバッファで上限を超える区間を抑える。
+            // 1 パス VBV 初期バッファ由来の短尺オーバーシュート（Ubuntu libx264 で +3% 前後）を
+            // 吸収して実測平均を指定上限以内へ収めるため、平均目標に 5% の安全マージンを持たせる。
+            let target_avg_kbps = ((u64::from(kbps) * 94) / 100).max(1);
             args.extend([
                 "-b:v".into(),
-                format!("{kbps}k"),
+                format!("{target_avg_kbps}k"),
                 "-maxrate".into(),
                 format!("{kbps}k"),
                 "-bufsize".into(),
