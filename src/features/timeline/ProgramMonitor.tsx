@@ -2,6 +2,8 @@ import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
+  Eye,
+  EyeOff,
   Film,
   Grid2x2,
   Loader2,
@@ -24,6 +26,11 @@ import {
 import { audioMixPresetLabel, formatTimecode } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { SubtitleCueDto } from "../../generated/bindings";
+import {
+  monitorSafeZoneActions,
+  resolveEffectiveMonitorSafeGuides,
+  useMonitorSafeZoneState,
+} from "./monitorSafeZoneStore";
 import {
   advancePlayheadMs,
   applyShuttleKey,
@@ -49,6 +56,8 @@ import {
   type TimelineWebAudioEngine,
   useAudioMixerState,
 } from "./playbackEngine";
+import { SafeZoneOverlay, SafeZoneToolbar } from "./SafeZoneOverlay";
+import type { SafeZoneGuideModeId } from "./safeZoneGuides";
 
 interface PreloadedFrameEntry {
   key: string;
@@ -208,6 +217,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const [shuttle, setShuttle] = useState<PlaybackShuttleState>(INITIAL_SHUTTLE_STATE);
 
   const mixerState = useAudioMixerState();
+  const safeZoneState = useMonitorSafeZoneState();
   const project = studio.project;
   const timeline = studio.timeline;
 
@@ -357,6 +367,70 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const activePreset =
     PROJECT_ASPECT_PRESETS.find((p) => p.id === studio.monitorAspectId) ??
     PROJECT_ASPECT_PRESETS[0];
+
+  const prevAspectDimsRef = useRef<{ width: number; height: number } | null>(null);
+  useEffect(() => {
+    const prev = prevAspectDimsRef.current;
+    prevAspectDimsRef.current = { width: activePreset.width, height: activePreset.height };
+    if (prev && (prev.width !== activePreset.width || prev.height !== activePreset.height)) {
+      monitorSafeZoneActions.syncPresetForAspect(activePreset.width, activePreset.height);
+    }
+  }, [activePreset.height, activePreset.width]);
+
+  const effectiveActiveSafeGuides = useMemo(
+    () =>
+      resolveEffectiveMonitorSafeGuides(
+        safeZoneState,
+        studio.showSafeGuides,
+        activePreset.width,
+        activePreset.height,
+      ),
+    [activePreset.height, activePreset.width, safeZoneState, studio.showSafeGuides],
+  );
+  const hasActiveSafeGuides = effectiveActiveSafeGuides.length > 0;
+  const isSafeZoneVisible =
+    hasActiveSafeGuides && (safeZoneState.activeGuides.length > 0 ? safeZoneState.visible : true);
+
+  const handleAspectPresetChange = useCallback(
+    (nextId: ProjectAspectPresetId) => {
+      studio.setMonitorAspectId(nextId);
+      const nextPreset = PROJECT_ASPECT_PRESETS.find((p) => p.id === nextId);
+      if (nextPreset) {
+        monitorSafeZoneActions.syncPresetForAspect(nextPreset.width, nextPreset.height);
+      }
+    },
+    [studio],
+  );
+
+  const handleToggleSafeZoneToolbar = useCallback(() => {
+    monitorSafeZoneActions.toggleToolbar();
+  }, []);
+
+  const handleToggleSafeZoneVisibility = useCallback(() => {
+    if (safeZoneState.activeGuides.length === 0 && studio.showSafeGuides) {
+      studio.setShowSafeGuides(false);
+      return;
+    }
+    const next = monitorSafeZoneActions.toggleVisible();
+    studio.setShowSafeGuides(next.visible && next.activeGuides.length > 0);
+  }, [safeZoneState.activeGuides.length, studio]);
+
+  const handleToggleSafeZoneGuide = useCallback(
+    (guideId: SafeZoneGuideModeId) => {
+      const next = monitorSafeZoneActions.toggleGuide(guideId, effectiveActiveSafeGuides);
+      studio.setShowSafeGuides(next.visible && next.activeGuides.length > 0);
+    },
+    [effectiveActiveSafeGuides, studio],
+  );
+
+  const handleSafeZoneOpacityChange = useCallback((nextOpacity: number) => {
+    monitorSafeZoneActions.setOpacity(nextOpacity);
+  }, []);
+
+  const handleClearSafeZoneGuides = useCallback(() => {
+    monitorSafeZoneActions.clearAllGuides();
+    studio.setShowSafeGuides(false);
+  }, [studio]);
 
   // Track stage height for proportional subtitle typography scaling
   useEffect(() => {
@@ -848,7 +922,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           <select
             aria-label="モニター比率プリセット"
             value={studio.monitorAspectId}
-            onChange={(e) => studio.setMonitorAspectId(e.target.value as ProjectAspectPresetId)}
+            onChange={(e) => handleAspectPresetChange(e.target.value as ProjectAspectPresetId)}
             className="h-[22px] max-w-[148px] truncate rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] sm:max-w-none"
           >
             {PROJECT_ASPECT_PRESETS.map((preset) => (
@@ -902,27 +976,78 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
               )}
             </span>
           )}
+          {hasActiveSafeGuides && (
+            <button
+              type="button"
+              data-testid="monitor-safe-zone-visibility"
+              onClick={handleToggleSafeZoneVisibility}
+              aria-pressed={isSafeZoneVisible}
+              aria-label={isSafeZoneVisible ? "ガイド表示を一時非表示" : "ガイド表示を再表示"}
+              title={
+                isSafeZoneVisible
+                  ? "選択中の構図・安全域ガイドを一時的に非表示にする"
+                  : "選択中の構図・安全域ガイドを再表示する"
+              }
+              className={`flex h-[22px] w-[22px] items-center justify-center rounded-[2px] transition-colors ${
+                isSafeZoneVisible
+                  ? "text-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+                  : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              {isSafeZoneVisible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => studio.setShowSafeGuides(!studio.showSafeGuides)}
-            aria-pressed={studio.showSafeGuides}
-            title="安全枠・SNS UI 回避ガイド"
-            className={`flex h-[22px] items-center gap-1 rounded-[2px] px-1.5 text-[11px] ${
-              studio.showSafeGuides
+            data-testid="monitor-safe-zone-toggle"
+            onClick={handleToggleSafeZoneToolbar}
+            aria-expanded={safeZoneState.toolbarOpen}
+            aria-pressed={safeZoneState.toolbarOpen || isSafeZoneVisible}
+            title="構図ガイド・放送安全域・SNS UI 安全域ツールバーを開閉"
+            className={`flex h-[22px] items-center gap-1 rounded-[2px] px-1.5 text-[11px] transition-colors ${
+              safeZoneState.toolbarOpen || isSafeZoneVisible
                 ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
             <Grid2x2 className="h-3 w-3" />
             <span className="hidden sm:inline">安全枠</span>
+            {hasActiveSafeGuides && (
+              <span
+                data-testid="monitor-safe-zone-count"
+                className="rounded-[2px] bg-[var(--accent-tint)] px-1 font-timecode text-[9px] font-semibold text-[var(--accent-focus)]"
+              >
+                {effectiveActiveSafeGuides.length}
+              </span>
+            )}
           </button>
         </div>
       </div>
+
+      {/* Collapsible Safe-Zone & Composition Guide Toolbar Strip */}
+      {safeZoneState.toolbarOpen && (
+        <div
+          data-testid="monitor-safe-zone-bar"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2.5 py-1"
+        >
+          <SafeZoneToolbar
+            activeGuides={effectiveActiveSafeGuides}
+            opacity={safeZoneState.opacity}
+            onToggleGuide={handleToggleSafeZoneGuide}
+            onOpacityChange={handleSafeZoneOpacityChange}
+            onClearAll={handleClearSafeZoneGuides}
+            className="w-full border-0 bg-transparent px-0 py-0 shadow-none"
+          />
+        </div>
+      )}
 
       {/* Central Monitor Viewport */}
       <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-3">
         <div
           ref={stageRef}
+          data-testid="monitor-stage"
+          data-aspect-preset={activePreset.id}
+          data-frame-size={`${activePreset.width}x${activePreset.height}`}
           className="relative flex max-h-full max-w-full items-center justify-center overflow-hidden border border-[var(--border-default)] bg-[#0c0d10] shadow-md"
           style={{
             aspectRatio: `${activePreset.width} / ${activePreset.height}`,
@@ -1011,19 +1136,15 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             />
           )}
 
-          {/* Safe Area Guides */}
-          {studio.showSafeGuides && (
-            <div className="pointer-events-none absolute inset-0">
-              <div className="absolute inset-[5%] border border-dashed border-[#4b8df8]/60" />
-              <div className="absolute inset-[10%] border border-dashed border-[#d9a441]/60" />
-              {isVertical && (
-                <>
-                  <div className="absolute bottom-0 left-0 right-0 h-[18%] border-t border-dashed border-[#e05a5a]/60 bg-[#e05a5a]/10" />
-                  <div className="absolute bottom-[18%] right-0 top-[45%] w-[16%] border-l border-dashed border-[#e05a5a]/60 bg-[#e05a5a]/10" />
-                </>
-              )}
-            </div>
-          )}
+          {/* Non-Destructive Composition & Safe-Zone SVG Overlay (never baked into exports) */}
+          <SafeZoneOverlay
+            width={activePreset.width}
+            height={activePreset.height}
+            activeGuides={effectiveActiveSafeGuides}
+            opacity={safeZoneState.opacity}
+            visible={isSafeZoneVisible}
+            showLabels={safeZoneState.showLabels}
+          />
         </div>
       </div>
 
