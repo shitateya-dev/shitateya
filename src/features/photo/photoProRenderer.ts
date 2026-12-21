@@ -51,6 +51,7 @@ import {
   hasActiveLensPerspective,
   type LensPerspectiveConfig,
 } from "./lensPerspectiveEngine";
+import { applyLiquifyWarpToRgba, hasActiveLiquify, type LiquifyConfig } from "./liquifyWarpEngine";
 import {
   applyRefinedMaskToRgbaBuffer,
   type MagicWandConfig,
@@ -63,6 +64,7 @@ import {
   resolveProjectColorMatchWipe,
   resolveProjectCropStraighten,
   resolveProjectLensPerspective,
+  resolveProjectLiquifyMap,
   resolveProjectLutGrading,
   resolveProjectMagicWand,
   resolveProjectSmartFilters,
@@ -97,6 +99,7 @@ export interface PhotoProRenderOptions {
   colorMatchWipe?: ColorMatchWipeState | null;
   magicWand?: MagicWandConfig | null;
   layerStyles?: Readonly<Record<string, LayerStyleConfig>> | null;
+  layerLiquify?: Readonly<Record<string, LiquifyConfig>> | null;
   lensPerspective?: LensPerspectiveConfig | null;
   cropStraighten?: CropStraightenConfig | null;
   activeLayerId?: string | null;
@@ -1123,6 +1126,24 @@ export function applyLayerStylesToImageData(
   return computeHistogramFromRgba(imageData.data, imageData.width, imageData.height);
 }
 
+export function applyLiquifyWarpToImageData(
+  imageData: PixelBufferLike,
+  config?: LiquifyConfig | null,
+): HistogramBuckets {
+  if (config && hasActiveLiquify(config)) {
+    const warped = applyLiquifyWarpToRgba(
+      imageData.data,
+      imageData.width,
+      imageData.height,
+      config,
+    );
+    if (warped !== imageData.data) {
+      imageData.data.set(warped);
+    }
+  }
+  return computeHistogramFromRgba(imageData.data, imageData.width, imageData.height);
+}
+
 export function applyLensPerspectiveToImageData(
   imageData: PixelBufferLike,
   config?: LensPerspectiveConfig | null,
@@ -1251,6 +1272,28 @@ function resolveFallbackLayerStylesToApply(
   return active;
 }
 
+function resolveFallbackLayerLiquifyToApply(
+  project: ProjectSnapshotDto_Serialize,
+  layerLiquify: Readonly<Record<string, LiquifyConfig>>,
+  activeLayerId?: string | null,
+): LiquifyConfig[] {
+  if (activeLayerId) {
+    const target = project.layers.find((layer) => layer.id === activeLayerId);
+    if (!target?.visible) return [];
+    const liquify = layerLiquify[target.id];
+    return liquify && hasActiveLiquify(liquify) ? [liquify] : [];
+  }
+  const active: LiquifyConfig[] = [];
+  for (const layer of project.layers) {
+    if (!layer.visible) continue;
+    const liquify = layerLiquify[layer.id];
+    if (liquify && hasActiveLiquify(liquify)) {
+      active.push(liquify);
+    }
+  }
+  return active;
+}
+
 export function renderPhotoProToCanvas(
   canvas: HTMLCanvasElement,
   project: ProjectSnapshotDto_Serialize,
@@ -1304,6 +1347,10 @@ export function renderPhotoProToCanvas(
       : null;
   const effectiveLayerStyles: Readonly<Record<string, LayerStyleConfig>> =
     options.layerStyles !== undefined ? (options.layerStyles ?? {}) : proState.layerStyles;
+  const effectiveLayerLiquify: Readonly<Record<string, LiquifyConfig>> =
+    options.layerLiquify !== undefined
+      ? (options.layerLiquify ?? {})
+      : resolveProjectLiquifyMap(proState, project.id);
   const effectiveMagicWand: MagicWandConfig | null =
     options.magicWand !== undefined
       ? options.magicWand
@@ -1401,6 +1448,14 @@ export function renderPhotoProToCanvas(
         if (hasMagicWand && effectiveMagicWand) {
           applyMagicWandToImageData(imageData, effectiveMagicWand);
         }
+        const fallbackLayerLiquify = resolveFallbackLayerLiquifyToApply(
+          project,
+          effectiveLayerLiquify,
+          options.activeLayerId,
+        );
+        for (const liquifyConfig of fallbackLayerLiquify) {
+          applyLiquifyWarpToImageData(imageData, liquifyConfig);
+        }
         const fallbackLayerStyles = resolveFallbackLayerStylesToApply(
           project,
           effectiveLayerStyles,
@@ -1466,15 +1521,18 @@ export function renderPhotoProToCanvas(
   }
 
   let appliedPerLayerStylesOffscreen = false;
+  let appliedPerLayerLiquifyOffscreen = false;
   let appliedMagicWandOffscreen = false;
   for (const layer of project.layers) {
     if (!layer.visible) continue;
     const styleConfig = !options.bypassAdjustment ? effectiveLayerStyles[layer.id] : undefined;
     const layerHasActiveStyles = Boolean(styleConfig && hasActiveLayerStyles(styleConfig));
+    const liquifyConfig = !options.bypassAdjustment ? effectiveLayerLiquify[layer.id] : undefined;
+    const layerHasActiveLiquify = Boolean(liquifyConfig && hasActiveLiquify(liquifyConfig));
     const layerHasMagicWand = Boolean(
       hasMagicWand && effectiveMagicWand && layer.id === magicWandTargetLayerId,
     );
-    if (layerHasActiveStyles || layerHasMagicWand) {
+    if (layerHasActiveStyles || layerHasActiveLiquify || layerHasMagicWand) {
       const offscreen = createOffscreenStyleCanvas(w, h);
       if (offscreen) {
         renderLayerWithEffects(
@@ -1488,6 +1546,12 @@ export function renderPhotoProToCanvas(
         );
         try {
           const layerImageData = offscreen.ctx.getImageData(0, 0, w, h);
+          if (layerHasActiveLiquify && liquifyConfig) {
+            const warped = applyLiquifyWarpToRgba(layerImageData.data, w, h, liquifyConfig);
+            if (warped !== layerImageData.data) {
+              layerImageData.data.set(warped);
+            }
+          }
           if (layerHasMagicWand && effectiveMagicWand) {
             const masked = applyRefinedMaskToRgbaBuffer(
               layerImageData.data,
@@ -1509,6 +1573,9 @@ export function renderPhotoProToCanvas(
           ctx.restore();
           if (layerHasMagicWand) {
             appliedMagicWandOffscreen = true;
+          }
+          if (layerHasActiveLiquify) {
+            appliedPerLayerLiquifyOffscreen = true;
           }
           if (layerHasActiveStyles) {
             appliedPerLayerStylesOffscreen = true;
@@ -1538,6 +1605,16 @@ export function renderPhotoProToCanvas(
 
   const imageData = ctx.getImageData(0, 0, w, h);
   const beforeWipeSnapshot = hasSplitScreenWipe ? new Uint8ClampedArray(imageData.data) : null;
+  if (!options.bypassAdjustment && !appliedPerLayerLiquifyOffscreen) {
+    const fallbackLayerLiquify = resolveFallbackLayerLiquifyToApply(
+      project,
+      effectiveLayerLiquify,
+      options.activeLayerId,
+    );
+    for (const liquifyConfig of fallbackLayerLiquify) {
+      applyLiquifyWarpToImageData(imageData, liquifyConfig);
+    }
+  }
   if (hasMagicWand && effectiveMagicWand && !appliedMagicWandOffscreen) {
     applyMagicWandToImageData(imageData, effectiveMagicWand);
   }
@@ -1669,6 +1746,7 @@ export function captureMagicWandPreviewSample(
     hslMixer: null,
     magicWand: null,
     layerStyles: null,
+    layerLiquify: null,
     colorMatchWipe: null,
     lensPerspective: null,
     cropStraighten: null,

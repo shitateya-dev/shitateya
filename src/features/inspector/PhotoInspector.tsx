@@ -34,6 +34,7 @@ import {
 } from "../photo/cropStraightenEngine";
 import { LayerStylesPanel } from "../photo/LayerStylesPanel";
 import { LensPerspectivePanel } from "../photo/LensPerspectivePanel";
+import { LiquifyPanel } from "../photo/LiquifyPanel";
 import {
   countEnabledLayerStyles,
   createDefaultLayerStyleConfig,
@@ -46,6 +47,12 @@ import {
   type LensPerspectiveConfig,
   resetLensPerspectiveConfig,
 } from "../photo/lensPerspectiveEngine";
+import {
+  createDefaultLiquifyConfig,
+  hasActiveLiquify,
+  type LiquifyConfig,
+  resetLiquifyConfig,
+} from "../photo/liquifyWarpEngine";
 import { MagicWandRefinePanel } from "../photo/MagicWandRefinePanel";
 import {
   type MagicWandConfig,
@@ -56,6 +63,7 @@ import {
   isDefaultMagicWandConfig,
   photoProActions,
   resolveEffectiveProject,
+  resolveLayerLiquify,
   resolveLayerStyle,
   resolveProjectColorMatchWipe,
   resolveProjectCropStraighten,
@@ -130,6 +138,7 @@ export type PhotoInspectorExtendedSectionId =
   | "colorMatch"
   | "layerStyles"
   | "magicWand"
+  | "liquify"
   | "lensPerspective";
 
 export interface PhotoInspectorCategoryMeta {
@@ -144,7 +153,7 @@ export const PHOTO_INSPECTOR_CATEGORIES: readonly PhotoInspectorCategoryMeta[] =
   {
     id: "effects",
     label: "効果・変形",
-    sections: ["layerStyles", "magicWand", "filters", "transform"],
+    sections: ["layerStyles", "magicWand", "liquify", "filters", "transform"],
   },
   {
     id: "frameScopes",
@@ -189,6 +198,7 @@ export interface PhotoInspectorProps {
   copiedLayerStyle?: LayerStyleConfig | null;
   magicWand?: MagicWandConfig;
   magicWandSample?: MagicWandPreviewSample | null;
+  liquify?: LiquifyConfig;
   cropStraighten?: CropStraightenConfig;
   lensPerspective?: LensPerspectiveConfig;
   initialOpenSection?: PhotoInspectorExtendedSectionId | "crop" | "all";
@@ -197,6 +207,7 @@ export interface PhotoInspectorProps {
   initialColorMatchOpen?: boolean;
   initialLayerStylesOpen?: boolean;
   initialMagicWandOpen?: boolean;
+  initialLiquifyOpen?: boolean;
   initialCropStraightenOpen?: boolean;
   initialLensPerspectiveOpen?: boolean;
   initialLevelsHslOpen?: boolean;
@@ -210,6 +221,7 @@ export interface PhotoInspectorProps {
   onColorMatchWipeChange?: (next: ColorMatchWipeState) => void;
   onLayerStyleChange?: (layerId: string, next: LayerStyleConfig) => void;
   onMagicWandChange?: (next: MagicWandConfig) => void;
+  onLiquifyChange?: (layerId: string, next: LiquifyConfig) => void;
   onCropStraightenChange?: (next: CropStraightenConfig) => void;
   onApplyCropStraighten?: (config: CropStraightenConfig) => void;
   onLensPerspectiveChange?: (next: LensPerspectiveConfig) => void;
@@ -228,6 +240,7 @@ const INSPECTOR_SECTION_PILLS: ReadonlyArray<{
   { id: "levelsHsl", category: "detailColor", shortLabel: "レベル/HSL" },
   { id: "layerStyles", category: "effects", shortLabel: "fx スタイル" },
   { id: "magicWand", category: "effects", shortLabel: "自動選択" },
+  { id: "liquify", category: "effects", shortLabel: "ゆがみ補正" },
   { id: "filters", category: "effects", shortLabel: "フィルター" },
   { id: "transform", category: "effects", shortLabel: "変形/FX" },
   { id: "cropStraighten", category: "frameScopes", shortLabel: "切り抜き" },
@@ -252,6 +265,7 @@ export function PhotoInspector({
   copiedLayerStyle: controlledCopiedLayerStyle,
   magicWand: controlledMagicWand,
   magicWandSample: controlledMagicWandSample,
+  liquify: controlledLiquify,
   cropStraighten: controlledCropStraighten,
   lensPerspective: controlledLensPerspective,
   initialOpenSection = "grade",
@@ -260,6 +274,7 @@ export function PhotoInspector({
   initialColorMatchOpen,
   initialLayerStylesOpen,
   initialMagicWandOpen,
+  initialLiquifyOpen,
   initialCropStraightenOpen,
   initialLensPerspectiveOpen,
   initialLevelsHslOpen,
@@ -273,6 +288,7 @@ export function PhotoInspector({
   onColorMatchWipeChange,
   onLayerStyleChange,
   onMagicWandChange,
+  onLiquifyChange,
   onCropStraightenChange,
   onApplyCropStraighten,
   onLensPerspectiveChange,
@@ -316,6 +332,9 @@ export function PhotoInspector({
   const [magicWandOpen, setMagicWandOpen] = useState(
     initialMagicWandOpen ?? (isAllOpenInitial || normalizedInitialSection === "magicWand"),
   );
+  const [liquifyOpen, setLiquifyOpen] = useState(
+    initialLiquifyOpen ?? (isAllOpenInitial || normalizedInitialSection === "liquify"),
+  );
   const [cropStraightenOpen, setCropStraightenOpen] = useState(
     initialCropStraightenOpen ??
       (isAllOpenInitial || normalizedInitialSection === "cropStraighten"),
@@ -347,6 +366,7 @@ export function PhotoInspector({
   const [colorMatchMounted, setColorMatchMounted] = useState(initialColorMatchOpen !== false);
   const [layerStylesMounted, setLayerStylesMounted] = useState(initialLayerStylesOpen !== false);
   const [magicWandMounted, setMagicWandMounted] = useState(initialMagicWandOpen !== false);
+  const [liquifyMounted, setLiquifyMounted] = useState(initialLiquifyOpen !== false);
   const [cropStraightenMounted, setCropStraightenMounted] = useState(
     initialCropStraightenOpen !== false,
   );
@@ -363,6 +383,7 @@ export function PhotoInspector({
     colorMatch: colorMatchOpen,
     layerStyles: layerStylesOpen,
     magicWand: magicWandOpen,
+    liquify: liquifyOpen,
     cropStraighten: cropStraightenOpen,
     lensPerspective: lensPerspectiveOpen,
     transform: transformOpen,
@@ -379,6 +400,7 @@ export function PhotoInspector({
     colorMatchOpen &&
     layerStylesOpen &&
     magicWandOpen &&
+    liquifyOpen &&
     cropStraightenOpen &&
     lensPerspectiveOpen &&
     transformOpen &&
@@ -432,6 +454,10 @@ export function PhotoInspector({
       setMagicWandOpen(true);
       setMagicWandMounted(true);
     }
+    if (sectionId === "liquify") {
+      setLiquifyOpen(true);
+      setLiquifyMounted(true);
+    }
     if (sectionId === "cropStraighten") {
       setCropStraightenOpen(true);
       setCropStraightenMounted(true);
@@ -468,6 +494,7 @@ export function PhotoInspector({
     setColorMatchOpen(sectionId === "colorMatch");
     setLayerStylesOpen(sectionId === "layerStyles");
     setMagicWandOpen(sectionId === "magicWand");
+    setLiquifyOpen(sectionId === "liquify");
     setCropStraightenOpen(sectionId === "cropStraighten");
     setLensPerspectiveOpen(sectionId === "lensPerspective");
     setTransformOpen(sectionId === "transform");
@@ -487,6 +514,9 @@ export function PhotoInspector({
     }
     if (sectionId === "magicWand") {
       setMagicWandMounted(true);
+    }
+    if (sectionId === "liquify") {
+      setLiquifyMounted(true);
     }
     if (sectionId === "cropStraighten") {
       setCropStraightenMounted(true);
@@ -545,6 +575,7 @@ export function PhotoInspector({
     setColorMatchOpen(true);
     setLayerStylesOpen(true);
     setMagicWandOpen(true);
+    setLiquifyOpen(true);
     setCropStraightenOpen(true);
     setLensPerspectiveOpen(true);
     setTransformOpen(true);
@@ -557,6 +588,7 @@ export function PhotoInspector({
     setColorMatchMounted(true);
     setLayerStylesMounted(true);
     setMagicWandMounted(true);
+    setLiquifyMounted(true);
     setCropStraightenMounted(true);
     setLensPerspectiveMounted(true);
     setFiltersMounted(true);
@@ -873,6 +905,7 @@ export function PhotoInspector({
         setLutOpen(false);
         setColorMatchOpen(false);
         setLayerStylesOpen(false);
+        setLiquifyOpen(false);
         setCropStraightenOpen(false);
         setLensPerspectiveOpen(false);
         setTransformOpen(false);
@@ -903,6 +936,32 @@ export function PhotoInspector({
     onMagicWandChange?.(resetConfig);
   };
 
+  const activeLiquify = useMemo(
+    () =>
+      controlledLiquify ??
+      resolveLayerLiquify(proState, selectedLayer?.id ?? null, project?.id ?? null),
+    [controlledLiquify, proState, selectedLayer?.id, project?.id],
+  );
+  const liquifyModified = hasActiveLiquify(activeLiquify);
+
+  const handleLiquifyChange = (next: LiquifyConfig) => {
+    const targetLayerId = selectedLayer?.id;
+    if (!targetLayerId) return;
+    if (!controlledLiquify) {
+      photoProActions.setLayerLiquify(targetLayerId, next, project?.id ?? null);
+    }
+    onLiquifyChange?.(targetLayerId, next);
+  };
+
+  const handleResetLiquify = () => {
+    const targetLayerId = selectedLayer?.id;
+    if (!targetLayerId) return;
+    const resetConfig = controlledLiquify
+      ? resetLiquifyConfig()
+      : photoProActions.resetLayerLiquify(targetLayerId, project?.id ?? null);
+    onLiquifyChange?.(targetLayerId, resetConfig ?? createDefaultLiquifyConfig());
+  };
+
   const handleToggleMagicWandSeedPick = () => {
     if (!project || layers.length === 0) return;
     photoProActions.toggleMagicWandSeedPickActive();
@@ -914,6 +973,7 @@ export function PhotoInspector({
     colorMatch: colorMatchModified,
     layerStyles: layerStylesModified,
     magicWand: magicWandModified,
+    liquify: liquifyModified,
     cropStraighten: cropStraightenModified || Boolean(project?.crop),
     lensPerspective: lensPerspectiveModified,
     transform: Boolean(selectedLayer?.effects?.some((fx) => fx.enabled)),
@@ -929,6 +989,7 @@ export function PhotoInspector({
   const colorMatchVisible = isSectionVisible("colorMatch");
   const layerStylesVisible = isSectionVisible("layerStyles");
   const magicWandVisible = isSectionVisible("magicWand");
+  const liquifyVisible = isSectionVisible("liquify");
   const cropStraightenVisible = isSectionVisible("cropStraighten");
   const lensPerspectiveVisible = isSectionVisible("lensPerspective");
   const transformVisible = isSectionVisible("transform");
@@ -1513,6 +1574,71 @@ export function PhotoInspector({
               onToggleCanvasSeedPick={handleToggleMagicWandSeedPick}
               onChange={handleMagicWandChange}
               onReset={handleResetMagicWand}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Non-Destructive Liquify / Mesh Warp Studio Section */}
+      <div
+        ref={(el) => {
+          sectionRefs.current.liquify = el;
+        }}
+        hidden={!liquifyVisible}
+        data-testid="photo-inspector-liquify-section"
+        data-inspector-section-visible={liquifyVisible ? "true" : "false"}
+        className={
+          liquifyVisible ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]" : "hidden"
+        }
+      >
+        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+          <button
+            type="button"
+            data-testid="photo-liquify-toggle"
+            aria-expanded={liquifyOpen}
+            onClick={() => {
+              setLiquifyOpen((o) => {
+                const next = !o;
+                if (next) setLiquifyMounted(true);
+                return next;
+              });
+            }}
+            className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            {liquifyOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="truncate">ゆがみ補正</span>
+            {(!activeLiquify.enabled || liquifyModified) && (
+              <span
+                data-testid="photo-liquify-badge"
+                className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+              >
+                {!activeLiquify.enabled ? "一時無効" : `${activeLiquify.strokes.length}回`}
+              </span>
+            )}
+            {liquifyModified && (
+              <span
+                aria-hidden="true"
+                data-testid="photo-liquify-modified-dot"
+                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
+          </button>
+        </div>
+        {(liquifyMounted || liquifyOpen) && (
+          <div hidden={!liquifyOpen} className={liquifyOpen ? undefined : "hidden"}>
+            <LiquifyPanel
+              config={activeLiquify}
+              layerName={selectedLayer?.name}
+              sampleRgba={activeMagicWandSample?.rgba}
+              sampleWidth={activeMagicWandSample?.width}
+              sampleHeight={activeMagicWandSample?.height}
+              disabled={!project || !selectedLayer}
+              onChange={handleLiquifyChange}
+              onReset={handleResetLiquify}
             />
           </div>
         )}
