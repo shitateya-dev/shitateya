@@ -1,0 +1,1443 @@
+import { RotateCcw, Sparkles } from "lucide-react";
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import type { HistogramBuckets } from "../../app/studioTypes";
+import { InspectorSlider } from "./InspectorSlider";
+
+// ---------------------------------------------------------------------------
+// Levels (レベル補正) Pure Data & Pixel Evaluation
+// ---------------------------------------------------------------------------
+
+export type LevelsChannelId = "rgb" | "r" | "g" | "b";
+
+export interface LevelsChannelSpec {
+  /** Input black point in [0..253] */
+  inputBlack: number;
+  /** Midtone gamma in [0.1..9.99] (1.0 = neutral, >1 brightens midtones, <1 darkens midtones) */
+  gamma: number;
+  /** Input white point in [2..255] (always >= inputBlack + 2) */
+  inputWhite: number;
+  /** Output black point in [0..255] */
+  outputBlack: number;
+  /** Output white point in [0..255] */
+  outputWhite: number;
+}
+
+export interface LevelsState {
+  rgb: LevelsChannelSpec;
+  r: LevelsChannelSpec;
+  g: LevelsChannelSpec;
+  b: LevelsChannelSpec;
+}
+
+export interface LevelsChannelMeta {
+  readonly id: LevelsChannelId;
+  readonly label: string;
+  readonly strokeHex: string;
+  readonly fillRgba: string;
+}
+
+export const LEVELS_CHANNELS: readonly LevelsChannelMeta[] = [
+  { id: "rgb", label: "RGB", strokeHex: "#e6e8ec", fillRgba: "rgba(210, 214, 224, 0.28)" },
+  { id: "r", label: "R", strokeHex: "#d95b5b", fillRgba: "rgba(217, 91, 91, 0.34)" },
+  { id: "g", label: "G", strokeHex: "#4eb873", fillRgba: "rgba(78, 184, 115, 0.32)" },
+  { id: "b", label: "B", strokeHex: "#4b8df8", fillRgba: "rgba(75, 141, 248, 0.34)" },
+];
+
+const MIN_INPUT_GAP = 2;
+const MIN_GAMMA = 0.1;
+const MAX_GAMMA = 9.99;
+
+function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  return Math.max(min, Math.min(max, value));
+}
+
+function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(1, value));
+}
+
+function roundTo(value: number, digits = 2): number {
+  const safe = Number.isFinite(value) ? value : 0;
+  const factor = 10 ** digits;
+  const rounded = Math.round(safe * factor) / factor;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+export function createDefaultLevelsChannel(): LevelsChannelSpec {
+  return {
+    inputBlack: 0,
+    gamma: 1,
+    inputWhite: 255,
+    outputBlack: 0,
+    outputWhite: 255,
+  };
+}
+
+export function createDefaultLevelsState(): LevelsState {
+  return {
+    rgb: createDefaultLevelsChannel(),
+    r: createDefaultLevelsChannel(),
+    g: createDefaultLevelsChannel(),
+    b: createDefaultLevelsChannel(),
+  };
+}
+
+export function normalizeLevelsChannel(
+  spec: Partial<LevelsChannelSpec> | null | undefined,
+): LevelsChannelSpec {
+  const rawBlack = Math.round(clamp(spec?.inputBlack ?? 0, 0, 255 - MIN_INPUT_GAP));
+  const rawWhite = Math.round(clamp(spec?.inputWhite ?? 255, MIN_INPUT_GAP, 255));
+  const inputBlack = Math.min(rawBlack, rawWhite - MIN_INPUT_GAP);
+  const inputWhite = Math.max(rawWhite, inputBlack + MIN_INPUT_GAP);
+  const gamma = roundTo(clamp(spec?.gamma ?? 1, MIN_GAMMA, MAX_GAMMA), 2);
+  const outputBlack = Math.round(clamp(spec?.outputBlack ?? 0, 0, 255));
+  const outputWhite = Math.round(clamp(spec?.outputWhite ?? 255, 0, 255));
+  return {
+    inputBlack,
+    gamma,
+    inputWhite,
+    outputBlack,
+    outputWhite,
+  };
+}
+
+export function isLevelsChannelNeutral(spec: LevelsChannelSpec): boolean {
+  const n = normalizeLevelsChannel(spec);
+  return (
+    n.inputBlack === 0 &&
+    n.inputWhite === 255 &&
+    Math.abs(n.gamma - 1) < 0.005 &&
+    n.outputBlack === 0 &&
+    n.outputWhite === 255
+  );
+}
+
+export function isLevelsStateNeutral(state: LevelsState): boolean {
+  return (
+    isLevelsChannelNeutral(state.rgb) &&
+    isLevelsChannelNeutral(state.r) &&
+    isLevelsChannelNeutral(state.g) &&
+    isLevelsChannelNeutral(state.b)
+  );
+}
+
+/**
+ * Evaluates a single channel value in [0..1] through Photoshop-compatible Levels math.
+ */
+export function evaluateLevelsChannel(value01: number, spec: LevelsChannelSpec): number {
+  const n = normalizeLevelsChannel(spec);
+  const v = clamp01(value01);
+  const inBlack = n.inputBlack / 255;
+  const inWhite = n.inputWhite / 255;
+  const span = Math.max(1 / 255, inWhite - inBlack);
+  const normalized = clamp01((v - inBlack) / span);
+  const gammaApplied = normalized > 0 ? normalized ** (1 / n.gamma) : 0;
+  const outBlack = n.outputBlack / 255;
+  const outWhite = n.outputWhite / 255;
+  return clamp01(outBlack + gammaApplied * (outWhite - outBlack));
+}
+
+/**
+ * Evaluates an RGB [0..1] pixel through per-channel (R/G/B) levels followed by master RGB levels.
+ */
+export function applyLevelsToRgb(
+  rgb: readonly [number, number, number],
+  state: LevelsState,
+): [number, number, number] {
+  const r = evaluateLevelsChannel(evaluateLevelsChannel(rgb[0], state.r), state.rgb);
+  const g = evaluateLevelsChannel(evaluateLevelsChannel(rgb[1], state.g), state.rgb);
+  const b = evaluateLevelsChannel(evaluateLevelsChannel(rgb[2], state.b), state.rgb);
+  return [r, g, b];
+}
+
+export function buildLevelsLut(state: LevelsState): {
+  r: Uint8Array;
+  g: Uint8Array;
+  b: Uint8Array;
+} {
+  const r = new Uint8Array(256);
+  const g = new Uint8Array(256);
+  const b = new Uint8Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    const v = i / 255;
+    r[i] = Math.round(evaluateLevelsChannel(evaluateLevelsChannel(v, state.r), state.rgb) * 255);
+    g[i] = Math.round(evaluateLevelsChannel(evaluateLevelsChannel(v, state.g), state.rgb) * 255);
+    b[i] = Math.round(evaluateLevelsChannel(evaluateLevelsChannel(v, state.b), state.rgb) * 255);
+  }
+  return { r, g, b };
+}
+
+/**
+ * Maps gamma [0.1..9.99] to normalized handle position [0.05..0.95] between inputBlack and inputWhite.
+ * 0.5 corresponds to neutral gamma 1.0; moving left increases gamma (brighter), right decreases gamma (darker).
+ */
+export function gammaToMidtoneRatio(gamma: number): number {
+  const g = clamp(gamma, MIN_GAMMA, MAX_GAMMA);
+  if (g >= 1) {
+    const t = Math.log10(g) / Math.log10(MAX_GAMMA);
+    return clamp(0.5 - 0.45 * t, 0.05, 0.5);
+  }
+  const t = Math.log10(1 / g) / Math.log10(1 / MIN_GAMMA);
+  return clamp(0.5 + 0.45 * t, 0.5, 0.95);
+}
+
+/**
+ * Inverse of gammaToMidtoneRatio.
+ */
+export function midtoneRatioToGamma(ratio: number): number {
+  const r = clamp(ratio, 0.05, 0.95);
+  if (r <= 0.5) {
+    const t = (0.5 - r) / 0.45;
+    return roundTo(clamp(MAX_GAMMA ** t, 1, MAX_GAMMA), 2);
+  }
+  const t = (r - 0.5) / 0.45;
+  return roundTo(clamp(MIN_GAMMA ** t, MIN_GAMMA, 1), 2);
+}
+
+/**
+ * Computes auto-levels input black/white clip points from a 256-bin histogram.
+ */
+export function computeAutoLevelsChannel(
+  bins: ArrayLike<number>,
+  clipRatio = 0.005,
+): LevelsChannelSpec {
+  const safeClip = clamp(clipRatio, 0, 0.15);
+  let total = 0;
+  for (let i = 0; i < Math.min(256, bins.length); i += 1) {
+    const c = Number(bins[i] ?? 0);
+    if (Number.isFinite(c) && c > 0) total += c;
+  }
+  if (total <= 0) {
+    return createDefaultLevelsChannel();
+  }
+
+  const lowThreshold = total * safeClip;
+  const highThreshold = total * (1 - safeClip);
+  let cumulative = 0;
+  let black = 0;
+  let white = 255;
+  let foundBlack = false;
+
+  for (let i = 0; i < 256; i += 1) {
+    const c = Math.max(0, Number(bins[i] ?? 0));
+    cumulative += c;
+    if (!foundBlack && cumulative > lowThreshold) {
+      black = i;
+      foundBlack = true;
+    }
+    if (cumulative >= highThreshold) {
+      white = i;
+      break;
+    }
+  }
+
+  if (white - black < 4) {
+    return createDefaultLevelsChannel();
+  }
+
+  return normalizeLevelsChannel({
+    inputBlack: black,
+    gamma: 1,
+    inputWhite: white,
+    outputBlack: 0,
+    outputWhite: 255,
+  });
+}
+
+export function computeAutoLevelsFromHistogram(
+  histogram: HistogramBuckets | null | undefined,
+  channel: LevelsChannelId = "rgb",
+  clipRatio = 0.005,
+): LevelsChannelSpec {
+  if (!histogram) return createDefaultLevelsChannel();
+  const bins =
+    channel === "r"
+      ? histogram.r
+      : channel === "g"
+        ? histogram.g
+        : channel === "b"
+          ? histogram.b
+          : histogram.luma;
+  return computeAutoLevelsChannel(bins, clipRatio);
+}
+
+export function applyAutoLevelsToState(
+  state: LevelsState,
+  histogram: HistogramBuckets | null | undefined,
+  channel: LevelsChannelId,
+  clipRatio = 0.005,
+): LevelsState {
+  return {
+    ...state,
+    [channel]: computeAutoLevelsFromHistogram(histogram, channel, clipRatio),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 8-Band HSL / Selective Color Mixer Pure Data & Pixel Evaluation
+// ---------------------------------------------------------------------------
+
+export type HslChromaticBandId =
+  "red" | "orange" | "yellow" | "green" | "aqua" | "blue" | "purple" | "magenta";
+
+export type HslColorBandId = "master" | HslChromaticBandId;
+
+export interface HslAdjustmentValues {
+  /** Hue shift in degrees [-180..+180] */
+  hue: number;
+  /** Saturation shift [-100..+100] */
+  saturation: number;
+  /** Lightness shift [-100..+100] */
+  lightness: number;
+}
+
+export type HslMixerState = Record<HslColorBandId, HslAdjustmentValues>;
+
+export interface HslColorBandMeta {
+  readonly id: HslColorBandId;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly englishLabel: string;
+  readonly centerHueDeg: number | null;
+  readonly swatchHex: string;
+}
+
+export const HSL_CHROMATIC_BANDS: readonly (HslColorBandMeta & {
+  readonly id: HslChromaticBandId;
+  readonly centerHueDeg: number;
+})[] = [
+  {
+    id: "red",
+    label: "レッド",
+    shortLabel: "赤",
+    englishLabel: "Red",
+    centerHueDeg: 0,
+    swatchHex: "#e05555",
+  },
+  {
+    id: "orange",
+    label: "オレンジ",
+    shortLabel: "橙",
+    englishLabel: "Orange",
+    centerHueDeg: 30,
+    swatchHex: "#e88c38",
+  },
+  {
+    id: "yellow",
+    label: "イエロー",
+    shortLabel: "黄",
+    englishLabel: "Yellow",
+    centerHueDeg: 60,
+    swatchHex: "#e0c844",
+  },
+  {
+    id: "green",
+    label: "グリーン",
+    shortLabel: "緑",
+    englishLabel: "Green",
+    centerHueDeg: 120,
+    swatchHex: "#4eb873",
+  },
+  {
+    id: "aqua",
+    label: "アクア",
+    shortLabel: "水",
+    englishLabel: "Aqua",
+    centerHueDeg: 180,
+    swatchHex: "#38adc4",
+  },
+  {
+    id: "blue",
+    label: "ブルー",
+    shortLabel: "青",
+    englishLabel: "Blue",
+    centerHueDeg: 240,
+    swatchHex: "#4b8df8",
+  },
+  {
+    id: "purple",
+    label: "パープル",
+    shortLabel: "紫",
+    englishLabel: "Purple",
+    centerHueDeg: 280,
+    swatchHex: "#9662e8",
+  },
+  {
+    id: "magenta",
+    label: "マゼンタ",
+    shortLabel: "桃",
+    englishLabel: "Magenta",
+    centerHueDeg: 320,
+    swatchHex: "#d958a0",
+  },
+];
+
+export const HSL_COLOR_BANDS: readonly HslColorBandMeta[] = [
+  {
+    id: "master",
+    label: "マスター",
+    shortLabel: "全体",
+    englishLabel: "Master",
+    centerHueDeg: null,
+    swatchHex: "#d8dce6",
+  },
+  ...HSL_CHROMATIC_BANDS,
+];
+
+export const ZERO_HSL_ADJUSTMENT: HslAdjustmentValues = {
+  hue: 0,
+  saturation: 0,
+  lightness: 0,
+};
+
+export function createDefaultHslMixerState(): HslMixerState {
+  return {
+    master: { ...ZERO_HSL_ADJUSTMENT },
+    red: { ...ZERO_HSL_ADJUSTMENT },
+    orange: { ...ZERO_HSL_ADJUSTMENT },
+    yellow: { ...ZERO_HSL_ADJUSTMENT },
+    green: { ...ZERO_HSL_ADJUSTMENT },
+    aqua: { ...ZERO_HSL_ADJUSTMENT },
+    blue: { ...ZERO_HSL_ADJUSTMENT },
+    purple: { ...ZERO_HSL_ADJUSTMENT },
+    magenta: { ...ZERO_HSL_ADJUSTMENT },
+  };
+}
+
+export function normalizeHslAdjustment(
+  values: Partial<HslAdjustmentValues> | null | undefined,
+): HslAdjustmentValues {
+  return {
+    hue: Math.round(clamp(values?.hue ?? 0, -180, 180)),
+    saturation: Math.round(clamp(values?.saturation ?? 0, -100, 100)),
+    lightness: Math.round(clamp(values?.lightness ?? 0, -100, 100)),
+  };
+}
+
+export function isHslBandNeutral(values: HslAdjustmentValues): boolean {
+  return (
+    Math.abs(values.hue) < 0.001 &&
+    Math.abs(values.saturation) < 0.001 &&
+    Math.abs(values.lightness) < 0.001
+  );
+}
+
+export function isHslMixerNeutral(state: HslMixerState): boolean {
+  return HSL_COLOR_BANDS.every((band) => isHslBandNeutral(state[band.id]));
+}
+
+export function updateHslBand(
+  state: HslMixerState,
+  bandId: HslColorBandId,
+  patch: Partial<HslAdjustmentValues>,
+): HslMixerState {
+  return {
+    ...state,
+    [bandId]: normalizeHslAdjustment({
+      ...state[bandId],
+      ...patch,
+    }),
+  };
+}
+
+export function resetHslBand(state: HslMixerState, bandId: HslColorBandId): HslMixerState {
+  return {
+    ...state,
+    [bandId]: { ...ZERO_HSL_ADJUSTMENT },
+  };
+}
+
+/**
+ * Converts RGB in [0..1] to HSL with hue in [0, 360), saturation in [0, 1], lightness in [0, 1].
+ */
+export function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
+  const cr = clamp01(r);
+  const cg = clamp01(g);
+  const cb = clamp01(b);
+  const max = Math.max(cr, cg, cb);
+  const min = Math.min(cr, cg, cb);
+  const delta = max - min;
+  const l = (max + min) / 2;
+
+  if (delta <= 1e-7) {
+    return [0, 0, l];
+  }
+
+  const s = l > 0.5 ? delta / (2 - max - min) : delta / (max + min);
+  let h = 0;
+  if (max === cr) {
+    h = ((cg - cb) / delta + (cg < cb ? 6 : 0)) * 60;
+  } else if (max === cg) {
+    h = ((cb - cr) / delta + 2) * 60;
+  } else {
+    h = ((cr - cg) / delta + 4) * 60;
+  }
+  const wrappedHue = ((h % 360) + 360) % 360;
+  return [wrappedHue, clamp01(s), clamp01(l)];
+}
+
+/**
+ * Converts HSL (hue in degrees, saturation [0..1], lightness [0..1]) back to RGB [0..1].
+ */
+export function hslToRgb(hDeg: number, s: number, l: number): [number, number, number] {
+  const h = (((hDeg % 360) + 360) % 360) / 360;
+  const cs = clamp01(s);
+  const cl = clamp01(l);
+
+  if (cs <= 1e-7) {
+    return [cl, cl, cl];
+  }
+
+  const q = cl < 0.5 ? cl * (1 + cs) : cl + cs - cl * cs;
+  const p = 2 * cl - q;
+
+  const hue2rgb = (tIn: number): number => {
+    let t = tIn;
+    if (t < 0) t += 1;
+    if (t > 1) t -= 1;
+    if (t < 1 / 6) return p + (q - p) * 6 * t;
+    if (t < 1 / 2) return q;
+    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+    return p;
+  };
+
+  return [clamp01(hue2rgb(h + 1 / 3)), clamp01(hue2rgb(h)), clamp01(hue2rgb(h - 1 / 3))];
+}
+
+function smoothstep01(t: number): number {
+  const x = clamp01(t);
+  return x * x * (3 - 2 * x);
+}
+
+/**
+ * Computes a partition-of-unity raised-cosine band weight in [0..1] for any hue in [0..360).
+ * Each band peaks at 1.0 at its center hue and falls cleanly to 0.0 at its immediate neighbor centers.
+ */
+export function computeHslBandWeight(hueDeg: number, bandId: HslChromaticBandId): number {
+  const h = ((hueDeg % 360) + 360) % 360;
+  const idx = HSL_CHROMATIC_BANDS.findIndex((b) => b.id === bandId);
+  if (idx < 0) return 0;
+
+  const count = HSL_CHROMATIC_BANDS.length;
+  const center = HSL_CHROMATIC_BANDS[idx].centerHueDeg;
+  const prevCenter = HSL_CHROMATIC_BANDS[(idx - 1 + count) % count].centerHueDeg;
+  const nextCenter = HSL_CHROMATIC_BANDS[(idx + 1) % count].centerHueDeg;
+
+  const leftSpan = (center - prevCenter + 360) % 360;
+  const rightSpan = (nextCenter - center + 360) % 360;
+
+  // Signed circular offset from center in [-180, 180)
+  let offset = ((h - center + 540) % 360) - 180;
+  if (offset === -180 && center === 0) {
+    offset = 180;
+  }
+
+  if (offset === 0) return 1;
+  if (offset < 0) {
+    const dist = -offset;
+    if (dist >= leftSpan) return 0;
+    return 0.5 * (1 + Math.cos((Math.PI * dist) / leftSpan));
+  }
+  if (offset >= rightSpan) return 0;
+  return 0.5 * (1 + Math.cos((Math.PI * offset) / rightSpan));
+}
+
+/**
+ * Pure pixel evaluator for Master + 8-band selective HSL mixer.
+ */
+export function applyHslMixerToRgb(
+  rgb: readonly [number, number, number],
+  mixer: HslMixerState,
+): [number, number, number] {
+  const r = clamp01(rgb[0]);
+  const g = clamp01(rgb[1]);
+  const b = clamp01(rgb[2]);
+
+  if (isHslMixerNeutral(mixer)) {
+    return [r, g, b];
+  }
+
+  const [h, s, l] = rgbToHsl(r, g, b);
+  const chromaMask = smoothstep01(s / 0.08);
+
+  let deltaHue = mixer.master.hue;
+  let deltaSat = mixer.master.saturation;
+  let deltaLight = mixer.master.lightness;
+
+  if (chromaMask > 0) {
+    for (const band of HSL_CHROMATIC_BANDS) {
+      const adj = mixer[band.id];
+      if (isHslBandNeutral(adj)) continue;
+      const weight = computeHslBandWeight(h, band.id) * chromaMask;
+      if (weight <= 0) continue;
+      deltaHue += adj.hue * weight;
+      deltaSat += adj.saturation * weight;
+      deltaLight += adj.lightness * weight;
+    }
+  }
+
+  const nextH = (((h + deltaHue) % 360) + 360) % 360;
+
+  const satFactor = clamp(deltaSat / 100, -1, 1);
+  const nextS = satFactor >= 0 ? s + (1 - s) * satFactor : s * (1 + satFactor);
+
+  const lightFactor = clamp(deltaLight / 100, -1, 1);
+  const nextL = lightFactor >= 0 ? l + (1 - l) * lightFactor : l * (1 + lightFactor);
+
+  return hslToRgb(nextH, clamp01(nextS), clamp01(nextL));
+}
+
+// ---------------------------------------------------------------------------
+// Interactive Dark Pro UI Panel Component
+// ---------------------------------------------------------------------------
+
+export type LevelsDragHandle =
+  "input-black" | "gamma" | "input-white" | "output-black" | "output-white";
+
+export interface PhotoLevelsHslPanelProps {
+  levels?: LevelsState;
+  hsl?: HslMixerState;
+  histogram?: HistogramBuckets | null;
+  disabled?: boolean;
+  initialLevelsChannel?: LevelsChannelId;
+  initialHslBand?: HslColorBandId;
+  onLevelsChange?: (next: LevelsState) => void;
+  onHslChange?: (next: HslMixerState) => void;
+}
+
+function buildLevelsHistogramPath(
+  histogram: HistogramBuckets | null | undefined,
+  channel: LevelsChannelId,
+  width = 256,
+  height = 84,
+): string | null {
+  if (!histogram) return null;
+  const bins =
+    channel === "r"
+      ? histogram.r
+      : channel === "g"
+        ? histogram.g
+        : channel === "b"
+          ? histogram.b
+          : histogram.luma;
+  const maxVal = Math.max(1, histogram.maxCount);
+  const parts: string[] = [`M 0 ${height}`];
+  for (let i = 0; i < 256; i += 2) {
+    const x = ((i / 255) * width).toFixed(1);
+    const norm = Math.min(1, (bins[i] ?? 0) / maxVal);
+    const y = (height - norm * (height - 6)).toFixed(1);
+    parts.push(`L ${x} ${y}`);
+  }
+  parts.push(`L ${width} ${height} Z`);
+  return parts.join(" ");
+}
+
+function formatRgbHex(rgb: readonly [number, number, number]): string {
+  const toHex = (v: number) =>
+    Math.round(clamp01(v) * 255)
+      .toString(16)
+      .padStart(2, "0");
+  return `#${toHex(rgb[0])}${toHex(rgb[1])}${toHex(rgb[2])}`;
+}
+
+export function PhotoLevelsHslPanel({
+  levels: controlledLevels,
+  hsl: controlledHsl,
+  histogram = null,
+  disabled = false,
+  initialLevelsChannel = "rgb",
+  initialHslBand = "master",
+  onLevelsChange,
+  onHslChange,
+}: PhotoLevelsHslPanelProps) {
+  const [localLevels, setLocalLevels] = useState<LevelsState>(() => createDefaultLevelsState());
+  const [localHsl, setLocalHsl] = useState<HslMixerState>(() => createDefaultHslMixerState());
+  const [activeLevelsChannel, setActiveLevelsChannel] =
+    useState<LevelsChannelId>(initialLevelsChannel);
+  const [activeHslBand, setActiveHslBand] = useState<HslColorBandId>(initialHslBand);
+
+  const levels = controlledLevels ?? localLevels;
+  const hsl = controlledHsl ?? localHsl;
+
+  const activeChannelSpec = normalizeLevelsChannel(levels[activeLevelsChannel]);
+  const activeChannelMeta =
+    LEVELS_CHANNELS.find((ch) => ch.id === activeLevelsChannel) ?? LEVELS_CHANNELS[0];
+  const activeBandMeta =
+    HSL_COLOR_BANDS.find((band) => band.id === activeHslBand) ?? HSL_COLOR_BANDS[0];
+  const activeBandValues = hsl[activeHslBand];
+
+  const inputTrackRef = useRef<SVGSVGElement>(null);
+  const outputTrackRef = useRef<SVGSVGElement>(null);
+  const draggingHandleRef = useRef<LevelsDragHandle | null>(null);
+
+  const commitLevels = (next: LevelsState) => {
+    if (!controlledLevels) {
+      setLocalLevels(next);
+    }
+    onLevelsChange?.(next);
+  };
+
+  const commitHsl = (next: HslMixerState) => {
+    if (!controlledHsl) {
+      setLocalHsl(next);
+    }
+    onHslChange?.(next);
+  };
+
+  const updateCurrentLevelsChannel = (patch: Partial<LevelsChannelSpec>) => {
+    const nextChannel = normalizeLevelsChannel({
+      ...activeChannelSpec,
+      ...patch,
+    });
+    commitLevels({
+      ...levels,
+      [activeLevelsChannel]: nextChannel,
+    });
+  };
+
+  const histogramPath = useMemo(
+    () => buildLevelsHistogramPath(histogram, activeLevelsChannel, 256, 84),
+    [histogram, activeLevelsChannel],
+  );
+
+  const levelsNeutral = isLevelsStateNeutral(levels);
+  const activeChannelNeutral = isLevelsChannelNeutral(activeChannelSpec);
+  const hslNeutral = isHslMixerNeutral(hsl);
+  const activeBandNeutral = isHslBandNeutral(activeBandValues);
+
+  // Compute interactive SVG marker coordinates in 0..256 viewBox
+  const inputBlackX = activeChannelSpec.inputBlack;
+  const inputWhiteX = activeChannelSpec.inputWhite;
+  const midtoneRatio = gammaToMidtoneRatio(activeChannelSpec.gamma);
+  const gammaX = Number((inputBlackX + (inputWhiteX - inputBlackX) * midtoneRatio).toFixed(2));
+  const outputBlackX = activeChannelSpec.outputBlack;
+  const outputWhiteX = activeChannelSpec.outputWhite;
+
+  const clientXTo255 = (clientX: number, svg: SVGSVGElement | null): number => {
+    if (!svg) return 0;
+    const rect = svg.getBoundingClientRect();
+    const ratio = clamp01((clientX - rect.left) / Math.max(1, rect.width));
+    return ratio * 255;
+  };
+
+  const updateInputHandleFromClientX = (handle: LevelsDragHandle, clientX: number) => {
+    if (disabled) return;
+    const pos = clientXTo255(clientX, inputTrackRef.current);
+    if (handle === "input-black") {
+      updateCurrentLevelsChannel({
+        inputBlack: Math.min(Math.round(pos), activeChannelSpec.inputWhite - MIN_INPUT_GAP),
+      });
+    } else if (handle === "input-white") {
+      updateCurrentLevelsChannel({
+        inputWhite: Math.max(Math.round(pos), activeChannelSpec.inputBlack + MIN_INPUT_GAP),
+      });
+    } else if (handle === "gamma") {
+      const span = Math.max(
+        MIN_INPUT_GAP,
+        activeChannelSpec.inputWhite - activeChannelSpec.inputBlack,
+      );
+      const ratio = clamp((pos - activeChannelSpec.inputBlack) / span, 0.05, 0.95);
+      updateCurrentLevelsChannel({
+        gamma: midtoneRatioToGamma(ratio),
+      });
+    }
+  };
+
+  const updateOutputHandleFromClientX = (handle: LevelsDragHandle, clientX: number) => {
+    if (disabled) return;
+    const pos = Math.round(clientXTo255(clientX, outputTrackRef.current));
+    if (handle === "output-black") {
+      updateCurrentLevelsChannel({ outputBlack: pos });
+    } else if (handle === "output-white") {
+      updateCurrentLevelsChannel({ outputWhite: pos });
+    }
+  };
+
+  const handleInputSvgPointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
+    if (disabled || e.button !== 0) return;
+    const targetHandle = (e.target as Element | null)?.getAttribute(
+      "data-levels-handle",
+    ) as LevelsDragHandle | null;
+    let chosen: LevelsDragHandle;
+    if (
+      targetHandle === "input-black" ||
+      targetHandle === "gamma" ||
+      targetHandle === "input-white"
+    ) {
+      chosen = targetHandle;
+    } else {
+      const pos = clientXTo255(e.clientX, inputTrackRef.current);
+      const dBlack = Math.abs(pos - inputBlackX);
+      const dGamma = Math.abs(pos - gammaX);
+      const dWhite = Math.abs(pos - inputWhiteX);
+      chosen =
+        dBlack <= dGamma && dBlack <= dWhite
+          ? "input-black"
+          : dWhite <= dGamma
+            ? "input-white"
+            : "gamma";
+    }
+    draggingHandleRef.current = chosen;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    updateInputHandleFromClientX(chosen, e.clientX);
+  };
+
+  const handleInputSvgPointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
+    const handle = draggingHandleRef.current;
+    if (!handle || disabled) return;
+    if (handle === "input-black" || handle === "gamma" || handle === "input-white") {
+      updateInputHandleFromClientX(handle, e.clientX);
+    }
+  };
+
+  const handleOutputSvgPointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
+    if (disabled || e.button !== 0) return;
+    const targetHandle = (e.target as Element | null)?.getAttribute(
+      "data-levels-handle",
+    ) as LevelsDragHandle | null;
+    let chosen: LevelsDragHandle;
+    if (targetHandle === "output-black" || targetHandle === "output-white") {
+      chosen = targetHandle;
+    } else {
+      const pos = clientXTo255(e.clientX, outputTrackRef.current);
+      chosen =
+        Math.abs(pos - outputBlackX) <= Math.abs(pos - outputWhiteX)
+          ? "output-black"
+          : "output-white";
+    }
+    draggingHandleRef.current = chosen;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    updateOutputHandleFromClientX(chosen, e.clientX);
+  };
+
+  const handleOutputSvgPointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
+    const handle = draggingHandleRef.current;
+    if (!handle || disabled) return;
+    if (handle === "output-black" || handle === "output-white") {
+      updateOutputHandleFromClientX(handle, e.clientX);
+    }
+  };
+
+  const handleSvgPointerUp = (e: ReactPointerEvent<SVGSVGElement>) => {
+    draggingHandleRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+  };
+
+  const handleLevelsHandleKeyDown = (
+    e: ReactKeyboardEvent<SVGPolygonElement>,
+    handle: LevelsDragHandle,
+  ) => {
+    if (disabled) return;
+    const delta = e.shiftKey ? 10 : 1;
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const dir = e.key === "ArrowRight" ? 1 : -1;
+    if (handle === "input-black") {
+      updateCurrentLevelsChannel({ inputBlack: activeChannelSpec.inputBlack + dir * delta });
+    } else if (handle === "input-white") {
+      updateCurrentLevelsChannel({ inputWhite: activeChannelSpec.inputWhite + dir * delta });
+    } else if (handle === "gamma") {
+      const step = e.shiftKey ? 0.1 : 0.02;
+      updateCurrentLevelsChannel({ gamma: activeChannelSpec.gamma - dir * step });
+    } else if (handle === "output-black") {
+      updateCurrentLevelsChannel({ outputBlack: activeChannelSpec.outputBlack + dir * delta });
+    } else if (handle === "output-white") {
+      updateCurrentLevelsChannel({ outputWhite: activeChannelSpec.outputWhite + dir * delta });
+    }
+  };
+
+  const handleAutoLevels = () => {
+    if (disabled) return;
+    commitLevels(applyAutoLevelsToState(levels, histogram, activeLevelsChannel));
+  };
+
+  const handleResetCurrentLevelsChannel = () => {
+    if (disabled) return;
+    commitLevels({
+      ...levels,
+      [activeLevelsChannel]: createDefaultLevelsChannel(),
+    });
+  };
+
+  const handleResetAllLevels = () => {
+    if (disabled) return;
+    commitLevels(createDefaultLevelsState());
+  };
+
+  // Preview before/after swatch for the active HSL band
+  const previewBaseRgb: [number, number, number] = useMemo(() => {
+    if (activeBandMeta.centerHueDeg === null) {
+      return hslToRgb(24, 0.72, 0.54);
+    }
+    return hslToRgb(activeBandMeta.centerHueDeg, 0.78, 0.52);
+  }, [activeBandMeta.centerHueDeg]);
+
+  const previewAfterHex = useMemo(
+    () => formatRgbHex(applyHslMixerToRgb(previewBaseRgb, hsl)),
+    [previewBaseRgb, hsl],
+  );
+  const previewBeforeHex = useMemo(() => formatRgbHex(previewBaseRgb), [previewBaseRgb]);
+
+  return (
+    <div
+      data-testid="photo-levels-hsl-panel"
+      className={`space-y-3 px-2.5 py-2 ${disabled ? "opacity-55" : ""}`}
+    >
+      {/* =================================================================== */}
+      {/* Section 1: Levels (レベル補正)                                        */}
+      {/* =================================================================== */}
+      <section
+        data-testid="photo-levels-section"
+        aria-label="レベル補正"
+        className="space-y-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 p-2"
+      >
+        <div className="flex items-center justify-between gap-1">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] font-semibold tracking-[0.03em] text-[var(--text-primary)]">
+              レベル補正
+            </span>
+            <span className="text-[9px] text-[var(--text-muted)]">Levels</span>
+          </div>
+
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="levels-auto-btn"
+              onClick={handleAutoLevels}
+              title="ヒストグラムの黒点・白点から自動レベル補正を適用"
+              className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <Sparkles className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
+              <span>自動レベル補正</span>
+            </button>
+            <button
+              type="button"
+              disabled={disabled || levelsNeutral}
+              data-testid="levels-reset-all-btn"
+              onClick={handleResetAllLevels}
+              title="全チャンネルのレベル補正をリセット"
+              aria-label="レベル補正を全リセット"
+              className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <RotateCcw className="h-2.5 w-2.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Channel Selector Tabs [RGB / R / G / B] */}
+        <div className="flex items-center justify-between gap-1">
+          <div
+            role="tablist"
+            aria-label="レベル補正チャンネル"
+            className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5"
+          >
+            {LEVELS_CHANNELS.map((ch) => {
+              const active = activeLevelsChannel === ch.id;
+              const modified = !isLevelsChannelNeutral(levels[ch.id]);
+              return (
+                <button
+                  key={ch.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-levels-channel={ch.id}
+                  onClick={() => setActiveLevelsChannel(ch.id)}
+                  className={`relative flex h-[20px] min-w-[32px] items-center justify-center rounded-[2px] px-1.5 text-[10px] font-semibold transition-colors ${
+                    active
+                      ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <span style={{ color: active ? ch.strokeHex : undefined }}>{ch.label}</span>
+                  {modified && (
+                    <span
+                      aria-hidden="true"
+                      className="ml-0.5 inline-block h-1 w-1 rounded-full"
+                      style={{ backgroundColor: ch.strokeHex }}
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            disabled={disabled || activeChannelNeutral}
+            onClick={handleResetCurrentLevelsChannel}
+            className="text-[9px] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-30"
+          >
+            {activeChannelMeta.label} 初期化
+          </button>
+        </div>
+
+        {/* Histogram Backdrop SVG + Draggable Input Black / Gamma / White Sliders */}
+        <div className="overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#141518] p-1">
+          <svg
+            ref={inputTrackRef}
+            viewBox="0 0 256 104"
+            role="img"
+            aria-label={`レベル補正ヒストグラム (${activeChannelMeta.label} チャンネル)`}
+            data-testid="levels-histogram-svg"
+            onPointerDown={handleInputSvgPointerDown}
+            onPointerMove={handleInputSvgPointerMove}
+            onPointerUp={handleSvgPointerUp}
+            className="block h-[96px] w-full touch-none select-none"
+          >
+            {/* Histogram Frame & Quarter Grid */}
+            <rect
+              x="0"
+              y="0"
+              width="256"
+              height="84"
+              fill="#16181c"
+              stroke="#262a32"
+              strokeWidth="1"
+            />
+            {[64, 128, 192].map((gx) => (
+              <line key={gx} x1={gx} y1={0} x2={gx} y2={84} stroke="#242830" strokeWidth="1" />
+            ))}
+
+            {/* Clipped Shadow / Highlight Mask Regions */}
+            {inputBlackX > 0 && (
+              <rect x={0} y={0} width={inputBlackX} height={84} fill="rgba(10, 12, 16, 0.58)" />
+            )}
+            {inputWhiteX < 255 && (
+              <rect
+                x={inputWhiteX}
+                y={0}
+                width={256 - inputWhiteX}
+                height={84}
+                fill="rgba(235, 240, 250, 0.12)"
+              />
+            )}
+
+            {/* Histogram Area Fill */}
+            {histogramPath ? (
+              <path
+                data-testid="levels-histogram-path"
+                d={histogramPath}
+                fill={activeChannelMeta.fillRgba}
+                stroke={activeChannelMeta.strokeHex}
+                strokeWidth="1"
+              />
+            ) : (
+              <text x="128" y="45" textAnchor="middle" fill="#555c6b" fontSize="9">
+                ヒストグラム待機中
+              </text>
+            )}
+
+            {/* Vertical Guide Lines for Black / Gamma / White */}
+            <line
+              x1={inputBlackX}
+              y1={0}
+              x2={inputBlackX}
+              y2={84}
+              stroke="#7e8696"
+              strokeWidth="1"
+              strokeDasharray="2 2"
+            />
+            <line
+              x1={gammaX}
+              y1={0}
+              x2={gammaX}
+              y2={84}
+              stroke="#4b8df8"
+              strokeWidth="1"
+              strokeDasharray="2 2"
+            />
+            <line
+              x1={inputWhiteX}
+              y1={0}
+              x2={inputWhiteX}
+              y2={84}
+              stroke="#e6e8ec"
+              strokeWidth="1"
+              strokeDasharray="2 2"
+            />
+
+            {/* Slider Track Baseline */}
+            <line x1="0" y1="86" x2="256" y2="86" stroke="#303540" strokeWidth="1.5" />
+
+            {/* Input Black Handle */}
+            <polygon
+              data-levels-handle="input-black"
+              role="slider"
+              tabIndex={disabled ? -1 : 0}
+              aria-label="入力黒点"
+              aria-valuemin={0}
+              aria-valuemax={253}
+              aria-valuenow={activeChannelSpec.inputBlack}
+              points={`${inputBlackX},86 ${inputBlackX - 6},101 ${inputBlackX + 6},101`}
+              fill="#1b1d22"
+              stroke="#c4c9d4"
+              strokeWidth="1.2"
+              onKeyDown={(e) => handleLevelsHandleKeyDown(e, "input-black")}
+              className="cursor-ew-resize outline-none"
+            >
+              <title>{`入力黒点: ${activeChannelSpec.inputBlack}`}</title>
+            </polygon>
+
+            {/* Midtone Gamma Handle */}
+            <polygon
+              data-levels-handle="gamma"
+              role="slider"
+              tabIndex={disabled ? -1 : 0}
+              aria-label="中間調ガンマ"
+              aria-valuemin={0.1}
+              aria-valuemax={9.99}
+              aria-valuenow={activeChannelSpec.gamma}
+              points={`${gammaX},86 ${gammaX - 6},101 ${gammaX + 6},101`}
+              fill="#7c8596"
+              stroke="#e6e8ec"
+              strokeWidth="1.2"
+              onKeyDown={(e) => handleLevelsHandleKeyDown(e, "gamma")}
+              className="cursor-ew-resize outline-none"
+            >
+              <title>{`中間調ガンマ: ${activeChannelSpec.gamma.toFixed(2)}`}</title>
+            </polygon>
+
+            {/* Input White Handle */}
+            <polygon
+              data-levels-handle="input-white"
+              role="slider"
+              tabIndex={disabled ? -1 : 0}
+              aria-label="入力白点"
+              aria-valuemin={2}
+              aria-valuemax={255}
+              aria-valuenow={activeChannelSpec.inputWhite}
+              points={`${inputWhiteX},86 ${inputWhiteX - 6},101 ${inputWhiteX + 6},101`}
+              fill="#f1f3f8"
+              stroke="#2d313a"
+              strokeWidth="1.2"
+              onKeyDown={(e) => handleLevelsHandleKeyDown(e, "input-white")}
+              className="cursor-ew-resize outline-none"
+            >
+              <title>{`入力白点: ${activeChannelSpec.inputWhite}`}</title>
+            </polygon>
+          </svg>
+        </div>
+
+        {/* Input Levels Numeric Readout & Direct Entry */}
+        <div className="grid grid-cols-3 gap-1.5 text-[10px] tabular-nums">
+          <label className="flex flex-col gap-0.5 text-[var(--text-muted)]">
+            <span className="text-[9px]">入力黒点</span>
+            <input
+              type="number"
+              min={0}
+              max={253}
+              step={1}
+              disabled={disabled}
+              aria-label="入力黒点数値"
+              value={activeChannelSpec.inputBlack}
+              onChange={(e) =>
+                updateCurrentLevelsChannel({ inputBlack: Number.parseFloat(e.target.value) })
+              }
+              className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-right text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+            />
+          </label>
+          <label className="flex flex-col gap-0.5 text-[var(--text-muted)]">
+            <span className="text-[9px]">ガンマ</span>
+            <input
+              type="number"
+              min={0.1}
+              max={9.99}
+              step={0.05}
+              disabled={disabled}
+              aria-label="中間調ガンマ数値"
+              value={activeChannelSpec.gamma}
+              onChange={(e) =>
+                updateCurrentLevelsChannel({ gamma: Number.parseFloat(e.target.value) })
+              }
+              className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-right text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+            />
+          </label>
+          <label className="flex flex-col gap-0.5 text-[var(--text-muted)]">
+            <span className="text-[9px]">入力白点</span>
+            <input
+              type="number"
+              min={2}
+              max={255}
+              step={1}
+              disabled={disabled}
+              aria-label="入力白点数値"
+              value={activeChannelSpec.inputWhite}
+              onChange={(e) =>
+                updateCurrentLevelsChannel({ inputWhite: Number.parseFloat(e.target.value) })
+              }
+              className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-right text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+            />
+          </label>
+        </div>
+
+        {/* Output Levels Gradient Bar + Output Black / White Handles */}
+        <div className="space-y-1 pt-0.5">
+          <div className="flex items-center justify-between text-[9px] text-[var(--text-muted)] tabular-nums">
+            <span>出力レベル</span>
+            <span>
+              {activeChannelSpec.outputBlack} 〜 {activeChannelSpec.outputWhite}
+            </span>
+          </div>
+
+          <svg
+            ref={outputTrackRef}
+            viewBox="0 0 256 28"
+            role="img"
+            aria-label="出力レベルレンジ"
+            data-testid="levels-output-svg"
+            onPointerDown={handleOutputSvgPointerDown}
+            onPointerMove={handleOutputSvgPointerMove}
+            onPointerUp={handleSvgPointerUp}
+            className="block h-[26px] w-full touch-none select-none"
+          >
+            <defs>
+              <linearGradient id="st-levels-output-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stopColor="#090a0c" />
+                <stop offset="100%" stopColor="#f3f5f8" />
+              </linearGradient>
+            </defs>
+            <rect
+              x="0"
+              y="2"
+              width="256"
+              height="10"
+              rx="1"
+              fill="url(#st-levels-output-grad)"
+              stroke="#323742"
+              strokeWidth="1"
+            />
+            <polygon
+              data-levels-handle="output-black"
+              role="slider"
+              tabIndex={disabled ? -1 : 0}
+              aria-label="出力黒点"
+              aria-valuemin={0}
+              aria-valuemax={255}
+              aria-valuenow={activeChannelSpec.outputBlack}
+              points={`${outputBlackX},12 ${outputBlackX - 6},26 ${outputBlackX + 6},26`}
+              fill="#1b1d22"
+              stroke="#c4c9d4"
+              strokeWidth="1.2"
+              onKeyDown={(e) => handleLevelsHandleKeyDown(e, "output-black")}
+              className="cursor-ew-resize outline-none"
+            >
+              <title>{`出力黒点: ${activeChannelSpec.outputBlack}`}</title>
+            </polygon>
+            <polygon
+              data-levels-handle="output-white"
+              role="slider"
+              tabIndex={disabled ? -1 : 0}
+              aria-label="出力白点"
+              aria-valuemin={0}
+              aria-valuemax={255}
+              aria-valuenow={activeChannelSpec.outputWhite}
+              points={`${outputWhiteX},12 ${outputWhiteX - 6},26 ${outputWhiteX + 6},26`}
+              fill="#f1f3f8"
+              stroke="#2d313a"
+              strokeWidth="1.2"
+              onKeyDown={(e) => handleLevelsHandleKeyDown(e, "output-white")}
+              className="cursor-ew-resize outline-none"
+            >
+              <title>{`出力白点: ${activeChannelSpec.outputWhite}`}</title>
+            </polygon>
+          </svg>
+
+          <div className="grid grid-cols-2 gap-1.5 text-[10px] tabular-nums">
+            <label className="flex items-center justify-between gap-1 text-[9px] text-[var(--text-muted)]">
+              <span>出力黒</span>
+              <input
+                type="number"
+                min={0}
+                max={255}
+                step={1}
+                disabled={disabled}
+                aria-label="出力黒点数値"
+                value={activeChannelSpec.outputBlack}
+                onChange={(e) =>
+                  updateCurrentLevelsChannel({ outputBlack: Number.parseFloat(e.target.value) })
+                }
+                className="h-[20px] w-14 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-right text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+              />
+            </label>
+            <label className="flex items-center justify-between gap-1 text-[9px] text-[var(--text-muted)]">
+              <span>出力白</span>
+              <input
+                type="number"
+                min={0}
+                max={255}
+                step={1}
+                disabled={disabled}
+                aria-label="出力白点数値"
+                value={activeChannelSpec.outputWhite}
+                onChange={(e) =>
+                  updateCurrentLevelsChannel({ outputWhite: Number.parseFloat(e.target.value) })
+                }
+                className="h-[20px] w-14 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-right text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+              />
+            </label>
+          </div>
+        </div>
+      </section>
+
+      {/* =================================================================== */}
+      {/* Section 2: 8-Band HSL / Selective Color Mixer                       */}
+      {/* =================================================================== */}
+      <section
+        data-testid="photo-hsl-mixer-section"
+        aria-label="HSL カラーミキサー"
+        className="space-y-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 p-2"
+      >
+        <div className="flex items-center justify-between gap-1">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] font-semibold tracking-[0.03em] text-[var(--text-primary)]">
+              HSL / 特定色域ミキサー
+            </span>
+            <span className="text-[9px] text-[var(--text-muted)]">8色帯</span>
+          </div>
+
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={disabled || activeBandNeutral}
+              data-testid="hsl-reset-band-btn"
+              onClick={() => commitHsl(resetHslBand(hsl, activeHslBand))}
+              title={`${activeBandMeta.label}の色相・彩度・輝度をリセット`}
+              className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <span>色帯リセット</span>
+            </button>
+            <button
+              type="button"
+              disabled={disabled || hslNeutral}
+              data-testid="hsl-reset-all-btn"
+              onClick={() => commitHsl(createDefaultHslMixerState())}
+              title="すべての色帯の HSL 調整を初期化"
+              aria-label="HSL をすべてリセット"
+              className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <RotateCcw className="h-2.5 w-2.5" />
+              <span>全リセット</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Master + 8 Color Band Selector Pills */}
+        <div role="tablist" aria-label="HSL 色帯選択" className="flex flex-wrap items-center gap-1">
+          {HSL_COLOR_BANDS.map((band) => {
+            const active = activeHslBand === band.id;
+            const modified = !isHslBandNeutral(hsl[band.id]);
+            const isMaster = band.id === "master";
+            return (
+              <button
+                key={band.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                data-hsl-band={band.id}
+                onClick={() => setActiveHslBand(band.id)}
+                title={`${band.label} (${band.englishLabel})`}
+                className={`relative flex h-[22px] items-center gap-1 rounded-full border px-2 text-[10px] font-medium transition-colors ${
+                  active
+                    ? "border-[var(--accent-focus)] bg-[var(--bg-active)] text-[var(--text-primary)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className="inline-block h-2.5 w-2.5 shrink-0 rounded-full border border-black/35"
+                  style={{
+                    background: isMaster
+                      ? "conic-gradient(#e05555, #e88c38, #e0c844, #4eb873, #38adc4, #4b8df8, #9662e8, #d958a0, #e05555)"
+                      : band.swatchHex,
+                  }}
+                />
+                <span>{band.shortLabel}</span>
+                {modified && (
+                  <span
+                    aria-hidden="true"
+                    data-hsl-modified={band.id}
+                    className="inline-block h-1 w-1 rounded-full bg-[var(--accent-focus)]"
+                  />
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Active Band Header & Before/After Swatch */}
+        <div className="flex items-center justify-between rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[10px]">
+          <div className="flex items-center gap-1.5">
+            <span className="font-semibold text-[var(--text-primary)]">{activeBandMeta.label}</span>
+            <span className="text-[9px] text-[var(--text-muted)]">
+              {activeBandMeta.englishLabel}
+            </span>
+          </div>
+          <div className="flex items-center gap-1 text-[9px] text-[var(--text-muted)]">
+            <span>変化</span>
+            <span
+              data-testid="hsl-preview-before"
+              className="inline-block h-3 w-5 rounded-l-[2px] border border-black/40"
+              style={{ backgroundColor: previewBeforeHex }}
+            />
+            <span
+              data-testid="hsl-preview-after"
+              className="inline-block h-3 w-5 rounded-r-[2px] border border-black/40"
+              style={{ backgroundColor: previewAfterHex }}
+            />
+          </div>
+        </div>
+
+        {/* Hue / Saturation / Lightness Sliders */}
+        <div className="space-y-1">
+          <InspectorSlider
+            label="色相 (Hue)"
+            value={activeBandValues.hue}
+            min={-180}
+            max={180}
+            step={1}
+            defaultValue={0}
+            unit="°"
+            precision={0}
+            bipolar
+            disabled={disabled}
+            onChange={(next) => commitHsl(updateHslBand(hsl, activeHslBand, { hue: next }))}
+          />
+          <InspectorSlider
+            label="彩度 (Saturation)"
+            value={activeBandValues.saturation}
+            min={-100}
+            max={100}
+            step={1}
+            defaultValue={0}
+            precision={0}
+            bipolar
+            disabled={disabled}
+            onChange={(next) => commitHsl(updateHslBand(hsl, activeHslBand, { saturation: next }))}
+          />
+          <InspectorSlider
+            label="輝度 (Lightness)"
+            value={activeBandValues.lightness}
+            min={-100}
+            max={100}
+            step={1}
+            defaultValue={0}
+            precision={0}
+            bipolar
+            disabled={disabled}
+            onChange={(next) => commitHsl(updateHslBand(hsl, activeHslBand, { lightness: next }))}
+          />
+        </div>
+      </section>
+    </div>
+  );
+}
