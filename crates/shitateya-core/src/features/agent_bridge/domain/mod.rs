@@ -4,16 +4,17 @@ pub mod error_hints;
 pub mod mcp_protocol;
 pub mod preflight;
 pub use batch_plan::{
-    execute_atomic_batch, format_batch_step_entry, summarize_step_result, validate_batch_plan,
-    AtomicBatchFailure, AtomicBatchOutcome, AtomicStepResult, BatchOperationPlan,
-    BatchResponseMode, BatchStepSpec, CompactStepSummary, ValidatedBatchPlan, ValidatedBatchStep,
-    MAX_BATCH_STEPS,
+    execute_atomic_batch, format_batch_step_entry, summarize_step_result,
+    validate_batch_edit_envelope, validate_batch_plan, AtomicBatchFailure, AtomicBatchOutcome,
+    AtomicStepResult, BatchOperationPlan, BatchResponseMode, BatchStepSpec, CompactStepSummary,
+    ValidatedBatchPlan, ValidatedBatchStep, MAX_BATCH_STEPS,
 };
 pub use editing_recipes::{
     build_editing_recipes, EditingRecipe, EditingRecipeCategory, RecipeCanvasPreset, RecipeStep,
 };
 pub use error_hints::{
-    format_missing_id_hint, format_out_of_range_hint, levenshtein_distance, suggest_candidates,
+    format_missing_id_hint, format_out_of_range_hint, format_unknown_parameter_hint,
+    levenshtein_distance, suggest_candidates,
 };
 pub use mcp_protocol::{
     build_initialize_response, build_tool_call_error, build_tool_call_error_with_structured,
@@ -27,7 +28,7 @@ pub use preflight::{
 };
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use thiserror::Error;
 
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
@@ -1447,4 +1448,148 @@ fn tool(name: &str, description: &str, input_schema: Value) -> McpToolDescriptor
         description: description.to_string(),
         input_schema,
     }
+}
+
+/// Intentional backwards-compatible wrapper or alias parameter keys accepted by
+/// `headless.rs` in addition to each tool's primary `inputSchema.properties`.
+pub fn extra_accepted_tool_keys(tool_name: &str) -> &'static [&'static str] {
+    match tool_name {
+        "add_text_layer" | "add_shape_layer" => &["spec"],
+        "rename_layer" => &["name"],
+        "set_layer_transform" | "update_clip_transform" => &["transform"],
+        "add_layer_effect" => &["effect", "kind", "width_px", "radius_px"],
+        "update_layer" => &["color_adjust"],
+        "apply_adjustment" | "update_clip_adjustment" | "upsert_adjustment_clip" => &["adjustment"],
+        "apply_crop" => &["crop"],
+        "append_layer_brush_stroke" => &["stroke"],
+        "add_timeline_clip" => &["clip", "audio_gain_db", "fade_in_ms", "fade_out_ms"],
+        "append_media_clips" => &["items"],
+        "set_clip_transition" | "set_styled_transition" => &["transition"],
+        "upsert_clip_keyframe" => &["keyframe"],
+        "add_clip_effect" => &["effect"],
+        "upsert_ducking_rule" => &["rule"],
+        "upsert_subtitle_cue" => &["cue"],
+        "set_audio_split_edit" => &["edit"],
+        "set_clip_speed_ramp" => &["ramp"],
+        "add_timeline_marker" => &["marker"],
+        "apply_preset_to_clip" => &["preset_name"],
+        "detect_audio_beats_to_markers" => &["audio_path"],
+        "save_custom_macro" => &["macro_input"],
+        _ => &[],
+    }
+}
+
+/// Returns all accepted top-level parameter keys for an MCP tool (its declared
+/// `inputSchema.properties` plus any backwards-compatible aliases/wrappers).
+pub fn accepted_tool_keys(descriptor: &McpToolDescriptor) -> Vec<String> {
+    let mut keys: Vec<String> = descriptor
+        .input_schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .map(|props| props.keys().cloned().collect())
+        .unwrap_or_default();
+    for &extra in extra_accepted_tool_keys(&descriptor.name) {
+        if !keys.iter().any(|existing| existing == extra) {
+            keys.push(extra.to_string());
+        }
+    }
+    keys.sort();
+    keys
+}
+
+/// Rejects any unknown or misspelled top-level parameter key on an MCP tool call,
+/// returning a fuzzy "did you mean ...?" suggestion and the accepted parameter list.
+pub fn validate_tool_unknown_keys(
+    descriptor: &McpToolDescriptor,
+    args: &Map<String, Value>,
+) -> Result<(), AgentBridgeError> {
+    let accepted = accepted_tool_keys(descriptor);
+    let mut incoming: Vec<&str> = args.keys().map(String::as_str).collect();
+    incoming.sort_unstable();
+
+    for key in incoming {
+        if !accepted.iter().any(|allowed| allowed == key) {
+            let schema_keys: Vec<&str> = descriptor
+                .input_schema
+                .get("properties")
+                .and_then(Value::as_object)
+                .map(|props| props.keys().map(String::as_str).collect())
+                .unwrap_or_default();
+            return Err(AgentBridgeError::InvalidRequest(
+                format_unknown_parameter_hint(
+                    &format!("tool '{}'", descriptor.name),
+                    key,
+                    &schema_keys,
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn schema_json_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+/// Validates incoming top-level tool arguments against the tool's declared
+/// `inputSchema` (both unknown keys and primitive/composite JSON types) before
+/// any handler logic or state mutation runs.
+pub fn validate_tool_arguments_against_schema(
+    descriptor: &McpToolDescriptor,
+    args: &Map<String, Value>,
+) -> Result<(), AgentBridgeError> {
+    validate_tool_unknown_keys(descriptor, args)?;
+
+    let Some(properties) = descriptor
+        .input_schema
+        .get("properties")
+        .and_then(Value::as_object)
+    else {
+        return Ok(());
+    };
+
+    let mut incoming: Vec<&str> = args.keys().map(String::as_str).collect();
+    incoming.sort_unstable();
+
+    for key in incoming {
+        let Some(value) = args.get(key) else {
+            continue;
+        };
+        if value.is_null() {
+            continue;
+        }
+        let Some(prop_schema) = properties.get(key) else {
+            continue;
+        };
+        let Some(expected_type) = prop_schema.get("type").and_then(Value::as_str) else {
+            continue;
+        };
+        let (ok, expected_label) = match expected_type {
+            "boolean" => (value.is_boolean(), "a boolean (true or false)"),
+            "integer" => (value.as_u64().is_some(), "a non-negative integer"),
+            "number" => (value.as_f64().is_some_and(f64::is_finite), "a number"),
+            "string" => (value.is_string(), "a string"),
+            "array" => (value.is_array(), "an array"),
+            "object" => (
+                value.is_object() || (key == "curve" && value.is_string()),
+                "a JSON object",
+            ),
+            _ => (true, expected_type),
+        };
+        if !ok {
+            return Err(AgentBridgeError::InvalidRequest(format!(
+                "parameter '{key}' must be {expected_label}, got {} {value}",
+                schema_json_type_name(value)
+            )));
+        }
+    }
+
+    Ok(())
 }

@@ -8,11 +8,11 @@ use crate::features::agent_bridge::application::ports::{
 use crate::features::agent_bridge::domain::{
     build_editing_recipes, build_initialize_response, build_tool_call_error,
     build_tool_call_error_with_structured, build_tool_call_success, build_tools_list_response,
-    default_mcp_tools, format_batch_step_entry, format_missing_id_hint, jsonrpc_error,
-    jsonrpc_result, parse_mcp_message, run_preflight, suggest_candidates, validate_batch_plan,
-    AgentBridgeError, AgentBridgeStatus, AgentSyncEvent, BatchOperationPlan, BatchResponseMode,
-    EditingRecipeCategory, FileFingerprint, McpRequestKind, McpToolDescriptor, PreflightProject,
-    PreflightReport,
+    default_mcp_tools, format_batch_step_entry, format_unknown_parameter_hint, jsonrpc_error,
+    jsonrpc_result, parse_mcp_message, run_preflight, suggest_candidates,
+    validate_batch_edit_envelope, validate_batch_plan, AgentBridgeError, AgentBridgeStatus,
+    AgentSyncEvent, BatchOperationPlan, EditingRecipeCategory, FileFingerprint, McpRequestKind,
+    McpToolDescriptor, PreflightProject, PreflightReport,
 };
 
 pub struct AgentBridgeFlows<'a> {
@@ -161,28 +161,52 @@ impl<'a> McpDispatchFlow<'a> {
         let args = arguments.as_object().ok_or_else(|| {
             AgentBridgeError::InvalidRequest("Tool arguments must be a JSON object".to_string())
         })?;
+        const ALLOWED_KEYS: &[&str] = &["category", "recipe_id"];
+        let mut keys: Vec<&str> = args.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        for key in keys {
+            if !ALLOWED_KEYS.contains(&key) {
+                return Err(AgentBridgeError::InvalidRequest(
+                    format_unknown_parameter_hint("tool 'get_editing_recipes'", key, ALLOWED_KEYS),
+                ));
+            }
+        }
         let mut recipes = build_editing_recipes();
 
-        if let Some(category_raw) = args.get("category").and_then(Value::as_str) {
-            let trimmed = category_raw.trim();
-            if !trimmed.is_empty() {
-                let category = EditingRecipeCategory::parse_key(trimmed).ok_or_else(|| {
+        if let Some(category_val) = args.get("category") {
+            if !category_val.is_null() {
+                let category_raw = category_val.as_str().ok_or_else(|| {
                     AgentBridgeError::InvalidRequest(format!(
-                        "Invalid recipe category '{trimmed}'; expected photo, timeline, audio, or subtitle"
+                        "parameter 'category' must be a string, got {category_val}"
                     ))
                 })?;
-                recipes.retain(|recipe| recipe.category == category);
+                let trimmed = category_raw.trim();
+                if !trimmed.is_empty() {
+                    let category = EditingRecipeCategory::parse_key(trimmed).ok_or_else(|| {
+                        AgentBridgeError::InvalidRequest(format!(
+                            "Invalid recipe category '{trimmed}'; expected photo, timeline, audio, or subtitle"
+                        ))
+                    })?;
+                    recipes.retain(|recipe| recipe.category == category);
+                }
             }
         }
 
-        if let Some(recipe_id_raw) = args.get("recipe_id").and_then(Value::as_str) {
-            let trimmed = recipe_id_raw.trim();
-            if !trimmed.is_empty() {
-                recipes.retain(|recipe| recipe.id == trimmed);
-                if recipes.is_empty() {
-                    return Err(AgentBridgeError::InvalidRequest(format!(
-                        "Unknown editing recipe_id '{trimmed}'"
-                    )));
+        if let Some(recipe_id_val) = args.get("recipe_id") {
+            if !recipe_id_val.is_null() {
+                let recipe_id_raw = recipe_id_val.as_str().ok_or_else(|| {
+                    AgentBridgeError::InvalidRequest(format!(
+                        "parameter 'recipe_id' must be a string, got {recipe_id_val}"
+                    ))
+                })?;
+                let trimmed = recipe_id_raw.trim();
+                if !trimmed.is_empty() {
+                    recipes.retain(|recipe| recipe.id == trimmed);
+                    if recipes.is_empty() {
+                        return Err(AgentBridgeError::InvalidRequest(format!(
+                            "Unknown editing recipe_id '{trimmed}'"
+                        )));
+                    }
                 }
             }
         }
@@ -194,17 +218,7 @@ impl<'a> McpDispatchFlow<'a> {
     }
 
     fn execute_batch_edit(&self, arguments: &Value) -> Result<Value, AgentBridgeError> {
-        let response_mode = match arguments.get("response_mode").and_then(Value::as_str) {
-            Some(raw) => BatchResponseMode::parse_key(raw).ok_or_else(|| {
-                AgentBridgeError::InvalidRequest(format_missing_id_hint(
-                    "response_mode",
-                    raw,
-                    &["full", "compact"],
-                    2,
-                ))
-            })?,
-            None => BatchResponseMode::Full,
-        };
+        let response_mode = validate_batch_edit_envelope(arguments)?;
 
         let plan: BatchOperationPlan =
             serde_json::from_value(arguments.clone()).map_err(|err| {

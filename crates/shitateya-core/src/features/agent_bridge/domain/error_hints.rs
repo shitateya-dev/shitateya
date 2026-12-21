@@ -224,3 +224,41 @@ pub fn format_out_of_range_hint(
         "パラメータ '{field_name}' の値 {actual_str}{unit_suffix} は許容範囲外です。許容範囲: [{low_str}, {high_str}]{unit_suffix}（推奨補正値: {clamped_str}{unit_suffix}）"
     )
 }
+
+/// Formats an actionable error message when an unknown or misspelled parameter key
+/// is passed to an MCP tool or nested parameter object, attaching fuzzy suggestions
+/// and the sorted list of accepted keys.
+pub fn format_unknown_parameter_hint<S: AsRef<str>>(
+    context: &str,
+    unknown_key: &str,
+    accepted_keys: &[S],
+) -> String {
+    let mut sorted: Vec<String> = Vec::with_capacity(accepted_keys.len());
+    let mut seen = HashSet::with_capacity(accepted_keys.len());
+    for key in accepted_keys {
+        let trimmed = key.as_ref().trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            sorted.push(trimmed.to_string());
+        }
+    }
+    sorted.sort();
+
+    if sorted.is_empty() {
+        return format!(
+            "Unknown parameter '{unknown_key}' for {context} (this object accepts no parameters)"
+        );
+    }
+
+    let suggestions = suggest_candidates(unknown_key, &sorted, 3);
+    let accepted_list = sorted.join(", ");
+    if suggestions.is_empty() {
+        format!(
+            "Unknown parameter '{unknown_key}' for {context} (accepted parameters: [{accepted_list}])"
+        )
+    } else {
+        format!(
+            "Unknown parameter '{unknown_key}' for {context}; did you mean: {}? (accepted parameters: [{accepted_list}])",
+            suggestions.join(", ")
+        )
+    }
+}

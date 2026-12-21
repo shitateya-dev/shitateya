@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 use serde_json::{json, Map, Value};
@@ -15,9 +15,10 @@ use shitateya_core::app::{
 use shitateya_core::features::agent_bridge::application::flows::McpDispatchFlow;
 use shitateya_core::features::agent_bridge::application::ports::McpToolExecutorPort;
 use shitateya_core::features::agent_bridge::domain::{
-    build_editing_recipes, format_batch_step_entry, format_missing_id_hint,
-    format_out_of_range_hint, validate_batch_plan, AgentBridgeError, BatchOperationPlan,
-    BatchResponseMode, EditingRecipeCategory, FileFingerprint,
+    build_editing_recipes, default_mcp_tools, format_batch_step_entry, format_missing_id_hint,
+    format_out_of_range_hint, format_unknown_parameter_hint, validate_batch_edit_envelope,
+    validate_batch_plan, validate_tool_arguments_against_schema, AgentBridgeError,
+    BatchOperationPlan, EditingRecipeCategory, FileFingerprint, McpToolDescriptor,
 };
 use shitateya_core::features::presets::application::flows::PresetSearchQuery;
 use shitateya_core::features::presets::domain::{
@@ -26,11 +27,13 @@ use shitateya_core::features::presets::domain::{
     PresetTuningOverrides,
 };
 use shitateya_core::features::project::application::flows::{LayerPatch, ProjectSnapshot};
+use shitateya_core::features::project::domain::asset_links::{AssetMove, AssetRelinkRequest};
 use shitateya_core::features::project::domain::{
     normalize_project_save_path, BlendMode, BrushStrokeMode, CanvasSelection, CanvasSpec,
-    ColorAdjustment, ColorWheelOffset, ColorWheelsSpec, CropRect, CurveControlPoint,
-    LayerBrushStroke, LayerEffectEntry, LayerEffectKind, LayerKind, LayerTransform, ProjectError,
-    ProjectToneCurve, SelectionShape, ShapeKind, ShapeLayerSpec, TextAlign, TextLayerSpec,
+    ColorAdjustment, ColorWheelOffset, ColorWheelsSpec, CropRect, CurveControlPoint, HslAdjustment,
+    HslBandAdjustment, LayerBrushStroke, LayerEffectEntry, LayerEffectKind, LayerKind,
+    LayerTransform, LevelsAdjustment, LevelsChannel, ProjectError, ProjectToneCurve,
+    SelectionShape, ShapeKind, ShapeLayerSpec, TextAlign, TextLayerSpec,
 };
 use shitateya_core::features::render::domain::ImageExportFormat;
 use shitateya_core::features::timeline::application::flows::TrackStatePatch;
@@ -340,6 +343,7 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
         let args = arguments.as_object().ok_or_else(|| {
             AgentBridgeError::InvalidRequest("Tool arguments must be a JSON object".to_string())
         })?;
+        validate_known_tool_arguments(tool_name, args)?;
 
         match tool_name {
             "get_editing_recipes" => return self.tool_get_editing_recipes(args),
@@ -445,14 +449,14 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let name = optional_str(args, "name")
+        let name = opt_str(args, "name")?
             .unwrap_or("Untitled Project")
             .to_string();
         let canvas = CanvasSpec {
-            width: optional_u32(args, "width").unwrap_or(1920),
-            height: optional_u32(args, "height").unwrap_or(1080),
-            fps: optional_u32(args, "fps").unwrap_or(30),
-            background_hex: optional_str(args, "background_hex")
+            width: opt_u32(args, "width")?.unwrap_or(1920),
+            height: opt_u32(args, "height")?.unwrap_or(1080),
+            fps: opt_u32(args, "fps")?.unwrap_or(30),
+            background_hex: opt_str(args, "background_hex")?
                 .unwrap_or("#18191c")
                 .to_string(),
         };
@@ -514,19 +518,8 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
+        let paths = req_string_vec(args, "paths")?;
         let project_id = self.ensure_loaded(project_path)?;
-        let paths: Vec<String> = args
-            .get("paths")
-            .and_then(Value::as_array)
-            .ok_or_else(|| {
-                AgentBridgeError::InvalidRequest(
-                    "Missing required string array 'paths'".to_string(),
-                )
-            })?
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_string)
-            .collect();
         let (_, added) = self
             .app
             .add_media_assets(&project_id, &paths, &self.source)
@@ -558,9 +551,8 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let name = required_str(args, "name")?.to_string();
-        let kind = match optional_str(args, "kind").unwrap_or("image") {
+        let kind = match opt_str(args, "kind")?.unwrap_or("image") {
             "image" => LayerKind::Image,
             "adjustment" => LayerKind::Adjustment,
             "text" => LayerKind::Text,
@@ -571,7 +563,8 @@ impl ShitateyaMcpExecutor<'_> {
                 )));
             }
         };
-        let source_path = optional_str(args, "source_path").map(str::to_string);
+        let source_path = opt_str(args, "source_path")?.map(str::to_string);
+        let project_id = self.ensure_loaded(project_path)?;
         let updated = self
             .app
             .add_layer(&project_id, name, kind, source_path, &self.source)
@@ -595,29 +588,45 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let name = required_str(args, "name")?.to_string();
-        let spec_map = args.get("spec").and_then(Value::as_object).unwrap_or(args);
+        let nested_spec = opt_object(args, "spec")?;
+        if let Some(obj) = nested_spec {
+            validate_object_keys(
+                "parameter 'spec'",
+                obj,
+                &[
+                    "align",
+                    "color_hex",
+                    "font_family",
+                    "font_size",
+                    "line_height",
+                    "outline_color_hex",
+                    "outline_width",
+                    "text",
+                ],
+            )?;
+        }
+        let spec_map = nested_spec.unwrap_or(args);
         let defaults = TextLayerSpec::default();
-        let align = match optional_str(spec_map, "align") {
+        let align = match opt_str(spec_map, "align")? {
             Some(key) => parse_text_align(key)?,
             None => defaults.align,
         };
         let spec = TextLayerSpec {
             text: required_str(spec_map, "text")?.to_string(),
-            font_family: optional_str(spec_map, "font_family")
+            font_family: opt_str(spec_map, "font_family")?
                 .map(str::to_string)
                 .unwrap_or(defaults.font_family),
-            font_size: optional_f64(spec_map, "font_size").unwrap_or(defaults.font_size),
-            color_hex: optional_str(spec_map, "color_hex")
+            font_size: opt_f64(spec_map, "font_size")?.unwrap_or(defaults.font_size),
+            color_hex: opt_str(spec_map, "color_hex")?
                 .map(str::to_string)
                 .unwrap_or(defaults.color_hex),
             align,
-            line_height: optional_f64(spec_map, "line_height").unwrap_or(defaults.line_height),
-            outline_color_hex: optional_str(spec_map, "outline_color_hex").map(str::to_string),
-            outline_width: optional_f64(spec_map, "outline_width")
-                .unwrap_or(defaults.outline_width),
+            line_height: opt_f64(spec_map, "line_height")?.unwrap_or(defaults.line_height),
+            outline_color_hex: opt_str(spec_map, "outline_color_hex")?.map(str::to_string),
+            outline_width: opt_f64(spec_map, "outline_width")?.unwrap_or(defaults.outline_width),
         };
+        let project_id = self.ensure_loaded(project_path)?;
         let updated = self
             .app
             .add_text_layer(&project_id, name, spec, &self.source)
@@ -641,17 +650,30 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let name = required_str(args, "name")?.to_string();
-        let spec_map = args.get("spec").and_then(Value::as_object).unwrap_or(args);
-        let kind = match optional_str(spec_map, "kind") {
+        let nested_spec = opt_object(args, "spec")?;
+        if let Some(obj) = nested_spec {
+            validate_object_keys(
+                "parameter 'spec'",
+                obj,
+                &[
+                    "corner_radius",
+                    "fill_hex",
+                    "kind",
+                    "stroke_hex",
+                    "stroke_width",
+                ],
+            )?;
+        }
+        let spec_map = nested_spec.unwrap_or(args);
+        let kind = match opt_str(spec_map, "kind")? {
             Some(key) => parse_shape_kind(key)?,
             None => ShapeKind::Rectangle,
         };
         let explicit_fill = spec_map.contains_key("fill_hex");
-        let stroke_hex = optional_str(spec_map, "stroke_hex").map(str::to_string);
+        let stroke_hex = opt_str(spec_map, "stroke_hex")?.map(str::to_string);
         let fill_hex = if explicit_fill {
-            optional_str(spec_map, "fill_hex").map(str::to_string)
+            opt_str(spec_map, "fill_hex")?.map(str::to_string)
         } else if stroke_hex.is_some() {
             None
         } else {
@@ -661,9 +683,10 @@ impl ShitateyaMcpExecutor<'_> {
             kind,
             fill_hex,
             stroke_hex,
-            stroke_width: optional_f64(spec_map, "stroke_width").unwrap_or(0.0),
-            corner_radius: optional_f64(spec_map, "corner_radius").unwrap_or(0.0),
+            stroke_width: opt_f64(spec_map, "stroke_width")?.unwrap_or(0.0),
+            corner_radius: opt_f64(spec_map, "corner_radius")?.unwrap_or(0.0),
         };
+        let project_id = self.ensure_loaded(project_path)?;
         let updated = self
             .app
             .add_shape_layer(&project_id, name, spec, &self.source)
@@ -731,19 +754,23 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let layer_id = required_str(args, "layer_id")?;
-        let new_name = optional_str(args, "new_name")
-            .or_else(|| optional_str(args, "name"))
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| {
+        let new_name = match opt_str(args, "new_name")? {
+            Some(s) => s,
+            None => opt_str(args, "name")?.ok_or_else(|| {
                 AgentBridgeError::InvalidRequest(
                     "Missing required string argument 'new_name'".to_string(),
                 )
-            })?
-            .to_string();
+            })?,
+        };
+        if new_name.trim().is_empty() {
+            return Err(AgentBridgeError::InvalidRequest(
+                "parameter 'new_name' must be a non-empty string".to_string(),
+            ));
+        }
+        let project_id = self.ensure_loaded(project_path)?;
         self.app
-            .rename_layer(&project_id, layer_id, new_name, &self.source)
+            .rename_layer(&project_id, layer_id, new_name.to_string(), &self.source)
             .map_err(|err| self.map_core_error(&project_id, err))?;
         let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
         Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
@@ -754,13 +781,9 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let layer_id = required_str(args, "layer_id")?;
-        let locked = optional_bool(args, "locked").ok_or_else(|| {
-            AgentBridgeError::InvalidRequest(
-                "Missing required boolean argument 'locked'".to_string(),
-            )
-        })?;
+        let locked = required_bool(args, "locked")?;
+        let project_id = self.ensure_loaded(project_path)?;
         self.app
             .set_layer_locked(&project_id, layer_id, locked, &self.source)
             .map_err(|err| self.map_core_error(&project_id, err))?;
@@ -773,8 +796,10 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let layer_id = required_str(args, "layer_id")?;
+        let nested_transform = opt_object(args, "transform")?;
+        let source_map = nested_transform.unwrap_or(args);
+        let project_id = self.ensure_loaded(project_path)?;
         let current = self
             .app
             .get_project(&project_id)
@@ -798,11 +823,11 @@ impl ShitateyaMcpExecutor<'_> {
                     3,
                 ))
             })?;
-        let source_map = args
-            .get("transform")
-            .and_then(Value::as_object)
-            .unwrap_or(args);
-        let merged = merge_layer_transform(&existing_layer.transform, source_map);
+        let merged = merge_layer_transform(
+            &existing_layer.transform,
+            source_map,
+            nested_transform.is_some(),
+        )?;
 
         self.app
             .set_layer_transform(&project_id, layer_id, merged, &self.source)
@@ -816,21 +841,64 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let layer_id = required_str(args, "layer_id")?;
-        let entry_map = args
-            .get("effect")
-            .and_then(Value::as_object)
-            .filter(|obj| obj.contains_key("id") || obj.contains_key("effect"))
-            .unwrap_or(args);
+        let outer_effect = opt_object(args, "effect")?;
+        let entry_is_nested =
+            outer_effect.is_some_and(|obj| obj.contains_key("id") || obj.contains_key("effect"));
+        let entry_map = if entry_is_nested {
+            let obj = outer_effect.expect("checked above");
+            validate_object_keys(
+                "parameter 'effect'",
+                obj,
+                &[
+                    "blur_radius",
+                    "color_hex",
+                    "corner_radius",
+                    "effect",
+                    "enabled",
+                    "id",
+                    "kind",
+                    "offset_x",
+                    "offset_y",
+                    "opacity",
+                    "radius",
+                    "radius_px",
+                    "type",
+                    "width",
+                    "width_px",
+                ],
+            )?;
+            obj
+        } else {
+            args
+        };
         let id = required_str(entry_map, "id")?.to_string();
-        let enabled = optional_bool(entry_map, "enabled").unwrap_or(true);
-        let kind_map = entry_map
-            .get("effect")
-            .and_then(Value::as_object)
-            .unwrap_or(entry_map);
+        let enabled = opt_bool(entry_map, "enabled")?.unwrap_or(true);
+        let inner_effect = opt_object(entry_map, "effect")?;
+        if let Some(obj) = inner_effect {
+            validate_object_keys(
+                "parameter 'effect'",
+                obj,
+                &[
+                    "blur_radius",
+                    "color_hex",
+                    "corner_radius",
+                    "kind",
+                    "offset_x",
+                    "offset_y",
+                    "opacity",
+                    "radius",
+                    "radius_px",
+                    "type",
+                    "width",
+                    "width_px",
+                ],
+            )?;
+        }
+        let kind_map = inner_effect.unwrap_or(entry_map);
         let effect = parse_layer_effect_kind(kind_map)?;
 
+        let project_id = self.ensure_loaded(project_path)?;
         self.app
             .add_layer_effect(
                 &project_id,
@@ -920,30 +988,37 @@ impl ShitateyaMcpExecutor<'_> {
                 ))
             })?;
 
-        let blend_mode = match optional_str(args, "blend_mode") {
+        let blend_mode = match opt_str(args, "blend_mode")? {
             Some(key) => Some(parse_blend_mode(key)?),
             None => None,
         };
-        let opacity = optional_f64(args, "opacity");
+        let opacity = opt_f64(args, "opacity")?;
         if let Some(op) = opacity {
             validate_f64_range("opacity", op, 0.0, 1.0, None)?;
         }
-        let adjustment = args
-            .get("adjustment")
-            .or_else(|| args.get("color_adjust"))
-            .and_then(Value::as_object)
-            .map(|adj_obj| merge_color_adjustment(&existing_layer.adjustment, adj_obj));
+        let adj_obj = match opt_object(args, "adjustment")? {
+            Some(obj) => Some(obj),
+            None => opt_object(args, "color_adjust")?,
+        };
+        let adjustment = match adj_obj {
+            Some(obj) => Some(merge_color_adjustment(
+                &existing_layer.adjustment,
+                obj,
+                true,
+            )?),
+            None => None,
+        };
         if let Some(ref adj) = adjustment {
             validate_color_adjustment_args(adj)?;
         }
 
         let patch = LayerPatch {
-            name: optional_str(args, "name").map(str::to_string),
-            visible: optional_bool(args, "visible"),
+            name: opt_str(args, "name")?.map(str::to_string),
+            visible: opt_bool(args, "visible")?,
             opacity,
             blend_mode,
             adjustment,
-            locked: optional_bool(args, "locked"),
+            locked: opt_bool(args, "locked")?,
         };
 
         self.app
@@ -958,16 +1033,18 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
+        let nested_adj = opt_object(args, "adjustment")?;
+        let source_map = nested_adj.unwrap_or(args);
         let project_id = self.ensure_loaded(project_path)?;
         let current = self
             .app
             .get_project(&project_id)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
-        let source_map = args
-            .get("adjustment")
-            .and_then(Value::as_object)
-            .unwrap_or(args);
-        let merged = merge_color_adjustment(&current.document.master_adjustment, source_map);
+        let merged = merge_color_adjustment(
+            &current.document.master_adjustment,
+            source_map,
+            nested_adj.is_some(),
+        )?;
         validate_color_adjustment_args(&merged)?;
 
         self.app
@@ -982,20 +1059,28 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
-        let clear = optional_bool(args, "clear").unwrap_or(false);
+        let clear = opt_bool(args, "clear")?.unwrap_or(false);
         let crop = if clear {
             None
         } else {
-            let source_map = args.get("crop").and_then(Value::as_object).unwrap_or(args);
+            let nested_crop = opt_object(args, "crop")?;
+            if let Some(obj) = nested_crop {
+                validate_object_keys(
+                    "parameter 'crop'",
+                    obj,
+                    &["height", "rotation_deg", "width", "x", "y"],
+                )?;
+            }
+            let source_map = nested_crop.unwrap_or(args);
             Some(CropRect {
-                x: optional_u32(source_map, "x").unwrap_or(0),
-                y: optional_u32(source_map, "y").unwrap_or(0),
+                x: opt_u32(source_map, "x")?.unwrap_or(0),
+                y: opt_u32(source_map, "y")?.unwrap_or(0),
                 width: required_u32(source_map, "width")?,
                 height: required_u32(source_map, "height")?,
-                rotation_deg: optional_f64(source_map, "rotation_deg").unwrap_or(0.0),
+                rotation_deg: opt_f64(source_map, "rotation_deg")?.unwrap_or(0.0),
             })
         };
+        let project_id = self.ensure_loaded(project_path)?;
 
         self.app
             .apply_crop(&project_id, crop, &self.source)
@@ -1042,10 +1127,9 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let track_id = required_str(args, "track_id")?;
         let default_fit_mode = optional_fit_choice(args, "default_fit_mode")?;
-        let volume_db = optional_f64(args, "volume_db");
+        let volume_db = opt_f64(args, "volume_db")?;
         if let Some(db) = volume_db {
             validate_f64_range(
                 "volume_db",
@@ -1056,11 +1140,12 @@ impl ShitateyaMcpExecutor<'_> {
             )?;
         }
         let patch = TrackStatePatch {
-            muted: optional_bool(args, "muted"),
-            solo: optional_bool(args, "solo"),
-            visible: optional_bool(args, "visible"),
+            muted: opt_bool(args, "muted")?,
+            solo: opt_bool(args, "solo")?,
+            visible: opt_bool(args, "visible")?,
             volume_db,
         };
+        let project_id = self.ensure_loaded(project_path)?;
         let changes_state = ["muted", "solo", "visible", "volume_db"]
             .iter()
             .any(|key| args.contains_key(*key));
@@ -1083,30 +1168,53 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let track_id = required_str(args, "track_id")?;
-        let placement_mode = match optional_str(args, "placement_mode") {
+        let placement_mode = match opt_str(args, "placement_mode")? {
             Some(key) => parse_placement_mode(key)?,
             None => ClipPlacementMode::Append,
         };
-        let clip_map = args.get("clip").and_then(Value::as_object).unwrap_or(args);
+        let nested_clip = opt_object(args, "clip")?;
+        if let Some(obj) = nested_clip {
+            validate_object_keys(
+                "parameter 'clip'",
+                obj,
+                &[
+                    "adjustment",
+                    "audio_gain_db",
+                    "duration_ms",
+                    "fade_in_ms",
+                    "fade_out_ms",
+                    "fit_mode",
+                    "id",
+                    "muted",
+                    "name",
+                    "source_in_ms",
+                    "source_path",
+                    "start_ms",
+                    "transform",
+                    "transition_in",
+                    "volume_db",
+                ],
+            )?;
+        }
+        let clip_map = nested_clip.unwrap_or(args);
 
-        let transform = match clip_map.get("transform").and_then(Value::as_object) {
-            Some(obj) => merge_clip_transform(&ClipTransform::default(), obj),
+        let transform = match opt_object(clip_map, "transform")? {
+            Some(obj) => merge_clip_transform(&ClipTransform::default(), obj, true)?,
             None => ClipTransform::default(),
         };
-        let adjustment = match clip_map.get("adjustment").and_then(Value::as_object) {
-            Some(obj) => merge_clip_adjustment(&ClipColorAdjustment::default(), obj),
+        let adjustment = match opt_object(clip_map, "adjustment")? {
+            Some(obj) => merge_clip_adjustment(&ClipColorAdjustment::default(), obj, true)?,
             None => ClipColorAdjustment::default(),
         };
-        let transition_in = match clip_map.get("transition_in").and_then(Value::as_object) {
-            Some(obj) => Some(parse_transition_spec(obj)?),
+        let transition_in = match opt_object(clip_map, "transition_in")? {
+            Some(obj) => Some(parse_transition_spec(obj, true)?),
             None => None,
         };
 
         validate_clip_transform_args(&transform)?;
         validate_clip_adjustment_args(&adjustment)?;
-        let volume_db = optional_f64(clip_map, "volume_db").unwrap_or(0.0);
+        let volume_db = opt_f64(clip_map, "volume_db")?.unwrap_or(0.0);
         validate_f64_range(
             "volume_db",
             volume_db,
@@ -1114,7 +1222,7 @@ impl ShitateyaMcpExecutor<'_> {
             MAX_AUDIO_GAIN_DB,
             Some("dB"),
         )?;
-        let audio_gain_db = optional_f64(clip_map, "audio_gain_db").unwrap_or(0.0);
+        let audio_gain_db = opt_f64(clip_map, "audio_gain_db")?.unwrap_or(0.0);
         validate_f64_range(
             "audio_gain_db",
             audio_gain_db,
@@ -1137,9 +1245,9 @@ impl ShitateyaMcpExecutor<'_> {
             id: required_str(clip_map, "id")?.to_string(),
             name: required_str(clip_map, "name")?.to_string(),
             source_path: required_str(clip_map, "source_path")?.to_string(),
-            start_ms: optional_u32(clip_map, "start_ms").unwrap_or(0),
+            start_ms: opt_u32(clip_map, "start_ms")?.unwrap_or(0),
             duration_ms,
-            source_in_ms: optional_u32(clip_map, "source_in_ms").unwrap_or(0),
+            source_in_ms: opt_u32(clip_map, "source_in_ms")?.unwrap_or(0),
             transform,
             adjustment,
             transition_in,
@@ -1147,12 +1255,13 @@ impl ShitateyaMcpExecutor<'_> {
             effects: Vec::new(),
             volume_db,
             audio_gain_db,
-            fade_in_ms: optional_u32(clip_map, "fade_in_ms").unwrap_or(0),
-            fade_out_ms: optional_u32(clip_map, "fade_out_ms").unwrap_or(0),
-            muted: optional_bool(clip_map, "muted").unwrap_or(false),
+            fade_in_ms: opt_u32(clip_map, "fade_in_ms")?.unwrap_or(0),
+            fade_out_ms: opt_u32(clip_map, "fade_out_ms")?.unwrap_or(0),
+            muted: opt_bool(clip_map, "muted")?.unwrap_or(false),
             fit_mode: optional_fit_choice(clip_map, "fit_mode")?.flatten(),
         };
 
+        let project_id = self.ensure_loaded(project_path)?;
         self.app
             .add_timeline_clip(&project_id, track_id, clip, placement_mode, &self.source)
             .map_err(|err| self.map_core_error(&project_id, err))?;
@@ -1165,49 +1274,54 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
-        let track_id = optional_str(args, "track_id");
-        let placement_mode = match optional_str(args, "placement_mode") {
+        let track_id = opt_str(args, "track_id")?;
+        let placement_mode = match opt_str(args, "placement_mode")? {
             Some(key) => parse_placement_mode(key)?,
             None => ClipPlacementMode::Append,
         };
-        let start_ms = optional_u32(args, "start_ms");
-        let default_image_duration_ms = optional_u32(args, "default_image_duration_ms");
+        let start_ms = opt_u32(args, "start_ms")?;
+        let default_image_duration_ms = opt_u32(args, "default_image_duration_ms")?;
 
         let mut items = Vec::new();
-        if let Some(arr) = args.get("items").and_then(Value::as_array) {
-            for entry in arr {
-                if let Some(obj) = entry.as_object() {
-                    items.push(AppendMediaClipRequest {
-                        asset_id: optional_str(obj, "asset_id").map(str::to_string),
-                        source_path: optional_str(obj, "source_path").map(str::to_string),
-                        name: optional_str(obj, "name").map(str::to_string),
-                        duration_ms: optional_u32(obj, "duration_ms"),
-                    });
-                }
-            }
-        }
-        if let Some(arr) = args.get("asset_ids").and_then(Value::as_array) {
-            for aid in arr.iter().filter_map(Value::as_str) {
+        if let Some(arr) = opt_array(args, "items")? {
+            for (idx, entry) in arr.iter().enumerate() {
+                let obj = entry.as_object().ok_or_else(|| {
+                    AgentBridgeError::InvalidRequest(format!(
+                        "parameter 'items[{idx}]' must be a JSON object, got {} {entry}",
+                        json_type_name(entry)
+                    ))
+                })?;
+                validate_object_keys(
+                    &format!("parameter 'items[{idx}]'"),
+                    obj,
+                    &["asset_id", "duration_ms", "name", "source_path"],
+                )?;
                 items.push(AppendMediaClipRequest {
-                    asset_id: Some(aid.to_string()),
-                    source_path: None,
-                    name: None,
-                    duration_ms: None,
+                    asset_id: opt_str(obj, "asset_id")?.map(str::to_string),
+                    source_path: opt_str(obj, "source_path")?.map(str::to_string),
+                    name: opt_str(obj, "name")?.map(str::to_string),
+                    duration_ms: opt_u32(obj, "duration_ms")?,
                 });
             }
         }
-        if let Some(arr) = args.get("source_paths").and_then(Value::as_array) {
-            for sp in arr.iter().filter_map(Value::as_str) {
-                items.push(AppendMediaClipRequest {
-                    asset_id: None,
-                    source_path: Some(sp.to_string()),
-                    name: None,
-                    duration_ms: None,
-                });
-            }
+        for aid in opt_string_vec(args, "asset_ids")? {
+            items.push(AppendMediaClipRequest {
+                asset_id: Some(aid),
+                source_path: None,
+                name: None,
+                duration_ms: None,
+            });
+        }
+        for sp in opt_string_vec(args, "source_paths")? {
+            items.push(AppendMediaClipRequest {
+                asset_id: None,
+                source_path: Some(sp),
+                name: None,
+                duration_ms: None,
+            });
         }
 
+        let project_id = self.ensure_loaded(project_path)?;
         self.app
             .append_media_clips(
                 &project_id,
@@ -1230,11 +1344,11 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let from_track_id = required_str(args, "from_track_id")?;
         let clip_id = required_str(args, "clip_id")?;
-        let to_track_id = optional_str(args, "to_track_id").unwrap_or(from_track_id);
+        let to_track_id = opt_str(args, "to_track_id")?.unwrap_or(from_track_id);
         let target_start_ms = required_u32(args, "target_start_ms")?;
+        let project_id = self.ensure_loaded(project_path)?;
 
         self.app
             .move_timeline_clip(
@@ -1255,10 +1369,9 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let track_id = required_str(args, "track_id")?;
         let clip_id = required_str(args, "clip_id")?;
-        let duration_ms = optional_u32(args, "duration_ms");
+        let duration_ms = opt_u32(args, "duration_ms")?;
         if duration_ms == Some(0) {
             return Err(AgentBridgeError::InvalidRequest(format_out_of_range_hint(
                 "duration_ms",
@@ -1268,19 +1381,15 @@ impl ShitateyaMcpExecutor<'_> {
                 Some("ms"),
             )));
         }
+        let patch = ClipTrimPatch {
+            start_ms: opt_u32(args, "start_ms")?,
+            duration_ms,
+            source_in_ms: opt_u32(args, "source_in_ms")?,
+        };
+        let project_id = self.ensure_loaded(project_path)?;
 
         self.app
-            .trim_timeline_clip(
-                &project_id,
-                track_id,
-                clip_id,
-                ClipTrimPatch {
-                    start_ms: optional_u32(args, "start_ms"),
-                    duration_ms,
-                    source_in_ms: optional_u32(args, "source_in_ms"),
-                },
-                &self.source,
-            )
+            .trim_timeline_clip(&project_id, track_id, clip_id, patch, &self.source)
             .map_err(|err| self.map_core_error(&project_id, err))?;
         let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
         Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
@@ -1291,11 +1400,11 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let track_id = required_str(args, "track_id")?;
         let clip_id = required_str(args, "clip_id")?;
         let split_at_ms = required_u32(args, "split_at_ms")?;
-        let right_clip_id = optional_str(args, "right_clip_id").map(str::to_string);
+        let right_clip_id = opt_str(args, "right_clip_id")?.map(str::to_string);
+        let project_id = self.ensure_loaded(project_path)?;
 
         let (_, created_right_id) = self
             .app
@@ -1336,19 +1445,21 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let track_id = required_str(args, "track_id")?;
         let clip_id = required_str(args, "clip_id")?;
+        let nested_transform = opt_object(args, "transform")?;
+        let source_map = nested_transform.unwrap_or(args);
+        let project_id = self.ensure_loaded(project_path)?;
         let current_seq = self
             .app
             .get_timeline(&project_id)
             .map_err(|err| self.map_core_error(&project_id, err))?;
         let existing_clip = find_clip(&current_seq, track_id, clip_id)?;
-        let source_map = args
-            .get("transform")
-            .and_then(Value::as_object)
-            .unwrap_or(args);
-        let merged = merge_clip_transform(&existing_clip.transform, source_map);
+        let merged = merge_clip_transform(
+            &existing_clip.transform,
+            source_map,
+            nested_transform.is_some(),
+        )?;
         validate_clip_transform_args(&merged)?;
 
         self.app
@@ -1363,19 +1474,18 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let track_id = required_str(args, "track_id")?;
         let clip_id = required_str(args, "clip_id")?;
+        let nested_adj = opt_object(args, "adjustment")?;
+        let source_map = nested_adj.unwrap_or(args);
+        let project_id = self.ensure_loaded(project_path)?;
         let current_seq = self
             .app
             .get_timeline(&project_id)
             .map_err(|err| self.map_core_error(&project_id, err))?;
         let existing_clip = find_clip(&current_seq, track_id, clip_id)?;
-        let source_map = args
-            .get("adjustment")
-            .and_then(Value::as_object)
-            .unwrap_or(args);
-        let merged = merge_clip_adjustment(&existing_clip.adjustment, source_map);
+        let merged =
+            merge_clip_adjustment(&existing_clip.adjustment, source_map, nested_adj.is_some())?;
         validate_clip_adjustment_args(&merged)?;
 
         self.app
@@ -1390,18 +1500,15 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let track_id = required_str(args, "track_id")?;
         let clip_id = required_str(args, "clip_id")?;
-        let clear = optional_bool(args, "clear").unwrap_or(false);
+        let clear = opt_bool(args, "clear")?.unwrap_or(false);
         let transition = if clear {
             None
         } else {
-            let source_map = args
-                .get("transition")
-                .and_then(Value::as_object)
-                .unwrap_or(args);
-            let spec = parse_transition_spec(source_map)?;
+            let nested_transition = opt_object(args, "transition")?;
+            let source_map = nested_transition.unwrap_or(args);
+            let spec = parse_transition_spec(source_map, nested_transition.is_some())?;
             validate_f64_range(
                 "duration_ms",
                 f64::from(spec.duration_ms),
@@ -1411,6 +1518,7 @@ impl ShitateyaMcpExecutor<'_> {
             )?;
             Some(spec)
         };
+        let project_id = self.ensure_loaded(project_path)?;
 
         self.app
             .set_clip_transition(&project_id, track_id, clip_id, transition, &self.source)
@@ -1424,23 +1532,28 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let track_id = required_str(args, "track_id")?;
         let clip_id = required_str(args, "clip_id")?;
-        let source_map = args
-            .get("keyframe")
-            .and_then(Value::as_object)
-            .unwrap_or(args);
+        let nested_kf = opt_object(args, "keyframe")?;
+        if let Some(obj) = nested_kf {
+            validate_object_keys(
+                "parameter 'keyframe'",
+                obj,
+                &["easing", "id", "property", "time_ms", "value"],
+            )?;
+        }
+        let source_map = nested_kf.unwrap_or(args);
         let keyframe = KeyframeSpec {
             id: required_str(source_map, "id")?.to_string(),
             property: parse_keyframe_property(required_str(source_map, "property")?)?,
             time_ms: required_u32(source_map, "time_ms")?,
             value: required_f64(source_map, "value")?,
-            easing: match optional_str(source_map, "easing") {
+            easing: match opt_str(source_map, "easing")? {
                 Some(key) => parse_easing_kind(key)?,
                 None => EasingKind::Linear,
             },
         };
+        let project_id = self.ensure_loaded(project_path)?;
         self.app
             .upsert_clip_keyframe(&project_id, track_id, clip_id, keyframe, &self.source)
             .map_err(|err| self.map_core_error(&project_id, err))?;
@@ -1469,21 +1582,33 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let track_id = required_str(args, "track_id")?;
         let clip_id = required_str(args, "clip_id")?;
-        let source_map = args
-            .get("effect")
-            .and_then(Value::as_object)
-            .unwrap_or(args);
+        let nested_effect = opt_object(args, "effect")?;
+        if let Some(obj) = nested_effect {
+            validate_object_keys(
+                "parameter 'effect'",
+                obj,
+                &[
+                    "color_hex",
+                    "enabled",
+                    "id",
+                    "intensity",
+                    "kind",
+                    "secondary",
+                ],
+            )?;
+        }
+        let source_map = nested_effect.unwrap_or(args);
         let effect = EffectSpec {
             id: required_str(source_map, "id")?.to_string(),
             kind: parse_effect_kind(required_str(source_map, "kind")?)?,
-            enabled: optional_bool(source_map, "enabled").unwrap_or(true),
+            enabled: opt_bool(source_map, "enabled")?.unwrap_or(true),
             intensity: required_f64(source_map, "intensity")?,
-            color_hex: optional_str(source_map, "color_hex").map(str::to_string),
-            secondary: optional_f64(source_map, "secondary"),
+            color_hex: opt_str(source_map, "color_hex")?.map(str::to_string),
+            secondary: opt_f64(source_map, "secondary")?,
         };
+        let project_id = self.ensure_loaded(project_path)?;
         self.app
             .add_clip_effect(&project_id, track_id, clip_id, effect, &self.source)
             .map_err(|err| self.map_core_error(&project_id, err))?;
@@ -1512,8 +1637,23 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
-        let source_map = args.get("rule").and_then(Value::as_object).unwrap_or(args);
+        let nested_rule = opt_object(args, "rule")?;
+        if let Some(obj) = nested_rule {
+            validate_object_keys(
+                "parameter 'rule'",
+                obj,
+                &[
+                    "attack_ms",
+                    "attenuation_db",
+                    "enabled",
+                    "id",
+                    "release_ms",
+                    "target_track_id",
+                    "trigger_track_id",
+                ],
+            )?;
+        }
+        let source_map = nested_rule.unwrap_or(args);
         let attenuation_db = required_f64(source_map, "attenuation_db")?;
         validate_f64_range("attenuation_db", attenuation_db, -48.0, -1.0, Some("dB"))?;
         let rule = DuckingRule {
@@ -1521,10 +1661,11 @@ impl ShitateyaMcpExecutor<'_> {
             trigger_track_id: required_str(source_map, "trigger_track_id")?.to_string(),
             target_track_id: required_str(source_map, "target_track_id")?.to_string(),
             attenuation_db,
-            attack_ms: optional_u32(source_map, "attack_ms").unwrap_or(80),
-            release_ms: optional_u32(source_map, "release_ms").unwrap_or(350),
-            enabled: optional_bool(source_map, "enabled").unwrap_or(true),
+            attack_ms: opt_u32(source_map, "attack_ms")?.unwrap_or(80),
+            release_ms: opt_u32(source_map, "release_ms")?.unwrap_or(350),
+            enabled: opt_bool(source_map, "enabled")?.unwrap_or(true),
         };
+        let project_id = self.ensure_loaded(project_path)?;
 
         self.app
             .upsert_ducking_rule(&project_id, rule, &self.source)
@@ -1538,8 +1679,8 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let preset = parse_mix_preset(required_str(args, "preset")?)?;
+        let project_id = self.ensure_loaded(project_path)?;
 
         self.app
             .set_audio_mix_preset(&project_id, preset, &self.source)
@@ -1553,10 +1694,17 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
-        let track_id = optional_str(args, "track_id").unwrap_or("sub_1");
-        let source_map = args.get("cue").and_then(Value::as_object).unwrap_or(args);
-        let style = match source_map.get("style").and_then(Value::as_object) {
+        let track_id = opt_str(args, "track_id")?.unwrap_or("sub_1");
+        let nested_cue = opt_object(args, "cue")?;
+        if let Some(obj) = nested_cue {
+            validate_object_keys(
+                "parameter 'cue'",
+                obj,
+                &["end_ms", "id", "start_ms", "style", "text"],
+            )?;
+        }
+        let source_map = nested_cue.unwrap_or(args);
+        let style = match opt_object(source_map, "style")? {
             Some(style_obj) => merge_subtitle_style(&SubtitleStyle::default(), style_obj)?,
             None => SubtitleStyle::default(),
         };
@@ -1567,6 +1715,7 @@ impl ShitateyaMcpExecutor<'_> {
             text: required_str(source_map, "text")?.to_string(),
             style,
         };
+        let project_id = self.ensure_loaded(project_path)?;
 
         self.app
             .upsert_subtitle_cue(&project_id, track_id, cue, &self.source)
@@ -1580,9 +1729,9 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
-        let track_id = optional_str(args, "track_id").unwrap_or("sub_1");
+        let track_id = opt_str(args, "track_id")?.unwrap_or("sub_1");
         let cue_id = required_str(args, "cue_id")?;
+        let project_id = self.ensure_loaded(project_path)?;
         self.app
             .remove_subtitle_cue(&project_id, track_id, cue_id, &self.source)
             .map_err(|err| self.map_core_error(&project_id, err))?;
@@ -1595,10 +1744,10 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
-        let track_id = optional_str(args, "track_id").unwrap_or("sub_1");
+        let track_id = opt_str(args, "track_id")?.unwrap_or("sub_1");
         let raw_srt = required_str(args, "srt")?;
-        let replace_existing = optional_bool(args, "replace_existing").unwrap_or(false);
+        let replace_existing = opt_bool(args, "replace_existing")?.unwrap_or(false);
+        let project_id = self.ensure_loaded(project_path)?;
         self.app
             .import_subtitles_srt(
                 &project_id,
@@ -1617,8 +1766,8 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
+        let track_id = opt_str(args, "track_id")?;
         let project_id = self.ensure_loaded(project_path)?;
-        let track_id = optional_str(args, "track_id");
         let srt = self
             .app
             .export_subtitles_srt(&project_id, track_id)
@@ -1635,10 +1784,10 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let time_ms = required_u32(args, "time_ms")?;
         let output_path = required_str(args, "output_path")?;
-        let max_width = optional_u32(args, "max_width");
+        let max_width = opt_u32(args, "max_width")?;
+        let project_id = self.ensure_loaded(project_path)?;
 
         let frame = self
             .app
@@ -1676,12 +1825,12 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let output_path = required_str(args, "output_path")?;
-        let format = match optional_str(args, "format") {
+        let format = match opt_str(args, "format")? {
             Some(fmt) => parse_image_format(fmt)?,
             None => infer_image_format(output_path),
         };
+        let project_id = self.ensure_loaded(project_path)?;
         let result = self
             .app
             .export_project_image(&project_id, output_path, format)
@@ -1694,8 +1843,8 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let output_path = required_str(args, "output_path")?;
+        let project_id = self.ensure_loaded(project_path)?;
         let result = self
             .app
             .export_project_psd(&project_id, output_path)
@@ -1708,25 +1857,30 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
+        let output_path = required_str(args, "output_path")?.to_string();
+        let width_opt = opt_u32(args, "width")?;
+        let height_opt = opt_u32(args, "height")?;
+        let fps_opt = opt_u32(args, "fps")?;
+        let mix_preset_opt = match opt_str(args, "mix_preset")? {
+            Some(key) => Some(parse_mix_preset(key)?),
+            None => None,
+        };
+        let include_subtitles = opt_bool(args, "include_subtitles")?.unwrap_or(true);
+        let settings = parse_video_encoding_settings(args)?;
+
         let project_id = self.ensure_loaded(project_path)?;
         let timeline = self
             .app
             .get_timeline(&project_id)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
-        let output_path = required_str(args, "output_path")?.to_string();
-        let mix_preset = match optional_str(args, "mix_preset") {
-            Some(key) => parse_mix_preset(key)?,
-            None => timeline.active_mix_preset,
-        };
         let spec = VideoExportSpec {
             output_path,
-            width: optional_u32(args, "width").unwrap_or(timeline.width),
-            height: optional_u32(args, "height").unwrap_or(timeline.height),
-            fps: optional_u32(args, "fps").unwrap_or(timeline.fps),
-            mix_preset,
-            include_subtitles: optional_bool(args, "include_subtitles").unwrap_or(true),
+            width: width_opt.unwrap_or(timeline.width),
+            height: height_opt.unwrap_or(timeline.height),
+            fps: fps_opt.unwrap_or(timeline.fps),
+            mix_preset: mix_preset_opt.unwrap_or(timeline.active_mix_preset),
+            include_subtitles,
         };
-        let settings = parse_video_encoding_settings(args)?;
         let outcome = self
             .app
             .export_video_with_encoding(&project_id, &spec, &settings)
@@ -1740,7 +1894,7 @@ impl ShitateyaMcpExecutor<'_> {
     ) -> Result<Value, AgentBridgeError> {
         let mut recipes = build_editing_recipes();
 
-        if let Some(category_raw) = optional_str(args, "category") {
+        if let Some(category_raw) = opt_str(args, "category")? {
             let trimmed = category_raw.trim();
             if !trimmed.is_empty() {
                 let category = EditingRecipeCategory::parse_key(trimmed).ok_or_else(|| {
@@ -1752,7 +1906,7 @@ impl ShitateyaMcpExecutor<'_> {
             }
         }
 
-        if let Some(recipe_id_raw) = optional_str(args, "recipe_id") {
+        if let Some(recipe_id_raw) = opt_str(args, "recipe_id")? {
             let trimmed = recipe_id_raw.trim();
             if !trimmed.is_empty() {
                 recipes.retain(|recipe| recipe.id == trimmed);
@@ -1771,17 +1925,7 @@ impl ShitateyaMcpExecutor<'_> {
     }
 
     fn tool_batch_edit(&self, arguments: &Value) -> Result<Value, AgentBridgeError> {
-        let response_mode = match arguments.get("response_mode").and_then(Value::as_str) {
-            Some(raw) => BatchResponseMode::parse_key(raw).ok_or_else(|| {
-                AgentBridgeError::InvalidRequest(format_missing_id_hint(
-                    "response_mode",
-                    raw,
-                    &["full", "compact"],
-                    2,
-                ))
-            })?,
-            None => BatchResponseMode::Full,
-        };
+        let response_mode = validate_batch_edit_envelope(arguments)?;
 
         let plan: BatchOperationPlan =
             serde_json::from_value(arguments.clone()).map_err(|err| {
@@ -1908,16 +2052,16 @@ impl ShitateyaMcpExecutor<'_> {
     }
 
     fn tool_list_presets(&self, args: &Map<String, Value>) -> Result<Value, AgentBridgeError> {
-        let category = match optional_str(args, "category") {
+        let category = match opt_str(args, "category")? {
             Some(key) if !key.trim().is_empty() => Some(parse_preset_category(key)?),
             _ => None,
         };
         let query = PresetSearchQuery {
             category,
-            tag: optional_str(args, "tag").map(str::to_string),
-            text: optional_str(args, "text").map(str::to_string),
-            builtin_only: optional_bool(args, "builtin_only").unwrap_or(false),
-            custom_only: optional_bool(args, "custom_only").unwrap_or(false),
+            tag: opt_str(args, "tag")?.map(str::to_string),
+            text: opt_str(args, "text")?.map(str::to_string),
+            builtin_only: opt_bool(args, "builtin_only")?.unwrap_or(false),
+            custom_only: opt_bool(args, "custom_only")?.unwrap_or(false),
         };
         let presets = self
             .app
@@ -1931,16 +2075,37 @@ impl ShitateyaMcpExecutor<'_> {
 
     fn tool_tune_preset(&self, args: &Map<String, Value>) -> Result<Value, AgentBridgeError> {
         let base_preset_id = required_str(args, "base_preset_id")?;
-        let source_map = args
-            .get("overrides")
-            .and_then(Value::as_object)
-            .unwrap_or(args);
+        let nested_overrides = opt_object(args, "overrides")?;
+        if let Some(obj) = nested_overrides {
+            validate_object_keys(
+                "parameter 'overrides'",
+                obj,
+                &[
+                    "append_effects",
+                    "color_grade_override",
+                    "crop_mask_override",
+                    "curve",
+                    "duration_ms",
+                    "effects_override",
+                    "extra_tags",
+                    "keyframes_override",
+                    "new_category",
+                    "new_description",
+                    "new_id",
+                    "new_name",
+                    "parameter_overrides",
+                    "subtitle_style_override",
+                ],
+            )?;
+        }
+        let source_map = nested_overrides.unwrap_or(args);
         let overrides = parse_preset_tuning_overrides(source_map)?;
+        let save = opt_bool(args, "save")?.unwrap_or(false);
         let tuned = self
             .app
             .tune_preset(base_preset_id, &overrides)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
-        let final_preset = if optional_bool(args, "save").unwrap_or(false) {
+        let final_preset = if save {
             self.app
                 .save_custom_preset(tuned)
                 .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?
@@ -1953,11 +2118,30 @@ impl ShitateyaMcpExecutor<'_> {
     }
 
     fn tool_save_custom_macro(&self, args: &Map<String, Value>) -> Result<Value, AgentBridgeError> {
-        let macro_map = args
-            .get("macro_input")
-            .and_then(Value::as_object)
-            .unwrap_or(args);
-        let base_preset_ids = parse_string_vec(args.get("base_preset_ids"))?;
+        let nested_macro = opt_object(args, "macro_input")?;
+        if let Some(obj) = nested_macro {
+            validate_object_keys(
+                "parameter 'macro_input'",
+                obj,
+                &[
+                    "category",
+                    "color_grade",
+                    "crop_mask",
+                    "curve",
+                    "description",
+                    "duration_ms",
+                    "effects",
+                    "id",
+                    "keyframes",
+                    "name",
+                    "parameters",
+                    "subtitle_style",
+                    "tags",
+                ],
+            )?;
+        }
+        let macro_map = nested_macro.unwrap_or(args);
+        let base_preset_ids = opt_string_vec(args, "base_preset_ids")?;
         let macro_input = parse_custom_macro_input(macro_map)?;
         let saved = self
             .app
@@ -1971,7 +2155,7 @@ impl ShitateyaMcpExecutor<'_> {
     fn tool_duplicate_preset(&self, args: &Map<String, Value>) -> Result<Value, AgentBridgeError> {
         let source_id = required_str(args, "source_id")?;
         let new_id = required_str(args, "new_id")?.to_string();
-        let new_name = optional_str(args, "new_name").map(str::to_string);
+        let new_name = opt_str(args, "new_name")?.map(str::to_string);
         let duplicated = self
             .app
             .duplicate_preset(source_id, new_id, new_name)
@@ -2011,8 +2195,8 @@ impl ShitateyaMcpExecutor<'_> {
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
         let raw_json = required_str(args, "raw_json")?;
-        let override_id = optional_str(args, "override_id").map(str::to_string);
-        let overwrite = optional_bool(args, "overwrite").unwrap_or(false);
+        let override_id = opt_str(args, "override_id")?.map(str::to_string);
+        let overwrite = opt_bool(args, "overwrite")?.unwrap_or(false);
         let imported = self
             .app
             .import_preset_json(raw_json, override_id, overwrite)
@@ -2027,30 +2211,53 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
+        let reset = opt_bool(args, "reset")?.unwrap_or(false);
+        let nested_curve = opt_object(args, "tone_curve")?;
+        if let Some(obj) = nested_curve {
+            validate_object_keys(
+                "parameter 'tone_curve'",
+                obj,
+                &["blue", "green", "red", "rgb"],
+            )?;
+        }
+        let source_map = nested_curve.unwrap_or(args);
+        let rgb_pts = source_map
+            .get("rgb")
+            .map(|val| parse_curve_points(val, "rgb"))
+            .transpose()?;
+        let red_pts = source_map
+            .get("red")
+            .map(|val| parse_curve_points(val, "red"))
+            .transpose()?;
+        let green_pts = source_map
+            .get("green")
+            .map(|val| parse_curve_points(val, "green"))
+            .transpose()?;
+        let blue_pts = source_map
+            .get("blue")
+            .map(|val| parse_curve_points(val, "blue"))
+            .transpose()?;
+
         let project_id = self.ensure_loaded(project_path)?;
-        let tone_curve = if optional_bool(args, "reset").unwrap_or(false) {
+        let tone_curve = if reset {
             ProjectToneCurve::default()
         } else {
             let current = self
                 .app
                 .get_project(&project_id)
                 .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
-            let source_map = args
-                .get("tone_curve")
-                .and_then(Value::as_object)
-                .unwrap_or(args);
             let mut merged = current.document.tone_curve;
-            if let Some(val) = source_map.get("rgb") {
-                merged.rgb = parse_curve_points(val, "rgb")?;
+            if let Some(pts) = rgb_pts {
+                merged.rgb = pts;
             }
-            if let Some(val) = source_map.get("red") {
-                merged.red = parse_curve_points(val, "red")?;
+            if let Some(pts) = red_pts {
+                merged.red = pts;
             }
-            if let Some(val) = source_map.get("green") {
-                merged.green = parse_curve_points(val, "green")?;
+            if let Some(pts) = green_pts {
+                merged.green = pts;
             }
-            if let Some(val) = source_map.get("blue") {
-                merged.blue = parse_curve_points(val, "blue")?;
+            if let Some(pts) = blue_pts {
+                merged.blue = pts;
             }
             merged
         };
@@ -2067,30 +2274,36 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
+        let reset = opt_bool(args, "reset")?.unwrap_or(false);
+        let nested_wheels = opt_object(args, "color_wheels")?;
+        if let Some(obj) = nested_wheels {
+            validate_object_keys("parameter 'color_wheels'", obj, &["gain", "gamma", "lift"])?;
+        }
+        let source_map = nested_wheels.unwrap_or(args);
+        let lift_obj = opt_object(source_map, "lift")?;
+        let gamma_obj = opt_object(source_map, "gamma")?;
+        let gain_obj = opt_object(source_map, "gain")?;
+
         let project_id = self.ensure_loaded(project_path)?;
-        let wheels = if optional_bool(args, "reset").unwrap_or(false) {
+        let wheels = if reset {
             ColorWheelsSpec::default()
         } else {
             let current = self
                 .app
                 .get_project(&project_id)
                 .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
-            let source_map = args
-                .get("color_wheels")
-                .and_then(Value::as_object)
-                .unwrap_or(args);
             let base = current.document.color_wheels;
             ColorWheelsSpec {
-                lift: match source_map.get("lift").and_then(Value::as_object) {
-                    Some(obj) => merge_color_wheel_offset(&base.lift, obj),
+                lift: match lift_obj {
+                    Some(obj) => merge_color_wheel_offset(&base.lift, obj, "lift")?,
                     None => base.lift,
                 },
-                gamma: match source_map.get("gamma").and_then(Value::as_object) {
-                    Some(obj) => merge_color_wheel_offset(&base.gamma, obj),
+                gamma: match gamma_obj {
+                    Some(obj) => merge_color_wheel_offset(&base.gamma, obj, "gamma")?,
                     None => base.gamma,
                 },
-                gain: match source_map.get("gain").and_then(Value::as_object) {
-                    Some(obj) => merge_color_wheel_offset(&base.gain, obj),
+                gain: match gain_obj {
+                    Some(obj) => merge_color_wheel_offset(&base.gain, obj, "gain")?,
                     None => base.gain,
                 },
             }
@@ -2108,17 +2321,28 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
-        if optional_bool(args, "clear").unwrap_or(false) {
-            self.app
-                .clear_selection(&project_id, &self.source)
-                .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let clear = opt_bool(args, "clear")?.unwrap_or(false);
+        let selection_opt = if clear {
+            None
         } else {
-            let source_map = args
-                .get("selection")
-                .and_then(Value::as_object)
-                .unwrap_or(args);
-            let shape = match optional_str(source_map, "shape") {
+            let nested_sel = opt_object(args, "selection")?;
+            if let Some(obj) = nested_sel {
+                validate_object_keys(
+                    "parameter 'selection'",
+                    obj,
+                    &[
+                        "feather_px",
+                        "height",
+                        "inverted",
+                        "shape",
+                        "width",
+                        "x",
+                        "y",
+                    ],
+                )?;
+            }
+            let source_map = nested_sel.unwrap_or(args);
+            let shape = match opt_str(source_map, "shape")? {
                 Some("ellipse") => SelectionShape::Ellipse,
                 Some("rectangle") | None => SelectionShape::Rectangle,
                 Some(other) => {
@@ -2127,18 +2351,29 @@ impl ShitateyaMcpExecutor<'_> {
                     )));
                 }
             };
-            let selection = CanvasSelection {
+            Some(CanvasSelection {
                 shape,
-                x: optional_f64(source_map, "x").unwrap_or(0.0),
-                y: optional_f64(source_map, "y").unwrap_or(0.0),
+                x: opt_f64(source_map, "x")?.unwrap_or(0.0),
+                y: opt_f64(source_map, "y")?.unwrap_or(0.0),
                 width: required_f64(source_map, "width")?,
                 height: required_f64(source_map, "height")?,
-                feather_px: optional_f64(source_map, "feather_px").unwrap_or(0.0),
-                inverted: optional_bool(source_map, "inverted").unwrap_or(false),
-            };
-            self.app
-                .set_selection(&project_id, selection, &self.source)
-                .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+                feather_px: opt_f64(source_map, "feather_px")?.unwrap_or(0.0),
+                inverted: opt_bool(source_map, "inverted")?.unwrap_or(false),
+            })
+        };
+
+        let project_id = self.ensure_loaded(project_path)?;
+        match selection_opt {
+            None => {
+                self.app
+                    .clear_selection(&project_id, &self.source)
+                    .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+            }
+            Some(selection) => {
+                self.app
+                    .set_selection(&project_id, selection, &self.source)
+                    .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+            }
         }
 
         let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
@@ -2159,14 +2394,51 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let layer_id = required_str(args, "layer_id")?;
-        let stroke_map = args
-            .get("stroke")
-            .and_then(Value::as_object)
-            .unwrap_or(args);
-        let id = match optional_str(stroke_map, "id").filter(|s| !s.trim().is_empty()) {
-            Some(explicit) => explicit.to_string(),
+        let nested_stroke = opt_object(args, "stroke")?;
+        if let Some(obj) = nested_stroke {
+            validate_object_keys(
+                "parameter 'stroke'",
+                obj,
+                &[
+                    "color_hex",
+                    "hardness",
+                    "id",
+                    "mode",
+                    "opacity",
+                    "points",
+                    "radius_px",
+                ],
+            )?;
+        }
+        let stroke_map = nested_stroke.unwrap_or(args);
+        let explicit_id = opt_str(stroke_map, "id")?
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string);
+        let mode = match opt_str(stroke_map, "mode")?.unwrap_or("paint") {
+            "paint" => BrushStrokeMode::Paint,
+            "mask_hide" => BrushStrokeMode::MaskHide,
+            "mask_reveal" => BrushStrokeMode::MaskReveal,
+            other => {
+                return Err(AgentBridgeError::InvalidRequest(format!(
+                    "Invalid brush stroke mode '{other}'"
+                )));
+            }
+        };
+        let points_val = stroke_map.get("points").ok_or_else(|| {
+            AgentBridgeError::InvalidRequest("Missing required array argument 'points'".to_string())
+        })?;
+        let points = parse_brush_points(points_val)?;
+        let color_hex = opt_str(stroke_map, "color_hex")?
+            .unwrap_or("#ffffff")
+            .to_string();
+        let radius_px = opt_f64(stroke_map, "radius_px")?.unwrap_or(16.0);
+        let hardness = opt_f64(stroke_map, "hardness")?.unwrap_or(0.8);
+        let opacity = opt_f64(stroke_map, "opacity")?.unwrap_or(1.0);
+
+        let project_id = self.ensure_loaded(project_path)?;
+        let id = match explicit_id {
+            Some(explicit) => explicit,
             None => {
                 let current = self
                     .app
@@ -2194,30 +2466,14 @@ impl ShitateyaMcpExecutor<'_> {
                 }
             }
         };
-        let mode = match optional_str(stroke_map, "mode").unwrap_or("paint") {
-            "paint" => BrushStrokeMode::Paint,
-            "mask_hide" => BrushStrokeMode::MaskHide,
-            "mask_reveal" => BrushStrokeMode::MaskReveal,
-            other => {
-                return Err(AgentBridgeError::InvalidRequest(format!(
-                    "Invalid brush stroke mode '{other}'"
-                )));
-            }
-        };
-        let points_val = stroke_map.get("points").ok_or_else(|| {
-            AgentBridgeError::InvalidRequest("Missing required array argument 'points'".to_string())
-        })?;
-        let points = parse_brush_points(points_val)?;
 
         let stroke = LayerBrushStroke {
             id: id.clone(),
             mode,
-            color_hex: optional_str(stroke_map, "color_hex")
-                .unwrap_or("#ffffff")
-                .to_string(),
-            radius_px: optional_f64(stroke_map, "radius_px").unwrap_or(16.0),
-            hardness: optional_f64(stroke_map, "hardness").unwrap_or(0.8),
-            opacity: optional_f64(stroke_map, "opacity").unwrap_or(1.0),
+            color_hex,
+            radius_px,
+            hardness,
+            opacity,
             points,
         };
 
@@ -2296,8 +2552,10 @@ impl ShitateyaMcpExecutor<'_> {
                     3,
                 ))
             })?;
-        let gain_db = optional_f64(args, "gain_db").unwrap_or(existing_track.gain_db);
-        let pan = optional_f64(args, "pan").unwrap_or(existing_track.pan);
+        let gain_db_opt = opt_f64(args, "gain_db")?;
+        let pan_opt = opt_f64(args, "pan")?;
+        let gain_db = gain_db_opt.unwrap_or(existing_track.gain_db);
+        let pan = pan_opt.unwrap_or(existing_track.pan);
         validate_f64_range(
             "gain_db",
             gain_db,
@@ -2319,8 +2577,22 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let clip_id = required_str(args, "clip_id")?;
+        let audio_gain_db_opt = opt_f64(args, "audio_gain_db")?;
+        let fade_in_ms_opt = opt_u32(args, "fade_in_ms")?;
+        let fade_out_ms_opt = opt_u32(args, "fade_out_ms")?;
+        let muted = opt_bool(args, "muted")?;
+        if let Some(gain) = audio_gain_db_opt {
+            validate_f64_range(
+                "audio_gain_db",
+                gain,
+                MIN_AUDIO_GAIN_DB,
+                MAX_AUDIO_GAIN_DB,
+                Some("dB"),
+            )?;
+        }
+
+        let project_id = self.ensure_loaded(project_path)?;
         let current_seq = self
             .app
             .get_timeline(&project_id)
@@ -2343,8 +2615,7 @@ impl ShitateyaMcpExecutor<'_> {
                     3,
                 ))
             })?;
-        let audio_gain_db =
-            optional_f64(args, "audio_gain_db").unwrap_or(existing_clip.audio_gain_db);
+        let audio_gain_db = audio_gain_db_opt.unwrap_or(existing_clip.audio_gain_db);
         validate_f64_range(
             "audio_gain_db",
             audio_gain_db,
@@ -2352,17 +2623,8 @@ impl ShitateyaMcpExecutor<'_> {
             MAX_AUDIO_GAIN_DB,
             Some("dB"),
         )?;
-        let fade_in_ms = optional_u32(args, "fade_in_ms").unwrap_or(existing_clip.fade_in_ms);
-        let fade_out_ms = optional_u32(args, "fade_out_ms").unwrap_or(existing_clip.fade_out_ms);
-        let muted = match args.get("muted") {
-            None | Some(Value::Null) => None,
-            Some(Value::Bool(flag)) => Some(*flag),
-            Some(other) => {
-                return Err(AgentBridgeError::InvalidRequest(format!(
-                    "'muted' must be true or false, got {other}"
-                )));
-            }
-        };
+        let fade_in_ms = fade_in_ms_opt.unwrap_or(existing_clip.fade_in_ms);
+        let fade_out_ms = fade_out_ms_opt.unwrap_or(existing_clip.fade_out_ms);
         let changes_mix = ["audio_gain_db", "fade_in_ms", "fade_out_ms"]
             .iter()
             .any(|key| args.contains_key(*key));
@@ -2394,18 +2656,37 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
-        let src = args
-            .get("adjustment")
-            .and_then(Value::as_object)
-            .unwrap_or(args);
-        let color_adjustment = src
-            .get("color_adjustment")
-            .and_then(Value::as_object)
-            .map_or_else(ClipColorAdjustment::default, |obj| {
-                merge_clip_adjustment(&ClipColorAdjustment::default(), obj)
-            });
-        let transition_style = match optional_str(src, "transition_style") {
+        let nested_adj = opt_object(args, "adjustment")?;
+        if let Some(obj) = nested_adj {
+            validate_object_keys(
+                "parameter 'adjustment'",
+                obj,
+                &[
+                    "color_adjustment",
+                    "duration_ms",
+                    "enabled",
+                    "flash_color_hex",
+                    "flash_intensity",
+                    "gaussian_blur_sigma",
+                    "id",
+                    "light_leak_color_hex",
+                    "light_leak_intensity",
+                    "name",
+                    "rgb_glitch_px",
+                    "start_ms",
+                    "transition_style",
+                    "vignette_intensity",
+                    "zoom",
+                ],
+            )?;
+        }
+        let src = nested_adj.unwrap_or(args);
+        let color_adjustment = match opt_object(src, "color_adjustment")? {
+            Some(obj) => merge_clip_adjustment(&ClipColorAdjustment::default(), obj, true)?,
+            None => ClipColorAdjustment::default(),
+        };
+        validate_clip_adjustment_args(&color_adjustment)?;
+        let transition_style = match opt_str(src, "transition_style")? {
             Some(key) if !key.trim().is_empty() => Some(parse_transition_style(key)?),
             _ => None,
         };
@@ -2414,18 +2695,19 @@ impl ShitateyaMcpExecutor<'_> {
             name: required_str(src, "name")?.to_string(),
             start_ms: required_u32(src, "start_ms")?,
             duration_ms: required_u32(src, "duration_ms")?,
-            enabled: optional_bool(src, "enabled").unwrap_or(true),
+            enabled: opt_bool(src, "enabled")?.unwrap_or(true),
             color_adjustment,
-            zoom: optional_f64(src, "zoom").unwrap_or(1.0),
-            gaussian_blur_sigma: optional_f64(src, "gaussian_blur_sigma").unwrap_or(0.0),
-            light_leak_intensity: optional_f64(src, "light_leak_intensity").unwrap_or(0.0),
-            light_leak_color_hex: optional_str(src, "light_leak_color_hex").map(str::to_string),
-            rgb_glitch_px: optional_f64(src, "rgb_glitch_px").unwrap_or(0.0),
-            vignette_intensity: optional_f64(src, "vignette_intensity").unwrap_or(0.0),
-            flash_intensity: optional_f64(src, "flash_intensity").unwrap_or(0.0),
-            flash_color_hex: optional_str(src, "flash_color_hex").map(str::to_string),
+            zoom: opt_f64(src, "zoom")?.unwrap_or(1.0),
+            gaussian_blur_sigma: opt_f64(src, "gaussian_blur_sigma")?.unwrap_or(0.0),
+            light_leak_intensity: opt_f64(src, "light_leak_intensity")?.unwrap_or(0.0),
+            light_leak_color_hex: opt_str(src, "light_leak_color_hex")?.map(str::to_string),
+            rgb_glitch_px: opt_f64(src, "rgb_glitch_px")?.unwrap_or(0.0),
+            vignette_intensity: opt_f64(src, "vignette_intensity")?.unwrap_or(0.0),
+            flash_intensity: opt_f64(src, "flash_intensity")?.unwrap_or(0.0),
+            flash_color_hex: opt_str(src, "flash_color_hex")?.map(str::to_string),
             transition_style,
         };
+        let project_id = self.ensure_loaded(project_path)?;
         self.app
             .upsert_adjustment_clip(&project_id, adjustment, &self.source)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
@@ -2438,8 +2720,8 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let adjustment_id = required_str(args, "adjustment_id")?;
+        let project_id = self.ensure_loaded(project_path)?;
         self.app
             .remove_adjustment_clip(&project_id, adjustment_id, &self.source)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
@@ -2452,21 +2734,49 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
-        let src = args.get("edit").and_then(Value::as_object).unwrap_or(args);
+        let nested_edit = opt_object(args, "edit")?;
+        if let Some(obj) = nested_edit {
+            validate_object_keys(
+                "parameter 'edit'",
+                obj,
+                &[
+                    "audio_gain_db",
+                    "audio_lead_in_ms",
+                    "audio_source_path",
+                    "audio_trail_out_ms",
+                    "clip_id",
+                    "detached",
+                    "detached_duration_ms",
+                    "detached_start_ms",
+                    "fade_in_ms",
+                    "fade_out_ms",
+                    "muted",
+                ],
+            )?;
+        }
+        let src = nested_edit.unwrap_or(args);
+        let audio_gain_db = opt_f64(src, "audio_gain_db")?.unwrap_or(0.0);
+        validate_f64_range(
+            "audio_gain_db",
+            audio_gain_db,
+            MIN_AUDIO_GAIN_DB,
+            MAX_AUDIO_GAIN_DB,
+            Some("dB"),
+        )?;
         let edit = AudioSplitEdit {
             clip_id: required_str(src, "clip_id")?.to_string(),
-            audio_lead_in_ms: optional_u32(src, "audio_lead_in_ms").unwrap_or(0),
-            audio_trail_out_ms: optional_u32(src, "audio_trail_out_ms").unwrap_or(0),
-            detached: optional_bool(src, "detached").unwrap_or(false),
-            detached_start_ms: optional_u32(src, "detached_start_ms"),
-            detached_duration_ms: optional_u32(src, "detached_duration_ms"),
-            audio_source_path: optional_str(src, "audio_source_path").map(str::to_string),
-            audio_gain_db: optional_f64(src, "audio_gain_db").unwrap_or(0.0),
-            fade_in_ms: optional_u32(src, "fade_in_ms").unwrap_or(0),
-            fade_out_ms: optional_u32(src, "fade_out_ms").unwrap_or(0),
-            muted: optional_bool(src, "muted").unwrap_or(false),
+            audio_lead_in_ms: opt_u32(src, "audio_lead_in_ms")?.unwrap_or(0),
+            audio_trail_out_ms: opt_u32(src, "audio_trail_out_ms")?.unwrap_or(0),
+            detached: opt_bool(src, "detached")?.unwrap_or(false),
+            detached_start_ms: opt_u32(src, "detached_start_ms")?,
+            detached_duration_ms: opt_u32(src, "detached_duration_ms")?,
+            audio_source_path: opt_str(src, "audio_source_path")?.map(str::to_string),
+            audio_gain_db,
+            fade_in_ms: opt_u32(src, "fade_in_ms")?.unwrap_or(0),
+            fade_out_ms: opt_u32(src, "fade_out_ms")?.unwrap_or(0),
+            muted: opt_bool(src, "muted")?.unwrap_or(false),
         };
+        let project_id = self.ensure_loaded(project_path)?;
         self.app
             .set_audio_split_edit(&project_id, edit, &self.source)
             .map_err(|err| self.map_core_error(&project_id, err))?;
@@ -2479,8 +2789,8 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let clip_id = required_str(args, "clip_id")?;
+        let project_id = self.ensure_loaded(project_path)?;
         self.app
             .remove_audio_split_edit(&project_id, clip_id, &self.source)
             .map_err(|err| self.map_core_error(&project_id, err))?;
@@ -2493,14 +2803,21 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
-        let src = args.get("ramp").and_then(Value::as_object).unwrap_or(args);
+        let nested_ramp = opt_object(args, "ramp")?;
+        if let Some(obj) = nested_ramp {
+            validate_object_keys(
+                "parameter 'ramp'",
+                obj,
+                &["clip_id", "keyframes", "segments", "steps_per_span"],
+            )?;
+        }
+        let src = nested_ramp.unwrap_or(args);
         let clip_id = required_str(src, "clip_id")?.to_string();
         let ramp = if let Some(seg_val) = src.get("segments") {
             SpeedRampSpec::new(clip_id, parse_speed_ramp_segments(seg_val)?)
         } else if let Some(kf_val) = src.get("keyframes") {
             let keyframes = parse_speed_keyframes(kf_val)?;
-            let steps = optional_u32(src, "steps_per_span").unwrap_or(4) as usize;
+            let steps = opt_u32(src, "steps_per_span")?.unwrap_or(4) as usize;
             SpeedRampSpec::from_keyframes(clip_id, &keyframes, steps)
                 .map_err(|err| AgentBridgeError::InvalidRequest(err.to_string()))?
         } else {
@@ -2508,6 +2825,7 @@ impl ShitateyaMcpExecutor<'_> {
                 "Missing required array argument 'segments' or 'keyframes'".to_string(),
             ));
         };
+        let project_id = self.ensure_loaded(project_path)?;
         self.app
             .set_clip_speed_ramp(&project_id, ramp, &self.source)
             .map_err(|err| self.map_core_error(&project_id, err))?;
@@ -2520,8 +2838,8 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let clip_id = required_str(args, "clip_id")?;
+        let project_id = self.ensure_loaded(project_path)?;
         self.app
             .remove_clip_speed_ramp(&project_id, clip_id, &self.source)
             .map_err(|err| self.map_core_error(&project_id, err))?;
@@ -2534,19 +2852,31 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
-        let src = args
-            .get("transition")
-            .and_then(Value::as_object)
-            .unwrap_or(args);
+        let nested_transition = opt_object(args, "transition")?;
+        if let Some(obj) = nested_transition {
+            validate_object_keys(
+                "parameter 'transition'",
+                obj,
+                &[
+                    "angle_deg",
+                    "clip_id",
+                    "color_hex",
+                    "duration_ms",
+                    "intensity",
+                    "style",
+                ],
+            )?;
+        }
+        let src = nested_transition.unwrap_or(args);
         let spec = StyledTransitionSpec {
             clip_id: required_str(src, "clip_id")?.to_string(),
             style: parse_transition_style(required_str(src, "style")?)?,
             duration_ms: required_u32(src, "duration_ms")?,
-            intensity: optional_f64(src, "intensity").unwrap_or(1.0),
-            color_hex: optional_str(src, "color_hex").map(str::to_string),
-            angle_deg: optional_f64(src, "angle_deg"),
+            intensity: opt_f64(src, "intensity")?.unwrap_or(1.0),
+            color_hex: opt_str(src, "color_hex")?.map(str::to_string),
+            angle_deg: opt_f64(src, "angle_deg")?,
         };
+        let project_id = self.ensure_loaded(project_path)?;
         self.app
             .set_styled_transition(&project_id, spec, &self.source)
             .map_err(|err| self.map_core_error(&project_id, err))?;
@@ -2559,8 +2889,8 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let clip_id = required_str(args, "clip_id")?;
+        let project_id = self.ensure_loaded(project_path)?;
         self.app
             .remove_styled_transition(&project_id, clip_id, &self.source)
             .map_err(|err| self.map_core_error(&project_id, err))?;
@@ -2573,24 +2903,27 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
-        let src = args
-            .get("marker")
-            .and_then(Value::as_object)
-            .unwrap_or(args);
-        let kind = match optional_str(src, "kind") {
+        let nested_marker = opt_object(args, "marker")?;
+        if let Some(obj) = nested_marker {
+            validate_object_keys(
+                "parameter 'marker'",
+                obj,
+                &["color_hex", "id", "kind", "label", "time_ms"],
+            )?;
+        }
+        let src = nested_marker.unwrap_or(args);
+        let kind = match opt_str(src, "kind")? {
             Some(key) => parse_marker_kind(key)?,
             None => TimelineMarkerKind::Manual,
         };
         let marker = TimelineMarker {
             id: required_str(src, "id")?.to_string(),
             time_ms: required_u32(src, "time_ms")?,
-            label: optional_str(src, "label").unwrap_or_default().to_string(),
-            color_hex: optional_str(src, "color_hex")
-                .unwrap_or("#4b8df8")
-                .to_string(),
+            label: opt_str(src, "label")?.unwrap_or_default().to_string(),
+            color_hex: opt_str(src, "color_hex")?.unwrap_or("#4b8df8").to_string(),
             kind,
         };
+        let project_id = self.ensure_loaded(project_path)?;
         self.app
             .add_timeline_marker(&project_id, marker, &self.source)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
@@ -2603,8 +2936,8 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let marker_id = required_str(args, "marker_id")?;
+        let project_id = self.ensure_loaded(project_path)?;
         self.app
             .remove_timeline_marker(&project_id, marker_id, &self.source)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
@@ -2617,9 +2950,9 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let time_ms = required_u32(args, "time_ms")?;
-        let tolerance_ms = optional_u32(args, "tolerance_ms").unwrap_or(100);
+        let tolerance_ms = opt_u32(args, "tolerance_ms")?.unwrap_or(100);
+        let project_id = self.ensure_loaded(project_path)?;
         let snapped_time_ms = self
             .app
             .snap_to_nearest_marker(&project_id, time_ms, tolerance_ms)
@@ -2638,31 +2971,36 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
-        let source_path = optional_str(args, "source_path")
-            .or_else(|| optional_str(args, "audio_path"))
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| {
+        let source_path = match opt_str(args, "source_path")? {
+            Some(s) => s,
+            None => opt_str(args, "audio_path")?.ok_or_else(|| {
                 AgentBridgeError::InvalidRequest(
                     "Missing required string argument 'source_path'".to_string(),
                 )
-            })?;
+            })?,
+        };
+        if source_path.trim().is_empty() {
+            return Err(AgentBridgeError::InvalidRequest(
+                "parameter 'source_path' must be a non-empty string".to_string(),
+            ));
+        }
         let defaults = BeatDetectionOptions::default();
         let timeline_offset_ms =
-            optional_u32(args, "timeline_offset_ms").unwrap_or(defaults.timeline_offset_ms);
+            opt_u32(args, "timeline_offset_ms")?.unwrap_or(defaults.timeline_offset_ms);
         let options = BeatDetectionOptions {
             timeline_offset_ms,
-            source_in_ms: optional_u32(args, "source_in_ms").unwrap_or(defaults.source_in_ms),
-            max_duration_ms: optional_u32(args, "max_duration_ms").or(defaults.max_duration_ms),
-            min_beat_interval_ms: optional_u32(args, "min_beat_interval_ms")
+            source_in_ms: opt_u32(args, "source_in_ms")?.unwrap_or(defaults.source_in_ms),
+            max_duration_ms: opt_u32(args, "max_duration_ms")?.or(defaults.max_duration_ms),
+            min_beat_interval_ms: opt_u32(args, "min_beat_interval_ms")?
                 .unwrap_or(defaults.min_beat_interval_ms),
-            sensitivity: optional_f64(args, "sensitivity").unwrap_or(defaults.sensitivity),
-            marker_color_hex: optional_str(args, "marker_color_hex")
+            sensitivity: opt_f64(args, "sensitivity")?.unwrap_or(defaults.sensitivity),
+            marker_color_hex: opt_str(args, "marker_color_hex")?
                 .map(str::to_string)
                 .unwrap_or(defaults.marker_color_hex),
-            replace_existing_beats: optional_bool(args, "replace_existing_beats")
+            replace_existing_beats: opt_bool(args, "replace_existing_beats")?
                 .unwrap_or(defaults.replace_existing_beats),
         };
+        let project_id = self.ensure_loaded(project_path)?;
         let (_, detected) = self
             .app
             .detect_audio_beats_to_markers(&project_id, source_path, &options, &self.source)
@@ -2690,13 +3028,13 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let clip_id = required_str(args, "clip_id")?;
         let fit_mode = optional_fit_choice(args, "fit_mode")?.ok_or_else(|| {
             AgentBridgeError::InvalidRequest(
                 "Missing required string argument 'fit_mode' (cover, contain, auto)".to_string(),
             )
         })?;
+        let project_id = self.ensure_loaded(project_path)?;
         self.app
             .set_clip_fit_mode(&project_id, clip_id, fit_mode, &self.source)
             .map_err(|err| self.map_core_error(&project_id, err))?;
@@ -2709,18 +3047,23 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let project_id = self.ensure_loaded(project_path)?;
         let track_id = required_str(args, "track_id")?;
         let clip_id = required_str(args, "clip_id")?;
-        let preset_ref = optional_str(args, "preset_id")
-            .or_else(|| optional_str(args, "preset_name"))
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| {
+        let preset_ref = match opt_str(args, "preset_id")? {
+            Some(s) => s,
+            None => opt_str(args, "preset_name")?.ok_or_else(|| {
                 AgentBridgeError::InvalidRequest(
                     "Missing required string argument 'preset_id'".to_string(),
                 )
-            })?;
+            })?,
+        };
+        if preset_ref.trim().is_empty() {
+            return Err(AgentBridgeError::InvalidRequest(
+                "parameter 'preset_id' must be a non-empty string".to_string(),
+            ));
+        }
 
+        let project_id = self.ensure_loaded(project_path)?;
         let (_, outcome) = self
             .app
             .apply_preset_to_clip(&project_id, track_id, clip_id, preset_ref, &self.source)
@@ -2747,7 +3090,7 @@ fn optional_fit_choice(
     args: &Map<String, Value>,
     key: &str,
 ) -> Result<Option<Option<ClipFitMode>>, AgentBridgeError> {
-    optional_str(args, key)
+    opt_str(args, key)?
         .map(|raw| {
             ClipFitMode::parse_choice(raw)
                 .map_err(|err| AgentBridgeError::InvalidRequest(format!("{key}: {err}")))
@@ -3505,43 +3848,234 @@ fn strict_number(map: &Map<String, Value>, key: &str) -> Result<Option<f64>, Age
     })
 }
 
-fn required_str<'a>(map: &'a Map<String, Value>, key: &str) -> Result<&'a str, AgentBridgeError> {
-    map.get(key)
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| {
-            AgentBridgeError::InvalidRequest(format!("Missing required string argument '{key}'"))
-        })
+fn mcp_tool_descriptors() -> &'static HashMap<String, McpToolDescriptor> {
+    static CACHE: OnceLock<HashMap<String, McpToolDescriptor>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        default_mcp_tools()
+            .into_iter()
+            .map(|descriptor| (descriptor.name.clone(), descriptor))
+            .collect()
+    })
 }
 
-fn optional_str<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
-    map.get(key).and_then(Value::as_str)
+fn validate_known_tool_arguments(
+    tool_name: &str,
+    args: &Map<String, Value>,
+) -> Result<(), AgentBridgeError> {
+    if let Some(descriptor) = mcp_tool_descriptors().get(tool_name) {
+        validate_tool_arguments_against_schema(descriptor, args)?;
+    }
+    Ok(())
+}
+
+fn json_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+fn validate_object_keys(
+    context: &str,
+    map: &Map<String, Value>,
+    accepted: &[&str],
+) -> Result<(), AgentBridgeError> {
+    let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    for key in keys {
+        if !accepted.contains(&key) {
+            return Err(AgentBridgeError::InvalidRequest(
+                format_unknown_parameter_hint(context, key, accepted),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn required_str<'a>(map: &'a Map<String, Value>, key: &str) -> Result<&'a str, AgentBridgeError> {
+    match map.get(key) {
+        None | Some(Value::Null) => Err(AgentBridgeError::InvalidRequest(format!(
+            "Missing required string argument '{key}'"
+        ))),
+        Some(Value::String(s)) if !s.trim().is_empty() => Ok(s.as_str()),
+        Some(Value::String(_)) => Err(AgentBridgeError::InvalidRequest(format!(
+            "parameter '{key}' must be a non-empty string"
+        ))),
+        Some(other) => Err(AgentBridgeError::InvalidRequest(format!(
+            "parameter '{key}' must be a string, got {} {other}",
+            json_type_name(other)
+        ))),
+    }
+}
+
+fn opt_str<'a>(
+    map: &'a Map<String, Value>,
+    key: &str,
+) -> Result<Option<&'a str>, AgentBridgeError> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.as_str())),
+        Some(other) => Err(AgentBridgeError::InvalidRequest(format!(
+            "parameter '{key}' must be a string, got {} {other}",
+            json_type_name(other)
+        ))),
+    }
 }
 
 fn required_u32(map: &Map<String, Value>, key: &str) -> Result<u32, AgentBridgeError> {
-    optional_u32(map, key).ok_or_else(|| {
-        AgentBridgeError::InvalidRequest(format!("Missing required unsigned integer '{key}'"))
-    })
+    match map.get(key) {
+        None | Some(Value::Null) => Err(AgentBridgeError::InvalidRequest(format!(
+            "Missing required unsigned integer '{key}'"
+        ))),
+        Some(_) => opt_u32(map, key)?.ok_or_else(|| {
+            AgentBridgeError::InvalidRequest(format!("Missing required unsigned integer '{key}'"))
+        }),
+    }
 }
 
-fn optional_u32(map: &Map<String, Value>, key: &str) -> Option<u32> {
-    map.get(key)
-        .and_then(Value::as_u64)
-        .and_then(|v| u32::try_from(v).ok())
+fn opt_u32(map: &Map<String, Value>, key: &str) -> Result<Option<u32>, AgentBridgeError> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(val) => match val.as_u64() {
+            Some(n) => u32::try_from(n).map(Some).map_err(|_| {
+                AgentBridgeError::InvalidRequest(format!(
+                    "parameter '{key}' must be a non-negative integer within 0..={}, got {n}",
+                    u32::MAX
+                ))
+            }),
+            None => Err(AgentBridgeError::InvalidRequest(format!(
+                "parameter '{key}' must be a non-negative integer, got {} {val}",
+                json_type_name(val)
+            ))),
+        },
+    }
 }
 
 fn required_f64(map: &Map<String, Value>, key: &str) -> Result<f64, AgentBridgeError> {
-    optional_f64(map, key).ok_or_else(|| {
-        AgentBridgeError::InvalidRequest(format!("Missing required numeric argument '{key}'"))
-    })
+    match map.get(key) {
+        None | Some(Value::Null) => Err(AgentBridgeError::InvalidRequest(format!(
+            "Missing required numeric argument '{key}'"
+        ))),
+        Some(_) => opt_f64(map, key)?.ok_or_else(|| {
+            AgentBridgeError::InvalidRequest(format!("Missing required numeric argument '{key}'"))
+        }),
+    }
 }
 
-fn optional_f64(map: &Map<String, Value>, key: &str) -> Option<f64> {
-    map.get(key).and_then(Value::as_f64)
+fn opt_f64(map: &Map<String, Value>, key: &str) -> Result<Option<f64>, AgentBridgeError> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(val) => match val.as_f64() {
+            Some(n) if n.is_finite() => Ok(Some(n)),
+            _ => Err(AgentBridgeError::InvalidRequest(format!(
+                "parameter '{key}' must be a number, got {} {val}",
+                json_type_name(val)
+            ))),
+        },
+    }
 }
 
-fn optional_bool(map: &Map<String, Value>, key: &str) -> Option<bool> {
-    map.get(key).and_then(Value::as_bool)
+fn required_bool(map: &Map<String, Value>, key: &str) -> Result<bool, AgentBridgeError> {
+    match map.get(key) {
+        None | Some(Value::Null) => Err(AgentBridgeError::InvalidRequest(format!(
+            "Missing required boolean argument '{key}'"
+        ))),
+        Some(Value::Bool(flag)) => Ok(*flag),
+        Some(other) => Err(AgentBridgeError::InvalidRequest(format!(
+            "parameter '{key}' must be a boolean (true or false), got {} {other}",
+            json_type_name(other)
+        ))),
+    }
+}
+
+fn opt_bool(map: &Map<String, Value>, key: &str) -> Result<Option<bool>, AgentBridgeError> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(flag)) => Ok(Some(*flag)),
+        Some(other) => Err(AgentBridgeError::InvalidRequest(format!(
+            "parameter '{key}' must be a boolean (true or false), got {} {other}",
+            json_type_name(other)
+        ))),
+    }
+}
+
+fn opt_object<'a>(
+    map: &'a Map<String, Value>,
+    key: &str,
+) -> Result<Option<&'a Map<String, Value>>, AgentBridgeError> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(obj)) => Ok(Some(obj)),
+        Some(other) => Err(AgentBridgeError::InvalidRequest(format!(
+            "parameter '{key}' must be a JSON object, got {} {other}",
+            json_type_name(other)
+        ))),
+    }
+}
+
+fn opt_array<'a>(
+    map: &'a Map<String, Value>,
+    key: &str,
+) -> Result<Option<&'a Vec<Value>>, AgentBridgeError> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(arr)) => Ok(Some(arr)),
+        Some(other) => Err(AgentBridgeError::InvalidRequest(format!(
+            "parameter '{key}' must be an array, got {} {other}",
+            json_type_name(other)
+        ))),
+    }
+}
+
+fn req_string_vec(map: &Map<String, Value>, key: &str) -> Result<Vec<String>, AgentBridgeError> {
+    let Some(val) = map.get(key) else {
+        return Err(AgentBridgeError::InvalidRequest(format!(
+            "Missing required string array '{key}'"
+        )));
+    };
+    if val.is_null() {
+        return Err(AgentBridgeError::InvalidRequest(format!(
+            "Missing required string array '{key}'"
+        )));
+    }
+    let arr = val.as_array().ok_or_else(|| {
+        AgentBridgeError::InvalidRequest(format!(
+            "parameter '{key}' must be an array of strings, got {} {val}",
+            json_type_name(val)
+        ))
+    })?;
+    arr.iter()
+        .enumerate()
+        .map(|(idx, entry)| {
+            entry.as_str().map(str::to_string).ok_or_else(|| {
+                AgentBridgeError::InvalidRequest(format!(
+                    "parameter '{key}[{idx}]' must be a string, got {} {entry}",
+                    json_type_name(entry)
+                ))
+            })
+        })
+        .collect()
+}
+
+fn opt_string_vec(map: &Map<String, Value>, key: &str) -> Result<Vec<String>, AgentBridgeError> {
+    let Some(arr) = opt_array(map, key)? else {
+        return Ok(Vec::new());
+    };
+    arr.iter()
+        .enumerate()
+        .map(|(idx, entry)| {
+            entry.as_str().map(str::to_string).ok_or_else(|| {
+                AgentBridgeError::InvalidRequest(format!(
+                    "parameter '{key}[{idx}]' must be a string, got {} {entry}",
+                    json_type_name(entry)
+                ))
+            })
+        })
+        .collect()
 }
 
 fn parse_blend_mode(key: &str) -> Result<BlendMode, AgentBridgeError> {
@@ -3616,39 +4150,49 @@ fn parse_shape_kind(key: &str) -> Result<ShapeKind, AgentBridgeError> {
     }
 }
 
-fn merge_layer_transform(base: &LayerTransform, patch: &Map<String, Value>) -> LayerTransform {
-    LayerTransform {
-        offset_x: optional_f64(patch, "offset_x").unwrap_or(base.offset_x),
-        offset_y: optional_f64(patch, "offset_y").unwrap_or(base.offset_y),
-        scale_x: optional_f64(patch, "scale_x").unwrap_or(base.scale_x),
-        scale_y: optional_f64(patch, "scale_y").unwrap_or(base.scale_y),
-        rotation_deg: optional_f64(patch, "rotation_deg").unwrap_or(base.rotation_deg),
-        flip_x: optional_bool(patch, "flip_x").unwrap_or(base.flip_x),
-        flip_y: optional_bool(patch, "flip_y").unwrap_or(base.flip_y),
+fn merge_layer_transform(
+    base: &LayerTransform,
+    patch: &Map<String, Value>,
+    validate_keys: bool,
+) -> Result<LayerTransform, AgentBridgeError> {
+    if validate_keys {
+        validate_object_keys(
+            "parameter 'transform'",
+            patch,
+            &[
+                "flip_x",
+                "flip_y",
+                "offset_x",
+                "offset_y",
+                "rotation_deg",
+                "scale_x",
+                "scale_y",
+            ],
+        )?;
     }
+    Ok(LayerTransform {
+        offset_x: opt_f64(patch, "offset_x")?.unwrap_or(base.offset_x),
+        offset_y: opt_f64(patch, "offset_y")?.unwrap_or(base.offset_y),
+        scale_x: opt_f64(patch, "scale_x")?.unwrap_or(base.scale_x),
+        scale_y: opt_f64(patch, "scale_y")?.unwrap_or(base.scale_y),
+        rotation_deg: opt_f64(patch, "rotation_deg")?.unwrap_or(base.rotation_deg),
+        flip_x: opt_bool(patch, "flip_x")?.unwrap_or(base.flip_x),
+        flip_y: opt_bool(patch, "flip_y")?.unwrap_or(base.flip_y),
+    })
 }
 
 fn parse_layer_effect_kind(map: &Map<String, Value>) -> Result<LayerEffectKind, AgentBridgeError> {
-    let kind_key = optional_str(map, "type")
-        .or_else(|| optional_str(map, "kind"))
-        .ok_or_else(|| {
+    let kind_key = match opt_str(map, "type")? {
+        Some(key) => key,
+        None => opt_str(map, "kind")?.ok_or_else(|| {
             AgentBridgeError::InvalidRequest("Missing required string argument 'type'".to_string())
-        })?;
+        })?,
+    };
     match kind_key {
         "blur" | "gaussian_blur" => {
-            let radius = match (map.get("radius"), map.get("blur_radius")) {
-                (Some(val), _) => val.as_f64().ok_or_else(|| {
-                    AgentBridgeError::InvalidRequest(
-                        "Numeric argument 'radius' (or 'blur_radius') must be a number for blur effect"
-                            .to_string(),
-                    )
-                })?,
-                (None, Some(val)) => val.as_f64().ok_or_else(|| {
-                    AgentBridgeError::InvalidRequest(
-                        "Numeric argument 'blur_radius' (or 'radius') must be a number for blur effect"
-                            .to_string(),
-                    )
-                })?,
+            let radius = match (opt_f64(map, "radius")?, opt_f64(map, "blur_radius")?) {
+                (Some(val), _) => val,
+                (None, Some(val)) => val,
                 (None, None) => {
                     return Err(AgentBridgeError::InvalidRequest(
                         "Missing required numeric argument 'radius' (or 'blur_radius') for blur effect"
@@ -3659,36 +4203,40 @@ fn parse_layer_effect_kind(map: &Map<String, Value>) -> Result<LayerEffectKind, 
             Ok(LayerEffectKind::Blur { radius })
         }
         "drop_shadow" => Ok(LayerEffectKind::DropShadow {
-            offset_x: optional_f64(map, "offset_x").unwrap_or(0.0),
-            offset_y: optional_f64(map, "offset_y").unwrap_or(8.0),
-            blur_radius: optional_f64(map, "blur_radius").unwrap_or(12.0),
-            color_hex: optional_str(map, "color_hex")
-                .unwrap_or("#000000")
-                .to_string(),
-            opacity: optional_f64(map, "opacity").unwrap_or(0.5),
+            offset_x: opt_f64(map, "offset_x")?.unwrap_or(0.0),
+            offset_y: opt_f64(map, "offset_y")?.unwrap_or(8.0),
+            blur_radius: opt_f64(map, "blur_radius")?.unwrap_or(12.0),
+            color_hex: opt_str(map, "color_hex")?.unwrap_or("#000000").to_string(),
+            opacity: opt_f64(map, "opacity")?.unwrap_or(0.5),
         }),
-        "stroke" | "stroke_border" => Ok(LayerEffectKind::Stroke {
-            width: optional_f64(map, "width")
-                .or_else(|| optional_f64(map, "width_px"))
-                .ok_or_else(|| {
-                    AgentBridgeError::InvalidRequest(
+        "stroke" | "stroke_border" => {
+            let width = match (opt_f64(map, "width")?, opt_f64(map, "width_px")?) {
+                (Some(val), _) => val,
+                (None, Some(val)) => val,
+                (None, None) => {
+                    return Err(AgentBridgeError::InvalidRequest(
                         "Missing required numeric argument 'width'".to_string(),
-                    )
-                })?,
-            color_hex: optional_str(map, "color_hex")
-                .unwrap_or("#ffffff")
-                .to_string(),
-            opacity: optional_f64(map, "opacity").unwrap_or(1.0),
-        }),
-        "rounded_mask" => Ok(LayerEffectKind::RoundedMask {
-            corner_radius: optional_f64(map, "corner_radius")
-                .or_else(|| optional_f64(map, "radius_px"))
-                .ok_or_else(|| {
-                    AgentBridgeError::InvalidRequest(
+                    ));
+                }
+            };
+            Ok(LayerEffectKind::Stroke {
+                width,
+                color_hex: opt_str(map, "color_hex")?.unwrap_or("#ffffff").to_string(),
+                opacity: opt_f64(map, "opacity")?.unwrap_or(1.0),
+            })
+        }
+        "rounded_mask" => {
+            let corner_radius = match (opt_f64(map, "corner_radius")?, opt_f64(map, "radius_px")?) {
+                (Some(val), _) => val,
+                (None, Some(val)) => val,
+                (None, None) => {
+                    return Err(AgentBridgeError::InvalidRequest(
                         "Missing required numeric argument 'corner_radius'".to_string(),
-                    )
-                })?,
-        }),
+                    ));
+                }
+            };
+            Ok(LayerEffectKind::RoundedMask { corner_radius })
+        }
         other => Err(AgentBridgeError::InvalidRequest(format!(
             "Invalid layer effect type '{other}'"
         ))),
@@ -3730,7 +4278,13 @@ fn parse_mix_preset(key: &str) -> Result<AudioMixPreset, AgentBridgeError> {
     }
 }
 
-fn parse_transition_spec(map: &Map<String, Value>) -> Result<TransitionSpec, AgentBridgeError> {
+fn parse_transition_spec(
+    map: &Map<String, Value>,
+    validate_keys: bool,
+) -> Result<TransitionSpec, AgentBridgeError> {
+    if validate_keys {
+        validate_object_keys("parameter 'transition'", map, &["duration_ms", "kind"])?;
+    }
     let kind = match required_str(map, "kind")? {
         "cross_dissolve" => TransitionKind::CrossDissolve,
         "fade" | "light_leak" => TransitionKind::Fade,
@@ -3742,7 +4296,7 @@ fn parse_transition_spec(map: &Map<String, Value>) -> Result<TransitionSpec, Age
             )));
         }
     };
-    let duration_ms = optional_u32(map, "duration_ms").unwrap_or(500);
+    let duration_ms = opt_u32(map, "duration_ms")?.unwrap_or(500);
     Ok(TransitionSpec { kind, duration_ms })
 }
 
@@ -3794,7 +4348,24 @@ fn merge_subtitle_style(
     base: &SubtitleStyle,
     patch: &Map<String, Value>,
 ) -> Result<SubtitleStyle, AgentBridgeError> {
-    let position = match optional_str(patch, "position") {
+    validate_object_keys(
+        "parameter 'style'",
+        patch,
+        &[
+            "animation",
+            "background_hex",
+            "background_opacity",
+            "color_hex",
+            "font_family",
+            "font_size",
+            "offset_x",
+            "offset_y",
+            "outline_color_hex",
+            "outline_width",
+            "position",
+        ],
+    )?;
+    let position = match opt_str(patch, "position")? {
         Some("top") => SubtitlePosition::Top,
         Some("center") => SubtitlePosition::Center,
         Some("bottom") => SubtitlePosition::Bottom,
@@ -3805,7 +4376,7 @@ fn merge_subtitle_style(
         }
         None => base.position,
     };
-    let animation = match optional_str(patch, "animation") {
+    let animation = match opt_str(patch, "animation")? {
         Some("none") => SubtitleAnimation::None,
         Some("fade") => SubtitleAnimation::Fade,
         Some("slide_up") => SubtitleAnimation::SlideUp,
@@ -3818,25 +4389,25 @@ fn merge_subtitle_style(
         None => base.animation,
     };
     Ok(SubtitleStyle {
-        font_family: optional_str(patch, "font_family")
+        font_family: opt_str(patch, "font_family")?
             .unwrap_or(&base.font_family)
             .to_string(),
-        font_size: optional_u32(patch, "font_size").unwrap_or(base.font_size),
-        color_hex: optional_str(patch, "color_hex")
+        font_size: opt_u32(patch, "font_size")?.unwrap_or(base.font_size),
+        color_hex: opt_str(patch, "color_hex")?
             .unwrap_or(&base.color_hex)
             .to_string(),
-        outline_color_hex: optional_str(patch, "outline_color_hex")
+        outline_color_hex: opt_str(patch, "outline_color_hex")?
             .unwrap_or(&base.outline_color_hex)
             .to_string(),
-        outline_width: optional_f64(patch, "outline_width").unwrap_or(base.outline_width),
-        background_hex: optional_str(patch, "background_hex")
+        outline_width: opt_f64(patch, "outline_width")?.unwrap_or(base.outline_width),
+        background_hex: opt_str(patch, "background_hex")?
             .unwrap_or(&base.background_hex)
             .to_string(),
-        background_opacity: optional_f64(patch, "background_opacity")
+        background_opacity: opt_f64(patch, "background_opacity")?
             .unwrap_or(base.background_opacity),
         position,
-        offset_x: optional_f64(patch, "offset_x").unwrap_or(base.offset_x),
-        offset_y: optional_f64(patch, "offset_y").unwrap_or(base.offset_y),
+        offset_x: opt_f64(patch, "offset_x")?.unwrap_or(base.offset_x),
+        offset_y: opt_f64(patch, "offset_y")?.unwrap_or(base.offset_y),
         animation,
     })
 }
@@ -3865,59 +4436,291 @@ fn infer_image_format(output_path: &str) -> ImageExportFormat {
     }
 }
 
-fn merge_color_adjustment(base: &ColorAdjustment, patch: &Map<String, Value>) -> ColorAdjustment {
+fn parse_levels_channel(
+    val: &Value,
+    channel_name: &str,
+) -> Result<LevelsChannel, AgentBridgeError> {
+    let context = format!("parameter 'levels.{channel_name}'");
+    let obj = val.as_object().ok_or_else(|| {
+        AgentBridgeError::InvalidRequest(format!(
+            "{context} must be a JSON object, got {} {val}",
+            json_type_name(val)
+        ))
+    })?;
+    validate_object_keys(
+        &context,
+        obj,
+        &[
+            "gamma",
+            "in_black",
+            "in_white",
+            "inputBlack",
+            "inputWhite",
+            "input_black",
+            "input_white",
+            "out_black",
+            "out_white",
+            "outputBlack",
+            "outputWhite",
+            "output_black",
+            "output_white",
+        ],
+    )?;
+    let pick_f64 = |keys: &[&str], default: f64| -> Result<f64, AgentBridgeError> {
+        for &key in keys {
+            if let Some(v) = obj.get(key) {
+                if v.is_null() {
+                    continue;
+                }
+                return v.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
+                    AgentBridgeError::InvalidRequest(format!(
+                        "parameter 'levels.{channel_name}.{key}' must be a number, got {} {v}",
+                        json_type_name(v)
+                    ))
+                });
+            }
+        }
+        Ok(default)
+    };
+    let defaults = LevelsChannel::default();
+    let ch = LevelsChannel {
+        in_black: pick_f64(
+            &["in_black", "input_black", "inputBlack"],
+            defaults.in_black,
+        )?,
+        gamma: pick_f64(&["gamma"], defaults.gamma)?,
+        in_white: pick_f64(
+            &["in_white", "input_white", "inputWhite"],
+            defaults.in_white,
+        )?,
+        out_black: pick_f64(
+            &["out_black", "output_black", "outputBlack"],
+            defaults.out_black,
+        )?,
+        out_white: pick_f64(
+            &["out_white", "output_white", "outputWhite"],
+            defaults.out_white,
+        )?,
+    };
+    ch.validate(channel_name)
+        .map_err(|err| AgentBridgeError::InvalidRequest(err.to_string()))?;
+    Ok(ch)
+}
+
+fn parse_levels_adjustment(val: &Value) -> Result<LevelsAdjustment, AgentBridgeError> {
+    let obj = val.as_object().ok_or_else(|| {
+        AgentBridgeError::InvalidRequest(format!(
+            "parameter 'levels' must be a JSON object, got {} {val}",
+            json_type_name(val)
+        ))
+    })?;
+    validate_object_keys("parameter 'levels'", obj, &["b", "g", "r", "rgb"])?;
+    let parse_opt = |key: &str| -> Result<LevelsChannel, AgentBridgeError> {
+        match obj.get(key) {
+            None | Some(Value::Null) => Ok(LevelsChannel::default()),
+            Some(v) => parse_levels_channel(v, key),
+        }
+    };
+    let levels = LevelsAdjustment {
+        rgb: parse_opt("rgb")?,
+        r: parse_opt("r")?,
+        g: parse_opt("g")?,
+        b: parse_opt("b")?,
+    };
+    levels
+        .validate()
+        .map_err(|err| AgentBridgeError::InvalidRequest(err.to_string()))?;
+    Ok(levels)
+}
+
+fn parse_hsl_band(val: &Value, band_name: &str) -> Result<HslBandAdjustment, AgentBridgeError> {
+    let context = format!("parameter 'hsl.{band_name}'");
+    let obj = val.as_object().ok_or_else(|| {
+        AgentBridgeError::InvalidRequest(format!(
+            "{context} must be a JSON object, got {} {val}",
+            json_type_name(val)
+        ))
+    })?;
+    validate_object_keys(
+        &context,
+        obj,
+        &["hue", "hueDeg", "hue_deg", "lightness", "saturation"],
+    )?;
+    let pick_f64 = |keys: &[&str]| -> Result<f64, AgentBridgeError> {
+        for &key in keys {
+            if let Some(v) = obj.get(key) {
+                if v.is_null() {
+                    continue;
+                }
+                return v.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
+                    AgentBridgeError::InvalidRequest(format!(
+                        "parameter 'hsl.{band_name}.{key}' must be a number, got {} {v}",
+                        json_type_name(v)
+                    ))
+                });
+            }
+        }
+        Ok(0.0)
+    };
+    let band = HslBandAdjustment {
+        hue: pick_f64(&["hue", "hue_deg", "hueDeg"])?,
+        saturation: pick_f64(&["saturation"])?,
+        lightness: pick_f64(&["lightness"])?,
+    };
+    band.validate(band_name)
+        .map_err(|err| AgentBridgeError::InvalidRequest(err.to_string()))?;
+    Ok(band)
+}
+
+fn parse_hsl_adjustment(val: &Value) -> Result<HslAdjustment, AgentBridgeError> {
+    let obj = val.as_object().ok_or_else(|| {
+        AgentBridgeError::InvalidRequest(format!(
+            "parameter 'hsl' must be a JSON object, got {} {val}",
+            json_type_name(val)
+        ))
+    })?;
+    validate_object_keys(
+        "parameter 'hsl'",
+        obj,
+        &[
+            "aqua", "blue", "green", "magenta", "master", "orange", "purple", "red", "yellow",
+        ],
+    )?;
+    let parse_opt = |key: &str| -> Result<HslBandAdjustment, AgentBridgeError> {
+        match obj.get(key) {
+            None | Some(Value::Null) => Ok(HslBandAdjustment::default()),
+            Some(v) => parse_hsl_band(v, key),
+        }
+    };
+    let hsl = HslAdjustment {
+        master: parse_opt("master")?,
+        red: parse_opt("red")?,
+        orange: parse_opt("orange")?,
+        yellow: parse_opt("yellow")?,
+        green: parse_opt("green")?,
+        aqua: parse_opt("aqua")?,
+        blue: parse_opt("blue")?,
+        purple: parse_opt("purple")?,
+        magenta: parse_opt("magenta")?,
+    };
+    hsl.validate()
+        .map_err(|err| AgentBridgeError::InvalidRequest(err.to_string()))?;
+    Ok(hsl)
+}
+
+fn merge_color_adjustment(
+    base: &ColorAdjustment,
+    patch: &Map<String, Value>,
+    validate_keys: bool,
+) -> Result<ColorAdjustment, AgentBridgeError> {
+    if validate_keys {
+        validate_object_keys(
+            "parameter 'adjustment'",
+            patch,
+            &[
+                "contrast",
+                "exposure",
+                "highlights",
+                "hsl",
+                "levels",
+                "saturation",
+                "shadows",
+                "sharpness",
+                "temperature",
+                "tint",
+                "vignette",
+            ],
+        )?;
+    }
     let levels = match patch.get("levels") {
         Some(Value::Null) => None,
-        Some(val) => serde_json::from_value(val.clone()).ok().or(base.levels),
+        Some(val) => Some(parse_levels_adjustment(val)?),
         None => base.levels,
     };
     let hsl = match patch.get("hsl") {
         Some(Value::Null) => None,
-        Some(val) => serde_json::from_value(val.clone()).ok().or(base.hsl),
+        Some(val) => Some(parse_hsl_adjustment(val)?),
         None => base.hsl,
     };
-    ColorAdjustment {
-        exposure: optional_f64(patch, "exposure").unwrap_or(base.exposure),
-        contrast: optional_f64(patch, "contrast").unwrap_or(base.contrast),
-        highlights: optional_f64(patch, "highlights").unwrap_or(base.highlights),
-        shadows: optional_f64(patch, "shadows").unwrap_or(base.shadows),
-        saturation: optional_f64(patch, "saturation").unwrap_or(base.saturation),
-        temperature: optional_f64(patch, "temperature").unwrap_or(base.temperature),
-        tint: optional_f64(patch, "tint").unwrap_or(base.tint),
-        sharpness: optional_f64(patch, "sharpness").unwrap_or(base.sharpness),
-        vignette: optional_f64(patch, "vignette").unwrap_or(base.vignette),
+    Ok(ColorAdjustment {
+        exposure: opt_f64(patch, "exposure")?.unwrap_or(base.exposure),
+        contrast: opt_f64(patch, "contrast")?.unwrap_or(base.contrast),
+        highlights: opt_f64(patch, "highlights")?.unwrap_or(base.highlights),
+        shadows: opt_f64(patch, "shadows")?.unwrap_or(base.shadows),
+        saturation: opt_f64(patch, "saturation")?.unwrap_or(base.saturation),
+        temperature: opt_f64(patch, "temperature")?.unwrap_or(base.temperature),
+        tint: opt_f64(patch, "tint")?.unwrap_or(base.tint),
+        sharpness: opt_f64(patch, "sharpness")?.unwrap_or(base.sharpness),
+        vignette: opt_f64(patch, "vignette")?.unwrap_or(base.vignette),
         levels,
         hsl,
-    }
+    })
 }
 
-fn merge_clip_transform(base: &ClipTransform, patch: &Map<String, Value>) -> ClipTransform {
-    ClipTransform {
-        crop_x: optional_f64(patch, "crop_x").unwrap_or(base.crop_x),
-        crop_y: optional_f64(patch, "crop_y").unwrap_or(base.crop_y),
-        crop_width: optional_f64(patch, "crop_width").unwrap_or(base.crop_width),
-        crop_height: optional_f64(patch, "crop_height").unwrap_or(base.crop_height),
-        zoom: optional_f64(patch, "zoom").unwrap_or(base.zoom),
-        pan_x: optional_f64(patch, "pan_x").unwrap_or(base.pan_x),
-        pan_y: optional_f64(patch, "pan_y").unwrap_or(base.pan_y),
-        rotation_deg: optional_f64(patch, "rotation_deg").unwrap_or(base.rotation_deg),
-        opacity: optional_f64(patch, "opacity").unwrap_or(base.opacity),
+fn merge_clip_transform(
+    base: &ClipTransform,
+    patch: &Map<String, Value>,
+    validate_keys: bool,
+) -> Result<ClipTransform, AgentBridgeError> {
+    if validate_keys {
+        validate_object_keys(
+            "parameter 'transform'",
+            patch,
+            &[
+                "crop_height",
+                "crop_width",
+                "crop_x",
+                "crop_y",
+                "opacity",
+                "pan_x",
+                "pan_y",
+                "rotation_deg",
+                "zoom",
+            ],
+        )?;
     }
+    Ok(ClipTransform {
+        crop_x: opt_f64(patch, "crop_x")?.unwrap_or(base.crop_x),
+        crop_y: opt_f64(patch, "crop_y")?.unwrap_or(base.crop_y),
+        crop_width: opt_f64(patch, "crop_width")?.unwrap_or(base.crop_width),
+        crop_height: opt_f64(patch, "crop_height")?.unwrap_or(base.crop_height),
+        zoom: opt_f64(patch, "zoom")?.unwrap_or(base.zoom),
+        pan_x: opt_f64(patch, "pan_x")?.unwrap_or(base.pan_x),
+        pan_y: opt_f64(patch, "pan_y")?.unwrap_or(base.pan_y),
+        rotation_deg: opt_f64(patch, "rotation_deg")?.unwrap_or(base.rotation_deg),
+        opacity: opt_f64(patch, "opacity")?.unwrap_or(base.opacity),
+    })
 }
 
 fn merge_clip_adjustment(
     base: &ClipColorAdjustment,
     patch: &Map<String, Value>,
-) -> ClipColorAdjustment {
-    ClipColorAdjustment {
-        exposure: optional_f64(patch, "exposure").unwrap_or(base.exposure),
-        contrast: optional_f64(patch, "contrast").unwrap_or(base.contrast),
-        highlights: optional_f64(patch, "highlights").unwrap_or(base.highlights),
-        shadows: optional_f64(patch, "shadows").unwrap_or(base.shadows),
-        saturation: optional_f64(patch, "saturation").unwrap_or(base.saturation),
-        temperature: optional_f64(patch, "temperature").unwrap_or(base.temperature),
-        tint: optional_f64(patch, "tint").unwrap_or(base.tint),
+    validate_keys: bool,
+) -> Result<ClipColorAdjustment, AgentBridgeError> {
+    if validate_keys {
+        validate_object_keys(
+            "parameter 'adjustment'",
+            patch,
+            &[
+                "contrast",
+                "exposure",
+                "highlights",
+                "saturation",
+                "shadows",
+                "temperature",
+                "tint",
+            ],
+        )?;
     }
+    Ok(ClipColorAdjustment {
+        exposure: opt_f64(patch, "exposure")?.unwrap_or(base.exposure),
+        contrast: opt_f64(patch, "contrast")?.unwrap_or(base.contrast),
+        highlights: opt_f64(patch, "highlights")?.unwrap_or(base.highlights),
+        shadows: opt_f64(patch, "shadows")?.unwrap_or(base.shadows),
+        saturation: opt_f64(patch, "saturation")?.unwrap_or(base.saturation),
+        temperature: opt_f64(patch, "temperature")?.unwrap_or(base.temperature),
+        tint: opt_f64(patch, "tint")?.unwrap_or(base.tint),
+    })
 }
 
 fn parse_preset_category(key: &str) -> Result<PresetCategory, AgentBridgeError> {
@@ -3974,6 +4777,9 @@ fn parse_preset_params_map(
     let Some(val) = value else {
         return Ok(BTreeMap::new());
     };
+    if val.is_null() {
+        return Ok(BTreeMap::new());
+    }
     let obj = val.as_object().ok_or_else(|| {
         AgentBridgeError::InvalidRequest("Preset parameters must be a JSON object".to_string())
     })?;
@@ -3984,26 +4790,37 @@ fn parse_preset_params_map(
     Ok(out)
 }
 
-fn parse_string_vec(value: Option<&Value>) -> Result<Vec<String>, AgentBridgeError> {
-    let Some(val) = value else {
-        return Ok(Vec::new());
-    };
-    let arr = val.as_array().ok_or_else(|| {
-        AgentBridgeError::InvalidRequest("Expected JSON string array".to_string())
+fn parse_preset_color_template(
+    val: &Value,
+    field: &str,
+) -> Result<PresetColorTemplate, AgentBridgeError> {
+    let obj = val.as_object().ok_or_else(|| {
+        AgentBridgeError::InvalidRequest(format!(
+            "parameter '{field}' must be a JSON object, got {} {val}",
+            json_type_name(val)
+        ))
     })?;
-    arr.iter()
-        .map(|entry| {
-            entry.as_str().map(str::to_string).ok_or_else(|| {
-                AgentBridgeError::InvalidRequest("Array element must be a string".to_string())
-            })
-        })
-        .collect()
+    validate_object_keys(
+        &format!("parameter '{field}'"),
+        obj,
+        &[
+            "contrast",
+            "exposure",
+            "highlights",
+            "saturation",
+            "shadows",
+            "temperature",
+            "tint",
+        ],
+    )?;
+    serde_json::from_value(val.clone())
+        .map_err(|err| AgentBridgeError::InvalidRequest(format!("Invalid {field}: {err}")))
 }
 
 fn parse_preset_tuning_overrides(
     map: &Map<String, Value>,
 ) -> Result<PresetTuningOverrides, AgentBridgeError> {
-    let new_category = match optional_str(map, "new_category") {
+    let new_category = match opt_str(map, "new_category")? {
         Some(key) => Some(parse_preset_category(key)?),
         None => None,
     };
@@ -4036,9 +4853,7 @@ fn parse_preset_tuning_overrides(
     };
     let color_grade_override: Option<PresetColorTemplate> = match map.get("color_grade_override") {
         Some(val) if !val.is_null() => {
-            Some(serde_json::from_value(val.clone()).map_err(|err| {
-                AgentBridgeError::InvalidRequest(format!("Invalid color_grade_override: {err}"))
-            })?)
+            Some(parse_preset_color_template(val, "color_grade_override")?)
         }
         _ => None,
     };
@@ -4062,12 +4877,12 @@ fn parse_preset_tuning_overrides(
     };
 
     Ok(PresetTuningOverrides {
-        new_id: optional_str(map, "new_id").map(str::to_string),
-        new_name: optional_str(map, "new_name").map(str::to_string),
-        new_description: optional_str(map, "new_description").map(str::to_string),
+        new_id: opt_str(map, "new_id")?.map(str::to_string),
+        new_name: opt_str(map, "new_name")?.map(str::to_string),
+        new_description: opt_str(map, "new_description")?.map(str::to_string),
         new_category,
-        extra_tags: parse_string_vec(map.get("extra_tags"))?,
-        duration_ms: optional_u32(map, "duration_ms"),
+        extra_tags: opt_string_vec(map, "extra_tags")?,
+        duration_ms: opt_u32(map, "duration_ms")?,
         curve,
         parameter_overrides: parse_preset_params_map(map.get("parameter_overrides"))?,
         keyframes_override,
@@ -4082,7 +4897,7 @@ fn parse_preset_tuning_overrides(
 fn parse_custom_macro_input(
     map: &Map<String, Value>,
 ) -> Result<CustomMacroInput, AgentBridgeError> {
-    let category = match optional_str(map, "category") {
+    let category = match opt_str(map, "category")? {
         Some(key) => Some(parse_preset_category(key)?),
         None => None,
     };
@@ -4101,11 +4916,7 @@ fn parse_custom_macro_input(
         _ => Vec::new(),
     };
     let color_grade: Option<PresetColorTemplate> = match map.get("color_grade") {
-        Some(val) if !val.is_null() => {
-            Some(serde_json::from_value(val.clone()).map_err(|err| {
-                AgentBridgeError::InvalidRequest(format!("Invalid color_grade: {err}"))
-            })?)
-        }
+        Some(val) if !val.is_null() => Some(parse_preset_color_template(val, "color_grade")?),
         _ => None,
     };
     let crop_mask: Option<PresetMaskTemplate> = match map.get("crop_mask") {
@@ -4128,12 +4939,10 @@ fn parse_custom_macro_input(
     Ok(CustomMacroInput {
         id: required_str(map, "id")?.to_string(),
         name: required_str(map, "name")?.to_string(),
-        description: optional_str(map, "description")
-            .unwrap_or_default()
-            .to_string(),
+        description: opt_str(map, "description")?.unwrap_or_default().to_string(),
         category,
-        tags: parse_string_vec(map.get("tags"))?,
-        duration_ms: optional_u32(map, "duration_ms"),
+        tags: opt_string_vec(map, "tags")?,
+        duration_ms: opt_u32(map, "duration_ms")?,
         curve,
         parameters: parse_preset_params_map(map.get("parameters"))?,
         keyframes,
@@ -4154,8 +4963,9 @@ fn parse_curve_points(
         ))
     })?;
     let mut points = Vec::with_capacity(arr.len());
-    for entry in arr {
+    for (idx, entry) in arr.iter().enumerate() {
         if let Some(obj) = entry.as_object() {
+            validate_object_keys(&format!("tone curve '{channel}[{idx}]'"), obj, &["x", "y"])?;
             points.push(CurveControlPoint {
                 x: required_f64(obj, "x")?,
                 y: required_f64(obj, "y")?,
@@ -4166,12 +4976,12 @@ fn parse_curve_points(
                     "Tone curve '{channel}' tuple point must have 2 elements"
                 )));
             }
-            let x = pair[0].as_f64().ok_or_else(|| {
+            let x = pair[0].as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
                 AgentBridgeError::InvalidRequest(format!(
                     "Tone curve '{channel}' point x must be a number"
                 ))
             })?;
-            let y = pair[1].as_f64().ok_or_else(|| {
+            let y = pair[1].as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
                 AgentBridgeError::InvalidRequest(format!(
                     "Tone curve '{channel}' point y must be a number"
                 ))
@@ -4189,13 +4999,19 @@ fn parse_curve_points(
 fn merge_color_wheel_offset(
     base: &ColorWheelOffset,
     patch: &Map<String, Value>,
-) -> ColorWheelOffset {
-    ColorWheelOffset {
-        r: optional_f64(patch, "r").unwrap_or(base.r),
-        g: optional_f64(patch, "g").unwrap_or(base.g),
-        b: optional_f64(patch, "b").unwrap_or(base.b),
-        luma: optional_f64(patch, "luma").unwrap_or(base.luma),
-    }
+    wheel_name: &str,
+) -> Result<ColorWheelOffset, AgentBridgeError> {
+    validate_object_keys(
+        &format!("parameter '{wheel_name}'"),
+        patch,
+        &["b", "g", "luma", "r"],
+    )?;
+    Ok(ColorWheelOffset {
+        r: opt_f64(patch, "r")?.unwrap_or(base.r),
+        g: opt_f64(patch, "g")?.unwrap_or(base.g),
+        b: opt_f64(patch, "b")?.unwrap_or(base.b),
+        luma: opt_f64(patch, "luma")?.unwrap_or(base.luma),
+    })
 }
 
 fn parse_transition_style(key: &str) -> Result<TransitionStyle, AgentBridgeError> {
@@ -4233,12 +5049,17 @@ fn parse_speed_ramp_segments(value: &Value) -> Result<Vec<SpeedRampSegment>, Age
         AgentBridgeError::InvalidRequest("Speed ramp 'segments' must be an array".to_string())
     })?;
     let mut out = Vec::with_capacity(arr.len());
-    for entry in arr {
+    for (idx, entry) in arr.iter().enumerate() {
         let obj = entry.as_object().ok_or_else(|| {
             AgentBridgeError::InvalidRequest(
                 "Each speed ramp segment must be a JSON object".to_string(),
             )
         })?;
+        validate_object_keys(
+            &format!("parameter 'segments[{idx}]'"),
+            obj,
+            &["end_ms", "speed", "start_ms"],
+        )?;
         out.push(SpeedRampSegment::new(
             required_u32(obj, "start_ms")?,
             required_u32(obj, "end_ms")?,
@@ -4253,12 +5074,17 @@ fn parse_speed_keyframes(value: &Value) -> Result<Vec<SpeedKeyframe>, AgentBridg
         AgentBridgeError::InvalidRequest("Speed ramp 'keyframes' must be an array".to_string())
     })?;
     let mut out = Vec::with_capacity(arr.len());
-    for entry in arr {
+    for (idx, entry) in arr.iter().enumerate() {
         let obj = entry.as_object().ok_or_else(|| {
             AgentBridgeError::InvalidRequest(
                 "Each speed keyframe must be a JSON object".to_string(),
             )
         })?;
+        validate_object_keys(
+            &format!("parameter 'keyframes[{idx}]'"),
+            obj,
+            &["speed", "time_ms"],
+        )?;
         out.push(SpeedKeyframe {
             time_ms: required_u32(obj, "time_ms")?,
             speed: required_f64(obj, "speed")?,
@@ -4272,8 +5098,9 @@ fn parse_brush_points(value: &Value) -> Result<Vec<(f64, f64)>, AgentBridgeError
         AgentBridgeError::InvalidRequest("Brush stroke 'points' must be an array".to_string())
     })?;
     let mut out = Vec::with_capacity(arr.len());
-    for entry in arr {
+    for (idx, entry) in arr.iter().enumerate() {
         if let Some(obj) = entry.as_object() {
+            validate_object_keys(&format!("parameter 'points[{idx}]'"), obj, &["x", "y"])?;
             out.push((required_f64(obj, "x")?, required_f64(obj, "y")?));
         } else if let Some(pair) = entry.as_array() {
             if pair.len() != 2 {
@@ -4281,10 +5108,10 @@ fn parse_brush_points(value: &Value) -> Result<Vec<(f64, f64)>, AgentBridgeError
                     "Brush point tuple must have 2 numbers [x, y]".to_string(),
                 ));
             }
-            let x = pair[0].as_f64().ok_or_else(|| {
+            let x = pair[0].as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
                 AgentBridgeError::InvalidRequest("Brush point x must be a number".to_string())
             })?;
-            let y = pair[1].as_f64().ok_or_else(|| {
+            let y = pair[1].as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
                 AgentBridgeError::InvalidRequest("Brush point y must be a number".to_string())
             })?;
             out.push((x, y));
@@ -4329,10 +5156,31 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let request: shitateya_core::features::project::domain::asset_links::AssetRelinkRequest =
-            serde_json::from_value(Value::Object(args.clone())).map_err(|err| {
-                AgentBridgeError::InvalidRequest(format!("Invalid relink request: {err}"))
-            })?;
+        let search_dir = opt_str(args, "search_dir")?.map(str::to_string);
+        let mut replacements = Vec::new();
+        if let Some(arr) = opt_array(args, "replacements")? {
+            for (idx, item) in arr.iter().enumerate() {
+                let obj = item.as_object().ok_or_else(|| {
+                    AgentBridgeError::InvalidRequest(format!(
+                        "parameter 'replacements[{idx}]' must be a JSON object, got {} {item}",
+                        json_type_name(item)
+                    ))
+                })?;
+                validate_object_keys(
+                    &format!("parameter 'replacements[{idx}]'"),
+                    obj,
+                    &["from", "to"],
+                )?;
+                replacements.push(AssetMove {
+                    from: required_str(obj, "from")?.to_string(),
+                    to: required_str(obj, "to")?.to_string(),
+                });
+            }
+        }
+        let request = AssetRelinkRequest {
+            search_dir,
+            replacements,
+        };
         let project_id = self.ensure_loaded(project_path)?;
         let report = self
             .app
