@@ -1,27 +1,199 @@
-import { Maximize2, Minus, Plus } from "lucide-react";
-import { type MouseEvent, useEffect, useRef, useState } from "react";
+import {
+  Check,
+  ChevronsLeftRight,
+  FilePlus2,
+  FolderInput,
+  ImagePlus,
+  Layers,
+  Maximize2,
+  Minus,
+  Plus,
+  RotateCcw,
+  Upload,
+  X,
+} from "lucide-react";
+import {
+  type ChangeEvent,
+  type DragEvent,
+  type MouseEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { renderPhotoProjectToCanvas } from "../../app/canvasRenderer";
+import { type PhotoToolId, PROJECT_ASPECT_PRESETS } from "../../app/studioTypes";
 import type { StudioStateController } from "../../app/useStudioState";
+import {
+  type CropBox,
+  type CropHandle,
+  createInitialCropBox,
+  resizeCropBoxByHandle,
+  setActiveDraftCrop,
+  subscribeActiveDraftCrop,
+} from "./cropGeometry";
+import {
+  clampSplitRatio,
+  clampViewportZoom,
+  classifyDroppedFiles,
+  computeWheelZoom,
+  computeZoomAnchoredPan,
+  DEFAULT_SPLIT_RATIO,
+  type Point2D,
+  stepViewportZoom,
+  VIEWPORT_ZOOM_PRESETS,
+} from "./viewportNavigation";
 
 export interface PhotoViewportProps {
   studio: StudioStateController;
+  onDropImageFiles?: (files: File[]) => void | Promise<void>;
+  onImportPsdFile?: (file: File) => void | Promise<void>;
+  onRequestNewProject?: () => void;
 }
 
-const ZOOM_PRESETS = [0.25, 0.5, 0.75, 1, 1.5, 2, 4];
+const CROP_HANDLES: readonly {
+  id: Exclude<CropHandle, "move">;
+  label: string;
+  className: string;
+}[] = [
+  {
+    id: "nw",
+    label: "クロップ左上ハンドル",
+    className:
+      "-left-1.5 -top-1.5 h-3 w-3 cursor-nwse-resize border-l-2 border-t-2 border-white bg-[var(--accent-focus)]/85",
+  },
+  {
+    id: "ne",
+    label: "クロップ右上ハンドル",
+    className:
+      "-right-1.5 -top-1.5 h-3 w-3 cursor-nesw-resize border-r-2 border-t-2 border-white bg-[var(--accent-focus)]/85",
+  },
+  {
+    id: "sw",
+    label: "クロップ左下ハンドル",
+    className:
+      "-bottom-1.5 -left-1.5 h-3 w-3 cursor-nesw-resize border-b-2 border-l-2 border-white bg-[var(--accent-focus)]/85",
+  },
+  {
+    id: "se",
+    label: "クロップ右下ハンドル",
+    className:
+      "-bottom-1.5 -right-1.5 h-3 w-3 cursor-nwse-resize border-b-2 border-r-2 border-white bg-[var(--accent-focus)]/85",
+  },
+  {
+    id: "n",
+    label: "クロップ上辺ハンドル",
+    className:
+      "-top-1 left-1/2 h-2 w-6 -translate-x-1/2 cursor-ns-resize border border-white/90 bg-[var(--bg-surface)]",
+  },
+  {
+    id: "s",
+    label: "クロップ下辺ハンドル",
+    className:
+      "-bottom-1 left-1/2 h-2 w-6 -translate-x-1/2 cursor-ns-resize border border-white/90 bg-[var(--bg-surface)]",
+  },
+  {
+    id: "w",
+    label: "クロップ左辺ハンドル",
+    className:
+      "-left-1 top-1/2 h-6 w-2 -translate-y-1/2 cursor-ew-resize border border-white/90 bg-[var(--bg-surface)]",
+  },
+  {
+    id: "e",
+    label: "クロップ右辺ハンドル",
+    className:
+      "-right-1 top-1/2 h-6 w-2 -translate-y-1/2 cursor-ew-resize border border-white/90 bg-[var(--bg-surface)]",
+  },
+];
 
-export function PhotoViewport({ studio }: PhotoViewportProps) {
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+}
+
+export function PhotoViewport({
+  studio,
+  onDropImageFiles,
+  onImportPsdFile,
+  onRequestNewProject,
+}: PhotoViewportProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const beforeCanvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
-  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
-    null,
+  const stageRef = useRef<HTMLDivElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const psdInputRef = useRef<HTMLInputElement>(null);
+
+  const [panOffset, setPanOffset] = useState<Point2D>({ x: 0, y: 0 });
+  const [viewportZoom, setViewportZoom] = useState<number>(() =>
+    clampViewportZoom(studio.zoom || 1),
   );
+  const [isPanning, setIsPanning] = useState(false);
+  const [isSpacePanning, setIsSpacePanning] = useState(false);
+  const [isDragOverFile, setIsDragOverFile] = useState(false);
+  const [splitRatio, setSplitRatio] = useState<number>(DEFAULT_SPLIT_RATIO);
   const [containerSize, setContainerSize] = useState({ width: 960, height: 600 });
+  const [draftCrop, setDraftCrop] = useState<CropBox | null>(null);
+
+  const lastSyncedStudioZoomRef = useRef<number>(studio.zoom);
+  const lastSyncedFitModeRef = useRef<boolean>(studio.fitMode);
+  const panOffsetRef = useRef<Point2D>(panOffset);
+  panOffsetRef.current = panOffset;
+  const viewportZoomRef = useRef<number>(viewportZoom);
+  viewportZoomRef.current = viewportZoom;
+  const fitModeRef = useRef<boolean>(studio.fitMode);
+  fitModeRef.current = studio.fitMode;
+  const activeToolRef = useRef<PhotoToolId>(studio.activeTool);
+  activeToolRef.current = studio.activeTool;
+  const toolBeforeSpaceRef = useRef<PhotoToolId | null>(null);
+  const dragDepthRef = useRef<number>(0);
 
   const project = studio.project;
   const hasProject = Boolean(project);
+  const hasLayers = (project?.layers.length ?? 0) > 0;
   const setHistogram = studio.setHistogram;
 
+  const applyViewportZoom = useCallback(
+    (nextZoom: number, nextPan?: Point2D) => {
+      const clamped = clampViewportZoom(nextZoom);
+      setViewportZoom(clamped);
+      if (nextPan) {
+        setPanOffset(nextPan);
+      }
+      lastSyncedStudioZoomRef.current = Math.max(0.25, Math.min(4, Number(clamped.toFixed(2))));
+      lastSyncedFitModeRef.current = false;
+      studio.setZoom(clamped);
+    },
+    [studio],
+  );
+
+  const resetToFit = useCallback(() => {
+    setPanOffset({ x: 0, y: 0 });
+    setViewportZoom(1);
+    lastSyncedStudioZoomRef.current = 1;
+    lastSyncedFitModeRef.current = true;
+    studio.zoomFit();
+  }, [studio]);
+
+  // Sync external zoom/fit changes (e.g. keyboard shortcuts in useStudioShortcuts)
+  useEffect(() => {
+    if (studio.fitMode && !lastSyncedFitModeRef.current) {
+      lastSyncedFitModeRef.current = true;
+      lastSyncedStudioZoomRef.current = 1;
+      setViewportZoom(1);
+      setPanOffset({ x: 0, y: 0 });
+      return;
+    }
+    if (studio.zoom !== lastSyncedStudioZoomRef.current) {
+      lastSyncedStudioZoomRef.current = studio.zoom;
+      lastSyncedFitModeRef.current = studio.fitMode;
+      setViewportZoom(clampViewportZoom(studio.zoom));
+    }
+  }, [studio.zoom, studio.fitMode]);
+
+  // Observe container dimensions
   useEffect(() => {
     if (!hasProject) return;
     const el = containerRef.current;
@@ -47,27 +219,162 @@ export function PhotoViewport({ studio }: PhotoViewportProps) {
     return () => observer.disconnect();
   }, [hasProject]);
 
-  // Render live composite canvas & compute RGB histogram
+  // Smooth wheel / Ctrl+wheel zoom anchored at cursor (10% - 800%)
   useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !hasProject) return;
+
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const baseZoom = fitModeRef.current ? 1 : viewportZoomRef.current;
+      const nextZoom = computeWheelZoom(baseZoom, e.deltaY, e.ctrlKey || e.metaKey);
+      if (nextZoom === baseZoom && !fitModeRef.current) return;
+
+      const rect = el.getBoundingClientRect();
+      const cursorOffset: Point2D = {
+        x: e.clientX - (rect.left + rect.width / 2),
+        y: e.clientY - (rect.top + rect.height / 2),
+      };
+      const nextPan = computeZoomAnchoredPan(
+        panOffsetRef.current,
+        cursorOffset,
+        baseZoom,
+        nextZoom,
+      );
+      applyViewportZoom(nextZoom, nextPan);
+    };
+
+    el.addEventListener("wheel", handleWheel, { passive: false });
+    return () => {
+      el.removeEventListener("wheel", handleWheel);
+    };
+  }, [applyViewportZoom, hasProject]);
+
+  // Space-bar hold temporary pan (restores prior tool upon Space release)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== "Space" || e.repeat || studio.workspace !== "photo") return;
+      if (isEditableElement(e.target)) return;
+      if (activeToolRef.current !== "hand") {
+        toolBeforeSpaceRef.current = activeToolRef.current;
+      }
+      setIsSpacePanning(true);
+    };
+
+    const releaseSpace = () => {
+      setIsSpacePanning(false);
+      if (toolBeforeSpaceRef.current) {
+        const restoreTool = toolBeforeSpaceRef.current;
+        toolBeforeSpaceRef.current = null;
+        studio.setActiveTool(restoreTool);
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space") {
+        releaseSpace();
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", releaseSpace);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", releaseSpace);
+    };
+  }, [studio]);
+
+  // Initialize & sync interactive crop draft when Crop tool is active
+  useEffect(() => {
+    if (!project || studio.activeTool !== "crop") {
+      setDraftCrop(null);
+      setActiveDraftCrop(null);
+      return;
+    }
+    const initial = createInitialCropBox(project.canvas.width, project.canvas.height, project.crop);
+    setDraftCrop(initial);
+    setActiveDraftCrop(initial);
+  }, [project?.canvas.width, project?.canvas.height, project?.crop, project, studio.activeTool]);
+
+  useEffect(() => {
+    if (studio.activeTool !== "crop") return;
+    return subscribeActiveDraftCrop((next) => {
+      if (next) {
+        setDraftCrop(next);
+      }
+    });
+  }, [studio.activeTool]);
+
+  const confirmCrop = useCallback(() => {
+    if (!draftCrop) return;
+    void studio.applyCrop({
+      x: draftCrop.x,
+      y: draftCrop.y,
+      width: draftCrop.width,
+      height: draftCrop.height,
+      rotationDeg: draftCrop.rotationDeg,
+    });
+    setActiveDraftCrop(null);
+    studio.setActiveTool("select");
+  }, [draftCrop, studio]);
+
+  const cancelCrop = useCallback(() => {
+    setDraftCrop(null);
+    setActiveDraftCrop(null);
+    studio.setActiveTool("select");
+  }, [studio]);
+
+  // Enter to confirm / Escape to cancel while Crop tool is active
+  useEffect(() => {
+    if (studio.activeTool !== "crop") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isEditableElement(e.target)) return;
+      if (e.key === "Enter") {
+        e.preventDefault();
+        confirmCrop();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        cancelCrop();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [cancelCrop, confirmCrop, studio.activeTool]);
+
+  // Render live composite canvas (After) + optional Before canvas for split comparison
+  useEffect(() => {
+    if (!project || !hasLayers) {
+      setHistogram(null);
+      return;
+    }
+
     const canvas = canvasRef.current;
-    if (!canvas || !project) return;
+    if (!canvas) return;
     const aspect = project.canvas.width / Math.max(1, project.canvas.height);
     const renderW = aspect >= 1 ? 640 : Math.round(640 * aspect);
     const renderH = aspect >= 1 ? Math.round(640 / aspect) : 640;
+
     if (canvas.width !== renderW || canvas.height !== renderH) {
       canvas.width = renderW;
       canvas.height = renderH;
     }
-    const hist = renderPhotoProjectToCanvas(
-      canvas,
-      project,
-      studio.loadedImages,
-      studio.compareBefore,
-    );
+    const hist = renderPhotoProjectToCanvas(canvas, project, studio.loadedImages, false);
     if (hist) {
       setHistogram(hist);
     }
-  }, [project, studio.compareBefore, studio.loadedImages, setHistogram]);
+
+    if (studio.compareBefore && beforeCanvasRef.current) {
+      const beforeCanvas = beforeCanvasRef.current;
+      if (beforeCanvas.width !== renderW || beforeCanvas.height !== renderH) {
+        beforeCanvas.width = renderW;
+        beforeCanvas.height = renderH;
+      }
+      renderPhotoProjectToCanvas(beforeCanvas, project, studio.loadedImages, true);
+    }
+  }, [project, hasLayers, studio.compareBefore, studio.loadedImages, setHistogram]);
 
   if (!project) {
     return (
@@ -77,48 +384,171 @@ export function PhotoViewport({ studio }: PhotoViewportProps) {
     );
   }
 
-  // Compute display size based on fitMode or explicit zoom
+  // Compute display size based on fitMode or explicit zoom (10% - 800%)
   const availW = Math.max(240, containerSize.width - (studio.showRulers ? 72 : 54));
   const availH = Math.max(180, containerSize.height - (studio.showRulers ? 76 : 58));
   const fitScale = Math.min(
     availW / Math.max(1, project.canvas.width),
     availH / Math.max(1, project.canvas.height),
   );
-  const effectiveScale = studio.fitMode ? fitScale : fitScale * studio.zoom;
-  const displayW = Math.round(project.canvas.width * effectiveScale);
-  const displayH = Math.round(project.canvas.height * effectiveScale);
+  const effectiveZoom = studio.fitMode ? 1 : viewportZoom;
+  const effectiveScale = fitScale * effectiveZoom;
+  const displayW = Math.max(16, Math.round(project.canvas.width * effectiveScale));
+  const displayH = Math.max(16, Math.round(project.canvas.height * effectiveScale));
 
-  const cropBox = project.crop
+  const activeCropBox: CropBox | null =
+    studio.activeTool === "crop"
+      ? (draftCrop ??
+        createInitialCropBox(project.canvas.width, project.canvas.height, project.crop))
+      : project.crop
+        ? {
+            x: project.crop.x,
+            y: project.crop.y,
+            width: project.crop.width,
+            height: project.crop.height,
+            rotationDeg: project.crop.rotationDeg ?? 0,
+          }
+        : null;
+
+  const cropOverlayStyle = activeCropBox
     ? {
-        leftPct: (project.crop.x / project.canvas.width) * 100,
-        topPct: (project.crop.y / project.canvas.height) * 100,
-        widthPct: (project.crop.width / project.canvas.width) * 100,
-        heightPct: (project.crop.height / project.canvas.height) * 100,
+        leftPct: (activeCropBox.x / Math.max(1, project.canvas.width)) * 100,
+        topPct: (activeCropBox.y / Math.max(1, project.canvas.height)) * 100,
+        widthPct: (activeCropBox.width / Math.max(1, project.canvas.width)) * 100,
+        heightPct: (activeCropBox.height / Math.max(1, project.canvas.height)) * 100,
       }
     : null;
 
-  const handleMouseDown = (e: MouseEvent<HTMLDivElement>) => {
-    if (studio.activeTool === "hand") {
-      dragRef.current = {
-        startX: e.clientX,
-        startY: e.clientY,
-        origX: panOffset.x,
-        origY: panOffset.y,
-      };
-    } else if (studio.activeTool === "zoom") {
-      if (e.altKey) studio.zoomOut();
-      else studio.zoomIn();
+  const beginPanDrag = (startX: number, startY: number) => {
+    const origX = panOffsetRef.current.x;
+    const origY = panOffsetRef.current.y;
+    setIsPanning(true);
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      setPanOffset({
+        x: origX + (ev.clientX - startX),
+        y: origY + (ev.clientY - startY),
+      });
+    };
+    const onUp = () => {
+      setIsPanning(false);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const beginCropHandleDrag = (e: MouseEvent, handle: CropHandle) => {
+    if (!activeCropBox) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const stageEl = stageRef.current;
+    if (!stageEl) return;
+    const rect = stageEl.getBoundingClientRect();
+    const stageW = Math.max(1, rect.width);
+    const stageH = Math.max(1, rect.height);
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    const startBox = { ...activeCropBox };
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      const deltaDocX = ((ev.clientX - startClientX) / stageW) * project.canvas.width;
+      const deltaDocY = ((ev.clientY - startClientY) / stageH) * project.canvas.height;
+      const next = resizeCropBoxByHandle(
+        startBox,
+        handle,
+        deltaDocX,
+        deltaDocY,
+        project.canvas.width,
+        project.canvas.height,
+      );
+      setDraftCrop(next);
+      setActiveDraftCrop(next);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const beginSplitDrag = (e: MouseEvent) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const stageEl = stageRef.current;
+    if (!stageEl) return;
+
+    const updateFromClientX = (clientX: number) => {
+      const rect = stageEl.getBoundingClientRect();
+      const nextRatio = (clientX - rect.left) / Math.max(1, rect.width);
+      setSplitRatio(clampSplitRatio(nextRatio));
+    };
+
+    updateFromClientX(e.clientX);
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      updateFromClientX(ev.clientX);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const handleSplitKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const step = e.shiftKey ? 0.01 : 0.05;
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      setSplitRatio((r) => clampSplitRatio(r - step));
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      setSplitRatio((r) => clampSplitRatio(r + step));
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      setSplitRatio(clampSplitRatio(0));
+    } else if (e.key === "End") {
+      e.preventDefault();
+      setSplitRatio(clampSplitRatio(1));
     }
   };
 
-  const handleMouseMove = (e: MouseEvent<HTMLDivElement>) => {
-    if (dragRef.current) {
-      setPanOffset({
-        x: dragRef.current.origX + (e.clientX - dragRef.current.startX),
-        y: dragRef.current.origY + (e.clientY - dragRef.current.startY),
-      });
+  const handleMouseDown = (e: MouseEvent<HTMLDivElement>) => {
+    // Middle-button pan works in any tool
+    if (e.button === 1) {
+      e.preventDefault();
+      beginPanDrag(e.clientX, e.clientY);
       return;
     }
+
+    if (e.button !== 0) return;
+
+    if (studio.activeTool === "hand" || isSpacePanning) {
+      e.preventDefault();
+      beginPanDrag(e.clientX, e.clientY);
+      return;
+    }
+
+    if (studio.activeTool === "zoom") {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("[data-viewport-control]")) return;
+      const nextZoom = stepViewportZoom(effectiveZoom, e.altKey ? "out" : "in");
+      applyViewportZoom(nextZoom);
+    }
+  };
+
+  const handleDoubleClick = (e: MouseEvent<HTMLDivElement>) => {
+    if (studio.activeTool === "crop") return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("button, select, input, [data-viewport-control]")) return;
+    resetToFit();
+  };
+
+  const handleMouseMove = (e: MouseEvent<HTMLDivElement>) => {
+    if (isPanning || !hasLayers) return;
 
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -147,18 +577,118 @@ export function PhotoViewport({ studio }: PhotoViewportProps) {
     }
   };
 
-  const handleMouseUp = () => {
-    dragRef.current = null;
+  const handleDragEnter = (e: DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer.types.includes("Files")) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDragOverFile(true);
   };
 
-  const cursorStyle =
-    studio.activeTool === "hand"
+  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer.types.includes("Files")) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  };
+
+  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer.types.includes("Files")) return;
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDragOverFile(false);
+    }
+  };
+
+  const handleDropFiles = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDragOverFile(false);
+
+    const droppedFiles = Array.from(e.dataTransfer.files);
+    if (droppedFiles.length === 0) return;
+
+    const { images, psds } = classifyDroppedFiles(droppedFiles);
+    if (images.length > 0) {
+      if (onDropImageFiles) {
+        void onDropImageFiles(images);
+      } else {
+        for (const imgFile of images) {
+          void studio.addImageFromFile(imgFile);
+        }
+      }
+    }
+    for (const psdFile of psds) {
+      if (onImportPsdFile) {
+        void onImportPsdFile(psdFile);
+      } else {
+        void studio.importPsdFromFile(psdFile);
+      }
+    }
+  };
+
+  const handleAddImageClick = () => {
+    if (studio.clientMode === "tauri") {
+      void studio.addImageViaDialog();
+    } else {
+      imageInputRef.current?.click();
+    }
+  };
+
+  const handleImportPsdClick = () => {
+    if (studio.clientMode === "tauri") {
+      void studio.importPsdViaDialog();
+    } else {
+      psdInputRef.current?.click();
+    }
+  };
+
+  const handleNewProjectClick = () => {
+    if (onRequestNewProject) {
+      onRequestNewProject();
+    } else {
+      void studio.createNewProject(PROJECT_ASPECT_PRESETS[0]);
+    }
+  };
+
+  const handleImageFilePicked = (e: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    if (files.length > 0) {
+      if (onDropImageFiles) {
+        void onDropImageFiles(files);
+      } else {
+        for (const file of files) {
+          void studio.addImageFromFile(file);
+        }
+      }
+    }
+    e.target.value = "";
+  };
+
+  const handlePsdFilePicked = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      if (onImportPsdFile) {
+        void onImportPsdFile(file);
+      } else {
+        void studio.importPsdFromFile(file);
+      }
+    }
+    e.target.value = "";
+  };
+
+  const cursorStyle = isPanning
+    ? "cursor-grabbing"
+    : studio.activeTool === "hand" || isSpacePanning
       ? "cursor-grab"
       : studio.activeTool === "zoom"
         ? "cursor-zoom-in"
         : studio.activeTool === "crop"
           ? "cursor-crosshair"
           : "cursor-default";
+
+  const hasExactZoomPreset = VIEWPORT_ZOOM_PRESETS.some(
+    (preset) => Math.abs(preset - effectiveZoom) < 0.005,
+  );
 
   return (
     <div
@@ -167,10 +697,29 @@ export function PhotoViewport({ studio }: PhotoViewportProps) {
       aria-label="Photo 編集ビューポート"
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
-      onMouseUp={handleMouseUp}
-      onMouseLeave={handleMouseUp}
+      onDoubleClick={handleDoubleClick}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDropFiles}
       className={`relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden bg-[var(--bg-canvas)] ${cursorStyle}`}
     >
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif"
+        multiple
+        className="hidden"
+        onChange={handleImageFilePicked}
+      />
+      <input
+        ref={psdInputRef}
+        type="file"
+        accept=".psd"
+        className="hidden"
+        onChange={handlePsdFilePicked}
+      />
+
       {/* Top & Left 18px Pixel Rulers */}
       {studio.showRulers && (
         <>
@@ -190,91 +739,267 @@ export function PhotoViewport({ studio }: PhotoViewportProps) {
         </>
       )}
 
-      {/* Document Stage with Checkerboard Transparency */}
-      <div
-        className="checkerboard-bg relative border border-[var(--border-default)] shadow-md"
-        style={{
-          width: `${displayW}px`,
-          height: `${displayH}px`,
-          transform: `translate(${panOffset.x}px, ${panOffset.y}px)`,
-        }}
-      >
-        {studio.clientMode === "tauri" ? (
-          <>
-            <img
-              src={project.previewUri}
-              alt={project.name}
-              className="pointer-events-none absolute inset-0 h-full w-full object-contain"
-              onError={(e) => {
-                e.currentTarget.style.display = "none";
-              }}
-            />
+      {/* Empty Canvas Guidance (0 Layers: no synthetic sample imagery) */}
+      {!hasLayers ? (
+        <div
+          data-viewport-control="true"
+          className="z-10 flex w-full max-w-[380px] flex-col items-center rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-6 py-7 text-center"
+        >
+          <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]">
+            <Layers className="h-5 w-5" strokeWidth={1.5} />
+          </div>
+          <h2 className="m-0 text-[13px] font-semibold text-[var(--text-primary)]">
+            レイヤーがありません
+          </h2>
+          <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+            ローカル画像や PSD
+            ファイルをここへドラッグ＆ドロップするか、以下の操作から編集を開始してください。
+          </p>
+          <div className="mt-1 text-[10px] text-[var(--text-muted)] tabular-nums">
+            {project.canvas.width} × {project.canvas.height} px · {project.name}
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={handleAddImageClick}
+              className="flex h-[28px] items-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-3 text-[11px] font-medium text-[#111318] hover:opacity-90"
+            >
+              <ImagePlus className="h-3.5 w-3.5" strokeWidth={1.8} />
+              <span>画像を追加</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleImportPsdClick}
+              className="flex h-[28px] items-center gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <FolderInput className="h-3.5 w-3.5 text-[var(--accent-focus)]" strokeWidth={1.7} />
+              <span>PSD 読込</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleNewProjectClick}
+              className="flex h-[28px] items-center gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <FilePlus2 className="h-3.5 w-3.5" strokeWidth={1.7} />
+              <span>新規作成</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        /* Document Stage with Checkerboard Transparency */
+        <div
+          ref={stageRef}
+          className="checkerboard-bg relative border border-[var(--border-default)] shadow-md"
+          style={{
+            width: `${displayW}px`,
+            height: `${displayH}px`,
+            transform: `translate(${panOffset.x}px, ${panOffset.y}px)`,
+          }}
+        >
+          {studio.clientMode === "tauri" ? (
+            <>
+              <img
+                src={project.previewUri}
+                alt={project.name}
+                className="pointer-events-none absolute inset-0 h-full w-full object-contain"
+                onError={(e) => {
+                  e.currentTarget.style.display = "none";
+                }}
+              />
+              <canvas
+                ref={canvasRef}
+                className="block h-full w-full"
+                aria-label="Photo プレビューキャンバス"
+              />
+            </>
+          ) : (
             <canvas
               ref={canvasRef}
-              className="h-full w-full"
+              className="block h-full w-full"
               aria-label="Photo プレビューキャンバス"
             />
-          </>
-        ) : (
-          <canvas
-            ref={canvasRef}
-            className="block h-full w-full"
-            aria-label="Photo プレビューキャンバス"
-          />
-        )}
+          )}
 
-        {/* Before / After badge */}
-        {studio.compareBefore && (
-          <div className="pointer-events-none absolute left-2 top-2 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)]/85 px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)]">
-            補正前 (Original)
-          </div>
-        )}
+          {/* Before / After Interactive Split View */}
+          {studio.compareBefore && (
+            <div className="absolute inset-0 z-10 overflow-hidden">
+              <canvas
+                ref={beforeCanvasRef}
+                aria-label="補正前プレビューキャンバス"
+                className="pointer-events-none absolute inset-0 block h-full w-full"
+                style={{
+                  clipPath: `inset(0 ${(1 - splitRatio) * 100}% 0 0)`,
+                }}
+              />
 
-        {/* Safe Guides Overlay */}
-        {studio.showSafeGuides && (
-          <div className="pointer-events-none absolute inset-0">
-            <div className="absolute inset-[5%] border border-dashed border-[#4b8df8]/60" />
-            <div className="absolute inset-[10%] border border-dashed border-[#d9a441]/60" />
-            <div className="absolute inset-y-0 left-1/3 w-[1px] bg-white/20" />
-            <div className="absolute inset-y-0 left-2/3 w-[1px] bg-white/20" />
-            <div className="absolute inset-x-0 top-1/3 h-[1px] bg-white/20" />
-            <div className="absolute inset-x-0 top-2/3 h-[1px] bg-white/20" />
-          </div>
-        )}
+              {/* Badges */}
+              <div className="pointer-events-none absolute left-2 top-2 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)]/85 px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)]">
+                補正前 (Original)
+              </div>
+              <div className="pointer-events-none absolute right-2 top-2 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)]/85 px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)]">
+                補正後 (Graded)
+              </div>
 
-        {/* Crop Frame Overlay */}
-        {(studio.activeTool === "crop" || cropBox) && (
-          <div className="pointer-events-none absolute inset-0">
-            <div
-              className="absolute border border-[var(--accent-focus)]"
-              style={{
-                left: `${cropBox?.leftPct ?? 8}%`,
-                top: `${cropBox?.topPct ?? 8}%`,
-                width: `${cropBox?.widthPct ?? 84}%`,
-                height: `${cropBox?.heightPct ?? 84}%`,
-                boxShadow: "0 0 0 9999px rgba(20, 21, 24, 0.56)",
-              }}
-            >
-              {/* Rule of thirds */}
-              <div className="absolute inset-y-0 left-1/3 w-[1px] bg-white/35" />
-              <div className="absolute inset-y-0 left-2/3 w-[1px] bg-white/35" />
-              <div className="absolute inset-x-0 top-1/3 h-[1px] bg-white/35" />
-              <div className="absolute inset-x-0 top-2/3 h-[1px] bg-white/35" />
-              {/* 4 corner handles */}
-              <span className="absolute -left-1 -top-1 h-2.5 w-2.5 border-l-2 border-t-2 border-white" />
-              <span className="absolute -right-1 -top-1 h-2.5 w-2.5 border-r-2 border-t-2 border-white" />
-              <span className="absolute -bottom-1 -left-1 h-2.5 w-2.5 border-b-2 border-l-2 border-white" />
-              <span className="absolute -bottom-1 -right-1 h-2.5 w-2.5 border-b-2 border-r-2 border-white" />
+              {/* Vertical Split Divider & Draggable Handle */}
+              <div
+                role="slider"
+                tabIndex={0}
+                data-viewport-control="true"
+                aria-label="前後比較スプリット位置"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(splitRatio * 100)}
+                onMouseDown={beginSplitDrag}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  setSplitRatio(DEFAULT_SPLIT_RATIO);
+                }}
+                onKeyDown={handleSplitKeyDown}
+                title="左右にドラッグして補正前・補正後を比較（ダブルクリックで中央へ戻す）"
+                className="absolute bottom-0 top-0 z-20 -ml-2 flex w-4 cursor-ew-resize items-center justify-center outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-focus)]"
+                style={{ left: `${splitRatio * 100}%` }}
+              >
+                <span className="h-full w-[2px] bg-white/90 shadow-[0_0_2px_rgba(0,0,0,0.85)]" />
+                <span className="absolute flex h-7 w-7 items-center justify-center rounded-full border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow">
+                  <ChevronsLeftRight className="h-3.5 w-3.5" strokeWidth={1.8} />
+                </span>
+              </div>
             </div>
-          </div>
-        )}
-      </div>
+          )}
 
-      {/* Bottom-Right Compact Zoom Control */}
-      <div className="absolute bottom-2.5 right-2.5 z-20 flex h-[24px] items-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[11px] tabular-nums">
+          {/* Safe Guides Overlay */}
+          {studio.showSafeGuides && (
+            <div className="pointer-events-none absolute inset-0 z-10">
+              <div className="absolute inset-[5%] border border-dashed border-[#4b8df8]/60" />
+              <div className="absolute inset-[10%] border border-dashed border-[#d9a441]/60" />
+              <div className="absolute inset-y-0 left-1/3 w-[1px] bg-white/20" />
+              <div className="absolute inset-y-0 left-2/3 w-[1px] bg-white/20" />
+              <div className="absolute inset-x-0 top-1/3 h-[1px] bg-white/20" />
+              <div className="absolute inset-x-0 top-2/3 h-[1px] bg-white/20" />
+            </div>
+          )}
+
+          {/* Interactive / Passive Crop Frame Overlay */}
+          {cropOverlayStyle && activeCropBox && (
+            <div
+              className={`absolute inset-0 z-20 ${
+                studio.activeTool === "crop" ? "pointer-events-auto" : "pointer-events-none"
+              }`}
+            >
+              <div
+                className="absolute border border-[var(--accent-focus)]"
+                style={{
+                  left: `${cropOverlayStyle.leftPct}%`,
+                  top: `${cropOverlayStyle.topPct}%`,
+                  width: `${cropOverlayStyle.widthPct}%`,
+                  height: `${cropOverlayStyle.heightPct}%`,
+                  boxShadow: "0 0 0 9999px rgba(20, 21, 24, 0.56)",
+                }}
+              >
+                {studio.activeTool === "crop" && (
+                  <button
+                    type="button"
+                    aria-label="クロップ範囲をドラッグ移動"
+                    onMouseDown={(e) => beginCropHandleDrag(e, "move")}
+                    className="absolute inset-0 cursor-move border-0 bg-transparent p-0"
+                  />
+                )}
+                {/* Rule of thirds */}
+                <div className="pointer-events-none absolute inset-y-0 left-1/3 w-[1px] bg-white/35" />
+                <div className="pointer-events-none absolute inset-y-0 left-2/3 w-[1px] bg-white/35" />
+                <div className="pointer-events-none absolute inset-x-0 top-1/3 h-[1px] bg-white/35" />
+                <div className="pointer-events-none absolute inset-x-0 top-2/3 h-[1px] bg-white/35" />
+
+                {studio.activeTool === "crop" ? (
+                  <>
+                    {/* 4 Corner + 4 Edge Draggable Handles */}
+                    {CROP_HANDLES.map((handle) => (
+                      <button
+                        key={handle.id}
+                        type="button"
+                        data-crop-handle={handle.id}
+                        data-viewport-control="true"
+                        aria-label={handle.label}
+                        onMouseDown={(e) => beginCropHandleDrag(e, handle.id)}
+                        className={`absolute p-0 ${handle.className}`}
+                      />
+                    ))}
+
+                    {/* Live Crop Coordinates & Action Bar */}
+                    <div
+                      role="toolbar"
+                      aria-label="クロップ確定バー"
+                      data-viewport-control="true"
+                      className="absolute -bottom-8 left-1/2 z-30 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-primary)] shadow"
+                    >
+                      <span className="text-[var(--text-secondary)] tabular-nums">
+                        X:{activeCropBox.x} Y:{activeCropBox.y} · {activeCropBox.width}×
+                        {activeCropBox.height}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={confirmCrop}
+                        className="flex h-[18px] items-center gap-0.5 rounded-[2px] bg-[var(--accent-focus)] px-1.5 font-medium text-[#111318] hover:opacity-90"
+                      >
+                        <Check className="h-2.5 w-2.5" />
+                        <span>確定</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={cancelCrop}
+                        className="flex h-[18px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] px-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        <X className="h-2.5 w-2.5" />
+                        <span>キャンセル</span>
+                      </button>
+                      {project.crop && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void studio.applyCrop(null);
+                            cancelCrop();
+                          }}
+                          className="flex h-[18px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] px-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          <RotateCcw className="h-2.5 w-2.5" />
+                          <span>解除</span>
+                        </button>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <span className="absolute -left-1 -top-1 h-2.5 w-2.5 border-l-2 border-t-2 border-white" />
+                    <span className="absolute -right-1 -top-1 h-2.5 w-2.5 border-r-2 border-t-2 border-white" />
+                    <span className="absolute -bottom-1 -left-1 h-2.5 w-2.5 border-b-2 border-l-2 border-white" />
+                    <span className="absolute -bottom-1 -right-1 h-2.5 w-2.5 border-b-2 border-r-2 border-white" />
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Drag & Drop File Overlay */}
+      {isDragOverFile && (
+        <div className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-[4px] border-2 border-dashed border-[var(--accent-focus)] bg-[var(--bg-canvas)]/80">
+          <div className="flex items-center gap-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-4 py-2.5 text-[12px] font-medium text-[var(--text-primary)]">
+            <Upload className="h-4 w-4 text-[var(--accent-focus)]" />
+            <span>画像または PSD ファイルをドロップしてレイヤー追加</span>
+          </div>
+        </div>
+      )}
+
+      {/* Bottom-Right Compact Zoom Control (10% - 800%) */}
+      <div
+        data-viewport-control="true"
+        className="absolute bottom-2.5 right-2.5 z-20 flex h-[24px] items-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[11px] tabular-nums"
+      >
         <button
           type="button"
-          onClick={studio.zoomOut}
+          onClick={() => applyViewportZoom(stepViewportZoom(effectiveZoom, "out"))}
           title="縮小 (-)"
           aria-label="ズーム縮小"
           className="flex h-full w-6 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -283,13 +1008,12 @@ export function PhotoViewport({ studio }: PhotoViewportProps) {
         </button>
         <select
           aria-label="ズーム倍率"
-          value={studio.fitMode ? "fit" : String(studio.zoom)}
+          value={studio.fitMode ? "fit" : String(effectiveZoom)}
           onChange={(e) => {
             if (e.target.value === "fit") {
-              setPanOffset({ x: 0, y: 0 });
-              studio.zoomFit();
+              resetToFit();
             } else {
-              studio.setZoom(Number(e.target.value));
+              applyViewportZoom(Number(e.target.value));
             }
           }}
           className="h-full border-x border-[var(--border-subtle)] bg-transparent px-1.5 text-[11px] text-[var(--text-primary)] outline-none"
@@ -297,7 +1021,12 @@ export function PhotoViewport({ studio }: PhotoViewportProps) {
           <option value="fit" className="bg-[var(--bg-surface)]">
             Fit ({Math.round(effectiveScale * 100)}%)
           </option>
-          {ZOOM_PRESETS.map((z) => (
+          {!studio.fitMode && !hasExactZoomPreset && (
+            <option value={String(effectiveZoom)} className="bg-[var(--bg-surface)]">
+              {Math.round(effectiveZoom * 100)}%
+            </option>
+          )}
+          {VIEWPORT_ZOOM_PRESETS.map((z) => (
             <option key={z} value={String(z)} className="bg-[var(--bg-surface)]">
               {Math.round(z * 100)}%
             </option>
@@ -305,7 +1034,7 @@ export function PhotoViewport({ studio }: PhotoViewportProps) {
         </select>
         <button
           type="button"
-          onClick={studio.zoomIn}
+          onClick={() => applyViewportZoom(stepViewportZoom(effectiveZoom, "in"))}
           title="拡大 (+)"
           aria-label="ズーム拡大"
           className="flex h-full w-6 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -314,11 +1043,8 @@ export function PhotoViewport({ studio }: PhotoViewportProps) {
         </button>
         <button
           type="button"
-          onClick={() => {
-            setPanOffset({ x: 0, y: 0 });
-            studio.zoomFit();
-          }}
-          title="画面にフィット (Cmd/Ctrl+0)"
+          onClick={resetToFit}
+          title="画面にフィット (Cmd/Ctrl+0 / ダブルクリック)"
           className="flex h-full items-center gap-1 border-l border-[var(--border-subtle)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
           <Maximize2 className="h-3 w-3" />
