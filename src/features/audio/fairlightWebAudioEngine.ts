@@ -614,6 +614,37 @@ export class FairlightWebAudioEngine {
     return this.activeSourceId;
   }
 
+  getSampleRate(): number {
+    return Math.max(8_000, Math.round(this.ctx.sampleRate || DEFAULT_AUDIO_SAMPLE_RATE_HZ));
+  }
+
+  /**
+   * Returns a fresh copy of the current live `AnalyserNode` time-domain float
+   * samples for downstream ITU-R BS.1770-4 loudness & True Peak analysis.
+   */
+  getTimeDomainSamples(): Float32Array {
+    const analyser = this.nodes.analyser;
+    if (typeof analyser.getFloatTimeDomainData === "function") {
+      if (this.timeDataFloatBuffer.length !== analyser.fftSize) {
+        this.timeDataFloatBuffer = new Float32Array(new ArrayBuffer(analyser.fftSize * 4));
+      }
+      analyser.getFloatTimeDomainData(this.timeDataFloatBuffer);
+      return new Float32Array(this.timeDataFloatBuffer);
+    }
+    if (typeof analyser.getByteTimeDomainData === "function") {
+      if (this.timeDataByteBuffer.length !== analyser.fftSize) {
+        this.timeDataByteBuffer = new Uint8Array(new ArrayBuffer(analyser.fftSize));
+      }
+      analyser.getByteTimeDomainData(this.timeDataByteBuffer);
+      const out = new Float32Array(this.timeDataByteBuffer.length);
+      for (let i = 0; i < out.length; i += 1) {
+        out[i] = (this.timeDataByteBuffer[i] - 128) / 128;
+      }
+      return out;
+    }
+    return new Float32Array(0);
+  }
+
   /**
    * Connects an external audio source node (e.g. HTMLMediaElement or decoded clip)
    * into the Fairlight DSP input bus.

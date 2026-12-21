@@ -1,0 +1,542 @@
+import {
+  Activity,
+  AlertTriangle,
+  ArrowLeftRight,
+  RotateCcw,
+  Sliders,
+  Sparkles,
+  Wand2,
+} from "lucide-react";
+import { useMemo } from "react";
+import { DEFAULT_AUDIO_SAMPLE_RATE_HZ, type FairlightAudioChain } from "./audioDspTypes";
+import { dbToMeterRatio, formatSignedDb } from "./audioEqMath";
+import {
+  analyzeLoudness,
+  computeLoudnessNormalizePlan,
+  FAIRLIGHT_MASTERING_PRESETS,
+  type FairlightMasteringPresetId,
+  formatLoudnessReadout,
+  getLoudnessStandard,
+  LOUDNESS_STANDARDS,
+  type LoudnessAnalysisResult,
+  type LoudnessStandardId,
+  type MasteringAbCompareMode,
+  synthesizeDeterministicProbeBuffer,
+} from "./loudnessMasteringEngine";
+
+export interface LoudnessMasteringPanelProps {
+  chain: FairlightAudioChain;
+  standardId: LoudnessStandardId;
+  onSelectStandard: (standardId: LoudnessStandardId) => void;
+  activeMasteringPresetId: FairlightMasteringPresetId | null;
+  onApplyMasteringPreset: (presetId: FairlightMasteringPresetId) => void;
+  abCompareMode: MasteringAbCompareMode;
+  onToggleAbCompare: () => void;
+  onAutoNormalize: (measurement: LoudnessAnalysisResult) => void;
+  onResetMeter?: () => void;
+  lastNormalizeDeltaDb?: number | null;
+  lastNormalizeCeilingLimited?: boolean;
+  /** Real-time analysis from `FairlightWebAudioEngine` + `RollingLoudnessAccumulator` when playing */
+  liveAnalysis?: LoudnessAnalysisResult | null;
+  /** Optional explicit PCM buffer for deterministic offline analysis & testing */
+  analysisSamples?: Float32Array | null;
+  /** Optional fallback nominal input level (dBFS) when not playing live */
+  inputLevelDb?: number;
+  sampleRate?: number;
+  targetLabel?: string;
+  compact?: boolean;
+  className?: string;
+}
+
+const METER_MIN_LUFS = -48;
+const METER_MAX_LUFS = 0;
+const METER_SEGMENT_COUNT = 28;
+const METER_SEGMENT_INDICES = Array.from({ length: METER_SEGMENT_COUNT }, (_, idx) => idx);
+const METER_SCALE_TICKS = [-48, -36, -24, -18, -14, -9, -6, -1, 0] as const;
+
+function resolveSegmentColor(
+  segmentIndex: number,
+  totalSegments: number,
+  targetRatio: number,
+): string {
+  const pos = (segmentIndex + 1) / totalSegments;
+  if (pos > 0.92) return "#e05a5a";
+  if (pos > Math.min(0.88, targetRatio + 0.08)) return "#d9a441";
+  return "#3fb97a";
+}
+
+function lufsToMeterRatio(lufs: number): number {
+  if (!Number.isFinite(lufs) || lufs <= METER_MIN_LUFS) return 0;
+  return dbToMeterRatio(lufs, METER_MIN_LUFS, METER_MAX_LUFS);
+}
+
+export function LoudnessMasteringPanel({
+  chain,
+  standardId,
+  onSelectStandard,
+  activeMasteringPresetId,
+  onApplyMasteringPreset,
+  abCompareMode,
+  onToggleAbCompare,
+  onAutoNormalize,
+  onResetMeter,
+  lastNormalizeDeltaDb = null,
+  lastNormalizeCeilingLimited = false,
+  liveAnalysis = null,
+  analysisSamples = null,
+  inputLevelDb,
+  sampleRate = DEFAULT_AUDIO_SAMPLE_RATE_HZ,
+  targetLabel = "Master",
+  compact = false,
+  className = "",
+}: LoudnessMasteringPanelProps) {
+  const standard = useMemo(() => getLoudnessStandard(standardId), [standardId]);
+
+  const effectiveAnalysis: LoudnessAnalysisResult = useMemo(() => {
+    if (liveAnalysis) {
+      const isClipping =
+        Number.isFinite(liveAnalysis.truePeakDbtp) &&
+        liveAnalysis.truePeakDbtp > standard.maxTruePeakDbtp;
+      return {
+        ...liveAnalysis,
+        isClipping,
+      };
+    }
+
+    if (analysisSamples && analysisSamples.length > 0) {
+      return analyzeLoudness(analysisSamples, sampleRate, standard.maxTruePeakDbtp);
+    }
+
+    if (inputLevelDb !== undefined && Number.isFinite(inputLevelDb) && inputLevelDb > -90) {
+      const probe = synthesizeDeterministicProbeBuffer(inputLevelDb, chain, sampleRate, 0.8);
+      return analyzeLoudness(probe, sampleRate, standard.maxTruePeakDbtp);
+    }
+
+    return {
+      momentaryLufs: Number.NEGATIVE_INFINITY,
+      shortTermLufs: Number.NEGATIVE_INFINITY,
+      integratedLufs: Number.NEGATIVE_INFINITY,
+      lraLu: 0,
+      truePeakDbtp: Number.NEGATIVE_INFINITY,
+      truePeakLinear: 0,
+      isClipping: false,
+      isSilent: true,
+      sampleRate,
+      durationSec: 0,
+    };
+  }, [analysisSamples, chain, inputLevelDb, liveAnalysis, sampleRate, standard.maxTruePeakDbtp]);
+
+  const isMeterActive = !effectiveAnalysis.isSilent;
+  const targetMarkerRatio = lufsToMeterRatio(standard.targetLufs);
+  const momentaryRatio = isMeterActive ? lufsToMeterRatio(effectiveAnalysis.momentaryLufs) : 0;
+  const shortTermRatio = isMeterActive ? lufsToMeterRatio(effectiveAnalysis.shortTermLufs) : 0;
+  const integratedRatio = isMeterActive ? lufsToMeterRatio(effectiveAnalysis.integratedLufs) : 0;
+
+  const litSegments =
+    momentaryRatio > 0
+      ? Math.min(METER_SEGMENT_COUNT, Math.max(1, Math.round(momentaryRatio * METER_SEGMENT_COUNT)))
+      : 0;
+
+  const normalizePreview = useMemo(() => {
+    if (!isMeterActive) return null;
+    return computeLoudnessNormalizePlan(
+      effectiveAnalysis.integratedLufs,
+      standard.targetLufs,
+      effectiveAnalysis.truePeakDbtp,
+      standard.maxTruePeakDbtp,
+    );
+  }, [
+    effectiveAnalysis.integratedLufs,
+    effectiveAnalysis.truePeakDbtp,
+    isMeterActive,
+    standard.maxTruePeakDbtp,
+    standard.targetLufs,
+  ]);
+
+  const loudnessDeltaFromTarget =
+    isMeterActive && Number.isFinite(effectiveAnalysis.integratedLufs)
+      ? Number((effectiveAnalysis.integratedLufs - standard.targetLufs).toFixed(1))
+      : null;
+
+  const isWithinTarget =
+    loudnessDeltaFromTarget !== null &&
+    Math.abs(loudnessDeltaFromTarget) <= standard.toleranceLu &&
+    !effectiveAnalysis.isClipping;
+
+  const isOriginalMode = abCompareMode === "original";
+
+  return (
+    <section
+      aria-label="Fairlight ラウドネス計器・マスタリング"
+      data-testid="fairlight-loudness-mastering-panel"
+      data-loudness-standard={standard.id}
+      data-active-mastering-preset={activeMasteringPresetId ?? ""}
+      data-ab-mode={abCompareMode}
+      data-meter-active={isMeterActive ? "true" : "false"}
+      data-clipping={effectiveAnalysis.isClipping ? "true" : "false"}
+      className={`overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#17191d] text-[var(--text-primary)] ${className}`}
+    >
+      {/* Top Strip: Title + Delivery Standard Selector + Action Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <Activity className="h-3 w-3 shrink-0 text-[#3fb97a]" />
+          <span className="text-[10px] font-semibold tracking-[0.04em] text-[var(--text-primary)]">
+            LOUDNESS &amp; MASTERING
+          </span>
+          <span className="hidden rounded-[2px] border border-[var(--border-subtle)] bg-[#121418] px-1.5 py-[1px] font-timecode text-[9px] text-[var(--text-muted)] sm:inline">
+            ITU-R BS.1770-4 · {targetLabel}
+          </span>
+          {effectiveAnalysis.isClipping && (
+            <span
+              role="alert"
+              data-testid="loudness-clip-warning"
+              className="flex items-center gap-1 rounded-[2px] bg-[#e05a5a] px-1.5 py-[1px] text-[9px] font-bold text-[#141518]"
+            >
+              <AlertTriangle className="h-2.5 w-2.5" />
+              <span>
+                CLIP 超過 ({formatLoudnessReadout(effectiveAnalysis.truePeakDbtp, "dBTP")})
+              </span>
+            </span>
+          )}
+          {!effectiveAnalysis.isClipping && isWithinTarget && (
+            <span
+              data-testid="loudness-target-ok"
+              className="rounded-[2px] bg-[#3fb97a]/20 px-1.5 py-[1px] text-[9px] font-semibold text-[#3fb97a]"
+            >
+              基準内
+            </span>
+          )}
+        </div>
+
+        {/* Delivery Loudness Standard Selector */}
+        <div className="flex flex-wrap items-center gap-1">
+          <fieldset
+            aria-label="配信ラウドネス基準"
+            className="m-0 flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[#121418] p-0.5"
+          >
+            {LOUDNESS_STANDARDS.map((std) => {
+              const active = std.id === standard.id;
+              return (
+                <button
+                  key={std.id}
+                  type="button"
+                  data-testid={`loudness-standard-${std.id}`}
+                  aria-pressed={active}
+                  title={`${std.label}（目標 ${std.targetLufs.toFixed(1)} LUFS / 天井 ${std.maxTruePeakDbtp.toFixed(1)} dBTP）`}
+                  onClick={() => onSelectStandard(std.id)}
+                  className={`h-[18px] whitespace-nowrap rounded-[2px] px-1.5 text-[9px] font-semibold transition-colors ${
+                    active
+                      ? "bg-[var(--accent-focus)] text-[#0d0f14]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {std.shortLabel}
+                </button>
+              );
+            })}
+          </fieldset>
+
+          {onResetMeter && (
+            <button
+              type="button"
+              data-testid="loudness-meter-reset-btn"
+              aria-label="ラウドネス計器をリセット"
+              title="総合 LUFS・LRA・ピークホールドをリセット"
+              onClick={onResetMeter}
+              className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <RotateCcw className="h-2.5 w-2.5" />
+              <span>計器リセット</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Main Body: Compact 2-Part Layout (Meter + Numeric Readouts | Presets + Actions) */}
+      <div
+        className={`grid gap-2 px-2.5 py-2 ${compact ? "grid-cols-1" : "grid-cols-1 lg:grid-cols-12"}`}
+      >
+        {/* Left: Live Segmented Meter Bar + M/S/I/LRA/TP Readouts */}
+        <div className="flex flex-col gap-1.5 lg:col-span-6">
+          {/* Segmented Horizontal Loudness Bar with Target Reference Line */}
+          <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[#101216] px-2 py-1.5">
+            <div className="mb-1 flex items-center justify-between text-[9px]">
+              <span className="font-semibold text-[var(--text-secondary)]">
+                出力ラウドネス計 (LUFS)
+              </span>
+              <span className="font-timecode text-[var(--text-muted)]">
+                目標{" "}
+                <strong className="text-[var(--accent-focus)]">
+                  {standard.targetLufs.toFixed(1)} LUFS
+                </strong>{" "}
+                / 天井 {standard.maxTruePeakDbtp.toFixed(1)} dBTP
+              </span>
+            </div>
+
+            <div
+              role="img"
+              aria-label={`リアルタイム ラウドネス計器 ${formatLoudnessReadout(effectiveAnalysis.momentaryLufs, "LUFS")}`}
+              data-testid="loudness-segmented-bar"
+              data-lit-segments={litSegments}
+              className="relative flex h-[16px] w-full items-stretch gap-[2px] rounded-[1px] bg-[#0a0c0f] p-[2px]"
+            >
+              {METER_SEGMENT_INDICES.map((segIdx) => {
+                const isLit = segIdx < litSegments;
+                const litColor = resolveSegmentColor(
+                  segIdx,
+                  METER_SEGMENT_COUNT,
+                  targetMarkerRatio,
+                );
+                return (
+                  <span
+                    key={segIdx}
+                    data-segment-lit={isLit ? "true" : "false"}
+                    className="block flex-1 rounded-[0.5px] transition-opacity duration-75"
+                    style={{
+                      backgroundColor: isLit ? litColor : "#1c2028",
+                      opacity: isLit ? 1 : 0.72,
+                    }}
+                  />
+                );
+              })}
+
+              {/* Short-term indicator tick */}
+              {shortTermRatio > 0 && (
+                <span
+                  aria-hidden="true"
+                  title={`短期 (S): ${formatLoudnessReadout(effectiveAnalysis.shortTermLufs, "LUFS")}`}
+                  className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-[#e6e8ec]/75"
+                  style={{ left: `${(shortTermRatio * 100).toFixed(1)}%` }}
+                />
+              )}
+
+              {/* Integrated indicator dot */}
+              {integratedRatio > 0 && (
+                <span
+                  aria-hidden="true"
+                  title={`総合 (I): ${formatLoudnessReadout(effectiveAnalysis.integratedLufs, "LUFS")}`}
+                  className="pointer-events-none absolute top-1/2 h-[6px] w-[6px] -translate-x-1/2 -translate-y-1/2 rounded-full border border-[#0d0f14] bg-[#3fb97a]"
+                  style={{ left: `${(integratedRatio * 100).toFixed(1)}%` }}
+                />
+              )}
+
+              {/* Target Standard Marker Line */}
+              <span
+                aria-hidden="true"
+                data-testid="loudness-target-marker"
+                title={`目標基準線 ${standard.targetLufs.toFixed(1)} LUFS`}
+                className="pointer-events-none absolute -top-[2px] -bottom-[2px] w-[2px] bg-[var(--accent-focus)] shadow-[0_0_6px_rgba(75,141,248,0.85)]"
+                style={{ left: `${(targetMarkerRatio * 100).toFixed(1)}%` }}
+              />
+            </div>
+
+            {/* Scale Labels */}
+            <div
+              aria-hidden="true"
+              className="relative mt-1 h-[10px] select-none font-timecode text-[8px] text-[var(--text-muted)]"
+            >
+              {METER_SCALE_TICKS.map((tick) => {
+                const leftPct = lufsToMeterRatio(tick) * 100;
+                const isTargetTick = Math.abs(tick - standard.targetLufs) < 0.6;
+                return (
+                  <span
+                    key={tick}
+                    className={`absolute -translate-x-1/2 leading-none ${
+                      isTargetTick ? "font-bold text-[var(--accent-focus)]" : ""
+                    }`}
+                    style={{ left: `${Math.min(98, Math.max(2, leftPct)).toFixed(1)}%` }}
+                  >
+                    {tick}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Numeric Readout Strip: M / S / I / LRA / True Peak */}
+          <div className="grid grid-cols-5 gap-1">
+            <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[#121418] px-1.5 py-1 text-center">
+              <div className="text-[8px] font-semibold text-[var(--text-muted)]">瞬間 (M)</div>
+              <div
+                data-testid="loudness-readout-momentary"
+                className={`font-timecode text-[11px] font-bold ${
+                  isMeterActive ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"
+                }`}
+              >
+                {formatLoudnessReadout(effectiveAnalysis.momentaryLufs)}
+              </div>
+              <div className="text-[7.5px] text-[var(--text-muted)]">LUFS</div>
+            </div>
+
+            <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[#121418] px-1.5 py-1 text-center">
+              <div className="text-[8px] font-semibold text-[var(--text-muted)]">短期 (S)</div>
+              <div
+                data-testid="loudness-readout-short-term"
+                className={`font-timecode text-[11px] font-bold ${
+                  isMeterActive ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"
+                }`}
+              >
+                {formatLoudnessReadout(effectiveAnalysis.shortTermLufs)}
+              </div>
+              <div className="text-[7.5px] text-[var(--text-muted)]">LUFS</div>
+            </div>
+
+            <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[#121418] px-1.5 py-1 text-center">
+              <div className="text-[8px] font-semibold text-[var(--text-muted)]">総合 (I)</div>
+              <div
+                data-testid="loudness-readout-integrated"
+                className={`font-timecode text-[11px] font-bold ${
+                  !isMeterActive
+                    ? "text-[var(--text-muted)]"
+                    : isWithinTarget
+                      ? "text-[#3fb97a]"
+                      : "text-[var(--accent-focus)]"
+                }`}
+              >
+                {formatLoudnessReadout(effectiveAnalysis.integratedLufs)}
+              </div>
+              <div className="text-[7.5px] text-[var(--text-muted)]">
+                {loudnessDeltaFromTarget !== null
+                  ? `差 ${loudnessDeltaFromTarget > 0 ? "+" : ""}${loudnessDeltaFromTarget.toFixed(1)}`
+                  : "LUFS"}
+              </div>
+            </div>
+
+            <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[#121418] px-1.5 py-1 text-center">
+              <div className="text-[8px] font-semibold text-[var(--text-muted)]">LRA</div>
+              <div
+                data-testid="loudness-readout-lra"
+                className={`font-timecode text-[11px] font-bold ${
+                  isMeterActive ? "text-[var(--text-secondary)]" : "text-[var(--text-muted)]"
+                }`}
+              >
+                {isMeterActive ? effectiveAnalysis.lraLu.toFixed(1) : "--.-"}
+              </div>
+              <div className="text-[7.5px] text-[var(--text-muted)]">LU</div>
+            </div>
+
+            <div
+              className={`rounded-[2px] border px-1.5 py-1 text-center ${
+                effectiveAnalysis.isClipping
+                  ? "border-[#e05a5a] bg-[#361c1c]"
+                  : "border-[var(--border-subtle)] bg-[#121418]"
+              }`}
+            >
+              <div className="text-[8px] font-semibold text-[var(--text-muted)]">
+                トゥルーピーク
+              </div>
+              <div
+                data-testid="loudness-readout-true-peak"
+                className={`font-timecode text-[11px] font-bold ${
+                  !isMeterActive
+                    ? "text-[var(--text-muted)]"
+                    : effectiveAnalysis.isClipping
+                      ? "text-[#ff7878]"
+                      : "text-[var(--text-primary)]"
+                }`}
+              >
+                {formatLoudnessReadout(effectiveAnalysis.truePeakDbtp)}
+              </div>
+              <div className="text-[7.5px] text-[var(--text-muted)]">dBTP</div>
+            </div>
+          </div>
+        </div>
+
+        {/* Right: 6 Studio Mastering Presets + A/B Compare + Auto Loudness Normalize */}
+        <div className="flex flex-col justify-between gap-1.5 lg:col-span-6">
+          <div>
+            <div className="mb-1 flex items-center justify-between text-[9px]">
+              <span className="flex items-center gap-1 font-semibold text-[var(--text-secondary)]">
+                <Sparkles className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
+                <span>用途別マスタリングプリセット (6種)</span>
+              </span>
+              <span className="font-timecode text-[var(--text-muted)]">
+                出力ゲイン {formatSignedDb(chain.outputGainDb)}
+              </span>
+            </div>
+
+            <fieldset
+              aria-label="Fairlight マスタリングプリセット"
+              className="m-0 grid grid-cols-2 gap-1 border-0 p-0 sm:grid-cols-3"
+            >
+              {FAIRLIGHT_MASTERING_PRESETS.map((preset) => {
+                const active = activeMasteringPresetId === preset.id && !isOriginalMode;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    data-testid={`mastering-preset-${preset.id}`}
+                    data-mastering-preset={preset.id}
+                    aria-pressed={active}
+                    title={`${preset.labelJa}: ${preset.description}`}
+                    onClick={() => onApplyMasteringPreset(preset.id)}
+                    className={`flex h-[24px] items-center justify-between gap-1 rounded-[2px] border px-2 text-left text-[9.5px] font-medium transition-colors ${
+                      active
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-focus)]/20 font-semibold text-[var(--accent-focus)]"
+                        : "border-[var(--border-default)] bg-[#14161a] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <span className="truncate">{preset.labelJa}</span>
+                  </button>
+                );
+              })}
+            </fieldset>
+          </div>
+
+          {/* A/B Compare + Auto Loudness Normalize Action Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[#121418] px-2 py-1.5">
+            <button
+              type="button"
+              data-testid="mastering-ab-compare-toggle"
+              aria-label="A/B 比較 (原音 / 適用後)"
+              aria-pressed={isOriginalMode}
+              onClick={onToggleAbCompare}
+              className={`flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-semibold transition-colors ${
+                isOriginalMode
+                  ? "border-[#d9a441] bg-[#d9a441] text-[#141518]"
+                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <ArrowLeftRight className="h-3 w-3 shrink-0" />
+              <span>
+                {isOriginalMode ? "A/B 比較: 原音 (B) 表示中" : "A/B 比較 (原音 / 適用後)"}
+              </span>
+            </button>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {lastNormalizeDeltaDb !== null && (
+                <span
+                  data-testid="loudness-normalize-delta"
+                  className="flex items-center gap-1 rounded-[2px] border border-[#2a4a3b] bg-[#14231c] px-1.5 py-0.5 font-timecode text-[9.5px] font-semibold text-[#7ed9ac]"
+                >
+                  <Sliders className="h-2.5 w-2.5" />
+                  <span>
+                    {lastNormalizeDeltaDb >= 0 ? "+" : ""}
+                    {lastNormalizeDeltaDb.toFixed(1)} dB 適用
+                    {lastNormalizeCeilingLimited ? "（天井保護）" : ""}
+                  </span>
+                </span>
+              )}
+
+              <button
+                type="button"
+                data-testid="loudness-auto-normalize-btn"
+                disabled={!isMeterActive}
+                title={
+                  normalizePreview
+                    ? `目標 ${standard.targetLufs.toFixed(1)} LUFS へ ${formatSignedDb(normalizePreview.gainDb)} 自動補正${normalizePreview.ceilingLimited ? "（ピーク天井保護あり）" : ""}`
+                    : "音声再生またはレベル入力中に目標音圧へ自動正規化します"
+                }
+                onClick={() => onAutoNormalize(effectiveAnalysis)}
+                className="flex h-[24px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[#0d0f14] transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <Wand2 className="h-3 w-3 shrink-0" />
+                <span>目標音圧へ自動正規化</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}

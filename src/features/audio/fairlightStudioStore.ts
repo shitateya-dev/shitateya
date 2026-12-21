@@ -13,7 +13,13 @@ import {
   resolveEffectiveTrackVolumeDb,
   resolvePersistedTrackVolumeDb,
 } from "../timeline/playbackEngine";
-import { clampFinite } from "./audioDspTypes";
+import {
+  clampFinite,
+  createDefaultFairlightChain,
+  type FairlightAudioChain,
+  MAX_OUTPUT_GAIN_DB,
+  MIN_OUTPUT_GAIN_DB,
+} from "./audioDspTypes";
 import {
   clampMixerPan,
   createDefaultFairlightMixerState,
@@ -25,6 +31,23 @@ import {
   type MixerSubBusId,
   type SidechainDuckingConfig,
 } from "./fairlightMixerModel";
+import {
+  applyMasteringPresetToChain,
+  captureMasteringAbSnapshot,
+  cloneFairlightAudioChain,
+  cloneMasteringAbState,
+  computeLoudnessNormalizePlan,
+  createInitialMasteringAbState,
+  DEFAULT_LOUDNESS_STANDARD_ID,
+  FAIRLIGHT_MASTERING_PRESETS,
+  type FairlightMasteringPresetId,
+  getLoudnessStandard,
+  LOUDNESS_STANDARDS,
+  type LoudnessNormalizePlan,
+  type LoudnessStandardId,
+  type MasteringAbCompareState,
+  toggleMasteringAbCompare,
+} from "./loudnessMasteringEngine";
 
 export type FairlightWorkspaceView = "dsp" | "mixer";
 export type FairlightRackSection = "all" | "eq" | "dynamics" | "fx" | "pitch_auto";
@@ -36,6 +59,12 @@ export interface FairlightStudioProjectSession {
   ipcDrawerOpen: boolean;
   mixerState: FairlightMixerState;
   lastSyncedTimelineRevision: number | null;
+  audioChainsByTarget: Record<string, FairlightAudioChain>;
+  masteringStandardId: LoudnessStandardId;
+  activeMasteringPresetId: FairlightMasteringPresetId | null;
+  masteringAbCompare: MasteringAbCompareState;
+  lastNormalizeDeltaDb: number | null;
+  lastNormalizeCeilingLimited: boolean;
 }
 
 export interface FairlightTrackMixSyncItem {
@@ -79,7 +108,82 @@ function createDefaultSession(): FairlightStudioProjectSession {
     ipcDrawerOpen: false,
     mixerState: createEmptyFairlightMixerState(),
     lastSyncedTimelineRevision: null,
+    audioChainsByTarget: {
+      master: createDefaultFairlightChain(),
+    },
+    masteringStandardId: DEFAULT_LOUDNESS_STANDARD_ID,
+    activeMasteringPresetId: null,
+    masteringAbCompare: createInitialMasteringAbState(),
+    lastNormalizeDeltaDb: null,
+    lastNormalizeCeilingLimited: false,
   };
+}
+
+function cloneChainsByTarget(
+  chains: Readonly<Record<string, FairlightAudioChain>>,
+): Record<string, FairlightAudioChain> {
+  const out: Record<string, FairlightAudioChain> = {};
+  for (const [targetId, chain] of Object.entries(chains)) {
+    out[targetId] = cloneFairlightAudioChain(chain);
+  }
+  if (!out.master) {
+    out.master = createDefaultFairlightChain();
+  }
+  return out;
+}
+
+function isValidLoudnessStandardId(value: unknown): value is LoudnessStandardId {
+  return LOUDNESS_STANDARDS.some((std) => std.id === value);
+}
+
+function isValidMasteringPresetId(value: unknown): value is FairlightMasteringPresetId {
+  return FAIRLIGHT_MASTERING_PRESETS.some((preset) => preset.id === value);
+}
+
+function sanitizeRestoredChain(raw: unknown): FairlightAudioChain | null {
+  if (!raw || typeof raw !== "object") return null;
+  const candidate = raw as Partial<FairlightAudioChain>;
+  if (
+    !candidate.eq ||
+    !Array.isArray(candidate.eq.bands) ||
+    candidate.eq.bands.length !== 6 ||
+    !candidate.dynamics ||
+    !candidate.dynamics.compressor ||
+    !candidate.dynamics.limiter
+  ) {
+    return null;
+  }
+  const base = createDefaultFairlightChain();
+  return cloneFairlightAudioChain({
+    ...base,
+    ...candidate,
+    eq: {
+      enabled: Boolean(candidate.eq.enabled),
+      bands: candidate.eq.bands.map((band, idx) => ({
+        ...base.eq.bands[idx],
+        ...band,
+      })) as FairlightAudioChain["eq"]["bands"],
+    },
+    dynamics: {
+      compressor: { ...base.dynamics.compressor, ...candidate.dynamics.compressor },
+      limiter: { ...base.dynamics.limiter, ...candidate.dynamics.limiter },
+      noiseGate: { ...base.dynamics.noiseGate, ...(candidate.dynamics.noiseGate ?? {}) },
+    },
+    denoise: { ...base.denoise, ...(candidate.denoise ?? {}) },
+    spatial: {
+      reverb: { ...base.spatial.reverb, ...(candidate.spatial?.reverb ?? {}) },
+      delay: { ...base.spatial.delay, ...(candidate.spatial?.delay ?? {}) },
+    },
+    pitchTime: { ...base.pitchTime, ...(candidate.pitchTime ?? {}) },
+    volumeAutomation: candidate.volumeAutomation ?? base.volumeAutomation,
+    panAutomation: candidate.panAutomation ?? base.panAutomation,
+    outputGainDb: clampFinite(
+      typeof candidate.outputGainDb === "number" ? candidate.outputGainDb : 0,
+      MIN_OUTPUT_GAIN_DB,
+      MAX_OUTPUT_GAIN_DB,
+      0,
+    ),
+  });
 }
 
 function cloneMixerState(state: FairlightMixerState): FairlightMixerState {
@@ -102,6 +206,8 @@ function cloneSession(session: FairlightStudioProjectSession): FairlightStudioPr
   return {
     ...session,
     mixerState: cloneMixerState(session.mixerState),
+    audioChainsByTarget: cloneChainsByTarget(session.audioChainsByTarget),
+    masteringAbCompare: cloneMasteringAbState(session.masteringAbCompare),
   };
 }
 
@@ -517,6 +623,26 @@ function hydrateFromStorageOnce(): void {
             },
           }
         : base.mixerState;
+      const restoredChains: Record<string, FairlightAudioChain> = {
+        master: createDefaultFairlightChain(),
+      };
+      if (session.audioChainsByTarget && typeof session.audioChainsByTarget === "object") {
+        for (const [targetId, rawChain] of Object.entries(session.audioChainsByTarget)) {
+          const sanitized = sanitizeRestoredChain(rawChain);
+          if (sanitized) {
+            restoredChains[targetId] = sanitized;
+          }
+        }
+      }
+      const restoredAbRaw = session.masteringAbCompare as
+        | Partial<MasteringAbCompareState>
+        | undefined;
+      const restoredAb: MasteringAbCompareState = {
+        mode: restoredAbRaw?.mode === "original" ? "original" : "mastered",
+        originalChain: sanitizeRestoredChain(restoredAbRaw?.originalChain),
+        masteredChain: sanitizeRestoredChain(restoredAbRaw?.masteredChain),
+      };
+
       sessionsByProject.set(key, {
         activeView: restoredView,
         activeSection: restoredSection,
@@ -528,6 +654,20 @@ function hydrateFromStorageOnce(): void {
           typeof session.lastSyncedTimelineRevision === "number"
             ? session.lastSyncedTimelineRevision
             : null,
+        audioChainsByTarget: restoredChains,
+        masteringStandardId: isValidLoudnessStandardId(session.masteringStandardId)
+          ? session.masteringStandardId
+          : DEFAULT_LOUDNESS_STANDARD_ID,
+        activeMasteringPresetId: isValidMasteringPresetId(session.activeMasteringPresetId)
+          ? session.activeMasteringPresetId
+          : null,
+        masteringAbCompare: restoredAb,
+        lastNormalizeDeltaDb:
+          typeof session.lastNormalizeDeltaDb === "number" &&
+          Number.isFinite(session.lastNormalizeDeltaDb)
+            ? session.lastNormalizeDeltaDb
+            : null,
+        lastNormalizeCeilingLimited: Boolean(session.lastNormalizeCeilingLimited),
       });
     }
   } catch {
@@ -656,6 +796,214 @@ export const fairlightStudioActions = {
       ...current,
       mixerState: cloneMixerState(nextMixerState),
     }));
+  },
+
+  setAudioChain(
+    projectId: string | null | undefined,
+    targetId: string,
+    nextChain: FairlightAudioChain,
+  ): FairlightStudioProjectSession {
+    const resolvedTarget = targetId.trim() || "master";
+    return updateSession(projectId, (current) => ({
+      ...current,
+      audioChainsByTarget: {
+        ...cloneChainsByTarget(current.audioChainsByTarget),
+        [resolvedTarget]: cloneFairlightAudioChain(nextChain),
+      },
+    }));
+  },
+
+  setAudioChainsByTarget(
+    projectId: string | null | undefined,
+    nextChains: Readonly<Record<string, FairlightAudioChain>>,
+  ): FairlightStudioProjectSession {
+    return updateSession(projectId, (current) => ({
+      ...current,
+      audioChainsByTarget: cloneChainsByTarget(nextChains),
+    }));
+  },
+
+  setMasteringStandard(
+    projectId: string | null | undefined,
+    standardId: LoudnessStandardId,
+  ): FairlightStudioProjectSession {
+    return updateSession(projectId, (current) =>
+      current.masteringStandardId === standardId
+        ? current
+        : {
+            ...current,
+            masteringStandardId: standardId,
+          },
+    );
+  },
+
+  applyMasteringPreset(
+    projectId: string | null | undefined,
+    presetId: FairlightMasteringPresetId,
+    targetId = "master",
+  ): FairlightStudioProjectSession {
+    const resolvedTarget = targetId.trim() || "master";
+    return updateSession(projectId, (current) => {
+      const existingChain =
+        current.audioChainsByTarget[resolvedTarget] ?? createDefaultFairlightChain();
+      const baseForPreset =
+        current.masteringAbCompare.mode === "original" && current.masteringAbCompare.originalChain
+          ? current.masteringAbCompare.originalChain
+          : existingChain;
+      const nextChain = applyMasteringPresetToChain(baseForPreset, presetId);
+      const nextAb = captureMasteringAbSnapshot(
+        current.masteringAbCompare,
+        existingChain,
+        nextChain,
+      );
+      return {
+        ...current,
+        activeMasteringPresetId: presetId,
+        masteringAbCompare: nextAb,
+        lastNormalizeDeltaDb: null,
+        lastNormalizeCeilingLimited: false,
+        audioChainsByTarget: {
+          ...cloneChainsByTarget(current.audioChainsByTarget),
+          [resolvedTarget]: nextChain,
+        },
+      };
+    });
+  },
+
+  toggleMasteringAbCompare(
+    projectId: string | null | undefined,
+    targetId = "master",
+  ): FairlightStudioProjectSession {
+    const resolvedTarget = targetId.trim() || "master";
+    return updateSession(projectId, (current) => {
+      const existingChain =
+        current.audioChainsByTarget[resolvedTarget] ?? createDefaultFairlightChain();
+      const { nextAb, nextChain } = toggleMasteringAbCompare(
+        current.masteringAbCompare,
+        existingChain,
+      );
+      return {
+        ...current,
+        masteringAbCompare: nextAb,
+        audioChainsByTarget: {
+          ...cloneChainsByTarget(current.audioChainsByTarget),
+          [resolvedTarget]: nextChain,
+        },
+      };
+    });
+  },
+
+  applyAutoLoudnessNormalize(
+    projectId: string | null | undefined,
+    params: {
+      integratedLufs: number;
+      truePeakDbtp: number;
+      targetId?: string;
+      standardId?: LoudnessStandardId;
+    },
+  ): { session: FairlightStudioProjectSession; plan: LoudnessNormalizePlan } {
+    const resolvedTarget = params.targetId?.trim() || "master";
+    let computedPlan: LoudnessNormalizePlan = {
+      gainDb: 0,
+      rawGainDb: 0,
+      ceilingLimited: false,
+      predictedIntegratedLufs: params.integratedLufs,
+      predictedTruePeakDbtp: params.truePeakDbtp,
+    };
+
+    const session = updateSession(projectId, (current) => {
+      const standardId = params.standardId ?? current.masteringStandardId;
+      const standard = getLoudnessStandard(standardId);
+      const plan = computeLoudnessNormalizePlan(
+        params.integratedLufs,
+        standard.targetLufs,
+        params.truePeakDbtp,
+        standard.maxTruePeakDbtp,
+      );
+      computedPlan = plan;
+
+      const existingChain =
+        current.audioChainsByTarget[resolvedTarget] ?? createDefaultFairlightChain();
+      const nextOutputGainDb = Number(
+        clampFinite(
+          existingChain.outputGainDb + plan.gainDb,
+          MIN_OUTPUT_GAIN_DB,
+          MAX_OUTPUT_GAIN_DB,
+          existingChain.outputGainDb,
+        ).toFixed(2),
+      );
+      const nextChain: FairlightAudioChain = {
+        ...cloneFairlightAudioChain(existingChain),
+        enabled: true,
+        outputGainDb: nextOutputGainDb,
+      };
+      const nextAb = captureMasteringAbSnapshot(
+        current.masteringAbCompare,
+        existingChain,
+        nextChain,
+      );
+
+      // Also apply gain delta cleanly to matching mixer bus/track strip
+      const nextMixer = cloneMixerState(current.mixerState);
+      if (resolvedTarget === "master") {
+        nextMixer.buses.master.gainDb = Number(
+          clampFinite(
+            nextMixer.buses.master.gainDb + plan.gainDb,
+            MIN_MIXER_GAIN_DB,
+            MAX_MIXER_GAIN_DB,
+            nextMixer.buses.master.gainDb,
+          ).toFixed(1),
+        );
+      } else {
+        const trackStrip = nextMixer.tracks.find((track) => track.id === resolvedTarget);
+        if (trackStrip) {
+          trackStrip.gainDb = Number(
+            clampFinite(
+              trackStrip.gainDb + plan.gainDb,
+              MIN_MIXER_GAIN_DB,
+              MAX_MIXER_GAIN_DB,
+              trackStrip.gainDb,
+            ).toFixed(1),
+          );
+        }
+      }
+
+      return {
+        ...current,
+        masteringStandardId: standardId,
+        masteringAbCompare: nextAb,
+        lastNormalizeDeltaDb: plan.gainDb,
+        lastNormalizeCeilingLimited: plan.ceilingLimited,
+        mixerState: nextMixer,
+        audioChainsByTarget: {
+          ...cloneChainsByTarget(current.audioChainsByTarget),
+          [resolvedTarget]: nextChain,
+        },
+      };
+    });
+
+    return { session, plan: computedPlan };
+  },
+
+  clearNormalizeFeedback(projectId: string | null | undefined): FairlightStudioProjectSession {
+    return updateSession(projectId, (current) =>
+      current.lastNormalizeDeltaDb === null && !current.lastNormalizeCeilingLimited
+        ? current
+        : {
+            ...current,
+            lastNormalizeDeltaDb: null,
+            lastNormalizeCeilingLimited: false,
+          },
+    );
+  },
+
+  reloadFromStorageForTesting(): void {
+    sessionsByProject.clear();
+    hydratedFromStorage = false;
+    hydrateFromStorageOnce();
+    for (const listener of listeners) {
+      listener();
+    }
   },
 
   syncFromTimeline(
