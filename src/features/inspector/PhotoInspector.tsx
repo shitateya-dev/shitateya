@@ -117,7 +117,13 @@ import {
 } from "./PhotoLevelsHslPanel";
 import { SmartFiltersPanel } from "./SmartFiltersPanel";
 import { ToneCurveEditor } from "./ToneCurveEditor";
-import { isEditableTextLayer, resolveTextEditorStateFromLayer } from "./textShapeEditorModel";
+import {
+  isEditableShapeLayer,
+  isEditableTextLayer,
+  resolveTextEditorStateFromLayer,
+  type ShapeLayerUpdatePatch,
+  type TextLayerUpdatePatch,
+} from "./textShapeEditorModel";
 
 export function buildPhotoScopeColorGrade(
   adjustment: ColorAdjustmentDto | null | undefined,
@@ -202,6 +208,8 @@ export interface PhotoInspectorProps {
   onSetLayerTransform?: (layerId: string, transform: LayerTransformDto) => void | Promise<void>;
   onAddLayerEffect?: (layerId: string, effect: LayerEffectEntryDto) => void | Promise<void>;
   onRemoveLayerEffect?: (layerId: string, effectId: string) => void | Promise<void>;
+  onUpdateTextLayer?: (patch: TextLayerUpdatePatch) => void | Promise<void>;
+  onUpdateShapeLayer?: (patch: ShapeLayerUpdatePatch) => void | Promise<void>;
   onSyncColorWheels?: (input: SetColorWheelsInput) => void | Promise<void>;
   levels?: LevelsState;
   hsl?: HslMixerState;
@@ -273,6 +281,8 @@ export function PhotoInspector({
   onSetLayerTransform,
   onAddLayerEffect,
   onRemoveLayerEffect,
+  onUpdateTextLayer,
+  onUpdateShapeLayer,
   onSyncColorWheels,
   levels: controlledLevels,
   hsl: controlledHsl,
@@ -764,7 +774,15 @@ export function PhotoInspector({
   const selectedTextSpecOverride = selectedLayer
     ? proState.layerTextSpecs[selectedLayer.id]
     : undefined;
+  const selectedShapeSpecOverride = selectedLayer
+    ? proState.layerShapeSpecs[selectedLayer.id]
+    : undefined;
   const selectedLayerIsText = isEditableTextLayer(selectedLayer, selectedTextSpecOverride);
+  const selectedLayerIsShape = isEditableShapeLayer(
+    selectedLayer,
+    selectedShapeSpecOverride,
+    selectedTextSpecOverride,
+  );
   const selectedTextSummary =
     selectedLayer && selectedLayerIsText
       ? resolveTextEditorStateFromLayer(selectedLayer, {
@@ -779,6 +797,8 @@ export function PhotoInspector({
   );
   const showCollapsedTextFontBanner =
     selectedLayerIsText && !transformOpen && hasFontDiagnosticWarnings(selectedTextFontDiagnostic);
+  const showCollapsedLayerContentShortcut =
+    !transformOpen && (selectedLayerIsText || selectedLayerIsShape);
 
   const activeLayerStyle = useMemo(
     () => controlledLayerStyle ?? resolveLayerStyle(proState, selectedLayer?.id ?? null),
@@ -1170,6 +1190,24 @@ export function PhotoInspector({
         data-testid="photo-inspector-scroll-area"
         className="min-h-0 flex-1 overflow-y-auto"
       >
+        {showCollapsedLayerContentShortcut && (
+          <div
+            data-testid="photo-inspector-layer-content-shortcut"
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[10px]"
+          >
+            <span className="truncate text-[var(--text-secondary)]">
+              {selectedLayerIsText ? "テキストレイヤーを選択中" : "図形レイヤーを選択中"}
+            </span>
+            <button
+              type="button"
+              data-testid="photo-inspector-open-content-editor-btn"
+              onClick={() => focusSingleSection("transform")}
+              className="shrink-0 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:opacity-90"
+            >
+              {selectedLayerIsText ? "テキストを編集" : "図形を編集"}
+            </button>
+          </div>
+        )}
         {showCollapsedTextFontBanner && (
           <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1.5">
             <FontWarningBanner
@@ -1963,6 +2001,8 @@ export function PhotoInspector({
               onSetLayerTransform={onSetLayerTransform}
               onAddLayerEffect={onAddLayerEffect}
               onRemoveLayerEffect={onRemoveLayerEffect}
+              onUpdateTextLayer={onUpdateTextLayer}
+              onUpdateShapeLayer={onUpdateShapeLayer}
               fontDiagnosticOverride={fontDiagnosticOverride}
             />
           </div>

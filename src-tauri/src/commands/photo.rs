@@ -6,7 +6,8 @@ use shitateya_core::features::project::domain::{
     ColorWheelsSpec, CropRect, CurveControlPoint, HslAdjustment, HslBandAdjustment, Layer,
     LayerBrushStroke, LayerEffectEntry, LayerEffectKind, LayerKind, LayerTransform,
     LevelsAdjustment, LevelsChannel, MediaAsset, MediaAssetKind, ProjectToneCurve, SelectionShape,
-    ShapeKind, ShapeLayerSpec, TextAlign, TextLayerSpec, WorkspaceMode,
+    ShapeKind, ShapeLayerPatch, ShapeLayerSpec, TextAlign, TextLayerPatch, TextLayerSpec,
+    WorkspaceMode,
 };
 use shitateya_core::features::render::domain::{
     ImageExportFormat, ImageExportOptions, RgbHistogram,
@@ -32,7 +33,7 @@ use crate::contracts::{
     SelectionShapeDto, SetColorWheelsInput, SetLayerLockedInput, SetLayerTransformInput,
     SetSelectionInput, SetToneCurveInput, SetWorkspaceInput, ShapeKindDto, ShapeLayerSpecDto,
     TextAlignDto, TextLayerSpecDto, UpdateLayerInput, UpdateProjectSettingsInput,
-    UpdateProjectSettingsResultDto, WorkspaceModeDto,
+    UpdateProjectSettingsResultDto, UpdateShapeLayerInput, UpdateTextLayerInput, WorkspaceModeDto,
 };
 
 pub const MEDIA_PROTOCOL_SCHEME: &str = "shitateya-media";
@@ -255,6 +256,64 @@ pub fn add_shape_layer(
         from_shape_spec_dto(input.spec),
         "gui",
     )?;
+    Ok(to_project_snapshot_dto(snapshot))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn update_text_layer(
+    state: State<'_, AppState>,
+    input: UpdateTextLayerInput,
+) -> Result<ProjectSnapshotDto, AppError> {
+    let outline_color_hex = if input.clear_outline_color.unwrap_or(false) {
+        Some(None)
+    } else {
+        input.outline_color_hex.map(Some)
+    };
+    let patch = TextLayerPatch {
+        text: input.text,
+        font_family: input.font_family,
+        font_size: input.font_size,
+        color_hex: input.color_hex,
+        align: input.align.map(from_text_align_dto),
+        line_height: input.line_height,
+        outline_color_hex,
+        outline_width: input.outline_width,
+    };
+    let snapshot =
+        state
+            .core
+            .update_text_layer(&input.project_id, &input.layer_id, patch, "gui")?;
+    Ok(to_project_snapshot_dto(snapshot))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn update_shape_layer(
+    state: State<'_, AppState>,
+    input: UpdateShapeLayerInput,
+) -> Result<ProjectSnapshotDto, AppError> {
+    let fill_hex = if input.clear_fill.unwrap_or(false) {
+        Some(None)
+    } else {
+        input.fill_hex.map(Some)
+    };
+    let stroke_hex = if input.clear_stroke.unwrap_or(false) {
+        Some(None)
+    } else {
+        input.stroke_hex.map(Some)
+    };
+    let patch = ShapeLayerPatch {
+        kind: input.kind.map(from_shape_kind_dto),
+        fill_hex,
+        stroke_hex,
+        stroke_width: input.stroke_width,
+        corner_radius: input.corner_radius,
+    };
+    let snapshot =
+        state
+            .core
+            .update_shape_layer(&input.project_id, &input.layer_id, patch, "gui")?;
     Ok(to_project_snapshot_dto(snapshot))
 }
 

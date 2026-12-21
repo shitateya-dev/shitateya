@@ -486,6 +486,68 @@ pub struct AddShapeLayerInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct UpdateTextLayerInput {
+    pub project_id: String,
+    pub layer_id: String,
+    #[serde(default)]
+    #[specta(optional)]
+    pub text: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub font_family: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub font_size: Option<f64>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub color_hex: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub align: Option<TextAlignDto>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub line_height: Option<f64>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub outline_color_hex: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub clear_outline_color: Option<bool>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub outline_width: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateShapeLayerInput {
+    pub project_id: String,
+    pub layer_id: String,
+    #[serde(default)]
+    #[specta(optional)]
+    pub kind: Option<ShapeKindDto>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub fill_hex: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub clear_fill: Option<bool>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub stroke_hex: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub clear_stroke: Option<bool>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub stroke_width: Option<f64>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub corner_radius: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct DuplicateLayerInput {
     pub project_id: String,
     pub layer_id: String,

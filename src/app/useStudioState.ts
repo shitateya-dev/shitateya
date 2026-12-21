@@ -54,6 +54,8 @@ import type {
   TrackKindDto,
   TransitionKindDto,
   TransitionSpecDto,
+  UpdateShapeLayerInput_Deserialize,
+  UpdateTextLayerInput_Deserialize,
   WorkspaceModeDto,
 } from "../generated/bindings";
 import { createDefaultStudioClient, type ExtendedStudioClient } from "./studioClient";
@@ -1173,6 +1175,14 @@ export interface StudioStateController {
       locked?: boolean;
     },
   ) => Promise<void>;
+  updateTextLayer?: (
+    layerId: string,
+    patch: Omit<UpdateTextLayerInput_Deserialize, "projectId" | "layerId">,
+  ) => Promise<void>;
+  updateShapeLayer?: (
+    layerId: string,
+    patch: Omit<UpdateShapeLayerInput_Deserialize, "projectId" | "layerId">,
+  ) => Promise<void>;
   moveLayerOrder: (layerId: string, direction: "up" | "down") => Promise<void>;
   applyMasterAdjustment: (next: ColorAdjustmentDto) => Promise<void>;
   applyCrop: (crop: CropRectDto | null) => Promise<void>;
@@ -2073,6 +2083,56 @@ export function useStudioState(
     [client, project, runAction],
   );
 
+  const updateTextLayer = useCallback(
+    async (
+      layerId: string,
+      patch: Omit<UpdateTextLayerInput_Deserialize, "projectId" | "layerId">,
+    ) => {
+      const extendedClient = client as ExtendedStudioClient;
+      if (!project || !extendedClient.updateTextLayer) return;
+      const fn = extendedClient.updateTextLayer;
+      const updated = await runAction(() =>
+        fn({
+          projectId: project.id,
+          layerId,
+          ...patch,
+        }),
+      );
+      if (updated) {
+        photoProActions.clearLayerSpecOverrides(layerId);
+        photoProActions.applyTauriSnapshot(updated);
+        setProject(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction],
+  );
+
+  const updateShapeLayer = useCallback(
+    async (
+      layerId: string,
+      patch: Omit<UpdateShapeLayerInput_Deserialize, "projectId" | "layerId">,
+    ) => {
+      const extendedClient = client as ExtendedStudioClient;
+      if (!project || !extendedClient.updateShapeLayer) return;
+      const fn = extendedClient.updateShapeLayer;
+      const updated = await runAction(() =>
+        fn({
+          projectId: project.id,
+          layerId,
+          ...patch,
+        }),
+      );
+      if (updated) {
+        photoProActions.clearLayerSpecOverrides(layerId);
+        photoProActions.applyTauriSnapshot(updated);
+        setProject(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction],
+  );
+
   const moveLayerOrder = useCallback(
     async (layerId: string, direction: "up" | "down") => {
       if (!project) return;
@@ -2137,6 +2197,8 @@ export function useStudioState(
     );
     if (updated) {
       clearProjectMixerOverrides();
+      photoProActions.clearLayerSpecOverrides();
+      photoProActions.applyTauriSnapshot(updated);
       setProject(updated);
       const refreshedTimeline = await client.getTimeline(updated.id).catch(() => null);
       if (refreshedTimeline) {
@@ -2154,6 +2216,8 @@ export function useStudioState(
     );
     if (updated) {
       clearProjectMixerOverrides();
+      photoProActions.clearLayerSpecOverrides();
+      photoProActions.applyTauriSnapshot(updated);
       setProject(updated);
       const refreshedTimeline = await client.getTimeline(updated.id).catch(() => null);
       if (refreshedTimeline) {
@@ -3442,6 +3506,8 @@ export function useStudioState(
     importPsdViaDialog,
     importPsdFromFile,
     updateLayer,
+    updateTextLayer,
+    updateShapeLayer,
     moveLayerOrder,
     applyMasterAdjustment,
     applyCrop,

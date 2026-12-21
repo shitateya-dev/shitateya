@@ -22,6 +22,8 @@ export const commands = {
 	addTextLayer: (input: AddTextLayerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("add_text_layer", { input }, options),
 	checkFontResolution: (input: CheckFontResolutionInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<FontResolutionDiagnosticDto>("check_font_resolution", { input }, options),
 	addShapeLayer: (input: AddShapeLayerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("add_shape_layer", { input }, options),
+	updateTextLayer: (input: UpdateTextLayerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("update_text_layer", { input }, options),
+	updateShapeLayer: (input: UpdateShapeLayerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("update_shape_layer", { input }, options),
 	duplicateLayer: (input: DuplicateLayerInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("duplicate_layer", { input }, options),
 	removeLayer: (input: RemoveLayerInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("remove_layer", { input }, options),
 	renameLayer: (input: RenameLayerInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("rename_layer", { input }, options),
@@ -2134,6 +2136,62 @@ export type UpdateProjectSettingsResultDto_Deserialize = {
 export type UpdateProjectSettingsResultDto_Serialize = {
 	project: ProjectSnapshotDto_Serialize,
 	timeline: TimelineSnapshotDto_Serialize,
+};
+
+export type UpdateShapeLayerInput = UpdateShapeLayerInput_Serialize | UpdateShapeLayerInput_Deserialize;
+
+export type UpdateShapeLayerInput_Deserialize = {
+	projectId: string,
+	layerId: string,
+	kind?: ShapeKindDto | null,
+	fillHex?: string | null,
+	clearFill?: boolean | null,
+	strokeHex?: string | null,
+	clearStroke?: boolean | null,
+	strokeWidth?: number | null,
+	cornerRadius?: number | null,
+};
+
+export type UpdateShapeLayerInput_Serialize = {
+	projectId: string,
+	layerId: string,
+	kind?: ShapeKindDto | null,
+	fillHex?: string | null,
+	clearFill?: boolean | null,
+	strokeHex?: string | null,
+	clearStroke?: boolean | null,
+	strokeWidth?: number | null,
+	cornerRadius?: number | null,
+};
+
+export type UpdateTextLayerInput = UpdateTextLayerInput_Serialize | UpdateTextLayerInput_Deserialize;
+
+export type UpdateTextLayerInput_Deserialize = {
+	projectId: string,
+	layerId: string,
+	text?: string | null,
+	fontFamily?: string | null,
+	fontSize?: number | null,
+	colorHex?: string | null,
+	align?: TextAlignDto | null,
+	lineHeight?: number | null,
+	outlineColorHex?: string | null,
+	clearOutlineColor?: boolean | null,
+	outlineWidth?: number | null,
+};
+
+export type UpdateTextLayerInput_Serialize = {
+	projectId: string,
+	layerId: string,
+	text?: string | null,
+	fontFamily?: string | null,
+	fontSize?: number | null,
+	colorHex?: string | null,
+	align?: TextAlignDto | null,
+	lineHeight?: number | null,
+	outlineColorHex?: string | null,
+	clearOutlineColor?: boolean | null,
+	outlineWidth?: number | null,
 };
 
 export type UpsertAdjustmentClipInput = UpsertAdjustmentClipInput_Serialize | UpsertAdjustmentClipInput_Deserialize;

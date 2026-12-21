@@ -40,7 +40,7 @@ use crate::commands::photo::{
     redo_project, remove_layer, remove_layer_effect, remove_media_asset, rename_layer,
     reorder_layers, sample_photo_pixel, save_project, set_color_wheels, set_layer_locked,
     set_layer_transform, set_selection, set_tone_curve, set_workspace, undo_project, update_layer,
-    update_project_settings, MEDIA_PROTOCOL_SCHEME,
+    update_project_settings, update_shape_layer, update_text_layer, MEDIA_PROTOCOL_SCHEME,
 };
 use crate::commands::presets::{
     delete_preset, duplicate_preset, export_preset_json, import_preset_json, list_presets,
@@ -280,6 +280,8 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             add_text_layer,
             check_font_resolution,
             add_shape_layer,
+            update_text_layer,
+            update_shape_layer,
             duplicate_layer,
             remove_layer,
             rename_layer,

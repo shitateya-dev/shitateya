@@ -9,7 +9,7 @@ use thiserror::Error;
 pub use color_adjust::{HslAdjustment, HslBandAdjustment, LevelsAdjustment, LevelsChannel};
 pub use layer_specs::{
     validate_hex_color, LayerEffectEntry, LayerEffectKind, LayerTransform, ShapeKind,
-    ShapeLayerSpec, TextAlign, TextLayerSpec,
+    ShapeLayerPatch, ShapeLayerSpec, TextAlign, TextLayerPatch, TextLayerSpec,
 };
 pub use retouch::{
     BrushStrokeMode, CanvasSelection, ColorWheelOffset, ColorWheelsSpec, CurveControlPoint,
@@ -572,6 +572,44 @@ impl ProjectDocument {
         layer.validate()?;
         self.layers.push(layer);
         Ok(())
+    }
+
+    /// Updates an existing unlocked text layer's `TextLayerSpec` in place while preserving
+    /// its transform, opacity, blend mode, visibility, effects, and brush strokes.
+    pub fn update_text_layer(
+        &mut self,
+        layer_id: &str,
+        patch: TextLayerPatch,
+    ) -> Result<(), ProjectError> {
+        let layer = self.find_unlocked_layer_mut(layer_id, "updated")?;
+        if layer.kind != LayerKind::Text && layer.text_spec.is_none() {
+            return Err(ProjectError::InvalidSpec(format!(
+                "Layer '{layer_id}' is not a text layer (kind: {:?}); use update_text_layer only on text layers",
+                layer.kind
+            )));
+        }
+        let current = layer.text_spec.clone().unwrap_or_default();
+        let next_spec = patch.apply_to(&current)?;
+        layer.text_spec = Some(next_spec);
+        layer.validate()
+    }
+
+    /// Updates an existing unlocked shape layer's `ShapeLayerSpec` in place while preserving
+    /// its transform, opacity, blend mode, visibility, effects, and brush strokes.
+    pub fn update_shape_layer(
+        &mut self,
+        layer_id: &str,
+        patch: ShapeLayerPatch,
+    ) -> Result<(), ProjectError> {
+        let layer = self.find_unlocked_layer_mut(layer_id, "updated")?;
+        let Some(current) = layer.shape_spec.clone() else {
+            return Err(ProjectError::InvalidSpec(format!(
+                "Layer '{layer_id}' is not a shape layer; use update_shape_layer only on shape layers"
+            )));
+        };
+        let next_spec = patch.apply_to(&current)?;
+        layer.shape_spec = Some(next_spec);
+        layer.validate()
     }
 
     pub fn add_solid_fill_layer(

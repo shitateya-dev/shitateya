@@ -62,6 +62,8 @@ import {
   type UpdateLayerInput_Deserialize,
   type UpdateProjectSettingsInput_Deserialize,
   type UpdateProjectSettingsResultDto_Serialize,
+  type UpdateShapeLayerInput_Deserialize,
+  type UpdateTextLayerInput_Deserialize,
   type UpsertClipKeyframeInput,
   type UpsertDuckingRuleInput,
   type UpsertSubtitleCueInput,
@@ -87,6 +89,12 @@ export interface ExtendedStudioClient extends StudioClient {
   updateProjectSettings?: (
     input: UpdateProjectSettingsInput_Deserialize,
   ) => Promise<UpdateProjectSettingsResultDto_Serialize>;
+  updateTextLayer?: (
+    input: UpdateTextLayerInput_Deserialize,
+  ) => Promise<ProjectSnapshotDto_Serialize>;
+  updateShapeLayer?: (
+    input: UpdateShapeLayerInput_Deserialize,
+  ) => Promise<ProjectSnapshotDto_Serialize>;
   subscribeExportProgress?: (
     handler: (event: ExportProgressEventDto_Serialize) => void,
   ) => Promise<() => void>;
@@ -479,6 +487,8 @@ export function createBrowserStudioClient(options?: {
     mutate: (next: ProjectSnapshotDto_Serialize) => void,
     recordHistory = true,
   ): ProjectSnapshotDto_Serialize => {
+    const next = deepClone(record.snapshot);
+    mutate(next);
     if (recordHistory) {
       record.undoStack.push(deepClone(record.snapshot));
       if (record.undoStack.length > 50) {
@@ -486,8 +496,6 @@ export function createBrowserStudioClient(options?: {
       }
       record.redoStack = [];
     }
-    const next = deepClone(record.snapshot);
-    mutate(next);
     next.revision += 1;
     next.updatedAt = nowIso();
     next.canUndo = record.undoStack.length > 0;
@@ -821,6 +829,118 @@ export function createBrowserStudioClient(options?: {
           layer.adjustment = { ...input.adjustment };
         }
         if (input.locked !== undefined && input.locked !== null) layer.locked = input.locked;
+      });
+    },
+
+    async updateTextLayer(
+      input: UpdateTextLayerInput_Deserialize,
+    ): Promise<ProjectSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      return commitProjectMutation(record, (next) => {
+        const layer = next.layers.find((item) => item.id === input.layerId);
+        if (!layer) {
+          throw new Error(`Layer not found: ${input.layerId}`);
+        }
+        if (layer.locked) {
+          throw new Error(`Layer '${input.layerId}' is locked and cannot be updated`);
+        }
+        if (layer.kind !== "text" && !layer.textSpec) {
+          throw new Error(`Layer '${input.layerId}' is not a text layer`);
+        }
+        const current = layer.textSpec ?? {
+          text: layer.name || "新規タイトル",
+          fontFamily: "Sans",
+          fontSize: 48,
+          colorHex: "#ffffff",
+          align: "left" as const,
+          lineHeight: 1.2,
+          outlineColorHex: null,
+          outlineWidth: 0,
+        };
+        const nextText =
+          input.text !== undefined && input.text !== null ? input.text : current.text;
+        if (nextText.trim().length === 0) {
+          throw new Error("Text layer content must not be empty");
+        }
+        const nextFontFamily =
+          input.fontFamily !== undefined && input.fontFamily !== null
+            ? input.fontFamily
+            : current.fontFamily;
+        if (nextFontFamily.trim().length === 0) {
+          throw new Error("Text layer font_family must not be empty");
+        }
+        const nextOutlineColorHex = input.clearOutlineColor
+          ? null
+          : input.outlineColorHex !== undefined
+            ? input.outlineColorHex
+            : current.outlineColorHex;
+        layer.textSpec = {
+          text: nextText,
+          fontFamily: nextFontFamily,
+          fontSize:
+            input.fontSize !== undefined && input.fontSize !== null
+              ? input.fontSize
+              : current.fontSize,
+          colorHex:
+            input.colorHex !== undefined && input.colorHex !== null
+              ? input.colorHex
+              : current.colorHex,
+          align: input.align !== undefined && input.align !== null ? input.align : current.align,
+          lineHeight:
+            input.lineHeight !== undefined && input.lineHeight !== null
+              ? input.lineHeight
+              : current.lineHeight,
+          outlineColorHex: nextOutlineColorHex,
+          outlineWidth:
+            input.outlineWidth !== undefined && input.outlineWidth !== null
+              ? input.outlineWidth
+              : current.outlineWidth,
+        };
+      });
+    },
+
+    async updateShapeLayer(
+      input: UpdateShapeLayerInput_Deserialize,
+    ): Promise<ProjectSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      return commitProjectMutation(record, (next) => {
+        const layer = next.layers.find((item) => item.id === input.layerId);
+        if (!layer) {
+          throw new Error(`Layer not found: ${input.layerId}`);
+        }
+        if (layer.locked) {
+          throw new Error(`Layer '${input.layerId}' is locked and cannot be updated`);
+        }
+        if (!layer.shapeSpec) {
+          throw new Error(`Layer '${input.layerId}' is not a shape layer`);
+        }
+        const current = layer.shapeSpec;
+        const nextFillHex = input.clearFill
+          ? null
+          : input.fillHex !== undefined
+            ? input.fillHex
+            : current.fillHex;
+        const nextStrokeHex = input.clearStroke
+          ? null
+          : input.strokeHex !== undefined
+            ? input.strokeHex
+            : current.strokeHex;
+        if (nextFillHex === null && nextStrokeHex === null) {
+          throw new Error("Shape layer must specify at least fill_hex or stroke_hex");
+        }
+        layer.shapeSpec = {
+          kind: input.kind !== undefined && input.kind !== null ? input.kind : current.kind,
+          fillHex: nextFillHex,
+          strokeHex: nextStrokeHex,
+          strokeWidth:
+            input.strokeWidth !== undefined && input.strokeWidth !== null
+              ? input.strokeWidth
+              : current.strokeWidth,
+          cornerRadius:
+            input.cornerRadius !== undefined && input.cornerRadius !== null
+              ? input.cornerRadius
+              : current.cornerRadius,
+        };
       });
     },
 
@@ -1578,6 +1698,8 @@ export function createTauriStudioClient(
     addLayer: (input) => tauriCommands.addLayer(input),
     importPsd: (input) => tauriCommands.importPsd(input),
     updateLayer: (input) => tauriCommands.updateLayer(input),
+    updateTextLayer: (input) => tauriCommands.updateTextLayer(input),
+    updateShapeLayer: (input) => tauriCommands.updateShapeLayer(input),
     reorderLayers: (input) => tauriCommands.reorderLayers(input),
     applyMasterAdjustment: (input) => tauriCommands.applyMasterAdjustment(input),
     applyCrop: (input) => tauriCommands.applyCrop(input),

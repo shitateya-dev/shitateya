@@ -220,6 +220,43 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
             }),
         ),
         tool(
+            "update_text_layer",
+            "Update an existing Photo text layer's content or styling (text, font_family, font_size, color_hex, align, line_height, outline_color_hex, outline_width) in place while preserving its transform, opacity, blend mode, and effects",
+            json!({
+                "type": "object",
+                "required": ["project_path", "layer_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "layer_id": { "type": "string" },
+                    "text": { "type": "string", "description": "Non-empty replacement text content" },
+                    "font_family": { "type": "string" },
+                    "font_size": { "type": "number" },
+                    "color_hex": { "type": "string" },
+                    "align": { "type": "string", "enum": ["left", "center", "right"] },
+                    "line_height": { "type": "number" },
+                    "outline_color_hex": { "type": "string", "description": "#RRGGBB/#RRGGBBAA outline color, or null to clear" },
+                    "outline_width": { "type": "number" }
+                }
+            }),
+        ),
+        tool(
+            "update_shape_layer",
+            "Update an existing Photo vector shape layer's kind, fill_hex, stroke_hex, stroke_width, or corner_radius in place while preserving its transform, opacity, blend mode, and effects",
+            json!({
+                "type": "object",
+                "required": ["project_path", "layer_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "layer_id": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["rectangle", "ellipse", "rounded_rect", "line"] },
+                    "fill_hex": { "type": "string", "description": "#RRGGBB/#RRGGBBAA fill color, or null to clear" },
+                    "stroke_hex": { "type": "string", "description": "#RRGGBB/#RRGGBBAA stroke color, or null to clear" },
+                    "stroke_width": { "type": "number" },
+                    "corner_radius": { "type": "number" }
+                }
+            }),
+        ),
+        tool(
             "duplicate_layer",
             "Duplicate an existing Photo layer directly above the source, preserving specs, transforms, and effects",
             json!({
