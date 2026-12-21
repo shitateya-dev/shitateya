@@ -485,20 +485,36 @@ describe("Issue #276: 部分色補正ウィンドウ（パワーウィンドウ�
     expect(monitorHtml).toContain('data-power-window-active="true"');
     expect(monitorHtml).toContain('data-power-window-mask-overlay="true"');
 
-    // 4. 1280×720 (laptop) 既定では ColorWheelsPanel 内の <details> アコーディオンが折りたたまれている
-    const collapsedColorHtml = renderToStaticMarkup(
-      createElement(ColorWheelsPanel, {
-        studio: laptopStudio,
-        selectedClip: clipA,
-      }),
-    );
-    const detailsTag =
-      collapsedColorHtml.match(
-        /<details[^>]*data-testid="timeline-power-window-section"[^>]*>/,
-      )?.[0] ?? "";
-    expect(detailsTag).not.toBe("");
-    expect(detailsTag).not.toContain(" open");
-    expect(collapsedColorHtml).toContain("部分色補正ウィンドウ");
+    // 4. 1280×720 (laptop) および 1920×1080 (desktop) 既定では ColorWheelsPanel 内の部分色補正・特定色キー <details> アコーディオンが揃って折りたたまれている (Issue #292)
+    const desktopStudio = buildMockStudio(added.project, timeline, {
+      density: "desktop",
+      viewportWidth: 1920,
+      playheadMs: 1200,
+      selectedTrackId: "v1",
+      selectedClipId: clipA.id,
+    });
+    for (const studioVariant of [laptopStudio, desktopStudio]) {
+      const collapsedColorHtml = renderToStaticMarkup(
+        createElement(ColorWheelsPanel, {
+          studio: studioVariant,
+          selectedClip: clipA,
+        }),
+      );
+      const detailsTag =
+        collapsedColorHtml.match(
+          /<details[^>]*data-testid="timeline-power-window-section"[^>]*>/,
+        )?.[0] ?? "";
+      const hslDetailsTag =
+        collapsedColorHtml.match(
+          /<details[^>]*data-testid="timeline-hsl-qualifier-section"[^>]*>/,
+        )?.[0] ?? "";
+      expect(detailsTag).not.toBe("");
+      expect(detailsTag).not.toContain(" open");
+      expect(hslDetailsTag).not.toBe("");
+      expect(hslDetailsTag).not.toContain(" open");
+      expect(collapsedColorHtml).toContain("部分色補正ウィンドウ");
+      expect(collapsedColorHtml).toContain("特定色キー色補正");
+    }
 
     // 5. 展開時および PowerWindowPanel 単体で純日本語ラベル・4 プリセット・単一リセットボタン・英語専門用語ゼロを検証
     const expandedColorHtml = renderToStaticMarkup(
