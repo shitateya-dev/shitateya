@@ -9,6 +9,8 @@ import type {
   SetColorWheelsInput,
 } from "../../generated/bindings";
 import { resolveEffectiveProject, usePhotoProState } from "../photo/photoProStore";
+import type { ScopeColorGradeParams } from "../scopes/scopeMath";
+import { type VideoScopeMode, VideoScopesPanel } from "../scopes/VideoScopesPanel";
 import {
   COLOR_GRADE_PRESETS,
   type ColorGradePresetId,
@@ -33,6 +35,28 @@ import {
 } from "./PhotoLevelsHslPanel";
 import { ToneCurveEditor } from "./ToneCurveEditor";
 
+export function buildPhotoScopeColorGrade(
+  adjustment: ColorAdjustmentDto | null | undefined,
+): ScopeColorGradeParams {
+  return {
+    exposure: adjustment?.exposure ?? 0,
+    contrast: adjustment?.contrast ?? 0,
+    saturation: adjustment?.saturation ?? 0,
+    temperature: adjustment?.temperature ?? 0,
+    tint: adjustment?.tint ?? 0,
+  };
+}
+
+export function isPhotoScopeGradeModified(grade: ScopeColorGradeParams): boolean {
+  return (
+    Math.abs(grade.exposure ?? 0) > 0.005 ||
+    Math.abs(grade.contrast ?? 0) > 0.005 ||
+    Math.abs(grade.saturation ?? 0) > 0.005 ||
+    Math.abs(grade.temperature ?? 0) > 0.005 ||
+    Math.abs(grade.tint ?? 0) > 0.005
+  );
+}
+
 export interface PhotoInspectorProps {
   studio: StudioStateController;
   onPresetApplied?: (presetId: ColorGradePresetId, adjustment: ColorAdjustmentDto) => void;
@@ -43,6 +67,8 @@ export interface PhotoInspectorProps {
   levels?: LevelsState;
   hsl?: HslMixerState;
   initialLevelsHslOpen?: boolean;
+  initialScopesOpen?: boolean;
+  initialScopeMode?: VideoScopeMode;
   onLevelsChange?: (next: LevelsState) => void;
   onHslChange?: (next: HslMixerState) => void;
 }
@@ -59,11 +85,14 @@ export function PhotoInspector({
   levels: controlledLevels,
   hsl: controlledHsl,
   initialLevelsHslOpen = true,
+  initialScopesOpen = true,
+  initialScopeMode = "quad",
   onLevelsChange,
   onHslChange,
 }: PhotoInspectorProps) {
   const proState = usePhotoProState();
   const [curveOpen, setCurveOpen] = useState(true);
+  const [scopesOpen, setScopesOpen] = useState(initialScopesOpen);
   const [wheelsOpen, setWheelsOpen] = useState(true);
   const [levelsHslOpen, setLevelsHslOpen] = useState(initialLevelsHslOpen);
   const [gradeOpen, setGradeOpen] = useState(true);
@@ -80,6 +109,8 @@ export function PhotoInspector({
   );
   const projectKey = project?.id ?? "__none__";
   const adj = project?.masterAdjustment ?? ZERO_COLOR_ADJUSTMENT;
+  const scopeColorGrade = useMemo(() => buildPhotoScopeColorGrade(adj), [adj]);
+  const scopeGradeModified = isPhotoScopeGradeModified(scopeColorGrade);
   const activePresetId = detectActiveColorPreset(adj);
   const wheelsModified = !isPhotoColorWheelsNeutral(fromColorWheelsSpecDto(project?.colorWheels));
 
@@ -209,6 +240,49 @@ export function PhotoInspector({
           </button>
         </div>
         {curveOpen && <ToneCurveEditor histogram={studio.histogram} />}
+      </div>
+
+      {/* DaVinci-Style Video Scopes Section (Waveform / Parade / Vectorscope) */}
+      <div
+        data-testid="photo-inspector-scopes-section"
+        className="border-b border-[var(--border-subtle)]"
+      >
+        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+          <button
+            type="button"
+            data-testid="photo-scopes-toggle"
+            aria-expanded={scopesOpen}
+            onClick={() => setScopesOpen((o) => !o)}
+            className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            {scopesOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="truncate">映像計器 (Waveform / Parade / Vectorscope)</span>
+            {scopeGradeModified && (
+              <span
+                aria-hidden="true"
+                data-testid="photo-scopes-modified-dot"
+                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
+          </button>
+          <span className="shrink-0 font-timecode text-[9px] text-[var(--text-muted)]">
+            Rec.709
+          </span>
+        </div>
+        {scopesOpen && (
+          <div className="p-2">
+            <VideoScopesPanel
+              colorGrade={scopeColorGrade}
+              initialMode={initialScopeMode}
+              targetLabel="Photo マスター"
+              compact
+            />
+          </div>
+        )}
       </div>
 
       {/* 3-Way Color Wheels Section (Lift / Gamma / Gain) */}
