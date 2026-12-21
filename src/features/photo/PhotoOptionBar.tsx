@@ -1201,9 +1201,12 @@ export function PhotoOptionBar({ studio }: PhotoOptionBarProps) {
                 </span>
               </>
             ) : (
-              <span className="truncate text-[var(--text-muted)]">
+              <span
+                data-testid="photo-option-bar-canvas-summary"
+                className="truncate text-[var(--text-muted)]"
+              >
                 {project
-                  ? `${project.canvas.width} × ${project.canvas.height} px · Linear f32 非破壊合成`
+                  ? `${project.canvas.width} × ${project.canvas.height} px · 32bit 高精度 非破壊合成`
                   : "プロジェクト待機中"}
               </span>
             )}
