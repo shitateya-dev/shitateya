@@ -318,6 +318,8 @@ fn photo_portrait_text_and_shape_effects_match_export_at_reduced_preview() {
                 stroke_hex: Some("#1e293b".to_string()),
                 stroke_width: 12.0,
                 corner_radius: 28.0,
+                width_px: None,
+                height_px: None,
             },
             "gui",
         )

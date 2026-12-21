@@ -85,6 +85,8 @@ fn photoshop_layers_full_editing_lock_undo_and_sht_persistence_scenario() {
         stroke_hex: Some("#ffffff".to_string()),
         stroke_width: 4.0,
         corner_radius: 24.0,
+        width_px: None,
+        height_px: None,
     };
     let after_shape = flows
         .add_shape_layer(
@@ -107,6 +109,8 @@ fn photoshop_layers_full_editing_lock_undo_and_sht_persistence_scenario() {
         stroke_hex: Some("#94a3b8".to_string()),
         stroke_width: 2.0,
         corner_radius: 0.0,
+        width_px: None,
+        height_px: None,
     };
     let after_divider = flows
         .add_shape_layer(
@@ -439,6 +443,8 @@ fn legacy_sht_without_photoshop_layer_fields_loads_with_defaults_and_rejects_inv
                 stroke_hex: None,
                 stroke_width: 0.0,
                 corner_radius: 0.0,
+                width_px: None,
+                height_px: None,
             }
         )
         .is_err());

@@ -125,6 +125,8 @@ export async function executeAddShapeLayer(
   name: string,
   spec: ShapeLayerSpecDto_Serialize,
   options?: {
+    x?: number;
+    y?: number;
     offsetX?: number;
     offsetY?: number;
     onAddShapeLayer?: (name: string, spec: ShapeLayerSpecDto_Serialize) => void | Promise<void>;
@@ -145,12 +147,18 @@ export async function executeAddShapeLayer(
         projectId: project.id,
         name: safeName,
         spec,
+        ...(options?.x !== undefined ? { x: options.x } : {}),
+        ...(options?.y !== undefined ? { y: options.y } : {}),
       });
       photoProActions.applyTauriSnapshot(updated);
       const newest = updated.layers[updated.layers.length - 1];
       if (newest) {
         studio.setSelectedLayerId(newest.id);
-        if (options?.offsetX || options?.offsetY) {
+        if (
+          (options?.offsetX || options?.offsetY) &&
+          options?.x === undefined &&
+          options?.y === undefined
+        ) {
           await executeSetLayerTransform(studio, newest, {
             offsetX: options.offsetX ?? 0,
             offsetY: options.offsetY ?? 0,
@@ -213,6 +221,7 @@ export function buildUpdateShapeLayerCommandInput(
   projectId: string,
   layerId: string,
   spec: ShapeLayerSpecDto_Serialize,
+  geometry?: { x?: number; y?: number },
 ): UpdateShapeLayerInput_Deserialize {
   return {
     projectId,
@@ -222,6 +231,10 @@ export function buildUpdateShapeLayerCommandInput(
     ...(spec.strokeHex ? { strokeHex: spec.strokeHex, clearStroke: false } : { clearStroke: true }),
     strokeWidth: spec.strokeWidth,
     cornerRadius: spec.cornerRadius,
+    ...(spec.widthPx !== undefined && spec.widthPx !== null ? { widthPx: spec.widthPx } : {}),
+    ...(spec.heightPx !== undefined && spec.heightPx !== null ? { heightPx: spec.heightPx } : {}),
+    ...(geometry?.x !== undefined ? { x: geometry.x } : {}),
+    ...(geometry?.y !== undefined ? { y: geometry.y } : {}),
   };
 }
 
@@ -270,7 +283,12 @@ export async function executeUpdateShapeLayer(
   if (!project || layer.locked) return;
   if (!patch.shapeSpec.fillHex && !patch.shapeSpec.strokeHex) return;
 
-  const input = buildUpdateShapeLayerCommandInput(project.id, layer.id, patch.shapeSpec);
+  const input = buildUpdateShapeLayerCommandInput(
+    project.id,
+    layer.id,
+    patch.shapeSpec,
+    patch.geometry,
+  );
   const { projectId: _projectId, layerId: _layerId, ...partialPatch } = input;
 
   if (studio.updateShapeLayer) {

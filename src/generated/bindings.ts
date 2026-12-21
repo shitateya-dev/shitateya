@@ -188,12 +188,16 @@ export type AddShapeLayerInput_Deserialize = {
 	projectId: string,
 	name: string,
 	spec: ShapeLayerSpecDto_Deserialize,
+	x?: number | null,
+	y?: number | null,
 };
 
 export type AddShapeLayerInput_Serialize = {
 	projectId: string,
 	name: string,
 	spec: ShapeLayerSpecDto_Serialize,
+	x?: number | null,
+	y?: number | null,
 };
 
 export type AddTextLayerInput = AddTextLayerInput_Serialize | AddTextLayerInput_Deserialize;
@@ -1753,6 +1757,8 @@ export type ShapeLayerSpecDto_Deserialize = {
 	strokeHex?: string | null,
 	strokeWidth: number | null,
 	cornerRadius: number | null,
+	widthPx?: number | null,
+	heightPx?: number | null,
 };
 
 export type ShapeLayerSpecDto_Serialize = {
@@ -1761,6 +1767,8 @@ export type ShapeLayerSpecDto_Serialize = {
 	strokeHex: string | null,
 	strokeWidth: number | null,
 	cornerRadius: number | null,
+	widthPx?: number | null,
+	heightPx?: number | null,
 };
 
 export type SnapToNearestMarkerInput = {
@@ -2189,6 +2197,10 @@ export type UpdateShapeLayerInput_Deserialize = {
 	clearStroke?: boolean | null,
 	strokeWidth?: number | null,
 	cornerRadius?: number | null,
+	widthPx?: number | null,
+	heightPx?: number | null,
+	x?: number | null,
+	y?: number | null,
 };
 
 export type UpdateShapeLayerInput_Serialize = {
@@ -2201,6 +2213,10 @@ export type UpdateShapeLayerInput_Serialize = {
 	clearStroke?: boolean | null,
 	strokeWidth?: number | null,
 	cornerRadius?: number | null,
+	widthPx?: number | null,
+	heightPx?: number | null,
+	x?: number | null,
+	y?: number | null,
 };
 
 export type UpdateTextLayerInput = UpdateTextLayerInput_Serialize | UpdateTextLayerInput_Deserialize;

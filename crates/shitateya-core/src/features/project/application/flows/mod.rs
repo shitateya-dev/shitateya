@@ -346,10 +346,21 @@ impl<'a> ProjectFlows<'a> {
         name: String,
         spec: ShapeLayerSpec,
     ) -> Result<ProjectSnapshot, ProjectError> {
+        self.add_shape_layer_at(project_id, name, spec, None, None)
+    }
+
+    pub fn add_shape_layer_at(
+        &self,
+        project_id: &str,
+        name: String,
+        spec: ShapeLayerSpec,
+        x: Option<f64>,
+        y: Option<f64>,
+    ) -> Result<ProjectSnapshot, ProjectError> {
         spec.validate()?;
         self.mutate_project(project_id, |doc| {
             let layer_id = self.next_unique_layer_id(doc, "shape_layer");
-            doc.add_shape_layer(layer_id, name, spec)
+            doc.add_shape_layer_at(layer_id, name, spec, x, y)
         })
     }
 

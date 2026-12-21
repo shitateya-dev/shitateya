@@ -567,8 +567,30 @@ impl ProjectDocument {
         name: String,
         spec: ShapeLayerSpec,
     ) -> Result<(), ProjectError> {
+        self.add_shape_layer_at(id, name, spec, None, None)
+    }
+
+    pub fn add_shape_layer_at(
+        &mut self,
+        id: String,
+        name: String,
+        spec: ShapeLayerSpec,
+        x: Option<f64>,
+        y: Option<f64>,
+    ) -> Result<(), ProjectError> {
         self.ensure_unique_layer_id(&id)?;
-        let layer = Layer::new_shape(id, name.trim().to_string(), spec);
+        let mut layer = Layer::new_shape(id, name.trim().to_string(), spec);
+        if x.is_some() || y.is_some() {
+            if let Some(ref shape_spec) = layer.shape_spec {
+                apply_shape_top_left_position(
+                    &mut layer.transform,
+                    &self.canvas,
+                    shape_spec,
+                    x,
+                    y,
+                )?;
+            }
+        }
         layer.validate()?;
         self.layers.push(layer);
         Ok(())
@@ -596,11 +618,14 @@ impl ProjectDocument {
 
     /// Updates an existing unlocked shape layer's `ShapeLayerSpec` in place while preserving
     /// its transform, opacity, blend mode, visibility, effects, and brush strokes.
+    /// When `patch.x` and/or `patch.y` are provided, updates `transform.offset_x` / `offset_y`
+    /// so the shape's top-left corner sits at the requested canvas pixel coordinate.
     pub fn update_shape_layer(
         &mut self,
         layer_id: &str,
         patch: ShapeLayerPatch,
     ) -> Result<(), ProjectError> {
+        let canvas = self.canvas.clone();
         let layer = self.find_unlocked_layer_mut(layer_id, "updated")?;
         let Some(current) = layer.shape_spec.clone() else {
             return Err(ProjectError::InvalidSpec(format!(
@@ -608,7 +633,19 @@ impl ProjectDocument {
             )));
         };
         let next_spec = patch.apply_to(&current)?;
+        let mut next_transform = layer.transform.clone();
+        if patch.x.is_some() || patch.y.is_some() {
+            apply_shape_top_left_position(
+                &mut next_transform,
+                &canvas,
+                &next_spec,
+                patch.x,
+                patch.y,
+            )?;
+        }
+        next_transform.validate()?;
         layer.shape_spec = Some(next_spec);
+        layer.transform = next_transform;
         layer.validate()
     }
 
@@ -891,6 +928,36 @@ pub struct ProjectHistory {
     undo_stack: Vec<ProjectDocument>,
     redo_stack: Vec<ProjectDocument>,
     file_path: Option<String>,
+}
+
+/// Computes `transform.offset_x` / `transform.offset_y` so a shape's top-left corner sits at the
+/// requested canvas pixel coordinate `(x, y)`. Omitted axes keep their current offset.
+fn apply_shape_top_left_position(
+    transform: &mut LayerTransform,
+    canvas: &CanvasSpec,
+    spec: &ShapeLayerSpec,
+    x: Option<f64>,
+    y: Option<f64>,
+) -> Result<(), ProjectError> {
+    if let Some(nx) = x {
+        if !nx.is_finite() || !(-32_768.0..=32_768.0).contains(&nx) {
+            return Err(ProjectError::InvalidSpec(format!(
+                "Shape layer x must be finite and within [-32768.0, 32768.0] (got {nx})"
+            )));
+        }
+        let eff_w = spec.effective_width(canvas.width) * transform.scale_x;
+        transform.offset_x = (nx + eff_w * 0.5) - f64::from(canvas.width) * 0.5;
+    }
+    if let Some(ny) = y {
+        if !ny.is_finite() || !(-32_768.0..=32_768.0).contains(&ny) {
+            return Err(ProjectError::InvalidSpec(format!(
+                "Shape layer y must be finite and within [-32768.0, 32768.0] (got {ny})"
+            )));
+        }
+        let eff_h = spec.effective_height(canvas.height) * transform.scale_y;
+        transform.offset_y = (ny + eff_h * 0.5) - f64::from(canvas.height) * 0.5;
+    }
+    Ok(())
 }
 
 impl ProjectHistory {

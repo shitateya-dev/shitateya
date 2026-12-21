@@ -109,6 +109,8 @@ fn creator_without_fonts_learns_why_and_continues_after_installing_one() {
             stroke_hex: None,
             stroke_width: 0.0,
             corner_radius: 0.0,
+            width_px: None,
+            height_px: None,
         },
         "gui",
     )

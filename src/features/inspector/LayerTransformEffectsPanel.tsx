@@ -686,24 +686,21 @@ function ShapeLayerEditorSection({
         </label>
       </div>
 
-      {/* Width W / Height H (px) + Aspect Lock */}
+      {/* Width / Height (px) + Aspect Lock */}
       <div className="flex items-center gap-1">
         <label className="flex min-w-0 flex-1 items-center justify-between rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px]">
-          <span className="text-[10px] text-[var(--text-muted)]">幅 W</span>
-          <span className="flex items-center gap-0.5">
-            <input
-              type="number"
-              aria-label="図形幅 W (px)"
-              data-testid="shape-editor-width"
-              min={MIN_SHAPE_SIZE_PX}
-              max={canvasSize.width}
-              disabled={disabled}
-              value={Math.round(state.width)}
-              onChange={(e) => handleWidthChange(Number.parseFloat(e.target.value))}
-              className="w-12 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:opacity-50"
-            />
-            <span className="text-[9px] text-[var(--text-muted)]">px</span>
-          </span>
+          <span className="shrink-0 text-[10px] text-[var(--text-muted)]">幅 (px)</span>
+          <input
+            type="number"
+            aria-label="幅 (px)"
+            data-testid="shape-editor-width"
+            min={MIN_SHAPE_SIZE_PX}
+            max={canvasSize.width}
+            disabled={disabled}
+            value={Math.round(state.width)}
+            onChange={(e) => handleWidthChange(Number.parseFloat(e.target.value))}
+            className="w-12 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:opacity-50"
+          />
         </label>
         <button
           type="button"
@@ -722,21 +719,18 @@ function ShapeLayerEditorSection({
           {aspectLocked ? <Link2 className="h-3 w-3" /> : <Unlink2 className="h-3 w-3" />}
         </button>
         <label className="flex min-w-0 flex-1 items-center justify-between rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px]">
-          <span className="text-[10px] text-[var(--text-muted)]">高さ H</span>
-          <span className="flex items-center gap-0.5">
-            <input
-              type="number"
-              aria-label="図形高さ H (px)"
-              data-testid="shape-editor-height"
-              min={MIN_SHAPE_SIZE_PX}
-              max={canvasSize.height}
-              disabled={disabled}
-              value={Math.round(state.height)}
-              onChange={(e) => handleHeightChange(Number.parseFloat(e.target.value))}
-              className="w-12 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:opacity-50"
-            />
-            <span className="text-[9px] text-[var(--text-muted)]">px</span>
-          </span>
+          <span className="shrink-0 text-[10px] text-[var(--text-muted)]">高さ (px)</span>
+          <input
+            type="number"
+            aria-label="高さ (px)"
+            data-testid="shape-editor-height"
+            min={MIN_SHAPE_SIZE_PX}
+            max={canvasSize.height}
+            disabled={disabled}
+            value={Math.round(state.height)}
+            onChange={(e) => handleHeightChange(Number.parseFloat(e.target.value))}
+            className="w-12 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:opacity-50"
+          />
         </label>
       </div>
 
@@ -968,25 +962,28 @@ export function LayerTransformEffectsPanel({
       canvasSize,
       transform,
     );
-    const hasSpecFieldChange =
+    const hasSpecOrGeometryChange =
       patchInput.kind !== undefined ||
       patchInput.fillEnabled !== undefined ||
       patchInput.fillHex !== undefined ||
       patchInput.strokeEnabled !== undefined ||
       patchInput.strokeHex !== undefined ||
       patchInput.strokeWidth !== undefined ||
-      patchInput.cornerRadius !== undefined;
-    const hasGeometryChange =
-      patchInput.x !== undefined ||
-      patchInput.y !== undefined ||
+      patchInput.cornerRadius !== undefined ||
       patchInput.width !== undefined ||
-      patchInput.height !== undefined;
-    if (hasSpecFieldChange) {
+      patchInput.height !== undefined ||
+      patchInput.x !== undefined ||
+      patchInput.y !== undefined;
+    const needsScaleReset =
+      (patchInput.width !== undefined || patchInput.height !== undefined) &&
+      (Math.abs((transform.scaleX ?? 1) - 1) > 1e-4 ||
+        Math.abs((transform.scaleY ?? 1) - 1) > 1e-4);
+    if (hasSpecOrGeometryChange) {
       void executeUpdateShapeLayer(studio, layer, updatePatch, onUpdateShapeLayer);
     } else {
       void onUpdateShapeLayer?.(updatePatch);
     }
-    if (hasGeometryChange) {
+    if (needsScaleReset) {
       void executeSetLayerTransform(studio, layer, updatePatch.transform, onSetLayerTransform);
     }
   };

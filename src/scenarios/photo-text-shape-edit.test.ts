@@ -368,6 +368,8 @@ describe("Photo 文字・図形の直接再編集と数値精密指定 利用者
       strokeHex: "#ffffff",
       strokeWidth: 6,
       cornerRadius: 32,
+      widthPx: 600,
+      heightPx: 200,
     });
     // 既存の回転・左右反転はそのまま維持されること
     expect(precisionPatch.transform.rotationDeg).toBe(15);

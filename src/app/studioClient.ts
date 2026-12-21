@@ -7,6 +7,7 @@ import {
   type AddLayerInput_Deserialize,
   type AddMediaAssetsInput,
   type AddMediaAssetsResultDto_Serialize,
+  type AddShapeLayerInput_Deserialize,
   type AddTrackInput,
   type AgentBridgeStatusDto_Serialize,
   type AgentSyncEventDto,
@@ -91,6 +92,7 @@ export interface ExtendedStudioClient extends StudioClient {
   updateProjectSettings?: (
     input: UpdateProjectSettingsInput_Deserialize,
   ) => Promise<UpdateProjectSettingsResultDto_Serialize>;
+  addShapeLayer?: (input: AddShapeLayerInput_Deserialize) => Promise<ProjectSnapshotDto_Serialize>;
   updateTextLayer?: (
     input: UpdateTextLayerInput_Deserialize,
   ) => Promise<ProjectSnapshotDto_Serialize>;
@@ -905,6 +907,76 @@ export function createBrowserStudioClient(options?: {
       });
     },
 
+    async addShapeLayer(
+      input: AddShapeLayerInput_Deserialize,
+    ): Promise<ProjectSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const spec = input.spec;
+      if (
+        spec.widthPx !== undefined &&
+        spec.widthPx !== null &&
+        (!Number.isInteger(spec.widthPx) || spec.widthPx < 1 || spec.widthPx > 16384)
+      ) {
+        throw new Error(`Shape layer width_px must be within [1, 16384] (got ${spec.widthPx})`);
+      }
+      if (
+        spec.heightPx !== undefined &&
+        spec.heightPx !== null &&
+        (!Number.isInteger(spec.heightPx) || spec.heightPx < 1 || spec.heightPx > 16384)
+      ) {
+        throw new Error(`Shape layer height_px must be within [1, 16384] (got ${spec.heightPx})`);
+      }
+      return commitProjectMutation(record, (next) => {
+        const strokeWidth = spec.strokeWidth ?? 0;
+        const effW = spec.widthPx ?? next.canvas.width * 0.36;
+        const effH =
+          spec.heightPx ??
+          (spec.kind === "line" ? (strokeWidth > 0 ? strokeWidth : 2) : next.canvas.height * 0.36);
+        const offsetX =
+          input.x !== undefined && input.x !== null
+            ? Math.round((input.x + effW / 2 - next.canvas.width / 2) * 100) / 100
+            : 0;
+        const offsetY =
+          input.y !== undefined && input.y !== null
+            ? Math.round((input.y + effH / 2 - next.canvas.height / 2) * 100) / 100
+            : 0;
+        next.layers.push({
+          id: `shape_layer_${layerCounter++}`,
+          name: input.name.trim() || "シェイプレイヤー",
+          kind: "solid_fill",
+          visible: true,
+          opacity: 1,
+          blendMode: "normal",
+          sourcePath: null,
+          adjustment: { ...ZERO_COLOR_ADJUSTMENT },
+          locked: false,
+          transform: {
+            offsetX,
+            offsetY,
+            scaleX: 1,
+            scaleY: 1,
+            rotationDeg: 0,
+            flipX: false,
+            flipY: false,
+          },
+          effects: [],
+          shapeSpec: {
+            kind: spec.kind,
+            fillHex: spec.fillHex ?? null,
+            strokeHex: spec.strokeHex ?? null,
+            strokeWidth,
+            cornerRadius: spec.cornerRadius ?? 0,
+            ...(spec.widthPx !== undefined && spec.widthPx !== null
+              ? { widthPx: spec.widthPx }
+              : {}),
+            ...(spec.heightPx !== undefined && spec.heightPx !== null
+              ? { heightPx: spec.heightPx }
+              : {}),
+          },
+        });
+      });
+    },
+
     async updateShapeLayer(
       input: UpdateShapeLayerInput_Deserialize,
     ): Promise<ProjectSnapshotDto_Serialize> {
@@ -934,19 +1006,77 @@ export function createBrowserStudioClient(options?: {
         if (nextFillHex === null && nextStrokeHex === null) {
           throw new Error("Shape layer must specify at least fill_hex or stroke_hex");
         }
+        const nextWidthPx =
+          input.widthPx !== undefined && input.widthPx !== null ? input.widthPx : current.widthPx;
+        const nextHeightPx =
+          input.heightPx !== undefined && input.heightPx !== null
+            ? input.heightPx
+            : current.heightPx;
+        if (
+          nextWidthPx !== undefined &&
+          nextWidthPx !== null &&
+          (!Number.isInteger(nextWidthPx) || nextWidthPx < 1 || nextWidthPx > 16384)
+        ) {
+          throw new Error(`Shape layer width_px must be within [1, 16384] (got ${nextWidthPx})`);
+        }
+        if (
+          nextHeightPx !== undefined &&
+          nextHeightPx !== null &&
+          (!Number.isInteger(nextHeightPx) || nextHeightPx < 1 || nextHeightPx > 16384)
+        ) {
+          throw new Error(`Shape layer height_px must be within [1, 16384] (got ${nextHeightPx})`);
+        }
+        const nextKind =
+          input.kind !== undefined && input.kind !== null ? input.kind : current.kind;
+        const nextStrokeWidth =
+          input.strokeWidth !== undefined && input.strokeWidth !== null
+            ? input.strokeWidth
+            : (current.strokeWidth ?? 0);
         layer.shapeSpec = {
-          kind: input.kind !== undefined && input.kind !== null ? input.kind : current.kind,
+          kind: nextKind,
           fillHex: nextFillHex,
           strokeHex: nextStrokeHex,
-          strokeWidth:
-            input.strokeWidth !== undefined && input.strokeWidth !== null
-              ? input.strokeWidth
-              : current.strokeWidth,
+          strokeWidth: nextStrokeWidth,
           cornerRadius:
             input.cornerRadius !== undefined && input.cornerRadius !== null
               ? input.cornerRadius
               : current.cornerRadius,
+          ...(nextWidthPx !== undefined && nextWidthPx !== null ? { widthPx: nextWidthPx } : {}),
+          ...(nextHeightPx !== undefined && nextHeightPx !== null
+            ? { heightPx: nextHeightPx }
+            : {}),
         };
+        if (
+          (input.x !== undefined && input.x !== null) ||
+          (input.y !== undefined && input.y !== null)
+        ) {
+          const baseTransform = layer.transform ?? {
+            offsetX: 0,
+            offsetY: 0,
+            scaleX: 1,
+            scaleY: 1,
+            rotationDeg: 0,
+            flipX: false,
+            flipY: false,
+          };
+          const effW = (nextWidthPx ?? next.canvas.width * 0.36) * (baseTransform.scaleX ?? 1);
+          const effH =
+            (nextHeightPx ??
+              (nextKind === "line"
+                ? nextStrokeWidth > 0
+                  ? nextStrokeWidth
+                  : 2
+                : next.canvas.height * 0.36)) * (baseTransform.scaleY ?? 1);
+          layer.transform = {
+            ...baseTransform,
+            ...(input.x !== undefined && input.x !== null
+              ? { offsetX: Math.round((input.x + effW / 2 - next.canvas.width / 2) * 100) / 100 }
+              : {}),
+            ...(input.y !== undefined && input.y !== null
+              ? { offsetY: Math.round((input.y + effH / 2 - next.canvas.height / 2) * 100) / 100 }
+              : {}),
+          };
+        }
       });
     },
 
@@ -1755,6 +1885,7 @@ export function createTauriStudioClient(
     addMediaAssets: (input) => tauriCommands.addMediaAssets(input),
     removeMediaAsset: (input) => tauriCommands.removeMediaAsset(input),
     addLayer: (input) => tauriCommands.addLayer(input),
+    addShapeLayer: (input) => tauriCommands.addShapeLayer(input),
     importPsd: (input) => tauriCommands.importPsd(input),
     updateLayer: (input) => tauriCommands.updateLayer(input),
     updateTextLayer: (input) => tauriCommands.updateTextLayer(input),
