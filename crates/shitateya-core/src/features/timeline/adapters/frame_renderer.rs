@@ -11,6 +11,7 @@ use crate::features::timeline::domain::{
     ActiveFrameLayer, ClipColorAdjustment, ClipFitMode, EffectKind, RenderedTimelineFrame,
     TimelineError, TimelineFrameSpec,
 };
+use crate::media_binaries::{resolve_media_binary, MediaBinary};
 
 /// Real timeline frame compositor backed by `image` and `ffmpeg` (for video
 /// frame extraction). Composites all active visible photo/video layers at
@@ -73,8 +74,9 @@ fn load_layer_frame(layer: &ActiveFrameLayer) -> Option<RgbaImage> {
         return image::open(path).ok().map(|img| img.to_rgba8());
     }
 
+    let ffmpeg = resolve_media_binary(MediaBinary::Ffmpeg).ok()?;
     let sec = f64::from(layer.source_time_ms) / 1_000.0;
-    let output = Command::new("ffmpeg")
+    let output = Command::new(&ffmpeg.path)
         .args([
             "-v",
             "error",
@@ -99,7 +101,7 @@ fn load_layer_frame(layer: &ActiveFrameLayer) -> Option<RgbaImage> {
     }
 
     // Fallback to t=0 if seek went slightly past EOF
-    let fallback = Command::new("ffmpeg")
+    let fallback = Command::new(&ffmpeg.path)
         .args([
             "-v",
             "error",

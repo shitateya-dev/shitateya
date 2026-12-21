@@ -5,6 +5,7 @@ use crate::features::timeline::application::ports::BeatDetectionPort;
 use crate::features::timeline::domain::{
     estimate_beats_from_mono_pcm, BeatDetectionOptions, DetectedBeats, TimelineError,
 };
+use crate::media_binaries::{is_media_binary_available, resolve_media_binary, MediaBinary};
 
 const ANALYSIS_SAMPLE_RATE_HZ: u32 = 22_050;
 
@@ -16,10 +17,7 @@ pub struct BeatDetectionAdapter;
 
 impl BeatDetectionAdapter {
     pub fn is_ffmpeg_available() -> bool {
-        Command::new("ffmpeg")
-            .arg("-version")
-            .output()
-            .is_ok_and(|out| out.status.success())
+        is_media_binary_available(MediaBinary::Ffmpeg)
     }
 }
 
@@ -40,12 +38,8 @@ impl BeatDetectionPort for BeatDetectionAdapter {
                 "Audio source file does not exist: {audio_path}"
             )));
         }
-        if !Self::is_ffmpeg_available() {
-            return Err(TimelineError::Export(
-                "ffmpeg binary was not found in PATH; install ffmpeg to detect audio beats"
-                    .to_string(),
-            ));
-        }
+        let ffmpeg = resolve_media_binary(MediaBinary::Ffmpeg)
+            .map_err(|err| TimelineError::Export(err.to_string()))?;
 
         let mut args = vec![
             "-hide_banner".to_string(),
@@ -73,9 +67,15 @@ impl BeatDetectionPort for BeatDetectionAdapter {
             "pipe:1".to_string(),
         ]);
 
-        let output = Command::new("ffmpeg").args(&args).output().map_err(|err| {
-            TimelineError::Export(format!("Failed to invoke ffmpeg for beat detection: {err}"))
-        })?;
+        let output = Command::new(&ffmpeg.path)
+            .args(&args)
+            .output()
+            .map_err(|err| {
+                TimelineError::Export(format!(
+                    "ビート検出用 ffmpeg ({}) の起動に失敗しました: {err}",
+                    ffmpeg.path.display()
+                ))
+            })?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();

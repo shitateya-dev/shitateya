@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::features::project::application::ports::MediaProbePort;
 use crate::features::project::domain::{MediaAssetKind, ProbedMediaMetadata, ProjectError};
+use crate::media_binaries::{media_command, resolve_media_binary, MediaBinary};
 
 const DEFAULT_STILL_DURATION_MS: u32 = 3_000;
 const WAVEFORM_BUCKET_COUNT: usize = 64;
@@ -236,7 +237,8 @@ struct FfprobeSummary {
 }
 
 fn probe_with_ffprobe(path: &str) -> Option<FfprobeSummary> {
-    let output = Command::new("ffprobe")
+    let output = media_command(MediaBinary::Ffprobe)
+        .ok()?
         .args([
             "-v",
             "error",
@@ -338,7 +340,10 @@ fn extract_waveform_peaks(path: &str, buckets: usize) -> Vec<f64> {
     if buckets == 0 {
         return Vec::new();
     }
-    let output = Command::new("ffmpeg")
+    let Ok(mut cmd) = media_command(MediaBinary::Ffmpeg) else {
+        return Vec::new();
+    };
+    let output = cmd
         .args([
             "-v", "error", "-i", path, "-vn", "-ac", "1", "-ar", "4000", "-f", "s16le", "pipe:1",
         ])
@@ -368,7 +373,9 @@ fn extract_waveform_peaks(path: &str, buckets: usize) -> Vec<f64> {
 }
 
 fn extract_video_thumbnail_image(path: &str) -> Result<DynamicImage, ProjectError> {
-    let output = Command::new("ffmpeg")
+    let ffmpeg = resolve_media_binary(MediaBinary::Ffmpeg)
+        .map_err(|err| ProjectError::MediaProbe(err.to_string()))?;
+    let output = Command::new(&ffmpeg.path)
         .args([
             "-v",
             "error",
@@ -386,11 +393,14 @@ fn extract_video_thumbnail_image(path: &str) -> Result<DynamicImage, ProjectErro
         ])
         .output()
         .map_err(|err| {
-            ProjectError::MediaProbe(format!("Failed to invoke ffmpeg for thumbnail: {err}"))
+            ProjectError::MediaProbe(format!(
+                "サムネイル生成用 ffmpeg ({}) の起動に失敗しました: {err}",
+                ffmpeg.path.display()
+            ))
         })?;
     if !output.status.success() || output.stdout.is_empty() {
         // Retry at t=0 for very short clips (< 0.2s)
-        let retry = Command::new("ffmpeg")
+        let retry = Command::new(&ffmpeg.path)
             .args([
                 "-v",
                 "error",
@@ -406,7 +416,10 @@ fn extract_video_thumbnail_image(path: &str) -> Result<DynamicImage, ProjectErro
             ])
             .output()
             .map_err(|err| {
-                ProjectError::MediaProbe(format!("Failed to invoke ffmpeg for thumbnail: {err}"))
+                ProjectError::MediaProbe(format!(
+                    "サムネイル生成用 ffmpeg ({}) の起動に失敗しました: {err}",
+                    ffmpeg.path.display()
+                ))
             })?;
         if !retry.status.success() || retry.stdout.is_empty() {
             return Err(ProjectError::MediaProbe(format!(

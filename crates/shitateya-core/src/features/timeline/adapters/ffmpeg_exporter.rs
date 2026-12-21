@@ -2,16 +2,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use super::subtitle_renderer::{render_subtitle_cues_to_pngs, resolve_system_font_path};
 use crate::features::timeline::application::ports::VideoExporterPort;
 use crate::features::timeline::domain::{
     cue_requires_cjk_font, TimelineError, TimelineRenderPlan, VideoExportOutcome,
 };
+use crate::media_binaries::{is_media_binary_available, resolve_media_binary, MediaBinary};
 
 static TEMP_SRT_COUNTER: AtomicU64 = AtomicU64::new(1);
-static DRAWTEXT_AVAILABLE: OnceLock<bool> = OnceLock::new();
+static DRAWTEXT_AVAILABLE_CACHE: OnceLock<Mutex<Option<(PathBuf, bool)>>> = OnceLock::new();
 
 #[derive(Debug, Clone)]
 enum SubtitleBurnInPlan {
@@ -31,25 +32,35 @@ pub struct FfmpegVideoExporter;
 
 impl FfmpegVideoExporter {
     pub fn is_ffmpeg_available() -> bool {
-        Command::new("ffmpeg")
-            .arg("-version")
-            .output()
-            .is_ok_and(|out| out.status.success())
+        is_media_binary_available(MediaBinary::Ffmpeg)
     }
 
     pub fn is_drawtext_available() -> bool {
-        *DRAWTEXT_AVAILABLE.get_or_init(|| {
-            Command::new("ffmpeg")
-                .args(["-hide_banner", "-filters"])
-                .output()
-                .ok()
-                .filter(|out| out.status.success())
-                .is_some_and(|out| {
-                    String::from_utf8_lossy(&out.stdout)
-                        .lines()
-                        .any(|line| line.contains(" drawtext "))
-                })
-        })
+        let Ok(resolved) = resolve_media_binary(MediaBinary::Ffmpeg) else {
+            return false;
+        };
+        let cache = DRAWTEXT_AVAILABLE_CACHE.get_or_init(|| Mutex::new(None));
+        if let Ok(guard) = cache.lock() {
+            if let Some((cached_path, cached_available)) = guard.as_ref() {
+                if cached_path == &resolved.path {
+                    return *cached_available;
+                }
+            }
+        }
+        let available = Command::new(&resolved.path)
+            .args(["-hide_banner", "-filters"])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .is_some_and(|out| {
+                String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .any(|line| line.contains(" drawtext "))
+            });
+        if let Ok(mut guard) = cache.lock() {
+            *guard = Some((resolved.path, available));
+        }
+        available
     }
 
     pub fn build_ffmpeg_args(
@@ -211,12 +222,8 @@ impl VideoExporterPort for FfmpegVideoExporter {
             )));
         }
 
-        if !Self::is_ffmpeg_available() {
-            return Err(TimelineError::Export(
-                "ffmpeg binary was not found in PATH; install ffmpeg to export MP4 video"
-                    .to_string(),
-            ));
-        }
+        let ffmpeg = resolve_media_binary(MediaBinary::Ffmpeg)
+            .map_err(|err| TimelineError::Export(err.to_string()))?;
 
         let output_path = Path::new(&plan.output_path);
         if let Some(parent) = output_path.parent() {
@@ -268,7 +275,7 @@ impl VideoExporterPort for FfmpegVideoExporter {
         let subtitles_burned_in = !matches!(burn_in_plan, SubtitleBurnInPlan::None);
         let args =
             Self::build_ffmpeg_args_with_burn_in(plan, temp_srt_path.as_deref(), &burn_in_plan);
-        let command_result = Command::new("ffmpeg").args(&args).output();
+        let command_result = Command::new(&ffmpeg.path).args(&args).output();
 
         if let Some(ref srt_file) = temp_srt_path {
             let _ = fs::remove_file(srt_file);
@@ -278,7 +285,10 @@ impl VideoExporterPort for FfmpegVideoExporter {
         }
 
         let output = command_result.map_err(|err| {
-            TimelineError::Export(format!("Failed to invoke ffmpeg process: {err}"))
+            TimelineError::Export(format!(
+                "動画書き出し用 ffmpeg ({}) の起動に失敗しました: {err}",
+                ffmpeg.path.display()
+            ))
         })?;
 
         if !output.status.success() {
