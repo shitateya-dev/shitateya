@@ -820,6 +820,7 @@ export interface StudioStateController {
     fadeInMs: number,
     fadeOutMs: number,
   ) => Promise<void>;
+  setClipMuted?: (trackId: string, clipId: string, muted: boolean) => Promise<void>;
   lastExportSummary: string | null;
 
   // Photo state
@@ -2574,6 +2575,51 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     [client, project, runAction],
   );
 
+  const setClipMuted = useCallback(
+    async (trackId: string, clipId: string, muted: boolean) => {
+      if (!project) return;
+      const statusLabel = muted
+        ? "クリップの音声を消音しました（映像は維持）"
+        : "クリップの消音を解除しました";
+      const setClipMutedFn = (client as ExtendedStudioClient).setClipMuted;
+      const updated = await runAction(async () => {
+        if (setClipMutedFn) {
+          return setClipMutedFn({
+            projectId: project.id,
+            trackId,
+            clipId,
+            muted,
+          });
+        }
+        const current = timeline ?? (await client.getTimeline(project.id));
+        const ownerTrack =
+          current.tracks.find(
+            (track) => track.id === trackId && track.clips.some((clip) => clip.id === clipId),
+          ) ?? current.tracks.find((track) => track.clips.some((clip) => clip.id === clipId));
+        const existingClip = ownerTrack?.clips.find((clip) => clip.id === clipId);
+        if (!ownerTrack || !existingClip) {
+          throw new Error(`Clip not found: ${clipId}`);
+        }
+        await client.removeTimelineClip({
+          projectId: project.id,
+          trackId: ownerTrack.id,
+          clipId: existingClip.id,
+        });
+        return client.addTimelineClip({
+          projectId: project.id,
+          trackId: ownerTrack.id,
+          clip: { ...existingClip, muted },
+          placementMode: "exact",
+        });
+      }, statusLabel);
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction, timeline],
+  );
+
   const applyCreativePreset = useCallback(
     async (preset: CreativePreset) => {
       if (!project) return;
@@ -2744,6 +2790,7 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     applyCreativePreset,
     setTrackAudioMix,
     setClipAudioMix,
+    setClipMuted,
     lastExportSummary,
     activeTool,
     setActiveTool,
