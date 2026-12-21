@@ -312,7 +312,7 @@ export function PhotoInspector({
   const [activeCategory, setActiveCategory] = useState<PhotoInspectorCategoryId>(initialCategory);
   const [allSectionsMode, setAllSectionsMode] = useState<boolean>(isAllOpenInitial);
 
-  const inspectorScrollRef = useRef<HTMLElement>(null);
+  const inspectorScrollRef = useRef<HTMLDivElement>(null);
   const sectionRefs = useRef<
     Partial<Record<PhotoInspectorExtendedSectionId, HTMLDivElement | null>>
   >({});
@@ -432,6 +432,7 @@ export function PhotoInspector({
     const performScroll = () => {
       if (resetScrollTop && inspectorScrollRef.current) {
         inspectorScrollRef.current.scrollTop = 0;
+        return;
       }
       const target = sectionRefs.current[sectionId];
       if (target && typeof target.scrollIntoView === "function") {
@@ -1029,16 +1030,18 @@ export function PhotoInspector({
 
   return (
     <section
-      ref={inspectorScrollRef}
       data-testid="photo-inspector"
       data-active-category={activeCategory}
       data-active-section={activeSectionId}
       data-all-sections-open={allSectionsOpen || allSectionsMode ? "true" : "false"}
       aria-label="色調＆クロップインスペクタ"
-      className="min-h-0 flex-1 overflow-y-auto border-b border-[var(--border-default)] bg-[var(--bg-panel)]"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden border-b border-[var(--border-default)] bg-[var(--bg-panel)]"
     >
-      {/* 上部 2 段コンパクトナビ：カテゴリタブ (4 群) ＋ 選択カテゴリの調整項目ピルで 1280×720 でも即座に最上部へ表示 */}
-      <div className="sticky top-0 z-10 border-b border-[var(--border-default)] bg-[var(--bg-surface)]">
+      {/* 上部 2 段コンパクトナビ：スクロール領域の外側に固定分離し、ピル折り返し時も下の見出しと一切重ならない構造にする */}
+      <div
+        data-testid="photo-inspector-header"
+        className="shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)]"
+      >
         <div
           role="tablist"
           aria-label="インスペクタカテゴリ"
@@ -1124,1048 +1127,1028 @@ export function PhotoInspector({
         </div>
       </div>
 
-      {showCollapsedTextFontBanner && (
-        <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1.5">
-          <FontWarningBanner
-            diagnostic={selectedTextFontDiagnostic}
-            scope="photo"
-            actionLabel="テキスト編集を開く"
-            onAction={() => focusSingleSection("transform")}
-          />
-        </div>
-      )}
-
-      {/* Color Grading Section (Default Open) */}
       <div
-        ref={(el) => {
-          sectionRefs.current.grade = el;
-        }}
-        hidden={!gradeVisible}
-        data-testid="photo-inspector-grade-section"
-        data-inspector-section-visible={gradeVisible ? "true" : "false"}
-        className={
-          gradeVisible ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]" : "hidden"
-        }
+        ref={inspectorScrollRef}
+        data-testid="photo-inspector-scroll-area"
+        className="min-h-0 flex-1 overflow-y-auto"
       >
-        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
-          <button
-            type="button"
-            data-testid="photo-grade-toggle"
-            aria-expanded={gradeOpen}
-            onClick={() => setGradeOpen((o) => !o)}
-            className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            {gradeOpen ? (
-              <ChevronDown className="h-3.5 w-3.5" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5" />
-            )}
-            <span>色調補正 (マスター)</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => applyPreset("reset")}
-            title="色調補正をすべてリセット"
-            className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <RotateCcw className="h-2.5 w-2.5" />
-            <span>初期化</span>
-          </button>
-        </div>
-
-        <div hidden={!gradeOpen} className={gradeOpen ? "space-y-1 px-2.5 py-2" : "hidden"}>
-          {/* One-Click Color Preset Bar */}
-          <div className="mb-2 border-b border-[var(--border-subtle)] pb-2">
-            <div className="mb-1 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
-              <span>色調プリセット</span>
-              {activePresetId === null && <span>カスタム</span>}
-            </div>
-            <fieldset
-              aria-label="ワンクリック色調プリセット"
-              className="m-0 flex flex-wrap gap-1 border-0 p-0"
-            >
-              {COLOR_GRADE_PRESETS.map((preset) => {
-                const isActive = activePresetId === preset.id;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    aria-pressed={isActive}
-                    title={preset.description}
-                    onClick={() => applyPreset(preset.id)}
-                    className={`rounded-[2px] border px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                      isActive
-                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                        : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                );
-              })}
-            </fieldset>
-          </div>
-
-          <InspectorSlider
-            label="露出 (EV)"
-            value={adj.exposure ?? 0}
-            min={-3}
-            max={3}
-            step={0.05}
-            bipolar
-            precision={2}
-            onChange={(v) => updateField("exposure", v)}
-          />
-          <InspectorSlider
-            label="コントラスト"
-            value={adj.contrast ?? 0}
-            min={-1}
-            max={1}
-            step={0.02}
-            bipolar
-            precision={2}
-            onChange={(v) => updateField("contrast", v)}
-          />
-          <InspectorSlider
-            label="ハイライト"
-            value={adj.highlights ?? 0}
-            min={-1}
-            max={1}
-            step={0.02}
-            bipolar
-            precision={2}
-            onChange={(v) => updateField("highlights", v)}
-          />
-          <InspectorSlider
-            label="シャドウ"
-            value={adj.shadows ?? 0}
-            min={-1}
-            max={1}
-            step={0.02}
-            bipolar
-            precision={2}
-            onChange={(v) => updateField("shadows", v)}
-          />
-          <InspectorSlider
-            label="彩度"
-            value={adj.saturation ?? 0}
-            min={-1}
-            max={1}
-            step={0.02}
-            bipolar
-            precision={2}
-            onChange={(v) => updateField("saturation", v)}
-          />
-          <InspectorSlider
-            label="色温度"
-            value={adj.temperature ?? 0}
-            min={-1}
-            max={1}
-            step={0.02}
-            bipolar
-            precision={2}
-            onChange={(v) => updateField("temperature", v)}
-          />
-          <InspectorSlider
-            label="ティント"
-            value={adj.tint ?? 0}
-            min={-1}
-            max={1}
-            step={0.02}
-            bipolar
-            precision={2}
-            onChange={(v) => updateField("tint", v)}
-          />
-          <InspectorSlider
-            label="シャープ"
-            value={adj.sharpness ?? 0}
-            min={0}
-            max={1}
-            step={0.02}
-            precision={2}
-            onChange={(v) => updateField("sharpness", v)}
-          />
-          <InspectorSlider
-            label="ビネット"
-            value={adj.vignette ?? 0}
-            min={0}
-            max={1}
-            step={0.02}
-            precision={2}
-            onChange={(v) => updateField("vignette", v)}
-          />
-        </div>
-      </div>
-
-      {/* 3D LUT (.cube) Color Grading Section */}
-      <div
-        ref={(el) => {
-          sectionRefs.current.lut = el;
-        }}
-        hidden={!lutVisible}
-        data-testid="photo-inspector-lut-section"
-        data-inspector-section-visible={lutVisible ? "true" : "false"}
-        className={
-          lutVisible ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]" : "hidden"
-        }
-      >
-        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
-          <button
-            type="button"
-            data-testid="photo-lut-toggle"
-            aria-expanded={lutOpen}
-            onClick={() => {
-              setLutOpen((o) => {
-                const next = !o;
-                if (next) setLutMounted(true);
-                return next;
-              });
-            }}
-            className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            {lutOpen ? (
-              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-            )}
-            <span className="truncate">3D LUT (.cube)</span>
-            {activeLut && (
-              <span
-                data-testid="photo-lut-badge"
-                className="rounded-[2px] bg-[var(--bg-panel)] px-1 text-[9px] font-mono text-[var(--text-muted)] tabular-nums"
-              >
-                {activeLutGrading.bypassed ? "バイパス" : `${lutIntensityPercent}%`}
-              </span>
-            )}
-            {lutModified && (
-              <span
-                aria-hidden="true"
-                data-testid="photo-lut-modified-dot"
-                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
-              />
-            )}
-          </button>
-
-          <button
-            type="button"
-            disabled={
-              !project || (!activeLut && !activeLutGrading.bypassed && lutIntensityPercent === 100)
-            }
-            data-testid="photo-lut-reset-btn"
-            onClick={handleResetLut}
-            title="LUT の適用と強度を初期化"
-            aria-label="LUT を初期化"
-            className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
-          >
-            <RotateCcw className="h-2.5 w-2.5" />
-            <span>初期化</span>
-          </button>
-        </div>
-        {(lutMounted || lutOpen) && (
-          <div hidden={!lutOpen} className={lutOpen ? "p-2" : "hidden"}>
-            <LutBrowserPanel
-              selectedLutId={activeLutGrading.selectedLutId}
-              intensity={activeLutGrading.intensity}
-              bypassed={activeLutGrading.bypassed}
-              customLuts={effectiveCustomLuts}
-              importError={proState.lutImportError}
-              onDismissImportError={() => photoProActions.clearLutImportError()}
-              disabled={!project}
-              onChange={handleLutChange}
-              onImportLut={handleImportLut}
+        {showCollapsedTextFontBanner && (
+          <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1.5">
+            <FontWarningBanner
+              diagnostic={selectedTextFontDiagnostic}
+              scope="photo"
+              actionLabel="テキスト編集を開く"
+              onAction={() => focusSingleSection("transform")}
             />
           </div>
         )}
-      </div>
 
-      {/* Auto White Balance, CIE Lab Shot Color Match & Split-Screen Wipe Section */}
-      <div
-        ref={(el) => {
-          sectionRefs.current.colorMatch = el;
-        }}
-        hidden={!colorMatchVisible}
-        data-testid="photo-inspector-color-match-section"
-        data-inspector-section-visible={colorMatchVisible ? "true" : "false"}
-        className={
-          colorMatchVisible ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]" : "hidden"
-        }
-      >
-        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
-          <button
-            type="button"
-            data-testid="photo-color-match-toggle"
-            aria-expanded={colorMatchOpen}
-            onClick={() => {
-              setColorMatchOpen((o) => {
-                const next = !o;
-                if (next) setColorMatchMounted(true);
-                return next;
-              });
-            }}
-            className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            {colorMatchOpen ? (
-              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-            )}
-            <span className="truncate">色合わせ &amp; 分割比較</span>
-            {colorMatchBadgeLabel && (
-              <span
-                data-testid="photo-color-match-badge"
-                className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
-              >
-                {colorMatchBadgeLabel}
-              </span>
-            )}
-            {colorMatchModified && (
-              <span
-                aria-hidden="true"
-                data-testid="photo-color-match-modified-dot"
-                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
-              />
-            )}
-          </button>
-
-          <div className="flex shrink-0 items-center gap-1">
+        {/* Color Grading Section (Default Open) */}
+        <div
+          ref={(el) => {
+            sectionRefs.current.grade = el;
+          }}
+          hidden={!gradeVisible}
+          data-testid="photo-inspector-grade-section"
+          data-inspector-section-visible={gradeVisible ? "true" : "false"}
+          className={gradeVisible ? "border-b border-[var(--border-subtle)]" : "hidden"}
+        >
+          <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
             <button
               type="button"
-              disabled={!project || !colorMatchHasNonDefault}
-              data-testid="photo-color-match-bypass-btn"
-              aria-pressed={activeColorMatchWipe.bypassed}
-              onClick={handleToggleColorMatchBypass}
-              title="色合わせと分割比較を一時バイパス"
-              className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
-                activeColorMatchWipe.bypassed
-                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              }`}
+              data-testid="photo-grade-toggle"
+              aria-expanded={gradeOpen}
+              onClick={() => setGradeOpen((o) => !o)}
+              className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
-              {activeColorMatchWipe.bypassed ? "バイパス中" : "バイパス"}
+              {gradeOpen ? (
+                <ChevronDown className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5" />
+              )}
+              <span>色調補正 (マスター)</span>
             </button>
 
             <button
               type="button"
-              disabled={!project || !colorMatchHasNonDefault}
-              data-testid="photo-color-match-reset-btn"
-              onClick={handleResetColorMatch}
-              title="自動ホワイトバランス・ショットカラーマッチ・分割比較を初期化"
-              aria-label="色合わせを初期化"
-              className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+              onClick={() => applyPreset("reset")}
+              title="色調補正をすべてリセット"
+              className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               <RotateCcw className="h-2.5 w-2.5" />
               <span>初期化</span>
             </button>
           </div>
-        </div>
-        {(colorMatchMounted || colorMatchOpen) && (
-          <div hidden={!colorMatchOpen} className={colorMatchOpen ? "p-2" : "hidden"}>
-            <ColorMatchWipePanel
-              config={activeColorMatchWipe}
-              disabled={!project}
-              onChange={handleColorMatchConfigChange}
-              onReset={handleResetColorMatch}
+
+          <div hidden={!gradeOpen} className={gradeOpen ? "space-y-1 px-2.5 py-2" : "hidden"}>
+            {/* One-Click Color Preset Bar */}
+            <div className="mb-2 border-b border-[var(--border-subtle)] pb-2">
+              <div className="mb-1 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+                <span>色調プリセット</span>
+                {activePresetId === null && <span>カスタム</span>}
+              </div>
+              <fieldset
+                aria-label="ワンクリック色調プリセット"
+                className="m-0 flex flex-wrap gap-1 border-0 p-0"
+              >
+                {COLOR_GRADE_PRESETS.map((preset) => {
+                  const isActive = activePresetId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      aria-pressed={isActive}
+                      title={preset.description}
+                      onClick={() => applyPreset(preset.id)}
+                      className={`rounded-[2px] border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                        isActive
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </fieldset>
+            </div>
+
+            <InspectorSlider
+              label="露出 (EV)"
+              value={adj.exposure ?? 0}
+              min={-3}
+              max={3}
+              step={0.05}
+              bipolar
+              precision={2}
+              onChange={(v) => updateField("exposure", v)}
+            />
+            <InspectorSlider
+              label="コントラスト"
+              value={adj.contrast ?? 0}
+              min={-1}
+              max={1}
+              step={0.02}
+              bipolar
+              precision={2}
+              onChange={(v) => updateField("contrast", v)}
+            />
+            <InspectorSlider
+              label="ハイライト"
+              value={adj.highlights ?? 0}
+              min={-1}
+              max={1}
+              step={0.02}
+              bipolar
+              precision={2}
+              onChange={(v) => updateField("highlights", v)}
+            />
+            <InspectorSlider
+              label="シャドウ"
+              value={adj.shadows ?? 0}
+              min={-1}
+              max={1}
+              step={0.02}
+              bipolar
+              precision={2}
+              onChange={(v) => updateField("shadows", v)}
+            />
+            <InspectorSlider
+              label="彩度"
+              value={adj.saturation ?? 0}
+              min={-1}
+              max={1}
+              step={0.02}
+              bipolar
+              precision={2}
+              onChange={(v) => updateField("saturation", v)}
+            />
+            <InspectorSlider
+              label="色温度"
+              value={adj.temperature ?? 0}
+              min={-1}
+              max={1}
+              step={0.02}
+              bipolar
+              precision={2}
+              onChange={(v) => updateField("temperature", v)}
+            />
+            <InspectorSlider
+              label="ティント"
+              value={adj.tint ?? 0}
+              min={-1}
+              max={1}
+              step={0.02}
+              bipolar
+              precision={2}
+              onChange={(v) => updateField("tint", v)}
+            />
+            <InspectorSlider
+              label="シャープ"
+              value={adj.sharpness ?? 0}
+              min={0}
+              max={1}
+              step={0.02}
+              precision={2}
+              onChange={(v) => updateField("sharpness", v)}
+            />
+            <InspectorSlider
+              label="ビネット"
+              value={adj.vignette ?? 0}
+              min={0}
+              max={1}
+              step={0.02}
+              precision={2}
+              onChange={(v) => updateField("vignette", v)}
             />
           </div>
-        )}
-      </div>
-
-      {/* Per-Layer Non-Destructive Layer Styles (fx) Section */}
-      <div
-        ref={(el) => {
-          sectionRefs.current.layerStyles = el;
-        }}
-        hidden={!layerStylesVisible}
-        data-testid="photo-inspector-layer-styles-section"
-        data-inspector-section-visible={layerStylesVisible ? "true" : "false"}
-        className={
-          layerStylesVisible ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]" : "hidden"
-        }
-      >
-        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
-          <button
-            type="button"
-            data-testid="photo-layer-styles-toggle"
-            aria-expanded={layerStylesOpen}
-            onClick={() => {
-              setLayerStylesOpen((o) => {
-                const next = !o;
-                if (next) setLayerStylesMounted(true);
-                return next;
-              });
-            }}
-            className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            {layerStylesOpen ? (
-              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-            )}
-            <span className="truncate">レイヤースタイル (fx)</span>
-            {enabledLayerStyleCount > 0 && (
-              <span
-                data-testid="photo-layer-styles-badge"
-                className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
-              >
-                {!activeLayerStyle.enabled
-                  ? "バイパス"
-                  : `${enabledLayerStyleCount}/${LAYER_STYLE_CATALOG.length}`}
-              </span>
-            )}
-            {layerStylesModified && (
-              <span
-                aria-hidden="true"
-                data-testid="photo-layer-styles-modified-dot"
-                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
-              />
-            )}
-          </button>
-
-          <button
-            type="button"
-            disabled={!selectedLayer || (enabledLayerStyleCount === 0 && activeLayerStyle.enabled)}
-            data-testid="photo-layer-styles-reset-btn"
-            onClick={handleResetLayerStyle}
-            title="選択レイヤーのスタイルをすべて初期化"
-            aria-label="レイヤースタイルを初期化"
-            className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
-          >
-            <RotateCcw className="h-2.5 w-2.5" />
-            <span>初期化</span>
-          </button>
         </div>
-        {(layerStylesMounted || layerStylesOpen) && (
-          <div hidden={!layerStylesOpen} className={layerStylesOpen ? undefined : "hidden"}>
-            <LayerStylesPanel
-              config={activeLayerStyle}
-              copiedStyle={activeCopiedLayerStyle}
-              layerName={selectedLayer?.name}
-              disabled={!project || !selectedLayer}
-              onChange={handleLayerStyleChange}
-              onCopyStyle={handleCopyLayerStyle}
-              onPasteStyle={handlePasteLayerStyle}
-              onReset={handleResetLayerStyle}
-            />
-          </div>
-        )}
-      </div>
 
-      {/* Non-Destructive Magic Wand / Color-Range Selection & Refine Edge Section */}
-      <div
-        ref={(el) => {
-          sectionRefs.current.magicWand = el;
-        }}
-        hidden={!magicWandVisible}
-        data-testid="photo-inspector-magic-wand-section"
-        data-inspector-section-visible={magicWandVisible ? "true" : "false"}
-        className={
-          magicWandVisible ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]" : "hidden"
-        }
-      >
-        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
-          <button
-            type="button"
-            data-testid="photo-magic-wand-toggle"
-            aria-expanded={magicWandOpen}
-            onClick={() => {
-              setMagicWandOpen((o) => {
-                const next = !o;
-                if (next) setMagicWandMounted(true);
-                return next;
-              });
-            }}
-            className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            {magicWandOpen ? (
-              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-            )}
-            <span className="truncate">自動選択・境界調整</span>
-            {(magicWandModified || magicWandHasNonDefault) && (
-              <span
-                data-testid="photo-magic-wand-badge"
-                className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
-              >
-                {activeMagicWand.enabled ? "透過中" : "バイパス"}
-              </span>
-            )}
-            {magicWandModified && (
-              <span
-                aria-hidden="true"
-                data-testid="photo-magic-wand-modified-dot"
-                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
-              />
-            )}
-          </button>
-        </div>
-        {(magicWandMounted || magicWandOpen) && (
-          <div hidden={!magicWandOpen} className={magicWandOpen ? undefined : "hidden"}>
-            <MagicWandRefinePanel
-              config={activeMagicWand}
-              sampleRgba={activeMagicWandSample?.rgba}
-              sampleWidth={activeMagicWandSample?.width}
-              sampleHeight={activeMagicWandSample?.height}
-              hasLayers={hasLayers}
-              disabled={!project}
-              canvasSeedPickActive={hasLayers && proState.magicWandSeedPickActive}
-              onToggleCanvasSeedPick={handleToggleMagicWandSeedPick}
-              onChange={handleMagicWandChange}
-              onReset={handleResetMagicWand}
-            />
-          </div>
-        )}
-      </div>
-
-      {/* Non-Destructive Liquify / Mesh Warp Studio Section */}
-      <div
-        ref={(el) => {
-          sectionRefs.current.liquify = el;
-        }}
-        hidden={!liquifyVisible}
-        data-testid="photo-inspector-liquify-section"
-        data-inspector-section-visible={liquifyVisible ? "true" : "false"}
-        className={
-          liquifyVisible ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]" : "hidden"
-        }
-      >
-        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
-          <button
-            type="button"
-            data-testid="photo-liquify-toggle"
-            aria-expanded={liquifyOpen}
-            onClick={() => {
-              setLiquifyOpen((o) => {
-                const next = !o;
-                if (next) setLiquifyMounted(true);
-                return next;
-              });
-            }}
-            className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            {liquifyOpen ? (
-              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-            )}
-            <span className="truncate">ゆがみ補正</span>
-            {(!activeLiquify.enabled || liquifyModified) && (
-              <span
-                data-testid="photo-liquify-badge"
-                className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
-              >
-                {!activeLiquify.enabled ? "一時無効" : `${activeLiquify.strokes.length}回`}
-              </span>
-            )}
-            {liquifyModified && (
-              <span
-                aria-hidden="true"
-                data-testid="photo-liquify-modified-dot"
-                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
-              />
-            )}
-          </button>
-        </div>
-        {(liquifyMounted || liquifyOpen) && (
-          <div hidden={!liquifyOpen} className={liquifyOpen ? undefined : "hidden"}>
-            <LiquifyPanel
-              config={activeLiquify}
-              layerName={selectedLayer?.name}
-              sampleRgba={activeMagicWandSample?.rgba}
-              sampleWidth={activeMagicWandSample?.width}
-              sampleHeight={activeMagicWandSample?.height}
-              disabled={!project || !selectedLayer}
-              onChange={handleLiquifyChange}
-              onReset={handleResetLiquify}
-            />
-          </div>
-        )}
-      </div>
-
-      {/* Unified Non-Destructive Crop / Straighten / 90° Rotate / Flip Studio Section */}
-      <div
-        ref={(el) => {
-          sectionRefs.current.cropStraighten = el;
-        }}
-        hidden={!cropStraightenVisible}
-        data-testid="photo-inspector-crop-straighten-section"
-        data-inspector-section-visible={cropStraightenVisible ? "true" : "false"}
-        className={
-          cropStraightenVisible
-            ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]"
-            : "hidden"
-        }
-      >
-        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
-          <button
-            type="button"
-            data-testid="photo-crop-straighten-toggle"
-            aria-expanded={cropStraightenOpen}
-            onClick={() => {
-              setCropStraightenOpen((o) => {
-                const next = !o;
-                if (next) setCropStraightenMounted(true);
-                return next;
-              });
-            }}
-            className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            {cropStraightenOpen ? (
-              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-            )}
-            <span className="truncate">切り抜き・傾き補正</span>
-            {(!activeCropStraighten.enabled || cropStraightenModified) && (
-              <span
-                data-testid="photo-crop-straighten-badge"
-                className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
-              >
-                {!activeCropStraighten.enabled
-                  ? "バイパス"
-                  : `${cropStraightenEffectiveDims.width}×${cropStraightenEffectiveDims.height}`}
-              </span>
-            )}
-            {(cropStraightenModified || Boolean(project?.crop)) && (
-              <span
-                aria-hidden="true"
-                data-testid="photo-crop-straighten-modified-dot"
-                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
-              />
-            )}
-          </button>
-
-          <div className="flex shrink-0 items-center gap-1">
+        {/* 3D LUT (.cube) Color Grading Section */}
+        <div
+          ref={(el) => {
+            sectionRefs.current.lut = el;
+          }}
+          hidden={!lutVisible}
+          data-testid="photo-inspector-lut-section"
+          data-inspector-section-visible={lutVisible ? "true" : "false"}
+          className={lutVisible ? "border-b border-[var(--border-subtle)]" : "hidden"}
+        >
+          <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
             <button
               type="button"
-              data-testid="photo-crop-frame-edit-btn"
-              onClick={() => studio.setActiveTool("crop")}
-              title="キャンバス上の切り抜き枠ハンドルで直接編集 (C)"
-              className={`flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] ${
-                studio.activeTool === "crop"
-                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              }`}
+              data-testid="photo-lut-toggle"
+              aria-expanded={lutOpen}
+              onClick={() => {
+                setLutOpen((o) => {
+                  const next = !o;
+                  if (next) setLutMounted(true);
+                  return next;
+                });
+              }}
+              className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
-              <Crop className="h-2.5 w-2.5" />
-              <span>枠編集</span>
+              {lutOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate">3D LUT (.cube)</span>
+              {activeLut && (
+                <span
+                  data-testid="photo-lut-badge"
+                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 text-[9px] font-mono text-[var(--text-muted)] tabular-nums"
+                >
+                  {activeLutGrading.bypassed ? "バイパス" : `${lutIntensityPercent}%`}
+                </span>
+              )}
+              {lutModified && (
+                <span
+                  aria-hidden="true"
+                  data-testid="photo-lut-modified-dot"
+                  className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+                />
+              )}
             </button>
+
             <button
               type="button"
               disabled={
                 !project ||
-                (!cropStraightenHasNonDefault && activeCropStraighten.enabled && !project.crop)
+                (!activeLut && !activeLutGrading.bypassed && lutIntensityPercent === 100)
               }
-              data-testid="photo-crop-straighten-reset-btn"
-              onClick={handleResetCropStraighten}
-              title="切り抜き・傾き補正・回転・反転をすべて初期化"
-              aria-label="切り抜き・傾き補正を初期化"
+              data-testid="photo-lut-reset-btn"
+              onClick={handleResetLut}
+              title="LUT の適用と強度を初期化"
+              aria-label="LUT を初期化"
               className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
             >
               <RotateCcw className="h-2.5 w-2.5" />
               <span>初期化</span>
             </button>
           </div>
+          {(lutMounted || lutOpen) && (
+            <div hidden={!lutOpen} className={lutOpen ? "p-2" : "hidden"}>
+              <LutBrowserPanel
+                selectedLutId={activeLutGrading.selectedLutId}
+                intensity={activeLutGrading.intensity}
+                bypassed={activeLutGrading.bypassed}
+                customLuts={effectiveCustomLuts}
+                importError={proState.lutImportError}
+                onDismissImportError={() => photoProActions.clearLutImportError()}
+                disabled={!project}
+                onChange={handleLutChange}
+                onImportLut={handleImportLut}
+              />
+            </div>
+          )}
         </div>
-        {(cropStraightenMounted || cropStraightenOpen) && (
-          <div hidden={!cropStraightenOpen} className={cropStraightenOpen ? undefined : "hidden"}>
-            <CropStraightenPanel
-              canvasWidth={canvasW}
-              canvasHeight={canvasH}
-              config={activeCropStraighten}
-              disabled={!project}
-              onChange={handleCropStraightenChange}
-              onApply={handleApplyCropStraighten}
-              onReset={handleResetCropStraighten}
-            />
-          </div>
-        )}
-      </div>
 
-      {/* Lens Distortion, Chromatic Aberration, Keystone & 4-Corner Perspective Section */}
-      <div
-        ref={(el) => {
-          sectionRefs.current.lensPerspective = el;
-        }}
-        hidden={!lensPerspectiveVisible}
-        data-testid="photo-inspector-lens-perspective-section"
-        data-inspector-section-visible={lensPerspectiveVisible ? "true" : "false"}
-        className={
-          lensPerspectiveVisible
-            ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]"
-            : "hidden"
-        }
-      >
-        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
-          <button
-            type="button"
-            data-testid="photo-lens-perspective-toggle"
-            aria-expanded={lensPerspectiveOpen}
-            onClick={() => {
-              setLensPerspectiveOpen((o) => {
-                const next = !o;
-                if (next) setLensPerspectiveMounted(true);
-                return next;
-              });
-            }}
-            className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            {lensPerspectiveOpen ? (
-              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-            )}
-            <span className="truncate">レンズ・遠近補正</span>
-            {(!activeLensPerspective.enabled || lensPerspectiveModified) && (
-              <span
-                data-testid="photo-lens-perspective-badge"
-                className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+        {/* Auto White Balance, CIE Lab Shot Color Match & Split-Screen Wipe Section */}
+        <div
+          ref={(el) => {
+            sectionRefs.current.colorMatch = el;
+          }}
+          hidden={!colorMatchVisible}
+          data-testid="photo-inspector-color-match-section"
+          data-inspector-section-visible={colorMatchVisible ? "true" : "false"}
+          className={colorMatchVisible ? "border-b border-[var(--border-subtle)]" : "hidden"}
+        >
+          <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+            <button
+              type="button"
+              data-testid="photo-color-match-toggle"
+              aria-expanded={colorMatchOpen}
+              onClick={() => {
+                setColorMatchOpen((o) => {
+                  const next = !o;
+                  if (next) setColorMatchMounted(true);
+                  return next;
+                });
+              }}
+              className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              {colorMatchOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate">色合わせ &amp; 分割比較</span>
+              {colorMatchBadgeLabel && (
+                <span
+                  data-testid="photo-color-match-badge"
+                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                >
+                  {colorMatchBadgeLabel}
+                </span>
+              )}
+              {colorMatchModified && (
+                <span
+                  aria-hidden="true"
+                  data-testid="photo-color-match-modified-dot"
+                  className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+                />
+              )}
+            </button>
+
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                disabled={!project || !colorMatchHasNonDefault}
+                data-testid="photo-color-match-bypass-btn"
+                aria-pressed={activeColorMatchWipe.bypassed}
+                onClick={handleToggleColorMatchBypass}
+                title="色合わせと分割比較を一時バイパス"
+                className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+                  activeColorMatchWipe.bypassed
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
               >
-                {!activeLensPerspective.enabled
-                  ? "バイパス"
-                  : activeLensPerspective.cornerPinEnabled
-                    ? "4隅ピン"
-                    : "補正中"}
-              </span>
-            )}
-            {lensPerspectiveModified && (
-              <span
-                aria-hidden="true"
-                data-testid="photo-lens-perspective-modified-dot"
-                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
-              />
-            )}
-          </button>
-        </div>
-        {(lensPerspectiveMounted || lensPerspectiveOpen) && (
-          <div hidden={!lensPerspectiveOpen} className={lensPerspectiveOpen ? undefined : "hidden"}>
-            <LensPerspectivePanel
-              canvasWidth={canvasW}
-              canvasHeight={canvasH}
-              config={activeLensPerspective}
-              disabled={!project}
-              onChange={handleLensPerspectiveChange}
-              onReset={handleResetLensPerspective}
-            />
-          </div>
-        )}
-      </div>
+                {activeColorMatchWipe.bypassed ? "バイパス中" : "バイパス"}
+              </button>
 
-      {/* Per-Layer Free Transform & Effects Section */}
-      <div
-        ref={(el) => {
-          sectionRefs.current.transform = el;
-        }}
-        hidden={!transformVisible}
-        data-testid="photo-inspector-transform-section"
-        data-inspector-section-visible={transformVisible ? "true" : "false"}
-        className={
-          transformVisible ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]" : "hidden"
-        }
-      >
-        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
-          <button
-            type="button"
-            data-testid="photo-transform-toggle"
-            aria-expanded={transformOpen}
-            onClick={() => setTransformOpen((o) => !o)}
-            className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            {transformOpen ? (
-              <ChevronDown className="h-3.5 w-3.5" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5" />
-            )}
-            <span>レイヤー変形・エフェクト</span>
-          </button>
-        </div>
-        <div hidden={!transformOpen} className={transformOpen ? undefined : "hidden"}>
-          <LayerTransformEffectsPanel
-            studio={studio}
-            layer={selectedLayer}
-            onSetLayerTransform={onSetLayerTransform}
-            onAddLayerEffect={onAddLayerEffect}
-            onRemoveLayerEffect={onRemoveLayerEffect}
-            fontDiagnosticOverride={fontDiagnosticOverride}
-          />
-        </div>
-      </div>
-
-      {/* Non-Destructive Smart Filter Stack Section */}
-      <div
-        ref={(el) => {
-          sectionRefs.current.filters = el;
-        }}
-        hidden={!filtersVisible}
-        data-testid="photo-inspector-filters-section"
-        data-inspector-section-visible={filtersVisible ? "true" : "false"}
-        className={
-          filtersVisible ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]" : "hidden"
-        }
-      >
-        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
-          <button
-            type="button"
-            data-testid="photo-filters-toggle"
-            aria-expanded={filtersOpen}
-            onClick={() => {
-              setFiltersOpen((o) => {
-                const next = !o;
-                if (next) setFiltersMounted(true);
-                return next;
-              });
-            }}
-            className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            {filtersOpen ? (
-              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-            )}
-            <span className="truncate">スマートフィルター</span>
-            {activeSmartFilters.filters.length > 0 && (
-              <span
-                data-testid="photo-filters-badge"
-                className="rounded-[2px] bg-[var(--bg-panel)] px-1 text-[9px] font-mono text-[var(--text-muted)] tabular-nums"
+              <button
+                type="button"
+                disabled={!project || !colorMatchHasNonDefault}
+                data-testid="photo-color-match-reset-btn"
+                onClick={handleResetColorMatch}
+                title="自動ホワイトバランス・ショットカラーマッチ・分割比較を初期化"
+                aria-label="色合わせを初期化"
+                className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
               >
-                {activeSmartFilters.bypass
-                  ? "バイパス"
-                  : `${activeSmartFilterCount}/${activeSmartFilters.filters.length}`}
-              </span>
-            )}
-            {smartFiltersModified && (
-              <span
-                aria-hidden="true"
-                data-testid="photo-filters-modified-dot"
-                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+                <RotateCcw className="h-2.5 w-2.5" />
+                <span>初期化</span>
+              </button>
+            </div>
+          </div>
+          {(colorMatchMounted || colorMatchOpen) && (
+            <div hidden={!colorMatchOpen} className={colorMatchOpen ? "p-2" : "hidden"}>
+              <ColorMatchWipePanel
+                config={activeColorMatchWipe}
+                disabled={!project}
+                onChange={handleColorMatchConfigChange}
+                onReset={handleResetColorMatch}
               />
-            )}
-          </button>
-
-          <button
-            type="button"
-            disabled={!project || activeSmartFilters.filters.length === 0}
-            data-testid="photo-filters-clear-btn"
-            onClick={handleClearSmartFilters}
-            title="スマートフィルターをすべて削除"
-            aria-label="スマートフィルターを初期化"
-            className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
-          >
-            <RotateCcw className="h-2.5 w-2.5" />
-            <span>初期化</span>
-          </button>
+            </div>
+          )}
         </div>
-        {(filtersMounted || filtersOpen) && (
-          <div hidden={!filtersOpen} className={filtersOpen ? undefined : "hidden"}>
-            <SmartFiltersPanel
-              stack={activeSmartFilters}
-              onChange={handleSmartFiltersChange}
-              layerName={selectedLayer?.name}
-              disabled={!project}
+
+        {/* Per-Layer Non-Destructive Layer Styles (fx) Section */}
+        <div
+          ref={(el) => {
+            sectionRefs.current.layerStyles = el;
+          }}
+          hidden={!layerStylesVisible}
+          data-testid="photo-inspector-layer-styles-section"
+          data-inspector-section-visible={layerStylesVisible ? "true" : "false"}
+          className={layerStylesVisible ? "border-b border-[var(--border-subtle)]" : "hidden"}
+        >
+          <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+            <button
+              type="button"
+              data-testid="photo-layer-styles-toggle"
+              aria-expanded={layerStylesOpen}
+              onClick={() => {
+                setLayerStylesOpen((o) => {
+                  const next = !o;
+                  if (next) setLayerStylesMounted(true);
+                  return next;
+                });
+              }}
+              className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              {layerStylesOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate">レイヤースタイル (fx)</span>
+              {enabledLayerStyleCount > 0 && (
+                <span
+                  data-testid="photo-layer-styles-badge"
+                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                >
+                  {!activeLayerStyle.enabled
+                    ? "バイパス"
+                    : `${enabledLayerStyleCount}/${LAYER_STYLE_CATALOG.length}`}
+                </span>
+              )}
+              {layerStylesModified && (
+                <span
+                  aria-hidden="true"
+                  data-testid="photo-layer-styles-modified-dot"
+                  className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+                />
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={
+                !selectedLayer || (enabledLayerStyleCount === 0 && activeLayerStyle.enabled)
+              }
+              data-testid="photo-layer-styles-reset-btn"
+              onClick={handleResetLayerStyle}
+              title="選択レイヤーのスタイルをすべて初期化"
+              aria-label="レイヤースタイルを初期化"
+              className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <RotateCcw className="h-2.5 w-2.5" />
+              <span>初期化</span>
+            </button>
+          </div>
+          {(layerStylesMounted || layerStylesOpen) && (
+            <div hidden={!layerStylesOpen} className={layerStylesOpen ? undefined : "hidden"}>
+              <LayerStylesPanel
+                config={activeLayerStyle}
+                copiedStyle={activeCopiedLayerStyle}
+                layerName={selectedLayer?.name}
+                disabled={!project || !selectedLayer}
+                onChange={handleLayerStyleChange}
+                onCopyStyle={handleCopyLayerStyle}
+                onPasteStyle={handlePasteLayerStyle}
+                onReset={handleResetLayerStyle}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* Non-Destructive Magic Wand / Color-Range Selection & Refine Edge Section */}
+        <div
+          ref={(el) => {
+            sectionRefs.current.magicWand = el;
+          }}
+          hidden={!magicWandVisible}
+          data-testid="photo-inspector-magic-wand-section"
+          data-inspector-section-visible={magicWandVisible ? "true" : "false"}
+          className={magicWandVisible ? "border-b border-[var(--border-subtle)]" : "hidden"}
+        >
+          <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+            <button
+              type="button"
+              data-testid="photo-magic-wand-toggle"
+              aria-expanded={magicWandOpen}
+              onClick={() => {
+                setMagicWandOpen((o) => {
+                  const next = !o;
+                  if (next) setMagicWandMounted(true);
+                  return next;
+                });
+              }}
+              className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              {magicWandOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate">自動選択・境界調整</span>
+              {(magicWandModified || magicWandHasNonDefault) && (
+                <span
+                  data-testid="photo-magic-wand-badge"
+                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                >
+                  {activeMagicWand.enabled ? "透過中" : "バイパス"}
+                </span>
+              )}
+              {magicWandModified && (
+                <span
+                  aria-hidden="true"
+                  data-testid="photo-magic-wand-modified-dot"
+                  className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+                />
+              )}
+            </button>
+          </div>
+          {(magicWandMounted || magicWandOpen) && (
+            <div hidden={!magicWandOpen} className={magicWandOpen ? undefined : "hidden"}>
+              <MagicWandRefinePanel
+                config={activeMagicWand}
+                sampleRgba={activeMagicWandSample?.rgba}
+                sampleWidth={activeMagicWandSample?.width}
+                sampleHeight={activeMagicWandSample?.height}
+                hasLayers={hasLayers}
+                disabled={!project}
+                canvasSeedPickActive={hasLayers && proState.magicWandSeedPickActive}
+                onToggleCanvasSeedPick={handleToggleMagicWandSeedPick}
+                onChange={handleMagicWandChange}
+                onReset={handleResetMagicWand}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* Non-Destructive Liquify / Mesh Warp Studio Section */}
+        <div
+          ref={(el) => {
+            sectionRefs.current.liquify = el;
+          }}
+          hidden={!liquifyVisible}
+          data-testid="photo-inspector-liquify-section"
+          data-inspector-section-visible={liquifyVisible ? "true" : "false"}
+          className={liquifyVisible ? "border-b border-[var(--border-subtle)]" : "hidden"}
+        >
+          <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+            <button
+              type="button"
+              data-testid="photo-liquify-toggle"
+              aria-expanded={liquifyOpen}
+              onClick={() => {
+                setLiquifyOpen((o) => {
+                  const next = !o;
+                  if (next) setLiquifyMounted(true);
+                  return next;
+                });
+              }}
+              className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              {liquifyOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate">ゆがみ補正</span>
+              {(!activeLiquify.enabled || liquifyModified) && (
+                <span
+                  data-testid="photo-liquify-badge"
+                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                >
+                  {!activeLiquify.enabled ? "一時無効" : `${activeLiquify.strokes.length}回`}
+                </span>
+              )}
+              {liquifyModified && (
+                <span
+                  aria-hidden="true"
+                  data-testid="photo-liquify-modified-dot"
+                  className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+                />
+              )}
+            </button>
+          </div>
+          {(liquifyMounted || liquifyOpen) && (
+            <div hidden={!liquifyOpen} className={liquifyOpen ? undefined : "hidden"}>
+              <LiquifyPanel
+                config={activeLiquify}
+                layerName={selectedLayer?.name}
+                sampleRgba={activeMagicWandSample?.rgba}
+                sampleWidth={activeMagicWandSample?.width}
+                sampleHeight={activeMagicWandSample?.height}
+                disabled={!project || !selectedLayer}
+                onChange={handleLiquifyChange}
+                onReset={handleResetLiquify}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* Unified Non-Destructive Crop / Straighten / 90° Rotate / Flip Studio Section */}
+        <div
+          ref={(el) => {
+            sectionRefs.current.cropStraighten = el;
+          }}
+          hidden={!cropStraightenVisible}
+          data-testid="photo-inspector-crop-straighten-section"
+          data-inspector-section-visible={cropStraightenVisible ? "true" : "false"}
+          className={cropStraightenVisible ? "border-b border-[var(--border-subtle)]" : "hidden"}
+        >
+          <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+            <button
+              type="button"
+              data-testid="photo-crop-straighten-toggle"
+              aria-expanded={cropStraightenOpen}
+              onClick={() => {
+                setCropStraightenOpen((o) => {
+                  const next = !o;
+                  if (next) setCropStraightenMounted(true);
+                  return next;
+                });
+              }}
+              className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              {cropStraightenOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate">切り抜き・傾き補正</span>
+              {(!activeCropStraighten.enabled || cropStraightenModified) && (
+                <span
+                  data-testid="photo-crop-straighten-badge"
+                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                >
+                  {!activeCropStraighten.enabled
+                    ? "バイパス"
+                    : `${cropStraightenEffectiveDims.width}×${cropStraightenEffectiveDims.height}`}
+                </span>
+              )}
+              {(cropStraightenModified || Boolean(project?.crop)) && (
+                <span
+                  aria-hidden="true"
+                  data-testid="photo-crop-straighten-modified-dot"
+                  className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+                />
+              )}
+            </button>
+
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                data-testid="photo-crop-frame-edit-btn"
+                onClick={() => studio.setActiveTool("crop")}
+                title="キャンバス上の切り抜き枠ハンドルで直接編集 (C)"
+                className={`flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] ${
+                  studio.activeTool === "crop"
+                    ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Crop className="h-2.5 w-2.5" />
+                <span>枠編集</span>
+              </button>
+              <button
+                type="button"
+                disabled={
+                  !project ||
+                  (!cropStraightenHasNonDefault && activeCropStraighten.enabled && !project.crop)
+                }
+                data-testid="photo-crop-straighten-reset-btn"
+                onClick={handleResetCropStraighten}
+                title="切り抜き・傾き補正・回転・反転をすべて初期化"
+                aria-label="切り抜き・傾き補正を初期化"
+                className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+              >
+                <RotateCcw className="h-2.5 w-2.5" />
+                <span>初期化</span>
+              </button>
+            </div>
+          </div>
+          {(cropStraightenMounted || cropStraightenOpen) && (
+            <div hidden={!cropStraightenOpen} className={cropStraightenOpen ? undefined : "hidden"}>
+              <CropStraightenPanel
+                canvasWidth={canvasW}
+                canvasHeight={canvasH}
+                config={activeCropStraighten}
+                disabled={!project}
+                onChange={handleCropStraightenChange}
+                onApply={handleApplyCropStraighten}
+                onReset={handleResetCropStraighten}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* Lens Distortion, Chromatic Aberration, Keystone & 4-Corner Perspective Section */}
+        <div
+          ref={(el) => {
+            sectionRefs.current.lensPerspective = el;
+          }}
+          hidden={!lensPerspectiveVisible}
+          data-testid="photo-inspector-lens-perspective-section"
+          data-inspector-section-visible={lensPerspectiveVisible ? "true" : "false"}
+          className={lensPerspectiveVisible ? "border-b border-[var(--border-subtle)]" : "hidden"}
+        >
+          <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+            <button
+              type="button"
+              data-testid="photo-lens-perspective-toggle"
+              aria-expanded={lensPerspectiveOpen}
+              onClick={() => {
+                setLensPerspectiveOpen((o) => {
+                  const next = !o;
+                  if (next) setLensPerspectiveMounted(true);
+                  return next;
+                });
+              }}
+              className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              {lensPerspectiveOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate">レンズ・遠近補正</span>
+              {(!activeLensPerspective.enabled || lensPerspectiveModified) && (
+                <span
+                  data-testid="photo-lens-perspective-badge"
+                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                >
+                  {!activeLensPerspective.enabled
+                    ? "バイパス"
+                    : activeLensPerspective.cornerPinEnabled
+                      ? "4隅ピン"
+                      : "補正中"}
+                </span>
+              )}
+              {lensPerspectiveModified && (
+                <span
+                  aria-hidden="true"
+                  data-testid="photo-lens-perspective-modified-dot"
+                  className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+                />
+              )}
+            </button>
+          </div>
+          {(lensPerspectiveMounted || lensPerspectiveOpen) && (
+            <div
+              hidden={!lensPerspectiveOpen}
+              className={lensPerspectiveOpen ? undefined : "hidden"}
+            >
+              <LensPerspectivePanel
+                canvasWidth={canvasW}
+                canvasHeight={canvasH}
+                config={activeLensPerspective}
+                disabled={!project}
+                onChange={handleLensPerspectiveChange}
+                onReset={handleResetLensPerspective}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* Per-Layer Free Transform & Effects Section */}
+        <div
+          ref={(el) => {
+            sectionRefs.current.transform = el;
+          }}
+          hidden={!transformVisible}
+          data-testid="photo-inspector-transform-section"
+          data-inspector-section-visible={transformVisible ? "true" : "false"}
+          className={transformVisible ? "border-b border-[var(--border-subtle)]" : "hidden"}
+        >
+          <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+            <button
+              type="button"
+              data-testid="photo-transform-toggle"
+              aria-expanded={transformOpen}
+              onClick={() => setTransformOpen((o) => !o)}
+              className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              {transformOpen ? (
+                <ChevronDown className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5" />
+              )}
+              <span>レイヤー変形・エフェクト</span>
+            </button>
+          </div>
+          <div hidden={!transformOpen} className={transformOpen ? undefined : "hidden"}>
+            <LayerTransformEffectsPanel
+              studio={studio}
+              layer={selectedLayer}
+              onSetLayerTransform={onSetLayerTransform}
+              onAddLayerEffect={onAddLayerEffect}
+              onRemoveLayerEffect={onRemoveLayerEffect}
+              fontDiagnosticOverride={fontDiagnosticOverride}
             />
           </div>
-        )}
-      </div>
-
-      {/* Tone Curve Section (Interactive SVG RGB / R / G / B) */}
-      <div
-        ref={(el) => {
-          sectionRefs.current.curve = el;
-        }}
-        hidden={!curveVisible}
-        data-testid="photo-inspector-curve-section"
-        data-inspector-section-visible={curveVisible ? "true" : "false"}
-        className={
-          curveVisible ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]" : "hidden"
-        }
-      >
-        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
-          <button
-            type="button"
-            data-testid="photo-curve-toggle"
-            aria-expanded={curveOpen}
-            onClick={() => setCurveOpen((o) => !o)}
-            className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            {curveOpen ? (
-              <ChevronDown className="h-3.5 w-3.5" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5" />
-            )}
-            <span>トーンカーブ (RGB)</span>
-          </button>
         </div>
-        <div hidden={!curveOpen} className={curveOpen ? undefined : "hidden"}>
-          <ToneCurveEditor histogram={studio.histogram} />
-        </div>
-      </div>
 
-      {/* 3-Way Color Wheels Section (Lift / Gamma / Gain) */}
-      <div
-        ref={(el) => {
-          sectionRefs.current.wheels = el;
-        }}
-        hidden={!wheelsVisible}
-        data-testid="photo-inspector-wheels-section"
-        data-inspector-section-visible={wheelsVisible ? "true" : "false"}
-        className={
-          wheelsVisible ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]" : "hidden"
-        }
-      >
-        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
-          <button
-            type="button"
-            data-testid="photo-wheels-toggle"
-            aria-expanded={wheelsOpen}
-            onClick={() => setWheelsOpen((o) => !o)}
-            className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            {wheelsOpen ? (
-              <ChevronDown className="h-3.5 w-3.5" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5" />
-            )}
-            <span>カラーホイール (Lift / Gamma / Gain)</span>
-            {wheelsModified && (
-              <span
-                aria-hidden="true"
-                className="ml-0.5 inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-focus)]"
+        {/* Non-Destructive Smart Filter Stack Section */}
+        <div
+          ref={(el) => {
+            sectionRefs.current.filters = el;
+          }}
+          hidden={!filtersVisible}
+          data-testid="photo-inspector-filters-section"
+          data-inspector-section-visible={filtersVisible ? "true" : "false"}
+          className={filtersVisible ? "border-b border-[var(--border-subtle)]" : "hidden"}
+        >
+          <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+            <button
+              type="button"
+              data-testid="photo-filters-toggle"
+              aria-expanded={filtersOpen}
+              onClick={() => {
+                setFiltersOpen((o) => {
+                  const next = !o;
+                  if (next) setFiltersMounted(true);
+                  return next;
+                });
+              }}
+              className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              {filtersOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate">スマートフィルター</span>
+              {activeSmartFilters.filters.length > 0 && (
+                <span
+                  data-testid="photo-filters-badge"
+                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 text-[9px] font-mono text-[var(--text-muted)] tabular-nums"
+                >
+                  {activeSmartFilters.bypass
+                    ? "バイパス"
+                    : `${activeSmartFilterCount}/${activeSmartFilters.filters.length}`}
+                </span>
+              )}
+              {smartFiltersModified && (
+                <span
+                  aria-hidden="true"
+                  data-testid="photo-filters-modified-dot"
+                  className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+                />
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={!project || activeSmartFilters.filters.length === 0}
+              data-testid="photo-filters-clear-btn"
+              onClick={handleClearSmartFilters}
+              title="スマートフィルターをすべて削除"
+              aria-label="スマートフィルターを初期化"
+              className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <RotateCcw className="h-2.5 w-2.5" />
+              <span>初期化</span>
+            </button>
+          </div>
+          {(filtersMounted || filtersOpen) && (
+            <div hidden={!filtersOpen} className={filtersOpen ? undefined : "hidden"}>
+              <SmartFiltersPanel
+                stack={activeSmartFilters}
+                onChange={handleSmartFiltersChange}
+                layerName={selectedLayer?.name}
+                disabled={!project}
               />
-            )}
-          </button>
+            </div>
+          )}
         </div>
-        <div hidden={!wheelsOpen} className={wheelsOpen ? undefined : "hidden"}>
-          <PhotoColorWheelsPanel
-            studio={studio}
-            project={project}
-            onSyncColorWheels={onSyncColorWheels}
-          />
-        </div>
-      </div>
 
-      {/* Levels & 8-Band HSL Mixer Section */}
-      <div
-        ref={(el) => {
-          sectionRefs.current.levelsHsl = el;
-        }}
-        hidden={!levelsHslVisible}
-        data-testid="photo-inspector-levels-hsl-section"
-        data-inspector-section-visible={levelsHslVisible ? "true" : "false"}
-        className={
-          levelsHslVisible ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]" : "hidden"
-        }
-      >
-        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
-          <button
-            type="button"
-            data-testid="photo-levels-hsl-toggle"
-            aria-expanded={levelsHslOpen}
-            onClick={() => {
-              setLevelsHslOpen((o) => {
-                const next = !o;
-                if (next) setLevelsHslMounted(true);
-                return next;
-              });
-            }}
-            className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            {levelsHslOpen ? (
-              <ChevronDown className="h-3.5 w-3.5" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5" />
-            )}
-            <span>レベル補正 ＆ HSL ミキサー</span>
-            {levelsHslModified && (
-              <span
-                aria-hidden="true"
-                data-testid="inspector-levels-hsl-modified-dot"
-                className="ml-0.5 inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-focus)]"
-              />
-            )}
-          </button>
-
-          <button
-            type="button"
-            disabled={!project || !levelsHslModified}
-            data-testid="inspector-levels-hsl-reset-btn"
-            onClick={handleResetLevelsAndHsl}
-            title="レベル補正と HSL ミキサーをすべてリセット"
-            aria-label="レベル補正と HSL を初期化"
-            className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
-          >
-            <RotateCcw className="h-2.5 w-2.5" />
-            <span>初期化</span>
-          </button>
+        {/* Tone Curve Section (Interactive SVG RGB / R / G / B) */}
+        <div
+          ref={(el) => {
+            sectionRefs.current.curve = el;
+          }}
+          hidden={!curveVisible}
+          data-testid="photo-inspector-curve-section"
+          data-inspector-section-visible={curveVisible ? "true" : "false"}
+          className={curveVisible ? "border-b border-[var(--border-subtle)]" : "hidden"}
+        >
+          <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+            <button
+              type="button"
+              data-testid="photo-curve-toggle"
+              aria-expanded={curveOpen}
+              onClick={() => setCurveOpen((o) => !o)}
+              className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              {curveOpen ? (
+                <ChevronDown className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5" />
+              )}
+              <span>トーンカーブ (RGB)</span>
+            </button>
+          </div>
+          <div hidden={!curveOpen} className={curveOpen ? undefined : "hidden"}>
+            <ToneCurveEditor histogram={studio.histogram} />
+          </div>
         </div>
-        {(levelsHslMounted || levelsHslOpen) && (
-          <div hidden={!levelsHslOpen} className={levelsHslOpen ? undefined : "hidden"}>
-            <PhotoLevelsHslPanel
-              levels={activeLevels}
-              hsl={activeHsl}
-              histogram={studio.histogram}
-              disabled={!project}
-              onLevelsChange={handleLevelsChange}
-              onHslChange={handleHslChange}
+
+        {/* 3-Way Color Wheels Section (Lift / Gamma / Gain) */}
+        <div
+          ref={(el) => {
+            sectionRefs.current.wheels = el;
+          }}
+          hidden={!wheelsVisible}
+          data-testid="photo-inspector-wheels-section"
+          data-inspector-section-visible={wheelsVisible ? "true" : "false"}
+          className={wheelsVisible ? "border-b border-[var(--border-subtle)]" : "hidden"}
+        >
+          <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+            <button
+              type="button"
+              data-testid="photo-wheels-toggle"
+              aria-expanded={wheelsOpen}
+              onClick={() => setWheelsOpen((o) => !o)}
+              className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              {wheelsOpen ? (
+                <ChevronDown className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5" />
+              )}
+              <span>カラーホイール (Lift / Gamma / Gain)</span>
+              {wheelsModified && (
+                <span
+                  aria-hidden="true"
+                  className="ml-0.5 inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-focus)]"
+                />
+              )}
+            </button>
+          </div>
+          <div hidden={!wheelsOpen} className={wheelsOpen ? undefined : "hidden"}>
+            <PhotoColorWheelsPanel
+              studio={studio}
+              project={project}
+              onSyncColorWheels={onSyncColorWheels}
             />
           </div>
-        )}
-      </div>
-
-      {/* DaVinci-Style Video Scopes Section (Waveform / Parade / Vectorscope) */}
-      <div
-        ref={(el) => {
-          sectionRefs.current.scopes = el;
-        }}
-        hidden={!scopesVisible}
-        data-testid="photo-inspector-scopes-section"
-        data-inspector-section-visible={scopesVisible ? "true" : "false"}
-        className={
-          scopesVisible ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]" : "hidden"
-        }
-      >
-        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
-          <button
-            type="button"
-            data-testid="photo-scopes-toggle"
-            aria-expanded={scopesOpen}
-            onClick={() => {
-              setScopesOpen((o) => {
-                const next = !o;
-                if (next) setScopesMounted(true);
-                return next;
-              });
-            }}
-            className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            {scopesOpen ? (
-              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-            )}
-            <span className="truncate">映像計器 (Waveform / Parade / Vectorscope)</span>
-            {scopeGradeModified && (
-              <span
-                aria-hidden="true"
-                data-testid="photo-scopes-modified-dot"
-                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
-              />
-            )}
-          </button>
-          <span className="shrink-0 font-timecode text-[9px] text-[var(--text-muted)]">
-            Rec.709
-          </span>
         </div>
-        {(scopesMounted || scopesOpen) && (
-          <div hidden={!scopesOpen} className={scopesOpen ? "p-2" : "hidden"}>
-            <VideoScopesPanel
-              colorGrade={scopeColorGrade}
-              initialMode={initialScopeMode}
-              targetLabel="Photo マスター"
-              compact
-            />
+
+        {/* Levels & 8-Band HSL Mixer Section */}
+        <div
+          ref={(el) => {
+            sectionRefs.current.levelsHsl = el;
+          }}
+          hidden={!levelsHslVisible}
+          data-testid="photo-inspector-levels-hsl-section"
+          data-inspector-section-visible={levelsHslVisible ? "true" : "false"}
+          className={levelsHslVisible ? "border-b border-[var(--border-subtle)]" : "hidden"}
+        >
+          <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+            <button
+              type="button"
+              data-testid="photo-levels-hsl-toggle"
+              aria-expanded={levelsHslOpen}
+              onClick={() => {
+                setLevelsHslOpen((o) => {
+                  const next = !o;
+                  if (next) setLevelsHslMounted(true);
+                  return next;
+                });
+              }}
+              className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              {levelsHslOpen ? (
+                <ChevronDown className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5" />
+              )}
+              <span>レベル補正 ＆ HSL ミキサー</span>
+              {levelsHslModified && (
+                <span
+                  aria-hidden="true"
+                  data-testid="inspector-levels-hsl-modified-dot"
+                  className="ml-0.5 inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-focus)]"
+                />
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={!project || !levelsHslModified}
+              data-testid="inspector-levels-hsl-reset-btn"
+              onClick={handleResetLevelsAndHsl}
+              title="レベル補正と HSL ミキサーをすべてリセット"
+              aria-label="レベル補正と HSL を初期化"
+              className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <RotateCcw className="h-2.5 w-2.5" />
+              <span>初期化</span>
+            </button>
           </div>
-        )}
+          {(levelsHslMounted || levelsHslOpen) && (
+            <div hidden={!levelsHslOpen} className={levelsHslOpen ? undefined : "hidden"}>
+              <PhotoLevelsHslPanel
+                levels={activeLevels}
+                hsl={activeHsl}
+                histogram={studio.histogram}
+                disabled={!project}
+                onLevelsChange={handleLevelsChange}
+                onHslChange={handleHslChange}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* DaVinci-Style Video Scopes Section (Waveform / Parade / Vectorscope) */}
+        <div
+          ref={(el) => {
+            sectionRefs.current.scopes = el;
+          }}
+          hidden={!scopesVisible}
+          data-testid="photo-inspector-scopes-section"
+          data-inspector-section-visible={scopesVisible ? "true" : "false"}
+          className={scopesVisible ? "border-b border-[var(--border-subtle)]" : "hidden"}
+        >
+          <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+            <button
+              type="button"
+              data-testid="photo-scopes-toggle"
+              aria-expanded={scopesOpen}
+              onClick={() => {
+                setScopesOpen((o) => {
+                  const next = !o;
+                  if (next) setScopesMounted(true);
+                  return next;
+                });
+              }}
+              className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              {scopesOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate">映像計器 (Waveform / Parade / Vectorscope)</span>
+              {scopeGradeModified && (
+                <span
+                  aria-hidden="true"
+                  data-testid="photo-scopes-modified-dot"
+                  className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+                />
+              )}
+            </button>
+            <span className="shrink-0 font-timecode text-[9px] text-[var(--text-muted)]">
+              Rec.709
+            </span>
+          </div>
+          {(scopesMounted || scopesOpen) && (
+            <div hidden={!scopesOpen} className={scopesOpen ? "p-2" : "hidden"}>
+              <VideoScopesPanel
+                colorGrade={scopeColorGrade}
+                initialMode={initialScopeMode}
+                targetLabel="Photo マスター"
+                compact
+              />
+            </div>
+          )}
+        </div>
       </div>
     </section>
   );
