@@ -5,6 +5,7 @@ pub mod curves;
 pub mod effects;
 pub mod histogram;
 pub mod presets;
+pub mod psd_writer;
 pub mod selection;
 pub mod transform;
 
@@ -27,6 +28,10 @@ pub use effects::{
 };
 pub use histogram::{compute_rgb_histogram, compute_rgb_histogram_from_rgba8, RgbHistogram};
 pub use presets::ColorGradePreset;
+pub use psd_writer::{
+    build_retouch_psd_document, export_psd_bytes, PsdExportDocument, PsdExportLayer,
+    PsdExportResult,
+};
 pub use selection::{
     apply_adjustment_in_selection, apply_tone_curve_in_selection, apply_with_selection,
     blend_canvas_with_selection, build_selection_mask, SelectionMask, SelectionShape,
