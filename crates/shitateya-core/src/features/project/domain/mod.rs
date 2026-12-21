@@ -1,5 +1,12 @@
+pub mod layer_specs;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+pub use layer_specs::{
+    validate_hex_color, LayerEffectEntry, LayerEffectKind, LayerTransform, ShapeKind,
+    ShapeLayerSpec, TextAlign, TextLayerSpec,
+};
 
 pub const PROJECT_FILE_EXTENSION: &str = "sht";
 
@@ -264,9 +271,54 @@ pub struct Layer {
     pub source_path: Option<String>,
     pub adjustment: ColorAdjustment,
     pub locked: bool,
+    #[serde(default)]
+    pub transform: LayerTransform,
+    #[serde(default)]
+    pub effects: Vec<LayerEffectEntry>,
+    #[serde(default)]
+    pub text_spec: Option<TextLayerSpec>,
+    #[serde(default)]
+    pub shape_spec: Option<ShapeLayerSpec>,
 }
 
 impl Layer {
+    pub fn new_basic(
+        id: String,
+        name: String,
+        kind: LayerKind,
+        source_path: Option<String>,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            kind,
+            visible: true,
+            opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            source_path,
+            adjustment: ColorAdjustment::default(),
+            locked: false,
+            transform: LayerTransform::default(),
+            effects: Vec::new(),
+            text_spec: None,
+            shape_spec: None,
+        }
+    }
+
+    pub fn new_text(id: String, name: String, spec: TextLayerSpec) -> Self {
+        Self {
+            text_spec: Some(spec),
+            ..Self::new_basic(id, name, LayerKind::Text, None)
+        }
+    }
+
+    pub fn new_shape(id: String, name: String, spec: ShapeLayerSpec) -> Self {
+        Self {
+            shape_spec: Some(spec),
+            ..Self::new_basic(id, name, LayerKind::SolidFill, None)
+        }
+    }
+
     pub fn validate(&self) -> Result<(), ProjectError> {
         if self.name.trim().is_empty() {
             return Err(ProjectError::InvalidSpec(
@@ -278,7 +330,25 @@ impl Layer {
                 "Layer opacity must be between 0.0 and 1.0".to_string(),
             ));
         }
-        self.adjustment.validate()
+        self.adjustment.validate()?;
+        self.transform.validate()?;
+        if let Some(ref text_spec) = self.text_spec {
+            text_spec.validate()?;
+        }
+        if let Some(ref shape_spec) = self.shape_spec {
+            shape_spec.validate()?;
+        }
+        let mut seen_effect_ids = std::collections::HashSet::with_capacity(self.effects.len());
+        for effect in &self.effects {
+            effect.validate()?;
+            if !seen_effect_ids.insert(effect.id.as_str()) {
+                return Err(ProjectError::InvalidSpec(format!(
+                    "Duplicate layer effect id '{}' on layer '{}'",
+                    effect.id, self.id
+                )));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -401,6 +471,170 @@ impl ProjectDocument {
         }
         self.layers = reordered;
         Ok(())
+    }
+
+    pub fn add_text_layer(
+        &mut self,
+        id: String,
+        name: String,
+        spec: TextLayerSpec,
+    ) -> Result<(), ProjectError> {
+        self.ensure_unique_layer_id(&id)?;
+        let layer = Layer::new_text(id, name.trim().to_string(), spec);
+        layer.validate()?;
+        self.layers.push(layer);
+        Ok(())
+    }
+
+    pub fn add_shape_layer(
+        &mut self,
+        id: String,
+        name: String,
+        spec: ShapeLayerSpec,
+    ) -> Result<(), ProjectError> {
+        self.ensure_unique_layer_id(&id)?;
+        let layer = Layer::new_shape(id, name.trim().to_string(), spec);
+        layer.validate()?;
+        self.layers.push(layer);
+        Ok(())
+    }
+
+    /// Duplicates an existing layer directly above the source in painter's order.
+    /// All non-destructive specs, transforms, and effects are preserved, and the
+    /// duplicated layer starts unlocked for immediate editing.
+    pub fn duplicate_layer(
+        &mut self,
+        layer_id: &str,
+        new_layer_id: String,
+    ) -> Result<Layer, ProjectError> {
+        self.ensure_unique_layer_id(&new_layer_id)?;
+        let source_idx = self
+            .layers
+            .iter()
+            .position(|layer| layer.id == layer_id)
+            .ok_or_else(|| ProjectError::LayerNotFound(layer_id.to_string()))?;
+
+        let mut duplicated = self.layers[source_idx].clone();
+        duplicated.id = new_layer_id;
+        duplicated.name = format!("{} Copy", duplicated.name);
+        duplicated.locked = false;
+        duplicated.validate()?;
+        self.layers.insert(source_idx + 1, duplicated.clone());
+        Ok(duplicated)
+    }
+
+    /// Removes a layer from the document. Locked layers are protected and fail
+    /// with `ProjectError::InvalidSpec`.
+    pub fn remove_layer(&mut self, layer_id: &str) -> Result<Layer, ProjectError> {
+        let idx = self
+            .layers
+            .iter()
+            .position(|layer| layer.id == layer_id)
+            .ok_or_else(|| ProjectError::LayerNotFound(layer_id.to_string()))?;
+        if self.layers[idx].locked {
+            return Err(ProjectError::InvalidSpec(format!(
+                "Layer '{layer_id}' is locked and cannot be removed"
+            )));
+        }
+        Ok(self.layers.remove(idx))
+    }
+
+    pub fn rename_layer(&mut self, layer_id: &str, new_name: String) -> Result<(), ProjectError> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Err(ProjectError::InvalidSpec(
+                "Layer name must not be empty".to_string(),
+            ));
+        }
+        let layer = self.find_unlocked_layer_mut(layer_id, "renamed")?;
+        layer.name = trimmed.to_string();
+        Ok(())
+    }
+
+    pub fn set_layer_locked(&mut self, layer_id: &str, locked: bool) -> Result<(), ProjectError> {
+        let layer = self
+            .layers
+            .iter_mut()
+            .find(|item| item.id == layer_id)
+            .ok_or_else(|| ProjectError::LayerNotFound(layer_id.to_string()))?;
+        layer.locked = locked;
+        Ok(())
+    }
+
+    pub fn set_layer_transform(
+        &mut self,
+        layer_id: &str,
+        transform: LayerTransform,
+    ) -> Result<(), ProjectError> {
+        transform.validate()?;
+        let layer = self.find_unlocked_layer_mut(layer_id, "transformed")?;
+        layer.transform = transform;
+        Ok(())
+    }
+
+    pub fn add_layer_effect(
+        &mut self,
+        layer_id: &str,
+        effect: LayerEffectEntry,
+    ) -> Result<(), ProjectError> {
+        effect.validate()?;
+        let layer = self.find_unlocked_layer_mut(layer_id, "modified with effects")?;
+        if let Some(existing) = layer.effects.iter_mut().find(|item| item.id == effect.id) {
+            *existing = effect;
+        } else {
+            layer.effects.push(effect);
+        }
+        Ok(())
+    }
+
+    pub fn remove_layer_effect(
+        &mut self,
+        layer_id: &str,
+        effect_id: &str,
+    ) -> Result<LayerEffectEntry, ProjectError> {
+        let layer = self.find_unlocked_layer_mut(layer_id, "modified with effects")?;
+        let idx = layer
+            .effects
+            .iter()
+            .position(|item| item.id == effect_id)
+            .ok_or_else(|| {
+                ProjectError::InvalidSpec(format!(
+                    "Layer effect '{effect_id}' not found on layer '{layer_id}'"
+                ))
+            })?;
+        Ok(layer.effects.remove(idx))
+    }
+
+    fn ensure_unique_layer_id(&self, id: &str) -> Result<(), ProjectError> {
+        if id.trim().is_empty() {
+            return Err(ProjectError::InvalidSpec(
+                "Layer id must not be empty".to_string(),
+            ));
+        }
+        if self.layers.iter().any(|layer| layer.id == id) {
+            return Err(ProjectError::InvalidSpec(format!(
+                "Duplicate layer id in project document: {id}"
+            )));
+        }
+        Ok(())
+    }
+
+    fn find_unlocked_layer_mut(
+        &mut self,
+        layer_id: &str,
+        action: &str,
+    ) -> Result<&mut Layer, ProjectError> {
+        let layer = self
+            .layers
+            .iter_mut()
+            .find(|item| item.id == layer_id)
+            .ok_or_else(|| ProjectError::LayerNotFound(layer_id.to_string()))?;
+        if layer.locked {
+            return Err(ProjectError::InvalidSpec(format!(
+                "Layer '{layer_id}' is locked and cannot be {action}"
+            )));
+        }
+        Ok(layer)
     }
 }
 
