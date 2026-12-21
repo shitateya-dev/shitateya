@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use image::{ImageFormat, Rgba, RgbaImage};
 use psd::{ColorMode, Psd, PsdDepth};
 use shitateya_core::app::ShitateyaApp;
-use shitateya_core::features::project::domain::{BlendMode, CanvasSpec};
+use shitateya_core::features::project::application::flows::LayerPatch;
+use shitateya_core::features::project::domain::{BlendMode, CanvasSpec, CropRect, LayerKind};
 use shitateya_core::features::render::domain::{
     export_psd_bytes, BrushPoint, BrushStrokeSpec, BrushTarget, LayerEffectSpec,
     LayerTransformSpec, ProLayerSpec, PsdExportDocument, PsdExportLayer, RenderAdjustment,
@@ -522,4 +523,170 @@ fn scenario_cropped_empty_and_subrectangle_psd_exports_with_validation_guards() 
         }),
         Err(RenderError::InvalidRequest(_))
     ));
+}
+
+#[test]
+fn scenario_app_export_project_psd_and_roundtrip_import_preserves_layers_and_mcp_catalog() {
+    let ws = TempDir::new("app_wiring_roundtrip");
+    let app = ShitateyaApp::with_in_memory_presets();
+
+    let tools = app.list_mcp_tools();
+    assert!(
+        tools.len() >= 76,
+        "expected at least 76 MCP tools including export_psd, got {}",
+        tools.len()
+    );
+    assert!(
+        tools.iter().any(|tool| tool.name == "export_psd"),
+        "export_psd must be registered in default_mcp_tools()"
+    );
+
+    let sky_png = ws.path("sky.png");
+    let shade_png = ws.path("shade.png");
+    let hidden_png = ws.path("hidden.png");
+    save_png(
+        &sky_png,
+        &RgbaImage::from_pixel(48, 36, Rgba([60, 120, 210, 255])),
+    );
+    save_png(
+        &shade_png,
+        &RgbaImage::from_pixel(48, 36, Rgba([180, 140, 110, 220])),
+    );
+    save_png(
+        &hidden_png,
+        &RgbaImage::from_pixel(48, 36, Rgba([240, 80, 160, 255])),
+    );
+
+    let created = app
+        .create_project(
+            "PSD Wiring Studio".to_string(),
+            CanvasSpec {
+                width: 48,
+                height: 36,
+                fps: 30,
+                background_hex: "#18191c".to_string(),
+            },
+            "gui",
+        )
+        .expect("project created");
+    let project_id = created.document.id;
+
+    let snap = app
+        .add_layer(
+            &project_id,
+            "背景空".to_string(),
+            LayerKind::Image,
+            Some(sky_png.to_string_lossy().to_string()),
+            "gui",
+        )
+        .expect("base layer added");
+    let _base_id = snap.document.layers[0].id.clone();
+
+    let snap = app
+        .add_layer(
+            &project_id,
+            "乗算シェード".to_string(),
+            LayerKind::Image,
+            Some(shade_png.to_string_lossy().to_string()),
+            "gui",
+        )
+        .expect("multiply layer added");
+    let multiply_id = snap.document.layers[1].id.clone();
+    app.update_layer(
+        &project_id,
+        &multiply_id,
+        LayerPatch {
+            name: None,
+            visible: None,
+            opacity: Some(0.65),
+            blend_mode: Some(BlendMode::Multiply),
+            adjustment: None,
+            locked: None,
+        },
+        "gui",
+    )
+    .expect("multiply layer updated");
+
+    let snap = app
+        .add_layer(
+            &project_id,
+            "非表示メモ".to_string(),
+            LayerKind::Image,
+            Some(hidden_png.to_string_lossy().to_string()),
+            "gui",
+        )
+        .expect("hidden layer added");
+    let hidden_id = snap.document.layers[2].id.clone();
+    app.update_layer(
+        &project_id,
+        &hidden_id,
+        LayerPatch {
+            name: None,
+            visible: Some(false),
+            opacity: Some(0.5),
+            blend_mode: Some(BlendMode::Screen),
+            adjustment: None,
+            locked: None,
+        },
+        "gui",
+    )
+    .expect("hidden layer updated");
+
+    app.apply_crop(
+        &project_id,
+        Some(CropRect {
+            x: 4,
+            y: 4,
+            width: 32,
+            height: 24,
+            rotation_deg: 0.0,
+        }),
+        "gui",
+    )
+    .expect("crop applied");
+
+    let psd_path = ws.path("app_exported.psd");
+    let exported = app
+        .export_project_psd(&project_id, psd_path.to_str().expect("utf8"))
+        .expect("ShitateyaApp::export_project_psd succeeds");
+    assert_eq!(exported.width, 32);
+    assert_eq!(exported.height, 24);
+    assert_eq!(exported.layer_count, 3);
+    assert!(exported.byte_size > 128);
+    assert!(psd_path.is_file());
+
+    // Roundtrip back via ShitateyaApp::import_psd into a clean project
+    let target = app
+        .create_project(
+            "PSD Reimport Check".to_string(),
+            CanvasSpec {
+                width: 32,
+                height: 24,
+                fps: 30,
+                background_hex: "#000000".to_string(),
+            },
+            "gui",
+        )
+        .expect("target project created");
+    let reimported = app
+        .import_psd(&target.document.id, psd_path.to_str().expect("utf8"), "gui")
+        .expect("exported PSD re-imports cleanly");
+
+    assert_eq!(reimported.document.layers.len(), 3);
+    assert_eq!(reimported.document.layers[0].name, "背景空");
+    assert_eq!(reimported.document.layers[0].blend_mode, BlendMode::Normal);
+    assert!(reimported.document.layers[0].visible);
+
+    assert_eq!(reimported.document.layers[1].name, "乗算シェード");
+    assert_eq!(
+        reimported.document.layers[1].blend_mode,
+        BlendMode::Multiply
+    );
+    assert!((reimported.document.layers[1].opacity - 0.65).abs() < 0.01);
+    assert!(reimported.document.layers[1].visible);
+
+    assert_eq!(reimported.document.layers[2].name, "非表示メモ");
+    assert_eq!(reimported.document.layers[2].blend_mode, BlendMode::Screen);
+    assert!((reimported.document.layers[2].opacity - 0.5).abs() < 0.01);
+    assert!(!reimported.document.layers[2].visible);
 }

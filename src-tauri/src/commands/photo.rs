@@ -18,14 +18,14 @@ use crate::contracts::{
     CanvasSelectionDto, CanvasSpecDto, ClearLayerBrushStrokesInput, ClearSelectionInput,
     ColorAdjustmentDto, ColorWheelOffsetDto, ColorWheelsSpecDto, CreateProjectInput, CropRectDto,
     CurveControlPointDto, DuplicateLayerInput, ExportImageInput, ExportImageResultDto,
-    ImageExportFormatDto, ImportPsdInput, LayerBrushStrokeDto, LayerDto, LayerEffectEntryDto,
-    LayerEffectKindDto, LayerKindDto, LayerTransformDto, MediaAssetDto, MediaAssetKindDto,
-    OpenProjectInput, PhotoHistogramDto, PreviewMetaDto, ProjectSnapshotDto, ProjectToneCurveDto,
-    RemoveLayerEffectInput, RemoveLayerInput, RemoveMediaAssetInput, RenameLayerInput,
-    ReorderLayersInput, SamplePhotoPixelInput, SampledPixelDto, SaveProjectInput,
-    SelectionShapeDto, SetColorWheelsInput, SetLayerLockedInput, SetLayerTransformInput,
-    SetSelectionInput, SetToneCurveInput, SetWorkspaceInput, ShapeKindDto, ShapeLayerSpecDto,
-    TextAlignDto, TextLayerSpecDto, UpdateLayerInput, WorkspaceModeDto,
+    ExportPsdInput, ExportPsdResultDto, ImageExportFormatDto, ImportPsdInput, LayerBrushStrokeDto,
+    LayerDto, LayerEffectEntryDto, LayerEffectKindDto, LayerKindDto, LayerTransformDto,
+    MediaAssetDto, MediaAssetKindDto, OpenProjectInput, PhotoHistogramDto, PreviewMetaDto,
+    ProjectSnapshotDto, ProjectToneCurveDto, RemoveLayerEffectInput, RemoveLayerInput,
+    RemoveMediaAssetInput, RenameLayerInput, ReorderLayersInput, SamplePhotoPixelInput,
+    SampledPixelDto, SaveProjectInput, SelectionShapeDto, SetColorWheelsInput, SetLayerLockedInput,
+    SetLayerTransformInput, SetSelectionInput, SetToneCurveInput, SetWorkspaceInput, ShapeKindDto,
+    ShapeLayerSpecDto, TextAlignDto, TextLayerSpecDto, UpdateLayerInput, WorkspaceModeDto,
 };
 
 pub const MEDIA_PROTOCOL_SCHEME: &str = "shitateya-media";
@@ -522,6 +522,26 @@ pub async fn export_image(
             format: input.format,
             width: result.width,
             height: result.height,
+            byte_size: result.byte_size,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn export_psd(
+    state: State<'_, AppState>,
+    input: ExportPsdInput,
+) -> Result<ExportPsdResultDto, AppError> {
+    let core = Arc::clone(&state.core);
+    run_blocking(move || {
+        let result = core.export_project_psd(&input.project_id, &input.output_path)?;
+        Ok(ExportPsdResultDto {
+            output_path: result.output_path,
+            width: result.width,
+            height: result.height,
+            layer_count: result.layer_count,
             byte_size: result.byte_size,
         })
     })

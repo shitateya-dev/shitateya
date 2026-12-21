@@ -23,6 +23,7 @@ import type {
   EffectKindDto,
   EffectSpecDto_Deserialize,
   ExportImageResultDto,
+  ExportPsdResultDto,
   ExportVideoResultDto,
   ImageExportFormatDto,
   KeyframePropertyDto,
@@ -46,6 +47,7 @@ import { createDefaultStudioClient, type ExtendedStudioClient } from "./studioCl
 import {
   DEFAULT_CLIP_TRANSFORM,
   DEFAULT_SUBTITLE_STYLE,
+  ensurePsdExtension,
   ensureShtExtension,
   type HistogramBuckets,
   inferAspectPresetFromCanvas,
@@ -722,6 +724,32 @@ export async function applyCreativePresetToStudio(
   };
 }
 
+export async function executePhotoPsdExport(
+  client: StudioClient,
+  projectId: string,
+  outputName: string,
+): Promise<ExportPsdResultDto | null> {
+  const defaultFileName = ensurePsdExtension(outputName);
+  let outputPath: string;
+  if (client.mode === "tauri") {
+    const picked = await client.pickFilePath({
+      title: "PSD (レイヤー保持) を書き出す",
+      save: true,
+      defaultName: defaultFileName,
+      filters: [{ name: "Photoshop Document", extensions: ["psd"] }],
+    });
+    if (!picked) return null;
+    outputPath = ensurePsdExtension(picked);
+  } else {
+    outputPath = defaultFileName;
+  }
+
+  return client.exportPsd({
+    projectId,
+    outputPath,
+  });
+}
+
 function isEditableKeyboardTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
@@ -890,6 +918,7 @@ export interface StudioStateController {
     format: ImageExportFormatDto,
     outputName: string,
   ) => Promise<ExportImageResultDto | null>;
+  exportPhotoPsd?: (outputName: string) => Promise<ExportPsdResultDto | null>;
 
   // Timeline actions
   addMediaItemToTimeline: (
@@ -1726,6 +1755,21 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
       if (result) {
         setLastExportSummary(
           `${result.outputPath} (${result.width}×${result.height} · ${result.format.toUpperCase()} · ${Math.round(result.byteSize / 1024)} KB)`,
+        );
+      }
+      return result;
+    },
+    [client, project, runAction],
+  );
+
+  const exportPhotoPsd = useCallback(
+    async (outputName: string): Promise<ExportPsdResultDto | null> => {
+      if (!project) return null;
+      const result = await runAction(() => executePhotoPsdExport(client, project.id, outputName));
+      if (result) {
+        setStatusMessage(`PSD 書き出し完了: ${result.outputPath}`);
+        setLastExportSummary(
+          `${result.outputPath} (${result.width}×${result.height} · PSD · ${result.layerCount} レイヤー · ${Math.round(result.byteSize / 1024)} KB)`,
         );
       }
       return result;
@@ -2778,6 +2822,7 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     undo,
     redo,
     exportPhotoImage,
+    exportPhotoPsd,
     addMediaItemToTimeline,
     appendMediaClipsToTimeline,
     addTrack,

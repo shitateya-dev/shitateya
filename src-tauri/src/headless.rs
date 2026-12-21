@@ -65,6 +65,7 @@ CLI subcommands:\n\
   shitateya cli apply <project.sht> <op> [json]    Execute an edit operation and persist .sht\n\
   shitateya cli render-frame <project.sht> <ms> <out.png>  Render timeline preview frame PNG\n\
   shitateya cli export-image <project.sht> <out>   Export rendered still image (png/jpeg/webp)\n\
+  shitateya cli export-psd <project.sht> <out.psd> Export Photoshop multi-layer .psd document\n\
   shitateya cli export-video <project.sht> <out>   Export timeline video via FFmpeg (mp4)\n"
 }
 
@@ -282,6 +283,7 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
             "export_subtitles_srt" => self.tool_export_subtitles_srt(project_path, args),
             "render_timeline_frame" => self.tool_render_timeline_frame(project_path, args),
             "export_image" => self.tool_export_image(project_path, args),
+            "export_psd" => self.tool_export_psd(project_path, args),
             "export_video" => self.tool_export_video(project_path, args),
             "upsert_adjustment_clip" => self.tool_upsert_adjustment_clip(project_path, args),
             "remove_adjustment_clip" => self.tool_remove_adjustment_clip(project_path, args),
@@ -1415,6 +1417,20 @@ impl ShitateyaMcpExecutor<'_> {
         serde_json::to_value(result).map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))
     }
 
+    fn tool_export_psd(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let output_path = required_str(args, "output_path")?;
+        let result = self
+            .app
+            .export_project_psd(&project_id, output_path)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        serde_json::to_value(result).map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))
+    }
+
     fn tool_export_video(
         &self,
         project_path: &str,
@@ -2340,7 +2356,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                 "mcp_ready": true,
                 "ffmpeg_available": ffmpeg_available,
                 "ffprobe_available": ffprobe_available,
-                "commands": ["info", "tools", "init", "inspect", "apply", "render-frame", "export-image", "export-video"],
+                "commands": ["info", "tools", "init", "inspect", "apply", "render-frame", "export-image", "export-psd", "export-video"],
             });
             println!("{payload}");
             0
@@ -2354,6 +2370,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         Some("apply") => run_cli_apply(&executor, &args[1..]),
         Some("render-frame") => run_cli_render_frame(&executor, &args[1..]),
         Some("export-image") => run_cli_export_image(&executor, &args[1..]),
+        Some("export-psd") => run_cli_export_psd(&executor, &args[1..]),
         Some("export-video") => run_cli_export_video(&executor, &args[1..]),
         Some(other) => {
             eprintln!(
@@ -2531,6 +2548,17 @@ fn run_cli_export_image(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) ->
         }
     }
     execute_cli_tool(executor, "export_image", Value::Object(payload))
+}
+
+fn run_cli_export_psd(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
+    if args.len() != 2 {
+        eprintln!("Error: Usage: shitateya cli export-psd <project.sht> <output.psd>");
+        return 2;
+    }
+    let mut payload = Map::new();
+    payload.insert("project_path".to_string(), Value::String(args[0].clone()));
+    payload.insert("output_path".to_string(), Value::String(args[1].clone()));
+    execute_cli_tool(executor, "export_psd", Value::Object(payload))
 }
 
 fn run_cli_export_video(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
@@ -4043,5 +4071,222 @@ mod photo_pro_mcp_tests {
 
         let _ = std::fs::remove_file(&project_path);
         let _ = std::fs::remove_file(&click_wav);
+    }
+
+    #[test]
+    fn mcp_export_psd_roundtrip_and_cli_apply_preserve_layers() {
+        let app = ShitateyaApp::with_in_memory_presets();
+        let session = McpSession::new(&app);
+
+        let pid = std::process::id();
+        let src_project = std::env::temp_dir().join(format!("shitateya_mcp_psd_src_{pid}.sht"));
+        let dst_project = std::env::temp_dir().join(format!("shitateya_mcp_psd_dst_{pid}.sht"));
+        let sample_png = std::env::temp_dir().join(format!("shitateya_mcp_psd_layer_{pid}.png"));
+        let mcp_psd = std::env::temp_dir().join(format!("shitateya_mcp_export_{pid}.psd"));
+        let cli_apply_psd =
+            std::env::temp_dir().join(format!("shitateya_cli_apply_export_{pid}.psd"));
+        let cli_subcmd_psd =
+            std::env::temp_dir().join(format!("shitateya_cli_subcmd_export_{pid}.psd"));
+
+        let src_str = src_project.to_string_lossy().to_string();
+        let dst_str = dst_project.to_string_lossy().to_string();
+        let png_str = sample_png.to_string_lossy().to_string();
+        let mcp_psd_str = mcp_psd.to_string_lossy().to_string();
+        let cli_apply_str = cli_apply_psd.to_string_lossy().to_string();
+        let cli_subcmd_str = cli_subcmd_psd.to_string_lossy().to_string();
+
+        // 1. tools/list advertises 76+ tools including export_psd
+        let listed = session
+            .handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+            .expect("tools/list responds");
+        let tools = listed["result"]["tools"].as_array().expect("tools array");
+        assert!(
+            tools.len() >= 76,
+            "expected at least 76 MCP tools including export_psd, got {}",
+            tools.len()
+        );
+        assert!(
+            tools.iter().any(|t| t["name"] == "export_psd"),
+            "export_psd tool must be present in MCP tools/list"
+        );
+
+        let call = |id: u32, name: &str, args: serde_json::Value| {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            });
+            let resp = session
+                .handle_line(&req.to_string())
+                .expect("MCP tool responds");
+            assert_eq!(
+                resp["result"]["isError"], false,
+                "tool {name} failed: {resp}"
+            );
+            resp["result"]["structuredContent"].clone()
+        };
+
+        // 2. Build a multi-layer project with a real PNG layer + blend mode + hidden layer
+        call(
+            2,
+            "create_project",
+            json!({
+                "project_path": src_str,
+                "name": "PSD MCP Roundtrip",
+                "width": 64,
+                "height": 48,
+                "fps": 30,
+                "background_hex": "#224466"
+            }),
+        );
+        call(
+            3,
+            "export_image",
+            json!({
+                "project_path": src_str,
+                "output_path": png_str,
+                "format": "png"
+            }),
+        );
+        assert!(sample_png.is_file());
+
+        call(
+            4,
+            "add_layer",
+            json!({
+                "project_path": src_str,
+                "name": "背景写真",
+                "kind": "image",
+                "source_path": png_str
+            }),
+        );
+        let accent = call(
+            5,
+            "add_layer",
+            json!({
+                "project_path": src_str,
+                "name": "乗算レイヤー",
+                "kind": "image",
+                "source_path": png_str
+            }),
+        );
+        let accent_id = accent["added_layer_id"].as_str().expect("accent layer id");
+        call(
+            6,
+            "update_layer",
+            json!({
+                "project_path": src_str,
+                "layer_id": accent_id,
+                "opacity": 0.75,
+                "blend_mode": "multiply"
+            }),
+        );
+
+        let hidden = call(
+            7,
+            "add_layer",
+            json!({
+                "project_path": src_str,
+                "name": "非表示下書き",
+                "kind": "solid_fill"
+            }),
+        );
+        let hidden_id = hidden["added_layer_id"].as_str().expect("hidden layer id");
+        call(
+            8,
+            "update_layer",
+            json!({
+                "project_path": src_str,
+                "layer_id": hidden_id,
+                "visible": false,
+                "opacity": 0.4,
+                "blend_mode": "screen"
+            }),
+        );
+
+        // 3. Export multi-layer PSD via MCP tool `export_psd`
+        let exported = call(
+            9,
+            "export_psd",
+            json!({
+                "project_path": src_str,
+                "output_path": mcp_psd_str
+            }),
+        );
+        assert_eq!(exported["output_path"], mcp_psd_str);
+        assert_eq!(exported["width"], 64);
+        assert_eq!(exported["height"], 48);
+        assert_eq!(exported["layer_count"], 3);
+        assert!(exported["byte_size"].as_u64().unwrap_or(0) > 128);
+        assert!(mcp_psd.is_file());
+
+        // 4. Re-import exported .psd into a fresh project via MCP `import_psd` and verify layers
+        call(
+            10,
+            "create_project",
+            json!({
+                "project_path": dst_str,
+                "name": "PSD MCP Reimport",
+                "width": 64,
+                "height": 48,
+                "fps": 30
+            }),
+        );
+        let reimported = call(
+            11,
+            "import_psd",
+            json!({
+                "project_path": dst_str,
+                "psd_path": mcp_psd_str
+            }),
+        );
+        let layers = reimported["project"]["layers"]
+            .as_array()
+            .expect("reimported layers");
+        assert_eq!(layers.len(), 3);
+        assert_eq!(layers[0]["name"], "背景写真");
+        assert_eq!(layers[0]["visible"], true);
+        assert_eq!(layers[0]["blend_mode"], "normal");
+
+        assert_eq!(layers[1]["name"], "乗算レイヤー");
+        assert_eq!(layers[1]["visible"], true);
+        assert_eq!(layers[1]["blend_mode"], "multiply");
+        let opacity_1 = layers[1]["opacity"].as_f64().unwrap_or(0.0);
+        assert!((opacity_1 - 0.75).abs() < 0.01);
+
+        assert_eq!(layers[2]["name"], "非表示下書き");
+        assert_eq!(layers[2]["visible"], false);
+        assert_eq!(layers[2]["blend_mode"], "screen");
+        let opacity_2 = layers[2]["opacity"].as_f64().unwrap_or(0.0);
+        assert!((opacity_2 - 0.4).abs() < 0.01);
+
+        // 5. CLI `apply` and `export-psd` subcommand both export valid .psd files
+        assert_eq!(
+            super::run_cli(&[
+                "apply".to_string(),
+                src_str.clone(),
+                "export_psd".to_string(),
+                json!({ "output_path": cli_apply_str }).to_string(),
+            ]),
+            0
+        );
+        assert!(cli_apply_psd.is_file());
+        assert_eq!(
+            super::run_cli(&[
+                "export-psd".to_string(),
+                src_str.clone(),
+                cli_subcmd_str.clone(),
+            ]),
+            0
+        );
+        assert!(cli_subcmd_psd.is_file());
+
+        let _ = std::fs::remove_file(&src_project);
+        let _ = std::fs::remove_file(&dst_project);
+        let _ = std::fs::remove_file(&sample_png);
+        let _ = std::fs::remove_file(&mcp_psd);
+        let _ = std::fs::remove_file(&cli_apply_psd);
+        let _ = std::fs::remove_file(&cli_subcmd_psd);
     }
 }

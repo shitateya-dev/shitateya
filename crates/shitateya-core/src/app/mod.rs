@@ -36,9 +36,10 @@ use crate::features::render::adapters::WalkingSkeletonRenderer;
 use crate::features::render::application::flows::RenderFlows;
 use crate::features::render::domain::{
     build_channel_lut, BrushPoint, BrushStrokeSpec, BrushTarget, CurvePoint, ImageExportFormat,
-    ImageExportResult, LayerEffectSpec, LayerTransformSpec, ProLayerSpec, RenderAdjustment,
-    RenderCropBounds, RenderError, RenderedPreview, RetouchLayerSpec, RetouchRenderRequest,
-    RgbHistogram, SelectionShape as RenderSelectionShape, SelectionSpec, ToneCurveSpec,
+    ImageExportResult, LayerEffectSpec, LayerTransformSpec, ProLayerSpec, PsdExportResult,
+    RenderAdjustment, RenderCropBounds, RenderError, RenderedPreview, RetouchLayerSpec,
+    RetouchRenderRequest, RgbHistogram, SelectionShape as RenderSelectionShape, SelectionSpec,
+    ToneCurveSpec,
 };
 use crate::features::timeline::adapters::{
     BeatDetectionAdapter, InMemoryTimelineRepository, RealTimelineFrameRenderer,
@@ -806,6 +807,24 @@ impl ShitateyaApp {
             .render_flows()
             .export_retouch_image(&request, output_path, format)?;
         Ok(exported.export)
+    }
+
+    pub fn export_project_psd(
+        &self,
+        project_id: &str,
+        output_path: &str,
+    ) -> Result<PsdExportResult, CoreError> {
+        let snapshot = self.project_flows().get_project(project_id)?;
+        let request = to_retouch_render_request(&snapshot.document);
+        let layer_names: Vec<String> = snapshot
+            .document
+            .layers
+            .iter()
+            .map(|layer| layer.name.clone())
+            .collect();
+        Ok(self
+            .render_flows()
+            .export_retouch_psd(&request, Some(&layer_names), output_path)?)
     }
 
     pub fn get_photo_histogram(&self, project_id: &str) -> Result<RgbHistogram, CoreError> {

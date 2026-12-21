@@ -728,6 +728,18 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
             }),
         ),
         tool(
+            "export_psd",
+            "Render every Photo layer non-destructively (preserving layer order, names, opacity, blend modes, visibility, and flattened composite) and write a Photoshop-compatible multi-layer .psd file to disk",
+            json!({
+                "type": "object",
+                "required": ["project_path", "output_path"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "output_path": { "type": "string", "description": "Destination path for the multi-layer .psd file" }
+                }
+            }),
+        ),
+        tool(
             "export_video",
             "Export the project timeline to MP4 via FFmpeg with keyframes, effects, audio ducking, mix preset, and subtitles",
             json!({

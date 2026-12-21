@@ -579,6 +579,23 @@ pub struct ExportImageResultDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct ExportPsdInput {
+    pub project_id: String,
+    pub output_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportPsdResultDto {
+    pub output_path: String,
+    pub width: u32,
+    pub height: u32,
+    pub layer_count: u32,
+    pub byte_size: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct PreviewMetaDto {
     pub project_id: String,
     pub revision: u32,
