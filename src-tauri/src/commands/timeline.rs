@@ -970,6 +970,7 @@ fn from_clip_dto(dto: TimelineClipDto) -> TimelineClip {
         fade_in_ms: dto.fade_in_ms.unwrap_or(0),
         fade_out_ms: dto.fade_out_ms.unwrap_or(0),
         muted: dto.muted,
+        fit_mode: None,
     }
 }
 

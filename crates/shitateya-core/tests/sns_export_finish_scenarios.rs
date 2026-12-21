@@ -268,6 +268,7 @@ fn clip(id: &str, source: &Path, start_ms: u32, duration_ms: u32) -> TimelineCli
         fade_in_ms: 0,
         fade_out_ms: 0,
         muted: false,
+        fit_mode: None,
     }
 }
 
