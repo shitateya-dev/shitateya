@@ -1,6 +1,8 @@
 import {
+  ArrowLeftToLine,
   ChevronDown,
   ChevronRight,
+  ClipboardPaste,
   Diamond,
   Disc,
   Download,
@@ -11,8 +13,9 @@ import {
   Sparkles,
   Trash2,
   Volume2,
+  X,
 } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import { DEFAULT_CLIP_TRANSFORM, ZERO_CLIP_ADJUSTMENT } from "../../app/studioTypes";
 import { audioMixPresetLabel, formatRulerLabel } from "../../app/timecode";
@@ -23,7 +26,7 @@ import type {
   ClipTransformDto,
 } from "../../generated/bindings";
 import { ColorWheelsPanel } from "./ColorWheelsPanel";
-import type { ColorGradeClipboard } from "./colorWheelsModel";
+import { applyColorGradeClipboard, type ColorGradeClipboard } from "./colorWheelsModel";
 import { EffectsInspectorTab } from "./EffectsInspectorTab";
 import { KeyframeInspectorTab } from "./KeyframeInspectorTab";
 import { ProEditsInspectorTab } from "./ProEditsInspectorTab";
@@ -37,6 +40,13 @@ import {
   useProEditsState,
 } from "./proEditsStore";
 import { SubtitleInspectorTab } from "./SubtitleInspectorTab";
+import {
+  computeInOutRangeMetrics,
+  computeRippleDeletePlan,
+  pruneClipSelection,
+  timelineEditingStoreActions,
+  useTimelineEditingSession,
+} from "./timelineEditingMath";
 
 export interface TimelineInspectorProps {
   studio: StudioStateController;
@@ -54,10 +64,55 @@ export function TimelineInspector({ studio, initialTab = "clip" }: TimelineInspe
   const [gradeOpen, setGradeOpen] = useState(true);
   const [duckingOpen, setDuckingOpen] = useState(false);
   const proEdits = useProEditsState();
+  const editingSession = useTimelineEditingSession();
 
   const timeline = studio.timeline;
   const selectedTrack = timeline?.tracks.find((t) => t.id === studio.selectedTrackId) ?? null;
   const selectedClip = selectedTrack?.clips.find((c) => c.id === studio.selectedClipId) ?? null;
+  const multiSelectedEntries = useMemo(() => {
+    if (!timeline) return [];
+    const pruned = pruneClipSelection(editingSession.selectedClips, timeline);
+    return pruned
+      .map((ref) => {
+        const track = timeline.tracks.find((item) => item.id === ref.trackId);
+        const clip = track?.clips.find((item) => item.id === ref.clipId);
+        return track && clip ? { ref, track, clip } : null;
+      })
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+  }, [editingSession.selectedClips, timeline]);
+  const inOutMetrics = useMemo(
+    () => computeInOutRangeMetrics(editingSession.inOutRange),
+    [editingSession.inOutRange],
+  );
+
+  const handleBatchDeleteSelected = async () => {
+    for (const entry of multiSelectedEntries) {
+      await studio.removeTimelineClip(entry.ref.trackId, entry.ref.clipId);
+    }
+    timelineEditingStoreActions.clearClipSelection();
+    studio.clearClipSelection();
+  };
+
+  const handleBatchRippleDeleteSelected = async () => {
+    if (!timeline || multiSelectedEntries.length === 0) return;
+    const plan = computeRippleDeletePlan(
+      timeline,
+      multiSelectedEntries.map((entry) => entry.ref),
+    );
+    for (const rem of plan.removals) {
+      await studio.removeTimelineClip(rem.trackId, rem.clipId);
+    }
+    for (const step of plan.shifts) {
+      await studio.moveTimelineClip(
+        step.fromTrackId,
+        step.clipId,
+        step.toTrackId,
+        step.targetStartMs,
+      );
+    }
+    timelineEditingStoreActions.clearClipSelection();
+    studio.clearClipSelection();
+  };
   const selectedStyledTransition = selectedClip
     ? (proEdits.styledTransitions[selectedClip.id] ?? null)
     : null;
@@ -149,6 +204,65 @@ export function TimelineInspector({ studio, initialTab = "clip" }: TimelineInspe
           })}
         </fieldset>
       </div>
+
+      {/* I/O Range Quick Info Bar (when In or Out point is active) */}
+      {(inOutMetrics.hasIn || inOutMetrics.hasOut) && (
+        <div
+          data-testid="inspector-inout-range"
+          className="flex shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-default)] bg-[#102433] px-2.5 py-1.5 text-[10px]"
+        >
+          <div className="flex min-w-0 items-center gap-1.5 tabular-nums">
+            <span className="rounded-[2px] bg-[#38bdf8]/20 px-1 py-0.5 text-[9px] font-semibold text-[#7dd3fc]">
+              I/O レンジ
+            </span>
+            <button
+              type="button"
+              disabled={editingSession.inOutRange.inMs === null}
+              onClick={() => {
+                if (editingSession.inOutRange.inMs !== null) {
+                  studio.setPlayheadMs(editingSession.inOutRange.inMs);
+                }
+              }}
+              className="text-[#e0f2fe] hover:underline disabled:opacity-45"
+            >
+              IN{" "}
+              {editingSession.inOutRange.inMs !== null
+                ? formatRulerLabel(editingSession.inOutRange.inMs)
+                : "--:--"}
+            </button>
+            <span className="text-[#7dd3fc]/60">–</span>
+            <button
+              type="button"
+              disabled={editingSession.inOutRange.outMs === null}
+              onClick={() => {
+                if (editingSession.inOutRange.outMs !== null) {
+                  studio.setPlayheadMs(editingSession.inOutRange.outMs);
+                }
+              }}
+              className="text-[#e0f2fe] hover:underline disabled:opacity-45"
+            >
+              OUT{" "}
+              {editingSession.inOutRange.outMs !== null
+                ? formatRulerLabel(editingSession.inOutRange.outMs)
+                : "--:--"}
+            </button>
+            {inOutMetrics.isComplete && (
+              <span className="text-[9px] font-semibold text-[#7dd3fc]">
+                ({(inOutMetrics.durationMs / 1000).toFixed(1)}s)
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            aria-label="イン/アウトレンジを解除"
+            title="解除 (Alt+X)"
+            onClick={() => timelineEditingStoreActions.clearInOutRange()}
+            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[#7dd3fc] hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
 
       {/* Compact 6-Tab Pro Inspector Navigation */}
       <div
@@ -279,6 +393,113 @@ export function TimelineInspector({ studio, initialTab = "clip" }: TimelineInspe
 
         {activeTab === "clip" && (
           <>
+            {/* Multi-Clip Batch Operations & Color Paste Guidance */}
+            {multiSelectedEntries.length > 1 && (
+              <div
+                data-testid="inspector-multi-select-panel"
+                className="space-y-2 border-b border-[var(--border-default)] bg-[#13222e] px-2.5 py-2 text-[10px]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[#bae6fd] tabular-nums">
+                    複数選択中: {multiSelectedEntries.length} クリップ
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      timelineEditingStoreActions.clearClipSelection();
+                      studio.clearClipSelection();
+                    }}
+                    className="text-[9px] text-[#7dd3fc] hover:underline"
+                  >
+                    選択解除
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap gap-1">
+                  {multiSelectedEntries.map(({ ref, clip }) => {
+                    const isPrimary = studio.selectedClipId === clip.id;
+                    return (
+                      <button
+                        key={`${ref.trackId}-${ref.clipId}`}
+                        type="button"
+                        onClick={() => studio.selectClip(ref.trackId, ref.clipId)}
+                        className={`max-w-[120px] truncate rounded-[2px] border px-1.5 py-0.5 text-[9px] ${
+                          isPrimary
+                            ? "border-[#38bdf8] bg-[#38bdf8]/25 text-white"
+                            : "border-white/15 bg-black/25 text-[#cbd5e1] hover:border-[#38bdf8]/60"
+                        }`}
+                      >
+                        {clip.name}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="inspector-batch-delete-btn"
+                    onClick={() => void handleBatchDeleteSelected()}
+                    className="flex h-6 items-center justify-center gap-1 rounded-[2px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 px-1.5 text-[10px] font-medium text-[#fecaca] hover:bg-[var(--status-danger)]/25"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    <span>一括削除 ({multiSelectedEntries.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="inspector-batch-ripple-delete-btn"
+                    onClick={() => void handleBatchRippleDeleteSelected()}
+                    className="flex h-6 items-center justify-center gap-1 rounded-[2px] border border-[#f59e0b]/60 bg-[#f59e0b]/15 px-1.5 text-[10px] font-medium text-[#fde68a] hover:bg-[#f59e0b]/25"
+                  >
+                    <ArrowLeftToLine className="h-3 w-3" />
+                    <span>一括リップル削除</span>
+                  </button>
+                </div>
+
+                <div
+                  data-testid="inspector-batch-color-guide"
+                  className="rounded-[3px] border border-[#38bdf8]/30 bg-black/20 p-1.5 text-[9px] leading-relaxed text-[#cbd5e1]"
+                >
+                  {colorClipboard ? (
+                    <div className="space-y-1">
+                      <div className="font-medium text-[#e0f2fe]">
+                        色調ペースト待機中: {colorClipboard.sourceClipName}
+                      </div>
+                      <p className="text-[var(--text-muted)]">
+                        上のチップで対象クリップを切り替えながらペーストすると複数クリップの色味を統一できます。
+                      </p>
+                      <button
+                        type="button"
+                        disabled={!selectedClip}
+                        onClick={() =>
+                          void studio.updateSelectedClipAdjustment(
+                            applyColorGradeClipboard(colorClipboard),
+                          )
+                        }
+                        className="flex h-5 items-center gap-1 rounded-[2px] border border-[#38bdf8]/70 bg-[#38bdf8]/20 px-1.5 text-[9px] font-medium text-[#e0f2fe] hover:bg-[#38bdf8]/30 disabled:opacity-40"
+                      >
+                        <ClipboardPaste className="h-2.5 w-2.5" />
+                        <span>現在の選択クリップへ色調ペースト</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-between gap-2">
+                      <span>
+                        複数クリップの色調を揃えるには「カラー」タブで色調をコピーして各クリップへペーストします。
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab("color")}
+                        className="shrink-0 rounded-[2px] border border-[#38bdf8]/60 bg-[#38bdf8]/15 px-1.5 py-0.5 text-[9px] font-medium text-[#bae6fd] hover:bg-[#38bdf8]/25"
+                      >
+                        カラーへ
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Selected Clip Banner + Quick Actions */}
             <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[11px]">
               <div className="min-w-0 flex-1">
