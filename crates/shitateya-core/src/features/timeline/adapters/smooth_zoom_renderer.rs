@@ -15,8 +15,8 @@ use std::thread::{self, JoinHandle};
 use image::RgbaImage;
 
 use crate::features::timeline::domain::{
-    resolve_smooth_zoom_transform, smooth_zoom_frame_count, SmoothZoomMapping, TimelineError,
-    TimelineRenderPlan, VideoLayerPlan,
+    resolve_smooth_zoom_transform, smooth_zoom_frame_count, ClipTransform, SmoothZoomMapping,
+    TimelineError, TimelineRenderPlan, VideoLayerPlan,
 };
 
 const LANCZOS_RADIUS: f64 = 3.0;
@@ -48,6 +48,8 @@ pub(crate) struct SmoothZoomScratch {
     horiz: Vec<[f32; 4]>,
     horiz_rgb: Vec<[f32; 3]>,
     cov_x: Vec<f32>,
+    mip_a: Vec<u8>,
+    mip_b: Vec<u8>,
 }
 
 /// 1 枚の元素材を `mapping` に従って単一パス・サブピクセル Lanczos3 でフルキャンバス RGBA へ描画する。
@@ -101,6 +103,11 @@ fn render_smooth_zoom_rgba_inner(
     scratch: &mut SmoothZoomScratch,
     out: &mut [u8],
 ) {
+    if mapping.is_rotated() {
+        render_rotated_rgba_inner(src_raw, src_width, mapping, assume_opaque, scratch, out);
+        return;
+    }
+
     let canvas_w = mapping.canvas_w as usize;
     let canvas_h = mapping.canvas_h as usize;
     debug_assert_eq!(out.len(), canvas_w * canvas_h * 4);
@@ -649,6 +656,459 @@ where
     }
 }
 
+/// 回転を伴うアフィン変換（カバー・全体表示・ズーム・パン）を単一パス・サブピクセル補間で描画する。
+/// 縮小率が 0.5 未満のときは 2×2 ボックス縮小ミップでモアレを抑えつつ中心座標を厳密に保つ。
+fn render_rotated_rgba_inner(
+    src_raw: &[u8],
+    src_width: u32,
+    mapping: &SmoothZoomMapping,
+    assume_opaque: bool,
+    scratch: &mut SmoothZoomScratch,
+    out: &mut [u8],
+) {
+    let canvas_w = mapping.canvas_w as usize;
+    let canvas_h = mapping.canvas_h as usize;
+    debug_assert_eq!(out.len(), canvas_w * canvas_h * 4);
+
+    let dst_x0 = mapping.dst_x0 as usize;
+    let dst_x1 = mapping.dst_x1 as usize;
+    let dst_y0 = mapping.dst_y0 as usize;
+    let dst_y1 = mapping.dst_y1 as usize;
+    if dst_x0 >= dst_x1 || dst_y0 >= dst_y1 {
+        out.fill(0);
+        return;
+    }
+
+    let crop_x = mapping.src_crop_x as usize;
+    let crop_y = mapping.src_crop_y as usize;
+    let crop_w = mapping.src_crop_w as usize;
+    let crop_h = mapping.src_crop_h as usize;
+    let src_stride = src_width as usize;
+
+    let is_opaque = assume_opaque
+        || is_active_region_opaque(
+            src_raw,
+            src_stride,
+            crop_y,
+            crop_y + crop_h.saturating_sub(1),
+            crop_x,
+            crop_x + crop_w.saturating_sub(1),
+        );
+
+    #[derive(Clone, Copy)]
+    enum MipSlot {
+        Orig,
+        MipA,
+        MipB,
+    }
+
+    let mut slot = MipSlot::Orig;
+    let mut cur_crop_x = crop_x;
+    let mut cur_crop_y = crop_y;
+    let mut cur_w = crop_w;
+    let mut cur_h = crop_h;
+    let mut cur_stride = src_stride;
+    let mut eff_scale = mapping.scale;
+
+    while eff_scale < 0.5
+        && cur_w >= 4
+        && cur_h >= 4
+        && cur_w.is_multiple_of(2)
+        && cur_h.is_multiple_of(2)
+    {
+        let next_w = cur_w / 2;
+        let next_h = cur_h / 2;
+        let next_len = next_w * next_h * 4;
+        match slot {
+            MipSlot::Orig => {
+                scratch.mip_a.resize(next_len, 0);
+                downsample_box_2x(
+                    src_raw,
+                    cur_stride,
+                    cur_crop_x,
+                    cur_crop_y,
+                    next_w,
+                    next_h,
+                    is_opaque,
+                    &mut scratch.mip_a,
+                );
+                slot = MipSlot::MipA;
+            }
+            MipSlot::MipA => {
+                scratch.mip_b.resize(next_len, 0);
+                downsample_box_2x(
+                    &scratch.mip_a,
+                    cur_stride,
+                    cur_crop_x,
+                    cur_crop_y,
+                    next_w,
+                    next_h,
+                    is_opaque,
+                    &mut scratch.mip_b,
+                );
+                slot = MipSlot::MipB;
+            }
+            MipSlot::MipB => {
+                scratch.mip_a.resize(next_len, 0);
+                downsample_box_2x(
+                    &scratch.mip_b,
+                    cur_stride,
+                    cur_crop_x,
+                    cur_crop_y,
+                    next_w,
+                    next_h,
+                    is_opaque,
+                    &mut scratch.mip_a,
+                );
+                slot = MipSlot::MipA;
+            }
+        }
+        cur_crop_x = 0;
+        cur_crop_y = 0;
+        cur_w = next_w;
+        cur_h = next_h;
+        cur_stride = next_w;
+        eff_scale *= 2.0;
+    }
+
+    let sample_buf: &[u8] = match slot {
+        MipSlot::Orig => src_raw,
+        MipSlot::MipA => &scratch.mip_a,
+        MipSlot::MipB => &scratch.mip_b,
+    };
+
+    let cw_f = f64::from(mapping.canvas_w);
+    let ch_f = f64::from(mapping.canvas_h);
+    let max_rx = (0.5 - mapping.center_x)
+        .abs()
+        .max((cw_f - 0.5 - mapping.center_x).abs());
+    let max_ry = (0.5 - mapping.center_y)
+        .abs()
+        .max((ch_f - 0.5 - mapping.center_y).abs());
+    let max_lx = max_rx * mapping.cos_r.abs() + max_ry * mapping.sin_r.abs();
+    let max_ly = max_rx * mapping.sin_r.abs() + max_ry * mapping.cos_r.abs();
+    let full_opaque_canvas =
+        is_opaque && max_lx <= mapping.half_w - 0.5 && max_ly <= mapping.half_h - 0.5;
+
+    if !full_opaque_canvas {
+        out.fill(0);
+    }
+
+    let params = RotatedSampleParams {
+        buf: sample_buf,
+        stride: cur_stride,
+        crop_x: cur_crop_x,
+        crop_y: cur_crop_y,
+        src_w: cur_w,
+        src_h: cur_h,
+        canvas_w,
+        dst_x0,
+        dst_x1,
+        center_x: mapping.center_x,
+        center_y: mapping.center_y,
+        cos_r: mapping.cos_r,
+        sin_r: mapping.sin_r,
+        inv_scale: 1.0 / eff_scale,
+        half_w: mapping.half_w,
+        half_h: mapping.half_h,
+        is_opaque,
+        full_opaque_canvas,
+    };
+
+    let active_rows = dst_y1 - dst_y0;
+    let workers = worker_thread_count(active_rows);
+    let row_bytes = canvas_w * 4;
+    let out_active = &mut out[(dst_y0 * row_bytes)..(dst_y1 * row_bytes)];
+
+    if workers <= 1 {
+        render_rotated_rows(&params, dst_y0, out_active);
+    } else {
+        let chunk_rows = active_rows.div_ceil(workers);
+        thread::scope(|scope| {
+            for (chunk_idx, out_chunk) in out_active.chunks_mut(chunk_rows * row_bytes).enumerate()
+            {
+                let y_start = dst_y0 + chunk_idx * chunk_rows;
+                scope.spawn(move || {
+                    render_rotated_rows(&params, y_start, out_chunk);
+                });
+            }
+        });
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RotatedSampleParams<'a> {
+    buf: &'a [u8],
+    stride: usize,
+    crop_x: usize,
+    crop_y: usize,
+    src_w: usize,
+    src_h: usize,
+    canvas_w: usize,
+    dst_x0: usize,
+    dst_x1: usize,
+    center_x: f64,
+    center_y: f64,
+    cos_r: f64,
+    sin_r: f64,
+    inv_scale: f64,
+    half_w: f64,
+    half_h: f64,
+    is_opaque: bool,
+    full_opaque_canvas: bool,
+}
+
+fn render_rotated_rows(params: &RotatedSampleParams<'_>, dy_start: usize, out_rows: &mut [u8]) {
+    let row_bytes = params.canvas_w * 4;
+    let num_rows = out_rows.len() / row_bytes;
+    let src_row_bytes = params.stride * 4;
+    let max_x = params.src_w.saturating_sub(1);
+    let max_y = params.src_h.saturating_sub(1);
+    let max_x_f = max_x as f64;
+    let max_y_f = max_y as f64;
+    let half_src_x = (params.src_w as f64) * 0.5 - 0.5;
+    let half_src_y = (params.src_h as f64) * 0.5 - 0.5;
+    let d_fx = params.cos_r * params.inv_scale;
+    let d_fy = -params.sin_r * params.inv_scale;
+    let x_start_rel = (params.dst_x0 as f64 + 0.5) - params.center_x;
+
+    if params.full_opaque_canvas {
+        for local_row in 0..num_rows {
+            let dy = dy_start + local_row;
+            let ry = (dy as f64 + 0.5) - params.center_y;
+            let lx0 = x_start_rel * params.cos_r + ry * params.sin_r;
+            let ly0 = -x_start_rel * params.sin_r + ry * params.cos_r;
+            let mut fx = half_src_x + lx0 * params.inv_scale;
+            let mut fy = half_src_y + ly0 * params.inv_scale;
+
+            let out_row = &mut out_rows[(local_row * row_bytes)..((local_row + 1) * row_bytes)];
+            let mut d_off = params.dst_x0 * 4;
+            for _ in params.dst_x0..params.dst_x1 {
+                let cfx = fx.clamp(0.0, max_x_f);
+                let cfy = fy.clamp(0.0, max_y_f);
+                let x0 = cfx as usize;
+                let y0 = cfy as usize;
+                let x1 = (x0 + 1).min(max_x);
+                let y1 = (y0 + 1).min(max_y);
+                let tx = (cfx - x0 as f64) as f32;
+                let ty = (cfy - y0 as f64) as f32;
+                let itx = 1.0 - tx;
+                let ity = 1.0 - ty;
+                let w00 = itx * ity;
+                let w10 = tx * ity;
+                let w01 = itx * ty;
+                let w11 = tx * ty;
+
+                let r0 = (params.crop_y + y0) * src_row_bytes;
+                let r1 = (params.crop_y + y1) * src_row_bytes;
+                let cx0 = (params.crop_x + x0) * 4;
+                let cx1 = (params.crop_x + x1) * 4;
+                let p00 = r0 + cx0;
+                let p10 = r0 + cx1;
+                let p01 = r1 + cx0;
+                let p11 = r1 + cx1;
+
+                let r = (params.buf[p00] as f32) * w00
+                    + (params.buf[p10] as f32) * w10
+                    + (params.buf[p01] as f32) * w01
+                    + (params.buf[p11] as f32) * w11;
+                let g = (params.buf[p00 + 1] as f32) * w00
+                    + (params.buf[p10 + 1] as f32) * w10
+                    + (params.buf[p01 + 1] as f32) * w01
+                    + (params.buf[p11 + 1] as f32) * w11;
+                let b = (params.buf[p00 + 2] as f32) * w00
+                    + (params.buf[p10 + 2] as f32) * w10
+                    + (params.buf[p01 + 2] as f32) * w01
+                    + (params.buf[p11 + 2] as f32) * w11;
+
+                out_row[d_off] = fast_clamp_u8(r);
+                out_row[d_off + 1] = fast_clamp_u8(g);
+                out_row[d_off + 2] = fast_clamp_u8(b);
+                out_row[d_off + 3] = 255;
+
+                fx += d_fx;
+                fy += d_fy;
+                d_off += 4;
+            }
+        }
+        return;
+    }
+
+    for local_row in 0..num_rows {
+        let dy = dy_start + local_row;
+        let ry = (dy as f64 + 0.5) - params.center_y;
+        let mut lx = x_start_rel * params.cos_r + ry * params.sin_r;
+        let mut ly = -x_start_rel * params.sin_r + ry * params.cos_r;
+
+        let out_row = &mut out_rows[(local_row * row_bytes)..((local_row + 1) * row_bytes)];
+        let mut d_off = params.dst_x0 * 4;
+        for _ in params.dst_x0..params.dst_x1 {
+            let cov_x = (params.half_w - lx.abs() + 0.5).clamp(0.0, 1.0);
+            if cov_x > 0.0 {
+                let cov_y = (params.half_h - ly.abs() + 0.5).clamp(0.0, 1.0);
+                if cov_y > 0.0 {
+                    let cov = (cov_x * cov_y) as f32;
+                    let cfx = (half_src_x + lx * params.inv_scale).clamp(0.0, max_x_f);
+                    let cfy = (half_src_y + ly * params.inv_scale).clamp(0.0, max_y_f);
+                    let x0 = cfx as usize;
+                    let y0 = cfy as usize;
+                    let x1 = (x0 + 1).min(max_x);
+                    let y1 = (y0 + 1).min(max_y);
+                    let tx = (cfx - x0 as f64) as f32;
+                    let ty = (cfy - y0 as f64) as f32;
+                    let itx = 1.0 - tx;
+                    let ity = 1.0 - ty;
+                    let w00 = itx * ity;
+                    let w10 = tx * ity;
+                    let w01 = itx * ty;
+                    let w11 = tx * ty;
+
+                    let r0 = (params.crop_y + y0) * src_row_bytes;
+                    let r1 = (params.crop_y + y1) * src_row_bytes;
+                    let cx0 = (params.crop_x + x0) * 4;
+                    let cx1 = (params.crop_x + x1) * 4;
+                    let p00 = r0 + cx0;
+                    let p10 = r0 + cx1;
+                    let p01 = r1 + cx0;
+                    let p11 = r1 + cx1;
+
+                    if params.is_opaque {
+                        let r = (params.buf[p00] as f32) * w00
+                            + (params.buf[p10] as f32) * w10
+                            + (params.buf[p01] as f32) * w01
+                            + (params.buf[p11] as f32) * w11;
+                        let g = (params.buf[p00 + 1] as f32) * w00
+                            + (params.buf[p10 + 1] as f32) * w10
+                            + (params.buf[p01 + 1] as f32) * w01
+                            + (params.buf[p11 + 1] as f32) * w11;
+                        let b = (params.buf[p00 + 2] as f32) * w00
+                            + (params.buf[p10 + 2] as f32) * w10
+                            + (params.buf[p01 + 2] as f32) * w01
+                            + (params.buf[p11 + 2] as f32) * w11;
+                        out_row[d_off] = fast_clamp_u8(r);
+                        out_row[d_off + 1] = fast_clamp_u8(g);
+                        out_row[d_off + 2] = fast_clamp_u8(b);
+                        out_row[d_off + 3] = fast_clamp_u8(255.0 * cov);
+                    } else {
+                        let a00 = (params.buf[p00 + 3] as f32) * w00;
+                        let a10 = (params.buf[p10 + 3] as f32) * w10;
+                        let a01 = (params.buf[p01 + 3] as f32) * w01;
+                        let a11 = (params.buf[p11 + 3] as f32) * w11;
+                        let a_sum = a00 + a10 + a01 + a11;
+                        if a_sum > 1e-4 {
+                            let inv_a = 1.0 / a_sum;
+                            let r = ((params.buf[p00] as f32) * a00
+                                + (params.buf[p10] as f32) * a10
+                                + (params.buf[p01] as f32) * a01
+                                + (params.buf[p11] as f32) * a11)
+                                * inv_a;
+                            let g = ((params.buf[p00 + 1] as f32) * a00
+                                + (params.buf[p10 + 1] as f32) * a10
+                                + (params.buf[p01 + 1] as f32) * a01
+                                + (params.buf[p11 + 1] as f32) * a11)
+                                * inv_a;
+                            let b = ((params.buf[p00 + 2] as f32) * a00
+                                + (params.buf[p10 + 2] as f32) * a10
+                                + (params.buf[p01 + 2] as f32) * a01
+                                + (params.buf[p11 + 2] as f32) * a11)
+                                * inv_a;
+                            out_row[d_off] = fast_clamp_u8(r);
+                            out_row[d_off + 1] = fast_clamp_u8(g);
+                            out_row[d_off + 2] = fast_clamp_u8(b);
+                            out_row[d_off + 3] = fast_clamp_u8(a_sum * cov);
+                        }
+                    }
+                }
+            }
+            lx += params.cos_r;
+            ly -= params.sin_r;
+            d_off += 4;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn downsample_box_2x(
+    src: &[u8],
+    src_stride: usize,
+    crop_x: usize,
+    crop_y: usize,
+    dst_w: usize,
+    dst_h: usize,
+    is_opaque: bool,
+    dst: &mut [u8],
+) {
+    let src_row_bytes = src_stride * 4;
+    let dst_row_bytes = dst_w * 4;
+    for y in 0..dst_h {
+        let r0 = (crop_y + y * 2) * src_row_bytes;
+        let r1 = r0 + src_row_bytes;
+        let d_row = y * dst_row_bytes;
+        for x in 0..dst_w {
+            let cx = (crop_x + x * 2) * 4;
+            let p00 = r0 + cx;
+            let p10 = p00 + 4;
+            let p01 = r1 + cx;
+            let p11 = p01 + 4;
+            let d = d_row + x * 4;
+            if is_opaque {
+                dst[d] = ((u16::from(src[p00])
+                    + u16::from(src[p10])
+                    + u16::from(src[p01])
+                    + u16::from(src[p11])
+                    + 2)
+                    / 4) as u8;
+                dst[d + 1] = ((u16::from(src[p00 + 1])
+                    + u16::from(src[p10 + 1])
+                    + u16::from(src[p01 + 1])
+                    + u16::from(src[p11 + 1])
+                    + 2)
+                    / 4) as u8;
+                dst[d + 2] = ((u16::from(src[p00 + 2])
+                    + u16::from(src[p10 + 2])
+                    + u16::from(src[p01 + 2])
+                    + u16::from(src[p11 + 2])
+                    + 2)
+                    / 4) as u8;
+                dst[d + 3] = 255;
+            } else {
+                let a00 = u32::from(src[p00 + 3]);
+                let a10 = u32::from(src[p10 + 3]);
+                let a01 = u32::from(src[p01 + 3]);
+                let a11 = u32::from(src[p11 + 3]);
+                let a_sum = a00 + a10 + a01 + a11;
+                if a_sum == 0 {
+                    dst[d] = 0;
+                    dst[d + 1] = 0;
+                    dst[d + 2] = 0;
+                    dst[d + 3] = 0;
+                } else {
+                    let half = a_sum / 2;
+                    dst[d] = ((u32::from(src[p00]) * a00
+                        + u32::from(src[p10]) * a10
+                        + u32::from(src[p01]) * a01
+                        + u32::from(src[p11]) * a11
+                        + half)
+                        / a_sum) as u8;
+                    dst[d + 1] = ((u32::from(src[p00 + 1]) * a00
+                        + u32::from(src[p10 + 1]) * a10
+                        + u32::from(src[p01 + 1]) * a01
+                        + u32::from(src[p11 + 1]) * a11
+                        + half)
+                        / a_sum) as u8;
+                    dst[d + 2] = ((u32::from(src[p00 + 2]) * a00
+                        + u32::from(src[p10 + 2]) * a10
+                        + u32::from(src[p01 + 2]) * a01
+                        + u32::from(src[p11 + 2]) * a11
+                        + half)
+                        / a_sum) as u8;
+                    dst[d + 3] = ((a_sum + 2) / 4) as u8;
+                }
+            }
+        }
+    }
+}
+
 #[inline]
 fn lanczos3(x: f64) -> f64 {
     let ax = x.abs();
@@ -891,6 +1351,7 @@ fn feed_layer_to_fifo(
     let mut writer = BufWriter::with_capacity(out_frame_bytes.min(4 * 1024 * 1024), fifo_file);
 
     let mut has_video_frame = false;
+    let mut last_still_tr: Option<ClipTransform> = None;
 
     let stream_result = (|| -> Result<(), String> {
         for frame_idx in 0..frame_count {
@@ -902,30 +1363,33 @@ fn feed_layer_to_fifo(
             let tr = resolve_smooth_zoom_transform(&layer.keyframes, &layer.transform, local_ms);
 
             if let Some((ref img, opaque)) = still_img {
-                let mapping = SmoothZoomMapping::compute(
-                    img.width(),
-                    img.height(),
-                    canvas_w,
-                    canvas_h,
-                    layer.fit_mode,
-                    &tr,
-                );
-                if opaque {
-                    render_smooth_zoom_opaque_rgba_into(
-                        img.as_raw(),
+                if last_still_tr.as_ref() != Some(&tr) {
+                    let mapping = SmoothZoomMapping::compute(
                         img.width(),
-                        &mapping,
-                        &mut scratch,
-                        &mut out_buf,
+                        img.height(),
+                        canvas_w,
+                        canvas_h,
+                        layer.fit_mode,
+                        &tr,
                     );
-                } else {
-                    render_smooth_zoom_rgba_into(
-                        img.as_raw(),
-                        img.width(),
-                        &mapping,
-                        &mut scratch,
-                        &mut out_buf,
-                    );
+                    if opaque {
+                        render_smooth_zoom_opaque_rgba_into(
+                            img.as_raw(),
+                            img.width(),
+                            &mapping,
+                            &mut scratch,
+                            &mut out_buf,
+                        );
+                    } else {
+                        render_smooth_zoom_rgba_into(
+                            img.as_raw(),
+                            img.width(),
+                            &mapping,
+                            &mut scratch,
+                            &mut out_buf,
+                        );
+                    }
+                    last_still_tr = Some(tr);
                 }
             } else if let Some((ref mut child, src_w, src_h, ref mut raw_buf)) = video_decoder {
                 let stdout = child

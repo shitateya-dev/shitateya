@@ -5,16 +5,21 @@
 //! プレビューと書き出しの構図・外枠を一致させる。
 
 use super::{
-    ClipFitMode, ClipTransform, EasingKind, EffectKind, EffectSpec, KeyframeProperty, KeyframeSpec,
-    SpeedRampSpec, StyledTransitionSpec, TransitionKind, TransitionSpec, TransitionStyle,
+    fit_target_box, ClipFitMode, ClipTransform, EasingKind, EffectKind, EffectSpec,
+    KeyframeProperty, KeyframeSpec, SpeedRampSpec, StyledTransitionSpec, TransitionKind,
+    TransitionSpec, TransitionStyle,
 };
 
-/// クリップがサブピクセル高精度ズーム（単一パス Lanczos3 補間）の対象かを判定する。
+/// クリップが単一パス・サブピクセル補間（ズームおよび回転の統一レンダラ）の対象かを判定する。
+///
+/// 対象:
+/// - ズームのキーフレームが 2 点以上あるクリップ（静的／動的回転の併用を含む）
+/// - 回転のキーフレームが 2 点以上あるクリップ、または 0.05 度超の静的回転を持つクリップ
 ///
 /// 対象外:
-/// - ズームキーフレームが 2 点未満（静的クリップは従来の経路を保ち、変更前後で画素不変にする）
-/// - パン・回転・クロップのアニメーション併用（重ね合わせ位置や動的マスクを FFmpeg 側で扱うため）
-/// - 0.05 度超の静的回転・枠線／ドロップシャドウ（クリップ外枠基準の装飾を保つため）
+/// - 回転なし・ズームアニメーションなしの静的クリップ（従来の経路を保ち、変更前後で画素不変にする）
+/// - パン・クロップのアニメーション併用（重ね合わせ位置や動的マスクを FFmpeg 側で扱うため）
+/// - 枠線／ドロップシャドウ（クリップ外枠基準の装飾を保つため）
 /// - スピードランプ・スライド・回転／ホイップ系スタイル遷移
 pub fn is_smooth_zoom_eligible(
     keyframes: &[KeyframeSpec],
@@ -24,14 +29,20 @@ pub fn is_smooth_zoom_eligible(
     styled_transition_in: Option<&StyledTransitionSpec>,
     speed_ramp: Option<&SpeedRampSpec>,
 ) -> bool {
-    if count_property_keyframes(keyframes, KeyframeProperty::Zoom) < 2 {
+    let has_zoom_animation = count_property_keyframes(keyframes, KeyframeProperty::Zoom) >= 2;
+    let has_rotation_animation =
+        count_property_keyframes(keyframes, KeyframeProperty::Rotation) >= 2;
+    let static_rotation = evaluate_keyframes_at_ms_f64(keyframes, KeyframeProperty::Rotation, 0.0)
+        .unwrap_or(transform.rotation_deg);
+    let has_static_rotation = static_rotation.abs() > 0.05;
+
+    if !has_zoom_animation && !has_rotation_animation && !has_static_rotation {
         return false;
     }
 
     let animated_geom = [
         KeyframeProperty::PanX,
         KeyframeProperty::PanY,
-        KeyframeProperty::Rotation,
         KeyframeProperty::CropX,
         KeyframeProperty::CropY,
         KeyframeProperty::CropWidth,
@@ -40,12 +51,6 @@ pub fn is_smooth_zoom_eligible(
     .into_iter()
     .any(|prop| count_property_keyframes(keyframes, prop) >= 2);
     if animated_geom {
-        return false;
-    }
-
-    let static_rotation = evaluate_keyframes_at_ms_f64(keyframes, KeyframeProperty::Rotation, 0.0)
-        .unwrap_or(transform.rotation_deg);
-    if static_rotation.abs() > 0.05 {
         return false;
     }
 
@@ -203,6 +208,11 @@ pub struct SmoothZoomMapping {
     pub scale: f64,
     pub center_x: f64,
     pub center_y: f64,
+    pub rotation_deg: f64,
+    pub cos_r: f64,
+    pub sin_r: f64,
+    pub half_w: f64,
+    pub half_h: f64,
     pub box_left: f64,
     pub box_top: f64,
     pub box_right: f64,
@@ -248,27 +258,61 @@ impl SmoothZoomMapping {
         let sw = f64::from(src_crop_w.max(1));
         let sh = f64::from(src_crop_h.max(1));
         let zoom = transform.zoom.clamp(0.1, 10.0);
-
-        let scale_x = cw / sw;
-        let scale_y = ch / sh;
-        let base_scale = match fit_mode {
-            ClipFitMode::Cover => scale_x.max(scale_y),
-            ClipFitMode::Contain => scale_x.min(scale_y),
+        let rotation_deg = transform.rotation_deg;
+        let is_rotated = rotation_deg.abs() > 1e-4;
+        let (cos_r, sin_r) = if is_rotated {
+            let rad = rotation_deg.to_radians();
+            (rad.cos(), rad.sin())
+        } else {
+            (1.0, 0.0)
         };
-        let scale = (base_scale * zoom).clamp(1e-4, 64.0);
+
+        let (scale, half_w, half_h) = if !is_rotated {
+            let scale_x = cw / sw;
+            let scale_y = ch / sh;
+            let base_scale = match fit_mode {
+                ClipFitMode::Cover => scale_x.max(scale_y),
+                ClipFitMode::Contain => scale_x.min(scale_y),
+            };
+            let scale = (base_scale * zoom).clamp(1e-4, 64.0);
+            let (hw, hh) = match fit_mode {
+                ClipFitMode::Cover => (cw * zoom * 0.5, ch * zoom * 0.5),
+                ClipFitMode::Contain => (sw * scale * 0.5, sh * scale * 0.5),
+            };
+            (scale, hw, hh)
+        } else {
+            let (target_box_w, target_box_h) =
+                fit_target_box(fit_mode, canvas_w, canvas_h, zoom, rotation_deg);
+            let scale_x = target_box_w / sw;
+            let scale_y = target_box_h / sh;
+            let scale = match fit_mode {
+                ClipFitMode::Cover => scale_x.max(scale_y),
+                ClipFitMode::Contain => scale_x.min(scale_y),
+            }
+            .clamp(1e-4, 64.0);
+            let (hw, hh) = match fit_mode {
+                ClipFitMode::Cover => (target_box_w * 0.5, target_box_h * 0.5),
+                ClipFitMode::Contain => (sw * scale * 0.5, sh * scale * 0.5),
+            };
+            (scale, hw, hh)
+        };
 
         let center_x = cw * (0.5 + transform.pan_x);
         let center_y = ch * (0.5 + transform.pan_y);
 
-        let (half_w, half_h) = match fit_mode {
-            ClipFitMode::Cover => (cw * zoom * 0.5, ch * zoom * 0.5),
-            ClipFitMode::Contain => (sw * scale * 0.5, sh * scale * 0.5),
+        let (bound_half_w, bound_half_h) = if is_rotated {
+            (
+                half_w * cos_r.abs() + half_h * sin_r.abs(),
+                half_w * sin_r.abs() + half_h * cos_r.abs(),
+            )
+        } else {
+            (half_w, half_h)
         };
 
-        let box_left = center_x - half_w;
-        let box_right = center_x + half_w;
-        let box_top = center_y - half_h;
-        let box_bottom = center_y + half_h;
+        let box_left = center_x - bound_half_w;
+        let box_right = center_x + bound_half_w;
+        let box_top = center_y - bound_half_h;
+        let box_bottom = center_y + bound_half_h;
 
         let dst_x0 = (box_left.floor() as i64).clamp(0, i64::from(canvas_w)) as u32;
         let dst_x1 = (box_right.ceil() as i64).clamp(i64::from(dst_x0), i64::from(canvas_w)) as u32;
@@ -286,6 +330,11 @@ impl SmoothZoomMapping {
             scale,
             center_x,
             center_y,
+            rotation_deg,
+            cos_r,
+            sin_r,
+            half_w,
+            half_h,
             box_left,
             box_top,
             box_right,
@@ -295,6 +344,11 @@ impl SmoothZoomMapping {
             dst_x1,
             dst_y1,
         }
+    }
+
+    #[inline]
+    pub fn is_rotated(&self) -> bool {
+        self.rotation_deg.abs() > 1e-4
     }
 
     /// 出力キャンバスの端座標 `dst_edge_x`（画素 `dx` の中心は `dx + 0.5`）を

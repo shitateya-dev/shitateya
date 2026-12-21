@@ -450,16 +450,18 @@ fn apply_crop_and_scale(
 
     match layer.fit_mode {
         ClipFitMode::Cover => {
-            let scale = scale_x.max(scale_y).clamp(0.01, 8.0);
-            let dst_w = ((f64::from(cw) * scale).round().max(1.0) as u32).min(canvas_w * 4);
-            let dst_h = ((f64::from(ch) * scale).round().max(1.0) as u32).min(canvas_h * 4);
+            let max_dim = f64::from(canvas_w.max(canvas_h).saturating_mul(4));
+            let max_scale = (max_dim / f64::from(cw.max(1))).min(max_dim / f64::from(ch.max(1)));
+            let scale = scale_x.max(scale_y).clamp(0.01, max_scale.min(8.0));
+            let dst_w = (f64::from(cw) * scale).ceil().max(1.0) as u32;
+            let dst_h = (f64::from(ch) * scale).ceil().max(1.0) as u32;
             let resized = if dst_w == cw && dst_h == ch {
                 cropped
             } else {
                 imageops::resize(&cropped, dst_w, dst_h, FilterType::Triangle)
             };
-            let crop_w = (target_box_w.round().max(1.0) as u32).min(resized.width());
-            let crop_h = (target_box_h.round().max(1.0) as u32).min(resized.height());
+            let crop_w = (target_box_w.ceil().max(1.0) as u32).min(resized.width());
+            let crop_h = (target_box_h.ceil().max(1.0) as u32).min(resized.height());
             let crop_x = resized.width().saturating_sub(crop_w) / 2;
             let crop_y = resized.height().saturating_sub(crop_h) / 2;
             imageops::crop_imm(&resized, crop_x, crop_y, crop_w, crop_h).to_image()
@@ -729,9 +731,9 @@ fn composite_layer_with_opacity(
         let max_y = ((center_y + bound_r).ceil() as i64).clamp(0, i64::from(ch)) as u32;
 
         for dy in min_y..max_y {
-            let rel_y = f64::from(dy) - center_y;
+            let rel_y = f64::from(dy) + 0.5 - center_y;
             for dx in min_x..max_x {
-                let rel_x = f64::from(dx) - center_x;
+                let rel_x = f64::from(dx) + 0.5 - center_x;
                 let src_x = rel_x * cos_r + rel_y * sin_r + half_sw;
                 let src_y = -rel_x * sin_r + rel_y * cos_r + half_sh;
                 if src_x >= 0.0 && src_x < f64::from(sw) && src_y >= 0.0 && src_y < f64::from(sh) {
