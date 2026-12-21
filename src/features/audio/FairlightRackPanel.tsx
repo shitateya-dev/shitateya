@@ -39,7 +39,6 @@ import {
 } from "./audio3dIpcBridge";
 import {
   type AutomationKeyframe,
-  applyFairlightPreset,
   clampFinite,
   createDefaultEqBands,
   createDefaultFairlightChain,
@@ -47,9 +46,7 @@ import {
   EQ_FILTER_TYPE_OPTIONS,
   type EqBandConfig,
   type EqFilterType,
-  FAIRLIGHT_PRESETS,
   type FairlightAudioChain,
-  type FairlightPresetId,
   MAX_EQ_FREQ_HZ,
   MAX_EQ_GAIN_DB,
   MAX_EQ_Q,
@@ -105,6 +102,7 @@ import {
   DEFAULT_LOUDNESS_STANDARD_ID,
   type FairlightMasteringPresetId,
   getLoudnessStandard,
+  getMasteringPreset,
   type LoudnessAnalysisResult,
   type LoudnessStandardId,
   type MasteringAbCompareMode,
@@ -453,7 +451,7 @@ function ModuleHeader({
 export function FairlightRackPanel({
   chain: controlledChain,
   onChange: controlledOnChange,
-  targetLabel = "Master Audio Bus",
+  targetLabel = "マスターバス",
   targetOptions,
   selectedTargetId,
   onSelectTargetId,
@@ -511,7 +509,6 @@ export function FairlightRackPanel({
   const [automationLane, setAutomationLane] = useState<AutomationPreviewLane>("volume");
   const [previewSourceId, setPreviewSourceId] = useState<FairlightPreviewSourceId>("vocal_formant");
   const [isPreviewPlaying, setIsPreviewPlaying] = useState<boolean>(false);
-  const [abBypass, setAbBypass] = useState<boolean>(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [liveSpectrumBars, setLiveSpectrumBars] = useState<readonly FairlightSpectrumBar[]>(
     initialSpectrumBars ?? [],
@@ -644,7 +641,6 @@ export function FairlightRackPanel({
         context: injectedContext ?? undefined,
         initialChain: chain,
       });
-      engine.setAbBypass(abBypass);
       audioEngineRef.current = engine;
       return engine;
     } catch {
@@ -653,13 +649,12 @@ export function FairlightRackPanel({
     }
   };
 
-  // Sync live Web Audio DSP graph whenever chain parameters or A/B bypass change
+  // Sync live Web Audio DSP graph whenever chain parameters change
   useEffect(() => {
     const engine = audioEngineRef.current;
     if (!engine) return;
-    engine.setAbBypass(abBypass);
     engine.applyChain(chain);
-  }, [abBypass, chain]);
+  }, [chain]);
 
   // Poll AnalyserNode FFT spectrum and Peak/RMS meter while preview playback is active
   useEffect(() => {
@@ -725,7 +720,6 @@ export function FairlightRackPanel({
     setPreviewError(null);
     const engine = ensureAudioEngine();
     if (!engine) return;
-    engine.setAbBypass(abBypass);
     engine.applyChain(chain);
     setIsPreviewPlaying(true);
     void engine.startPreview(previewSourceId).catch(() => {
@@ -739,10 +733,6 @@ export function FairlightRackPanel({
     if (isPreviewPlaying && audioEngineRef.current) {
       void audioEngineRef.current.setPreviewSource(sourceId);
     }
-  };
-
-  const handleToggleAbBypass = () => {
-    setAbBypass((prev) => !prev);
   };
 
   const handleSelectLoudnessStandard = (nextStandard: LoudnessStandardId) => {
@@ -1213,11 +1203,11 @@ export function FairlightRackPanel({
     commitChain(updateEqBandInChain(chain, idx, { q: nextQ }));
   };
 
-  const handleApplyPreset = (presetId: FairlightPresetId) => {
-    commitChain(applyFairlightPreset(presetId));
-  };
-
   const handleResetAll = () => {
+    setInternalMasteringPresetId(null);
+    setInternalMasteringAb(createInitialMasteringAbState());
+    setInternalLastNormalizeDeltaDb(null);
+    setInternalLastNormalizeCeilingLimited(false);
     commitChain(resetFairlightChain());
     setSelectedBandIndex(3);
   };
@@ -1271,7 +1261,7 @@ export function FairlightRackPanel({
       data-testid="fairlight-rack-panel"
       data-active-view={activeView}
       data-chain-bypassed={chainBypassed ? "true" : "false"}
-      data-active-preset={chain.activePresetId ?? ""}
+      data-active-preset={chain.activePresetId ?? activeMasteringPresetId ?? ""}
       className={`flex min-h-0 flex-col overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] ${
         compact ? "text-[11px]" : "text-[12px]"
       } ${className}`}
@@ -1350,7 +1340,7 @@ export function FairlightRackPanel({
                 data-testid="fairlight-bypass-badge"
                 className="shrink-0 rounded-[2px] bg-[var(--status-warn)]/20 px-1.5 py-0.5 text-[9px] font-semibold text-[var(--status-warn)]"
               >
-                BYPASS
+                バイパス中
               </span>
             )}
           </div>
@@ -1486,7 +1476,7 @@ export function FairlightRackPanel({
           </div>
         </header>
 
-        {/* Row 2: Unified Preview Transport + DSP Presets + Rack Section Switcher */}
+        {/* Row 2: Unified Preview Transport + Active Mastering Status + Rack Section Switcher */}
         <div
           data-testid="fairlight-header-row-2"
           className="flex min-h-[32px] items-center justify-between gap-2 bg-[#14161a] px-2.5 py-1"
@@ -1495,7 +1485,7 @@ export function FairlightRackPanel({
           <div
             data-testid="fairlight-preview-bar"
             data-preview-playing={isPreviewPlaying ? "true" : "false"}
-            data-ab-bypass={abBypass ? "true" : "false"}
+            data-ab-bypass={effectiveMasteringAbMode === "original" ? "true" : "false"}
             className="flex shrink-0 items-center gap-1"
           >
             <button
@@ -1549,22 +1539,6 @@ export function FairlightRackPanel({
               })}
             </fieldset>
 
-            <button
-              type="button"
-              data-testid="fairlight-ab-bypass-toggle"
-              aria-label="A/B バイパス聴き比べ切替"
-              aria-pressed={abBypass}
-              title={abBypass ? "原音バイパス中（クリックで DSP へ戻す）" : "A/B 聴き比べ切替"}
-              onClick={handleToggleAbBypass}
-              className={`flex h-[20px] items-center whitespace-nowrap rounded-[2px] px-1.5 text-[9.5px] font-semibold transition-colors ${
-                abBypass
-                  ? "bg-[var(--status-warn)] text-[#141518]"
-                  : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <span>{abBypass ? "B:原音" : "A/B"}</span>
-            </button>
-
             <div
               data-testid="fairlight-preview-status"
               className="flex h-[20px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[#101216] px-1.5 font-timecode text-[9px] text-[var(--text-secondary)]"
@@ -1581,41 +1555,21 @@ export function FairlightRackPanel({
                   PK {formatSignedDb(liveMeter.peakDb)} · RMS {formatSignedDb(liveMeter.rmsDb)}
                 </span>
               ) : (
-                <span>{abBypass ? "原音待機" : "FFT待機"}</span>
+                <span>{effectiveMasteringAbMode === "original" ? "原音(B)待機" : "FFT待機"}</span>
               )}
             </div>
           </div>
 
           {activeView === "dsp" && (
-            <>
-              <span aria-hidden="true" className="h-4 w-[1px] shrink-0 bg-[var(--border-subtle)]" />
-
-              {/* Compact Presets Strip */}
-              <fieldset
-                className="m-0 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto border-0 p-0"
-                aria-label="オーディオ DSP プリセット"
-              >
-                {FAIRLIGHT_PRESETS.map((preset) => {
-                  const active = chain.activePresetId === preset.id;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      data-fairlight-preset={preset.id}
-                      aria-pressed={active}
-                      title={`${preset.labelJa}: ${preset.description}`}
-                      onClick={() => handleApplyPreset(preset.id)}
-                      className={`h-[20px] shrink-0 whitespace-nowrap rounded-[2px] px-1.5 text-[9.5px] font-medium transition-colors ${
-                        active
-                          ? "bg-[var(--accent-focus)] font-semibold text-[#0d0f14]"
-                          : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                      }`}
-                    >
-                      {preset.name}
-                    </button>
-                  );
-                })}
-              </fieldset>
+            <div className="flex min-w-0 items-center gap-2">
+              {activeMasteringPresetId && (
+                <span
+                  data-testid="fairlight-header-active-preset"
+                  className="hidden truncate rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)] md:inline"
+                >
+                  適用中: {getMasteringPreset(activeMasteringPresetId).labelJa}
+                </span>
+              )}
 
               {/* Compact Rack Section Tabs */}
               <div
@@ -1644,7 +1598,7 @@ export function FairlightRackPanel({
                   );
                 })}
               </div>
-            </>
+            </div>
           )}
         </div>
       </div>
@@ -1714,9 +1668,9 @@ export function FairlightRackPanel({
                 </span>
                 <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)]">
                   {resolvedIpcBridge.mode === "tauri"
-                    ? "Desktop IPC 接続済"
+                    ? "デスクトップ連携済"
                     : resolvedIpcBridge.mode === "mock"
-                      ? "IPC 接続済"
+                      ? "連携済"
                       : "デスクトップ版専用"}
                 </span>
               </div>
@@ -1858,6 +1812,7 @@ export function FairlightRackPanel({
 
           {/* Main Scrollable Rack Container */}
           <div
+            data-testid="fairlight-dsp-view"
             className={`flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-2.5 ${
               chainBypassed ? "opacity-65" : ""
             }`}
@@ -1893,13 +1848,13 @@ export function FairlightRackPanel({
             {showEq && (
               <div
                 data-testid="fairlight-eq-rack"
-                className="overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#191b1f]"
+                className="shrink-0 overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#191b1f]"
               >
                 <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1">
                   <div className="flex items-center gap-1.5">
                     <Sliders className="h-3 w-3 text-[var(--accent-focus)]" />
                     <span className="text-[10px] font-semibold tracking-[0.04em] text-[var(--text-primary)]">
-                      6-BAND PARAMETRIC EQ
+                      6バンド パラメトリックEQ
                     </span>
                     <span className="text-[9px] text-[var(--text-muted)]">
                       ドラッグ: 周波数/ゲイン · ホイール: Q値
@@ -2240,7 +2195,7 @@ export function FairlightRackPanel({
                                 : "bg-[#101216] text-[var(--text-muted)]"
                             }`}
                           >
-                            {band.enabled ? "ON" : "BYP"}
+                            {band.enabled ? "ON" : "OFF"}
                           </button>
                         </div>
                         <button
@@ -2267,7 +2222,7 @@ export function FairlightRackPanel({
                   <div className="flex flex-col justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5">
                     <div className="flex items-center justify-between text-[10px]">
                       <span className="font-semibold" style={{ color: selectedBand.colorHex }}>
-                        Band {selectedBand.index + 1} ({selectedBand.label})
+                        バンド {selectedBand.index + 1}（{selectedBand.label}）
                       </span>
                       <span className="text-[9px] text-[var(--text-muted)]">フィルタ種別</span>
                     </div>
@@ -2299,7 +2254,7 @@ export function FairlightRackPanel({
 
                   <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1">
                     <PrecisionSlider
-                      label="周波数 (Freq)"
+                      label="周波数"
                       value={selectedBand.frequencyHz}
                       min={MIN_EQ_FREQ_HZ}
                       max={MAX_EQ_FREQ_HZ}
@@ -2316,7 +2271,7 @@ export function FairlightRackPanel({
 
                   <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1">
                     <PrecisionSlider
-                      label="ゲイン (Gain)"
+                      label="ゲイン"
                       value={selectedBand.gainDb}
                       min={MIN_EQ_GAIN_DB}
                       max={MAX_EQ_GAIN_DB}
@@ -2337,7 +2292,7 @@ export function FairlightRackPanel({
 
                   <div className="flex flex-col gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1">
                     <PrecisionSlider
-                      label="Q 値 (帯域幅)"
+                      label="Q値（帯域幅）"
                       value={selectedBand.q}
                       min={MIN_EQ_Q}
                       max={MAX_EQ_Q}
@@ -2377,12 +2332,12 @@ export function FairlightRackPanel({
             {showDynamics && (
               <div
                 data-testid="fairlight-dynamics-rack"
-                className="grid grid-cols-1 gap-2 lg:grid-cols-12"
+                className="grid shrink-0 grid-cols-1 gap-2 lg:grid-cols-12"
               >
                 {/* Compressor Module */}
                 <div className="overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#191b1f] lg:col-span-7">
                   <ModuleHeader
-                    title="COMPRESSOR"
+                    title="コンプレッサー"
                     subtitle="ダイナミクス圧縮"
                     enabled={chain.dynamics.compressor.enabled}
                     disabled={chainBypassed}
@@ -2504,7 +2459,7 @@ export function FairlightRackPanel({
                     {/* Compressor Sliders */}
                     <div className="grid grid-cols-2 gap-x-2.5 gap-y-0.5">
                       <PrecisionSlider
-                        label="Threshold"
+                        label="しきい値"
                         value={chain.dynamics.compressor.thresholdDb}
                         min={-60}
                         max={0}
@@ -2529,7 +2484,7 @@ export function FairlightRackPanel({
                         }
                       />
                       <PrecisionSlider
-                        label="Ratio"
+                        label="圧縮比"
                         value={chain.dynamics.compressor.ratio}
                         min={1}
                         max={20}
@@ -2554,7 +2509,7 @@ export function FairlightRackPanel({
                         }
                       />
                       <PrecisionSlider
-                        label="Attack"
+                        label="アタック"
                         value={chain.dynamics.compressor.attackMs}
                         min={0.1}
                         max={500}
@@ -2579,7 +2534,7 @@ export function FairlightRackPanel({
                         }
                       />
                       <PrecisionSlider
-                        label="Release"
+                        label="リリース"
                         value={chain.dynamics.compressor.releaseMs}
                         min={5}
                         max={5_000}
@@ -2604,7 +2559,7 @@ export function FairlightRackPanel({
                         }
                       />
                       <PrecisionSlider
-                        label="Makeup Gain"
+                        label="補正ゲイン"
                         value={chain.dynamics.compressor.makeupGainDb}
                         min={0}
                         max={24}
@@ -2629,7 +2584,7 @@ export function FairlightRackPanel({
                         }
                       />
                       <PrecisionSlider
-                        label="Knee"
+                        label="ニー"
                         value={chain.dynamics.compressor.kneeDb}
                         min={0}
                         max={18}
@@ -2660,9 +2615,9 @@ export function FairlightRackPanel({
                 {/* Limiter + Noise Gate Stacked Column */}
                 <div className="flex flex-col gap-2 lg:col-span-5">
                   {/* Limiter */}
-                  <div className="overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#191b1f]">
+                  <div className="shrink-0 overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#191b1f]">
                     <ModuleHeader
-                      title="LIMITER"
+                      title="リミッター"
                       subtitle="ピーク天井保護"
                       enabled={chain.dynamics.limiter.enabled}
                       disabled={chainBypassed}
@@ -2683,7 +2638,7 @@ export function FairlightRackPanel({
                     />
                     <div className="grid grid-cols-2 gap-x-2.5 p-2">
                       <PrecisionSlider
-                        label="Ceiling"
+                        label="ピーク上限"
                         value={chain.dynamics.limiter.ceilingDb}
                         min={-24}
                         max={0}
@@ -2708,7 +2663,7 @@ export function FairlightRackPanel({
                         }
                       />
                       <PrecisionSlider
-                        label="Limiter Release"
+                        label="リリース"
                         value={chain.dynamics.limiter.releaseMs}
                         min={1}
                         max={2_000}
@@ -2736,9 +2691,9 @@ export function FairlightRackPanel({
                   </div>
 
                   {/* Noise Gate */}
-                  <div className="overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#191b1f]">
+                  <div className="shrink-0 overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#191b1f]">
                     <ModuleHeader
-                      title="NOISE GATE"
+                      title="ノイズゲート"
                       subtitle="無音・息継ぎ抑制"
                       enabled={chain.dynamics.noiseGate.enabled}
                       disabled={chainBypassed}
@@ -2759,7 +2714,7 @@ export function FairlightRackPanel({
                     />
                     <div className="grid grid-cols-3 gap-x-2 p-2">
                       <PrecisionSlider
-                        label="Gate Threshold"
+                        label="しきい値"
                         value={chain.dynamics.noiseGate.thresholdDb}
                         min={-80}
                         max={0}
@@ -2784,7 +2739,7 @@ export function FairlightRackPanel({
                         }
                       />
                       <PrecisionSlider
-                        label="Hold"
+                        label="ホールド"
                         value={chain.dynamics.noiseGate.holdMs}
                         min={0}
                         max={500}
@@ -2809,7 +2764,7 @@ export function FairlightRackPanel({
                         }
                       />
                       <PrecisionSlider
-                        label="Gate Release"
+                        label="リリース"
                         value={chain.dynamics.noiseGate.releaseMs}
                         min={5}
                         max={5_000}
@@ -2845,13 +2800,13 @@ export function FairlightRackPanel({
             {showFx && (
               <div
                 data-testid="fairlight-fx-rack"
-                className="grid grid-cols-1 gap-2 lg:grid-cols-3"
+                className="grid shrink-0 grid-cols-1 gap-2 lg:grid-cols-3"
               >
                 {/* Denoise */}
                 <div className="overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#191b1f]">
                   <ModuleHeader
-                    title="DENOISE"
-                    subtitle="環境ノイズ除去"
+                    title="ノイズ除去"
+                    subtitle="環境ノイズ低減"
                     enabled={chain.denoise.enabled}
                     disabled={chainBypassed}
                     toggleLabel="ノイズ除去有効切替"
@@ -2865,7 +2820,7 @@ export function FairlightRackPanel({
                   />
                   <div className="space-y-1.5 p-2">
                     <PrecisionSlider
-                      label="除去強度 (Reduction)"
+                      label="除去強度"
                       value={chain.denoise.reductionDb}
                       min={0}
                       max={48}
@@ -2938,7 +2893,7 @@ export function FairlightRackPanel({
                 {/* Reverb */}
                 <div className="overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#191b1f]">
                   <ModuleHeader
-                    title="REVERB"
+                    title="リバーブ"
                     subtitle="空間残響"
                     enabled={chain.spatial.reverb.enabled}
                     disabled={chainBypassed}
@@ -2987,7 +2942,7 @@ export function FairlightRackPanel({
                       </div>
                     </div>
                     <PrecisionSlider
-                      label="Mix"
+                      label="残響ミックス"
                       value={Math.round(chain.spatial.reverb.wetMix * 100)}
                       min={0}
                       max={100}
@@ -3012,7 +2967,7 @@ export function FairlightRackPanel({
                       }
                     />
                     <PrecisionSlider
-                      label="Decay"
+                      label="残響時間"
                       value={chain.spatial.reverb.decaySec}
                       min={0.1}
                       max={4.0}
@@ -3037,7 +2992,7 @@ export function FairlightRackPanel({
                       }
                     />
                     <PrecisionSlider
-                      label="Pre-delay"
+                      label="プリディレイ"
                       value={chain.spatial.reverb.preDelayMs}
                       min={0}
                       max={150}
@@ -3067,8 +3022,8 @@ export function FairlightRackPanel({
                 {/* Delay */}
                 <div className="overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#191b1f]">
                   <ModuleHeader
-                    title="DELAY"
-                    subtitle="エコー・ディレイ"
+                    title="ディレイ"
+                    subtitle="エコー・残響"
                     enabled={chain.spatial.delay.enabled}
                     disabled={chainBypassed}
                     toggleLabel="ディレイ有効切替"
@@ -3088,7 +3043,7 @@ export function FairlightRackPanel({
                   />
                   <div className="space-y-1.5 p-2">
                     <PrecisionSlider
-                      label="Time"
+                      label="遅延時間"
                       value={chain.spatial.delay.delayMs}
                       min={5}
                       max={2_000}
@@ -3113,7 +3068,7 @@ export function FairlightRackPanel({
                       }
                     />
                     <PrecisionSlider
-                      label="Feedback"
+                      label="フィードバック"
                       value={Math.round(chain.spatial.delay.feedback * 100)}
                       min={0}
                       max={90}
@@ -3138,7 +3093,7 @@ export function FairlightRackPanel({
                       }
                     />
                     <PrecisionSlider
-                      label="Delay Mix"
+                      label="ディレイ量"
                       value={Math.round(chain.spatial.delay.wetMix * 100)}
                       min={0}
                       max={100}
@@ -3164,7 +3119,7 @@ export function FairlightRackPanel({
                     />
                     <div className="flex items-center justify-between pt-0.5">
                       <span className="text-[10px] text-[var(--text-secondary)]">
-                        ステレオ Ping-Pong
+                        ステレオ左右交互
                       </span>
                       <button
                         type="button"
@@ -3192,7 +3147,7 @@ export function FairlightRackPanel({
                             : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
                         }`}
                       >
-                        {chain.spatial.delay.pingPong ? "Ping-Pong ON" : "Ping-Pong OFF"}
+                        {chain.spatial.delay.pingPong ? "左右交互 ON" : "左右交互 OFF"}
                       </button>
                     </div>
                   </div>
@@ -3206,13 +3161,13 @@ export function FairlightRackPanel({
             {showPitchAuto && (
               <div
                 data-testid="fairlight-pitch-automation-rack"
-                className="grid grid-cols-1 gap-2 lg:grid-cols-12"
+                className="grid shrink-0 grid-cols-1 gap-2 lg:grid-cols-12"
               >
                 {/* Pitch Shift & Time Stretch */}
                 <div className="overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#191b1f] lg:col-span-5">
                   <ModuleHeader
-                    title="PITCH & TIME STRETCH"
-                    subtitle="音程・再生速度"
+                    title="音程・再生速度"
+                    subtitle="ピッチ・タイム調整"
                     enabled={chain.pitchTime.enabled}
                     disabled={chainBypassed}
                     toggleLabel="ピッチとタイムストレッチ有効切替"
@@ -3226,7 +3181,7 @@ export function FairlightRackPanel({
                   />
                   <div className="space-y-1.5 p-2">
                     <PrecisionSlider
-                      label="Pitch Shift (半音)"
+                      label="音程 (半音)"
                       value={chain.pitchTime.pitchSemitones}
                       min={-12}
                       max={12}
@@ -3245,7 +3200,7 @@ export function FairlightRackPanel({
                       }
                     />
                     <PrecisionSlider
-                      label="Fine Pitch (セント)"
+                      label="微調整 (セント)"
                       value={chain.pitchTime.pitchCents}
                       min={-100}
                       max={100}
@@ -3264,7 +3219,7 @@ export function FairlightRackPanel({
                       }
                     />
                     <PrecisionSlider
-                      label="Time Stretch (倍速)"
+                      label="再生速度 (倍速)"
                       value={chain.pitchTime.timeStretch}
                       min={0.5}
                       max={2.0}
@@ -3307,7 +3262,7 @@ export function FairlightRackPanel({
                             : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
                         }`}
                       >
-                        {chain.pitchTime.preservePitch ? "ピッチ維持 ON" : "ピッチ連動 (Tape)"}
+                        {chain.pitchTime.preservePitch ? "ピッチ維持 ON" : "ピッチ連動"}
                       </button>
                     </div>
                   </div>
@@ -3319,7 +3274,7 @@ export function FairlightRackPanel({
                     <div className="flex items-center gap-1.5">
                       <Waves className="h-3 w-3 text-[var(--accent-focus)]" />
                       <span className="text-[10px] font-semibold tracking-[0.03em] text-[var(--text-primary)]">
-                        AUTOMATION CURVE
+                        オートメーション曲線
                       </span>
                       <div
                         role="tablist"
@@ -3388,7 +3343,7 @@ export function FairlightRackPanel({
                       }`}
                     >
                       <Power className="h-2.5 w-2.5" />
-                      <span>{activeAutomation.enabled ? "ACTIVE" : "OFF"}</span>
+                      <span>{activeAutomation.enabled ? "有効" : "OFF"}</span>
                     </button>
                   </div>
 

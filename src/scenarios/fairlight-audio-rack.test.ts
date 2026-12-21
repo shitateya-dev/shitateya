@@ -32,6 +32,7 @@ import {
   computeEqBandFromPointer,
   FairlightRackPanel,
 } from "../features/audio/FairlightRackPanel";
+import { FAIRLIGHT_MASTERING_PRESETS } from "../features/audio/loudnessMasteringEngine";
 
 describe("Fairlight 音響 DSP スタジオ UI 利用者シナリオ (Issue #88)", () => {
   it("シナリオ 1: 対数 20Hz〜20kHz 座標変換と 6バンド Parametric EQ（HPF/LowShelf/Peaking/HighShelf/LPF）の合成周波数応答", () => {
@@ -289,20 +290,22 @@ describe("Fairlight 音響 DSP スタジオ UI 利用者シナリオ (Issue #88)
     }
     expect(defaultHtml).toContain('data-testid="fairlight-compressor-svg"');
     expect(defaultHtml).toContain('data-testid="fairlight-gr-meter"');
-    expect(defaultHtml).toContain("LIMITER");
-    expect(defaultHtml).toContain("NOISE GATE");
-    expect(defaultHtml).toContain("DENOISE");
-    expect(defaultHtml).toContain("REVERB");
-    expect(defaultHtml).toContain("DELAY");
+    expect(defaultHtml).toContain("6バンド パラメトリックEQ");
+    expect(defaultHtml).toContain("コンプレッサー");
+    expect(defaultHtml).toContain("リミッター");
+    expect(defaultHtml).toContain("ノイズゲート");
+    expect(defaultHtml).toContain("ノイズ除去");
+    expect(defaultHtml).toContain("リバーブ");
+    expect(defaultHtml).toContain("ディレイ");
     expect(defaultHtml).toContain('data-testid="fairlight-delay-pingpong"');
-    expect(defaultHtml).toContain("PITCH &amp; TIME STRETCH");
+    expect(defaultHtml).toContain("音程・再生速度");
     expect(defaultHtml).toContain('data-testid="fairlight-preserve-pitch"');
     expect(defaultHtml).toContain('data-testid="fairlight-automation-svg"');
     expect(defaultHtml).toContain('data-testid="fairlight-global-bypass"');
     expect(defaultHtml).toContain('data-testid="fairlight-global-reset"');
-    for (const preset of FAIRLIGHT_PRESETS) {
-      expect(defaultHtml).toContain(`data-fairlight-preset="${preset.id}"`);
-      expect(defaultHtml).toContain(preset.name);
+    for (const preset of FAIRLIGHT_MASTERING_PRESETS) {
+      expect(defaultHtml).toContain(`data-testid="mastering-preset-${preset.id}"`);
+      expect(defaultHtml).toContain(preset.labelJa);
     }
 
     // プリセット適用状態（Podcast Warm）での SSR 描画反映：アクティブプリセットと EQ 曲線が変化

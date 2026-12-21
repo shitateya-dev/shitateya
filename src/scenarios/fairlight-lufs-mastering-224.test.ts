@@ -8,6 +8,11 @@ import { evaluateCombinedEqResponse } from "../features/audio/audioEqMath";
 import { FairlightRackPanel } from "../features/audio/FairlightRackPanel";
 import { fairlightStudioActions } from "../features/audio/fairlightStudioStore";
 import {
+  computeLoudnessScaleTickPositions,
+  LOUDNESS_METER_SCALE_TICKS,
+  resolveAutoNormalizeMeasurement,
+} from "../features/audio/LoudnessMasteringPanel";
+import {
   analyzeLoudness,
   applyMasteringPresetToChain,
   captureMasteringAbSnapshot,
@@ -361,5 +366,140 @@ describe("Fairlight LUFS / True Peak ラウドネス計器・6種マスタリン
     expect(normHtml).toContain('data-testid="loudness-normalize-delta"');
     expect(normHtml).toContain("+4.0 dB 適用（天井保護）");
     expect(normHtml).toContain('data-testid="loudness-target-marker"');
+  });
+
+  it("シナリオ 4 (Issue #232): DSP・ミキサー両表示で Flex 潰れ防止 (shrink-0)・目盛り非重複・日本語表記統一・プリセット＆A/B一本化・停止時の自動正規化動作を満たす", () => {
+    // 1. ラウドネス計器目盛りの横位置が物理衝突せず、右端の -1 と 0 が重ならない（最小間隔 >= 12%）
+    const ticks = computeLoudnessScaleTickPositions();
+    expect(ticks.map((t) => t.tick)).toEqual([...LOUDNESS_METER_SCALE_TICKS]);
+    expect(ticks.map((t) => t.tick)).not.toContain(-1);
+    expect(ticks[0]).toMatchObject({ tick: -48, leftPct: 0, align: "left" });
+    expect(ticks[ticks.length - 1]).toMatchObject({ tick: 0, leftPct: 100, align: "right" });
+    for (let i = 1; i < ticks.length; i += 1) {
+      expect(ticks[i].leftPct - ticks[i - 1].leftPct).toBeGreaterThanOrEqual(12.0);
+    }
+
+    // 2. DSP ビュー描画: 全スクロール直下カードに shrink-0 が付与され、2段ヘッダーを維持しつつ重複プリセット・重複 A/B・生英語見出しが排除されている
+    const client = createBrowserStudioClient();
+    const dspHtml = renderToStaticMarkup(
+      createElement(App, { client, initialStudioMode: "audio" }),
+    );
+    expect(dspHtml).toContain('data-testid="fairlight-studio-header" data-header-rows="2"');
+    expect(dspHtml).toMatch(
+      /data-testid="fairlight-loudness-mastering-panel"[^>]*class="[^"]*\bshrink-0\b/,
+    );
+    expect(dspHtml).toMatch(/data-testid="fairlight-eq-rack"[^>]*class="[^"]*\bshrink-0\b/);
+    expect(dspHtml).toMatch(/data-testid="fairlight-dynamics-rack"[^>]*class="[^"]*\bshrink-0\b/);
+    expect(dspHtml).toMatch(/data-testid="fairlight-fx-rack"[^>]*class="[^"]*\bshrink-0\b/);
+    expect(dspHtml).toMatch(
+      /data-testid="fairlight-pitch-automation-rack"[^>]*class="[^"]*\bshrink-0\b/,
+    );
+
+    // 目盛り HTML に -1 衝突がなく全 6 ティックが出力される
+    expect(dspHtml).toContain('data-testid="loudness-scale-ticks"');
+    for (const tick of LOUDNESS_METER_SCALE_TICKS) {
+      expect(dspHtml).toContain(`data-scale-tick="${tick}"`);
+    }
+    expect(dspHtml).not.toContain('data-scale-tick="-1"');
+
+    // A/B 比較ボタンとマスタリングプリセットが一本化され、旧英語プリセット帯・重複 A/B ボタンが消滅している
+    const abToggleOccurrences =
+      dspHtml.split('data-testid="mastering-ab-compare-toggle"').length - 1;
+    expect(abToggleOccurrences).toBe(1);
+    expect(dspHtml).not.toContain('data-testid="fairlight-ab-bypass-toggle"');
+    expect(dspHtml).not.toContain('data-fairlight-preset="voice_clear"');
+    expect(dspHtml).not.toContain("Voice Clear");
+    expect(dspHtml).not.toContain("Cinema Dialogue");
+    expect(dspHtml).not.toContain("Concert Hall");
+    expect(dspHtml).not.toContain("Lo-Fi Radio");
+
+    // 日本語見出しに統一され、生の英語セクション見出しが混在しない
+    expect(dspHtml).toContain("ラウドネス計器・マスタリング");
+    expect(dspHtml).toContain("放送規格 BS.1770-4");
+    expect(dspHtml).toContain("6バンド パラメトリックEQ");
+    expect(dspHtml).toContain("コンプレッサー");
+    expect(dspHtml).toContain("リミッター");
+    expect(dspHtml).toContain("ノイズゲート");
+    expect(dspHtml).toContain("ノイズ除去");
+    expect(dspHtml).toContain("リバーブ");
+    expect(dspHtml).toContain("ディレイ");
+    expect(dspHtml).toContain("音程・再生速度");
+    expect(dspHtml).toContain("オートメーション曲線");
+    expect(dspHtml).not.toContain("LOUDNESS &amp; MASTERING");
+    expect(dspHtml).not.toContain("ITU-R BS.1770-4");
+    expect(dspHtml).not.toContain("6-BAND PARAMETRIC EQ");
+    expect(dspHtml).not.toContain("PITCH &amp; TIME STRETCH");
+    expect(dspHtml).not.toContain("AUTOMATION CURVE");
+
+    // 3. 停止中の自動正規化ボタンは無言 disabled にならず、案内文を表示しつつ基準プローブで即時適用できる
+    expect(dspHtml).toMatch(
+      /data-testid="loudness-auto-normalize-btn"[^>]*data-probe-fallback="true"/,
+    );
+    expect(dspHtml).not.toMatch(/data-testid="loudness-auto-normalize-btn"[^>]*\bdisabled\b/);
+    expect(dspHtml).toContain('data-testid="loudness-normalize-hint"');
+    expect(dspHtml).toContain("試聴再生");
+
+    const silentMeasurement = {
+      momentaryLufs: Number.NEGATIVE_INFINITY,
+      shortTermLufs: Number.NEGATIVE_INFINITY,
+      integratedLufs: Number.NEGATIVE_INFINITY,
+      lraLu: 0,
+      truePeakDbtp: Number.NEGATIVE_INFINITY,
+      truePeakLinear: 0,
+      isClipping: false,
+      isSilent: true,
+      sampleRate: 48_000,
+      durationSec: 0,
+    };
+    const defaultChain = createDefaultFairlightChain();
+    const resolvedProbe = resolveAutoNormalizeMeasurement(
+      silentMeasurement,
+      defaultChain,
+      48_000,
+      -1.0,
+    );
+    expect(resolvedProbe.usedProbeFallback).toBe(true);
+    expect(resolvedProbe.measurement.isSilent).toBe(false);
+    expect(Number.isFinite(resolvedProbe.measurement.integratedLufs)).toBe(true);
+
+    const projectId = "proj_stopped_probe_normalize_232";
+    fairlightStudioActions.setMasteringStandard(projectId, "youtube");
+    const { session: probeNormalizedSession, plan: probePlan } =
+      fairlightStudioActions.applyAutoLoudnessNormalize(projectId, {
+        targetId: "master",
+        integratedLufs: resolvedProbe.measurement.integratedLufs,
+        truePeakDbtp: resolvedProbe.measurement.truePeakDbtp,
+      });
+    expect(Math.abs(probePlan.gainDb)).toBeGreaterThan(0.1);
+    expect(probeNormalizedSession.audioChainsByTarget.master.outputGainDb).toBeCloseTo(
+      probePlan.gainDb,
+      2,
+    );
+    // 適用後チェーンで再プローブすると目標 -14.0 LUFS 付近へ収束している
+    const afterProbe = resolveAutoNormalizeMeasurement(
+      silentMeasurement,
+      probeNormalizedSession.audioChainsByTarget.master,
+      48_000,
+      -1.0,
+    );
+    expect(Math.abs(afterProbe.measurement.integratedLufs - -14.0)).toBeLessThan(1.5);
+
+    // 4. ミキサー表示でもコンソールとラウドネス計器の両方に shrink-0 が付与され、日本語見出しで描画される
+    const mixerHtml = renderToStaticMarkup(
+      createElement(FairlightRackPanel, {
+        view: "mixer",
+      }),
+    );
+    expect(mixerHtml).toMatch(/data-testid="fairlight-mixer-console"[^>]*class="[^"]*\bshrink-0\b/);
+    expect(mixerHtml).toMatch(
+      /data-testid="fairlight-loudness-mastering-panel"[^>]*class="[^"]*\bshrink-0\b/,
+    );
+    expect(mixerHtml).toContain("ミキサーコンソール");
+    expect(mixerHtml).toContain("音声トラック");
+    expect(mixerHtml).toContain("サブバス（声・BGM・効果音）＆自動ダッキング");
+    expect(mixerHtml).toContain("マスターバス");
+    expect(mixerHtml).not.toContain("FAIRLIGHT MIXER");
+    expect(mixerHtml).not.toContain("AUDIO TRACKS");
+    expect(mixerHtml).not.toContain("MASTER BUS");
   });
 });

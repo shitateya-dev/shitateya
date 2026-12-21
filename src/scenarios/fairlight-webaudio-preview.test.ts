@@ -556,7 +556,8 @@ describe("Fairlight リアルタイム Web Audio DSP 試聴＆FFT スペクト�
     expect(defaultHtml).toContain("ノイズ除去テスト");
     expect(defaultHtml).toContain('data-testid="fairlight-preview-toggle"');
     expect(defaultHtml).toContain("試聴再生");
-    expect(defaultHtml).toContain('data-testid="fairlight-ab-bypass-toggle"');
+    expect(defaultHtml).toContain('data-testid="mastering-ab-compare-toggle"');
+    expect(defaultHtml).not.toContain('data-testid="fairlight-ab-bypass-toggle"');
     expect(defaultHtml).toContain('data-testid="fairlight-preview-status"');
     expect(defaultHtml).toContain('data-testid="fairlight-eq-spectrum-overlay"');
     expect(defaultHtml).toContain('data-spectrum-active="false"');
