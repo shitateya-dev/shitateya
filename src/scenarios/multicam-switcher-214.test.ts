@@ -398,7 +398,7 @@ describe("Issue #214: マルチカメラ音声波形自動同期 & 2×2 ライ�
     expect(initialHtml).toContain('data-testid="multicam-angle-grid"');
     expect(initialHtml).toContain('data-testid="multicam-angle-card-1"');
     expect(initialHtml).toContain('data-active="true"');
-    expect(initialHtml).toContain("LIVE CAM 1");
+    expect(initialHtml).toContain("放送中 カメラ1");
     expect(initialHtml).toContain('data-testid="multicam-angle-empty-4"');
     expect(initialHtml).toContain("波形自動同期");
     expect(initialHtml).toContain("映像に追従");
@@ -427,13 +427,13 @@ describe("Issue #214: マルチカメラ音声波形自動同期 & 2×2 ライ�
     currentPlayheadMs = 2000;
     getActions().switchAngleByIndex(2);
     const at2000Html = renderPanelHtml();
-    expect(at2000Html).toContain("LIVE CAM 2");
+    expect(at2000Html).toContain("放送中 カメラ2");
     expect(at2000Html).toContain("2 区間");
 
     currentPlayheadMs = 4500;
     getActions().switchAngleByIndex(3);
     const at4500Html = renderPanelHtml();
-    expect(at4500Html).toContain("LIVE CAM 3");
+    expect(at4500Html).toContain("放送中 カメラ3");
     expect(at4500Html).toContain("3 区間");
     expect(at4500Html).toContain('data-testid="multicam-segment-0"');
     expect(at4500Html).toContain('data-testid="multicam-segment-1"');

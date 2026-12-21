@@ -1,16 +1,6 @@
-import {
-  BookmarkPlus,
-  ClipboardPaste,
-  Copy,
-  CopyPlus,
-  Download,
-  Layers,
-  Trash2,
-  Upload,
-} from "lucide-react";
+import { BookmarkPlus, CopyPlus, Download, Layers, Trash2, Upload } from "lucide-react";
 import { type ChangeEvent, useMemo, useRef, useState } from "react";
 import type { TimelineClipDto_Serialize } from "../../generated/bindings";
-import type { ColorGradeClipboard } from "./colorWheelsModel";
 import {
   DEFAULT_GRADE_PASTE_MASK,
   type GradePasteMask,
@@ -29,15 +19,11 @@ export interface PowerGradesGalleryPanelProps {
   trackLabel?: string | null;
   trackClipCount: number;
   stills: readonly PowerGradeStill[];
-  clipboard: ColorGradeClipboard | null;
   pasteMask: GradePasteMask;
   initialCategory?: PowerGradeFilterCategory;
   statusMessage?: string | null;
   importError?: string | null;
-  onTogglePasteMask: (key: keyof GradePasteMask) => void;
   onGrabStill: (name: string, category: PowerGradeCategory) => void;
-  onCopyGrade: () => void;
-  onPasteGrade: () => void;
   onBatchApplyCurrentToTrack: () => void;
   onApplyStill: (still: PowerGradeStill) => void;
   onApplyStillToTrack: (still: PowerGradeStill) => void;
@@ -95,15 +81,11 @@ export function PowerGradesGalleryPanel({
   trackLabel,
   trackClipCount,
   stills,
-  clipboard,
   pasteMask = DEFAULT_GRADE_PASTE_MASK,
   initialCategory = "all",
   statusMessage,
   importError,
-  onTogglePasteMask,
   onGrabStill,
-  onCopyGrade,
-  onPasteGrade,
   onBatchApplyCurrentToTrack,
   onApplyStill,
   onApplyStillToTrack,
@@ -210,85 +192,19 @@ export function PowerGradesGalleryPanel({
         </select>
       </div>
 
-      {/* Top Action Bar: Grab Still / Copy / Paste */}
-      <div className="grid min-w-0 grid-cols-3 gap-1">
+      {/* Primary Still Action (Copy/Paste is unified in the top Color bar) */}
+      <div className="flex min-w-0 items-center gap-1">
         <button
           type="button"
           disabled={!selectedClip}
           data-testid="powergrades-grab-still-btn"
           onClick={handleGrabClick}
           title="現在のクリップの色調・LUT・WB をスチル保存"
-          className="flex h-[24px] min-w-0 items-center justify-center gap-1 rounded-[2px] border border-[var(--accent-focus)]/70 bg-[var(--accent-tint)] px-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25 disabled:cursor-not-allowed disabled:border-[var(--border-default)] disabled:bg-[var(--bg-panel)] disabled:text-[var(--text-muted)] disabled:opacity-45"
+          className="flex h-[24px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)]/70 bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25 disabled:cursor-not-allowed disabled:border-[var(--border-default)] disabled:bg-[var(--bg-panel)] disabled:text-[var(--text-muted)] disabled:opacity-45"
         >
           <BookmarkPlus className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
-          <span className="truncate">スチル保存</span>
+          <span>スチル保存</span>
         </button>
-
-        <button
-          type="button"
-          disabled={!selectedClip}
-          data-testid="powergrades-copy-grade-btn"
-          onClick={onCopyGrade}
-          title="選択クリップの色調レシピをコピー"
-          className="flex h-[24px] min-w-0 items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          <Copy className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
-          <span className="truncate">コピー</span>
-        </button>
-
-        <button
-          type="button"
-          disabled={!selectedClip || !clipboard || !maskHasAny}
-          data-testid="powergrades-paste-grade-btn"
-          onClick={onPasteGrade}
-          title={
-            clipboard
-              ? `${clipboard.sourceClipName} の色調を選択項目 (${maskSummary}) のみ貼り付け`
-              : "先にクリップの色調をコピーしてください"
-          }
-          className="flex h-[24px] min-w-0 items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          <ClipboardPaste className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
-          <span className="truncate">貼り付け</span>
-        </button>
-      </div>
-
-      {/* Selective Paste Attribute Pills: ホイール / トーン / WB / LUT */}
-      <div
-        data-testid="powergrades-paste-mask"
-        className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-1"
-      >
-        <div className="flex items-center justify-between gap-1 px-0.5 text-[9px] text-[var(--text-muted)]">
-          <span className="truncate">適用・貼り付け対象</span>
-          <span
-            data-testid="powergrades-mask-summary"
-            className="shrink-0 font-mono text-[var(--text-secondary)]"
-          >
-            {maskSummary}
-          </span>
-        </div>
-        <div className="grid grid-cols-4 gap-1">
-          {MASK_PILLS.map((pill) => {
-            const active = pasteMask[pill.key];
-            return (
-              <button
-                key={pill.key}
-                type="button"
-                aria-pressed={active}
-                data-testid={`powergrades-mask-${pill.key}`}
-                title={pill.title}
-                onClick={() => onTogglePasteMask(pill.key)}
-                className={`h-[20px] min-w-0 truncate rounded-[2px] border px-1 text-[9px] font-medium transition-colors ${
-                  active
-                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                    : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
-                }`}
-              >
-                {pill.label}
-              </button>
-            );
-          })}
-        </div>
       </div>
 
       {/* Batch Apply Current Clip Grade to Entire Active Track */}
@@ -302,11 +218,11 @@ export function PowerGradesGalleryPanel({
       >
         <span className="flex min-w-0 items-center gap-1">
           <Layers className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
-          <span className="truncate">トラック全体へ適用</span>
+          <span className="whitespace-nowrap">トラック全体へ適用</span>
         </span>
         <span
           data-testid="powergrades-track-clip-count"
-          className="shrink-0 rounded-[2px] bg-[var(--bg-panel)] px-1 py-0.5 font-mono text-[9px] text-[var(--text-secondary)] tabular-nums"
+          className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 py-0.5 font-mono text-[9px] text-[var(--text-secondary)] tabular-nums"
         >
           {effectiveTrackBadge}
         </span>
@@ -406,14 +322,14 @@ export function PowerGradesGalleryPanel({
               {/* Still Metadata & Actions */}
               <div className="flex min-w-0 flex-1 flex-col gap-1 p-1.5">
                 <div
-                  className="truncate text-[10px] font-medium leading-tight text-[var(--text-primary)]"
+                  className="line-clamp-2 break-words text-[10px] font-medium leading-tight text-[var(--text-primary)]"
                   title={still.name}
                 >
                   {still.name}
                 </div>
 
                 <div className="flex min-w-0 items-center justify-between gap-1">
-                  <span className="truncate rounded-[2px] bg-[var(--bg-surface)] px-1 py-[1px] text-[8px] text-[var(--text-muted)]">
+                  <span className="whitespace-nowrap rounded-[2px] bg-[var(--bg-surface)] px-1 py-[1px] text-[8px] text-[var(--text-muted)]">
                     {getPowerGradeCategoryLabel(still.category)}
                   </span>
 
@@ -444,14 +360,14 @@ export function PowerGradesGalleryPanel({
                   </div>
                 </div>
 
-                <div className="mt-auto grid grid-cols-2 gap-1 pt-0.5">
+                <div className="mt-auto grid grid-cols-[2fr_3fr] gap-1 pt-0.5">
                   <button
                     type="button"
                     disabled={!selectedClip || !maskHasAny}
                     data-testid={`powergrade-apply-${still.id}`}
                     onClick={() => onApplyStill(still)}
                     title={`「${still.name}」を選択クリップへ適用 (${maskSummary})`}
-                    className="h-[20px] min-w-0 truncate rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--accent-tint)] disabled:cursor-not-allowed disabled:opacity-40"
+                    className="h-[20px] min-w-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--accent-tint)] disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     適用
                   </button>
@@ -461,9 +377,9 @@ export function PowerGradesGalleryPanel({
                     data-testid={`powergrade-apply-track-${still.id}`}
                     onClick={() => onApplyStillToTrack(still)}
                     title={`「${still.name}」をアクティブトラック全 ${trackClipCount} クリップへ適用`}
-                    className="h-[20px] min-w-0 truncate rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 text-[9px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+                    className="h-[20px] min-w-0 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 text-[9px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
                   >
-                    トラック全体
+                    全体適用
                   </button>
                 </div>
               </div>

@@ -27,7 +27,6 @@ import { type ParsedLut, resolveActiveLut } from "../color/lutCubeEngine";
 import type { ScopeColorGradeParams } from "../scopes/scopeMath";
 import { type VideoScopeMode, VideoScopesPanel } from "../scopes/VideoScopesPanel";
 import {
-  applyColorGradeClipboard,
   type ColorGradeClipboard,
   type ColorWheelId,
   type ColorWheelVector,
@@ -48,7 +47,9 @@ import {
   type ClipColorProContext,
   extractGradeRecipeFromClip,
   extractGradeRecipeFromClipboard,
+  type GradePasteMask,
   grabStillFromClip,
+  hasAnyGradePasteMaskSelected,
   type PowerGradeCategory,
   type PowerGradeStill,
   powerGradesStoreActions,
@@ -96,6 +97,30 @@ const WHEEL_SPECS: readonly WheelMeta[] = [
   { id: "gamma", title: "中間", sublabel: "Gamma" },
   { id: "gain", title: "明部", sublabel: "Gain" },
 ];
+
+const UNIFIED_PASTE_MASK_PILLS: readonly {
+  readonly key: keyof GradePasteMask;
+  readonly label: string;
+  readonly title: string;
+}[] = [
+  { key: "wheels", label: "ホイール", title: "Lift / Gamma / Gain ホイールを適用・貼り付け" },
+  { key: "tone", label: "トーン", title: "露出・コントラスト・彩度を適用・貼り付け" },
+  {
+    key: "whiteBalance",
+    label: "WB",
+    title: "色温度・ティント・自動ホワイトバランスを適用・貼り付け",
+  },
+  { key: "lut", label: "LUT", title: "3D LUT (.cube) と適用強度を適用・貼り付け" },
+] as const;
+
+function formatUnifiedMaskSummary(mask: GradePasteMask): string {
+  const active = UNIFIED_PASTE_MASK_PILLS.filter((pill) => mask[pill.key]).map(
+    (pill) => pill.label,
+  );
+  if (active.length === UNIFIED_PASTE_MASK_PILLS.length) return "全項目";
+  if (active.length === 0) return "未選択";
+  return active.join("+");
+}
 
 // Calibrated optical hue ring matching our (x=temp, y=tint) axes:
 // 0deg (12h, +y) Magenta -> 90deg (3h, +x) Warm Orange -> 180deg (6h, -y) Green -> 270deg (9h, -x) Cool Blue
@@ -320,11 +345,11 @@ export function ColorWheelsPanel({
   selectedClip,
   clipboard,
   onCopyClipboard,
-  initialScopesOpen = true,
+  initialScopesOpen,
   initialScopeMode = "quad",
-  initialLutOpen = true,
-  initialColorMatchOpen = true,
-  initialPowerGradesOpen = true,
+  initialLutOpen,
+  initialColorMatchOpen,
+  initialPowerGradesOpen,
   clipLutGrading: controlledClipLutGrading,
   customLuts: controlledCustomLuts,
   clipColorMatch: controlledClipColorMatch,
@@ -332,18 +357,25 @@ export function ColorWheelsPanel({
   onImportLut,
   onClipColorMatchChange,
 }: ColorWheelsPanelProps) {
+  const defaultSecondaryOpen = studio.density === "desktop";
   const [internalClipboard, setInternalClipboard] = useState<ColorGradeClipboard | null>(null);
   const [wheelsByClip, setWheelsByClip] = useState<Record<string, ThreeWayColorWheels>>({});
   const [statusNote, setStatusNote] = useState<{ clipId: string; text: string } | null>(null);
-  const [scopesOpen, setScopesOpen] = useState(initialScopesOpen);
-  const [lutOpen, setLutOpen] = useState(initialLutOpen);
-  const [colorMatchOpen, setColorMatchOpen] = useState(initialColorMatchOpen);
-  const [powerGradesOpen, setPowerGradesOpen] = useState(initialPowerGradesOpen);
+  const [scopesOpen, setScopesOpen] = useState(initialScopesOpen ?? defaultSecondaryOpen);
+  const [lutOpen, setLutOpen] = useState(initialLutOpen ?? defaultSecondaryOpen);
+  const [colorMatchOpen, setColorMatchOpen] = useState(
+    initialColorMatchOpen ?? defaultSecondaryOpen,
+  );
+  const [powerGradesOpen, setPowerGradesOpen] = useState(
+    initialPowerGradesOpen ?? defaultSecondaryOpen,
+  );
   const [powerGradesFeedback, setPowerGradesFeedback] = useState<string | null>(null);
   const [powerGradesImportError, setPowerGradesImportError] = useState<string | null>(null);
   const clipLutStore = useClipLutStore();
   const clipColorMatchStore = useClipColorMatchStore();
   const powerGradesStore = usePowerGradesStore();
+  const pasteMaskHasAny = hasAnyGradePasteMaskSelected(powerGradesStore.pasteMask);
+  const pasteMaskSummary = formatUnifiedMaskSummary(powerGradesStore.pasteMask);
 
   const activeClipboard = clipboard !== undefined ? clipboard : internalClipboard;
   const clipAdj: ClipColorAdjustmentDto = selectedClip?.adjustment ?? ZERO_CLIP_ADJUSTMENT;
@@ -509,30 +541,6 @@ export function ColorWheelsPanel({
     }
     setStatusNote({ clipId: selectedClip.id, text: `コピー済: ${selectedClip.name}` });
     setPowerGradesFeedback(`「${selectedClip.name}」の色調をコピーしました`);
-  };
-
-  const handlePasteGrade = () => {
-    if (!selectedClip || !activeClipboard) return;
-    const pastedAdj = applyColorGradeClipboard(activeClipboard);
-    setWheelsByClip((prev) => ({
-      ...prev,
-      [selectedClip.id]: {
-        lift: { ...activeClipboard.wheels.lift },
-        gamma: { ...activeClipboard.wheels.gamma },
-        gain: { ...activeClipboard.wheels.gain },
-      },
-    }));
-    if (activeClipboard.lutGrading) {
-      handleClipLutChange(activeClipboard.lutGrading);
-    }
-    if (activeClipboard.colorMatch) {
-      handleClipColorMatchChange(activeClipboard.colorMatch);
-    }
-    void studio.updateSelectedClipAdjustment(pastedAdj);
-    setStatusNote({
-      clipId: selectedClip.id,
-      text: `${activeClipboard.sourceClipName} の色調を適用しました`,
-    });
   };
 
   const activeTargetTrack = useMemo(() => {
@@ -745,11 +753,11 @@ export function ColorWheelsPanel({
       data-testid="color-wheels-panel"
       className="flex flex-col gap-2 px-2 py-2 text-[11px] text-[var(--text-primary)]"
     >
-      {/* Active Clip Header + Copy / Paste Color Grade Actions */}
+      {/* Active Clip Header + Unified Attribute-Aware Copy / Paste Controls */}
       <div className="space-y-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-[9px] uppercase tracking-[0.05em] text-[var(--text-muted)]">
+            <div className="text-[9px] tracking-[0.05em] text-[var(--text-muted)]">
               プライマリ・カラーホイール
             </div>
             <div className="truncate text-[11px] font-medium text-[var(--text-primary)]">
@@ -761,38 +769,79 @@ export function ColorWheelsPanel({
             disabled={!selectedClip || (!isModified && !clipLutModified && !clipColorMatchModified)}
             onClick={handleResetAll}
             title="全ホイールと色調をリセット"
-            className="flex h-[20px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
           >
-            <RotateCcw className="h-2.5 w-2.5" />
+            <RotateCcw className="h-2.5 w-2.5 shrink-0" />
             <span>全リセット</span>
           </button>
         </div>
 
-        {/* Copy / Paste Cut Matching Controls */}
-        <div className="grid grid-cols-2 gap-1">
+        {/* Unified Copy / Paste Cut Matching Controls (Single Source of Truth) */}
+        <div data-testid="color-grade-copy-paste-bar" className="grid grid-cols-2 gap-1">
           <button
             type="button"
+            data-testid="color-grade-copy-btn"
             disabled={!selectedClip}
             onClick={handleCopyGrade}
-            className="flex h-[24px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+            title="選択クリップの色調レシピ（ホイール・トーン・WB・LUT）をコピー"
+            className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40"
           >
-            <Copy className="h-3 w-3 text-[var(--accent-focus)]" />
-            <span className="truncate">色調をコピー</span>
+            <Copy className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+            <span>コピー</span>
           </button>
           <button
             type="button"
-            disabled={!selectedClip || !activeClipboard}
-            onClick={handlePasteGrade}
+            data-testid="color-grade-paste-btn"
+            disabled={!selectedClip || !activeClipboard || !pasteMaskHasAny}
+            onClick={handleSelectivePasteGrade}
             title={
               activeClipboard
-                ? `${activeClipboard.sourceClipName} の色調を選択クリップへ適用`
+                ? `${activeClipboard.sourceClipName} の色調を選択項目 (${pasteMaskSummary}) へ貼り付け`
                 : "先に別のクリップから色調をコピーしてください"
             }
-            className="flex h-[24px] items-center justify-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25 disabled:cursor-not-allowed disabled:border-[var(--border-default)] disabled:bg-[var(--bg-panel)] disabled:text-[var(--text-muted)] disabled:opacity-45"
+            className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25 disabled:cursor-not-allowed disabled:border-[var(--border-default)] disabled:bg-[var(--bg-panel)] disabled:text-[var(--text-muted)] disabled:opacity-45"
           >
-            <ClipboardPaste className="h-3 w-3 text-[var(--accent-focus)]" />
-            <span className="truncate">選択クリップへペースト</span>
+            <ClipboardPaste className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+            <span>貼り付け</span>
           </button>
+        </div>
+
+        {/* Unified Selective Attribute Filter Pills (applies to Paste & PowerGrades) */}
+        <div
+          data-testid="powergrades-paste-mask"
+          className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-1"
+        >
+          <div className="flex items-center justify-between gap-1 px-0.5 text-[9px] text-[var(--text-muted)]">
+            <span className="whitespace-nowrap">適用・貼付対象</span>
+            <span
+              data-testid="powergrades-mask-summary"
+              className="shrink-0 whitespace-nowrap font-mono text-[var(--text-secondary)]"
+            >
+              {pasteMaskSummary}
+            </span>
+          </div>
+          <div className="grid grid-cols-4 gap-1">
+            {UNIFIED_PASTE_MASK_PILLS.map((pill) => {
+              const active = powerGradesStore.pasteMask[pill.key];
+              return (
+                <button
+                  key={pill.key}
+                  type="button"
+                  aria-pressed={active}
+                  data-testid={`powergrades-mask-${pill.key}`}
+                  title={pill.title}
+                  onClick={() => powerGradesStoreActions.togglePasteMaskKey(pill.key)}
+                  className={`h-[20px] min-w-0 whitespace-nowrap rounded-[2px] border px-1 text-[9px] font-medium transition-colors ${
+                    active
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {(activeClipboard || visibleStatusNote) && (
@@ -801,7 +850,7 @@ export function ColorWheelsPanel({
               {visibleStatusNote ?? `クリップボード: ${activeClipboard?.sourceClipName}`}
             </span>
             {activeClipboard && (
-              <span className="shrink-0 font-timecode text-[var(--text-muted)]">
+              <span className="shrink-0 whitespace-nowrap font-timecode text-[var(--text-muted)]">
                 EV {formatSigned(activeClipboard.adjustment.exposure ?? 0)}
               </span>
             )}
@@ -898,7 +947,7 @@ export function ColorWheelsPanel({
         data-testid="timeline-color-lut-section"
         className="overflow-hidden rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50"
       >
-        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2">
+        <div className="flex h-[28px] items-center justify-between gap-1 bg-[var(--bg-surface)] px-2">
           <button
             type="button"
             data-testid="timeline-lut-toggle"
@@ -911,11 +960,11 @@ export function ColorWheelsPanel({
             ) : (
               <ChevronRight className="h-3.5 w-3.5 shrink-0" />
             )}
-            <span className="truncate">3D LUT (.cube)</span>
+            <span className="whitespace-nowrap">3D LUT (.cube)</span>
             {selectedClip && activeClipLut && (
               <span
                 data-testid="timeline-lut-badge"
-                className="rounded-[2px] bg-[var(--bg-panel)] px-1 text-[9px] font-mono text-[var(--text-muted)] tabular-nums"
+                className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
               >
                 {activeClipLutGrading.bypassed ? "バイパス" : `${clipLutIntensityPercent}%`}
               </span>
@@ -939,9 +988,9 @@ export function ColorWheelsPanel({
             onClick={handleResetClipLut}
             title="選択クリップの LUT 設定を初期化"
             aria-label="クリップの LUT を初期化"
-            className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
           >
-            <RotateCcw className="h-2.5 w-2.5" />
+            <RotateCcw className="h-2.5 w-2.5 shrink-0" />
             <span>初期化</span>
           </button>
         </div>
@@ -973,67 +1022,72 @@ export function ColorWheelsPanel({
         data-testid="timeline-color-match-section"
         className="overflow-hidden rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50"
       >
-        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2">
-          <button
-            type="button"
-            data-testid="timeline-color-match-toggle"
-            aria-expanded={colorMatchOpen}
-            onClick={() => setColorMatchOpen((o) => !o)}
-            className="flex min-w-0 items-center gap-1 text-[10px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            {colorMatchOpen ? (
-              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-            )}
-            <span className="truncate">色合わせ &amp; 分割比較 (WB / Lab)</span>
-            {clipColorMatchBadgeLabel && (
+        <div className="bg-[var(--bg-surface)] px-2">
+          <div className="flex h-[28px] items-center justify-between gap-1">
+            <button
+              type="button"
+              data-testid="timeline-color-match-toggle"
+              aria-expanded={colorMatchOpen}
+              onClick={() => setColorMatchOpen((o) => !o)}
+              className="flex min-w-0 items-center gap-1 text-[10px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              {colorMatchOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="whitespace-nowrap">色合わせ・比較</span>
+              {clipColorMatchModified && (
+                <span
+                  aria-hidden="true"
+                  data-testid="timeline-color-match-modified-dot"
+                  className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+                />
+              )}
+            </button>
+
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                disabled={!selectedClip || !clipColorMatchNonDefault}
+                data-testid="timeline-color-match-bypass-btn"
+                aria-pressed={activeClipColorMatch.bypassed}
+                onClick={handleToggleClipColorMatchBypass}
+                title="選択クリップの色合わせを一時バイパス"
+                className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+                  activeClipColorMatch.bypassed
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {activeClipColorMatch.bypassed ? "バイパス中" : "バイパス"}
+              </button>
+
+              <button
+                type="button"
+                disabled={!selectedClip || !clipColorMatchNonDefault}
+                data-testid="timeline-color-match-reset-btn"
+                onClick={handleResetClipColorMatch}
+                title="選択クリップの色合わせと分割比較を初期化"
+                aria-label="クリップの色合わせを初期化"
+                className="flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+              >
+                <RotateCcw className="h-2.5 w-2.5 shrink-0" />
+                <span>初期化</span>
+              </button>
+            </div>
+          </div>
+
+          {clipColorMatchBadgeLabel && (
+            <div className="pb-1 pl-4">
               <span
                 data-testid="timeline-color-match-badge"
-                className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                className="inline-block max-w-full truncate rounded-[2px] bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
               >
                 {clipColorMatchBadgeLabel}
               </span>
-            )}
-            {clipColorMatchModified && (
-              <span
-                aria-hidden="true"
-                data-testid="timeline-color-match-modified-dot"
-                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
-              />
-            )}
-          </button>
-
-          <div className="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              disabled={!selectedClip || !clipColorMatchNonDefault}
-              data-testid="timeline-color-match-bypass-btn"
-              aria-pressed={activeClipColorMatch.bypassed}
-              onClick={handleToggleClipColorMatchBypass}
-              title="選択クリップの色合わせを一時バイパス"
-              className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
-                activeClipColorMatch.bypassed
-                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              {activeClipColorMatch.bypassed ? "バイパス中" : "バイパス"}
-            </button>
-
-            <button
-              type="button"
-              disabled={!selectedClip || !clipColorMatchNonDefault}
-              data-testid="timeline-color-match-reset-btn"
-              onClick={handleResetClipColorMatch}
-              title="選択クリップの色合わせと分割比較を初期化"
-              aria-label="クリップの色合わせを初期化"
-              className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
-            >
-              <RotateCcw className="h-2.5 w-2.5" />
-              <span>初期化</span>
-            </button>
-          </div>
+            </div>
+          )}
         </div>
 
         {colorMatchOpen && (
@@ -1054,7 +1108,7 @@ export function ColorWheelsPanel({
         data-testid="timeline-powergrades-section"
         className="overflow-hidden rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50"
       >
-        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2">
+        <div className="flex h-[28px] items-center justify-between gap-1 bg-[var(--bg-surface)] px-2">
           <button
             type="button"
             data-testid="timeline-powergrades-toggle"
@@ -1067,16 +1121,16 @@ export function ColorWheelsPanel({
             ) : (
               <ChevronRight className="h-3.5 w-3.5 shrink-0" />
             )}
-            <span className="truncate">PowerGrades / スチルギャラリー</span>
+            <span className="whitespace-nowrap">PowerGrades</span>
             <span
               data-testid="timeline-powergrades-badge"
-              className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+              className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
             >
               {powerGradesStore.stills.length}
               {customPowerGradeCount > 0 ? ` (+${customPowerGradeCount})` : ""}
             </span>
           </button>
-          <span className="shrink-0 font-timecode text-[9px] text-[var(--text-muted)]">
+          <span className="max-w-[96px] shrink-0 truncate font-timecode text-[9px] text-[var(--text-muted)]">
             {activeTargetTrack ? activeTargetTrack.name : "待機"}
           </span>
         </div>
@@ -1088,14 +1142,10 @@ export function ColorWheelsPanel({
               trackLabel={activeTargetTrack?.name ?? null}
               trackClipCount={activeTargetTrack?.clips.length ?? 0}
               stills={powerGradesStore.stills}
-              clipboard={activeClipboard}
               pasteMask={powerGradesStore.pasteMask}
               statusMessage={powerGradesFeedback}
               importError={powerGradesImportError}
-              onTogglePasteMask={(key) => powerGradesStoreActions.togglePasteMaskKey(key)}
               onGrabStill={handleGrabPowerGradeStill}
-              onCopyGrade={handleCopyGrade}
-              onPasteGrade={handleSelectivePasteGrade}
               onBatchApplyCurrentToTrack={handleBatchApplyCurrentToTrack}
               onApplyStill={handleApplyPowerGradeStill}
               onApplyStillToTrack={handleApplyStillToTrack}
@@ -1112,7 +1162,7 @@ export function ColorWheelsPanel({
         data-testid="timeline-color-scopes-section"
         className="overflow-hidden rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50"
       >
-        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2">
+        <div className="flex h-[28px] items-center justify-between gap-1 bg-[var(--bg-surface)] px-2">
           <button
             type="button"
             data-testid="timeline-scopes-toggle"
@@ -1125,7 +1175,7 @@ export function ColorWheelsPanel({
             ) : (
               <ChevronRight className="h-3.5 w-3.5 shrink-0" />
             )}
-            <span className="truncate">映像計器 (Waveform / Parade / Vectorscope)</span>
+            <span className="whitespace-nowrap">映像計器（波形・パレード）</span>
             {isModified && (
               <span
                 aria-hidden="true"
@@ -1134,7 +1184,7 @@ export function ColorWheelsPanel({
               />
             )}
           </button>
-          <span className="shrink-0 font-timecode text-[9px] text-[var(--text-muted)]">
+          <span className="shrink-0 whitespace-nowrap font-timecode text-[9px] text-[var(--text-muted)]">
             {selectedClip ? "LIVE" : "待機"}
           </span>
         </div>

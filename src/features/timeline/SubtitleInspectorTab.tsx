@@ -898,571 +898,600 @@ export function SubtitleInspectorTab({
   const currentPlayheadMs = Math.max(0, Math.round(studio.playheadMs));
 
   return (
-    <div className="space-y-2.5 p-2.5">
-      {/* Sub-tab Switcher: Subtitle Editor vs Motion Title Templates */}
+    <div className="flex flex-col">
+      {/* Sticky Sub-view Switcher: always stays accessible while scrolling cues, auto-cap, or templates */}
       <div
         role="tablist"
         data-testid="subtitle-inspector-subtabs"
         aria-label="字幕・タイトル表示切替"
-        className="flex items-stretch gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5 text-[10px]"
+        className="sticky top-0 z-10 flex items-stretch gap-1 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1.5 text-[10px]"
       >
         <button
           type="button"
           role="tab"
           data-testid="subtitle-subtab-editor"
           aria-selected={activeView === "editor"}
+          title="字幕の追加・時刻調整・スタイル編集"
           onClick={() => setActiveView("editor")}
-          className={`flex h-[24px] flex-1 items-center justify-center gap-1 rounded-[2px] px-1.5 font-medium whitespace-nowrap transition-colors ${
+          className={`flex h-[24px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 font-medium transition-colors ${
             activeView === "editor"
               ? "bg-[var(--accent-tint)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--accent-focus)]"
-              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              : "bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
           <MessageSquareText className="h-3 w-3 shrink-0 text-[#c78d36]" />
-          <span>字幕編集{cues.length > 0 ? ` (${cues.length})` : ""}</span>
+          <span className="whitespace-nowrap">
+            字幕{cues.length > 0 ? ` (${cues.length})` : ""}
+          </span>
+        </button>
+        <button
+          type="button"
+          data-testid="subtitle-subtab-autocap"
+          aria-pressed={activeView === "editor" && autoCapOpen}
+          title="音声ファイルの発話区間から台本を自動字幕配置"
+          onClick={() => {
+            if (activeView !== "editor") {
+              setActiveView("editor");
+              setAutoCapOpen(true);
+            } else {
+              setAutoCapOpen((open) => !open);
+            }
+          }}
+          className={`flex h-[24px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 font-medium transition-colors ${
+            activeView === "editor" && autoCapOpen
+              ? "bg-[var(--accent-tint)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--accent-focus)]"
+              : "bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <AudioWaveform className="h-3 w-3 shrink-0 text-[#65b5ff]" />
+          <span className="whitespace-nowrap">音声同期</span>
         </button>
         <button
           type="button"
           role="tab"
           data-testid="subtitle-subtab-templates"
           aria-selected={activeView === "templates"}
+          title="モーションタイトル・テロップテンプレート一覧"
           onClick={() => setActiveView("templates")}
-          className={`flex h-[24px] flex-[1.35] items-center justify-center gap-1 rounded-[2px] px-1.5 font-medium whitespace-nowrap transition-colors ${
+          className={`flex h-[24px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 font-medium transition-colors ${
             activeView === "templates"
               ? "bg-[var(--accent-tint)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--accent-focus)]"
-              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              : "bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
           <Clapperboard className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
-          <span>タイトルテンプレート</span>
+          <span className="whitespace-nowrap">タイトル</span>
         </button>
       </div>
 
-      {activeView === "templates" ? (
-        <div data-testid="subtitle-templates-view" className="space-y-2">
-          {titleInsertFeedback && (
-            <div
-              role="status"
-              data-testid="title-insert-confirmation"
-              className="flex items-center justify-between gap-1.5 rounded-[3px] border border-[var(--accent-focus)]/60 bg-[var(--accent-tint)] px-2 py-1.5 text-[10px] text-[var(--text-primary)]"
-            >
-              <div className="flex min-w-0 items-center gap-1.5">
-                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#34d399]" />
-                <span className="truncate">{titleInsertFeedback.notice}</span>
-              </div>
-              <button
-                type="button"
-                data-testid="title-insert-open-editor"
-                onClick={() => {
-                  studio.setSelectedSubtitleCueId(titleInsertFeedback.cueId);
-                  setActiveView("editor");
-                }}
-                className="shrink-0 rounded-[2px] border border-[var(--accent-focus)]/70 bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+      <div className="space-y-2.5 p-2.5">
+        {activeView === "templates" ? (
+          <div data-testid="subtitle-templates-view" className="space-y-2">
+            {titleInsertFeedback && (
+              <div
+                role="status"
+                data-testid="title-insert-confirmation"
+                className="flex items-center justify-between gap-1.5 rounded-[3px] border border-[var(--accent-focus)]/60 bg-[var(--accent-tint)] px-2 py-1.5 text-[10px] text-[var(--text-primary)]"
               >
-                字幕編集で確認
-              </button>
-            </div>
-          )}
-
-          <TitleTemplatesPanel
-            canvasWidth={canvasDimensions.width}
-            canvasHeight={canvasDimensions.height}
-            playheadMs={currentPlayheadMs}
-            storage={titleTemplatesStorage}
-            initialCustomTemplates={initialCustomTemplates}
-            initialSelectedTemplateId={initialSelectedTemplateId}
-            initialCategory={initialTemplateCategory}
-            initialOverrides={initialTemplateOverrides}
-            disabled={!timeline}
-            onInsertTitle={(payload) => {
-              void handleInsertTitleTemplate(payload);
-            }}
-          />
-        </div>
-      ) : (
-        <>
-          {/* Hidden File Picker (.srt / .vtt / .ass / .txt) */}
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".srt,.vtt,.ass,.txt"
-            aria-label="字幕ファイル選択 (.srt / .vtt / .ass)"
-            onChange={handleFileInputChange}
-            className="hidden"
-          />
-
-          {/* Hidden Audio File Picker for Speech-Region Detection */}
-          <input
-            ref={audioFileInputRef}
-            type="file"
-            accept="audio/*,video/*,.wav,.mp3,.m4a,.ogg,.flac,.aac,.mp4,.mov,.webm"
-            aria-label="音声ファイル選択（発話区間解析）"
-            onChange={handleAudioFileInputChange}
-            className="hidden"
-          />
-
-          {/* Quick Add Subtitle Cue & File Import / Export Actions */}
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-[var(--text-secondary)]">
-              <span className="font-semibold">
-                汎用字幕 (Subtitle)
-                {cues.length > 0 && (
-                  <span className="ml-1 text-[9px] font-normal text-[var(--text-muted)]">
-                    ({cues.length}件)
-                  </span>
-                )}
-              </span>
-              <div className="flex flex-wrap items-center gap-1">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#34d399]" />
+                  <span className="truncate">{titleInsertFeedback.notice}</span>
+                </div>
                 <button
                   type="button"
-                  onClick={() => setSrtPanelOpen((o) => !o)}
-                  title="SRT / VTT / ASS テキスト貼付・表示"
-                  className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  data-testid="title-insert-open-editor"
+                  onClick={() => {
+                    studio.setSelectedSubtitleCueId(titleInsertFeedback.cueId);
+                    setActiveView("editor");
+                  }}
+                  className="shrink-0 rounded-[2px] border border-[var(--accent-focus)]/70 bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                 >
-                  <FileUp className="h-3 w-3" />
-                  <span>SRT</span>
+                  字幕編集で確認
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void handleExportSrt()}
-                  title="SRT 形式でワンクリック書き出し"
-                  className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
-                >
-                  <Download className="h-3 w-3 text-[var(--accent-focus)]" />
-                  <span>SRT 書き出し</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleExportVtt}
-                  title="WebVTT 形式でワンクリック書き出し"
-                  className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
-                >
-                  <Download className="h-3 w-3 text-[#65b5ff]" />
-                  <span>VTT 書き出し</span>
-                </button>
-              </div>
-            </div>
-
-            {/* File Picker & Drag-and-Drop Zone */}
-            <section
-              aria-label="字幕ファイル読み込みエリア"
-              onDragOver={(e) => {
-                e.preventDefault();
-                setIsDragOver(true);
-              }}
-              onDragLeave={() => setIsDragOver(false)}
-              onDrop={handleDropSubtitleFile}
-              className={`flex items-center justify-between gap-1.5 rounded-[3px] border border-dashed px-2 py-1.5 text-[10px] transition-colors ${
-                isDragOver
-                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                  : "border-[var(--border-default)] bg-[var(--bg-canvas)]/70 text-[var(--text-secondary)]"
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-medium text-[var(--text-primary)] hover:text-[var(--accent-focus)]"
-              >
-                <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
-                <span className="truncate">字幕ファイル読込（.srt / .vtt / .ass）</span>
-              </button>
-              <label className="flex shrink-0 cursor-pointer items-center gap-1 text-[9px] text-[var(--text-muted)]">
-                <input
-                  type="checkbox"
-                  checked={replaceOnImport}
-                  onChange={(e) => setReplaceOnImport(e.target.checked)}
-                  aria-label="読込時に既存字幕を置換"
-                  className="h-3 w-3 accent-[var(--accent-focus)]"
-                />
-                <span>置換</span>
-              </label>
-            </section>
-
-            {srtStatus && (
-              <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[10px] text-[var(--accent-focus)]">
-                {srtStatus}
               </div>
             )}
 
-            <div className="flex gap-1">
-              <input
-                type="text"
-                value={newText}
-                onChange={(e) => setNewText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") handleAddCue();
+            <TitleTemplatesPanel
+              canvasWidth={canvasDimensions.width}
+              canvasHeight={canvasDimensions.height}
+              playheadMs={currentPlayheadMs}
+              storage={titleTemplatesStorage}
+              initialCustomTemplates={initialCustomTemplates}
+              initialSelectedTemplateId={initialSelectedTemplateId}
+              initialCategory={initialTemplateCategory}
+              initialOverrides={initialTemplateOverrides}
+              disabled={!timeline}
+              onInsertTitle={(payload) => {
+                void handleInsertTitleTemplate(payload);
+              }}
+            />
+          </div>
+        ) : (
+          <>
+            {/* Hidden File Picker (.srt / .vtt / .ass / .txt) */}
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".srt,.vtt,.ass,.txt"
+              aria-label="字幕ファイル選択 (.srt / .vtt / .ass)"
+              onChange={handleFileInputChange}
+              className="hidden"
+            />
+
+            {/* Hidden Audio File Picker for Speech-Region Detection */}
+            <input
+              ref={audioFileInputRef}
+              type="file"
+              accept="audio/*,video/*,.wav,.mp3,.m4a,.ogg,.flac,.aac,.mp4,.mov,.webm"
+              aria-label="音声ファイル選択（発話区間解析）"
+              onChange={handleAudioFileInputChange}
+              className="hidden"
+            />
+
+            {/* Quick Add Subtitle Cue & File Import / Export Actions */}
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-[var(--text-secondary)]">
+                <span className="font-semibold">
+                  汎用字幕 (Subtitle)
+                  {cues.length > 0 && (
+                    <span className="ml-1 text-[9px] font-normal text-[var(--text-muted)]">
+                      ({cues.length}件)
+                    </span>
+                  )}
+                </span>
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setSrtPanelOpen((o) => !o)}
+                    title="SRT / VTT / ASS テキスト貼付・表示"
+                    className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  >
+                    <FileUp className="h-3 w-3" />
+                    <span>SRT</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleExportSrt()}
+                    title="SRT 形式でワンクリック書き出し"
+                    className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                  >
+                    <Download className="h-3 w-3 text-[var(--accent-focus)]" />
+                    <span>SRT 書き出し</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportVtt}
+                    title="WebVTT 形式でワンクリック書き出し"
+                    className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                  >
+                    <Download className="h-3 w-3 text-[#65b5ff]" />
+                    <span>VTT 書き出し</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* File Picker & Drag-and-Drop Zone */}
+              <section
+                aria-label="字幕ファイル読み込みエリア"
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDragOver(true);
                 }}
-                placeholder="現在時刻に字幕を追加..."
-                aria-label="新規字幕テキスト"
-                className="min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)]"
-              />
+                onDragLeave={() => setIsDragOver(false)}
+                onDrop={handleDropSubtitleFile}
+                className={`flex items-center justify-between gap-1.5 rounded-[3px] border border-dashed px-2 py-1.5 text-[10px] transition-colors ${
+                  isDragOver
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-canvas)]/70 text-[var(--text-secondary)]"
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-medium text-[var(--text-primary)] hover:text-[var(--accent-focus)]"
+                >
+                  <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
+                  <span className="truncate">字幕ファイル読込（.srt / .vtt / .ass）</span>
+                </button>
+                <label className="flex shrink-0 cursor-pointer items-center gap-1 text-[9px] text-[var(--text-muted)]">
+                  <input
+                    type="checkbox"
+                    checked={replaceOnImport}
+                    onChange={(e) => setReplaceOnImport(e.target.checked)}
+                    aria-label="読込時に既存字幕を置換"
+                    className="h-3 w-3 accent-[var(--accent-focus)]"
+                  />
+                  <span>置換</span>
+                </label>
+              </section>
+
+              {srtStatus && (
+                <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[10px] text-[var(--accent-focus)]">
+                  {srtStatus}
+                </div>
+              )}
+
+              <div className="flex gap-1">
+                <input
+                  type="text"
+                  value={newText}
+                  onChange={(e) => setNewText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") handleAddCue();
+                  }}
+                  placeholder="現在時刻に字幕を追加..."
+                  aria-label="新規字幕テキスト"
+                  className="min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)]"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddCue}
+                  aria-label="字幕を追加"
+                  className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* SRT / VTT / ASS Text Import & Export Drawer */}
+            {srtPanelOpen && (
+              <div className="space-y-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2">
+                <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
+                  <span>SRT / VTT / ASS テキスト（貼付読込・書出）</span>
+                </div>
+                <textarea
+                  rows={4}
+                  value={srtBuffer}
+                  onChange={(e) => setSrtBuffer(e.target.value)}
+                  placeholder={"1\n00:00:01,000 --> 00:00:04,000\n字幕テキスト"}
+                  aria-label="SRT 字幕データ"
+                  className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                />
+                <div className="flex items-center justify-end gap-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopySrt()}
+                    className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  >
+                    <Copy className="h-3 w-3" />
+                    <span>コピー</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!srtBuffer.trim()}
+                    onClick={() =>
+                      void handleImportSubtitleText(srtBuffer, undefined, replaceOnImport)
+                    }
+                    className="h-[22px] rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[#111318] hover:brightness-110 disabled:opacity-40"
+                  >
+                    SRT を読み込む
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Collapsible Speech-Region Auto-Captioning & Dead-Air Detector */}
+            <SpeechAutoCapSection
+              open={autoCapOpen}
+              onToggleOpen={() => setAutoCapOpen((o) => !o)}
+              scriptText={autoCapScript}
+              onChangeScriptText={setAutoCapScript}
+              thresholdDb={thresholdDb}
+              onChangeThresholdDb={setThresholdDb}
+              minSilenceMs={minSilenceMs}
+              onChangeMinSilenceMs={setMinSilenceMs}
+              maxCharsPerLine={maxCharsPerLine}
+              onChangeMaxCharsPerLine={setMaxCharsPerLine}
+              analyzedFileName={decodedAudio?.fileName ?? null}
+              speechAnalysis={speechAnalysis}
+              jumpCutPlan={jumpCutPlan}
+              fallbackDurationMs={fallbackTimelineDurationMs}
+              previewCues={autoCapPreviewCues}
+              statusMessage={autoCapStatus}
+              busy={batchBusy || autoCapBusy}
+              canGenerate={Boolean(timeline) && autoCapPreviewCues.length > 0}
+              onTriggerAudioSelect={() => audioFileInputRef.current?.click()}
+              onGenerate={() => void handleGenerateAutoAlignedSubtitles()}
+            />
+
+            {/* Batch Timing Offset & Overlap Cleanup Controls */}
+            <div className="space-y-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2">
+              <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
+                <span className="flex items-center gap-1 font-semibold">
+                  <Clock className="h-3 w-3 text-[var(--accent-focus)]" />
+                  <span>全字幕の時間オフセット調整（±ms）</span>
+                </span>
+                {overlapCount > 0 && (
+                  <span className="rounded-[2px] bg-[#5a3b18] px-1.5 py-0.5 text-[9px] text-[#ffd08a] tabular-nums">
+                    重なり {overlapCount} 件
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1">
+                <input
+                  type="number"
+                  step={50}
+                  value={offsetInputMs}
+                  onChange={(e) => setOffsetInputMs(e.target.value)}
+                  aria-label="全字幕オフセット (ms)"
+                  className="w-[74px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[11px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
+                />
+                <span className="text-[10px] text-[var(--text-muted)]">ms</span>
+                <button
+                  type="button"
+                  disabled={cues.length === 0 || batchBusy}
+                  onClick={() => {
+                    const delta = Number.parseInt(offsetInputMs, 10);
+                    if (!Number.isNaN(delta)) void handleShiftAllTiming(delta);
+                  }}
+                  className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:opacity-40"
+                >
+                  オフセット適用
+                </button>
+              </div>
+
+              <div className="grid grid-cols-4 gap-1">
+                {QUICK_OFFSET_PRESETS_MS.map((delta) => (
+                  <button
+                    key={delta}
+                    type="button"
+                    disabled={cues.length === 0 || batchBusy}
+                    onClick={() => void handleShiftAllTiming(delta)}
+                    className="h-[20px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[9px] text-[var(--text-secondary)] tabular-nums hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                  >
+                    {delta > 0 ? `+${delta}ms` : `${delta}ms`}
+                  </button>
+                ))}
+              </div>
+
               <button
                 type="button"
-                onClick={handleAddCue}
-                aria-label="字幕を追加"
-                className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                disabled={cues.length < 2 || batchBusy}
+                onClick={() => void handleResolveOverlaps()}
+                className="flex h-[24px] w-full items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:opacity-40"
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Sparkles className="h-3 w-3 text-[#e0a84f]" />
+                <span>重なり字幕を自動整理</span>
               </button>
             </div>
-          </div>
 
-          {/* SRT / VTT / ASS Text Import & Export Drawer */}
-          {srtPanelOpen && (
-            <div className="space-y-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2">
-              <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
-                <span>SRT / VTT / ASS テキスト（貼付読込・書出）</span>
-              </div>
-              <textarea
-                rows={4}
-                value={srtBuffer}
-                onChange={(e) => setSrtBuffer(e.target.value)}
-                placeholder={"1\n00:00:01,000 --> 00:00:04,000\n字幕テキスト"}
-                aria-label="SRT 字幕データ"
-                className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
-              />
-              <div className="flex items-center justify-end gap-1">
-                <button
-                  type="button"
-                  onClick={() => void handleCopySrt()}
-                  className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                >
-                  <Copy className="h-3 w-3" />
-                  <span>コピー</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!srtBuffer.trim()}
-                  onClick={() =>
-                    void handleImportSubtitleText(srtBuffer, undefined, replaceOnImport)
-                  }
-                  className="h-[22px] rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[#111318] hover:brightness-110 disabled:opacity-40"
-                >
-                  SRT を読み込む
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Collapsible Speech-Region Auto-Captioning & Dead-Air Detector */}
-          <SpeechAutoCapSection
-            open={autoCapOpen}
-            onToggleOpen={() => setAutoCapOpen((o) => !o)}
-            scriptText={autoCapScript}
-            onChangeScriptText={setAutoCapScript}
-            thresholdDb={thresholdDb}
-            onChangeThresholdDb={setThresholdDb}
-            minSilenceMs={minSilenceMs}
-            onChangeMinSilenceMs={setMinSilenceMs}
-            maxCharsPerLine={maxCharsPerLine}
-            onChangeMaxCharsPerLine={setMaxCharsPerLine}
-            analyzedFileName={decodedAudio?.fileName ?? null}
-            speechAnalysis={speechAnalysis}
-            jumpCutPlan={jumpCutPlan}
-            fallbackDurationMs={fallbackTimelineDurationMs}
-            previewCues={autoCapPreviewCues}
-            statusMessage={autoCapStatus}
-            busy={batchBusy || autoCapBusy}
-            canGenerate={Boolean(timeline) && autoCapPreviewCues.length > 0}
-            onTriggerAudioSelect={() => audioFileInputRef.current?.click()}
-            onGenerate={() => void handleGenerateAutoAlignedSubtitles()}
-          />
-
-          {/* Batch Timing Offset & Overlap Cleanup Controls */}
-          <div className="space-y-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2">
-            <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
-              <span className="flex items-center gap-1 font-semibold">
-                <Clock className="h-3 w-3 text-[var(--accent-focus)]" />
-                <span>全字幕の時間オフセット調整（±ms）</span>
-              </span>
-              {overlapCount > 0 && (
-                <span className="rounded-[2px] bg-[#5a3b18] px-1.5 py-0.5 text-[9px] text-[#ffd08a] tabular-nums">
-                  重なり {overlapCount} 件
-                </span>
+            {/* Subtitle Cue List */}
+            <div className="max-h-[120px] space-y-1 overflow-y-auto">
+              {cues.length === 0 ? (
+                <p className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 py-2.5 text-center text-[10px] text-[var(--text-muted)]">
+                  字幕はまだありません。上の入力欄または字幕ファイル読込から追加してください。
+                </p>
+              ) : (
+                cues.map((cue) => {
+                  const active = selectedCue?.id === cue.id;
+                  return (
+                    <div
+                      key={cue.id}
+                      className={`flex items-center justify-between gap-1.5 rounded-[2px] border px-2 py-1 text-[11px] ${
+                        active
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          studio.setSelectedSubtitleCueId(cue.id);
+                          studio.setPlayheadMs(cue.startMs);
+                        }}
+                        className="min-w-0 flex-1 text-left"
+                      >
+                        <div className="text-[9px] text-[#e0a84f] tabular-nums">
+                          {formatRulerLabel(cue.startMs)} – {formatRulerLabel(cue.endMs)} ·{" "}
+                          {cue.style.position}
+                        </div>
+                        <div className="truncate text-[11px] text-[var(--text-primary)]">
+                          {cue.text}
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`字幕 ${cue.id} を削除`}
+                        onClick={() => void studio.removeSubtitleCue(cue.id)}
+                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-canvas)] hover:text-[var(--status-danger)]"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  );
+                })
               )}
             </div>
 
-            <div className="flex items-center gap-1">
-              <input
-                type="number"
-                step={50}
-                value={offsetInputMs}
-                onChange={(e) => setOffsetInputMs(e.target.value)}
-                aria-label="全字幕オフセット (ms)"
-                className="w-[74px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[11px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
-              />
-              <span className="text-[10px] text-[var(--text-muted)]">ms</span>
-              <button
-                type="button"
-                disabled={cues.length === 0 || batchBusy}
-                onClick={() => {
-                  const delta = Number.parseInt(offsetInputMs, 10);
-                  if (!Number.isNaN(delta)) void handleShiftAllTiming(delta);
-                }}
-                className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:opacity-40"
-              >
-                オフセット適用
-              </button>
-            </div>
-
-            <div className="grid grid-cols-4 gap-1">
-              {QUICK_OFFSET_PRESETS_MS.map((delta) => (
-                <button
-                  key={delta}
-                  type="button"
-                  disabled={cues.length === 0 || batchBusy}
-                  onClick={() => void handleShiftAllTiming(delta)}
-                  className="h-[20px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[9px] text-[var(--text-secondary)] tabular-nums hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:opacity-40"
-                >
-                  {delta > 0 ? `+${delta}ms` : `${delta}ms`}
-                </button>
-              ))}
-            </div>
-
-            <button
-              type="button"
-              disabled={cues.length < 2 || batchBusy}
-              onClick={() => void handleResolveOverlaps()}
-              className="flex h-[24px] w-full items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:opacity-40"
-            >
-              <Sparkles className="h-3 w-3 text-[#e0a84f]" />
-              <span>重なり字幕を自動整理</span>
-            </button>
-          </div>
-
-          {/* Subtitle Cue List */}
-          <div className="max-h-[120px] space-y-1 overflow-y-auto">
-            {cues.length === 0 ? (
-              <p className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 py-2.5 text-center text-[10px] text-[var(--text-muted)]">
-                字幕はまだありません。上の入力欄または字幕ファイル読込から追加してください。
-              </p>
-            ) : (
-              cues.map((cue) => {
-                const active = selectedCue?.id === cue.id;
-                return (
-                  <div
-                    key={cue.id}
-                    className={`flex items-center justify-between gap-1.5 rounded-[2px] border px-2 py-1 text-[11px] ${
-                      active
-                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
-                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]"
-                    }`}
+            {/* Selected Cue Detailed Style & Timing Editor */}
+            {selectedCue && (
+              <div className="space-y-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="whitespace-nowrap text-[10px] font-semibold text-[var(--text-secondary)]">
+                    選択字幕の編集
+                  </span>
+                  <button
+                    type="button"
+                    disabled={cues.length === 0 || batchBusy}
+                    onClick={() => void handleApplyStyleToAll()}
+                    title="現在の書体・サイズ・色・縁取り・背景帯・配置・アニメーションを全字幕へ統一適用"
+                    className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[#111318] hover:brightness-110 disabled:opacity-40"
                   >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        studio.setSelectedSubtitleCueId(cue.id);
-                        studio.setPlayheadMs(cue.startMs);
+                    <Paintbrush className="h-3 w-3 shrink-0" />
+                    <span>このスタイルを全字幕へ一括適用</span>
+                  </button>
+                </div>
+
+                <textarea
+                  rows={2}
+                  value={selectedCue.text}
+                  aria-label="選択字幕テキスト"
+                  onChange={(e) => updateSelectedCue({ text: e.target.value })}
+                  className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                />
+
+                {/* Start / End Time */}
+                <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                  <label className="space-y-0.5">
+                    <span className="text-[var(--text-secondary)]">開始 (秒)</span>
+                    <input
+                      type="number"
+                      step={0.1}
+                      min={0}
+                      value={Number((selectedCue.startMs / 1000).toFixed(2))}
+                      onChange={(e) => {
+                        const sec = Number.parseFloat(e.target.value);
+                        if (!Number.isNaN(sec))
+                          updateSelectedCue({ startMs: Math.round(sec * 1000) });
                       }}
-                      className="min-w-0 flex-1 text-left"
+                      className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[11px] text-[var(--text-primary)] tabular-nums outline-none"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[var(--text-secondary)]">終了 (秒)</span>
+                    <input
+                      type="number"
+                      step={0.1}
+                      min={0.2}
+                      value={Number((selectedCue.endMs / 1000).toFixed(2))}
+                      onChange={(e) => {
+                        const sec = Number.parseFloat(e.target.value);
+                        if (!Number.isNaN(sec))
+                          updateSelectedCue({ endMs: Math.round(sec * 1000) });
+                      }}
+                      className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[11px] text-[var(--text-primary)] tabular-nums outline-none"
+                    />
+                  </label>
+                </div>
+
+                {/* Font Family */}
+                <label className="block space-y-0.5">
+                  <span className="text-[10px] text-[var(--text-secondary)]">書体 (フォント)</span>
+                  <select
+                    aria-label="字幕書体"
+                    value={selectedCue.style.fontFamily}
+                    onChange={(e) => updateSelectedStyle({ fontFamily: e.target.value })}
+                    className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none"
+                  >
+                    {fontOptions.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                {/* Position & Animation */}
+                <div className="grid grid-cols-2 gap-1.5">
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] text-[var(--text-secondary)]">配置位置</span>
+                    <select
+                      aria-label="字幕位置"
+                      value={selectedCue.style.position}
+                      onChange={(e) =>
+                        updateSelectedStyle({ position: e.target.value as SubtitlePositionDto })
+                      }
+                      className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none"
                     >
-                      <div className="text-[9px] text-[#e0a84f] tabular-nums">
-                        {formatRulerLabel(cue.startMs)} – {formatRulerLabel(cue.endMs)} ·{" "}
-                        {cue.style.position}
-                      </div>
-                      <div className="truncate text-[11px] text-[var(--text-primary)]">
-                        {cue.text}
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`字幕 ${cue.id} を削除`}
-                      onClick={() => void studio.removeSubtitleCue(cue.id)}
-                      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-canvas)] hover:text-[var(--status-danger)]"
+                      {SUBTITLE_POSITION_OPTIONS.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10px] text-[var(--text-secondary)]">アニメーション</span>
+                    <select
+                      aria-label="字幕アニメーション"
+                      value={selectedCue.style.animation}
+                      onChange={(e) =>
+                        updateSelectedStyle({ animation: e.target.value as SubtitleAnimationDto })
+                      }
+                      className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none"
                     >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
-                  </div>
-                );
-              })
+                      {SUBTITLE_ANIMATION_OPTIONS.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <PrecisionSlider
+                  label="フォントサイズ"
+                  value={selectedCue.style.fontSize}
+                  min={16}
+                  max={96}
+                  step={1}
+                  defaultValue={42}
+                  precision={0}
+                  unit="px"
+                  onChange={(fontSize) => updateSelectedStyle({ fontSize })}
+                />
+
+                {/* Colors: Text / Outline / Background */}
+                <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[var(--text-secondary)]">文字色</span>
+                    <input
+                      type="color"
+                      value={selectedCue.style.colorHex || "#ffffff"}
+                      onChange={(e) => updateSelectedStyle({ colorHex: e.target.value })}
+                      className="h-6 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[var(--text-secondary)]">縁取り色</span>
+                    <input
+                      type="color"
+                      value={selectedCue.style.outlineColorHex || "#000000"}
+                      onChange={(e) => updateSelectedStyle({ outlineColorHex: e.target.value })}
+                      className="h-6 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span className="text-[var(--text-secondary)]">背景色</span>
+                    <input
+                      type="color"
+                      value={selectedCue.style.backgroundHex || "#000000"}
+                      onChange={(e) => updateSelectedStyle({ backgroundHex: e.target.value })}
+                      className="h-6 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5"
+                    />
+                  </label>
+                </div>
+
+                <PrecisionSlider
+                  label="縁取り太さ"
+                  value={selectedCue.style.outlineWidth ?? 2}
+                  min={0}
+                  max={12}
+                  step={0.5}
+                  defaultValue={2}
+                  precision={1}
+                  unit="px"
+                  onChange={(outlineWidth) => updateSelectedStyle({ outlineWidth })}
+                />
+
+                <PrecisionSlider
+                  label="背景ボックス不透明度"
+                  value={Math.round((selectedCue.style.backgroundOpacity ?? 0.45) * 100)}
+                  min={0}
+                  max={100}
+                  step={1}
+                  defaultValue={45}
+                  precision={0}
+                  unit="%"
+                  onChange={(pct) => updateSelectedStyle({ backgroundOpacity: pct / 100 })}
+                />
+              </div>
             )}
-          </div>
-
-          {/* Selected Cue Detailed Style & Timing Editor */}
-          {selectedCue && (
-            <div className="space-y-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2">
-              <div className="flex items-center justify-between gap-1">
-                <span className="text-[10px] font-semibold text-[var(--text-secondary)]">
-                  選択字幕の編集
-                </span>
-                <button
-                  type="button"
-                  disabled={cues.length === 0 || batchBusy}
-                  onClick={() => void handleApplyStyleToAll()}
-                  title="現在の書体・サイズ・色・縁取り・背景帯・配置・アニメーションを全字幕へ統一適用"
-                  className="flex h-[22px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[#111318] hover:brightness-110 disabled:opacity-40"
-                >
-                  <Paintbrush className="h-3 w-3" />
-                  <span>このスタイルを全字幕へ一括適用</span>
-                </button>
-              </div>
-
-              <textarea
-                rows={2}
-                value={selectedCue.text}
-                aria-label="選択字幕テキスト"
-                onChange={(e) => updateSelectedCue({ text: e.target.value })}
-                className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
-              />
-
-              {/* Start / End Time */}
-              <div className="grid grid-cols-2 gap-1.5 text-[10px]">
-                <label className="space-y-0.5">
-                  <span className="text-[var(--text-secondary)]">開始 (秒)</span>
-                  <input
-                    type="number"
-                    step={0.1}
-                    min={0}
-                    value={Number((selectedCue.startMs / 1000).toFixed(2))}
-                    onChange={(e) => {
-                      const sec = Number.parseFloat(e.target.value);
-                      if (!Number.isNaN(sec))
-                        updateSelectedCue({ startMs: Math.round(sec * 1000) });
-                    }}
-                    className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[11px] text-[var(--text-primary)] tabular-nums outline-none"
-                  />
-                </label>
-                <label className="space-y-0.5">
-                  <span className="text-[var(--text-secondary)]">終了 (秒)</span>
-                  <input
-                    type="number"
-                    step={0.1}
-                    min={0.2}
-                    value={Number((selectedCue.endMs / 1000).toFixed(2))}
-                    onChange={(e) => {
-                      const sec = Number.parseFloat(e.target.value);
-                      if (!Number.isNaN(sec)) updateSelectedCue({ endMs: Math.round(sec * 1000) });
-                    }}
-                    className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[11px] text-[var(--text-primary)] tabular-nums outline-none"
-                  />
-                </label>
-              </div>
-
-              {/* Font Family */}
-              <label className="block space-y-0.5">
-                <span className="text-[10px] text-[var(--text-secondary)]">書体 (フォント)</span>
-                <select
-                  aria-label="字幕書体"
-                  value={selectedCue.style.fontFamily}
-                  onChange={(e) => updateSelectedStyle({ fontFamily: e.target.value })}
-                  className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none"
-                >
-                  {fontOptions.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              {/* Position & Animation */}
-              <div className="grid grid-cols-2 gap-1.5">
-                <label className="space-y-0.5">
-                  <span className="text-[10px] text-[var(--text-secondary)]">配置位置</span>
-                  <select
-                    aria-label="字幕位置"
-                    value={selectedCue.style.position}
-                    onChange={(e) =>
-                      updateSelectedStyle({ position: e.target.value as SubtitlePositionDto })
-                    }
-                    className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none"
-                  >
-                    {SUBTITLE_POSITION_OPTIONS.map((opt) => (
-                      <option key={opt.id} value={opt.id}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="space-y-0.5">
-                  <span className="text-[10px] text-[var(--text-secondary)]">アニメーション</span>
-                  <select
-                    aria-label="字幕アニメーション"
-                    value={selectedCue.style.animation}
-                    onChange={(e) =>
-                      updateSelectedStyle({ animation: e.target.value as SubtitleAnimationDto })
-                    }
-                    className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none"
-                  >
-                    {SUBTITLE_ANIMATION_OPTIONS.map((opt) => (
-                      <option key={opt.id} value={opt.id}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-
-              <PrecisionSlider
-                label="フォントサイズ"
-                value={selectedCue.style.fontSize}
-                min={16}
-                max={96}
-                step={1}
-                defaultValue={42}
-                precision={0}
-                unit="px"
-                onChange={(fontSize) => updateSelectedStyle({ fontSize })}
-              />
-
-              {/* Colors: Text / Outline / Background */}
-              <div className="grid grid-cols-3 gap-1.5 text-[10px]">
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[var(--text-secondary)]">文字色</span>
-                  <input
-                    type="color"
-                    value={selectedCue.style.colorHex || "#ffffff"}
-                    onChange={(e) => updateSelectedStyle({ colorHex: e.target.value })}
-                    className="h-6 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5"
-                  />
-                </label>
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[var(--text-secondary)]">縁取り色</span>
-                  <input
-                    type="color"
-                    value={selectedCue.style.outlineColorHex || "#000000"}
-                    onChange={(e) => updateSelectedStyle({ outlineColorHex: e.target.value })}
-                    className="h-6 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5"
-                  />
-                </label>
-                <label className="flex flex-col gap-0.5">
-                  <span className="text-[var(--text-secondary)]">背景色</span>
-                  <input
-                    type="color"
-                    value={selectedCue.style.backgroundHex || "#000000"}
-                    onChange={(e) => updateSelectedStyle({ backgroundHex: e.target.value })}
-                    className="h-6 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5"
-                  />
-                </label>
-              </div>
-
-              <PrecisionSlider
-                label="縁取り太さ"
-                value={selectedCue.style.outlineWidth ?? 2}
-                min={0}
-                max={12}
-                step={0.5}
-                defaultValue={2}
-                precision={1}
-                unit="px"
-                onChange={(outlineWidth) => updateSelectedStyle({ outlineWidth })}
-              />
-
-              <PrecisionSlider
-                label="背景ボックス不透明度"
-                value={Math.round((selectedCue.style.backgroundOpacity ?? 0.45) * 100)}
-                min={0}
-                max={100}
-                step={1}
-                defaultValue={45}
-                precision={0}
-                unit="%"
-                onChange={(pct) => updateSelectedStyle({ backgroundOpacity: pct / 100 })}
-              />
-            </div>
-          )}
-        </>
-      )}
+          </>
+        )}
+      </div>
     </div>
   );
 }
