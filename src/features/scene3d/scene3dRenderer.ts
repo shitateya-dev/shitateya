@@ -1,7 +1,18 @@
 import {
+  getScene3DBackdropPreset,
+  normalizeScene3DEnvironment,
+  normalizeText3DExtrusionStyle,
+  render3DTextExtrusion,
+  renderScene3DBackdropAndFloor,
+  type Scene3DEnvironmentConfig,
+  type Scene3DRenderTarget,
+  type Text3DExtrusionTriangleInput,
+} from "./scene3dEnvironment";
+import {
   buildProjectionMatrix,
   buildViewMatrix,
   type Camera3D,
+  clampNumber,
   computeCameraEye,
   computeFaceNormal,
   dotVec3,
@@ -22,7 +33,6 @@ import {
   getMaterialPreset3D,
   getStudioLightingRig,
   type MaterialPreset3DId,
-  type StudioLightingRig,
   type StudioLightingRigId,
   shadeSurfaceWithStudioRig,
 } from "./scene3dMotionLighting";
@@ -30,12 +40,16 @@ import {
 export interface Scene3DRenderObject {
   id: string;
   name: string;
+  kind?: "primitive" | "text3d" | "imported_obj" | "imported_glb";
   visible: boolean;
   selected: boolean;
   mesh: Mesh3D;
   transform: Transform3D;
   material: Material3D;
   materialPreset?: MaterialPreset3DId;
+  extrudeDepth?: number;
+  sideShade?: number;
+  rimGlow?: number;
 }
 
 export interface Scene3DBackgroundSpec {
@@ -51,6 +65,8 @@ export interface Scene3DRenderOptions {
   lightingRigId?: StudioLightingRigId;
   objects: readonly Scene3DRenderObject[];
   background?: Scene3DBackgroundSpec;
+  environment?: Scene3DEnvironmentConfig;
+  renderTarget?: Scene3DRenderTarget;
   showGrid?: boolean;
   showGizmo?: boolean;
   showWireframeOverlay?: boolean;
@@ -97,11 +113,28 @@ export interface Scene3DRenderStats {
   visibleObjects: number;
   averageLuminance: number;
   averageRgb?: { r: number; g: number; b: number };
+  contactShadowCount?: number;
+  reflectionTriangleCount?: number;
+  extrusionLayerPasses?: number;
+  transparentExport?: boolean;
+}
+
+export interface Scene3DTextExtrusionPlanItem {
+  objectId: string;
+  extrudeDepth: number;
+  sideShade: number;
+  rimGlow: number;
+  stepScreenX: number;
+  stepScreenY: number;
+  rimColorHex: string;
+  averageDepth: number;
+  triangles: Text3DExtrusionTriangleInput[];
 }
 
 export interface Scene3DRenderPlan {
   gridSegments: ProjectedLineSegment2D[];
   triangles: ProjectedTriangle2D[];
+  textExtrusions: Scene3DTextExtrusionPlanItem[];
   gizmoCenter: readonly [number, number];
   gizmoAxes: GizmoAxis2D[];
   stats: Scene3DRenderStats;
@@ -129,6 +162,7 @@ function buildGroundGridSegments(
   viewProj: ReturnType<typeof mat4Multiply>,
   width: number,
   height: number,
+  isLightBackdrop: boolean,
 ): ProjectedLineSegment2D[] {
   const segments: ProjectedLineSegment2D[] = [];
   const halfExtent = 6;
@@ -147,10 +181,16 @@ function buildGroundGridSegments(
         x2: p2.x,
         y2: p2.y,
         strokeStyle: isMajor
-          ? "rgba(84, 148, 245, 0.72)"
+          ? isLightBackdrop
+            ? "rgba(56, 118, 218, 0.58)"
+            : "rgba(84, 148, 245, 0.72)"
           : isSubMajor
-            ? "rgba(128, 138, 156, 0.25)"
-            : "rgba(104, 112, 128, 0.14)",
+            ? isLightBackdrop
+              ? "rgba(84, 96, 118, 0.24)"
+              : "rgba(128, 138, 156, 0.25)"
+            : isLightBackdrop
+              ? "rgba(96, 108, 128, 0.14)"
+              : "rgba(104, 112, 128, 0.14)",
         lineWidth: isMajor ? 1.35 : 1,
       });
     }
@@ -165,10 +205,16 @@ function buildGroundGridSegments(
         x2: q2.x,
         y2: q2.y,
         strokeStyle: isMajor
-          ? "rgba(232, 96, 96, 0.72)"
+          ? isLightBackdrop
+            ? "rgba(208, 74, 74, 0.58)"
+            : "rgba(232, 96, 96, 0.72)"
           : isSubMajor
-            ? "rgba(128, 138, 156, 0.25)"
-            : "rgba(104, 112, 128, 0.14)",
+            ? isLightBackdrop
+              ? "rgba(84, 96, 118, 0.24)"
+              : "rgba(128, 138, 156, 0.25)"
+            : isLightBackdrop
+              ? "rgba(96, 108, 128, 0.14)"
+              : "rgba(104, 112, 128, 0.14)",
         lineWidth: isMajor ? 1.35 : 1,
       });
     }
@@ -226,11 +272,19 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
   const viewProj = mat4Multiply(projMatrix, viewMatrix);
   const cameraEye = computeCameraEye(options.camera);
 
+  const isLightBackdrop =
+    options.environment !== undefined &&
+    getScene3DBackdropPreset(options.environment.backdropId).isLight &&
+    (options.background?.mode ?? "studio") === "studio";
+
   const gridSegments =
-    options.showGrid === false ? [] : buildGroundGridSegments(viewProj, width, height);
+    options.showGrid === false
+      ? []
+      : buildGroundGridSegments(viewProj, width, height, isLightBackdrop);
   const gizmo = buildGizmoAxes(viewMatrix, width, height);
 
   const projectedTriangles: ProjectedTriangle2D[] = [];
+  const textExtrusions: Scene3DTextExtrusionPlanItem[] = [];
   const studioRig = options.lightingRigId ? getStudioLightingRig(options.lightingRigId) : null;
   let totalTriangles = 0;
   let culledTriangles = 0;
@@ -252,6 +306,17 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
     visibleObjects += 1;
     const modelMatrix = mat4FromTransform(obj.transform);
     const worldVertices = obj.mesh.vertices.map((v) => mat4TransformPoint(modelMatrix, v));
+
+    const isText3D = obj.kind === "text3d";
+    const textExtrusionStyle = isText3D
+      ? normalizeText3DExtrusionStyle({
+          extrudeDepth: obj.extrudeDepth,
+          sideShade: obj.sideShade,
+          rimGlow: obj.rimGlow,
+        })
+      : null;
+    const textExtrusionTriangles: Text3DExtrusionTriangleInput[] = [];
+    let textDepthSum = 0;
 
     for (const [i0, i1, i2] of obj.mesh.triangles) {
       totalTriangles += 1;
@@ -293,7 +358,7 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
         continue;
       }
 
-      const shaded =
+      const rawShaded =
         studioRig || materialPreset
           ? shadeSurfaceWithStudioRig({
               normal: faceNormal,
@@ -312,6 +377,34 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
               lighting: options.lighting,
             });
 
+      const lv0 = obj.mesh.vertices[i0];
+      const lv1 = obj.mesh.vertices[i1];
+      const lv2 = obj.mesh.vertices[i2];
+      const isFrontCap =
+        isText3D &&
+        Boolean(lv0 && lv1 && lv2) &&
+        lv0.z > 0 &&
+        Math.abs(lv0.z - lv1.z) < 1e-4 &&
+        Math.abs(lv1.z - lv2.z) < 1e-4;
+      const isSideWall =
+        isText3D &&
+        Boolean(lv0 && lv1 && lv2) &&
+        Math.max(lv0.z, lv1.z, lv2.z) - Math.min(lv0.z, lv1.z, lv2.z) > 1e-4;
+
+      const sideShadeFactor =
+        isSideWall && textExtrusionStyle
+          ? clampNumber(1 - textExtrusionStyle.sideShade * 0.48, 0.22, 1)
+          : 1;
+      const shaded =
+        sideShadeFactor < 0.999
+          ? {
+              r: Math.round(clampNumber(rawShaded.r * sideShadeFactor, 0, 255)),
+              g: Math.round(clampNumber(rawShaded.g * sideShadeFactor, 0, 255)),
+              b: Math.round(clampNumber(rawShaded.b * sideShadeFactor, 0, 255)),
+              luminance: rawShaded.luminance * sideShadeFactor,
+            }
+          : rawShaded;
+
       const depth = (p0.depth + p1.depth + p2.depth) / 3;
       const isWireframe = obj.material.wireframe || Boolean(options.showWireframeOverlay);
       luminanceSum += shaded.luminance;
@@ -326,14 +419,20 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
             ? "rgba(72, 244, 255, 0.48)"
             : rgbToCss(shaded, Math.min(1, effectiveOpacity));
 
+      const triPoints: readonly [
+        readonly [number, number],
+        readonly [number, number],
+        readonly [number, number],
+      ] = [
+        [p0.x, p0.y],
+        [p1.x, p1.y],
+        [p2.x, p2.y],
+      ];
+
       projectedTriangles.push({
         objectId: obj.id,
         selected: obj.selected,
-        points: [
-          [p0.x, p0.y],
-          [p1.x, p1.y],
-          [p2.x, p2.y],
-        ],
+        points: triPoints,
         depth,
         fillStyle: rgbToCss(shaded, effectiveOpacity),
         strokeStyle: isWireframe
@@ -348,16 +447,67 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
         luminance: shaded.luminance,
         shadedRgb: { r: shaded.r, g: shaded.g, b: shaded.b },
       });
+
+      if (isText3D && !isWireframe) {
+        textDepthSum += depth;
+        textExtrusionTriangles.push({
+          points: triPoints,
+          depth,
+          opacity: effectiveOpacity,
+          shadedRgb: { r: shaded.r, g: shaded.g, b: shaded.b },
+          isFrontCap,
+        });
+      }
+    }
+
+    if (
+      isText3D &&
+      textExtrusionStyle &&
+      textExtrusionTriangles.length > 0 &&
+      (textExtrusionStyle.extrudeDepth > 0 || textExtrusionStyle.rimGlow > 0.01)
+    ) {
+      const originWorld = mat4TransformPoint(modelMatrix, { x: 0, y: 0, z: 0 });
+      const backStepWorld = mat4TransformPoint(modelMatrix, { x: 0, y: 0, z: -0.026 });
+      const pOrigin = projectToScreen(viewProj, originWorld, width, height);
+      const pBack = projectToScreen(viewProj, backStepWorld, width, height);
+      let stepScreenX = pOrigin.visible && pBack.visible ? pBack.x - pOrigin.x : 0.45;
+      let stepScreenY = pOrigin.visible && pBack.visible ? pBack.y - pOrigin.y : 0.35;
+      const stepLen = Math.hypot(stepScreenX, stepScreenY);
+      if (stepLen < 0.38) {
+        stepScreenX += 0.42;
+        stepScreenY += 0.32;
+      } else if (stepLen > 2.6) {
+        const ratio = 2.6 / stepLen;
+        stepScreenX *= ratio;
+        stepScreenY *= ratio;
+      }
+
+      textExtrusions.push({
+        objectId: obj.id,
+        extrudeDepth: textExtrusionStyle.extrudeDepth,
+        sideShade: textExtrusionStyle.sideShade,
+        rimGlow: textExtrusionStyle.rimGlow,
+        stepScreenX,
+        stepScreenY,
+        rimColorHex:
+          obj.material.emissiveIntensity > 0.1
+            ? obj.material.emissiveHex
+            : obj.material.baseColorHex,
+        averageDepth: textDepthSum / textExtrusionTriangles.length,
+        triangles: textExtrusionTriangles,
+      });
     }
   }
 
   // Painter's algorithm: 奥（depth が大きい）から手前（depth が小さい）へソート
   projectedTriangles.sort((a, b) => b.depth - a.depth);
+  textExtrusions.sort((a, b) => b.averageDepth - a.averageDepth);
 
   const drawnTriangles = projectedTriangles.length;
   return {
     gridSegments,
     triangles: projectedTriangles,
+    textExtrusions,
     gizmoCenter: gizmo.center,
     gizmoAxes: options.showGizmo === false ? [] : gizmo.axes,
     stats: {
@@ -378,42 +528,9 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
   };
 }
 
-function drawCheckerBackdrop(ctx: CanvasRenderingContext2D, width: number, height: number): void {
-  const tile = 16;
-  ctx.fillStyle = "#1c1e22";
-  ctx.fillRect(0, 0, width, height);
-  ctx.fillStyle = "#252930";
-  for (let y = 0; y < height; y += tile) {
-    const rowOffset = (Math.floor(y / tile) % 2) * tile;
-    for (let x = rowOffset; x < width; x += tile * 2) {
-      ctx.fillRect(x, y, tile, tile);
-    }
-  }
-}
-
-function drawStudioBackdrop(
-  ctx: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-  studioRig?: StudioLightingRig | null,
-): void {
-  const topHex = studioRig?.backdropTopHex ?? "#191c22";
-  const bottomHex = studioRig?.backdropBottomHex ?? "#111317";
-  if (typeof ctx.createLinearGradient === "function") {
-    const grad = ctx.createLinearGradient(0, 0, 0, height);
-    grad.addColorStop(0, topHex);
-    grad.addColorStop(0.65, bottomHex);
-    grad.addColorStop(1, bottomHex);
-    ctx.fillStyle = grad;
-  } else {
-    ctx.fillStyle = bottomHex;
-  }
-  ctx.fillRect(0, 0, width, height);
-}
-
 /**
  * 3D シーンを HTML5 Canvas 2D コンテキストへリアルタイム描画する。
- * 背景画像/動画上への透過合成、3D グリッド床、シェーディング付きポリゴン、XYZ ギズモを一括描画する。
+ * 環境背景・床接地影・床映り込み・3D グリッド床・3D文字押し出し厚み・シェーディング付きポリゴン・XYZ ギズモを一括描画する。
  */
 export function renderScene3DToCanvas(
   ctx: CanvasRenderingContext2D,
@@ -423,24 +540,42 @@ export function renderScene3DToCanvas(
   const height = Math.max(1, options.height);
   const background = options.background ?? { mode: "studio" };
   const studioRig = options.lightingRigId ? getStudioLightingRig(options.lightingRigId) : null;
+  const renderTarget: Scene3DRenderTarget = options.renderTarget ?? "viewport";
+  const effectiveEnvironment: Scene3DEnvironmentConfig = options.environment
+    ? normalizeScene3DEnvironment(options.environment)
+    : {
+        backdropId: "studio_dark",
+        contactShadowEnabled: false,
+        shadowOpacity: 0,
+        shadowBlur: 0.55,
+        floorReflection: 0,
+      };
+
+  const aspect = width / height;
+  const viewProj = mat4Multiply(
+    buildProjectionMatrix(options.camera, aspect),
+    buildViewMatrix(options.camera),
+  );
 
   ctx.clearRect(0, 0, width, height);
 
-  if (background.mode === "studio") {
-    drawStudioBackdrop(ctx, width, height, studioRig);
-  } else if (background.mode === "checker") {
-    drawCheckerBackdrop(ctx, width, height);
-  } else if (background.mode === "image") {
-    drawCheckerBackdrop(ctx, width, height);
-    if (background.imageSource && typeof ctx.drawImage === "function") {
-      ctx.drawImage(background.imageSource, 0, 0, width, height);
-    }
-  }
-  // background.mode === "transparent" の場合は透過背景のまま 3D レイヤーのみ描画する
+  // 1. 環境背景＆プロダクト展示台（透過合成用 + export 時は完全 alpha=0 を維持）
+  const backdropResult = renderScene3DBackdropAndFloor(ctx, {
+    width,
+    height,
+    environment: effectiveEnvironment,
+    backgroundMode: background.mode,
+    imageSource: background.imageSource,
+    studioRig,
+    viewProj,
+    objects: options.objects,
+    renderTarget,
+    phase: "backdrop_only",
+  });
 
   const plan = buildScene3DRenderPlan(options);
 
-  // 1. 3D グリッド床
+  // 2. 3D グリッド床
   for (const seg of plan.gridSegments) {
     ctx.beginPath();
     ctx.moveTo(seg.x1, seg.y1);
@@ -450,7 +585,37 @@ export function renderScene3DToCanvas(
     ctx.stroke();
   }
 
-  // 2. 深度ソート済みポリゴン描画
+  // 3. 床映り込み＆ソフト接地影（グリッドの上・3D 本体の下へ自然に接地）
+  const floorResult = renderScene3DBackdropAndFloor(ctx, {
+    width,
+    height,
+    environment: effectiveEnvironment,
+    backgroundMode: background.mode,
+    imageSource: background.imageSource,
+    studioRig,
+    viewProj,
+    objects: options.objects,
+    renderTarget,
+    phase: "floor_effects_only",
+  });
+
+  // 4. 3D 文字の多層押し出し厚み（背面層を奥→手前へ描画）
+  let extrusionLayerPasses = 0;
+  for (const item of plan.textExtrusions) {
+    const extRes = render3DTextExtrusion(ctx, {
+      triangles: item.triangles,
+      extrudeDepth: item.extrudeDepth,
+      sideShade: item.sideShade,
+      rimGlow: item.rimGlow,
+      stepScreenX: item.stepScreenX,
+      stepScreenY: item.stepScreenY,
+      rimColorHex: item.rimColorHex,
+      phase: "back_layers",
+    });
+    extrusionLayerPasses += extRes.layerPasses;
+  }
+
+  // 5. 深度ソート済みポリゴン描画
   ctx.lineJoin = "round";
   for (const tri of plan.triangles) {
     const [[x0, y0], [x1, y1], [x2, y2]] = tri.points;
@@ -471,7 +636,23 @@ export function renderScene3DToCanvas(
     }
   }
 
-  // 3. 右上 XYZ ギズモ軸
+  // 6. 3D 文字の輪郭リム発光オーバーレイ
+  for (const item of plan.textExtrusions) {
+    if (item.rimGlow > 0.01) {
+      render3DTextExtrusion(ctx, {
+        triangles: item.triangles,
+        extrudeDepth: item.extrudeDepth,
+        sideShade: item.sideShade,
+        rimGlow: item.rimGlow,
+        stepScreenX: item.stepScreenX,
+        stepScreenY: item.stepScreenY,
+        rimColorHex: item.rimColorHex,
+        phase: "rim_glow",
+      });
+    }
+  }
+
+  // 7. 右上 XYZ ギズモ軸
   if (plan.gizmoAxes.length > 0) {
     const [cx, cy] = plan.gizmoCenter;
     ctx.beginPath();
@@ -503,6 +684,11 @@ export function renderScene3DToCanvas(
       ctx.fillText(axis.label, axis.endX, axis.endY + 0.5);
     }
   }
+
+  plan.stats.contactShadowCount = floorResult.contactShadowCount;
+  plan.stats.reflectionTriangleCount = floorResult.reflectionTriangleCount;
+  plan.stats.extrusionLayerPasses = extrusionLayerPasses;
+  plan.stats.transparentExport = backdropResult.transparentExport;
 
   return plan;
 }
