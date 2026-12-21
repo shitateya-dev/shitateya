@@ -506,9 +506,7 @@ pub(crate) fn collect_video_layers(
                 .evaluate_property(KeyframeProperty::Zoom, 0)
                 .unwrap_or(clip.transform.zoom)
                 .clamp(0.1, 10.0);
-            let base_rotation = clip
-                .evaluate_property(KeyframeProperty::Rotation, 0)
-                .unwrap_or(clip.transform.rotation_deg);
+            let rot_kfs = sorted_keyframes(&clip.keyframes, KeyframeProperty::Rotation);
             let active_effects: Vec<EffectSpec> = clip
                 .effects
                 .iter()
@@ -524,12 +522,26 @@ pub(crate) fn collect_video_layers(
                 &clip.transform,
                 &active_effects,
             );
-            let (box_w, box_h) =
-                fit_target_box(fit_mode, out_width, out_height, base_zoom, base_rotation);
-            let scaled_width =
-                round_even_px(box_w.clamp(16.0, f64::from(out_width.saturating_mul(4))));
-            let scaled_height =
-                round_even_px(box_h.clamp(16.0, f64::from(out_height.saturating_mul(4))));
+            let (box_w, box_h, rotated_cover) = cover_rotation_target_box(
+                fit_mode,
+                out_width,
+                out_height,
+                base_zoom,
+                &rot_kfs,
+                clip.transform.rotation_deg,
+            );
+            let (scaled_width, scaled_height) = if rotated_cover {
+                let max_dim = f64::from(out_width.max(out_height).saturating_mul(4));
+                (
+                    ceil_even_px((box_w + 2.0).clamp(16.0, max_dim)),
+                    ceil_even_px((box_h + 2.0).clamp(16.0, max_dim)),
+                )
+            } else {
+                (
+                    round_even_px(box_w.clamp(16.0, f64::from(out_width.saturating_mul(4)))),
+                    round_even_px(box_h.clamp(16.0, f64::from(out_height.saturating_mul(4)))),
+                )
+            };
             layers.push(VideoLayerPlan {
                 track_id: track.id.clone(),
                 track_order,
@@ -951,11 +963,27 @@ fn build_filter_graph(
                     .map(|k| k.value)
                     .fold(f64::INFINITY, f64::min)
                     .max(0.1);
-                let zp_w =
-                    round_even_px((f64::from(width) * min_zoom).clamp(16.0, f64::from(width * 2)));
-                let zp_h = round_even_px(
-                    (f64::from(height) * min_zoom).clamp(16.0, f64::from(height * 2)),
+                let rot_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::Rotation);
+                let (zp_box_w, zp_box_h, rotated_cover) = cover_rotation_target_box(
+                    layer.fit_mode,
+                    width,
+                    height,
+                    min_zoom,
+                    &rot_kfs,
+                    layer.transform.rotation_deg,
                 );
+                let (zp_w, zp_h) = if rotated_cover {
+                    let max_dim = f64::from(width.max(height).saturating_mul(4));
+                    (
+                        ceil_even_px((zp_box_w + 2.0).clamp(16.0, max_dim)),
+                        ceil_even_px((zp_box_h + 2.0).clamp(16.0, max_dim)),
+                    )
+                } else {
+                    (
+                        round_even_px(zp_box_w.clamp(16.0, f64::from(width.saturating_mul(2)))),
+                        round_even_px(zp_box_h.clamp(16.0, f64::from(height.saturating_mul(2)))),
+                    )
+                };
                 let scaled_kfs: Vec<KeyframeSpec> = zoom_kfs
                     .iter()
                     .map(|kf| KeyframeSpec {
@@ -1045,32 +1073,36 @@ fn build_filter_graph(
             chain = format!("[{merged_lbl}]null");
         }
 
-        // Rotation (animated or static)
-        let rot_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::Rotation);
-        if rot_kfs.len() >= 2 {
-            let rad_kfs: Vec<KeyframeSpec> = rot_kfs
-                .iter()
-                .map(|kf| KeyframeSpec {
-                    id: kf.id.clone(),
-                    property: kf.property,
-                    time_ms: kf.time_ms,
-                    value: kf.value.to_radians(),
-                    easing: kf.easing,
-                })
-                .collect();
-            let rot_expr = build_keyframe_expr(&rad_kfs, "t");
-            chain.push_str(&format!(",rotate='{rot_expr}':c=none"));
-        } else {
-            let deg = rot_kfs
-                .first()
-                .map_or(layer.transform.rotation_deg, |k| k.value);
-            if deg.abs() > 0.05 {
-                // Grow the output to the rotated bounding box so a rotated clip keeps its
-                // corners (and a cover-fit clip still reaches every canvas edge).
-                let rad = deg.to_radians();
+        // Rotation (animated or static; smooth_zoom streams already include rotation)
+        if !is_smooth_zoom_stream {
+            let rot_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::Rotation);
+            if rot_kfs.len() >= 2 {
+                let rad_kfs: Vec<KeyframeSpec> = rot_kfs
+                    .iter()
+                    .map(|kf| KeyframeSpec {
+                        id: kf.id.clone(),
+                        property: kf.property,
+                        time_ms: kf.time_ms,
+                        value: kf.value.to_radians(),
+                        easing: kf.easing,
+                    })
+                    .collect();
+                let rot_expr = build_keyframe_expr(&rad_kfs, "t");
                 chain.push_str(&format!(
-                    ",rotate={rad:.5}:ow=rotw({rad:.5}):oh=roth({rad:.5}):c=none"
+                    ",rotate='{rot_expr}':ow='ceil(hypot(iw,ih)/2)*2':oh='ceil(hypot(iw,ih)/2)*2':c=none"
                 ));
+            } else {
+                let deg = rot_kfs
+                    .first()
+                    .map_or(layer.transform.rotation_deg, |k| k.value);
+                if deg.abs() > 0.05 {
+                    // Grow the output to the rotated bounding box so a rotated clip keeps its
+                    // corners (and a cover-fit clip still reaches every canvas edge).
+                    let rad = deg.to_radians();
+                    chain.push_str(&format!(
+                        ",rotate={rad:.5}:ow=rotw({rad:.5}):oh=roth({rad:.5}):c=none"
+                    ));
+                }
             }
         }
 
@@ -1638,12 +1670,85 @@ fn is_still_image_path(path: &str) -> bool {
         .is_some_and(|ext| STILL_IMAGE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
+fn cover_rotation_target_box(
+    fit_mode: ClipFitMode,
+    canvas_w: u32,
+    canvas_h: u32,
+    zoom: f64,
+    rot_kfs: &[KeyframeSpec],
+    static_rotation_deg: f64,
+) -> (f64, f64, bool) {
+    if fit_mode == ClipFitMode::Contain {
+        let (w, h) = fit_target_box(fit_mode, canvas_w, canvas_h, zoom, 0.0);
+        return (w, h, false);
+    }
+
+    if rot_kfs.len() < 2 {
+        let deg = rot_kfs.first().map_or(static_rotation_deg, |kf| kf.value);
+        let (w, h) = fit_target_box(fit_mode, canvas_w, canvas_h, zoom, deg);
+        return (w, h, deg.abs() > 0.05);
+    }
+
+    let mut max_w = 0.0_f64;
+    let mut max_h = 0.0_f64;
+    let mut any_rotated = false;
+    let mut consider = |deg: f64| {
+        if deg.abs() > 0.05 {
+            any_rotated = true;
+        }
+        let (w, h) = fit_target_box(fit_mode, canvas_w, canvas_h, zoom, deg);
+        max_w = max_w.max(w);
+        max_h = max_h.max(h);
+    };
+
+    let crit_w = f64::from(canvas_h).atan2(f64::from(canvas_w)).to_degrees();
+    let crit_h = f64::from(canvas_w).atan2(f64::from(canvas_h)).to_degrees();
+
+    for kf in rot_kfs {
+        consider(kf.value);
+    }
+    for pair in rot_kfs.windows(2) {
+        let lo = pair[0].value.min(pair[1].value);
+        let hi = pair[0].value.max(pair[1].value);
+        if (hi - lo).abs() < 1e-6 {
+            continue;
+        }
+        let k_start = (lo / 90.0).floor() as i32 - 1;
+        let k_end = (hi / 90.0).ceil() as i32 + 1;
+        for k in k_start..=k_end {
+            let base = f64::from(k) * 90.0;
+            for cand in [
+                base,
+                base + crit_w,
+                base - crit_w,
+                base + crit_h,
+                base - crit_h,
+            ] {
+                if cand > lo && cand < hi {
+                    consider(cand);
+                }
+            }
+        }
+    }
+
+    (max_w.max(2.0), max_h.max(2.0), any_rotated)
+}
+
 fn round_even_px(value: f64) -> u32 {
     let rounded = (value.round().max(2.0)) as u32;
     if rounded.is_multiple_of(2) {
         rounded
     } else {
         rounded.saturating_add(1)
+    }
+}
+
+fn ceil_even_px(value: f64) -> u32 {
+    let ceiled = (value.ceil().max(2.0)) as u32;
+    if ceiled.is_multiple_of(2) {
+        ceiled
+    } else {
+        ceiled.saturating_add(1)
     }
 }
 
