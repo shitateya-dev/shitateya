@@ -118,7 +118,7 @@ crates/shitateya-core/src/
 
 1. **`timeline/domain`**: 複数ビデオ／オーディオ／汎用字幕トラック、衝突防止配置・編集、キーフレーム補間、エフェクトスタック、クリップ変換、色調補正、トランジション、ダッキング規則、音声ミックスプリセット（`FullMix` / `MusicOnly` / `VoiceOnly`）、SRT 変換を純粋なデータ構造と検証ルールで表現し、実効ゲインやミュート状態・トラック出力計画を計算する。
 2. **`timeline/application`**: `VideoExporterPort` を通じて検証済みタイムラインと書き出し仕様（解像度・FPS・ミックスプリセット・出力パス）を受け渡し、ビジネス手順（検証 → 出力計画確定 → 書き出し要求）を `flows/` に記述する。
-3. **`timeline/adapters`**: FFmpeg アダプタおよびフレームプレビューアダプタが `timeline/domain` の出力計画を FFmpeg フィルタグラフ（映像合成・クロップ・スケール・キーフレーム・エフェクト・トランジション・音量エンベロープによるダッキング・スタイル付き字幕・`MusicOnly` 時の現場音トラック除外）へ変換して外部 `ffmpeg` プロセスおよび PNG フレーム合成を実行する。
+3. **`timeline/adapters`・`project/adapters`・`media_binaries`**: `crates/shitateya-core/src/media_binaries.rs` が `ffmpeg` / `ffprobe` バイナリを「環境変数（`SHITATEYA_FFMPEG_BIN` / `SHITATEYA_FFPROBE_BIN`）→ 実行ファイル同梱パス（`.app/Contents/MacOS/`・Tauri sidecar・`Resources/bin/`・`/usr/lib/shitateya/bin/`）→ システム `PATH`」の順で一元解決する。各アダプタ（`HostMediaProbeAdapter`・`RealTimelineFrameRenderer`・`FfmpegVideoExporter`・`BeatDetectionAdapter`）はこの共通解決ロジック経由でプロセスを起動し、未配置時もパニックせず日本語エラーを返す。
 
 ---
 

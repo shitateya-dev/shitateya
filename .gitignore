@@ -3,6 +3,7 @@ dist/
 target/
 src-tauri/target/
 src-tauri/gen/schemas/
+src-tauri/binaries/
 dist-artifacts/
 dist-deb/
 apt-repo/
