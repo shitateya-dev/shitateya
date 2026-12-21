@@ -847,7 +847,7 @@ mod tests {
                 "apply".to_string(),
                 path_str.clone(),
                 "add_layer".to_string(),
-                r#"{"name":"AI Accent","kind":"solid_fill"}"#.to_string(),
+                r##"{"name":"AI Accent","kind":"solid_fill","fill_hex":"#3b82f6"}"##.to_string(),
             ]),
             0
         );
@@ -921,11 +921,10 @@ mod tests {
             )
             .expect("create seed project");
         seed_project = app
-            .add_layer(
+            .add_solid_fill_layer(
                 &seed_project.document.id,
                 "Color Card".to_string(),
-                LayerKind::SolidFill,
-                None,
+                "#c85a32".to_string(),
                 "gui",
             )
             .expect("add seed layer");

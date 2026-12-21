@@ -349,6 +349,9 @@ pub struct LayerDto {
     pub shape_spec: Option<ShapeLayerSpecDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
+    pub fill_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
     pub brush_strokes: Option<Vec<LayerBrushStrokeDto>>,
 }
 
@@ -436,6 +439,12 @@ pub struct AddLayerInput {
     pub name: String,
     pub kind: LayerKindDto,
     pub source_path: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub fill_hex: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub text_spec: Option<TextLayerSpecDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

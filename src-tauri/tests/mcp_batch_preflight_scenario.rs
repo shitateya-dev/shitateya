@@ -179,7 +179,8 @@ fn scenario_batch_edit_atomic_rollback_restores_disk_and_session_state() {
                     "tool": "add_layer",
                     "arguments": {
                         "name": "Should Be Rolled Back",
-                        "kind": "solid_fill"
+                        "kind": "solid_fill",
+                        "fill_hex": "#334155"
                     }
                 },
                 {

@@ -135,13 +135,42 @@ pub fn add_layer(
     state: State<'_, AppState>,
     input: AddLayerInput,
 ) -> Result<ProjectSnapshotDto, AppError> {
-    let snapshot = state.core.add_layer(
-        &input.project_id,
-        input.name,
-        from_layer_kind_dto(input.kind),
-        input.source_path,
-        "gui",
-    )?;
+    let snapshot = match input.kind {
+        LayerKindDto::SolidFill => match input.fill_hex {
+            Some(fill_hex) => {
+                state
+                    .core
+                    .add_solid_fill_layer(&input.project_id, input.name, fill_hex, "gui")?
+            }
+            None => state.core.add_layer(
+                &input.project_id,
+                input.name,
+                LayerKind::SolidFill,
+                None,
+                "gui",
+            )?,
+        },
+        LayerKindDto::Text => match input.text_spec {
+            Some(spec) => state.core.add_text_layer(
+                &input.project_id,
+                input.name,
+                from_text_spec_dto(spec),
+                "gui",
+            )?,
+            None => {
+                state
+                    .core
+                    .add_layer(&input.project_id, input.name, LayerKind::Text, None, "gui")?
+            }
+        },
+        LayerKindDto::Image | LayerKindDto::Adjustment => state.core.add_layer(
+            &input.project_id,
+            input.name,
+            from_layer_kind_dto(input.kind),
+            input.source_path,
+            "gui",
+        )?,
+    };
     Ok(to_project_snapshot_dto(snapshot))
 }
 
@@ -1142,6 +1171,7 @@ fn to_layer_dto(layer: Layer) -> LayerDto {
         ),
         text_spec: layer.text_spec.map(to_text_spec_dto),
         shape_spec: layer.shape_spec.map(to_shape_spec_dto),
+        fill_hex: layer.fill_hex,
         brush_strokes: Some(
             layer
                 .brush_strokes

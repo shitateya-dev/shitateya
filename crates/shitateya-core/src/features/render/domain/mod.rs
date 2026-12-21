@@ -514,6 +514,7 @@ impl ProLayerSpec {
             brush_strokes: Vec::new(),
             selection: None,
             vector: None,
+            solid_fill_hex: None,
         }
     }
 }
@@ -564,6 +565,9 @@ pub struct RetouchLayerSpec {
     /// Text or shape content drawn in place of a raster source (`None` for raster layers).
     #[serde(default)]
     pub vector: Option<VectorLayerSpec>,
+    /// Explicit solid fill color (`#RRGGBB` or `#RRGGBBAA`) for full-canvas solid fill layers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solid_fill_hex: Option<String>,
 }
 
 impl From<&ProLayerSpec> for RetouchLayerSpec {
@@ -576,6 +580,7 @@ impl From<&ProLayerSpec> for RetouchLayerSpec {
             brush_strokes: Vec::new(),
             selection: None,
             vector: None,
+            solid_fill_hex: None,
         }
     }
 }
@@ -618,6 +623,11 @@ impl RetouchLayerSpec {
 
     pub fn with_selection(mut self, selection: SelectionSpec) -> Self {
         self.selection = Some(selection);
+        self
+    }
+
+    pub fn with_solid_fill_hex(mut self, fill_hex: impl Into<String>) -> Self {
+        self.solid_fill_hex = Some(fill_hex.into());
         self
     }
 

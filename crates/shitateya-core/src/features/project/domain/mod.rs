@@ -313,6 +313,8 @@ pub struct Layer {
     pub text_spec: Option<TextLayerSpec>,
     #[serde(default)]
     pub shape_spec: Option<ShapeLayerSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_hex: Option<String>,
     #[serde(default)]
     pub brush_strokes: Vec<LayerBrushStroke>,
 }
@@ -338,6 +340,7 @@ impl Layer {
             effects: Vec::new(),
             text_spec: None,
             shape_spec: None,
+            fill_hex: None,
             brush_strokes: Vec::new(),
         }
     }
@@ -352,6 +355,13 @@ impl Layer {
     pub fn new_shape(id: String, name: String, spec: ShapeLayerSpec) -> Self {
         Self {
             shape_spec: Some(spec),
+            ..Self::new_basic(id, name, LayerKind::SolidFill, None)
+        }
+    }
+
+    pub fn new_solid_fill(id: String, name: String, fill_hex: String) -> Self {
+        Self {
+            fill_hex: Some(fill_hex),
             ..Self::new_basic(id, name, LayerKind::SolidFill, None)
         }
     }
@@ -374,6 +384,9 @@ impl Layer {
         }
         if let Some(ref shape_spec) = self.shape_spec {
             shape_spec.validate()?;
+        }
+        if let Some(ref fill_hex) = self.fill_hex {
+            validate_hex_color("fill_hex", fill_hex)?;
         }
         let mut seen_effect_ids = std::collections::HashSet::with_capacity(self.effects.len());
         for effect in &self.effects {
@@ -556,6 +569,27 @@ impl ProjectDocument {
     ) -> Result<(), ProjectError> {
         self.ensure_unique_layer_id(&id)?;
         let layer = Layer::new_shape(id, name.trim().to_string(), spec);
+        layer.validate()?;
+        self.layers.push(layer);
+        Ok(())
+    }
+
+    pub fn add_solid_fill_layer(
+        &mut self,
+        id: String,
+        name: String,
+        fill_hex: String,
+    ) -> Result<(), ProjectError> {
+        self.ensure_unique_layer_id(&id)?;
+        let trimmed_hex = fill_hex.trim();
+        if trimmed_hex.is_empty() {
+            return Err(ProjectError::InvalidSpec(
+                "Solid fill layer requires a fill color: specify 'fill_hex' as #RRGGBB or #RRGGBBAA (e.g. \"#1e293b\")"
+                    .to_string(),
+            ));
+        }
+        validate_hex_color("fill_hex", trimmed_hex)?;
+        let layer = Layer::new_solid_fill(id, name.trim().to_string(), trimmed_hex.to_string());
         layer.validate()?;
         self.layers.push(layer);
         Ok(())

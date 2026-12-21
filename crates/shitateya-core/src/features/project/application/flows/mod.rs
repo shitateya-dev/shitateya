@@ -5,10 +5,10 @@ use crate::features::project::application::ports::{
 };
 use crate::features::project::domain::asset_links::AssetRemap;
 use crate::features::project::domain::{
-    normalize_project_save_path, BlendMode, CanvasSelection, CanvasSpec, ColorAdjustment,
-    ColorWheelsSpec, CropRect, Layer, LayerBrushStroke, LayerEffectEntry, LayerKind,
-    LayerTransform, MediaAsset, ProjectDocument, ProjectError, ProjectHistory, ProjectToneCurve,
-    ShapeLayerSpec, TextLayerSpec, WorkspaceMode,
+    normalize_project_save_path, validate_hex_color, BlendMode, CanvasSelection, CanvasSpec,
+    ColorAdjustment, ColorWheelsSpec, CropRect, Layer, LayerBrushStroke, LayerEffectEntry,
+    LayerKind, LayerTransform, MediaAsset, ProjectDocument, ProjectError, ProjectHistory,
+    ProjectToneCurve, ShapeLayerSpec, TextLayerSpec, WorkspaceMode,
 };
 
 #[derive(Debug, Clone)]
@@ -263,6 +263,21 @@ impl<'a> ProjectFlows<'a> {
         kind: LayerKind,
         source_path: Option<String>,
     ) -> Result<ProjectSnapshot, ProjectError> {
+        match kind {
+            LayerKind::SolidFill => {
+                return Err(ProjectError::InvalidSpec(
+                    "Solid fill layer requires a fill color: specify 'fill_hex' as #RRGGBB or #RRGGBBAA (e.g. \"#1e293b\")"
+                        .to_string(),
+                ));
+            }
+            LayerKind::Text => {
+                return Err(ProjectError::InvalidSpec(
+                    "Text layer requires non-empty text content: specify 'text' (or use add_text_layer)"
+                        .to_string(),
+                ));
+            }
+            LayerKind::Image | LayerKind::Adjustment => {}
+        }
         self.mutate_project(project_id, |doc| {
             let layer = Layer::new_basic(
                 self.next_unique_layer_id(doc, "layer"),
@@ -273,6 +288,26 @@ impl<'a> ProjectFlows<'a> {
             layer.validate()?;
             doc.layers.push(layer);
             Ok(())
+        })
+    }
+
+    pub fn add_solid_fill_layer(
+        &self,
+        project_id: &str,
+        name: String,
+        fill_hex: String,
+    ) -> Result<ProjectSnapshot, ProjectError> {
+        let trimmed = fill_hex.trim();
+        if trimmed.is_empty() {
+            return Err(ProjectError::InvalidSpec(
+                "Solid fill layer requires a fill color: specify 'fill_hex' as #RRGGBB or #RRGGBBAA (e.g. \"#1e293b\")"
+                    .to_string(),
+            ));
+        }
+        validate_hex_color("fill_hex", trimmed)?;
+        self.mutate_project(project_id, |doc| {
+            let layer_id = self.next_unique_layer_id(doc, "layer");
+            doc.add_solid_fill_layer(layer_id, name, trimmed.to_string())
         })
     }
 

@@ -239,7 +239,7 @@ function drawLayerVisual(
   }
 
   if (layer.kind === "solid_fill") {
-    ctx.fillStyle = "#262a33";
+    ctx.fillStyle = layer.fillHex ?? "#262a33";
     ctx.fillRect(0, 0, w, h);
     return;
   }

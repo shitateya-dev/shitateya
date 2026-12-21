@@ -90,7 +90,8 @@ impl TextLayerSpec {
     pub fn validate(&self) -> Result<(), ProjectError> {
         if self.text.trim().is_empty() {
             return Err(ProjectError::InvalidSpec(
-                "Text layer content must not be empty".to_string(),
+                "Text layer content must not be empty: specify non-empty 'text' (or use add_text_layer)"
+                    .to_string(),
             ));
         }
         if self.font_family.trim().is_empty() {

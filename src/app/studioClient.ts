@@ -706,6 +706,15 @@ export function createBrowserStudioClient(options?: {
           sourcePath: input.sourcePath ?? null,
           adjustment: { ...ZERO_COLOR_ADJUSTMENT },
           locked: false,
+          ...(input.fillHex ? { fillHex: input.fillHex } : {}),
+          ...(input.textSpec
+            ? {
+                textSpec: {
+                  ...input.textSpec,
+                  outlineColorHex: input.textSpec.outlineColorHex ?? null,
+                },
+              }
+            : {}),
         };
         next.layers.push(layer);
       });
