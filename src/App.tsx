@@ -1,9 +1,9 @@
 import {
   AudioWaveform,
-  Box,
+  Download,
   FolderOpen,
   History,
-  Settings2,
+  Image as ImageIcon,
   SlidersHorizontal,
   X,
 } from "lucide-react";
@@ -51,6 +51,7 @@ import {
   AUTOSAVE_DEBOUNCE_MS,
   AUTOSAVE_INTERVAL_MS,
   formatDraftClockLabel,
+  getRecoveryState,
   handleStudioBeforeUnload,
   recoveryStoreActions,
   useRecoveryState,
@@ -67,6 +68,7 @@ import {
 import { MediaPool } from "./features/timeline/MediaPool";
 import { MultiTrackTimeline } from "./features/timeline/MultiTrackTimeline";
 import { ProgramMonitor } from "./features/timeline/ProgramMonitor";
+import { type ProEditsIpcBridge, proEditsStoreActions } from "./features/timeline/proEditsStore";
 import { TimelineInspector } from "./features/timeline/TimelineInspector";
 import { useTimelineEditingSession } from "./features/timeline/timelineEditingMath";
 import { ExportModal } from "./features/topbar/ExportModal";
@@ -76,10 +78,23 @@ import {
   ProjectSettingsModal,
 } from "./features/topbar/ProjectSettingsModal";
 import { type ProStudioMode, TopBar } from "./features/topbar/TopBar";
-import type {
-  ColorAdjustmentDto,
-  CropRectDto,
-  TimelineSnapshotDto_Serialize,
+import {
+  type AddTimelineMarkerInput_Deserialize,
+  type ColorAdjustmentDto,
+  type CropRectDto,
+  commands,
+  type DetectAudioBeatsInput_Deserialize,
+  type DetectAudioBeatsResultDto_Serialize,
+  type RemoveAdjustmentClipInput,
+  type RemoveAudioSplitEditInput,
+  type RemoveClipSpeedRampInput,
+  type RemoveStyledTransitionInput,
+  type RemoveTimelineMarkerInput,
+  type SetAudioSplitEditInput_Deserialize,
+  type SetClipSpeedRampInput,
+  type SetStyledTransitionInput_Deserialize,
+  type TimelineSnapshotDto_Serialize,
+  type UpsertAdjustmentClipInput_Deserialize,
 } from "./generated/bindings";
 
 export interface Scene3DHistorySlice {
@@ -110,6 +125,302 @@ export interface AudioTargetOption {
   durationMs: number;
   trackId?: string;
   clipId?: string;
+}
+
+export interface Captured3DCompositeAsset {
+  id: string;
+  name: string;
+  dataUrl: string;
+  width: number;
+  height: number;
+  capturedAtIso: string;
+}
+
+export interface ProEditsCommandsBackend {
+  upsertAdjustmentClip: (
+    input: UpsertAdjustmentClipInput_Deserialize,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
+  removeAdjustmentClip: (
+    input: RemoveAdjustmentClipInput,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
+  setAudioSplitEdit: (
+    input: SetAudioSplitEditInput_Deserialize,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
+  removeAudioSplitEdit: (
+    input: RemoveAudioSplitEditInput,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
+  setClipSpeedRamp: (input: SetClipSpeedRampInput) => Promise<TimelineSnapshotDto_Serialize>;
+  removeClipSpeedRamp: (input: RemoveClipSpeedRampInput) => Promise<TimelineSnapshotDto_Serialize>;
+  setStyledTransition: (
+    input: SetStyledTransitionInput_Deserialize,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
+  removeStyledTransition: (
+    input: RemoveStyledTransitionInput,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
+  addTimelineMarker: (
+    input: AddTimelineMarkerInput_Deserialize,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
+  removeTimelineMarker: (
+    input: RemoveTimelineMarkerInput,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
+  detectAudioBeatsToMarkers: (
+    input: DetectAudioBeatsInput_Deserialize,
+  ) => Promise<DetectAudioBeatsResultDto_Serialize>;
+}
+
+/**
+ * Connects `proEditsStoreActions` (adjustment clips, J/L split edits, speed ramps,
+ * 11 styled transitions, markers, beat detection) to the Rust Tauri IPC commands.
+ */
+export function createTauriProEditsIpcBridge(
+  getProjectId: () => string | null,
+  backend: ProEditsCommandsBackend = commands,
+): ProEditsIpcBridge {
+  const reportBridgeError = (actionLabel: string, err: unknown) => {
+    recoveryStoreActions.pushToast({
+      severity: "warning",
+      title: `${actionLabel}の同期に失敗しました`,
+      message: err instanceof Error ? err.message : "バックエンドへの保存に失敗しました",
+      autoDismissMs: 5000,
+    });
+  };
+
+  return {
+    async upsertAdjustmentClip(clip) {
+      const projectId = getProjectId();
+      if (!projectId) return;
+      try {
+        await backend.upsertAdjustmentClip({
+          projectId,
+          adjustment: {
+            id: clip.id,
+            name: clip.name,
+            startMs: clip.startMs,
+            durationMs: clip.durationMs,
+            enabled: clip.enabled,
+            colorAdjustment: {
+              exposure: clip.colorAdjustment.exposure,
+              contrast: clip.colorAdjustment.contrast,
+              highlights: 0,
+              shadows: 0,
+              saturation: clip.colorAdjustment.saturation,
+              temperature: clip.colorAdjustment.temperature,
+              tint: 0,
+            },
+            zoom: clip.zoom,
+            gaussianBlurSigma: clip.gaussianBlurSigma,
+            lightLeakIntensity: clip.lightLeakIntensity,
+            lightLeakColorHex: clip.lightLeakColorHex,
+            rgbGlitchPx: clip.rgbGlitchPx,
+            vignetteIntensity: clip.vignetteIntensity,
+            flashIntensity: clip.flashIntensity,
+            flashColorHex: clip.flashColorHex,
+            transitionStyle: clip.transitionStyle,
+          },
+        });
+      } catch (err) {
+        reportBridgeError("調整クリップ", err);
+      }
+    },
+
+    async removeAdjustmentClip(adjustmentId) {
+      const projectId = getProjectId();
+      if (!projectId) return;
+      try {
+        await backend.removeAdjustmentClip({ projectId, adjustmentId });
+      } catch (err) {
+        reportBridgeError("調整クリップ削除", err);
+      }
+    },
+
+    async setAudioSplitEdit(edit) {
+      const projectId = getProjectId();
+      if (!projectId) return;
+      try {
+        await backend.setAudioSplitEdit({
+          projectId,
+          edit: {
+            clipId: edit.clipId,
+            audioLeadInMs: edit.audioLeadInMs,
+            audioTrailOutMs: edit.audioTrailOutMs,
+            detached: edit.detached,
+            detachedStartMs: edit.detachedStartMs,
+            detachedDurationMs: edit.detachedDurationMs,
+            audioSourcePath: null,
+            audioGainDb: edit.audioGainDb,
+            fadeInMs: null,
+            fadeOutMs: null,
+            muted: edit.muted,
+          },
+        });
+      } catch (err) {
+        reportBridgeError("J/L カット設定", err);
+      }
+    },
+
+    async removeAudioSplitEdit(clipId) {
+      const projectId = getProjectId();
+      if (!projectId) return;
+      try {
+        await backend.removeAudioSplitEdit({ projectId, clipId });
+      } catch (err) {
+        reportBridgeError("J/L カット解除", err);
+      }
+    },
+
+    async setClipSpeedRamp(ramp) {
+      const projectId = getProjectId();
+      if (!projectId) return;
+      try {
+        await backend.setClipSpeedRamp({
+          projectId,
+          ramp: {
+            clipId: ramp.clipId,
+            segments: ramp.segments.map((seg) => ({
+              startMs: seg.startMs,
+              endMs: seg.endMs,
+              speed: seg.speed,
+            })),
+          },
+        });
+      } catch (err) {
+        reportBridgeError("スピードランプ設定", err);
+      }
+    },
+
+    async removeClipSpeedRamp(clipId) {
+      const projectId = getProjectId();
+      if (!projectId) return;
+      try {
+        await backend.removeClipSpeedRamp({ projectId, clipId });
+      } catch (err) {
+        reportBridgeError("スピードランプ解除", err);
+      }
+    },
+
+    async setStyledTransition(spec, clipId) {
+      const projectId = getProjectId();
+      if (!projectId) return;
+      try {
+        if (!spec) {
+          await backend.removeStyledTransition({ projectId, clipId });
+          return;
+        }
+        await backend.setStyledTransition({
+          projectId,
+          transition: {
+            clipId: spec.clipId || clipId,
+            style: spec.style,
+            durationMs: spec.durationMs,
+            intensity: spec.intensity,
+            colorHex: spec.colorHex,
+            angleDeg: spec.angleDeg,
+          },
+        });
+      } catch (err) {
+        reportBridgeError("トランジション設定", err);
+      }
+    },
+
+    async upsertMarker(marker) {
+      const projectId = getProjectId();
+      if (!projectId) return;
+      try {
+        await backend.addTimelineMarker({
+          projectId,
+          marker: {
+            id: marker.id,
+            timeMs: marker.timeMs,
+            label: marker.label,
+            colorHex: marker.colorHex,
+            kind: marker.kind,
+          },
+        });
+      } catch (err) {
+        reportBridgeError("タイムラインマーカー", err);
+      }
+    },
+
+    async removeMarker(markerId) {
+      const projectId = getProjectId();
+      if (!projectId) return;
+      try {
+        await backend.removeTimelineMarker({ projectId, markerId });
+      } catch (err) {
+        reportBridgeError("タイムラインマーカー削除", err);
+      }
+    },
+
+    async detectAudioBeatsToMarkers(req) {
+      const projectId = req.projectId ?? getProjectId();
+      if (!projectId || !req.sourcePath) {
+        return {
+          estimatedBpm: req.targetBpm ?? 120,
+          beatTimesMs: [],
+          sourceName: req.sourceName,
+        };
+      }
+      const res = await backend.detectAudioBeatsToMarkers({
+        projectId,
+        sourcePath: req.sourcePath,
+        timelineOffsetMs: Math.max(0, Math.round(req.timelineOffsetMs ?? 0)),
+        sourceInMs: null,
+        maxDurationMs: Math.max(1000, Math.round(req.durationMs)),
+        minBeatIntervalMs: null,
+        sensitivity: req.sensitivity ?? null,
+        markerColorHex: null,
+        replaceExistingBeats: req.replaceExistingBeats ?? true,
+      });
+      return {
+        estimatedBpm:
+          typeof res.estimatedBpm === "number" && Number.isFinite(res.estimatedBpm)
+            ? res.estimatedBpm
+            : (req.targetBpm ?? 120),
+        beatTimesMs: res.beatTimesMs,
+        sourceName: req.sourceName,
+      };
+    },
+  };
+}
+
+export async function materializeCaptured3DCompositeFrame(params: {
+  dataUrl: string;
+  width: number;
+  height: number;
+  sequenceNumber: number;
+  studio: Pick<StudioStateController, "addImageFromDataUrl" | "addImageFromFile">;
+}): Promise<Captured3DCompositeAsset | null> {
+  const trimmed = params.dataUrl.trim();
+  if (!trimmed.startsWith("data:image/")) {
+    return null;
+  }
+  const safeWidth = Math.max(1, Math.round(params.width));
+  const safeHeight = Math.max(1, Math.round(params.height));
+  const name = `3D合成_${safeWidth}x${safeHeight}_${params.sequenceNumber}`;
+  const asset: Captured3DCompositeAsset = {
+    id: `scene3d_frame_${params.sequenceNumber}_${Date.now().toString(36)}`,
+    name,
+    dataUrl: trimmed,
+    width: safeWidth,
+    height: safeHeight,
+    capturedAtIso: new Date().toISOString(),
+  };
+
+  if (params.studio.addImageFromDataUrl) {
+    await params.studio.addImageFromDataUrl(name, trimmed);
+  } else if (typeof File !== "undefined") {
+    const commaIdx = trimmed.indexOf(",");
+    const base64 = commaIdx >= 0 ? trimmed.slice(commaIdx + 1) : "";
+    const binary = typeof atob === "function" ? atob(base64) : "";
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const file = new File([bytes], `${name}.png`, { type: "image/png" });
+    await params.studio.addImageFromFile(file);
+  }
+
+  return asset;
 }
 
 export interface AppProps {
@@ -481,21 +792,27 @@ export function App({
   initialProjectSettingsOpen = false,
   historyStore: externalHistoryStore,
 }: AppProps) {
-  const studio = useStudioState(client);
-  useStudioShortcuts(studio);
+  const [activeStudioMode, setActiveStudioMode] = useState<ProStudioMode>(
+    () => initialStudioMode ?? readInitialStudioModeFromQuery("photo"),
+  );
+  const [projectSettingsOpen, setProjectSettingsOpen] = useState<boolean>(
+    initialProjectSettingsOpen,
+  );
+  const studio = useStudioState(client, {
+    activeStudioMode,
+    modalOpen: projectSettingsOpen,
+  });
   const detectedWindowChrome = useDesktopWindowChrome(isTauriRuntime());
   const activeWindowChrome = windowChrome ?? detectedWindowChrome;
   const recovery = useRecoveryState();
   const timelineEditing = useTimelineEditingSession();
 
   const [compactPhotoTab, setCompactPhotoTab] = useState<"adjust" | "layers">("adjust");
-  const [activeStudioMode, setActiveStudioMode] = useState<ProStudioMode>(
-    () => initialStudioMode ?? readInitialStudioModeFromQuery(studio.workspace),
-  );
   const [historyPanelOpen, setHistoryPanelOpen] = useState<boolean>(initialHistoryOpen);
-  const [projectSettingsOpen, setProjectSettingsOpen] = useState<boolean>(
-    initialProjectSettingsOpen,
-  );
+  const [captured3DFrames, setCaptured3DFrames] = useState<Captured3DCompositeAsset[]>([]);
+  const captured3DSeqRef = useRef(0);
+  const latestProjectIdRef = useRef<string | null>(null);
+  latestProjectIdRef.current = studio.project?.id ?? null;
   const [projectSettings, setProjectSettings] = useState<ProjectSettingsDraft>(() =>
     buildInitialProjectSettings(studio),
   );
@@ -548,7 +865,7 @@ export function App({
     playheadMs: studio.playheadMs,
   };
 
-  // Sync external studio.workspace switches (e.g. Ctrl+1 / Ctrl+2 or project open)
+  // Sync external studio.workspace switches (e.g. Alt+1 / Alt+2 or project open)
   useEffect(() => {
     if (studio.workspace !== prevStudioWorkspaceRef.current) {
       prevStudioWorkspaceRef.current = studio.workspace;
@@ -725,6 +1042,8 @@ export function App({
         if (studio.workspace !== mode) {
           void studio.switchWorkspace(mode);
         }
+      } else {
+        studio.setIsPlaying(false);
       }
       if (mode === "scene3d" && studio.timeline && studio.timeline.totalDurationMs > 0) {
         scene3dActions.setTimelineDurationMs(studio.timeline.totalDurationMs);
@@ -732,6 +1051,19 @@ export function App({
     },
     [studio],
   );
+
+  useStudioShortcuts(studio, {
+    activeStudioMode,
+    modalOpen: projectSettingsOpen,
+    onSelectStudioMode: handleSelectStudioMode,
+    onCloseModal: () => {
+      if (projectSettingsOpen) {
+        setProjectSettingsOpen(false);
+        return true;
+      }
+      return false;
+    },
+  });
 
   const handleToggleHistoryPanel = useCallback(() => {
     setHistoryPanelOpen((prev) => {
@@ -872,7 +1204,7 @@ export function App({
     }
   }, [handleApplyHistoryEntry, historyStore, studio]);
 
-  // Pro Studio keyboard shortcuts: Ctrl+3 (Audio), Ctrl+4 (3D), Escape drawer/modal close,
+  // Pro Studio keyboard shortcuts: Escape drawer/modal close,
   // and Cmd/Ctrl+Z/Y unified undo/redo outside Photo-only native stack.
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -880,34 +1212,36 @@ export function App({
       if (isEditableKeyboardTarget(event.target)) return;
       const mod = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
+      const recoveryState = getRecoveryState();
 
-      if (event.ctrlKey && !event.metaKey && event.key === "3") {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        handleSelectStudioMode("audio");
-        return;
-      }
-      if (event.ctrlKey && !event.metaKey && event.key === "4") {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        handleSelectStudioMode("scene3d");
-        return;
-      }
       if (event.key === "Escape") {
+        if (recoveryState.pendingGuard || recoveryState.shortcutsModalOpen) {
+          return;
+        }
         if (projectSettingsOpen) {
           event.preventDefault();
           event.stopImmediatePropagation();
           setProjectSettingsOpen(false);
           return;
         }
-        if (historyPanelOpen) {
+        if (historyPanelOpen && !studio.exportModalOpen) {
           event.preventDefault();
           event.stopImmediatePropagation();
           setHistoryPanelOpen(false);
           return;
         }
       }
-      if (mod && key === "z" && activeStudioMode !== "photo") {
+
+      if (
+        recoveryState.pendingGuard ||
+        recoveryState.shortcutsModalOpen ||
+        projectSettingsOpen ||
+        studio.exportModalOpen
+      ) {
+        return;
+      }
+
+      if (mod && !event.altKey && key === "z" && activeStudioMode !== "photo") {
         event.preventDefault();
         event.stopImmediatePropagation();
         if (event.shiftKey) {
@@ -917,7 +1251,7 @@ export function App({
         }
         return;
       }
-      if (mod && key === "y" && activeStudioMode !== "photo") {
+      if (mod && !event.altKey && key === "y" && activeStudioMode !== "photo") {
         event.preventDefault();
         event.stopImmediatePropagation();
         handleUnifiedRedo();
@@ -929,11 +1263,11 @@ export function App({
     };
   }, [
     activeStudioMode,
-    handleSelectStudioMode,
     handleUnifiedRedo,
     handleUnifiedUndo,
     historyPanelOpen,
     projectSettingsOpen,
+    studio.exportModalOpen,
   ]);
 
   // Detect any leftover autosave draft from a previous unclean shutdown on startup
@@ -1027,13 +1361,18 @@ export function App({
       presetStoreActions.setIpcBridge(createTauriPresetIpcBridge());
       void presetStoreActions.syncFromIpcBridge();
       photoProActions.setRetouchIpcBridge(createTauriPhotoRetouchBridge());
+      proEditsStoreActions.setIpcBridge(
+        createTauriProEditsIpcBridge(() => latestProjectIdRef.current),
+      );
       return () => {
         presetStoreActions.setIpcBridge(null);
         photoProActions.setRetouchIpcBridge(null);
+        proEditsStoreActions.setIpcBridge(null);
       };
     }
     presetStoreActions.setIpcBridge(null);
     photoProActions.setRetouchIpcBridge(null);
+    proEditsStoreActions.setIpcBridge(null);
     return undefined;
   }, [studio.clientMode]);
 
@@ -1091,20 +1430,48 @@ export function App({
   const scene3dBackgroundUrl = useMemo(() => resolveScene3DBackgroundPreviewUrl(studio), [studio]);
 
   const handleCapture3DCompositeFrame = useCallback(
-    (_dataUrl: string) => {
-      historyStore.pushEntry({
-        label: "3D 透過合成フレームを書き出し",
-        workspace: "scene3d",
-        summary: `${effectiveWidth}×${effectiveHeight} PNG スナップショット`,
-        snapshot: buildHistorySnapshot({ studioMode: "scene3d" }),
-      });
-      recoveryStoreActions.pushToast({
-        severity: "info",
-        title: "3D 合成フレーム取得",
-        message: `${effectiveWidth}×${effectiveHeight} の透過合成スナップショットを取得しました。`,
-      });
+    (dataUrl: string) => {
+      const nextSeq = captured3DSeqRef.current + 1;
+      captured3DSeqRef.current = nextSeq;
+      void materializeCaptured3DCompositeFrame({
+        dataUrl,
+        width: effectiveWidth,
+        height: effectiveHeight,
+        sequenceNumber: nextSeq,
+        studio,
+      })
+        .then((asset) => {
+          if (!asset) {
+            recoveryStoreActions.pushToast({
+              severity: "warning",
+              title: "3D 合成フレーム取得エラー",
+              message: "有効な画像フレームを取得できませんでした。",
+            });
+            return;
+          }
+          setCaptured3DFrames((prev) => [asset, ...prev].slice(0, 8));
+          historyStore.pushEntry({
+            label: `3D 透過合成レイヤーを取り込み (${asset.name})`,
+            workspace: "scene3d",
+            summary: `${asset.width}×${asset.height} PNG レイヤー追加`,
+            snapshot: buildHistorySnapshot({ studioMode: "scene3d" }),
+          });
+          recoveryStoreActions.pushToast({
+            severity: "success",
+            title: "3D 合成フレームを取り込みました",
+            message: `「${asset.name}」(${asset.width}×${asset.height}) を Photo レイヤーおよび合成プレビューへ追加しました。`,
+          });
+        })
+        .catch((err) => {
+          recoveryStoreActions.pushToast({
+            severity: "error",
+            title: "3D 合成フレーム取り込み失敗",
+            message: err instanceof Error ? err.message : "フレームの取り込みに失敗しました",
+            autoDismissMs: null,
+          });
+        });
     },
-    [buildHistorySnapshot, effectiveHeight, effectiveWidth, historyStore],
+    [buildHistorySnapshot, effectiveHeight, effectiveWidth, historyStore, studio],
   );
 
   const shortcutPlatform = isMacShortcutPlatform() ? "mac" : "win";
@@ -1323,33 +1690,62 @@ export function App({
             data-testid="scene3d-studio-workspace"
             className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]"
           >
-            <div className="flex h-[30px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[11px]">
-              <div className="flex min-w-0 items-center gap-2">
-                <Box
-                  className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]"
-                  strokeWidth={1.6}
-                />
-                <span className="shrink-0 font-semibold text-[var(--text-primary)]">
-                  3D 空間合成スタジオ (Fusion 3D)
-                </span>
-                <span className="truncate rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0 text-[10px] tabular-nums text-[var(--text-secondary)]">
-                  出力解像度: {effectiveWidth}×{effectiveHeight} · {effectiveFps}fps
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setProjectSettingsOpen(true)}
-                className="flex shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <Settings2 className="h-3 w-3" />
-                <span>作品設定</span>
-              </button>
-            </div>
             <Scene3DStudioPanel
               backgroundImageUrl={scene3dBackgroundUrl}
               onCaptureCompositeFrame={handleCapture3DCompositeFrame}
               className="min-h-0 flex-1 rounded-none border-0"
             />
+            {captured3DFrames.length > 0 && (
+              <div
+                data-testid="scene3d-captured-composite-bar"
+                className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px]"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <img
+                    src={captured3DFrames[0].dataUrl}
+                    alt={captured3DFrames[0].name}
+                    className="h-7 w-11 shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] object-contain"
+                  />
+                  <div className="min-w-0">
+                    <div className="truncate font-medium text-[var(--text-primary)]">
+                      {captured3DFrames[0].name}
+                    </div>
+                    <div className="text-[10px] tabular-nums text-[var(--text-secondary)]">
+                      {captured3DFrames[0].width}×{captured3DFrames[0].height} PNG · Photo
+                      レイヤー追加済み（保持 {captured3DFrames.length} 件）
+                    </div>
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="scene3d-open-captured-in-photo"
+                    onClick={() => handleSelectStudioMode("photo")}
+                    className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <ImageIcon className="h-3 w-3" />
+                    <span>Photo で編集</span>
+                  </button>
+                  <a
+                    data-testid="scene3d-download-captured-png"
+                    href={captured3DFrames[0].dataUrl}
+                    download={`${captured3DFrames[0].name}.png`}
+                    className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Download className="h-3 w-3" />
+                    <span>PNG 保存</span>
+                  </a>
+                  <button
+                    type="button"
+                    aria-label="3D 合成プレビュー帯を閉じる"
+                    onClick={() => setCaptured3DFrames([])}
+                    className="flex h-[22px] w-[22px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -1465,8 +1861,10 @@ export function App({
             </>
           ) : activeStudioMode === "scene3d" ? (
             <>
+              <span className="shrink-0">3D 空間合成スタジオ (Fusion 3D)</span>
+              <span className="shrink-0 text-[var(--text-muted)]">|</span>
               <span className="shrink-0">
-                Fusion 3D · {effectiveWidth} × {effectiveHeight} · {effectiveFps}fps
+                出力解像度: {effectiveWidth}×{effectiveHeight} · {effectiveFps}fps
               </span>
               <span className="shrink-0 text-[var(--text-muted)]">|</span>
               <span className="shrink-0">色域: {projectSettings.colorSpace.toUpperCase()}</span>
