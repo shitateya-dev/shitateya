@@ -2,11 +2,17 @@ import {
   ArrowDown,
   ArrowUp,
   Brush,
+  ChevronDown,
+  ChevronRight,
   Contrast,
   Copy,
   Eye,
   EyeOff,
+  Folder,
   FolderInput,
+  FolderMinus,
+  FolderOpen,
+  FolderPlus,
   GripVertical,
   Image as ImageIcon,
   Lock,
@@ -48,6 +54,12 @@ import {
   useSyncPendingLayerAttachment,
 } from "../photo/photoProStore";
 import type { BrushStrokeRecord } from "../photo/selectionGeometry";
+import {
+  buildLayerHierarchyDisplayItems,
+  type LayerGroupRecord,
+  layerGroupActions,
+  useLayerGroupState,
+} from "./layerGroupStore";
 import { computeReorderedLayerIds, type LayerDropEdge } from "./layerOrder";
 
 export type LayerFilterKind = "all" | "image" | "text" | "shape" | "adjustment";
@@ -449,6 +461,7 @@ export function LayersPanel({
 
   const psdInputRef = useRef<HTMLInputElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const groupRenameInputRef = useRef<HTMLInputElement>(null);
 
   const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
   const [kindFilter, setKindFilter] = useState<LayerFilterKind>(initialKindFilter);
@@ -460,8 +473,11 @@ export function LayersPanel({
     targetId: string;
     edge: LayerDropEdge;
   } | null>(null);
+  const [dropTargetGroupId, setDropTargetGroupId] = useState<string | null>(null);
   const [editingLayerId, setEditingLayerId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState("");
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+  const [draftGroupName, setDraftGroupName] = useState("");
   const [pendingStepMove, setPendingStepMove] = useState<{
     layerId: string;
     targetIndex: number;
@@ -472,6 +488,7 @@ export function LayersPanel({
     () => resolveEffectiveProject(studio.project, proState),
     [studio.project, proState],
   );
+  const layerGroupState = useLayerGroupState(project?.id);
   const layers = project?.layers ?? [];
   // Display top-most layer first (Photoshop convention: last in array = top)
   const displayLayers = useMemo(() => layers.slice().reverse(), [layers]);
@@ -480,6 +497,18 @@ export function LayersPanel({
     [displayLayers, searchQuery, kindFilter, blendModeOverrides],
   );
   const isFilterActive = searchQuery.trim().length > 0 || kindFilter !== "all";
+  const hierarchyItems = useMemo(
+    () =>
+      buildLayerHierarchyDisplayItems(filteredLayers, layers, layerGroupState, {
+        isFilterActive,
+      }),
+    [filteredLayers, layers, layerGroupState, isFilterActive],
+  );
+  const layerNameById = useMemo(
+    () => new Map(layers.map((item) => [item.id, item.name])),
+    [layers],
+  );
+  const bottomMostLayerId = layers[0]?.id ?? null;
   const selectedLayer =
     layers.find((item) => item.id === studio.selectedLayerId) ?? layers[layers.length - 1] ?? null;
   const selectedBlendMode = resolveLayerEffectiveBlendMode(selectedLayer, blendModeOverrides);
@@ -497,6 +526,13 @@ export function LayersPanel({
       renameInputRef.current.select();
     }
   }, [editingLayerId]);
+
+  useEffect(() => {
+    if (editingGroupId && groupRenameInputRef.current) {
+      groupRenameInputRef.current.focus();
+      groupRenameInputRef.current.select();
+    }
+  }, [editingGroupId]);
 
   // Step-by-step fallback when host does not supply an atomic onReorderLayers callback
   useEffect(() => {
@@ -614,6 +650,46 @@ export function LayersPanel({
   const handleDragEnd = () => {
     setDraggingLayerId(null);
     setDropIndicator(null);
+    setDropTargetGroupId(null);
+  };
+
+  const handleCreateLayerGroup = () => {
+    if (!project) return;
+    layerGroupActions.createGroup(project.id);
+  };
+
+  const beginInlineGroupRename = (group: LayerGroupRecord) => {
+    setEditingGroupId(group.id);
+    setDraftGroupName(group.name);
+  };
+
+  const commitInlineGroupRename = (group: LayerGroupRecord) => {
+    const trimmed = draftGroupName.trim();
+    setEditingGroupId(null);
+    if (project && trimmed.length > 0 && trimmed !== group.name) {
+      layerGroupActions.renameGroup(project.id, group.id, trimmed);
+    }
+  };
+
+  const handleToggleGroupVisibility = (group: LayerGroupRecord) => {
+    if (!project) return;
+    const nextVisible = layerGroupActions.toggleGroupVisibility(project.id, group.id);
+    for (const memberId of group.layerIds) {
+      const target = layers.find((item) => item.id === memberId);
+      if (target && !target.locked && target.visible !== nextVisible) {
+        void studio.updateLayer(target.id, { visible: nextVisible });
+      }
+    }
+  };
+
+  const handleDropOnGroupRow = (e: DragEvent<HTMLLIElement>, groupId: string) => {
+    e.preventDefault();
+    const draggedId = draggingLayerId || e.dataTransfer.getData("text/plain");
+    setDraggingLayerId(null);
+    setDropIndicator(null);
+    setDropTargetGroupId(null);
+    if (!draggedId || !project) return;
+    layerGroupActions.assignLayerToGroup(project.id, draggedId, groupId);
   };
 
   const handleQuickAddText = () => {
@@ -660,6 +736,18 @@ export function LayersPanel({
           レイヤー ({isFilterActive ? `${filteredLayers.length}/${layers.length}` : layers.length})
         </span>
         <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            disabled={!project}
+            data-testid="create-layer-group-btn"
+            onClick={handleCreateLayerGroup}
+            title="新規レイヤーグループを作成"
+            aria-label="レイヤーグループを作成"
+            className="mr-0.5 flex h-5 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[9px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+          >
+            <FolderPlus className="h-2.5 w-2.5 text-[#e0a84f]" />
+            <span>＋グループ</span>
+          </button>
           <button
             type="button"
             disabled={controlsDisabled}
@@ -848,21 +936,22 @@ export function LayersPanel({
         </div>
       </div>
 
-      {/* Layer Rows (HTML5 Drag & Drop Reorderable) */}
+      {/* Layer Rows (HTML5 Drag & Drop Reorderable + Group Hierarchy + Clipping Masks) */}
       <ul
         aria-label="レイヤー一覧"
         onDragLeave={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
             setDropIndicator(null);
+            setDropTargetGroupId(null);
           }
         }}
         className="m-0 min-h-0 flex-1 list-none overflow-y-auto p-0"
       >
-        {displayLayers.length === 0 ? (
+        {displayLayers.length === 0 && layerGroupState.groups.length === 0 ? (
           <li className="px-3 py-6 text-center text-[11px] text-[var(--text-muted)]">
             レイヤーがありません
           </li>
-        ) : filteredLayers.length === 0 ? (
+        ) : displayLayers.length > 0 && filteredLayers.length === 0 ? (
           <li className="space-y-1.5 px-3 py-5 text-center text-[10px] text-[var(--text-muted)]">
             <div>条件に一致するレイヤーがありません</div>
             <button
@@ -877,7 +966,136 @@ export function LayersPanel({
             </button>
           </li>
         ) : (
-          filteredLayers.map((layer) => {
+          hierarchyItems.map((item) => {
+            if (item.kind === "group") {
+              const { group } = item;
+              const isEditingGroup = editingGroupId === group.id;
+              const isDropTarget = dropTargetGroupId === group.id;
+
+              return (
+                <li
+                  key={`group:${group.id}`}
+                  data-layer-group-row={group.id}
+                  data-group-collapsed={String(group.collapsed)}
+                  data-group-visible={String(group.visible)}
+                  onDragOver={(e) => {
+                    if (!draggingLayerId) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (dropTargetGroupId !== group.id) {
+                      setDropTargetGroupId(group.id);
+                    }
+                  }}
+                  onDrop={(e) => handleDropOnGroupRow(e, group.id)}
+                  className={`flex h-[30px] items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-1.5 text-[11px] transition-colors ${
+                    isDropTarget
+                      ? "ring-1 ring-inset ring-[var(--accent-focus)] bg-[var(--accent-tint)]"
+                      : "hover:bg-[var(--bg-hover)]"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    aria-label={`${group.name} の折りたたみ切替`}
+                    aria-expanded={!group.collapsed}
+                    data-group-collapse-toggle={group.id}
+                    onClick={() =>
+                      project && layerGroupActions.toggleGroupCollapsed(project.id, group.id)
+                    }
+                    className="flex h-5 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)]"
+                  >
+                    {group.collapsed ? (
+                      <ChevronRight className="h-3 w-3" />
+                    ) : (
+                      <ChevronDown className="h-3 w-3" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-label={`${group.name} の表示切替`}
+                    aria-pressed={group.visible}
+                    data-group-visibility-toggle={group.id}
+                    onClick={() => handleToggleGroupVisibility(group)}
+                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] hover:bg-[var(--bg-active)] ${
+                      group.visible ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"
+                    }`}
+                  >
+                    {group.visible ? (
+                      <Eye className="h-3.5 w-3.5" strokeWidth={1.6} />
+                    ) : (
+                      <EyeOff className="h-3.5 w-3.5" strokeWidth={1.6} />
+                    )}
+                  </button>
+
+                  {isEditingGroup ? (
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[#e0a84f]" />
+                      <input
+                        ref={groupRenameInputRef}
+                        type="text"
+                        aria-label="グループ名を編集"
+                        value={draftGroupName}
+                        onChange={(e) => setDraftGroupName(e.target.value)}
+                        onBlur={() => commitInlineGroupRename(group)}
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => {
+                          e.stopPropagation();
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            commitInlineGroupRename(group);
+                          } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            setEditingGroupId(null);
+                          }
+                        }}
+                        className="h-[20px] min-w-0 flex-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--bg-canvas)] px-1 text-[10px] font-medium text-[var(--text-primary)] outline-none"
+                      />
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        project && layerGroupActions.toggleGroupCollapsed(project.id, group.id)
+                      }
+                      onDoubleClick={() => beginInlineGroupRename(group)}
+                      title={`${group.name}（クリックで開閉 / ダブルクリックで名前変更 / レイヤーをドロップして所属）`}
+                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                    >
+                      {group.collapsed ? (
+                        <Folder className="h-3.5 w-3.5 shrink-0 text-[#e0a84f]" strokeWidth={1.6} />
+                      ) : (
+                        <FolderOpen
+                          className="h-3.5 w-3.5 shrink-0 text-[#e0a84f]"
+                          strokeWidth={1.6}
+                        />
+                      )}
+                      <span className="truncate font-semibold text-[var(--text-primary)]">
+                        {group.name}
+                      </span>
+                      <span
+                        data-group-member-count={group.id}
+                        className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 text-[9px] tabular-nums text-[var(--text-muted)]"
+                      >
+                        {item.memberCount}
+                      </span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    aria-label={`${group.name} を解除`}
+                    data-group-remove-btn={group.id}
+                    title="グループを解除（レイヤーは保持）"
+                    onClick={() => project && layerGroupActions.removeGroup(project.id, group.id)}
+                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-active)] hover:text-[var(--status-danger)]"
+                  >
+                    <FolderMinus className="h-3 w-3" />
+                  </button>
+                </li>
+              );
+            }
+
+            const { layer } = item;
             const isSelected = selectedLayer?.id === layer.id;
             const isDragging = draggingLayerId === layer.id;
             const isEditing = editingLayerId === layer.id;
@@ -888,6 +1106,11 @@ export function LayersPanel({
             const thumbnailUrl = resolveLayerThumbnailUrl(layer, studio);
             const effectiveBlendMode = resolveLayerEffectiveBlendMode(layer, blendModeOverrides);
             const blendModeDef = resolveBlendMode(effectiveBlendMode);
+            const clipBaseName = item.clipBaseLayerId
+              ? (layerNameById.get(item.clipBaseLayerId) ?? null)
+              : null;
+            const clipDisabled =
+              layer.locked || (!item.clippedToBelow && layer.id === bottomMostLayerId);
             const showTopLine =
               dropIndicator?.targetId === layer.id &&
               dropIndicator.edge === "above" &&
@@ -900,14 +1123,18 @@ export function LayersPanel({
             return (
               <li
                 key={layer.id}
+                data-layer-row={layer.id}
+                data-layer-group-id={item.group ? item.group.id : undefined}
+                data-layer-indented={item.indented ? "true" : undefined}
+                data-layer-clipped={item.clippedToBelow ? "true" : undefined}
                 draggable={!isEditing && !layer.locked}
                 onDragStart={(e) => handleDragStart(e, layer)}
                 onDragOver={(e) => handleDragOverRow(e, layer.id)}
                 onDrop={(e) => handleDropOnRow(e, layer.id)}
                 onDragEnd={handleDragEnd}
-                className={`relative flex h-[36px] items-center gap-1.5 border-b border-[var(--border-subtle)] px-1.5 text-[11px] transition-opacity ${
-                  isDragging ? "opacity-45" : ""
-                } ${
+                className={`relative flex h-[36px] items-center gap-1 border-b border-[var(--border-subtle)] pr-1.5 text-[11px] transition-opacity ${
+                  item.indented ? "border-l-2 border-l-[var(--accent-focus)]/45 pl-5" : "pl-1.5"
+                } ${isDragging ? "opacity-45" : !item.effectivelyVisible && layer.visible ? "opacity-55" : ""} ${
                   isSelected
                     ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -994,6 +1221,20 @@ export function LayersPanel({
 
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1">
+                        {item.clippedToBelow && (
+                          <span
+                            data-layer-clip-indicator={layer.id}
+                            title={
+                              clipBaseName
+                                ? `下の「${clipBaseName}」でクリッピングマスク（型抜き）中`
+                                : "下のレイヤーでクリッピングマスク（型抜き）中"
+                            }
+                            className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[#5bbad2]/50 bg-[#152830] px-1 text-[9px] font-semibold text-[#6cd4ec]"
+                          >
+                            <span>↳</span>
+                            <span>型抜き</span>
+                          </span>
+                        )}
                         <span className="truncate font-medium text-[var(--text-primary)]">
                           {layer.name}
                         </span>
@@ -1039,6 +1280,68 @@ export function LayersPanel({
                     </div>
                   </button>
                 )}
+
+                {layerGroupState.groups.length > 0 && (
+                  <button
+                    type="button"
+                    aria-label={
+                      item.group
+                        ? `${layer.name} をグループから解除`
+                        : `${layer.name} をグループへ所属`
+                    }
+                    data-layer-group-membership-btn={layer.id}
+                    title={
+                      item.group
+                        ? `グループ「${item.group.name}」から解除`
+                        : `グループ「${layerGroupState.groups[0].name}」へ所属`
+                    }
+                    onClick={() => {
+                      if (!project) return;
+                      if (item.group) {
+                        layerGroupActions.removeLayerFromGroup(project.id, layer.id);
+                      } else {
+                        layerGroupActions.assignLayerToGroup(
+                          project.id,
+                          layer.id,
+                          layerGroupState.groups[0].id,
+                        );
+                      }
+                    }}
+                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-active)] hover:text-[#e0a84f]"
+                  >
+                    {item.group ? (
+                      <FolderMinus className="h-3 w-3" />
+                    ) : (
+                      <FolderPlus className="h-3 w-3" />
+                    )}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={clipDisabled}
+                  aria-label={`${layer.name} のクリッピングマスク切替`}
+                  aria-pressed={item.clippedToBelow}
+                  data-layer-clip-toggle={layer.id}
+                  title={
+                    clipDisabled
+                      ? "最背面レイヤーのためクリッピングマスク不可"
+                      : item.clippedToBelow
+                        ? "クリッピングマスクを解除"
+                        : "下のレイヤーでクリッピングマスク（型抜き）"
+                  }
+                  onClick={() => {
+                    if (!project || clipDisabled) return;
+                    layerGroupActions.toggleClippingMask(project.id, layer.id);
+                  }}
+                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[11px] font-bold leading-none transition-colors disabled:opacity-25 ${
+                    item.clippedToBelow
+                      ? "bg-[#152830] text-[#6cd4ec] ring-1 ring-inset ring-[#5bbad2]/60"
+                      : "text-[var(--text-muted)] hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  ↳
+                </button>
 
                 <button
                   type="button"
