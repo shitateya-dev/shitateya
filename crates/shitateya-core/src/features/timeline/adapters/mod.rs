@@ -1,3 +1,4 @@
+mod beat_detector;
 mod ffmpeg_exporter;
 mod frame_renderer;
 mod subtitle_renderer;
@@ -10,6 +11,7 @@ use crate::features::timeline::domain::{
     TimelineError, TimelineRenderPlan, TimelineSequence, VideoExportOutcome,
 };
 
+pub use beat_detector::BeatDetectionAdapter;
 pub use ffmpeg_exporter::FfmpegVideoExporter;
 pub use frame_renderer::RealTimelineFrameRenderer;
 
