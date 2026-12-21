@@ -111,8 +111,110 @@ function createInitialState(): PhotoProState {
   };
 }
 
+export interface PhotoRetouchSyncContext {
+  enabled: boolean;
+  projectId: string | null;
+  selectedLayerId: string | null;
+  canvasWidth: number;
+  canvasHeight: number;
+}
+
+export interface PhotoRetouchIpcBridge {
+  setToneCurve?: (
+    projectId: string,
+    toneCurve: ToneCurveState,
+  ) => Promise<ProjectSnapshotDto_Serialize | null>;
+  setSelection?: (
+    projectId: string,
+    selection: SelectionRegion | null,
+    canvas?: { width: number; height: number },
+  ) => Promise<ProjectSnapshotDto_Serialize | null>;
+  appendLayerBrushStroke?: (
+    projectId: string,
+    layerId: string,
+    stroke: BrushStrokeRecord,
+  ) => Promise<ProjectSnapshotDto_Serialize | null>;
+  clearLayerBrushStrokes?: (
+    projectId: string,
+    layerId: string,
+  ) => Promise<ProjectSnapshotDto_Serialize | null>;
+  samplePhotoPixel?: (projectId: string, x: number, y: number) => Promise<SampledPixelColor | null>;
+}
+
+const DEFAULT_RETOUCH_SYNC_CONTEXT: PhotoRetouchSyncContext = {
+  enabled: false,
+  projectId: null,
+  selectedLayerId: null,
+  canvasWidth: 1920,
+  canvasHeight: 1080,
+};
+
 let state: PhotoProState = createInitialState();
+let retouchSyncContext: PhotoRetouchSyncContext = { ...DEFAULT_RETOUCH_SYNC_CONTEXT };
+let retouchIpcBridge: PhotoRetouchIpcBridge | null = null;
 const listeners = new Set<() => void>();
+
+function syncToneCurveToBackend(toneCurve: ToneCurveState): void {
+  if (!retouchSyncContext.enabled || !retouchSyncContext.projectId) return;
+  if (!retouchIpcBridge?.setToneCurve) return;
+  void retouchIpcBridge.setToneCurve(retouchSyncContext.projectId, toneCurve).catch(() => {});
+}
+
+function syncSelectionToBackend(selection: SelectionRegion | null): void {
+  if (!retouchSyncContext.enabled || !retouchSyncContext.projectId) return;
+  if (!retouchIpcBridge?.setSelection) return;
+  void retouchIpcBridge
+    .setSelection(retouchSyncContext.projectId, selection, {
+      width: retouchSyncContext.canvasWidth,
+      height: retouchSyncContext.canvasHeight,
+    })
+    .catch(() => {});
+}
+
+function syncAppendBrushStrokeToBackend(stroke: BrushStrokeRecord): void {
+  if (
+    !retouchSyncContext.enabled ||
+    !retouchSyncContext.projectId ||
+    !retouchSyncContext.selectedLayerId
+  ) {
+    return;
+  }
+  if (!retouchIpcBridge?.appendLayerBrushStroke) return;
+  void retouchIpcBridge
+    .appendLayerBrushStroke(
+      retouchSyncContext.projectId,
+      retouchSyncContext.selectedLayerId,
+      stroke,
+    )
+    .catch(() => {});
+}
+
+function syncClearBrushStrokesToBackend(): void {
+  if (
+    !retouchSyncContext.enabled ||
+    !retouchSyncContext.projectId ||
+    !retouchSyncContext.selectedLayerId
+  ) {
+    return;
+  }
+  if (!retouchIpcBridge?.clearLayerBrushStrokes) return;
+  void retouchIpcBridge
+    .clearLayerBrushStrokes(retouchSyncContext.projectId, retouchSyncContext.selectedLayerId)
+    .catch(() => {});
+}
+
+function syncSamplePhotoPixelFromBackend(sampled: SampledPixelColor): void {
+  if (!retouchSyncContext.enabled || !retouchSyncContext.projectId) return;
+  if (!retouchIpcBridge?.samplePhotoPixel) return;
+  void retouchIpcBridge
+    .samplePhotoPixel(retouchSyncContext.projectId, sampled.x, sampled.y)
+    .then((exact) => {
+      if (exact) {
+        setState((prev) => ({ ...prev, sampledColor: exact }));
+      }
+    })
+    .catch(() => {});
+}
 
 function emit(): void {
   for (const listener of listeners) {
@@ -304,32 +406,60 @@ export function resolveEffectiveProject(
 }
 
 export const photoProActions = {
+  setRetouchSyncContext(context: PhotoRetouchSyncContext): void {
+    retouchSyncContext = { ...context };
+  },
+  setRetouchIpcBridge(bridge: PhotoRetouchIpcBridge | null): void {
+    retouchIpcBridge = bridge;
+  },
   setExtendedTool(tool: Exclude<ExtendedPhotoToolId, PhotoToolId> | null): void {
     setState((prev) => ({ ...prev, extendedTool: tool }));
   },
   setMarqueeShape(shape: SelectionShape): void {
-    setState((prev) => ({
-      ...prev,
-      marqueeShape: shape,
-      selection: prev.selection ? { ...prev.selection, shape } : null,
-    }));
+    let nextSelection: SelectionRegion | null = null;
+    setState((prev) => {
+      nextSelection = prev.selection ? { ...prev.selection, shape } : null;
+      return {
+        ...prev,
+        marqueeShape: shape,
+        selection: nextSelection,
+      };
+    });
+    if (nextSelection) {
+      syncSelectionToBackend(nextSelection);
+    }
   },
   setMarqueeFeatherPx(featherPx: number): void {
     const clamped = clampFeatherPx(featherPx);
-    setState((prev) => ({
-      ...prev,
-      marqueeFeatherPx: clamped,
-      selection: prev.selection ? { ...prev.selection, featherPx: clamped } : null,
-    }));
+    let nextSelection: SelectionRegion | null = null;
+    setState((prev) => {
+      nextSelection = prev.selection ? { ...prev.selection, featherPx: clamped } : null;
+      return {
+        ...prev,
+        marqueeFeatherPx: clamped,
+        selection: nextSelection,
+      };
+    });
+    if (nextSelection) {
+      syncSelectionToBackend(nextSelection);
+    }
   },
   setSelection(selection: SelectionRegion | null): void {
     setState((prev) => ({ ...prev, selection }));
+    syncSelectionToBackend(selection);
   },
   clearSelection(): void {
     setState((prev) => ({ ...prev, selection: null }));
+    syncSelectionToBackend(null);
   },
-  setSampledColor(sampledColor: SampledPixelColor | null): void {
+  setSampledColor(
+    sampledColor: SampledPixelColor | null,
+    options?: { fromBackend?: boolean },
+  ): void {
     setState((prev) => ({ ...prev, sampledColor }));
+    if (sampledColor && !options?.fromBackend) {
+      syncSamplePhotoPixelFromBackend(sampledColor);
+    }
   },
   setForegroundHex(hex: string): void {
     setState((prev) => ({ ...prev, foregroundHex: hex.toUpperCase() }));
@@ -371,12 +501,14 @@ export const photoProActions = {
   },
   appendBrushStroke(stroke: BrushStrokeRecord): void {
     setState((prev) => ({ ...prev, strokes: [...prev.strokes, stroke] }));
+    syncAppendBrushStrokeToBackend(stroke);
   },
   undoBrushStroke(): void {
     setState((prev) => ({ ...prev, strokes: prev.strokes.slice(0, -1) }));
   },
   clearBrushStrokes(): void {
     setState((prev) => ({ ...prev, strokes: [] }));
+    syncClearBrushStrokesToBackend();
   },
   setTextDraft(patch: Partial<TextLayerSpecDto_Serialize>): void {
     setState((prev) => ({ ...prev, textDraft: { ...prev.textDraft, ...patch } }));
@@ -386,9 +518,12 @@ export const photoProActions = {
   },
   setToneCurve(toneCurve: ToneCurveState): void {
     setState((prev) => ({ ...prev, toneCurve }));
+    syncToneCurveToBackend(toneCurve);
   },
   resetToneCurve(): void {
-    setState((prev) => ({ ...prev, toneCurve: createDefaultToneCurve() }));
+    const next = createDefaultToneCurve();
+    setState((prev) => ({ ...prev, toneCurve: next }));
+    syncToneCurveToBackend(next);
   },
   setLayerTransformOverride(layerId: string, transform: LayerTransformDto): void {
     setState((prev) => ({
@@ -460,6 +595,8 @@ export const photoProActions = {
     }));
   },
   resetPhotoProState(): void {
+    retouchSyncContext = { ...DEFAULT_RETOUCH_SYNC_CONTEXT };
+    retouchIpcBridge = null;
     state = createInitialState();
     emit();
   },

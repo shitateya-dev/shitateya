@@ -1,5 +1,5 @@
-import { FolderOpen, SlidersHorizontal } from "lucide-react";
-import { useState } from "react";
+import { FolderOpen, SlidersHorizontal, X } from "lucide-react";
+import { useEffect, useState } from "react";
 import { isTauriRuntime } from "./app/studioClient";
 import type { StudioClient } from "./app/studioTypes";
 import { audioMixPresetLabel, formatTimecode } from "./app/timecode";
@@ -16,6 +16,11 @@ import { LayersPanel } from "./features/layers/LayersPanel";
 import { PhotoOptionBar } from "./features/photo/PhotoOptionBar";
 import { PhotoToolBar } from "./features/photo/PhotoToolBar";
 import { PhotoViewport } from "./features/photo/PhotoViewport";
+import { createTauriPhotoRetouchBridge } from "./features/photo/photoLayerCommands";
+import { photoProActions } from "./features/photo/photoProStore";
+import { PresetsStudioPanel } from "./features/presets/PresetsStudioPanel";
+import { presetStoreActions } from "./features/presets/presetStore";
+import { createTauriPresetIpcBridge } from "./features/presets/tauriPresetBridge";
 import { MediaPool } from "./features/timeline/MediaPool";
 import { MultiTrackTimeline } from "./features/timeline/MultiTrackTimeline";
 import { ProgramMonitor } from "./features/timeline/ProgramMonitor";
@@ -43,6 +48,48 @@ export function App({ client, windowChrome }: AppProps) {
         ? "w-[280px]"
         : "w-[256px]";
 
+  // Wire Tauri IPC persistence bridges when running inside desktop Tauri runtime
+  useEffect(() => {
+    if (studio.clientMode === "tauri") {
+      presetStoreActions.setIpcBridge(createTauriPresetIpcBridge());
+      void presetStoreActions.syncFromIpcBridge();
+      photoProActions.setRetouchIpcBridge(createTauriPhotoRetouchBridge());
+      return () => {
+        presetStoreActions.setIpcBridge(null);
+        photoProActions.setRetouchIpcBridge(null);
+      };
+    }
+    presetStoreActions.setIpcBridge(null);
+    photoProActions.setRetouchIpcBridge(null);
+    return undefined;
+  }, [studio.clientMode]);
+
+  // Keep Photo retouch sync context aligned with active project & selected layer
+  const fallbackLayerId =
+    studio.selectedLayerId ?? studio.project?.layers[studio.project.layers.length - 1]?.id ?? null;
+  useEffect(() => {
+    photoProActions.setRetouchSyncContext({
+      enabled: studio.clientMode === "tauri",
+      projectId: studio.project?.id ?? null,
+      selectedLayerId: fallbackLayerId,
+      canvasWidth: studio.project?.canvas.width ?? 1920,
+      canvasHeight: studio.project?.canvas.height ?? 1080,
+    });
+  }, [
+    fallbackLayerId,
+    studio.clientMode,
+    studio.project?.canvas.height,
+    studio.project?.canvas.width,
+    studio.project?.id,
+  ]);
+
+  const activePresetTargetLabel =
+    studio.workspace === "photo"
+      ? "適用先: Photo マスター色調 / レイヤー"
+      : studio.selectedClipId
+        ? "適用先: Timeline 選択クリップ / 字幕 / 音響"
+        : "適用先: Timeline 先頭クリップ / 字幕 / 音響";
+
   return (
     <div
       data-testid="app-window-frame"
@@ -57,132 +104,175 @@ export function App({ client, windowChrome }: AppProps) {
       )}
       <TopBar studio={studio} windowChrome={activeWindowChrome} />
 
-      {/* Main Workspace Area */}
-      {studio.workspace === "photo" ? (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <PhotoOptionBar studio={studio} />
+      {/* Main Workspace Area + Dockable Presets & Custom Macros Drawer */}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        {studio.workspace === "photo" ? (
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            <PhotoOptionBar studio={studio} />
 
-          <div className="flex min-h-0 flex-1 overflow-hidden">
-            <PhotoToolBar studio={studio} />
-            <PhotoViewport studio={studio} />
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+              <PhotoToolBar studio={studio} />
+              <PhotoViewport studio={studio} />
 
-            {/* Right Dock (RGB Histogram + Inspector + Layers) */}
-            {!studio.docksHidden && (
-              <aside
-                aria-label="Photo 右ドック"
-                className={`flex ${rightDockWidthClass} shrink-0 flex-col overflow-hidden border-l border-[var(--border-default)] bg-[var(--bg-panel)]`}
-              >
-                {isCompact ? (
-                  <>
-                    <div className="grid h-[28px] shrink-0 grid-cols-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() => setCompactPhotoTab("adjust")}
-                        className={`font-medium ${
-                          compactPhotoTab === "adjust"
-                            ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
-                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                        }`}
-                      >
-                        調整・クロップ
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setCompactPhotoTab("layers")}
-                        className={`font-medium ${
-                          compactPhotoTab === "layers"
-                            ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
-                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                        }`}
-                      >
-                        レイヤー ({studio.project?.layers.length ?? 0})
-                      </button>
-                    </div>
-                    {compactPhotoTab === "adjust" ? (
-                      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                        <RgbHistogram histogram={studio.histogram} compact />
-                        <PhotoInspector studio={studio} />
+              {/* Right Dock (RGB Histogram + Inspector + Layers) */}
+              {!studio.docksHidden && (
+                <aside
+                  aria-label="Photo 右ドック"
+                  className={`flex ${rightDockWidthClass} shrink-0 flex-col overflow-hidden border-l border-[var(--border-default)] bg-[var(--bg-panel)]`}
+                >
+                  {isCompact ? (
+                    <>
+                      <div className="grid h-[28px] shrink-0 grid-cols-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setCompactPhotoTab("adjust")}
+                          className={`font-medium ${
+                            compactPhotoTab === "adjust"
+                              ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
+                              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          調整・クロップ
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCompactPhotoTab("layers")}
+                          className={`font-medium ${
+                            compactPhotoTab === "layers"
+                              ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
+                              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          レイヤー ({studio.project?.layers.length ?? 0})
+                        </button>
                       </div>
-                    ) : (
-                      <LayersPanel studio={studio} />
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <RgbHistogram
-                      histogram={studio.histogram}
-                      compact={studio.density === "laptop"}
-                    />
-                    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                      <div className="flex min-h-0 flex-[52] flex-col overflow-hidden">
-                        <PhotoInspector studio={studio} />
-                      </div>
-                      <div className="flex min-h-0 flex-[48] flex-col overflow-hidden">
+                      {compactPhotoTab === "adjust" ? (
+                        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                          <RgbHistogram histogram={studio.histogram} compact />
+                          <PhotoInspector studio={studio} />
+                        </div>
+                      ) : (
                         <LayersPanel studio={studio} />
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <RgbHistogram
+                        histogram={studio.histogram}
+                        compact={studio.density === "laptop"}
+                      />
+                      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                        <div className="flex min-h-0 flex-[52] flex-col overflow-hidden">
+                          <PhotoInspector studio={studio} />
+                        </div>
+                        <div className="flex min-h-0 flex-[48] flex-col overflow-hidden">
+                          <LayersPanel studio={studio} />
+                        </div>
                       </div>
-                    </div>
-                  </>
-                )}
-              </aside>
-            )}
+                    </>
+                  )}
+                </aside>
+              )}
+            </div>
           </div>
-        </div>
-      ) : (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          {/* Upper 3-Pane: Media Pool | Program Monitor | Inspector */}
-          <div className="flex min-h-0 flex-[54] overflow-hidden">
-            {isCompact ? (
-              <>
-                {/* Compact 32px left drawer rail */}
-                <div className="flex w-[32px] shrink-0 flex-col items-center gap-1 border-r border-[var(--border-default)] bg-[var(--bg-surface)] py-1.5">
-                  <button
-                    type="button"
-                    aria-label="メディアプールを表示"
-                    aria-pressed={studio.compactDrawer === "media"}
-                    onClick={() => studio.setCompactDrawer("media")}
-                    title="メディアプール"
-                    className={`flex h-6 w-6 items-center justify-center rounded-[2px] ${
-                      studio.compactDrawer === "media"
-                        ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                    }`}
-                  >
-                    <FolderOpen className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="インスペクタを表示"
-                    aria-pressed={studio.compactDrawer === "inspector"}
-                    onClick={() => studio.setCompactDrawer("inspector")}
-                    title="インスペクタ"
-                    className={`flex h-6 w-6 items-center justify-center rounded-[2px] ${
-                      studio.compactDrawer === "inspector"
-                        ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                    }`}
-                  >
-                    <SlidersHorizontal className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-                {studio.compactDrawer === "media" && <MediaPool studio={studio} />}
-                <ProgramMonitor studio={studio} />
-                {studio.compactDrawer === "inspector" && <TimelineInspector studio={studio} />}
-              </>
-            ) : (
-              <>
-                <MediaPool studio={studio} />
-                <ProgramMonitor studio={studio} />
-                <TimelineInspector studio={studio} />
-              </>
-            )}
-          </div>
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+            {/* Upper 3-Pane: Media Pool | Program Monitor | Inspector */}
+            <div className="flex min-h-0 flex-[54] overflow-hidden">
+              {isCompact ? (
+                <>
+                  {/* Compact 32px left drawer rail */}
+                  <div className="flex w-[32px] shrink-0 flex-col items-center gap-1 border-r border-[var(--border-default)] bg-[var(--bg-surface)] py-1.5">
+                    <button
+                      type="button"
+                      aria-label="メディアプールを表示"
+                      aria-pressed={studio.compactDrawer === "media"}
+                      onClick={() => studio.setCompactDrawer("media")}
+                      title="メディアプール"
+                      className={`flex h-6 w-6 items-center justify-center rounded-[2px] ${
+                        studio.compactDrawer === "media"
+                          ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="インスペクタを表示"
+                      aria-pressed={studio.compactDrawer === "inspector"}
+                      onClick={() => studio.setCompactDrawer("inspector")}
+                      title="インスペクタ"
+                      className={`flex h-6 w-6 items-center justify-center rounded-[2px] ${
+                        studio.compactDrawer === "inspector"
+                          ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      <SlidersHorizontal className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  {studio.compactDrawer === "media" && <MediaPool studio={studio} />}
+                  <ProgramMonitor studio={studio} />
+                  {studio.compactDrawer === "inspector" && <TimelineInspector studio={studio} />}
+                </>
+              ) : (
+                <>
+                  <MediaPool studio={studio} />
+                  <ProgramMonitor studio={studio} />
+                  <TimelineInspector studio={studio} />
+                </>
+              )}
+            </div>
 
-          {/* Lower Multi-Track Timeline */}
-          <div className="flex min-h-[210px] flex-[46] flex-col overflow-hidden">
-            <MultiTrackTimeline studio={studio} />
+            {/* Lower Multi-Track Timeline */}
+            <div className="flex min-h-[210px] flex-[46] flex-col overflow-hidden">
+              <MultiTrackTimeline studio={studio} />
+            </div>
           </div>
-        </div>
-      )}
+        )}
+
+        {studio.presetsPanelOpen && (
+          <aside
+            data-testid="presets-studio-drawer"
+            aria-label="プリセット・独自マクロパネル"
+            className="absolute inset-y-0 right-0 z-20 flex w-full max-w-full flex-col border-l border-[var(--border-default)] bg-[var(--bg-panel)] shadow-2xl sm:w-[min(840px,94vw)]"
+          >
+            <div className="flex h-[30px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px]">
+              <div className="flex min-w-0 items-center gap-2">
+                <SlidersHorizontal
+                  className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]"
+                  strokeWidth={1.6}
+                />
+                <span className="shrink-0 font-semibold text-[var(--text-primary)]">
+                  プリセット / 独自マクロ
+                </span>
+                <span className="truncate rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0 text-[10px] text-[var(--text-secondary)]">
+                  {activePresetTargetLabel}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <span className="hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 py-0 text-[9px] text-[var(--text-muted)] sm:inline">
+                  P / Esc
+                </span>
+                <button
+                  type="button"
+                  data-testid="presets-drawer-close"
+                  aria-label="プリセットパネルを閉じる"
+                  onClick={() => studio.setPresetsPanelOpen?.(false)}
+                  className="flex h-[20px] w-[20px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+            <PresetsStudioPanel
+              onApplyPreset={(preset) => void studio.applyCreativePreset?.(preset)}
+              className="min-h-0 flex-1 rounded-none border-0"
+            />
+          </aside>
+        )}
+      </div>
 
       {/* Bottom 22px Micro Status Bar */}
       <footer className="flex h-[22px] shrink-0 items-center justify-between gap-3 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[10px] text-[var(--text-secondary)] tabular-nums">

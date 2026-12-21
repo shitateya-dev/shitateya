@@ -1,19 +1,43 @@
 import type { StudioStateController } from "../../app/useStudioState";
 import {
+  type AppendLayerBrushStrokeInput,
+  type CanvasSelectionDto,
+  type ClearLayerBrushStrokesInput,
+  type ClearSelectionInput,
+  type CurveControlPointDto,
   commands,
+  type LayerBrushStrokeDto,
   type LayerDto_Serialize,
   type LayerEffectEntryDto,
   type LayerTransformDto,
   type PhotoHistogramDto,
+  type ProjectSnapshotDto_Serialize,
+  type ProjectToneCurveDto,
+  type SampledPixelDto,
+  type SamplePhotoPixelInput,
+  type SetSelectionInput,
+  type SetToneCurveInput,
   type ShapeLayerSpecDto_Serialize,
   type TextLayerSpecDto_Serialize,
 } from "../../generated/bindings";
 import {
+  type CurveControlPoint,
+  normalizeCurvePoints,
+  type ToneCurveState,
+} from "../inspector/toneCurveMath";
+import {
   getPhotoProState,
+  type PhotoRetouchIpcBridge,
   photoProActions,
   resolveEffectiveLayerEffects,
   resolveEffectiveLayerTransform,
 } from "./photoProStore";
+import {
+  type BrushStrokeRecord,
+  createSampledColor,
+  type SampledPixelColor,
+  type SelectionRegion,
+} from "./selectionGeometry";
 
 export async function executeAddTextLayer(
   studio: StudioStateController,
@@ -368,4 +392,196 @@ export async function fetchTauriPhotoHistogram(
   } catch {
     return null;
   }
+}
+
+export interface PhotoRetouchCommandsBackend {
+  setToneCurve: (input: SetToneCurveInput) => Promise<ProjectSnapshotDto_Serialize>;
+  setSelection: (input: SetSelectionInput) => Promise<ProjectSnapshotDto_Serialize>;
+  clearSelection: (input: ClearSelectionInput) => Promise<ProjectSnapshotDto_Serialize>;
+  appendLayerBrushStroke: (
+    input: AppendLayerBrushStrokeInput,
+  ) => Promise<ProjectSnapshotDto_Serialize>;
+  clearLayerBrushStrokes: (
+    input: ClearLayerBrushStrokesInput,
+  ) => Promise<ProjectSnapshotDto_Serialize>;
+  samplePhotoPixel: (input: SamplePhotoPixelInput) => Promise<SampledPixelDto>;
+}
+
+function normalizeCurvePointsToUnit(points: readonly CurveControlPoint[]): CurveControlPointDto[] {
+  const normalized = normalizeCurvePoints(points);
+  const mapped: CurveControlPointDto[] = [];
+  for (const pt of normalized) {
+    const x = Math.max(0, Math.min(1, Number((pt.x / 255).toFixed(6))));
+    const y = Math.max(0, Math.min(1, Number((pt.y / 255).toFixed(6))));
+    const prev = mapped[mapped.length - 1];
+    if (prev && prev.x !== null && x <= prev.x) {
+      prev.y = y;
+    } else {
+      mapped.push({ x, y });
+    }
+  }
+  if (mapped.length < 2) {
+    return [
+      { x: 0, y: 0 },
+      { x: 1, y: 1 },
+    ];
+  }
+  return mapped;
+}
+
+export function toProjectToneCurveDto(toneCurve: ToneCurveState): ProjectToneCurveDto {
+  return {
+    rgb: normalizeCurvePointsToUnit(toneCurve.rgb),
+    red: normalizeCurvePointsToUnit(toneCurve.r),
+    green: normalizeCurvePointsToUnit(toneCurve.g),
+    blue: normalizeCurvePointsToUnit(toneCurve.b),
+  };
+}
+
+export function toCanvasSelectionDto(
+  selection: SelectionRegion,
+  canvas?: { width: number; height: number },
+): CanvasSelectionDto {
+  const maxW = canvas && canvas.width > 0 ? canvas.width : Number.POSITIVE_INFINITY;
+  const maxH = canvas && canvas.height > 0 ? canvas.height : Number.POSITIVE_INFINITY;
+  const x = Math.max(0, Math.min(maxW - 1, Math.round(selection.x)));
+  const y = Math.max(0, Math.min(maxH - 1, Math.round(selection.y)));
+  const width = Math.max(1, Math.min(maxW - x, Math.round(selection.width)));
+  const height = Math.max(1, Math.min(maxH - y, Math.round(selection.height)));
+  return {
+    shape: selection.shape === "ellipse" ? "ellipse" : "rectangle",
+    x,
+    y,
+    width,
+    height,
+    featherPx: Math.max(0, Math.min(1024, selection.featherPx)),
+    inverted: false,
+  };
+}
+
+function normalizeBrushHex(hex: string): string {
+  const trimmed = hex.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed.toLowerCase();
+  return "#ffffff";
+}
+
+export function toLayerBrushStrokeDto(stroke: BrushStrokeRecord): LayerBrushStrokeDto {
+  return {
+    id: stroke.id.trim() || `stroke_${Date.now().toString(36)}`,
+    mode: stroke.mode === "brush" ? "paint" : stroke.mode,
+    colorHex: normalizeBrushHex(stroke.colorHex),
+    radiusPx: Math.max(1, Math.min(2048, stroke.radiusPx)),
+    hardness: Math.max(0, Math.min(1, stroke.hardness)),
+    opacity: Math.max(0, Math.min(1, stroke.opacity)),
+    points:
+      stroke.points.length > 0
+        ? stroke.points.map((pt) => ({ x: pt.x, y: pt.y }))
+        : [{ x: 0, y: 0 }],
+  };
+}
+
+export async function executeSetToneCurve(
+  projectId: string,
+  toneCurve: ToneCurveState,
+  backend: Pick<PhotoRetouchCommandsBackend, "setToneCurve"> = commands,
+): Promise<ProjectSnapshotDto_Serialize | null> {
+  try {
+    const updated = await backend.setToneCurve({
+      projectId,
+      toneCurve: toProjectToneCurveDto(toneCurve),
+    });
+    photoProActions.applyTauriSnapshot(updated);
+    return updated;
+  } catch {
+    return null;
+  }
+}
+
+export async function executeSetSelection(
+  projectId: string,
+  selection: SelectionRegion | null,
+  canvas?: { width: number; height: number },
+  backend: Pick<PhotoRetouchCommandsBackend, "setSelection" | "clearSelection"> = commands,
+): Promise<ProjectSnapshotDto_Serialize | null> {
+  try {
+    const updated = selection
+      ? await backend.setSelection({
+          projectId,
+          selection: toCanvasSelectionDto(selection, canvas),
+        })
+      : await backend.clearSelection({ projectId });
+    photoProActions.applyTauriSnapshot(updated);
+    return updated;
+  } catch {
+    return null;
+  }
+}
+
+export async function executeAppendLayerBrushStroke(
+  projectId: string,
+  layerId: string,
+  stroke: BrushStrokeRecord,
+  backend: Pick<PhotoRetouchCommandsBackend, "appendLayerBrushStroke"> = commands,
+): Promise<ProjectSnapshotDto_Serialize | null> {
+  try {
+    const updated = await backend.appendLayerBrushStroke({
+      projectId,
+      layerId,
+      stroke: toLayerBrushStrokeDto(stroke),
+    });
+    photoProActions.applyTauriSnapshot(updated);
+    return updated;
+  } catch {
+    return null;
+  }
+}
+
+export async function executeClearLayerBrushStrokes(
+  projectId: string,
+  layerId: string,
+  backend: Pick<PhotoRetouchCommandsBackend, "clearLayerBrushStrokes"> = commands,
+): Promise<ProjectSnapshotDto_Serialize | null> {
+  try {
+    const updated = await backend.clearLayerBrushStrokes({
+      projectId,
+      layerId,
+    });
+    photoProActions.applyTauriSnapshot(updated);
+    return updated;
+  } catch {
+    return null;
+  }
+}
+
+export async function executeSamplePhotoPixel(
+  projectId: string,
+  x: number,
+  y: number,
+  backend: Pick<PhotoRetouchCommandsBackend, "samplePhotoPixel"> = commands,
+): Promise<SampledPixelColor | null> {
+  try {
+    const dto = await backend.samplePhotoPixel({
+      projectId,
+      x: Math.max(0, Math.round(x)),
+      y: Math.max(0, Math.round(y)),
+    });
+    return createSampledColor(dto.x, dto.y, dto.r, dto.g, dto.b, dto.a);
+  } catch {
+    return null;
+  }
+}
+
+export function createTauriPhotoRetouchBridge(
+  backend: PhotoRetouchCommandsBackend = commands,
+): PhotoRetouchIpcBridge {
+  return {
+    setToneCurve: (projectId, toneCurve) => executeSetToneCurve(projectId, toneCurve, backend),
+    setSelection: (projectId, selection, canvas) =>
+      executeSetSelection(projectId, selection, canvas, backend),
+    appendLayerBrushStroke: (projectId, layerId, stroke) =>
+      executeAppendLayerBrushStroke(projectId, layerId, stroke, backend),
+    clearLayerBrushStrokes: (projectId, layerId) =>
+      executeClearLayerBrushStrokes(projectId, layerId, backend),
+    samplePhotoPixel: (projectId, x, y) => executeSamplePhotoPixel(projectId, x, y, backend),
+  };
 }

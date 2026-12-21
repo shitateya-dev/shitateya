@@ -1,4 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { executeAddLayerEffect } from "../features/photo/photoLayerCommands";
+import { type CubicBezierCurve, detectNamedBezierId } from "../features/presets/bezierMath";
+import {
+  type CreativePreset,
+  findBuiltinPreset,
+  type PresetEffectTemplate,
+  type PresetKeyframeTemplate,
+} from "../features/presets/presetCatalog";
 import type {
   AgentBridgeStatusDto_Serialize,
   AgentSyncEventDto,
@@ -11,23 +19,33 @@ import type {
   ColorAdjustmentDto,
   CropRectDto,
   DuckingRuleDto,
+  EasingKindDto,
+  EffectKindDto,
   EffectSpecDto_Deserialize,
   ExportImageResultDto,
   ExportVideoResultDto,
   ImageExportFormatDto,
+  KeyframePropertyDto,
   KeyframeSpecDto,
+  LayerEffectEntryDto,
   LayerKindDto,
   MediaAssetDto_Serialize,
   ProjectSnapshotDto_Serialize,
+  SubtitleAnimationDto,
   SubtitleCueDto,
+  SubtitlePositionDto,
+  SubtitleStyleDto,
+  TimelineClipDto_Serialize,
   TimelineSnapshotDto_Serialize,
   TrackKindDto,
+  TransitionKindDto,
   TransitionSpecDto,
   WorkspaceModeDto,
 } from "../generated/bindings";
-import { createDefaultStudioClient } from "./studioClient";
+import { createDefaultStudioClient, type ExtendedStudioClient } from "./studioClient";
 import {
   DEFAULT_CLIP_TRANSFORM,
+  DEFAULT_SUBTITLE_STYLE,
   ensureShtExtension,
   type HistogramBuckets,
   inferAspectPresetFromCanvas,
@@ -62,6 +80,646 @@ function readInitialWorkspaceFromQuery(): WorkspaceModeDto {
   if (typeof window === "undefined") return "photo";
   const params = new URLSearchParams(window.location.search);
   return params.get("workspace") === "timeline" ? "timeline" : "photo";
+}
+
+function readInitialPresetsOpenFromQuery(): boolean {
+  if (typeof window === "undefined") return false;
+  const params = new URLSearchParams(window.location.search);
+  const raw = params.get("presets");
+  return raw === "1" || raw === "open" || raw === "true";
+}
+
+const VALID_KEYFRAME_PROPERTIES = new Set<KeyframePropertyDto>([
+  "pan_x",
+  "pan_y",
+  "zoom",
+  "rotation",
+  "opacity",
+  "crop_x",
+  "crop_y",
+  "crop_width",
+  "crop_height",
+]);
+
+function readPresetNumericParam(preset: CreativePreset, key: string): number | null {
+  const entry = preset.parameters[key];
+  if (!entry) return null;
+  if ((entry.kind === "range" || entry.kind === "number") && Number.isFinite(entry.value)) {
+    return entry.value;
+  }
+  return null;
+}
+
+function readPresetColorParam(preset: CreativePreset, key: string): string | null {
+  const entry = preset.parameters[key];
+  if (entry?.kind !== "color_hex") return null;
+  return entry.value;
+}
+
+function mapBezierToEasing(curve: CubicBezierCurve | null | undefined): EasingKindDto {
+  if (!curve) return "ease_in_out";
+  const named = detectNamedBezierId(curve);
+  switch (named) {
+    case "linear":
+      return "linear";
+    case "ease_in":
+      return "ease_in";
+    case "ease_out":
+    case "overshoot_pop":
+      return "ease_out";
+    default:
+      return "ease_in_out";
+  }
+}
+
+function mapPresetTransitionKind(preset: CreativePreset): TransitionKindDto {
+  const id = preset.id.toLowerCase();
+  const baseId = (preset.source_preset_ids[0] ?? "").toLowerCase();
+  if (
+    id.includes("dip_to_black") ||
+    baseId.includes("dip_to_black") ||
+    preset.effects.some((fx) => fx.enabled && fx.kind === "color_dip")
+  ) {
+    return "dip_to_black";
+  }
+  if (
+    id.includes("wipe") ||
+    baseId.includes("wipe") ||
+    preset.effects.some((fx) => fx.enabled && fx.kind === "wipe")
+  ) {
+    return "slide";
+  }
+  if (
+    id.includes("flash") ||
+    baseId.includes("flash") ||
+    id.includes("light_leak") ||
+    baseId.includes("light_leak") ||
+    id.includes("film_burn") ||
+    baseId.includes("film_burn")
+  ) {
+    return "fade";
+  }
+  return "cross_dissolve";
+}
+
+function mapPresetEffectKind(kind: string): EffectKindDto | null {
+  switch (kind) {
+    case "gaussian_blur":
+    case "glow":
+    case "drop_shadow":
+    case "border":
+    case "vignette":
+    case "speed":
+    case "chroma_key":
+      return kind;
+    case "flash":
+    case "light_leak":
+    case "film_burn":
+    case "rgb_split":
+      return "glow";
+    case "film_grain":
+    case "color_dip":
+      return "vignette";
+    case "scanline":
+    case "wipe":
+      return "border";
+    default:
+      return null;
+  }
+}
+
+function resolveTunedColorAdjustment(
+  preset: CreativePreset,
+  baseline: CreativePreset | null,
+): ClipColorAdjustmentDto {
+  const baseGrade = preset.color_grade ?? {
+    exposure: 0,
+    contrast: 0,
+    highlights: 0,
+    shadows: 0,
+    saturation: 0,
+    temperature: 0,
+    tint: 0,
+  };
+  const origGrade = baseline?.color_grade;
+  const pickField = (
+    field: keyof ClipColorAdjustmentDto,
+    paramKey: string,
+    defaultValue: number,
+  ): number => {
+    const gradeVal = baseGrade[field];
+    const origGradeVal = origGrade ? origGrade[field] : undefined;
+    if (origGradeVal !== undefined && Math.abs(gradeVal - origGradeVal) > 1e-4) {
+      return gradeVal;
+    }
+    const paramVal = readPresetNumericParam(preset, paramKey);
+    const origParamVal = baseline ? readPresetNumericParam(baseline, paramKey) : null;
+    if (paramVal !== null && origParamVal !== null && Math.abs(paramVal - origParamVal) > 1e-4) {
+      return paramVal;
+    }
+    return gradeVal ?? defaultValue;
+  };
+  return {
+    exposure: pickField("exposure", "exposure", 0),
+    contrast: pickField("contrast", "contrast", 0),
+    highlights: baseGrade.highlights,
+    shadows: pickField("shadows", "shadows_lift", 0),
+    saturation: pickField("saturation", "saturation", 0),
+    temperature: pickField("temperature", "temperature", 0),
+    tint: baseGrade.tint,
+  };
+}
+
+function resolveTunedKeyframeValue(preset: CreativePreset, kf: PresetKeyframeTemplate): number {
+  const prop = kf.property;
+  const t = kf.normalized_time;
+  if (prop === "zoom") {
+    const peakZoom = readPresetNumericParam(preset, "peak_zoom");
+    if (peakZoom !== null && t > 0.05 && t < 0.95) return peakZoom;
+    const peakScale = readPresetNumericParam(preset, "peak_scale");
+    if (peakScale !== null && t > 0.05 && t < 0.95) return peakScale;
+    const startZoom = readPresetNumericParam(preset, "start_zoom");
+    if (startZoom !== null && t <= 0.05) return startZoom;
+    const endZoom = readPresetNumericParam(preset, "end_zoom");
+    if (endZoom !== null && t >= 0.95) return endZoom;
+    const startScale = readPresetNumericParam(preset, "start_scale");
+    if (startScale !== null && t <= 0.05) return startScale;
+    const targetScale = readPresetNumericParam(preset, "target_scale");
+    if (targetScale !== null && t >= 0.95) return targetScale;
+  }
+  if (prop === "rotation") {
+    const spinDeg = readPresetNumericParam(preset, "spin_angle_deg");
+    if (spinDeg !== null && t >= 0.95) return spinDeg;
+    const tiltDeg = readPresetNumericParam(preset, "tilt_deg");
+    if (tiltDeg !== null && t <= 0.05) return tiltDeg;
+  }
+  if (prop === "pan_y") {
+    const travelY = readPresetNumericParam(preset, "travel_y");
+    if (travelY !== null && t <= 0.05) return travelY;
+  }
+  if (prop === "pan_x") {
+    const offsetX = readPresetNumericParam(preset, "offset_x");
+    if (offsetX !== null && t <= 0.05) return offsetX;
+    const panXEnd = readPresetNumericParam(preset, "pan_x_end");
+    if (panXEnd !== null && t >= 0.95) return panXEnd;
+    const panXStart = readPresetNumericParam(preset, "pan_x_start");
+    if (panXStart !== null && t <= 0.05) return panXStart;
+  }
+  return kf.value;
+}
+
+function resolveTunedEffectSpec(
+  preset: CreativePreset,
+  fx: PresetEffectTemplate,
+  index: number,
+  baseline: CreativePreset | null,
+): EffectSpecDto_Deserialize | null {
+  const mappedKind = mapPresetEffectKind(fx.kind);
+  if (!mappedKind) return null;
+  const origFx = baseline?.effects[index];
+  const intensityChanged = origFx && Math.abs(fx.intensity - origFx.intensity) > 1e-4;
+  let intensity = fx.intensity;
+  if (!intensityChanged) {
+    const paramCandidates: Record<string, string[]> = {
+      gaussian_blur: ["blur_strength", "blur_radius", "soft_blur", "motion_blur"],
+      glow: ["glow_intensity", "glow_amount", "leak_intensity", "burn_intensity"],
+      vignette: ["vignette_strength", "vignette_amount"],
+      border: ["border_px"],
+      drop_shadow: ["shadow_opacity"],
+    };
+    for (const key of paramCandidates[fx.kind] ?? []) {
+      const val = readPresetNumericParam(preset, key);
+      if (val !== null) {
+        intensity = val;
+        break;
+      }
+    }
+  }
+  return {
+    id: `preset_${preset.id}_fx_${index}`,
+    kind: mappedKind,
+    enabled: fx.enabled,
+    intensity,
+    colorHex: fx.color_hex ?? null,
+    secondary: fx.secondary ?? null,
+  };
+}
+
+function resolveSubtitleStyleFromPreset(preset: CreativePreset): SubtitleStyleDto {
+  const sub = preset.subtitle_style;
+  if (!sub) return { ...DEFAULT_SUBTITLE_STYLE };
+  const position: SubtitlePositionDto =
+    sub.position === "top" || sub.position === "center" || sub.position === "bottom"
+      ? sub.position
+      : "bottom";
+  const animation: SubtitleAnimationDto =
+    sub.animation === "none" ||
+    sub.animation === "fade" ||
+    sub.animation === "slide_up" ||
+    sub.animation === "pop"
+      ? sub.animation
+      : "fade";
+  const fontSizeParam = readPresetNumericParam(preset, "font_size");
+  const bgOpacityParam = readPresetNumericParam(preset, "background_opacity");
+  const colorParam = readPresetColorParam(preset, "accent_text_color");
+  const bgColorParam =
+    readPresetColorParam(preset, "box_color") ?? readPresetColorParam(preset, "highlight_bg");
+  return {
+    fontFamily: sub.font_family || DEFAULT_SUBTITLE_STYLE.fontFamily,
+    fontSize: Math.max(12, Math.round(fontSizeParam ?? sub.font_size)),
+    colorHex: colorParam ?? sub.color_hex,
+    outlineColorHex: sub.outline_color_hex,
+    outlineWidth: sub.outline_width,
+    backgroundHex: bgColorParam ?? sub.background_hex,
+    backgroundOpacity: bgOpacityParam ?? sub.background_opacity,
+    position,
+    offsetX: sub.offset_x,
+    offsetY: sub.offset_y,
+    animation,
+  };
+}
+
+function resolveAudioMixPresetFromCreative(preset: CreativePreset): AudioMixPresetDto {
+  const explicit = preset.parameters.mix_preset;
+  if (
+    explicit?.kind === "text" &&
+    (explicit.value === "full_mix" ||
+      explicit.value === "music_only" ||
+      explicit.value === "voice_only")
+  ) {
+    return explicit.value;
+  }
+  const haystack = `${preset.id} ${preset.tags.join(" ")}`.toLowerCase();
+  if (haystack.includes("voice_only")) return "voice_only";
+  if (haystack.includes("music_only")) return "music_only";
+  return "full_mix";
+}
+
+function resolveTargetVideoClip(
+  timeline: TimelineSnapshotDto_Serialize | null,
+  selectedTrackId: string | null,
+  selectedClipId: string | null,
+): { trackId: string; clip: TimelineClipDto_Serialize } | null {
+  if (!timeline) return null;
+  if (selectedTrackId && selectedClipId) {
+    const selTrack = timeline.tracks.find((track) => track.id === selectedTrackId);
+    const selClip = selTrack?.clips.find((clip) => clip.id === selectedClipId);
+    if (selTrack && selClip && selTrack.kind === "video") {
+      return { trackId: selTrack.id, clip: selClip };
+    }
+  }
+  for (const track of timeline.tracks) {
+    if (track.kind === "video" && track.clips.length > 0) {
+      return { trackId: track.id, clip: track.clips[0] };
+    }
+  }
+  return null;
+}
+
+export interface ApplyCreativePresetOptions {
+  client: ExtendedStudioClient;
+  project: ProjectSnapshotDto_Serialize;
+  timeline: TimelineSnapshotDto_Serialize | null;
+  workspace: WorkspaceModeDto;
+  selectedTrackId: string | null;
+  selectedClipId: string | null;
+  selectedSubtitleCueId: string | null;
+  playheadMs: number;
+}
+
+export interface ApplyCreativePresetResult {
+  project: ProjectSnapshotDto_Serialize;
+  timeline: TimelineSnapshotDto_Serialize | null;
+  selectedTrackId: string | null;
+  selectedClipId: string | null;
+  selectedSubtitleCueId: string | null;
+  appliedSummary: string;
+  appliedPhotoEffects: LayerEffectEntryDto[];
+}
+
+/**
+ * Pure workflow helper that decomposes a CreativePreset (built-in or custom macro)
+ * and applies every applicable aspect (color grade, transition, keyframes, effects,
+ * crop/mask, subtitle style, audio mix) into the active Photo or Timeline studio client.
+ */
+export async function applyCreativePresetToStudio(
+  preset: CreativePreset,
+  options: ApplyCreativePresetOptions,
+): Promise<ApplyCreativePresetResult> {
+  const { client, workspace } = options;
+  let nextProject = options.project;
+  let nextTimeline = options.timeline;
+  let nextSelectedTrackId = options.selectedTrackId;
+  let nextSelectedClipId = options.selectedClipId;
+  let nextSelectedSubtitleCueId = options.selectedSubtitleCueId;
+  const appliedParts: string[] = [];
+  const appliedPhotoEffects: LayerEffectEntryDto[] = [];
+
+  const baselineId = preset.source_preset_ids[0] ?? preset.id;
+  const baseline = findBuiltinPreset(baselineId);
+
+  // 1. Audio Mix preset
+  if (preset.category === "audio_mix" && nextTimeline) {
+    const mixPreset = resolveAudioMixPresetFromCreative(preset);
+    nextTimeline = await client.setAudioMixPreset({
+      projectId: nextProject.id,
+      preset: mixPreset,
+    });
+    appliedParts.push(`音響ミックス (${mixPreset})`);
+
+    const duckDb = readPresetNumericParam(preset, "bgm_duck_db");
+    if (duckDb !== null) {
+      const attackMs = Math.max(10, Math.round(readPresetNumericParam(preset, "attack_ms") ?? 120));
+      const releaseMs = Math.max(
+        50,
+        Math.round(readPresetNumericParam(preset, "release_ms") ?? 380),
+      );
+      nextTimeline = await client.upsertDuckingRule({
+        projectId: nextProject.id,
+        rule: {
+          id: `duck_preset_${preset.id}`,
+          triggerTrackId: "a_ambient",
+          targetTrackId: "a_bgm",
+          attenuationDb: duckDb,
+          attackMs,
+          releaseMs,
+          enabled: true,
+        },
+      });
+      appliedParts.push(`ダッキング ${duckDb}dB`);
+    }
+
+    const bgmGainDb = readPresetNumericParam(preset, "bgm_gain_db");
+    if (bgmGainDb !== null && client.setTrackAudioMix) {
+      const bgmTrack = nextTimeline.tracks.find((track) => track.kind === "audio_bgm");
+      if (bgmTrack) {
+        nextTimeline = await client.setTrackAudioMix({
+          projectId: nextProject.id,
+          trackId: bgmTrack.id,
+          gainDb: bgmGainDb,
+          pan: bgmTrack.pan ?? 0,
+        });
+      }
+    }
+    const ambientGainDb = readPresetNumericParam(preset, "ambient_gain_db");
+    if (ambientGainDb !== null && client.setTrackAudioMix) {
+      const ambientTrack = nextTimeline.tracks.find((track) => track.kind === "audio_ambient");
+      if (ambientTrack) {
+        nextTimeline = await client.setTrackAudioMix({
+          projectId: nextProject.id,
+          trackId: ambientTrack.id,
+          gainDb: ambientGainDb,
+          pan: ambientTrack.pan ?? 0,
+        });
+      }
+    }
+  }
+
+  // 2. Subtitle Style preset
+  if ((preset.category === "subtitle_style" || preset.subtitle_style) && nextTimeline) {
+    const subtitleTrack = nextTimeline.tracks.find((track) => track.kind === "subtitle");
+    if (subtitleTrack) {
+      const style = resolveSubtitleStyleFromPreset(preset);
+      const existingCue = nextSelectedSubtitleCueId
+        ? subtitleTrack.subtitleCues.find((cue) => cue.id === nextSelectedSubtitleCueId)
+        : undefined;
+      const cue: SubtitleCueDto = existingCue
+        ? { ...existingCue, style }
+        : {
+            id: `cue_preset_${Date.now().toString(36)}`,
+            startMs: Math.max(0, Math.round(options.playheadMs)),
+            endMs: Math.max(0, Math.round(options.playheadMs)) + 3000,
+            text: `${preset.name} 字幕`,
+            style,
+          };
+      nextTimeline = await client.upsertSubtitleCue({
+        projectId: nextProject.id,
+        trackId: subtitleTrack.id,
+        cue,
+      });
+      nextSelectedSubtitleCueId = cue.id;
+      appliedParts.push("字幕スタイル");
+    }
+  }
+
+  // 3. Color / Look preset
+  if (preset.color_grade) {
+    const tunedColor = resolveTunedColorAdjustment(preset, baseline);
+    if (workspace === "photo") {
+      const vignetteFx = preset.effects.find((fx) => fx.enabled && fx.kind === "vignette");
+      const vignetteVal =
+        readPresetNumericParam(preset, "vignette_strength") ??
+        readPresetNumericParam(preset, "vignette_amount") ??
+        vignetteFx?.intensity ??
+        nextProject.masterAdjustment.vignette ??
+        0;
+      nextProject = await client.applyMasterAdjustment({
+        projectId: nextProject.id,
+        adjustment: {
+          ...ZERO_COLOR_ADJUSTMENT,
+          ...tunedColor,
+          sharpness: nextProject.masterAdjustment.sharpness ?? 0,
+          vignette: Math.max(0, Math.min(1, vignetteVal)),
+        },
+      });
+      appliedParts.push("Photo マスター色調");
+    } else {
+      const target = resolveTargetVideoClip(nextTimeline, nextSelectedTrackId, nextSelectedClipId);
+      if (target) {
+        nextTimeline = await client.updateClipAdjustment({
+          projectId: nextProject.id,
+          trackId: target.trackId,
+          clipId: target.clip.id,
+          adjustment: tunedColor,
+        });
+        nextSelectedTrackId = target.trackId;
+        nextSelectedClipId = target.clip.id;
+        appliedParts.push(`クリップ色調 (${target.clip.name})`);
+      }
+    }
+  }
+
+  // 4. Crop / Mask preset
+  if (preset.crop_mask) {
+    const mask = preset.crop_mask;
+    if (workspace === "photo") {
+      const cw = nextProject.canvas.width;
+      const ch = nextProject.canvas.height;
+      const cropW = Math.max(16, Math.min(cw, Math.round(mask.width * cw)));
+      const cropH = Math.max(16, Math.min(ch, Math.round(mask.height * ch)));
+      const cropX = Math.max(0, Math.min(cw - cropW, Math.round(mask.x * cw)));
+      const cropY = Math.max(0, Math.min(ch - cropH, Math.round(mask.y * ch)));
+      nextProject = await client.applyCrop({
+        projectId: nextProject.id,
+        crop: { x: cropX, y: cropY, width: cropW, height: cropH, rotationDeg: 0 },
+      });
+      appliedParts.push("Photo クロップ");
+      if (mask.corner_radius > 0) {
+        appliedPhotoEffects.push({
+          id: `preset_${preset.id}_rounded_mask`,
+          enabled: true,
+          effect: {
+            type: "rounded_mask",
+            cornerRadius: Math.round(mask.corner_radius * Math.min(cw, ch)),
+          },
+        });
+      }
+    } else {
+      const target = resolveTargetVideoClip(nextTimeline, nextSelectedTrackId, nextSelectedClipId);
+      if (target) {
+        nextTimeline = await client.updateClipTransform({
+          projectId: nextProject.id,
+          trackId: target.trackId,
+          clipId: target.clip.id,
+          transform: {
+            ...DEFAULT_CLIP_TRANSFORM,
+            ...target.clip.transform,
+            cropX: Math.max(0, Math.min(0.9, mask.x)),
+            cropY: Math.max(0, Math.min(0.9, mask.y)),
+            cropWidth: Math.max(0.1, Math.min(1, mask.width)),
+            cropHeight: Math.max(0.1, Math.min(1, mask.height)),
+          },
+        });
+        nextSelectedTrackId = target.trackId;
+        nextSelectedClipId = target.clip.id;
+        appliedParts.push(`クリップクロップ (${target.clip.name})`);
+      }
+    }
+  }
+
+  // 5. Transition / Animation / Effect decomposition (Timeline clip or Photo layer effects)
+  const hasTimelineMotionOrFx =
+    preset.category === "transition" || preset.keyframes.length > 0 || preset.effects.length > 0;
+
+  if (hasTimelineMotionOrFx) {
+    if (workspace === "timeline") {
+      const target = resolveTargetVideoClip(nextTimeline, nextSelectedTrackId, nextSelectedClipId);
+      if (target) {
+        nextSelectedTrackId = target.trackId;
+        nextSelectedClipId = target.clip.id;
+
+        if (preset.category === "transition") {
+          const transition: TransitionSpecDto = {
+            kind: mapPresetTransitionKind(preset),
+            durationMs: Math.max(50, Math.round(preset.duration_ms ?? 500)),
+          };
+          nextTimeline = await client.setClipTransition({
+            projectId: nextProject.id,
+            trackId: target.trackId,
+            clipId: target.clip.id,
+            transition,
+          });
+          appliedParts.push(`トランジション (${transition.durationMs}ms)`);
+        }
+
+        const spanMs = Math.max(
+          50,
+          Math.min(
+            target.clip.durationMs,
+            Math.round(preset.duration_ms ?? target.clip.durationMs),
+          ),
+        );
+        let kfCount = 0;
+        for (let idx = 0; idx < preset.keyframes.length; idx += 1) {
+          const kf = preset.keyframes[idx];
+          if (!VALID_KEYFRAME_PROPERTIES.has(kf.property as KeyframePropertyDto)) {
+            continue;
+          }
+          const keyframe: KeyframeSpecDto = {
+            id: `preset_${preset.id}_kf_${idx}`,
+            property: kf.property as KeyframePropertyDto,
+            timeMs: Math.round(Math.max(0, Math.min(1, kf.normalized_time)) * spanMs),
+            value: resolveTunedKeyframeValue(preset, kf),
+            easing: mapBezierToEasing(kf.curve ?? preset.curve),
+          };
+          nextTimeline = await client.upsertClipKeyframe({
+            projectId: nextProject.id,
+            trackId: target.trackId,
+            clipId: target.clip.id,
+            keyframe,
+          });
+          kfCount += 1;
+        }
+        if (kfCount > 0) {
+          appliedParts.push(`キーフレーム ${kfCount} 点`);
+        }
+
+        let fxCount = 0;
+        for (let idx = 0; idx < preset.effects.length; idx += 1) {
+          const fx = preset.effects[idx];
+          if (!fx.enabled) continue;
+          const mapped = resolveTunedEffectSpec(preset, fx, idx, baseline);
+          if (!mapped) continue;
+          nextTimeline = await client.addClipEffect({
+            projectId: nextProject.id,
+            trackId: target.trackId,
+            clipId: target.clip.id,
+            effect: mapped,
+          });
+          fxCount += 1;
+        }
+        if (fxCount > 0) {
+          appliedParts.push(`エフェクト ${fxCount} 段`);
+        }
+      }
+    } else if (workspace === "photo" && preset.effects.length > 0) {
+      for (let idx = 0; idx < preset.effects.length; idx += 1) {
+        const fx = preset.effects[idx];
+        if (!fx.enabled) continue;
+        if (fx.kind === "gaussian_blur") {
+          appliedPhotoEffects.push({
+            id: `preset_${preset.id}_blur_${idx}`,
+            enabled: true,
+            effect: { type: "blur", radius: Math.max(0, fx.intensity) },
+          });
+        } else if (fx.kind === "drop_shadow") {
+          appliedPhotoEffects.push({
+            id: `preset_${preset.id}_shadow_${idx}`,
+            enabled: true,
+            effect: {
+              type: "drop_shadow",
+              offsetX: 6,
+              offsetY: 8,
+              blurRadius: fx.secondary ?? 14,
+              colorHex: fx.color_hex ?? "#000000",
+              opacity: Math.max(0, Math.min(1, fx.intensity)),
+            },
+          });
+        } else if (fx.kind === "border") {
+          appliedPhotoEffects.push({
+            id: `preset_${preset.id}_stroke_${idx}`,
+            enabled: true,
+            effect: {
+              type: "stroke",
+              width: Math.max(1, Math.round(fx.intensity)),
+              colorHex: fx.color_hex ?? "#fafafa",
+              opacity: 1,
+            },
+          });
+        }
+      }
+      if (appliedPhotoEffects.length > 0) {
+        appliedParts.push(`Photo レイヤーエフェクト ${appliedPhotoEffects.length} 件`);
+      }
+    }
+  }
+
+  const appliedSummary =
+    appliedParts.length > 0
+      ? `プリセット「${preset.name}」を適用: ${appliedParts.join(" / ")}`
+      : workspace === "timeline"
+        ? `「${preset.name}」を適用するクリップをタイムラインへ配置してください`
+        : `プリセット「${preset.name}」を適用しました`;
+
+  return {
+    project: nextProject,
+    timeline: nextTimeline,
+    selectedTrackId: nextSelectedTrackId,
+    selectedClipId: nextSelectedClipId,
+    selectedSubtitleCueId: nextSelectedSubtitleCueId,
+    appliedSummary,
+    appliedPhotoEffects,
+  };
 }
 
 function isEditableKeyboardTarget(target: EventTarget | null): boolean {
@@ -123,6 +781,17 @@ export interface StudioStateController {
   syncEvents: AgentSyncEventDto[];
   exportModalOpen: boolean;
   setExportModalOpen: (open: boolean) => void;
+  presetsPanelOpen?: boolean;
+  setPresetsPanelOpen?: (open: boolean) => void;
+  togglePresetsPanel?: () => void;
+  applyCreativePreset?: (preset: CreativePreset) => Promise<void>;
+  setTrackAudioMix?: (trackId: string, gainDb: number, pan: number) => Promise<void>;
+  setClipAudioMix?: (
+    clipId: string,
+    audioGainDb: number,
+    fadeInMs: number,
+    fadeOutMs: number,
+  ) => Promise<void>;
   lastExportSummary: string | null;
 
   // Photo state
@@ -298,6 +967,9 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
   });
   const [syncEvents, setSyncEvents] = useState<AgentSyncEventDto[]>([]);
   const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [presetsPanelOpen, setPresetsPanelOpen] = useState<boolean>(
+    readInitialPresetsOpenFromQuery,
+  );
   const [lastExportSummary, setLastExportSummary] = useState<string | null>(null);
 
   // Photo state
@@ -1811,7 +2483,117 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     [client, project, runAction],
   );
 
+  const togglePresetsPanel = useCallback(() => {
+    setPresetsPanelOpen((prev) => !prev);
+  }, []);
+
+  const setTrackAudioMix = useCallback(
+    async (trackId: string, gainDb: number, pan: number) => {
+      if (!project) return;
+      const setTrackAudioMixFn = (client as ExtendedStudioClient).setTrackAudioMix;
+      if (!setTrackAudioMixFn) return;
+      const updated = await runAction(() =>
+        setTrackAudioMixFn({
+          projectId: project.id,
+          trackId,
+          gainDb,
+          pan,
+        }),
+      );
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction],
+  );
+
+  const setClipAudioMix = useCallback(
+    async (clipId: string, audioGainDb: number, fadeInMs: number, fadeOutMs: number) => {
+      if (!project) return;
+      const setClipAudioMixFn = (client as ExtendedStudioClient).setClipAudioMix;
+      if (!setClipAudioMixFn) return;
+      const updated = await runAction(() =>
+        setClipAudioMixFn({
+          projectId: project.id,
+          clipId,
+          audioGainDb,
+          fadeInMs: Math.max(0, Math.round(fadeInMs)),
+          fadeOutMs: Math.max(0, Math.round(fadeOutMs)),
+        }),
+      );
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction],
+  );
+
+  const applyCreativePreset = useCallback(
+    async (preset: CreativePreset) => {
+      if (!project) return;
+      const result = await runAction(() =>
+        applyCreativePresetToStudio(preset, {
+          client: client as ExtendedStudioClient,
+          project,
+          timeline,
+          workspace,
+          selectedTrackId,
+          selectedClipId,
+          selectedSubtitleCueId,
+          playheadMs,
+        }),
+      );
+      if (!result) return;
+      setProject(result.project);
+      if (result.timeline) {
+        setTimeline(result.timeline);
+      }
+      if (result.selectedTrackId !== selectedTrackId) {
+        setSelectedTrackId(result.selectedTrackId);
+      }
+      if (result.selectedClipId !== selectedClipId) {
+        setSelectedClipId(result.selectedClipId);
+      }
+      if (result.selectedSubtitleCueId !== selectedSubtitleCueId) {
+        setSelectedSubtitleCueId(result.selectedSubtitleCueId);
+      }
+      if (workspace === "photo" && result.appliedPhotoEffects.length > 0) {
+        const targetLayer =
+          result.project.layers.find((item) => item.id === selectedLayerId) ??
+          result.project.layers[result.project.layers.length - 1] ??
+          null;
+        if (targetLayer) {
+          const studioProxy = {
+            clientMode: client.mode,
+            project: result.project,
+            setSelectedLayerId,
+          } as StudioStateController;
+          for (const fx of result.appliedPhotoEffects) {
+            await executeAddLayerEffect(studioProxy, targetLayer, fx);
+          }
+        }
+      }
+      setIsDirty(true);
+      setStatusMessage(result.appliedSummary);
+    },
+    [
+      client,
+      playheadMs,
+      project,
+      runAction,
+      selectedClipId,
+      selectedLayerId,
+      selectedSubtitleCueId,
+      selectedTrackId,
+      timeline,
+      workspace,
+    ],
+  );
+
   // Capture-phase shortcuts for Cmd/Ctrl+Shift+S (Save As), Cmd/Ctrl+O (Open),
+  // Presets & Macros drawer toggle (`P` / `Escape`),
   // Timeline Delete clip, and Blade split at playhead (`B` / `Cmd+B`).
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -1819,6 +2601,20 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
       if (isEditableKeyboardTarget(event.target)) return;
       const mod = event.metaKey || event.ctrlKey;
       const key = event.key.toLowerCase();
+
+      if (!mod && !event.altKey && !event.shiftKey && key === "p") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        togglePresetsPanel();
+        return;
+      }
+
+      if (event.key === "Escape" && presetsPanelOpen) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        setPresetsPanelOpen(false);
+        return;
+      }
 
       if (mod && event.shiftKey && key === "s") {
         event.preventDefault();
@@ -1872,11 +2668,13 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
   }, [
     openProject,
     playheadMs,
+    presetsPanelOpen,
     removeSelectedTimelineClip,
     saveProjectAs,
     selectedClipId,
     splitClipAtPlayhead,
     timeline,
+    togglePresetsPanel,
     workspace,
   ]);
 
@@ -1896,6 +2694,12 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     syncEvents,
     exportModalOpen,
     setExportModalOpen,
+    presetsPanelOpen,
+    setPresetsPanelOpen,
+    togglePresetsPanel,
+    applyCreativePreset,
+    setTrackAudioMix,
+    setClipAudioMix,
     lastExportSummary,
     activeTool,
     setActiveTool,

@@ -9,6 +9,7 @@ import {
   Layers,
   Redo2,
   Save,
+  SlidersHorizontal,
   Undo2,
 } from "lucide-react";
 import { type ChangeEvent, useEffect, useRef, useState } from "react";
@@ -210,7 +211,7 @@ export function TopBar({ studio, windowChrome, projectFilePath, isDirty }: TopBa
                 setNewMenuOpen(false);
                 setSyncMenuOpen(false);
               }}
-              className="flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              className="flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             >
               <span>ファイル</span>
               <ChevronDown className="h-3 w-3 text-[var(--text-secondary)]" />
@@ -352,10 +353,11 @@ export function TopBar({ studio, windowChrome, projectFilePath, isDirty }: TopBa
           data-tauri-drag-region="false"
           onClick={() => studio.setExportModalOpen(true)}
           title="書き出し (Cmd/Ctrl+E)"
-          className="flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+          aria-label="書き出し"
+          className="flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
         >
-          <Download className="h-3.5 w-3.5 text-[var(--accent-focus)]" strokeWidth={1.6} />
-          <span>書き出し</span>
+          <Download className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" strokeWidth={1.6} />
+          <span className="hidden sm:inline">書き出し</span>
         </button>
 
         <span className="h-4 w-[1px] shrink-0 bg-[var(--border-default)]" />
@@ -386,44 +388,71 @@ export function TopBar({ studio, windowChrome, projectFilePath, isDirty }: TopBa
         </div>
       </div>
 
-      {/* Center: Photo / Timeline 1-click Workspace Tabs */}
-      <div
-        role="tablist"
-        aria-label="ワークスペース切替"
-        data-tauri-drag-region="false"
-        className="flex shrink-0 items-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-[2px]"
-      >
+      {/* Center: Photo / Timeline 1-click Workspace Tabs + Presets / Macros Drawer Toggle */}
+      <div className="flex shrink-0 items-center gap-1.5" data-tauri-drag-region="false">
+        <div
+          role="tablist"
+          aria-label="ワークスペース切替"
+          data-tauri-drag-region="false"
+          className="flex shrink-0 items-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-[2px]"
+        >
+          <button
+            type="button"
+            role="tab"
+            data-tauri-drag-region="false"
+            aria-selected={studio.workspace === "photo"}
+            onClick={() => void studio.switchWorkspace("photo")}
+            title="Photo / Composite ワークスペース (Ctrl+1)"
+            className={`flex h-[24px] items-center gap-1.5 rounded-[2px] px-2.5 text-[11px] font-medium transition-colors ${
+              studio.workspace === "photo"
+                ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <ImageIcon className="h-3.5 w-3.5" strokeWidth={1.6} />
+            <span>{isCompact ? "Photo" : "Photo / Composite"}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-tauri-drag-region="false"
+            aria-selected={studio.workspace === "timeline"}
+            onClick={() => void studio.switchWorkspace("timeline")}
+            title="Timeline / Edit ワークスペース (Ctrl+2)"
+            className={`flex h-[24px] items-center gap-1.5 rounded-[2px] px-2.5 text-[11px] font-medium transition-colors ${
+              studio.workspace === "timeline"
+                ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Film className="h-3.5 w-3.5" strokeWidth={1.6} />
+            <span>{isCompact ? "Timeline" : "Timeline / Edit"}</span>
+          </button>
+        </div>
+
         <button
           type="button"
-          role="tab"
+          data-testid="topbar-presets-toggle"
           data-tauri-drag-region="false"
-          aria-selected={studio.workspace === "photo"}
-          onClick={() => void studio.switchWorkspace("photo")}
-          title="Photo / Composite ワークスペース (Ctrl+1)"
-          className={`flex h-[24px] items-center gap-1.5 rounded-[2px] px-2.5 text-[11px] font-medium transition-colors ${
-            studio.workspace === "photo"
-              ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
-              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          aria-pressed={Boolean(studio.presetsPanelOpen)}
+          aria-label="プリセット / マクロパネルを開閉"
+          onClick={() => studio.togglePresetsPanel?.()}
+          title="プリセット / マクロ (P)"
+          className={`flex h-[28px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[3px] border px-2 text-[11px] font-medium transition-colors ${
+            studio.presetsPanelOpen
+              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+              : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <ImageIcon className="h-3.5 w-3.5" strokeWidth={1.6} />
-          <span>{isCompact ? "Photo" : "Photo / Composite"}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          data-tauri-drag-region="false"
-          aria-selected={studio.workspace === "timeline"}
-          onClick={() => void studio.switchWorkspace("timeline")}
-          title="Timeline / Edit ワークスペース (Ctrl+2)"
-          className={`flex h-[24px] items-center gap-1.5 rounded-[2px] px-2.5 text-[11px] font-medium transition-colors ${
-            studio.workspace === "timeline"
-              ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
-              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          }`}
-        >
-          <Film className="h-3.5 w-3.5" strokeWidth={1.6} />
-          <span>{isCompact ? "Timeline" : "Timeline / Edit"}</span>
+          <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+          <span className="hidden sm:inline">
+            {isCompact ? "プリセット" : "プリセット / マクロ"}
+          </span>
+          {!isCompact && !isLaptop && (
+            <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 text-[9px] text-[var(--text-muted)]">
+              P
+            </span>
+          )}
         </button>
       </div>
 
