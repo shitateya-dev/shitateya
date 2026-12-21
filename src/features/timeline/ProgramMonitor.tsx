@@ -16,16 +16,13 @@ import {
   Repeat,
   SkipBack,
   SkipForward,
+  Trash2,
   Volume2,
   VolumeX,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { renderTimelineFrameToCanvas } from "../../app/canvasRenderer";
-import {
-  PROJECT_ASPECT_PRESETS,
-  type PreviewScaleOption,
-  type ProjectAspectPresetId,
-} from "../../app/studioTypes";
+import { PROJECT_ASPECT_PRESETS, type ProjectAspectPresetId } from "../../app/studioTypes";
 import { audioMixPresetLabel, formatTimecode } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { SubtitleCueDto } from "../../generated/bindings";
@@ -85,6 +82,17 @@ import {
   useAudioMixerState,
   useLiveEngineAudioMeter,
 } from "./playbackEngine";
+import {
+  computeProxyCanvasSize,
+  computeProxyPreviewMaxWidth,
+  getProxyResolutionLabel,
+  type PlaybackFpsSnapshot,
+  PlaybackFpsTelemetry,
+  PROXY_RESOLUTION_OPTIONS,
+  type ProxyResolutionMode,
+  setProxyPlaybackMode,
+  useProxyPlaybackMode,
+} from "./proxyPlaybackEngine";
 import { SafeZoneOverlay, SafeZoneToolbar } from "./SafeZoneOverlay";
 import type { SafeZoneGuideModeId } from "./safeZoneGuides";
 
@@ -260,6 +268,28 @@ export async function executeMonitorMulticamCommit(params: {
   }
 }
 
+export function executeMonitorClearPreviewCache<T>(params: {
+  readonly frameCache: FrameLruCache<T>;
+  readonly inFlightKeys: Set<string>;
+  readonly telemetry: PlaybackFpsTelemetry;
+  readonly targetFps: number;
+}): { readonly clearedEntries: number; readonly telemetrySnapshot: PlaybackFpsSnapshot } {
+  const clearedEntries = params.frameCache.size;
+  params.frameCache.clear();
+  params.inFlightKeys.clear();
+  const telemetrySnapshot = params.telemetry.reset(params.targetFps);
+  recoveryStoreActions.pushToast({
+    severity: "info",
+    title: "プレビューキャッシュを消去しました",
+    message:
+      clearedEntries > 0
+        ? `キャッシュ済み ${clearedEntries} フレームを解放し、最新画質で再描画します`
+        : "プレビュー用メモリキャッシュを初期化しました",
+    autoDismissMs: 2400,
+  });
+  return { clearedEntries, telemetrySnapshot };
+}
+
 export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -269,6 +299,8 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const inFlightKeysRef = useRef<Set<string>>(new Set());
   const activeFrameKeyRef = useRef<string | null>(null);
   const droppedFramesRef = useRef(0);
+  const fpsTelemetryRef = useRef<PlaybackFpsTelemetry>(new PlaybackFpsTelemetry());
+  const cacheFeedbackTimerRef = useRef<number | null>(null);
   const audioEngineRef = useRef<TimelineWebAudioEngine | null>(null);
 
   const [stageHeight, setStageHeight] = useState(320);
@@ -281,9 +313,14 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     capacity: DEFAULT_FRAME_CACHE_CAPACITY,
     dropped: 0,
   });
+  const [fpsTelemetry, setFpsTelemetry] = useState<PlaybackFpsSnapshot>(() =>
+    fpsTelemetryRef.current.getSnapshot(),
+  );
+  const [cacheClearFeedback, setCacheClearFeedback] = useState(false);
   const [frameRetryNonce, setFrameRetryNonce] = useState(0);
   const [shuttle, setShuttle] = useState<PlaybackShuttleState>(INITIAL_SHUTTLE_STATE);
 
+  const proxyMode = useProxyPlaybackMode();
   const mixerState = useAudioMixerState();
   const liveEngineMeter = useLiveEngineAudioMeter();
   const safeZoneState = useMonitorSafeZoneState();
@@ -408,10 +445,77 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
 
   useEffect(() => {
     return () => {
+      if (cacheFeedbackTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(cacheFeedbackTimerRef.current);
+      }
       audioEngineRef.current?.dispose();
       audioEngineRef.current = null;
     };
   }, []);
+
+  // Live playback FPS & frame-drop telemetry sampler (active while playing, muted when paused)
+  useEffect(() => {
+    const targetFps = Math.max(1, Math.round(timeline?.fps ?? 30));
+    if (!effectiveIsPlaying || typeof requestAnimationFrame === "undefined") {
+      setFpsTelemetry(fpsTelemetryRef.current.reset(targetFps));
+      return;
+    }
+
+    let frameId = 0;
+    let lastEmitMs = 0;
+    setFpsTelemetry(fpsTelemetryRef.current.reset(targetFps));
+
+    const sampleTick = (now: number) => {
+      const snapshot = fpsTelemetryRef.current.recordFrameTimestamp(now, targetFps);
+      if (now - lastEmitMs >= 180 || snapshot.sampleCount <= 2) {
+        lastEmitMs = now;
+        setFpsTelemetry(snapshot);
+      }
+      frameId = requestAnimationFrame(sampleTick);
+    };
+
+    frameId = requestAnimationFrame(sampleTick);
+    return () => {
+      cancelAnimationFrame(frameId);
+    };
+  }, [effectiveIsPlaying, timeline?.fps]);
+
+  const handleSelectProxyMode = useCallback(
+    (nextMode: ProxyResolutionMode) => {
+      setProxyPlaybackMode(nextMode);
+      studio.setPreviewScale(nextMode);
+    },
+    [studio],
+  );
+
+  const handleClearPreviewCache = useCallback(() => {
+    const targetFps = Math.max(1, Math.round(timeline?.fps ?? 30));
+    droppedFramesRef.current = 0;
+    const { telemetrySnapshot } = executeMonitorClearPreviewCache({
+      frameCache: frameCacheRef.current,
+      inFlightKeys: inFlightKeysRef.current,
+      telemetry: fpsTelemetryRef.current,
+      targetFps,
+    });
+    setFpsTelemetry(telemetrySnapshot);
+    setFrameCacheBadge({
+      size: 0,
+      capacity: frameCacheRef.current.capacity,
+      dropped: 0,
+    });
+    setFrameImgError(false);
+    setFrameRetryNonce((prev) => prev + 1);
+    setCacheClearFeedback(true);
+    if (typeof window !== "undefined") {
+      if (cacheFeedbackTimerRef.current !== null) {
+        window.clearTimeout(cacheFeedbackTimerRef.current);
+      }
+      cacheFeedbackTimerRef.current = window.setTimeout(() => {
+        setCacheClearFeedback(false);
+        cacheFeedbackTimerRef.current = null;
+      }, 1800);
+    }
+  }, [timeline?.fps]);
 
   const commitShuttleState = useCallback(
     (next: PlaybackShuttleState) => {
@@ -683,8 +787,8 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       );
   }, [studio.playheadMs, timeline]);
 
-  const maxFrameWidth =
-    studio.previewScale === "full" ? 1280 : studio.previewScale === "half" ? 720 : 420;
+  const sourceProjectWidth = project?.canvas.width ?? timeline?.width ?? activePreset.width;
+  const maxFrameWidth = computeProxyPreviewMaxWidth(sourceProjectWidth, proxyMode);
 
   const audioMixEvaluation = useMemo(() => {
     if (!timeline) return null;
@@ -757,7 +861,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
         })}${frameRetryNonce > 0 ? `&retry=${frameRetryNonce}` : ""}`
       : null;
 
-  // Prune stale revision frames whenever project/revision changes
+  // Prune stale revision or stale proxy-resolution frames to keep preview memory bounded
   useEffect(() => {
     if (!project || !timeline) {
       frameCacheRef.current.clear();
@@ -765,7 +869,19 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       return;
     }
     frameCacheRef.current.invalidateStaleRevisions(project.id, timeline.revision);
-  }, [project, timeline]);
+    const widthSuffix = `:w${Math.max(1, Math.round(maxFrameWidth))}`;
+    frameCacheRef.current.prune((key) => !key.endsWith(widthSuffix));
+    const stats = frameCacheRef.current.getStats();
+    setFrameCacheBadge((prev) =>
+      prev.size === stats.size && prev.capacity === stats.capacity
+        ? prev
+        : {
+            size: stats.size,
+            capacity: stats.capacity,
+            dropped: droppedFramesRef.current,
+          },
+    );
+  }, [maxFrameWidth, project, timeline]);
 
   // Lookahead ring/LRU frame preloader with double-buffered zero-flicker swap & crossOrigin="anonymous"
   useEffect(() => {
@@ -788,6 +904,9 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     const prevKey = activeFrameKeyRef.current;
     if (prevKey && prevKey !== currentFrameKey && inFlightKeysRef.current.has(prevKey)) {
       droppedFramesRef.current += 1;
+      if (effectiveIsPlaying) {
+        setFpsTelemetry(fpsTelemetryRef.current.recordExternalDroppedFrames(1));
+      }
     }
     activeFrameKeyRef.current = currentFrameKey;
 
@@ -946,11 +1065,11 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     const canvas = canvasRef.current;
     if (!canvas || !timeline || !project || useTauriFrameImage) return;
 
-    const scaleFactor =
-      studio.previewScale === "full" ? 1 : studio.previewScale === "half" ? 0.65 : 0.45;
-    const aspect = activePreset.width / activePreset.height;
-    const renderH = Math.max(180, Math.round(480 * scaleFactor));
-    const renderW = Math.max(120, Math.round(renderH * aspect));
+    const { width: renderW, height: renderH } = computeProxyCanvasSize(
+      activePreset.width,
+      activePreset.height,
+      proxyMode,
+    );
 
     if (canvas.width !== renderW || canvas.height !== renderH) {
       canvas.width = renderW;
@@ -1034,9 +1153,9 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     activeVideoClips,
     isMulticamMode,
     project,
+    proxyMode,
     studio.loadedImages,
     studio.playheadMs,
-    studio.previewScale,
     studio.selectedClipId,
     timeline,
     useTauriFrameImage,
@@ -1115,21 +1234,30 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     .filter(Boolean)
     .join(" / ");
 
+  const telemetryToneClass =
+    fpsTelemetry.status === "smooth"
+      ? "border-[var(--status-ok)]/40 bg-[var(--status-ok)]/15 text-[var(--status-ok)]"
+      : fpsTelemetry.status === "dropping"
+        ? "border-[var(--status-warn)]/50 bg-[var(--status-warn)]/15 text-[var(--status-warn)]"
+        : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-muted)]";
+
   return (
     <section
       aria-label="プログラムモニター"
       data-monitor-state={monitorStageState}
       data-view-mode={monitorViewMode}
+      data-proxy-mode={proxyMode}
+      data-preview-max-width={String(maxFrameWidth)}
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]"
     >
       {/* Top Monitor Controls (28px) */}
-      <div className="flex h-[28px] shrink-0 items-center justify-between gap-1.5 overflow-hidden border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px]">
-        <div className="flex min-w-0 items-center gap-1.5">
+      <div className="flex h-[28px] shrink-0 items-center justify-between gap-1 overflow-hidden border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px]">
+        <div className="flex min-w-0 items-center gap-1">
           <select
             aria-label="モニター比率プリセット"
             value={studio.monitorAspectId}
             onChange={(e) => handleAspectPresetChange(e.target.value as ProjectAspectPresetId)}
-            className="h-[22px] max-w-[136px] truncate rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] lg:max-w-none"
+            className="h-[22px] max-w-[104px] truncate rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] xl:max-w-[148px]"
           >
             {PROJECT_ASPECT_PRESETS.map((preset) => (
               <option key={preset.id} value={preset.id}>
@@ -1138,16 +1266,70 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             ))}
           </select>
 
-          <select
+          {/* DaVinci-style Proxy Playback Resolution Toggle (原寸 / 1/2 / 1/4) */}
+          <fieldset
+            data-testid="monitor-proxy-resolution-switcher"
             aria-label="プレビュー解像度"
-            value={studio.previewScale}
-            onChange={(e) => studio.setPreviewScale(e.target.value as PreviewScaleOption)}
-            className="h-[22px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] text-[var(--text-secondary)] outline-none"
+            title={`確認再生の画質: ${getProxyResolutionLabel(proxyMode)}（取得幅上限 ${maxFrameWidth}px · 書き出し解像度には影響しません）`}
+            className="m-0 inline-flex h-[22px] shrink-0 items-center overflow-hidden whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0"
           >
-            <option value="full">Full</option>
-            <option value="half">1/2</option>
-            <option value="quarter">1/4</option>
-          </select>
+            <span className="hidden select-none whitespace-nowrap border-r border-[var(--border-subtle)] px-1.5 text-[10px] text-[var(--text-muted)] lg:inline">
+              再生画質
+            </span>
+            {PROXY_RESOLUTION_OPTIONS.map((option, index) => {
+              const active = proxyMode === option.id;
+              const optionWidth = computeProxyPreviewMaxWidth(sourceProjectWidth, option.id);
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  data-testid={`monitor-proxy-res-${option.id}`}
+                  aria-pressed={active}
+                  onClick={() => handleSelectProxyMode(option.id)}
+                  title={`${option.label}: ${option.description}（プレビュー幅上限 ${optionWidth}px）`}
+                  className={`inline-flex h-full shrink-0 items-center whitespace-nowrap px-1.5 text-[10px] transition-colors ${
+                    index > 0 ? "border-l border-[var(--border-subtle)]" : ""
+                  } ${
+                    active
+                      ? "bg-[var(--accent-tint)] font-semibold text-[var(--text-primary)]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </fieldset>
+
+          {/* Compact Live Playback FPS & Frame-Drop Telemetry Badge */}
+          <span
+            data-testid="monitor-playback-fps-badge"
+            data-telemetry-status={fpsTelemetry.status}
+            data-measured-fps={fpsTelemetry.measuredFps.toFixed(1)}
+            data-dropped-frames={String(fpsTelemetry.droppedFrames)}
+            title={`再生パフォーマンス監視 · 目標 ${timeline.fps}fps / 実測 ${fpsTelemetry.measuredFps.toFixed(1)}fps / コマ落ち ${fpsTelemetry.droppedFrames}（累計 ${fpsTelemetry.totalDroppedFrames}）`}
+            className={`inline-flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border px-1.5 font-timecode text-[9px] font-medium ${telemetryToneClass}`}
+          >
+            {fpsTelemetry.label}
+          </span>
+
+          {/* Compact Preview Frame Cache Clear Action */}
+          <button
+            type="button"
+            data-testid="monitor-clear-cache-button"
+            data-cache-cleared={cacheClearFeedback ? "true" : "false"}
+            onClick={handleClearPreviewCache}
+            aria-label="キャッシュ消去"
+            title={`プレビュー用メモリキャッシュを消去（現在 ${frameCacheBadge.size}/${frameCacheBadge.capacity} フレーム保持）`}
+            className={`inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] transition-colors ${
+              cacheClearFeedback
+                ? "border-[var(--status-ok)]/50 bg-[var(--status-ok)]/15 font-medium text-[var(--status-ok)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Trash2 className="h-2.5 w-2.5 shrink-0" />
+            <span>{cacheClearFeedback ? "消去済み" : "キャッシュ消去"}</span>
+          </button>
         </div>
 
         <div className="flex shrink-0 items-center gap-1">

@@ -15,6 +15,10 @@ import {
 import { getRecoveryState } from "../features/recovery/recoveryStore";
 import type { CompiledMulticamTimelineClip } from "../features/timeline/multicamEngine";
 import { clearProjectMixerOverrides } from "../features/timeline/playbackEngine";
+import {
+  setProxyPlaybackMode,
+  useProxyPlaybackMode,
+} from "../features/timeline/proxyPlaybackEngine";
 import type {
   AgentBridgeStatusDto_Serialize,
   AgentSyncEventDto,
@@ -1296,7 +1300,10 @@ export function useStudioState(
   const [loopPlayback, setLoopPlayback] = useState<boolean>(true);
   const [timelineZoom, setTimelineZoom] = useState<number>(1);
   const [monitorAspectId, setMonitorAspectId] = useState<ProjectAspectPresetId>("landscape_16_9");
-  const [previewScale, setPreviewScale] = useState<PreviewScaleOption>("half");
+  const previewScale = useProxyPlaybackMode();
+  const setPreviewScale = useCallback((nextScale: PreviewScaleOption) => {
+    setProxyPlaybackMode(nextScale);
+  }, []);
   const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null);
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
   const [selectedSubtitleCueId, setSelectedSubtitleCueId] = useState<string | null>(null);
