@@ -8,7 +8,7 @@ use image::{DynamicImage, ImageFormat, ImageReader, RgbaImage};
 
 mod system_fonts;
 
-use crate::features::render::application::ports::ImageRendererPort;
+use crate::features::render::application::ports::{ImageRendererPort, LoadedPreviewLayer};
 
 use crate::features::render::domain::{DecodedLayerImage, ImageExportFormat, RenderError};
 pub use system_fonts::SystemFontTextRasterizer;
@@ -33,6 +33,18 @@ impl ImageRendererPort for LinearF32ImageRenderer {
         source_path: &str,
         max_edge: Option<u32>,
     ) -> Result<Option<DecodedLayerImage>, RenderError> {
+        Ok(self
+            .load_layer_image_for_preview(source_path, 1.0, 1.0, max_edge)?
+            .map(|loaded| loaded.image))
+    }
+
+    fn load_layer_image_for_preview(
+        &self,
+        source_path: &str,
+        scale_x: f64,
+        scale_y: f64,
+        max_edge: Option<u32>,
+    ) -> Result<Option<LoadedPreviewLayer>, RenderError> {
         let path = Path::new(source_path);
         if !path.is_file() {
             return Ok(None);
@@ -56,19 +68,37 @@ impl ImageRendererPort for LinearF32ImageRenderer {
             ))
         })?;
 
-        let resized = match max_edge.filter(|&limit| limit > 0) {
-            Some(limit) if decoded.width() > limit || decoded.height() > limit => {
-                decoded.resize(limit, limit, FilterType::Triangle)
+        let orig_w = decoded.width();
+        let orig_h = decoded.height();
+        let sx = scale_x.clamp(1e-4, 1.0);
+        let sy = scale_y.clamp(1e-4, 1.0);
+        let mut target_w = ((f64::from(orig_w) * sx).round().max(1.0) as u32).min(orig_w);
+        let mut target_h = ((f64::from(orig_h) * sy).round().max(1.0) as u32).min(orig_h);
+
+        if let Some(limit) = max_edge.filter(|&limit| limit > 0) {
+            if target_w > limit || target_h > limit {
+                let cap_ratio = f64::from(limit) / f64::from(target_w.max(target_h));
+                target_w = ((f64::from(target_w) * cap_ratio).round().max(1.0) as u32).min(orig_w);
+                target_h = ((f64::from(target_h) * cap_ratio).round().max(1.0) as u32).min(orig_h);
             }
-            _ => decoded,
+        }
+
+        let resized = if target_w < orig_w || target_h < orig_h {
+            decoded.resize_exact(target_w, target_h, FilterType::Triangle)
+        } else {
+            decoded
         };
 
         let rgba = resized.to_rgba8();
         let (width, height) = rgba.dimensions();
-        Ok(Some(DecodedLayerImage {
-            width,
-            height,
-            rgba8: rgba.into_raw(),
+        Ok(Some(LoadedPreviewLayer {
+            image: DecodedLayerImage {
+                width,
+                height,
+                rgba8: rgba.into_raw(),
+            },
+            original_width: orig_w,
+            original_height: orig_h,
         }))
     }
 

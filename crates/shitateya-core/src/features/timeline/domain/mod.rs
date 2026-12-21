@@ -1721,13 +1721,22 @@ impl TimelineSequence {
         max_width: Option<u32>,
         background_hex: String,
     ) -> TimelineFrameSpec {
+        let full_width = even_px(self.width.max(2));
+        let full_height = even_px(self.height.max(2));
         let (out_width, out_height) = match max_width {
             Some(max_w) if max_w > 0 && self.width > max_w => {
                 let scale = f64::from(max_w) / f64::from(self.width);
                 let h = ((f64::from(self.height) * scale).round().max(2.0)) as u32;
                 (even_px(max_w), even_px(h))
             }
-            _ => (even_px(self.width.max(2)), even_px(self.height.max(2))),
+            _ => (full_width, full_height),
+        };
+        let preview_scale = if out_width == full_width && out_height == full_height {
+            1.0
+        } else {
+            let sx = f64::from(out_width) / f64::from(full_width);
+            let sy = f64::from(out_height) / f64::from(full_height);
+            ((sx + sy) * 0.5).clamp(1e-3, 1.0)
         };
 
         let mut active_layers = Vec::new();
@@ -1843,6 +1852,7 @@ impl TimelineSequence {
             time_ms,
             width: out_width,
             height: out_height,
+            preview_scale,
             background_hex,
             layers: active_layers,
             subtitles: active_subtitles,
@@ -2025,6 +2035,10 @@ pub struct ActiveFrameLayer {
     pub transition: Option<ActiveLayerTransition>,
 }
 
+fn default_preview_scale() -> f64 {
+    1.0
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TimelineFrameSpec {
     pub project_id: String,
@@ -2032,6 +2046,9 @@ pub struct TimelineFrameSpec {
     pub time_ms: u32,
     pub width: u32,
     pub height: u32,
+    /// Uniform preview-to-canvas scale factor (`1.0` when rendered at full sequence resolution).
+    #[serde(default = "default_preview_scale")]
+    pub preview_scale: f64,
     pub background_hex: String,
     pub layers: Vec<ActiveFrameLayer>,
     pub subtitles: Vec<SubtitleCue>,

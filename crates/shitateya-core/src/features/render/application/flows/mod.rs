@@ -1,4 +1,6 @@
 use crate::features::render::application::ports::{ImageRendererPort, TextRasterizerPort};
+use crate::features::render::domain::brush::BrushStrokeSpec;
+use crate::features::render::domain::effects::LayerEffectSpec;
 use crate::features::render::domain::{
     build_retouch_psd_document_from_sources, composite_pro_scene, composite_retouch_layers,
     composite_scene, compute_rgb_histogram, export_psd_bytes, format_missing_layer_images_error,
@@ -263,10 +265,7 @@ impl<'a> RenderFlows<'a> {
         max_edge: Option<u32>,
     ) -> Result<ProRenderedPreview, RenderError> {
         request.validate()?;
-        let scaled = scale_retouch_request_to_max_edge(request, max_edge);
-        let effective = scaled.as_ref().unwrap_or(request);
-        let layer_cap = max_edge.map(|limit| limit.max(effective.width.max(effective.height)));
-        let canvas = self.evaluate_retouch_scene_with_cap(effective, layer_cap)?;
+        let canvas = self.evaluate_retouch_preview_bounded(request, max_edge)?;
         let histogram = compute_rgb_histogram(&canvas);
         let rgba8 = canvas.to_rgba8();
         let bytes = self.renderer.encode_image(
@@ -387,10 +386,7 @@ impl<'a> RenderFlows<'a> {
         max_edge: Option<u32>,
     ) -> Result<RgbHistogram, RenderError> {
         request.validate()?;
-        let scaled = scale_retouch_request_to_max_edge(request, max_edge);
-        let effective = scaled.as_ref().unwrap_or(request);
-        let layer_cap = max_edge.map(|limit| limit.max(effective.width.max(effective.height)));
-        let canvas = self.evaluate_retouch_scene_with_cap(effective, layer_cap)?;
+        let canvas = self.evaluate_retouch_preview_bounded(request, max_edge)?;
         Ok(compute_rgb_histogram(&canvas))
     }
 
@@ -581,7 +577,9 @@ impl<'a> RenderFlows<'a> {
         &self,
         request: &RetouchRenderRequest,
     ) -> Result<LinearCanvas, RenderError> {
-        self.evaluate_retouch_scene_with_cap(request, None)
+        let rasters = self.load_raster_layers(request, None, false, false, None)?;
+        let texts = self.lay_out_text_layers(request, false)?;
+        composite_retouch_layers(request, &layer_sources(&rasters, &texts)?)
     }
 
     fn evaluate_retouch_scene_for_export(
@@ -593,14 +591,67 @@ impl<'a> RenderFlows<'a> {
         composite_retouch_layers(request, &layer_sources(&rasters, &texts)?)
     }
 
-    fn evaluate_retouch_scene_with_cap(
+    fn evaluate_retouch_preview_bounded(
         &self,
         request: &RetouchRenderRequest,
-        max_layer_edge: Option<u32>,
+        max_edge: Option<u32>,
     ) -> Result<LinearCanvas, RenderError> {
-        let rasters = self.load_raster_layers(request, max_layer_edge, false, false, None)?;
-        let texts = self.lay_out_text_layers(request, false)?;
-        composite_retouch_layers(request, &layer_sources(&rasters, &texts)?)
+        if max_edge.is_none() {
+            return self.evaluate_retouch_scene(request);
+        }
+        let scaled = scale_retouch_request_to_max_edge(request, max_edge);
+        let (mut effective, scale_x, scale_y, is_scaled) = match scaled {
+            Some((req, sx, sy)) => (req, sx, sy, true),
+            None => (request.clone(), 1.0, 1.0, false),
+        };
+        let layer_cap = max_edge.map(|limit| limit.max(effective.width.max(effective.height)));
+        let scale_avg = (scale_x + scale_y) * 0.5;
+
+        let mut rasters = Vec::with_capacity(effective.layers.len());
+        for layer in &mut effective.layers {
+            let shown = layer.base.visible && layer.base.opacity > 0.0;
+            let is_raster_source = !layer.is_adjustment && layer.vector.is_none();
+            let loaded = match layer.base.source_path.as_deref() {
+                Some(path) if is_raster_source && shown && !path.trim().is_empty() => self
+                    .renderer
+                    .load_layer_image_for_preview(path, scale_x, scale_y, layer_cap)?,
+                _ => None,
+            };
+            match loaded {
+                Some(loaded_layer) => {
+                    let img = loaded_layer.image;
+                    let load_ratio_x =
+                        f64::from(img.width) / f64::from(loaded_layer.original_width.max(1));
+                    let load_ratio_y =
+                        f64::from(img.height) / f64::from(loaded_layer.original_height.max(1));
+                    if (scale_x - load_ratio_x).abs() > 1e-6 {
+                        layer.base.transform.scale_x = (layer.base.transform.scale_x
+                            * (scale_x / load_ratio_x))
+                            .clamp(1e-4, 100.0);
+                    }
+                    if (scale_y - load_ratio_y).abs() > 1e-6 {
+                        layer.base.transform.scale_y = (layer.base.transform.scale_y
+                            * (scale_y / load_ratio_y))
+                            .clamp(1e-4, 100.0);
+                    }
+                    let load_ratio_avg = (load_ratio_x + load_ratio_y) * 0.5;
+                    if (load_ratio_avg - 1.0).abs() > 1e-6 {
+                        scale_rounded_masks(&mut layer.base.effects, load_ratio_avg);
+                    }
+                    rasters.push(Some(img));
+                }
+                None => {
+                    if is_scaled && is_raster_source {
+                        // Empty raster layer falls back to a scaled canvas-sized color card.
+                        scale_rounded_masks(&mut layer.base.effects, scale_avg);
+                    }
+                    rasters.push(None);
+                }
+            }
+        }
+
+        let texts = self.lay_out_text_layers(&effective, false)?;
+        composite_retouch_layers(&effective, &layer_sources(&rasters, &texts)?)
     }
 
     /// Decodes the raster source of each layer (skipping hidden layers unless `include_hidden`).
@@ -684,7 +735,7 @@ impl<'a> RenderFlows<'a> {
 fn scale_retouch_request_to_max_edge(
     request: &RetouchRenderRequest,
     max_edge: Option<u32>,
-) -> Option<RetouchRenderRequest> {
+) -> Option<(RetouchRenderRequest, f64, f64)> {
     let limit = max_edge.filter(|&edge| edge > 0)?;
     let longest = request.width.max(request.height);
     if longest <= limit {
@@ -710,10 +761,37 @@ fn scale_retouch_request_to_max_edge(
             layer.base.transform.scale_y *= scale_y;
         }
         for stroke in &mut layer.brush_strokes {
-            stroke.radius_px = (stroke.radius_px as f64 * scale_avg).max(0.5) as f32;
-            for pt in &mut stroke.points {
-                pt.x = (pt.x as f64 * scale_x) as f32;
-                pt.y = (pt.y as f64 * scale_y) as f32;
+            scale_brush_stroke(stroke, scale_x, scale_y, scale_avg);
+        }
+        for effect in &mut layer.base.effects {
+            match effect {
+                LayerEffectSpec::GaussianBlur { radius } => {
+                    *radius *= scale_avg;
+                }
+                LayerEffectSpec::DropShadow {
+                    offset_x,
+                    offset_y,
+                    blur_radius,
+                    ..
+                } => {
+                    *offset_x *= scale_x;
+                    *offset_y *= scale_y;
+                    *blur_radius *= scale_avg;
+                }
+                LayerEffectSpec::StrokeBorder { width_px, .. } => {
+                    *width_px *= scale_avg;
+                }
+                LayerEffectSpec::RoundedMask { radius_px } if layer.is_adjustment => {
+                    // Adjustment masks evaluate directly on the scaled preview canvas;
+                    // raster masks scale after loading, while vector masks stay in layout space.
+                    *radius_px *= scale_avg;
+                }
+                LayerEffectSpec::BrushStroke(stroke) => {
+                    scale_brush_stroke(stroke, scale_x, scale_y, scale_avg);
+                }
+                LayerEffectSpec::RoundedMask { .. }
+                | LayerEffectSpec::AlphaMask(_)
+                | LayerEffectSpec::ToneCurve(_) => {}
             }
         }
         if let Some(ref mut sel) = layer.selection {
@@ -745,7 +823,23 @@ fn scale_retouch_request_to_max_edge(
         crop.width = next_w;
         crop.height = next_h;
     }
-    Some(cloned)
+    Some((cloned, scale_x, scale_y))
+}
+
+fn scale_brush_stroke(stroke: &mut BrushStrokeSpec, scale_x: f64, scale_y: f64, scale_avg: f64) {
+    stroke.radius_px = (stroke.radius_px as f64 * scale_avg).max(0.5) as f32;
+    for pt in &mut stroke.points {
+        pt.x = (pt.x as f64 * scale_x) as f32;
+        pt.y = (pt.y as f64 * scale_y) as f32;
+    }
+}
+
+fn scale_rounded_masks(effects: &mut [LayerEffectSpec], scale: f64) {
+    for effect in effects {
+        if let LayerEffectSpec::RoundedMask { radius_px } = effect {
+            *radius_px *= scale;
+        }
+    }
 }
 
 /// Pairs raster images and laid-out text per layer; text coverage wins for text layers.

@@ -3,6 +3,14 @@ use crate::features::render::domain::{
     VectorPlacement,
 };
 
+/// Raster layer image loaded for preview rendering paired with its original on-disk dimensions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedPreviewLayer {
+    pub image: DecodedLayerImage,
+    pub original_width: u32,
+    pub original_height: u32,
+}
+
 /// External I/O boundary for loading raster layer images, encoding image formats,
 /// and persisting exported image bytes to disk.
 pub trait ImageRendererPort: Send + Sync {
@@ -22,6 +30,26 @@ pub trait ImageRendererPort: Send + Sync {
     ) -> Result<Option<DecodedLayerImage>, RenderError> {
         let _ = max_edge;
         self.load_layer_image(source_path)
+    }
+
+    /// Decodes a raster image at `source_path` scaled by `(scale_x, scale_y)` (never upscaling)
+    /// and bounded by `max_edge`, returning the decoded buffer alongside the original on-disk
+    /// dimensions so callers can keep layer placement and local-space masks exact.
+    fn load_layer_image_for_preview(
+        &self,
+        source_path: &str,
+        scale_x: f64,
+        scale_y: f64,
+        max_edge: Option<u32>,
+    ) -> Result<Option<LoadedPreviewLayer>, RenderError> {
+        let _ = (scale_x, scale_y);
+        Ok(self
+            .load_layer_image_bounded(source_path, max_edge)?
+            .map(|image| LoadedPreviewLayer {
+                original_width: image.width,
+                original_height: image.height,
+                image,
+            }))
     }
 
     /// Decodes in-memory encoded image bytes (PNG, JPEG, WebP) into sRGB RGBA8 pixels.
