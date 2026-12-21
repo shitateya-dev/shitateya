@@ -50,13 +50,19 @@ impl AgentSession {
 
     fn call(&self, name: &str, args: Value) -> Value {
         let resp = self.send(name, args);
-        assert_eq!(resp["result"]["isError"], false, "tool {name} failed: {resp}");
+        assert_eq!(
+            resp["result"]["isError"], false,
+            "tool {name} failed: {resp}"
+        );
         resp["result"]["structuredContent"].clone()
     }
 
     fn call_err(&self, name: &str, args: Value) -> String {
         let resp = self.send(name, args);
-        assert_eq!(resp["result"]["isError"], true, "tool {name} should fail: {resp}");
+        assert_eq!(
+            resp["result"]["isError"], true,
+            "tool {name} should fail: {resp}"
+        );
         resp["result"]["content"][0]["text"]
             .as_str()
             .unwrap_or_default()
@@ -94,12 +100,31 @@ fn make_media(dir: &Path, name: &str, color: &str, marker: bool, video: bool) ->
     let src = format!("color=c={color}:s=1280x720:r=30:d=2");
     if video {
         run_ffmpeg(&[
-            "-f", "lavfi", "-i", &src, "-vf", &vf, "-c:v", "libx264", "-pix_fmt", "yuv444p",
-            "-crf", "10", path.to_str().unwrap(),
+            "-f",
+            "lavfi",
+            "-i",
+            &src,
+            "-vf",
+            &vf,
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv444p",
+            "-crf",
+            "10",
+            path.to_str().unwrap(),
         ]);
     } else {
         run_ffmpeg(&[
-            "-f", "lavfi", "-i", &src, "-vf", &vf, "-frames:v", "1", path.to_str().unwrap(),
+            "-f",
+            "lavfi",
+            "-i",
+            &src,
+            "-vf",
+            &vf,
+            "-frames:v",
+            "1",
+            path.to_str().unwrap(),
         ]);
     }
     path.to_string_lossy().to_string()
@@ -128,7 +153,10 @@ fn pixel(media: &str, time_sec: Option<f64>, (x, y): (u32, u32)) -> [u8; 3] {
         ])
         .output()
         .expect("ffmpeg runs");
-    assert!(out.status.success() && out.stdout.len() >= 3, "pixel read failed for {media}");
+    assert!(
+        out.status.success() && out.stdout.len() >= 3,
+        "pixel read failed for {media}"
+    );
     [out.stdout[0], out.stdout[1], out.stdout[2]]
 }
 
@@ -141,12 +169,18 @@ fn is_color(actual: [u8; 3], expected: [u8; 3]) -> bool {
 
 fn assert_at(media: &str, t: Option<f64>, at: (u32, u32), expected: [u8; 3], what: &str) {
     let got = pixel(media, t, at);
-    assert!(is_color(got, expected), "{what} at {at:?}: expected ~{expected:?}, got {got:?}");
+    assert!(
+        is_color(got, expected),
+        "{what} at {at:?}: expected ~{expected:?}, got {got:?}"
+    );
 }
 
 fn assert_not_at(media: &str, t: Option<f64>, at: (u32, u32), color: [u8; 3], what: &str) {
     let got = pixel(media, t, at);
-    assert!(!is_color(got, color), "{what} at {at:?}: should not be {color:?}, got {got:?}");
+    assert!(
+        !is_color(got, color),
+        "{what} at {at:?}: should not be {color:?}, got {got:?}"
+    );
 }
 
 /// 目印（紫）が四隅のどこに出たか。
@@ -214,7 +248,10 @@ fn agent_chooses_cover_or_contain_per_track_and_per_clip() {
     };
     let export = |agent: &AgentSession, name: &str| {
         let path = out(name);
-        agent.call("export_video", json!({ "project_path": project, "output_path": path }));
+        agent.call(
+            "export_video",
+            json!({ "project_path": project, "output_path": path }),
+        );
         path
     };
     let add = |agent: &AgentSession, track: &str, id: &str, src: &str, start: u32, extra: Value| {
@@ -237,8 +274,20 @@ fn agent_chooses_cover_or_contain_per_track_and_per_clip() {
     add(&agent, "v2", "photo_b", &photo_b, 0, json!({}));
     let auto_still = still(&agent, 1000, "auto_1s.png");
     assert_at(&auto_still, None, CENTER, GREEN, "auto: photo B centre");
-    assert_at(&auto_still, None, TOP_MARGIN, RED, "auto: photo B letterbox shows clip A (top)");
-    assert_at(&auto_still, None, BOTTOM_MARGIN, RED, "auto: photo B letterbox shows clip A (bottom)");
+    assert_at(
+        &auto_still,
+        None,
+        TOP_MARGIN,
+        RED,
+        "auto: photo B letterbox shows clip A (top)",
+    );
+    assert_at(
+        &auto_still,
+        None,
+        BOTTOM_MARGIN,
+        RED,
+        "auto: photo B letterbox shows clip A (bottom)",
+    );
 
     // 変更前の版で保存したファイル（表示のしかたの項目なし）を開いても見え方は同じ
     let legacy = out("legacy.sht");
@@ -252,9 +301,27 @@ fn agent_chooses_cover_or_contain_per_track_and_per_clip() {
         "render_timeline_frame",
         json!({ "project_path": legacy, "time_ms": 1000, "output_path": legacy_still }),
     );
-    assert_at(&legacy_still, None, TOP_MARGIN, RED, "legacy file keeps auto contain on v2");
-    assert_at(&legacy_still, None, TOP, RED, "legacy file keeps auto cover on v1");
-    assert_at(&legacy_still, None, CENTER, GREEN, "legacy file still shows photo B");
+    assert_at(
+        &legacy_still,
+        None,
+        TOP_MARGIN,
+        RED,
+        "legacy file keeps auto contain on v2",
+    );
+    assert_at(
+        &legacy_still,
+        None,
+        TOP,
+        RED,
+        "legacy file keeps auto cover on v1",
+    );
+    assert_at(
+        &legacy_still,
+        None,
+        CENTER,
+        GREEN,
+        "legacy file still shows photo B",
+    );
 
     // 3〜4. 上の段を「画面いっぱい」に
     let covered = agent.call(
@@ -264,13 +331,32 @@ fn agent_chooses_cover_or_contain_per_track_and_per_clip() {
     assert_eq!(track_in(&covered, "v2")["default_fit_mode"], "cover");
     let cover_still = still(&agent, 1000, "track_cover_1s.png");
     for (at, what) in [(TOP, "top"), (BOTTOM, "bottom"), (CENTER, "centre")] {
-        assert_at(&cover_still, None, at, GREEN, &format!("track cover still {what}"));
+        assert_at(
+            &cover_still,
+            None,
+            at,
+            GREEN,
+            &format!("track cover still {what}"),
+        );
     }
 
     // 5. 横向きに撮った動画 C を 90 度回転して置く。自動判定では全体表示（上下に余白）
-    add(&agent, "v1", "clip_c", &video_c, 2000, json!({ "transform": { "rotation_deg": 90.0 } }));
+    add(
+        &agent,
+        "v1",
+        "clip_c",
+        &video_c,
+        2000,
+        json!({ "transform": { "rotation_deg": 90.0 } }),
+    );
     let rotated_auto = still(&agent, 3000, "rotated_auto_3s.png");
-    assert_not_at(&rotated_auto, None, TOP_MARGIN, YELLOW, "rotated auto: top margin");
+    assert_not_at(
+        &rotated_auto,
+        None,
+        TOP_MARGIN,
+        YELLOW,
+        "rotated auto: top margin",
+    );
     assert_at(&rotated_auto, None, CENTER, YELLOW, "rotated auto: centre");
 
     // 6. 動画 C だけを「画面いっぱい」に。回転した後の向きで画面を覆う
@@ -281,7 +367,13 @@ fn agent_chooses_cover_or_contain_per_track_and_per_clip() {
     assert_eq!(clip_in(&c_cover, "clip_c")["fit_mode"], "cover");
     let rotated_cover = still(&agent, 3000, "rotated_cover_3s.png");
     for (at, what) in [(TOP, "top"), (BOTTOM, "bottom"), (CENTER, "centre")] {
-        assert_at(&rotated_cover, None, at, YELLOW, &format!("rotated cover still {what}"));
+        assert_at(
+            &rotated_cover,
+            None,
+            at,
+            YELLOW,
+            &format!("rotated cover still {what}"),
+        );
     }
     assert_eq!(
         marker_corner(&rotated_cover, None),
@@ -298,16 +390,40 @@ fn agent_chooses_cover_or_contain_per_track_and_per_clip() {
     assert_eq!(clip_in(&d_contain, "photo_d")["fit_mode"], "contain");
     let d_still = still(&agent, 3000, "photo_d_contain_3s.png");
     assert_at(&d_still, None, CENTER, BLUE, "photo D centre");
-    assert_at(&d_still, None, TOP_MARGIN, YELLOW, "photo D letterbox shows covered clip C");
+    assert_at(
+        &d_still,
+        None,
+        TOP_MARGIN,
+        YELLOW,
+        "photo D letterbox shows covered clip C",
+    );
 
     // 書き出した動画でも静止画と同じ見え方・同じ向き
     let video = export(&agent, "mixed.mp4");
     for (at, what) in [(TOP, "top"), (BOTTOM, "bottom"), (CENTER, "centre")] {
-        assert_at(&video, Some(1.0), at, GREEN, &format!("export @1s track cover {what}"));
+        assert_at(
+            &video,
+            Some(1.0),
+            at,
+            GREEN,
+            &format!("export @1s track cover {what}"),
+        );
     }
     assert_at(&video, Some(3.0), CENTER, BLUE, "export @3s photo D centre");
-    assert_at(&video, Some(3.0), TOP_MARGIN, YELLOW, "export @3s clip C covers behind photo D");
-    assert_at(&video, Some(3.0), BOTTOM, YELLOW, "export @3s clip C covers bottom");
+    assert_at(
+        &video,
+        Some(3.0),
+        TOP_MARGIN,
+        YELLOW,
+        "export @3s clip C covers behind photo D",
+    );
+    assert_at(
+        &video,
+        Some(3.0),
+        BOTTOM,
+        YELLOW,
+        "export @3s clip C covers bottom",
+    );
     assert_eq!(
         marker_corner(&video, Some(3.0)),
         "top_right",
@@ -315,36 +431,57 @@ fn agent_chooses_cover_or_contain_per_track_and_per_clip() {
     );
 
     // 7. 45 度回転でも「画面いっぱい」なら四隅まで覆う
-    agent.call("remove_timeline_clip", json!({ "project_path": project, "clip_id": "photo_d" }));
+    agent.call(
+        "remove_timeline_clip",
+        json!({ "project_path": project, "track_id": "v2", "clip_id": "photo_d" }),
+    );
     agent.call(
         "update_clip_transform",
-        json!({ "project_path": project, "clip_id": "clip_c", "transform": { "rotation_deg": 45.0 } }),
+        json!({ "project_path": project, "track_id": "v1", "clip_id": "clip_c", "transform": { "rotation_deg": 45.0 } }),
     );
     let tilted = still(&agent, 3000, "tilted_cover_3s.png");
     let tilted_video = export(&agent, "tilted.mp4");
     for at in [(3, 3), (W - 3, 3), (3, H - 3), (W - 3, H - 3)] {
         assert_at(&tilted, None, at, YELLOW, "45deg cover still corner");
-        assert_at(&tilted_video, Some(3.0), at, YELLOW, "45deg cover export corner");
+        assert_at(
+            &tilted_video,
+            Some(3.0),
+            at,
+            YELLOW,
+            "45deg cover export corner",
+        );
     }
 
     // 縮小（ズーム 0.8）した写真の「画面いっぱい」は縮小した枠を覆い、外側の余白は残る
     agent.call(
         "update_clip_transform",
-        json!({ "project_path": project, "clip_id": "photo_b", "transform": { "zoom": 0.8 } }),
+        json!({ "project_path": project, "track_id": "v2", "clip_id": "photo_b", "transform": { "zoom": 0.8 } }),
     );
     let zoomed = still(&agent, 1000, "zoomed_cover_1s.png");
     let frame_top = (f64::from(H) * 0.1) as u32;
-    assert_at(&zoomed, None, (W / 2, frame_top + 3), GREEN, "zoomed cover fills its shrunken frame");
-    assert_at(&zoomed, None, (W / 2, frame_top - 20), RED, "outside the shrunken frame, clip A shows");
+    assert_at(
+        &zoomed,
+        None,
+        (W / 2, frame_top + 3),
+        GREEN,
+        "zoomed cover fills its shrunken frame",
+    );
+    assert_at(
+        &zoomed,
+        None,
+        (W / 2, frame_top - 20),
+        RED,
+        "outside the shrunken frame, clip A shows",
+    );
 
     // 「おまかせ」に戻すと自動判定へ戻る
     agent.call(
         "update_clip_transform",
-        json!({ "project_path": project, "clip_id": "photo_b", "transform": { "zoom": 1.0 } }),
+        json!({ "project_path": project, "track_id": "v2", "clip_id": "photo_b", "transform": { "zoom": 1.0 } }),
     );
     agent.call(
         "update_clip_transform",
-        json!({ "project_path": project, "clip_id": "clip_c", "transform": { "rotation_deg": 90.0 } }),
+        json!({ "project_path": project, "track_id": "v1", "clip_id": "clip_c", "transform": { "rotation_deg": 90.0 } }),
     );
     let c_auto = agent.call(
         "set_clip_fit_mode",
@@ -357,9 +494,21 @@ fn agent_chooses_cover_or_contain_per_track_and_per_clip() {
     );
     assert!(track_in(&v2_auto, "v2")["default_fit_mode"].is_null());
     let back_to_auto = still(&agent, 1000, "back_to_auto_1s.png");
-    assert_at(&back_to_auto, None, TOP_MARGIN, RED, "track auto restores contain for photo B");
+    assert_at(
+        &back_to_auto,
+        None,
+        TOP_MARGIN,
+        RED,
+        "track auto restores contain for photo B",
+    );
     let back_c = still(&agent, 3000, "back_to_auto_3s.png");
-    assert_not_at(&back_c, None, TOP_MARGIN, YELLOW, "clip auto restores contain for rotated clip C");
+    assert_not_at(
+        &back_c,
+        None,
+        TOP_MARGIN,
+        YELLOW,
+        "clip auto restores contain for rotated clip C",
+    );
 
     // 失敗: 存在しない表示のしかた・存在しないクリップは保存ファイルを変えない
     agent.call(
@@ -371,7 +520,10 @@ fn agent_chooses_cover_or_contain_per_track_and_per_clip() {
         "set_clip_fit_mode",
         json!({ "project_path": project, "clip_id": "clip_c", "fit_mode": "stretch" }),
     );
-    assert!(bad_mode.contains("cover") && bad_mode.contains("contain"), "{bad_mode}");
+    assert!(
+        bad_mode.contains("cover") && bad_mode.contains("contain"),
+        "{bad_mode}"
+    );
     let bad_clip = agent.call_err(
         "set_clip_fit_mode",
         json!({ "project_path": project, "clip_id": "nope", "fit_mode": "cover" }),
@@ -382,12 +534,21 @@ fn agent_chooses_cover_or_contain_per_track_and_per_clip() {
         json!({ "project_path": project, "track_id": "v2", "default_fit_mode": "stretch" }),
     );
     assert!(bad_track.contains("cover"), "{bad_track}");
-    assert_eq!(std::fs::read_to_string(&project).expect("read sht"), saved_before);
+    assert_eq!(
+        std::fs::read_to_string(&project).expect("read sht"),
+        saved_before
+    );
 
     // 開き直しても指定が残り、同じ見え方
     let reopened = AgentSession::connect();
     let inspected = reopened.call("inspect_project", json!({ "project_path": project }));
     assert_eq!(clip_in(&inspected, "clip_c")["fit_mode"], "cover");
     let reopened_still = still(&reopened, 3000, "reopened_3s.png");
-    assert_at(&reopened_still, None, TOP, YELLOW, "reopened: clip C still covers");
+    assert_at(
+        &reopened_still,
+        None,
+        TOP,
+        YELLOW,
+        "reopened: clip C still covers",
+    );
 }
