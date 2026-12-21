@@ -3,6 +3,7 @@ pub mod markers;
 pub mod media_sources;
 pub mod pro_edits;
 pub mod render_plan;
+pub mod smooth_zoom;
 pub mod subtitles;
 
 pub use export_encoding::{
@@ -22,6 +23,10 @@ pub use pro_edits::{
 pub use render_plan::{
     subtitle_overlay_duration_sec, AudioClipPlan, AudioTrackPlan, DuckingWindow, FfmpegInputSpec,
     TimelineRenderPlan, VideoLayerPlan,
+};
+pub use smooth_zoom::{
+    evaluate_keyframes_at_ms_f64, is_smooth_zoom_eligible, resolve_smooth_zoom_transform,
+    smooth_zoom_frame_count, SmoothZoomMapping,
 };
 pub use subtitles::{
     build_subtitle_overlay_svg, export_cues_to_srt, format_srt_timestamp, import_cues_from_srt,
@@ -1722,8 +1727,16 @@ impl TimelineSequence {
                         video_track_order,
                         out_width,
                         out_height,
-                        &evaluated_transform,
+                        &clip.transform,
                         &active_effects,
+                    );
+                    let smooth_zoom = is_smooth_zoom_eligible(
+                        &clip.keyframes,
+                        &clip.transform,
+                        &active_effects,
+                        clip.transition_in.as_ref(),
+                        self.styled_transition_for_clip(&clip.id),
+                        self.speed_ramp_for_clip(&clip.id),
                     );
                     let source_advance = self.speed_ramp_for_clip(&clip.id).map_or_else(
                         || (f64::from(local_time_ms) * clip.effective_speed()).round() as u32,
@@ -1739,6 +1752,7 @@ impl TimelineSequence {
                         adjustment: clip.adjustment.clone(),
                         effects: active_effects,
                         fit_mode,
+                        smooth_zoom,
                     });
                 }
             }
@@ -1875,6 +1889,8 @@ pub struct ActiveFrameLayer {
     pub effects: Vec<EffectSpec>,
     #[serde(default)]
     pub fit_mode: ClipFitMode,
+    #[serde(default)]
+    pub smooth_zoom: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
