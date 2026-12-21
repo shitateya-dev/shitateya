@@ -10,6 +10,10 @@ pub(crate) enum UndoEntry {
         before: Box<TimelineSequence>,
         after: Box<TimelineSequence>,
     },
+    ProjectAndTimeline {
+        before: Box<TimelineSequence>,
+        after: Box<TimelineSequence>,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -49,6 +53,22 @@ impl ProjectEditHistoryStore {
         if let Ok(mut guard) = self.histories.write() {
             let entry = guard.entry(project_id.to_string()).or_default();
             entry.undo_stack.push(UndoEntry::Timeline {
+                before: Box::new(before),
+                after: Box::new(after),
+            });
+            entry.redo_stack.clear();
+        }
+    }
+
+    pub(crate) fn record_project_and_timeline_edit(
+        &self,
+        project_id: &str,
+        before: TimelineSequence,
+        after: TimelineSequence,
+    ) {
+        if let Ok(mut guard) = self.histories.write() {
+            let entry = guard.entry(project_id.to_string()).or_default();
+            entry.undo_stack.push(UndoEntry::ProjectAndTimeline {
                 before: Box::new(before),
                 after: Box::new(after),
             });

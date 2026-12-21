@@ -61,7 +61,7 @@ export const PROJECT_SIZE_PRESETS: readonly ProjectSizePresetSpec[] = [
   },
 ];
 
-export const PROJECT_FPS_OPTIONS: readonly number[] = [24, 25, 30, 60];
+export const PROJECT_FPS_OPTIONS: readonly number[] = [24, 25, 30, 60, 120];
 
 export const PROJECT_COLOR_SPACE_OPTIONS: readonly {
   id: ProjectColorSpace;
@@ -327,6 +327,12 @@ export function ProjectSettingsModal({
       };
       if (onApply) {
         await onApply(normalized);
+      } else if (studio?.updateProjectSettings) {
+        await studio.updateProjectSettings({
+          width: normalized.width,
+          height: normalized.height,
+          fps: normalized.fps,
+        });
       }
       if (studio) {
         studio.setMonitorAspectId(inferAspectPresetFromCanvas(normalized.width, normalized.height));

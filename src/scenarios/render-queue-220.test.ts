@@ -627,21 +627,30 @@ describe("Issue #220: Deliver レンダーキュー（複数形式の一括書�
     expect(batchResult.failedIds).toEqual([]);
     expect(batchResult.completedIds).toHaveLength(4);
 
-    // 動画・音声ジョブは拡張子を重複させず適切なプリセットで exportTimelineVideo へ渡される
+    // 動画・音声ジョブは拡張子を重複させず適切なプリセット・寸法・画質・ラウドネスで exportTimelineVideo へ渡される
     expect(exportedVideos).toEqual([
       {
         outputName: "Deliver_Studio_2026_web",
         presetId: "landscape_16_9",
+        width: 1920,
+        height: 1080,
         fps: 30,
         mixPreset: "full_mix",
         includeSubtitles: true,
+        qualityPreset: "sns_standard",
+        loudnessTargetLufs: -14,
       },
       {
         outputName: "Deliver_Studio_2026_shorts_9x16",
         presetId: "vertical_9_16",
+        width: 1080,
+        height: 1920,
         fps: 30,
         mixPreset: "full_mix",
         includeSubtitles: true,
+        qualityPreset: "sns_standard",
+        videoBitrateKbps: 8000,
+        loudnessTargetLufs: -14,
       },
       {
         outputName: "Deliver_Studio_2026_audio",
@@ -649,6 +658,8 @@ describe("Issue #220: Deliver レンダーキュー（複数形式の一括書�
         fps: 30,
         mixPreset: "voice_only",
         includeSubtitles: false,
+        qualityPreset: "sns_standard",
+        loudnessTargetLufs: -16,
       },
     ]);
 

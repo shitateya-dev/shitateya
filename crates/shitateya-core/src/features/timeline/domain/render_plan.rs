@@ -197,6 +197,10 @@ pub struct TimelineRenderPlan {
     pub height: u32,
     pub fps: u32,
     pub total_duration_ms: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range_start_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range_end_ms: Option<u32>,
     pub mix_preset: AudioMixPreset,
     pub include_subtitles: bool,
     pub audible_track_ids: Vec<String>,
@@ -223,6 +227,15 @@ impl TimelineRenderPlan {
         sequence: &TimelineSequence,
         spec: &VideoExportSpec,
     ) -> Result<Self, TimelineError> {
+        Self::from_sequence_in_range(sequence, spec, None, None)
+    }
+
+    pub fn from_sequence_in_range(
+        sequence: &TimelineSequence,
+        spec: &VideoExportSpec,
+        range_start_ms: Option<u32>,
+        range_end_ms: Option<u32>,
+    ) -> Result<Self, TimelineError> {
         spec.validate()?;
 
         let audible_track_ids = sequence.audible_track_ids(spec.mix_preset);
@@ -246,11 +259,20 @@ impl TimelineRenderPlan {
         };
 
         let total_duration_ms = sequence.total_duration_ms();
+        let effective_full_ms = total_duration_ms.max(1_000);
+        let resolved_range =
+            resolve_export_window(effective_full_ms, range_start_ms, range_end_ms)?;
+        let (norm_start, norm_end) = match resolved_range {
+            Some((s, e)) => (Some(s), Some(e)),
+            None => (None, None),
+        };
+
         let built = build_filter_graph(
             spec.width,
             spec.height,
             spec.fps,
             total_duration_ms,
+            resolved_range,
             &video_layers,
             &adjustment_clips,
             &audio_tracks,
@@ -278,8 +300,12 @@ impl TimelineRenderPlan {
             .collect();
         let speed_ramp_count = speed_ramp_clip_ids.len();
 
+        let range_suffix = match resolved_range {
+            Some((s, e)) => format!(",range={s}..{e}ms"),
+            None => String::new(),
+        };
         let summary = format!(
-            "scale={}x{},fps={},preset={},audible_tracks={},ducking_rules={},subtitles={},video_clips={},audio_clips={},subtitle_cues={},keyframes={},effects={},adjustment_clips={},styled_transitions={},speed_ramps={}",
+            "scale={}x{},fps={},preset={},audible_tracks={},ducking_rules={},subtitles={},video_clips={},audio_clips={},subtitle_cues={},keyframes={},effects={},adjustment_clips={},styled_transitions={},speed_ramps={}{}",
             spec.width,
             spec.height,
             spec.fps,
@@ -295,6 +321,7 @@ impl TimelineRenderPlan {
             adjustment_clips.len(),
             styled_transition_count,
             speed_ramp_count,
+            range_suffix,
         );
 
         Ok(Self {
@@ -304,6 +331,8 @@ impl TimelineRenderPlan {
             height: spec.height,
             fps: spec.fps,
             total_duration_ms,
+            range_start_ms: norm_start,
+            range_end_ms: norm_end,
             mix_preset: spec.mix_preset,
             include_subtitles: spec.include_subtitles,
             audible_track_ids,
@@ -320,6 +349,22 @@ impl TimelineRenderPlan {
             has_audio_output: built.has_audio_output,
             summary,
         })
+    }
+
+    /// Active I/O trim range `(start_ms, end_ms)` when exporting a sub-segment of the timeline.
+    pub fn active_range_ms(&self) -> Option<(u32, u32)> {
+        match (self.range_start_ms, self.range_end_ms) {
+            (Some(start), Some(end)) if end > start => Some((start, end)),
+            _ => None,
+        }
+    }
+
+    /// Effective exported duration in milliseconds (trimmed I/O span when active, else total timeline duration).
+    pub fn export_duration_ms(&self) -> u32 {
+        match self.active_range_ms() {
+            Some((start, end)) => end.saturating_sub(start),
+            None => self.total_duration_ms,
+        }
     }
 
     /// 単一パス・サブピクセルズームで供給する `video_layers` のインデックス一覧。
@@ -436,6 +481,7 @@ impl TimelineRenderPlan {
                 self.height,
                 self.fps,
                 self.total_duration_ms,
+                self.active_range_ms(),
                 &self.video_layers,
                 &self.adjustment_clips,
                 &self.audio_tracks,
@@ -476,7 +522,15 @@ impl TimelineRenderPlan {
             }
         }
 
-        graph.push(format!("[{current_label}]format=yuv420p[vout]"));
+        if let Some((start_ms, end_ms)) = self.active_range_ms() {
+            let start_sec = f64::from(start_ms) / 1_000.0;
+            let end_sec = f64::from(end_ms) / 1_000.0;
+            graph.push(format!(
+                "[{current_label}]trim=start={start_sec:.3}:end={end_sec:.3},setpts=PTS-STARTPTS,format=yuv420p[vout]"
+            ));
+        } else {
+            graph.push(format!("[{current_label}]format=yuv420p[vout]"));
+        }
         (graph, audio_filters)
     }
 
@@ -817,6 +871,29 @@ fn collect_subtitle_cues(sequence: &TimelineSequence) -> Vec<SubtitleCue> {
     cues
 }
 
+fn resolve_export_window(
+    effective_full_ms: u32,
+    range_start_ms: Option<u32>,
+    range_end_ms: Option<u32>,
+) -> Result<Option<(u32, u32)>, TimelineError> {
+    if range_start_ms.is_none() && range_end_ms.is_none() {
+        return Ok(None);
+    }
+    let start = range_start_ms.unwrap_or(0);
+    let end = range_end_ms
+        .unwrap_or(effective_full_ms)
+        .min(effective_full_ms);
+    if start >= effective_full_ms || end <= start {
+        return Err(TimelineError::InvalidSpec(format!(
+            "Invalid video export I/O range {start}..{end}ms for timeline duration {effective_full_ms}ms"
+        )));
+    }
+    if start == 0 && end >= effective_full_ms {
+        return Ok(None);
+    }
+    Ok(Some((start, end)))
+}
+
 struct BuiltFilterGraph {
     inputs: Vec<FfmpegInputSpec>,
     filter_complex: String,
@@ -832,6 +909,7 @@ fn build_filter_graph(
     height: u32,
     fps: u32,
     total_duration_ms: u32,
+    export_range_ms: Option<(u32, u32)>,
     video_layers: &[VideoLayerPlan],
     adjustment_clips: &[AdjustmentClip],
     audio_tracks: &[AudioTrackPlan],
@@ -1423,24 +1501,37 @@ fn build_filter_graph(
     }
 
     let has_audio_output = !track_bus_labels.is_empty();
+    let audio_trim_expr = match export_range_ms {
+        Some((start_ms, end_ms)) => {
+            let start_sec = f64::from(start_ms) / 1_000.0;
+            let end_sec = f64::from(end_ms) / 1_000.0;
+            format!("atrim=start={start_sec:.3}:end={end_sec:.3},asetpts=PTS-STARTPTS")
+        }
+        None => format!("atrim=duration={total_sec:.3}"),
+    };
     if track_bus_labels.len() == 1 {
-        audio_filters.push(format!(
-            "[{}]atrim=duration={total_sec:.3}[aout]",
-            track_bus_labels[0]
-        ));
+        audio_filters.push(format!("[{}]{audio_trim_expr}[aout]", track_bus_labels[0]));
     } else if track_bus_labels.len() > 1 {
         let joined: String = track_bus_labels
             .iter()
             .map(|label| format!("[{label}]"))
             .collect();
         audio_filters.push(format!(
-            "{joined}amix=inputs={}:duration=first:normalize=0,atrim=duration={total_sec:.3}[aout]",
+            "{joined}amix=inputs={}:duration=first:normalize=0,{audio_trim_expr}[aout]",
             track_bus_labels.len()
         ));
     }
 
     let mut plain_graph = video_filters.clone();
-    plain_graph.push(format!("[{current_video_label}]format=yuv420p[vout]"));
+    if let Some((start_ms, end_ms)) = export_range_ms {
+        let start_sec = f64::from(start_ms) / 1_000.0;
+        let end_sec = f64::from(end_ms) / 1_000.0;
+        plain_graph.push(format!(
+            "[{current_video_label}]trim=start={start_sec:.3}:end={end_sec:.3},setpts=PTS-STARTPTS,format=yuv420p[vout]"
+        ));
+    } else {
+        plain_graph.push(format!("[{current_video_label}]format=yuv420p[vout]"));
+    }
     plain_graph.extend(audio_filters.clone());
 
     BuiltFilterGraph {

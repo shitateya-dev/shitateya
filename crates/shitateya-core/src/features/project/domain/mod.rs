@@ -750,6 +750,70 @@ impl ProjectDocument {
         Ok(())
     }
 
+    /// Updates canvas dimensions, frame rate, and optional background color mid-edit.
+    /// Existing crop and selection rectangles are clamped (or cleared if collapsed) so
+    /// the document always remains valid after resizing.
+    pub fn update_canvas_settings(
+        &mut self,
+        width: u32,
+        height: u32,
+        fps: u32,
+        background_hex: Option<String>,
+    ) -> Result<(), ProjectError> {
+        if !(16..=7_680).contains(&width) || !(16..=7_680).contains(&height) {
+            return Err(ProjectError::InvalidSpec(format!(
+                "Canvas width and height must be between 16 and 7680 px (got {width}x{height})"
+            )));
+        }
+        if !(1..=240).contains(&fps) {
+            return Err(ProjectError::InvalidSpec(format!(
+                "Canvas FPS must be between 1 and 240 (got {fps})"
+            )));
+        }
+        let next_bg = match background_hex {
+            Some(hex) => {
+                let trimmed = hex.trim();
+                validate_hex_color("background_hex", trimmed)?;
+                trimmed.to_string()
+            }
+            None => self.canvas.background_hex.clone(),
+        };
+        let next_canvas = CanvasSpec {
+            width,
+            height,
+            fps,
+            background_hex: next_bg,
+        };
+        next_canvas.validate()?;
+        self.canvas = next_canvas;
+
+        if let Some(ref mut crop) = self.crop {
+            if crop.x >= width || crop.y >= height {
+                self.crop = None;
+            } else {
+                crop.width = crop.width.min(width.saturating_sub(crop.x));
+                crop.height = crop.height.min(height.saturating_sub(crop.y));
+                if crop.width == 0 || crop.height == 0 {
+                    self.crop = None;
+                }
+            }
+        }
+        if let Some(ref mut sel) = self.selection {
+            let max_w = f64::from(width);
+            let max_h = f64::from(height);
+            if sel.x >= max_w || sel.y >= max_h {
+                self.selection = None;
+            } else {
+                sel.width = sel.width.min(max_w - sel.x);
+                sel.height = sel.height.min(max_h - sel.y);
+                if sel.width <= 0.0 || sel.height <= 0.0 {
+                    self.selection = None;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn ensure_unique_layer_id(&self, id: &str) -> Result<(), ProjectError> {
         if id.trim().is_empty() {
             return Err(ProjectError::InvalidSpec(

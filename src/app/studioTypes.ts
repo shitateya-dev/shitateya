@@ -19,12 +19,12 @@ import type {
   CreateProjectInput,
   EasingKindDto,
   EffectKindDto,
-  ExportImageInput,
+  ExportImageInput_Deserialize,
   ExportImageResultDto,
   ExportPsdInput,
   ExportPsdResultDto,
   ExportSubtitlesSrtInput_Deserialize,
-  ExportVideoInput,
+  ExportVideoInput_Deserialize,
   ExportVideoResultDto,
   ImageExportFormatDto,
   ImportPsdInput,
@@ -366,7 +366,7 @@ export interface StudioClient {
   applyCrop(input: ApplyCropInput_Deserialize): Promise<ProjectSnapshotDto_Serialize>;
   undoProject(projectId: string): Promise<ProjectSnapshotDto_Serialize>;
   redoProject(projectId: string): Promise<ProjectSnapshotDto_Serialize>;
-  exportImage(input: ExportImageInput): Promise<ExportImageResultDto>;
+  exportImage(input: ExportImageInput_Deserialize): Promise<ExportImageResultDto>;
   exportPsd(input: ExportPsdInput): Promise<ExportPsdResultDto>;
   getTimeline(projectId: string): Promise<TimelineSnapshotDto_Serialize>;
   addTimelineTrack(input: AddTrackInput): Promise<TimelineSnapshotDto_Serialize>;
@@ -397,7 +397,7 @@ export interface StudioClient {
   importSubtitlesSrt(input: ImportSubtitlesSrtInput): Promise<TimelineSnapshotDto_Serialize>;
   exportSubtitlesSrt(input: ExportSubtitlesSrtInput_Deserialize): Promise<string>;
   renderTimelineFrame(input: RenderTimelineFrameInput_Deserialize): Promise<TimelineFrameMetaDto>;
-  exportVideo(input: ExportVideoInput): Promise<ExportVideoResultDto>;
+  exportVideo(input: ExportVideoInput_Deserialize): Promise<ExportVideoResultDto>;
   subscribeProjectUpdated(handler: (event: AgentSyncEventDto) => void): Promise<() => void>;
   pickFilePath(options: {
     title: string;

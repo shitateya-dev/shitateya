@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::features::timeline::domain::{
     AudioClipPlan, BeatDetectionOptions, DecodedClipAudio, DetectedBeats, RenderedTimelineFrame,
     ResolvedVideoEncoding, TimelineError, TimelineFrameSpec, TimelineRenderPlan, TimelineSequence,
-    VideoExportOutcome,
+    VideoExportOutcome, VideoExportProgress,
 };
 
 pub trait TimelineRepositoryPort: Send + Sync {
@@ -18,6 +18,32 @@ pub trait VideoExporterPort: Send + Sync {
         plan: &TimelineRenderPlan,
         encoding: &ResolvedVideoEncoding,
     ) -> Result<VideoExportOutcome, TimelineError>;
+
+    /// 合成の計画を書き出しながら、単調増加する進捗コールバック（0%〜100%）を通知する。
+    fn export_video_encoded_with_progress(
+        &self,
+        plan: &TimelineRenderPlan,
+        encoding: &ResolvedVideoEncoding,
+        on_progress: &mut (dyn FnMut(VideoExportProgress) + Send),
+    ) -> Result<VideoExportOutcome, TimelineError> {
+        let total_ms = plan.export_duration_ms();
+        on_progress(VideoExportProgress {
+            percent: 0,
+            stage: "書き出し準備中...".to_string(),
+            eta_seconds: None,
+            out_time_ms: 0,
+            total_duration_ms: total_ms,
+        });
+        let outcome = self.export_video_encoded(plan, encoding)?;
+        on_progress(VideoExportProgress {
+            percent: 100,
+            stage: "書き出し完了".to_string(),
+            eta_seconds: Some(0.0),
+            out_time_ms: total_ms,
+            total_duration_ms: total_ms,
+        });
+        Ok(outcome)
+    }
 
     /// 何も指定しない書き出し（既定の画質・計画のフレームレート・音はミックスどおり）。
     fn export_video(&self, plan: &TimelineRenderPlan) -> Result<VideoExportOutcome, TimelineError> {

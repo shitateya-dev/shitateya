@@ -1,8 +1,10 @@
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::Instant;
 
 use super::audio_decoder::FfmpegAudioClipDecoder;
 use super::export_finishing::{
@@ -14,10 +16,10 @@ use super::smooth_zoom_renderer::SmoothZoomExportSession;
 use super::subtitle_renderer::render_subtitle_cues_to_pngs;
 use crate::features::timeline::application::ports::VideoExporterPort;
 use crate::features::timeline::domain::{
-    format_missing_media_error, format_unreadable_media_error, subtitle_overlay_duration_sec,
-    AppliedVideoEncoding, AudioMixPlan, FfmpegInputSpec, ReferencedMediaAsset,
-    ResolvedVideoEncoding, TimelineError, TimelineRenderPlan, VideoExportOutcome,
-    AUDIO_SAMPLE_RATE,
+    format_missing_media_error, format_unreadable_media_error, ms_to_frames,
+    subtitle_overlay_duration_sec, AppliedVideoEncoding, AudioMixPlan, FfmpegInputSpec,
+    ReferencedMediaAsset, ResolvedVideoEncoding, TimelineError, TimelineRenderPlan,
+    VideoExportOutcome, VideoExportProgress, AUDIO_CHANNELS, AUDIO_SAMPLE_RATE,
 };
 use crate::media_binaries::{is_media_binary_available, resolve_media_binary, MediaBinary};
 
@@ -65,6 +67,28 @@ impl FfmpegVideoExporter {
         encoding: &ResolvedVideoEncoding,
         audio_decoder: &FfmpegAudioClipDecoder,
     ) -> Result<VideoExportOutcome, TimelineError> {
+        let mut noop = |_progress: VideoExportProgress| {};
+        self.export_video_encoded_with_decoder_and_progress(
+            plan,
+            encoding,
+            audio_decoder,
+            &mut noop,
+        )
+    }
+
+    /// Exports using a shared `FfmpegAudioClipDecoder` cache while emitting real, strictly
+    /// monotonic `0..=100` progress updates parsed from FFmpeg's `-progress pipe:1` output.
+    pub fn export_video_encoded_with_decoder_and_progress(
+        &self,
+        plan: &TimelineRenderPlan,
+        encoding: &ResolvedVideoEncoding,
+        audio_decoder: &FfmpegAudioClipDecoder,
+        on_progress: &mut (dyn FnMut(VideoExportProgress) + Send),
+    ) -> Result<VideoExportOutcome, TimelineError> {
+        let export_duration_ms = plan.export_duration_ms();
+        let mut progress = ProgressEmitter::new(on_progress, export_duration_ms);
+        progress.emit(0, "書き出し準備中...", 0, None);
+
         let media_assets = plan.referenced_media_assets();
         let mut missing_assets: Vec<ReferencedMediaAsset<'_>> = Vec::new();
         let mut unreadable_assets: Vec<(&ReferencedMediaAsset<'_>, String)> = Vec::new();
@@ -103,6 +127,7 @@ impl FfmpegVideoExporter {
         let mut scratch = SubtitleScratch::default();
 
         let subtitle_pngs = if plan.include_subtitles && !plan.subtitle_cues.is_empty() {
+            progress.emit(5, "字幕オーバーレイを生成中...", 0, None);
             let overlay_dir = create_temp_overlay_dir(&plan.project_id);
             scratch.overlay_dir = Some(overlay_dir.clone());
             render_subtitle_cues_to_pngs(
@@ -117,9 +142,12 @@ impl FfmpegVideoExporter {
 
         let mut mixed_audio_scratch = MixedAudioScratch::default();
         let loudness_step = if plan.has_audio_output {
+            progress.emit(10, "音声ミックスを準備中...", 0, None);
             let audio_plan = AudioMixPlan::from_render_plan(plan);
             if let Some(rendered_audio) = audio_decoder.render_export_mix(&audio_plan)? {
-                let pcm_path = write_mixed_pcm_temp(&plan.project_id, &rendered_audio.samples)?;
+                let pcm_slice =
+                    slice_pcm_for_range(&rendered_audio.samples, plan.active_range_ms());
+                let pcm_path = write_mixed_pcm_temp(&plan.project_id, pcm_slice)?;
                 mixed_audio_scratch.pcm_path = Some(pcm_path.clone());
                 let audio_input_idx = plan.video_inputs().len() + subtitle_pngs.len();
                 let audio_input_label = format!("[{audio_input_idx}:a]");
@@ -131,6 +159,7 @@ impl FfmpegVideoExporter {
             prepare_loudness_without_audio(encoding)
         };
 
+        progress.emit(15, "映像と音声をエンコード中...", 0, None);
         let subtitles_burned_in = !subtitle_pngs.is_empty();
         let partial_str = partial.path().to_string_lossy().to_string();
         let finish = OutputFinish {
@@ -144,14 +173,17 @@ impl FfmpegVideoExporter {
             &subtitle_pngs,
             mixed_audio_scratch.pcm_path.as_deref(),
             &finish,
+            &mut progress,
         )?;
         drop(mixed_audio_scratch);
         drop(scratch);
 
         check_ffmpeg_finished(command_result, &ffmpeg.path, partial.path())?;
+        progress.emit(98, "出力ファイルを検証中...", export_duration_ms, Some(0.0));
         let loudness = loudness_step.into_applied(&ffmpeg.path, partial.path());
         partial.publish(&output_path)?;
         verify_published_output(&output_path)?;
+        progress.emit(100, "書き出し完了", export_duration_ms, Some(0.0));
 
         // 利用者へ返す引数は、一時ファイルではなく実際の出力先で終わる形にする（引数の最後が出力先）。
         let mut reported_args = args;
@@ -162,7 +194,7 @@ impl FfmpegVideoExporter {
         Ok(VideoExportOutcome {
             output_path: plan.output_path.clone(),
             mix_preset: plan.mix_preset,
-            duration_ms: plan.total_duration_ms,
+            duration_ms: export_duration_ms,
             audible_track_ids: plan.audible_track_ids.clone(),
             ffmpeg_filter_summary: plan.summary.clone(),
             executed_ffmpeg: true,
@@ -437,6 +469,157 @@ impl VideoExporterPort for FfmpegVideoExporter {
         let decoder = FfmpegAudioClipDecoder::new();
         self.export_video_encoded_with_decoder(plan, encoding, &decoder)
     }
+
+    fn export_video_encoded_with_progress(
+        &self,
+        plan: &TimelineRenderPlan,
+        encoding: &ResolvedVideoEncoding,
+        on_progress: &mut (dyn FnMut(VideoExportProgress) + Send),
+    ) -> Result<VideoExportOutcome, TimelineError> {
+        let decoder = FfmpegAudioClipDecoder::new();
+        self.export_video_encoded_with_decoder_and_progress(plan, encoding, &decoder, on_progress)
+    }
+}
+
+struct ProgressEmitter<'a> {
+    callback: &'a mut (dyn FnMut(VideoExportProgress) + Send),
+    total_duration_ms: u32,
+    max_percent: u8,
+    started_at: Instant,
+}
+
+impl<'a> ProgressEmitter<'a> {
+    fn new(
+        callback: &'a mut (dyn FnMut(VideoExportProgress) + Send),
+        total_duration_ms: u32,
+    ) -> Self {
+        Self {
+            callback,
+            total_duration_ms,
+            max_percent: 0,
+            started_at: Instant::now(),
+        }
+    }
+
+    fn emit(&mut self, percent: u8, stage: &str, out_time_ms: u32, eta_seconds: Option<f64>) {
+        let clamped = percent.min(100).max(self.max_percent);
+        self.max_percent = clamped;
+        (self.callback)(VideoExportProgress {
+            percent: clamped,
+            stage: stage.to_string(),
+            eta_seconds,
+            out_time_ms: out_time_ms.min(self.total_duration_ms),
+            total_duration_ms: self.total_duration_ms,
+        });
+    }
+
+    fn emit_ffmpeg_out_time_us(&mut self, out_time_us: i64) {
+        if out_time_us < 0 {
+            return;
+        }
+        let total_ms = self.total_duration_ms.max(1);
+        let out_ms = ((out_time_us as u64) / 1_000).min(u64::from(total_ms)) as u32;
+        let ratio = (f64::from(out_ms) / f64::from(total_ms)).clamp(0.0, 1.0);
+        let percent = 15_u8.saturating_add((ratio * 80.0).round() as u8).min(95);
+        let eta = if ratio > 0.02 {
+            let elapsed = self.started_at.elapsed().as_secs_f64();
+            Some((elapsed * (1.0 - ratio) / ratio).max(0.0))
+        } else {
+            None
+        };
+        self.emit(percent, "映像と音声をエンコード中...", out_ms, eta);
+    }
+}
+
+fn slice_pcm_for_range(samples: &[f32], active_range_ms: Option<(u32, u32)>) -> &[f32] {
+    let Some((start_ms, end_ms)) = active_range_ms else {
+        return samples;
+    };
+    let start_idx = (ms_to_frames(start_ms) as usize)
+        .saturating_mul(AUDIO_CHANNELS)
+        .min(samples.len());
+    let end_idx = (ms_to_frames(end_ms) as usize)
+        .saturating_mul(AUDIO_CHANNELS)
+        .min(samples.len());
+    if end_idx <= start_idx {
+        &[]
+    } else {
+        &samples[start_idx..end_idx]
+    }
+}
+
+fn with_ffmpeg_progress_args(base_args: &[String]) -> Vec<String> {
+    let mut spawn_args = Vec::with_capacity(base_args.len() + 3);
+    spawn_args.push("-nostats".to_string());
+    spawn_args.push("-progress".to_string());
+    spawn_args.push("pipe:1".to_string());
+    spawn_args.extend(base_args.iter().cloned());
+    spawn_args
+}
+
+fn parse_ffmpeg_out_time_us(line: &str) -> Option<i64> {
+    if let Some(val) = line.strip_prefix("out_time_us=") {
+        return val.trim().parse::<i64>().ok();
+    }
+    if let Some(val) = line.strip_prefix("out_time_ms=") {
+        // FFmpeg reports `out_time_ms` in microseconds despite the legacy name.
+        return val.trim().parse::<i64>().ok();
+    }
+    if let Some(val) = line.strip_prefix("out_time=") {
+        let mut parts = val.trim().split(':');
+        let hours: f64 = parts.next()?.parse().ok()?;
+        let mins: f64 = parts.next()?.parse().ok()?;
+        let secs: f64 = parts.next()?.parse().ok()?;
+        if hours.is_finite() && mins.is_finite() && secs.is_finite() {
+            return Some(((hours * 3600.0 + mins * 60.0 + secs) * 1_000_000.0).round() as i64);
+        }
+    }
+    None
+}
+
+fn wait_ffmpeg_with_progress(
+    mut child: std::process::Child,
+    progress: &mut ProgressEmitter<'_>,
+) -> std::io::Result<Output> {
+    let stderr_handle = child.stderr.take().map(|mut stderr| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr.read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    if let Some(stdout) = child.stdout.take() {
+        let reader = BufReader::new(stdout);
+        let mut latest_out_time_us: Option<i64> = None;
+        for line in reader.lines().map_while(Result::ok) {
+            let trimmed = line.trim();
+            if let Some(us) = parse_ffmpeg_out_time_us(trimmed) {
+                latest_out_time_us = Some(us);
+            } else if trimmed == "progress=continue" {
+                if let Some(us) = latest_out_time_us {
+                    progress.emit_ffmpeg_out_time_us(us);
+                }
+            } else if trimmed == "progress=end" {
+                progress.emit(
+                    96,
+                    "出力ファイルを最終確認中...",
+                    progress.total_duration_ms,
+                    Some(0.0),
+                );
+            }
+        }
+    }
+
+    let status = child.wait()?;
+    let stderr = stderr_handle
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    Ok(Output {
+        status,
+        stdout: Vec::new(),
+        stderr,
+    })
 }
 
 fn run_export_ffmpeg(
@@ -445,7 +628,8 @@ fn run_export_ffmpeg(
     subtitle_pngs: &[PathBuf],
     mixed_audio_pcm: Option<&Path>,
     finish: &OutputFinish<'_>,
-) -> Result<(Vec<String>, std::io::Result<std::process::Output>), TimelineError> {
+    progress: &mut ProgressEmitter<'_>,
+) -> Result<(Vec<String>, std::io::Result<Output>), TimelineError> {
     #[cfg(unix)]
     {
         let smooth_zoom_layers = plan.smooth_zoom_layer_indices();
@@ -467,8 +651,9 @@ fn run_export_ffmpeg(
                 mixed_audio_pcm,
                 finish,
             );
+            let spawn_args = with_ffmpeg_progress_args(&args);
             let child = Command::new(ffmpeg_path)
-                .args(&args)
+                .args(&spawn_args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -478,7 +663,7 @@ fn run_export_ffmpeg(
                 Err(err) => return Ok((args, Err(err))),
             };
             session.start_feeders();
-            let output_res = child.wait_with_output();
+            let output_res = wait_ffmpeg_with_progress(child, progress);
             let ffmpeg_ok = output_res.as_ref().is_ok_and(|out| out.status.success());
             session.finish(ffmpeg_ok)?;
             return Ok((args, output_res));
@@ -492,7 +677,17 @@ fn run_export_ffmpeg(
         mixed_audio_pcm,
         finish,
     );
-    let output_res = Command::new(ffmpeg_path).args(&args).output();
+    let spawn_args = with_ffmpeg_progress_args(&args);
+    let child = Command::new(ffmpeg_path)
+        .args(&spawn_args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let output_res = match child {
+        Ok(child) => wait_ffmpeg_with_progress(child, progress),
+        Err(err) => Err(err),
+    };
     Ok((args, output_res))
 }
 

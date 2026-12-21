@@ -21,7 +21,8 @@ pub use audio_mix::{
 pub use export_encoding::{
     AppliedColor, AppliedLoudness, AppliedVideoEncoding, EncoderSpeed, ExportQuality,
     FrameRateMode, FrameRatePlan, LoudnessMeasurement, LoudnessPreset, LoudnessStatus,
-    LoudnessTarget, OutputLoudness, ResolvedVideoEncoding, VideoEncodingSettings, VideoRateControl,
+    LoudnessTarget, OutputLoudness, ResolvedVideoEncoding, VideoEncodingSettings,
+    VideoExportProgress, VideoRateControl,
 };
 pub use markers::{
     estimate_beats_from_mono_pcm, BeatDetectionOptions, DetectedBeats, TimelineMarker,
@@ -1854,6 +1855,38 @@ impl TimelineSequence {
         spec: &VideoExportSpec,
     ) -> Result<TimelineRenderPlan, TimelineError> {
         TimelineRenderPlan::from_sequence(self, spec)
+    }
+
+    pub fn build_render_plan_in_range(
+        &self,
+        spec: &VideoExportSpec,
+        range_start_ms: Option<u32>,
+        range_end_ms: Option<u32>,
+    ) -> Result<TimelineRenderPlan, TimelineError> {
+        TimelineRenderPlan::from_sequence_in_range(self, spec, range_start_ms, range_end_ms)
+    }
+
+    /// Updates sequence resolution and frame rate mid-edit.
+    pub fn update_settings(
+        &mut self,
+        width: u32,
+        height: u32,
+        fps: u32,
+    ) -> Result<(), TimelineError> {
+        if !(16..=7_680).contains(&width) || !(16..=7_680).contains(&height) {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Timeline width and height must be between 16 and 7680 px (got {width}x{height})"
+            )));
+        }
+        if !(1..=240).contains(&fps) {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Timeline FPS must be between 1 and 240 (got {fps})"
+            )));
+        }
+        self.width = width;
+        self.height = height;
+        self.fps = fps;
+        Ok(())
     }
 
     pub fn touch(&mut self) {

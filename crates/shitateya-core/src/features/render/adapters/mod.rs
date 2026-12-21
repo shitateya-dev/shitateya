@@ -3,6 +3,7 @@ use std::io::Cursor;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 
+use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat, ImageReader, RgbaImage};
 
@@ -124,6 +125,18 @@ impl ImageRendererPort for LinearF32ImageRenderer {
         rgba8: &[u8],
         format: ImageExportFormat,
     ) -> Result<Vec<u8>, RenderError> {
+        self.encode_image_with_options(width, height, rgba8, format, None, None)
+    }
+
+    fn encode_image_with_options(
+        &self,
+        width: u32,
+        height: u32,
+        rgba8: &[u8],
+        format: ImageExportFormat,
+        quality: Option<u8>,
+        target_dimensions: Option<(u32, u32)>,
+    ) -> Result<Vec<u8>, RenderError> {
         let rgba_image = RgbaImage::from_raw(width, height, rgba8.to_vec()).ok_or_else(|| {
             RenderError::Backend(format!(
                 "Pixel buffer length {} does not match {}x{} RGBA8",
@@ -133,21 +146,31 @@ impl ImageRendererPort for LinearF32ImageRenderer {
             ))
         })?;
 
+        let dynamic = match target_dimensions {
+            Some((tw, th)) if tw > 0 && th > 0 && (tw != width || th != height) => {
+                DynamicImage::ImageRgba8(rgba_image).resize_exact(tw, th, FilterType::Lanczos3)
+            }
+            _ => DynamicImage::ImageRgba8(rgba_image),
+        };
+
         let mut cursor = Cursor::new(Vec::new());
         match format {
             ImageExportFormat::Png => {
-                DynamicImage::ImageRgba8(rgba_image)
+                dynamic
                     .write_to(&mut cursor, ImageFormat::Png)
                     .map_err(|err| RenderError::Backend(format!("PNG encode failed: {err}")))?;
             }
             ImageExportFormat::Jpeg => {
-                let rgb = DynamicImage::ImageRgba8(rgba_image).to_rgb8();
-                DynamicImage::ImageRgb8(rgb)
-                    .write_to(&mut cursor, ImageFormat::Jpeg)
+                let rgb = dynamic.to_rgb8();
+                let jpeg_quality = quality.unwrap_or(90).clamp(1, 100);
+                let mut encoder = JpegEncoder::new_with_quality(&mut cursor, jpeg_quality);
+                encoder
+                    .encode_image(&rgb)
                     .map_err(|err| RenderError::Backend(format!("JPEG encode failed: {err}")))?;
             }
             ImageExportFormat::Webp => {
-                DynamicImage::ImageRgba8(rgba_image)
+                // `image-webp` encodes WebP cleanly without external runtime dependencies.
+                dynamic
                     .write_to(&mut cursor, ImageFormat::WebP)
                     .map_err(|err| RenderError::Backend(format!("WebP encode failed: {err}")))?;
             }

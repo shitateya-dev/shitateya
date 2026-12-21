@@ -43,6 +43,8 @@ pub enum ExportQuality {
     Balanced,
     /// 急ぎの確認用。
     Draft,
+    /// アーカイブ・再編集向けの低圧縮マスター出力。
+    Master,
 }
 
 impl ExportQuality {
@@ -53,13 +55,26 @@ impl ExportQuality {
             "social_high" => Some(Self::SocialHigh),
             "balanced" => Some(Self::Balanced),
             "draft" => Some(Self::Draft),
+            "master" => Some(Self::Master),
+            _ => None,
+        }
+    }
+
+    /// UI 側の画質プリセット名（`sns_standard` / `standard` / `high` / `master` / `lightweight` / `draft` 等）
+    /// をドメインの `ExportQuality` へ解決する。
+    pub fn parse_preset_key(key: &str) -> Option<Self> {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "draft" | "lightweight" => Some(Self::Draft),
+            "balanced" | "standard" | "sns_standard" => Some(Self::Balanced),
+            "social_high" | "high" => Some(Self::SocialHigh),
+            "master" => Some(Self::Master),
             _ => None,
         }
     }
 
     fn encoder_speed(self) -> EncoderSpeed {
         match self {
-            Self::SocialHigh => EncoderSpeed::Slow,
+            Self::SocialHigh | Self::Master => EncoderSpeed::Slow,
             Self::Balanced => EncoderSpeed::Medium,
             Self::Draft => EncoderSpeed::Veryfast,
         }
@@ -67,6 +82,7 @@ impl ExportQuality {
 
     fn crf(self) -> u8 {
         match self {
+            Self::Master => 14,
             Self::SocialHigh => 17,
             Self::Balanced => 21,
             Self::Draft => 26,
@@ -216,6 +232,27 @@ pub struct VideoEncodingSettings {
     pub loudness_target_lufs: Option<f64>,
     #[serde(default)]
     pub true_peak_dbtp: Option<f64>,
+    /// タイムラインの一部区間だけを書き出すときの開始位置（ミリ秒、`None` なら先頭 0ms）。
+    #[serde(default)]
+    pub range_start_ms: Option<u32>,
+    /// タイムラインの一部区間だけを書き出すときの終了位置（ミリ秒、`None` なら末尾まで）。
+    #[serde(default)]
+    pub range_end_ms: Option<u32>,
+}
+
+/// 動画書き出しのリアルタイム進捗通知。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VideoExportProgress {
+    /// 単調増加する進捗率（`0..=100`）。
+    pub percent: u8,
+    /// 画面表示用の現在の工程ラベル。
+    pub stage: String,
+    /// 推定残り秒数（初期段階や完了前は `None` の場合がある）。
+    pub eta_seconds: Option<f64>,
+    /// エンコード済みタイムライン時刻（ミリ秒）。
+    pub out_time_ms: u32,
+    /// 書き出し対象の総尺（ミリ秒）。
+    pub total_duration_ms: u32,
 }
 
 impl VideoEncodingSettings {
@@ -247,6 +284,13 @@ impl VideoEncodingSettings {
             if !tp.is_finite() || !(MIN_TRUE_PEAK_DBTP..=MAX_TRUE_PEAK_DBTP).contains(&tp) {
                 return Err(TimelineError::InvalidSpec(format!(
                     "true_peak_dbtp must be within {MIN_TRUE_PEAK_DBTP}..={MAX_TRUE_PEAK_DBTP} (got {tp})"
+                )));
+            }
+        }
+        if let (Some(start), Some(end)) = (self.range_start_ms, self.range_end_ms) {
+            if end <= start {
+                return Err(TimelineError::InvalidSpec(format!(
+                    "range_end_ms ({end}) must be greater than range_start_ms ({start})"
                 )));
             }
         }

@@ -662,6 +662,32 @@ pub struct ExportVideoInput {
     pub fps: u32,
     pub mix_preset: AudioMixPresetDto,
     pub include_subtitles: bool,
+    #[serde(default)]
+    #[specta(optional)]
+    pub range_start_ms: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub range_end_ms: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub quality_preset: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub video_bitrate_kbps: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub loudness_target_lufs: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportProgressEventDto {
+    pub project_id: String,
+    pub percent: u8,
+    pub stage: String,
+    pub eta_seconds: Option<f64>,
+    pub out_time_ms: u32,
+    pub total_duration_ms: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

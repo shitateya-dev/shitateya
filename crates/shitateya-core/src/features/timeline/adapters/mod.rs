@@ -13,6 +13,7 @@ use std::sync::{Arc, RwLock};
 use crate::features::timeline::application::ports::{TimelineRepositoryPort, VideoExporterPort};
 use crate::features::timeline::domain::{
     ResolvedVideoEncoding, TimelineError, TimelineRenderPlan, TimelineSequence, VideoExportOutcome,
+    VideoExportProgress,
 };
 
 pub use audio_decoder::FfmpegAudioClipDecoder;
@@ -76,5 +77,19 @@ impl VideoExporterPort for WalkingSkeletonVideoExporter {
         encoding: &ResolvedVideoEncoding,
     ) -> Result<VideoExportOutcome, TimelineError> {
         FfmpegVideoExporter.export_video_encoded_with_decoder(plan, encoding, &self.audio_decoder)
+    }
+
+    fn export_video_encoded_with_progress(
+        &self,
+        plan: &TimelineRenderPlan,
+        encoding: &ResolvedVideoEncoding,
+        on_progress: &mut (dyn FnMut(VideoExportProgress) + Send),
+    ) -> Result<VideoExportOutcome, TimelineError> {
+        FfmpegVideoExporter.export_video_encoded_with_decoder_and_progress(
+            plan,
+            encoding,
+            &self.audio_decoder,
+            on_progress,
+        )
     }
 }

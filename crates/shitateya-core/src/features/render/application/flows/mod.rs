@@ -6,10 +6,10 @@ use crate::features::render::domain::effects::LayerEffectSpec;
 use crate::features::render::domain::{
     build_retouch_psd_document_from_sources, composite_pro_scene, composite_retouch_layers,
     composite_scene, compute_rgb_histogram, export_psd_bytes, format_missing_layer_images_error,
-    DecodedLayerImage, ImageExportFormat, ImageExportResult, LinearCanvas, ProImageExportResult,
-    ProRenderRequest, ProRenderedBuffer, ProRenderedPreview, PsdExportResult, RenderError,
-    RenderRequest, RenderedPreview, RetouchLayerSource, RetouchRenderRequest, RgbHistogram,
-    TextCoverageMask, VectorContentSpec, VectorPlacement,
+    DecodedLayerImage, ImageExportFormat, ImageExportOptions, ImageExportResult, LinearCanvas,
+    ProImageExportResult, ProRenderRequest, ProRenderedBuffer, ProRenderedPreview, PsdExportResult,
+    RenderError, RenderRequest, RenderedPreview, RetouchLayerSource, RetouchRenderRequest,
+    RgbHistogram, TextCoverageMask, VectorContentSpec, VectorPlacement,
 };
 
 pub struct RenderFlows<'a> {
@@ -308,7 +308,26 @@ impl<'a> RenderFlows<'a> {
         output_path: &str,
         format: ImageExportFormat,
     ) -> Result<ProImageExportResult, RenderError> {
+        self.export_retouch_image_with_options(
+            request,
+            output_path,
+            format,
+            &ImageExportOptions::default(),
+        )
+    }
+
+    /// Evaluates a full retouch scene from file-backed layers, optionally scales the composited
+    /// image to the requested output dimensions (Lanczos3), encodes PNG/JPEG/WebP honoring
+    /// explicit compression quality (`1..=100`), persists to disk, and returns export metadata.
+    pub fn export_retouch_image_with_options(
+        &self,
+        request: &RetouchRenderRequest,
+        output_path: &str,
+        format: ImageExportFormat,
+        options: &ImageExportOptions,
+    ) -> Result<ProImageExportResult, RenderError> {
         request.validate()?;
+        options.validate()?;
         if output_path.trim().is_empty() {
             return Err(RenderError::InvalidRequest(
                 "Export output path must not be empty".to_string(),
@@ -319,8 +338,21 @@ impl<'a> RenderFlows<'a> {
         let histogram = compute_rgb_histogram(&canvas);
         let width = canvas.width();
         let height = canvas.height();
+        let (out_width, out_height) = options.resolve_output_dimensions(width, height)?;
+        let target_dims = if (out_width, out_height) != (width, height) {
+            Some((out_width, out_height))
+        } else {
+            None
+        };
         let rgba8 = canvas.to_rgba8();
-        let bytes = self.renderer.encode_image(width, height, &rgba8, format)?;
+        let bytes = self.renderer.encode_image_with_options(
+            width,
+            height,
+            &rgba8,
+            format,
+            options.quality,
+            target_dims,
+        )?;
         self.renderer.write_exported_bytes(output_path, &bytes)?;
         self.store_full_res_frame_if_enabled(request, width, height, rgba8);
 
@@ -329,8 +361,8 @@ impl<'a> RenderFlows<'a> {
             export: ImageExportResult {
                 output_path: output_path.to_string(),
                 format,
-                width,
-                height,
+                width: out_width,
+                height: out_height,
                 byte_size,
             },
             histogram,

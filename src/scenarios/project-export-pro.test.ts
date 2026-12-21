@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { createBrowserStudioClient } from "../app/studioClient";
 import type { StudioStateController } from "../app/useStudioState";
-import { ExportModal } from "../features/topbar/ExportModal";
+import { ExportModal, executePhotoExportAction } from "../features/topbar/ExportModal";
 import {
   estimateExportSize,
   formatByteSize,
@@ -504,5 +504,124 @@ describe("制作途中のプロジェクト解像度・FPS変更＆プロ向け�
     expect(settingsModalHtml).toContain('data-resize-policy="contain"');
     expect(settingsModalHtml).toContain('data-resize-policy="cover"');
     expect(settingsModalHtml).toContain('data-resize-policy="expand_canvas"');
+  });
+
+  it("シナリオ 5: updateProjectSettings・Photo品質/倍率・Video I/O範囲＆進捗購読の実バックエンド配線確認 (Issue #94)", async () => {
+    const client = createBrowserStudioClient();
+    const created = await client.createProject({
+      name: "MidEdit_Resize_Wiring",
+      canvas: { width: 1920, height: 1080, fps: 30, backgroundHex: "#141518" },
+    });
+
+    // 1. 制作途中で 1200×900 @ 60fps へリサイズ → Photo と Timeline の両方が更新され revision が進む
+    const resized = await client.updateProjectSettings?.({
+      projectId: created.id,
+      width: 1200,
+      height: 900,
+      fps: 60,
+    });
+    expect(resized).toBeDefined();
+    if (!resized) {
+      throw new Error("Expected updateProjectSettings result");
+    }
+    expect(resized.project.canvas.width).toBe(1200);
+    expect(resized.project.canvas.height).toBe(900);
+    expect(resized.project.canvas.fps).toBe(60);
+    expect(resized.project.revision).toBeGreaterThan(created.revision);
+    expect(resized.timeline.width).toBe(1200);
+    expect(resized.timeline.height).toBe(900);
+    expect(resized.timeline.fps).toBe(60);
+
+    // 2. カスタムサイズ (1200×900) が ExportModal の解像度選択肢に反映され、単一サマリー帯が維持される
+    const customStudio = buildMockStudio(resized.project, resized.timeline, {
+      workspace: "timeline",
+      exportModalOpen: true,
+    });
+    const customHtml = renderToStaticMarkup(
+      createElement(ExportModal, { studio: customStudio, initialTarget: "video" }),
+    );
+    expect(customHtml).toContain("作品サイズ (1200×900)");
+    expect(customHtml.split('data-testid="export-estimate-summary"').length - 1).toBe(1);
+
+    // 3. Photo 書き出しで品質・倍率・出力寸法が IPC へ正しく転送され、quality=95 > quality=40 となる
+    const capturedPhotoArgs: Array<{
+      format: string;
+      name: string;
+      options?: { quality?: number; scale?: number; outputWidth?: number; outputHeight?: number };
+    }> = [];
+    const photoMockStudio = buildMockStudio(resized.project, resized.timeline, {
+      exportPhotoImage: async (format, outputName, options) => {
+        capturedPhotoArgs.push({ format, name: outputName, options });
+        return client.exportImage({
+          projectId: resized.project.id,
+          outputPath: `${outputName}.${format}`,
+          format,
+          quality: options?.quality ?? null,
+          scale: options?.scale ?? null,
+          outputWidth: options?.outputWidth ?? null,
+          outputHeight: options?.outputHeight ?? null,
+        });
+      },
+    });
+    const ok = await executePhotoExportAction(photoMockStudio, "jpeg", "banner_half", {
+      quality: 85,
+      scale: 0.5,
+      outputWidth: 600,
+      outputHeight: 450,
+    });
+    expect(ok).toBe(true);
+    expect(capturedPhotoArgs).toEqual([
+      {
+        format: "jpeg",
+        name: "banner_half",
+        options: { quality: 85, scale: 0.5, outputWidth: 600, outputHeight: 450 },
+      },
+    ]);
+    const lowJpg = await client.exportImage({
+      projectId: resized.project.id,
+      outputPath: "q40.jpg",
+      format: "jpeg",
+      quality: 40,
+      scale: 0.5,
+    });
+    const highJpg = await client.exportImage({
+      projectId: resized.project.id,
+      outputPath: "q95.jpg",
+      format: "jpeg",
+      quality: 95,
+      scale: 0.5,
+    });
+    expect(lowJpg.width).toBe(600);
+    expect(lowJpg.height).toBe(450);
+    expect(highJpg.byteSize).toBeGreaterThan(lowJpg.byteSize);
+
+    // 4. Video I/O 範囲 (1000..2500ms) + 画質プリセット + 進捗イベント購読が単調増加で届く
+    const progressEvents: number[] = [];
+    const unlisten = await client.subscribeExportProgress?.((ev) => {
+      progressEvents.push(ev.percent);
+    });
+    const videoRes = await client.exportVideo({
+      projectId: resized.project.id,
+      outputPath: "trimmed.mp4",
+      width: 1200,
+      height: 900,
+      fps: 60,
+      mixPreset: "full_mix",
+      includeSubtitles: true,
+      rangeStartMs: 1000,
+      rangeEndMs: 2500,
+      qualityPreset: "high",
+      loudnessTargetLufs: -14,
+    });
+    unlisten?.();
+
+    expect(videoRes.durationMs).toBe(1500);
+    expect(videoRes.ffmpegFilterSummary).toContain("range=1000..2500ms");
+    expect(videoRes.ffmpegFilterSummary).toContain("quality=high");
+    expect(progressEvents[0]).toBe(0);
+    expect(progressEvents[progressEvents.length - 1]).toBe(100);
+    for (let i = 1; i < progressEvents.length; i += 1) {
+      expect(progressEvents[i]).toBeGreaterThanOrEqual(progressEvents[i - 1]);
+    }
   });
 });
