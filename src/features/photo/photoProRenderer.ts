@@ -16,6 +16,10 @@ export interface PhotoProRenderOptions {
   toneCurve: ToneCurveState;
   strokes: readonly BrushStrokeRecord[];
   activeStroke?: BrushStrokeRecord | null;
+  /** When running inside Tauri, draw the Rust-rendered composite image instead of browser fallback layers. */
+  tauriPreviewImage?: HTMLImageElement | null;
+  /** When true (Tauri mode while preview image is still loading), keep canvas transparent so the underlying <img> remains visible. */
+  isTauriMode?: boolean;
 }
 
 function mapBlendMode(mode: BlendModeDto): GlobalCompositeOperation {
@@ -469,6 +473,57 @@ export function renderPhotoProToCanvas(
   const docH = Math.max(1, project.canvas.height);
   ctx.clearRect(0, 0, w, h);
 
+  const scaleX = w / docW;
+  const scaleY = h / docH;
+
+  const hasLocalBrowserImage = project.layers.some((layer) =>
+    Boolean(layer.sourcePath && loadedImages.has(layer.sourcePath)),
+  );
+
+  if (options.isTauriMode && !hasLocalBrowserImage) {
+    const previewImg = options.tauriPreviewImage;
+    const hasLoadedPreview = Boolean(previewImg?.complete && previewImg.naturalWidth > 0);
+    if (!hasLoadedPreview) {
+      // Keep canvas transparent while the Rust shitateya-media:// <img> loads so we never hide real photos under a placeholder.
+      for (const stroke of options.strokes) {
+        drawBrushStroke(ctx, stroke, scaleX, scaleY);
+      }
+      if (options.activeStroke) {
+        drawBrushStroke(ctx, options.activeStroke, scaleX, scaleY);
+      }
+      return null;
+    }
+
+    ctx.fillStyle = project.canvas.backgroundHex || "#141518";
+    ctx.fillRect(0, 0, w, h);
+    if (previewImg) {
+      const scale = Math.min(w / previewImg.naturalWidth, h / previewImg.naturalHeight);
+      const dw = previewImg.naturalWidth * scale;
+      const dh = previewImg.naturalHeight * scale;
+      ctx.drawImage(previewImg, (w - dw) / 2, (h - dh) / 2, dw, dh);
+    }
+
+    for (const stroke of options.strokes) {
+      drawBrushStroke(ctx, stroke, scaleX, scaleY);
+    }
+    if (options.activeStroke) {
+      drawBrushStroke(ctx, options.activeStroke, scaleX, scaleY);
+    }
+
+    if (!options.bypassAdjustment) {
+      try {
+        const imageData = ctx.getImageData(0, 0, w, h);
+        const hist = applyToneCurveToImageData(imageData, options.toneCurve);
+        ctx.putImageData(imageData, 0, 0);
+        return hist;
+      } catch {
+        // Cross-origin tainted canvas fallback on strict WebKit builds: keep drawn image intact.
+        return null;
+      }
+    }
+    return null;
+  }
+
   ctx.fillStyle = project.canvas.backgroundHex || "#141518";
   ctx.fillRect(0, 0, w, h);
 
@@ -477,8 +532,6 @@ export function renderPhotoProToCanvas(
     renderLayerWithEffects(ctx, layer, w, h, docW, docH, loadedImages);
   }
 
-  const scaleX = w / docW;
-  const scaleY = h / docH;
   for (const stroke of options.strokes) {
     drawBrushStroke(ctx, stroke, scaleX, scaleY);
   }

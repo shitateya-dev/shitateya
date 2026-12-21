@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::Command;
 
 use image::imageops::FilterType;
-use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+use image::{DynamicImage, ImageFormat, ImageReader, Rgba, RgbaImage};
 use psd::Psd;
 use serde_json::Value;
 
@@ -72,7 +72,7 @@ impl MediaProbePort for HostMediaProbeAdapter {
         }
 
         if IMAGE_EXTENSIONS.contains(&ext.as_str()) {
-            let (width, height) = image::image_dimensions(target).map_err(|err| {
+            let (width, height) = inspect_image_dimensions_safe(target).map_err(|err| {
                 ProjectError::MediaProbe(format!("Failed to inspect image '{path}': {err}"))
             })?;
             return Ok(ProbedMediaMetadata {
@@ -127,7 +127,7 @@ impl MediaProbePort for HostMediaProbeAdapter {
         }
 
         // Unknown extension fallback: try image dimensions, then ffprobe.
-        if let Ok((width, height)) = image::image_dimensions(target) {
+        if let Ok((width, height)) = inspect_image_dimensions_safe(target) {
             return Ok(ProbedMediaMetadata {
                 name,
                 path: path.to_string(),
@@ -188,7 +188,7 @@ impl MediaProbePort for HostMediaProbeAdapter {
             .unwrap_or_default();
 
         let dynamic = if IMAGE_EXTENSIONS.contains(&ext.as_str()) {
-            image::open(target).map_err(|err| {
+            decode_image_safe(target).map_err(|err| {
                 ProjectError::MediaProbe(format!("Failed to decode thumbnail '{path}': {err}"))
             })?
         } else if ext == "psd" {
@@ -418,4 +418,26 @@ fn extract_video_thumbnail_image(path: &str) -> Result<DynamicImage, ProjectErro
     }
     image::load_from_memory_with_format(&output.stdout, ImageFormat::Png)
         .map_err(|err| ProjectError::MediaProbe(format!("Decode video thumb failed: {err}")))
+}
+
+fn inspect_image_dimensions_safe(target: &Path) -> Result<(u32, u32), String> {
+    panic::catch_unwind(AssertUnwindSafe(|| {
+        let reader = ImageReader::open(target)
+            .map_err(|err| err.to_string())?
+            .with_guessed_format()
+            .map_err(|err| err.to_string())?;
+        reader.into_dimensions().map_err(|err| err.to_string())
+    }))
+    .map_err(|_| "image header decoder panicked".to_string())?
+}
+
+fn decode_image_safe(target: &Path) -> Result<DynamicImage, String> {
+    panic::catch_unwind(AssertUnwindSafe(|| {
+        let reader = ImageReader::open(target)
+            .map_err(|err| err.to_string())?
+            .with_guessed_format()
+            .map_err(|err| err.to_string())?;
+        reader.decode().map_err(|err| err.to_string())
+    }))
+    .map_err(|_| "image decoder panicked".to_string())?
 }

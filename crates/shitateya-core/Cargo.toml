@@ -7,7 +7,7 @@ repository.workspace = true
 description = "Core non-destructive photo, timeline video, and AI bridge engine for Shitateya"
 
 [dependencies]
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff"] }
 psd = "0.3"
 serde = { workspace = true }
 serde_json = { workspace = true }

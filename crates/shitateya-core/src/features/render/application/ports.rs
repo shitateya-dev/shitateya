@@ -9,6 +9,18 @@ pub trait ImageRendererPort: Send + Sync {
     fn load_layer_image(&self, source_path: &str)
         -> Result<Option<DecodedLayerImage>, RenderError>;
 
+    /// Decodes a raster image at `source_path` with an optional maximum edge length
+    /// for interactive previews and histogram analysis to prevent excessive heap spikes
+    /// on multi-megapixel photographs.
+    fn load_layer_image_bounded(
+        &self,
+        source_path: &str,
+        max_edge: Option<u32>,
+    ) -> Result<Option<DecodedLayerImage>, RenderError> {
+        let _ = max_edge;
+        self.load_layer_image(source_path)
+    }
+
     /// Decodes in-memory encoded image bytes (PNG, JPEG, WebP) into sRGB RGBA8 pixels.
     fn decode_image_bytes(&self, bytes: &[u8]) -> Result<DecodedLayerImage, RenderError>;
 

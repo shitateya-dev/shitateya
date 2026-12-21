@@ -776,6 +776,19 @@ impl ShitateyaApp {
         Ok(rendered.preview)
     }
 
+    pub fn render_project_preview_bounded(
+        &self,
+        project_id: &str,
+        max_edge: u32,
+    ) -> Result<RenderedPreview, CoreError> {
+        let snapshot = self.project_flows().get_project(project_id)?;
+        let request = to_retouch_render_request(&snapshot.document);
+        let rendered = self
+            .render_flows()
+            .render_retouch_preview_bounded(&request, Some(max_edge.max(64)))?;
+        Ok(rendered.preview)
+    }
+
     pub fn export_project_image(
         &self,
         project_id: &str,
@@ -793,7 +806,9 @@ impl ShitateyaApp {
     pub fn get_photo_histogram(&self, project_id: &str) -> Result<RgbHistogram, CoreError> {
         let snapshot = self.project_flows().get_project(project_id)?;
         let request = to_retouch_render_request(&snapshot.document);
-        Ok(self.render_flows().analyze_retouch_histogram(&request)?)
+        Ok(self
+            .render_flows()
+            .analyze_retouch_histogram_bounded(&request, Some(640))?)
     }
 
     pub fn sample_photo_pixel(

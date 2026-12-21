@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, Crop, RotateCcw } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ZERO_COLOR_ADJUSTMENT } from "../../app/studioTypes";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
@@ -43,7 +43,10 @@ export function PhotoInspector({
   const [editingCropField, setEditingCropField] = useState<CropFieldKey | null>(null);
   const [cropDraftText, setCropDraftText] = useState("");
 
-  const project = resolveEffectiveProject(studio.project, proState);
+  const project = useMemo(
+    () => resolveEffectiveProject(studio.project, proState),
+    [studio.project, proState],
+  );
   const adj = project?.masterAdjustment ?? ZERO_COLOR_ADJUSTMENT;
   const activePresetId = detectActiveColorPreset(adj);
 
