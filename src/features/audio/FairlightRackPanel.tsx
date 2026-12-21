@@ -95,6 +95,23 @@ import {
   type FairlightSpectrumBar,
   FairlightWebAudioEngine,
 } from "./fairlightWebAudioEngine";
+import { LoudnessMasteringPanel } from "./LoudnessMasteringPanel";
+import {
+  applyMasteringPresetToChain,
+  captureMasteringAbSnapshot,
+  cloneFairlightAudioChain,
+  computeLoudnessNormalizePlan,
+  createInitialMasteringAbState,
+  DEFAULT_LOUDNESS_STANDARD_ID,
+  type FairlightMasteringPresetId,
+  getLoudnessStandard,
+  type LoudnessAnalysisResult,
+  type LoudnessStandardId,
+  type MasteringAbCompareMode,
+  type MasteringAbCompareState,
+  RollingLoudnessAccumulator,
+  toggleMasteringAbCompare,
+} from "./loudnessMasteringEngine";
 
 export type FairlightWorkspaceView = "dsp" | "mixer";
 export type FairlightRackSection = "all" | "eq" | "dynamics" | "fx" | "pitch_auto";
@@ -156,6 +173,16 @@ export interface FairlightRackPanelProps {
   ipcBridge?: Audio3dIpcBridge;
   defaultAudioInputPath?: string;
   defaultAudioOutputPath?: string;
+  loudnessStandardId?: LoudnessStandardId;
+  onLoudnessStandardChange?: (standardId: LoudnessStandardId) => void;
+  activeMasteringPresetId?: FairlightMasteringPresetId | null;
+  onApplyMasteringPreset?: (presetId: FairlightMasteringPresetId) => void;
+  masteringAbCompareMode?: MasteringAbCompareMode;
+  onToggleMasteringAbCompare?: () => void;
+  onAutoLoudnessNormalize?: (measurement: LoudnessAnalysisResult) => void;
+  lastNormalizeDeltaDb?: number | null;
+  lastNormalizeCeilingLimited?: boolean;
+  analysisSamples?: Float32Array | null;
 }
 
 const EQ_SVG_WIDTH = 520;
@@ -457,6 +484,16 @@ export function FairlightRackPanel({
   ipcBridge,
   defaultAudioInputPath = "",
   defaultAudioOutputPath = "",
+  loudnessStandardId: controlledLoudnessStandardId,
+  onLoudnessStandardChange,
+  activeMasteringPresetId: controlledActiveMasteringPresetId,
+  onApplyMasteringPreset,
+  masteringAbCompareMode: controlledMasteringAbCompareMode,
+  onToggleMasteringAbCompare,
+  onAutoLoudnessNormalize,
+  lastNormalizeDeltaDb: controlledLastNormalizeDeltaDb,
+  lastNormalizeCeilingLimited: controlledLastNormalizeCeilingLimited,
+  analysisSamples = null,
 }: FairlightRackPanelProps) {
   const [internalChain, setInternalChain] = useState<FairlightAudioChain>(
     createDefaultFairlightChain,
@@ -480,6 +517,20 @@ export function FairlightRackPanel({
     initialSpectrumBars ?? [],
   );
   const [liveMeter, setLiveMeter] = useState<FairlightLiveMeterReading | null>(null);
+  const [liveLoudness, setLiveLoudness] = useState<LoudnessAnalysisResult | null>(null);
+  const [internalLoudnessStandardId, setInternalLoudnessStandardId] = useState<LoudnessStandardId>(
+    DEFAULT_LOUDNESS_STANDARD_ID,
+  );
+  const [internalMasteringPresetId, setInternalMasteringPresetId] =
+    useState<FairlightMasteringPresetId | null>(null);
+  const [internalMasteringAb, setInternalMasteringAb] = useState<MasteringAbCompareState>(
+    createInitialMasteringAbState,
+  );
+  const [internalLastNormalizeDeltaDb, setInternalLastNormalizeDeltaDb] = useState<number | null>(
+    null,
+  );
+  const [internalLastNormalizeCeilingLimited, setInternalLastNormalizeCeilingLimited] =
+    useState<boolean>(false);
   const [ipcInputPath, setIpcInputPath] = useState<string>(defaultAudioInputPath);
   const [ipcOutputPath, setIpcOutputPath] = useState<string>(defaultAudioOutputPath);
   const [ipcBusyAction, setIpcBusyAction] = useState<"export" | "measure" | null>(null);
@@ -493,9 +544,26 @@ export function FairlightRackPanel({
   const eqSvgRef = useRef<SVGSVGElement>(null);
   const draggingBandRef = useRef<number | null>(null);
   const audioEngineRef = useRef<FairlightWebAudioEngine | null>(null);
+  const loudnessAccumulatorRef = useRef<RollingLoudnessAccumulator | null>(null);
   const rafIdRef = useRef<number | null>(null);
 
   const chain = controlledChain ?? internalChain;
+  const activeLoudnessStandardId: LoudnessStandardId =
+    controlledLoudnessStandardId ?? internalLoudnessStandardId;
+  const activeMasteringPresetId: FairlightMasteringPresetId | null =
+    controlledActiveMasteringPresetId !== undefined
+      ? controlledActiveMasteringPresetId
+      : internalMasteringPresetId;
+  const effectiveMasteringAbMode: MasteringAbCompareMode =
+    controlledMasteringAbCompareMode ?? internalMasteringAb.mode;
+  const effectiveLastNormalizeDeltaDb: number | null =
+    controlledLastNormalizeDeltaDb !== undefined
+      ? controlledLastNormalizeDeltaDb
+      : internalLastNormalizeDeltaDb;
+  const effectiveLastNormalizeCeilingLimited: boolean =
+    controlledLastNormalizeCeilingLimited !== undefined
+      ? controlledLastNormalizeCeilingLimited
+      : internalLastNormalizeCeilingLimited;
   const activeView: FairlightWorkspaceView = controlledView ?? internalView;
   const activeSection: FairlightRackSection = controlledSection ?? internalSection;
   const effectiveIpcDrawerOpen: boolean =
@@ -609,6 +677,18 @@ export function FairlightRackPanel({
         if (engine?.isPlaying()) {
           setLiveSpectrumBars(engine.getSpectrumBins(48));
           setLiveMeter(engine.getMeterReading());
+          const frame = engine.getTimeDomainSamples();
+          if (frame.length > 0) {
+            if (!loudnessAccumulatorRef.current) {
+              loudnessAccumulatorRef.current = new RollingLoudnessAccumulator(
+                engine.getSampleRate(),
+                6.0,
+              );
+            }
+            loudnessAccumulatorRef.current.pushFrame(frame);
+            const std = getLoudnessStandard(activeLoudnessStandardId);
+            setLiveLoudness(loudnessAccumulatorRef.current.measure(std.maxTruePeakDbtp));
+          }
         }
       }
       rafIdRef.current = window.requestAnimationFrame(tick);
@@ -622,7 +702,7 @@ export function FairlightRackPanel({
         rafIdRef.current = null;
       }
     };
-  }, [isPreviewPlaying]);
+  }, [activeLoudnessStandardId, isPreviewPlaying]);
 
   // Release Web Audio resources cleanly on unmount
   useEffect(() => {
@@ -635,8 +715,10 @@ export function FairlightRackPanel({
   const handleTogglePreviewPlayback = () => {
     if (isPreviewPlaying) {
       audioEngineRef.current?.stopPreview();
+      loudnessAccumulatorRef.current?.reset();
       setIsPreviewPlaying(false);
       setLiveMeter(null);
+      setLiveLoudness(null);
       setLiveSpectrumBars(initialSpectrumBars ?? []);
       return;
     }
@@ -661,6 +743,68 @@ export function FairlightRackPanel({
 
   const handleToggleAbBypass = () => {
     setAbBypass((prev) => !prev);
+  };
+
+  const handleSelectLoudnessStandard = (nextStandard: LoudnessStandardId) => {
+    if (controlledLoudnessStandardId === undefined) {
+      setInternalLoudnessStandardId(nextStandard);
+    }
+    onLoudnessStandardChange?.(nextStandard);
+  };
+
+  const handleApplyMasteringPresetAction = (presetId: FairlightMasteringPresetId) => {
+    if (onApplyMasteringPreset) {
+      onApplyMasteringPreset(presetId);
+      return;
+    }
+    const baseForPreset =
+      internalMasteringAb.mode === "original" && internalMasteringAb.originalChain
+        ? internalMasteringAb.originalChain
+        : chain;
+    const nextChain = applyMasteringPresetToChain(baseForPreset, presetId);
+    setInternalMasteringAb((prev) => captureMasteringAbSnapshot(prev, chain, nextChain));
+    setInternalMasteringPresetId(presetId);
+    setInternalLastNormalizeDeltaDb(null);
+    setInternalLastNormalizeCeilingLimited(false);
+    commitChain(nextChain);
+  };
+
+  const handleToggleMasteringAbCompareAction = () => {
+    if (onToggleMasteringAbCompare) {
+      onToggleMasteringAbCompare();
+      return;
+    }
+    const { nextAb, nextChain } = toggleMasteringAbCompare(internalMasteringAb, chain);
+    setInternalMasteringAb(nextAb);
+    commitChain(nextChain);
+  };
+
+  const handleAutoLoudnessNormalizeAction = (measurement: LoudnessAnalysisResult) => {
+    if (onAutoLoudnessNormalize) {
+      onAutoLoudnessNormalize(measurement);
+      return;
+    }
+    const standard = getLoudnessStandard(activeLoudnessStandardId);
+    const plan = computeLoudnessNormalizePlan(
+      measurement.integratedLufs,
+      standard.targetLufs,
+      measurement.truePeakDbtp,
+      standard.maxTruePeakDbtp,
+    );
+    const nextChain: FairlightAudioChain = {
+      ...cloneFairlightAudioChain(chain),
+      enabled: true,
+      outputGainDb: Number(clampFinite(chain.outputGainDb + plan.gainDb, -48, 24, 0).toFixed(2)),
+    };
+    setInternalMasteringAb((prev) => captureMasteringAbSnapshot(prev, chain, nextChain));
+    setInternalLastNormalizeDeltaDb(plan.gainDb);
+    setInternalLastNormalizeCeilingLimited(plan.ceilingLimited);
+    commitChain(nextChain);
+  };
+
+  const handleResetLoudnessMeter = () => {
+    loudnessAccumulatorRef.current?.reset();
+    setLiveLoudness(null);
   };
 
   const handlePickAudioInputPath = async () => {
@@ -1508,7 +1652,7 @@ export function FairlightRackPanel({
       {activeView === "mixer" ? (
         <div
           data-testid="fairlight-mixer-view"
-          className="flex min-h-0 flex-1 flex-col overflow-y-auto p-2.5"
+          className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-2.5"
         >
           <FairlightMixerConsole
             state={resolvedMixerState}
@@ -1518,6 +1662,31 @@ export function FairlightRackPanel({
             selectedStripId={effectiveSelectedMixerStripId}
             onSelectStrip={handleSelectMixerStrip}
             onAddAudioTrack={onAddAudioTrack}
+            compact={compact}
+          />
+          <LoudnessMasteringPanel
+            chain={chain}
+            standardId={activeLoudnessStandardId}
+            onSelectStandard={handleSelectLoudnessStandard}
+            activeMasteringPresetId={activeMasteringPresetId}
+            onApplyMasteringPreset={handleApplyMasteringPresetAction}
+            abCompareMode={effectiveMasteringAbMode}
+            onToggleAbCompare={handleToggleMasteringAbCompareAction}
+            onAutoNormalize={handleAutoLoudnessNormalizeAction}
+            onResetMeter={handleResetLoudnessMeter}
+            lastNormalizeDeltaDb={effectiveLastNormalizeDeltaDb}
+            lastNormalizeCeilingLimited={effectiveLastNormalizeCeilingLimited}
+            liveAnalysis={liveLoudness}
+            analysisSamples={analysisSamples}
+            inputLevelDb={
+              effectiveMixerIsPlaying &&
+              mixerHeaderEvaluation &&
+              !mixerHeaderEvaluation.buses.master.telemetry.silent
+                ? mixerHeaderEvaluation.buses.master.telemetry.combinedLevelDb
+                : undefined
+            }
+            sampleRate={chain.sampleRateHz}
+            targetLabel={targetLabel}
             compact={compact}
           />
         </div>
@@ -1693,6 +1862,31 @@ export function FairlightRackPanel({
               chainBypassed ? "opacity-65" : ""
             }`}
           >
+            {/* ================================================================ */}
+            {/* RACK 0: Live ITU-R BS.1770-4 Loudness Meter & Mastering Strip   */}
+            {/* ================================================================ */}
+            {activeSection === "all" && (
+              <LoudnessMasteringPanel
+                chain={chain}
+                standardId={activeLoudnessStandardId}
+                onSelectStandard={handleSelectLoudnessStandard}
+                activeMasteringPresetId={activeMasteringPresetId}
+                onApplyMasteringPreset={handleApplyMasteringPresetAction}
+                abCompareMode={effectiveMasteringAbMode}
+                onToggleAbCompare={handleToggleMasteringAbCompareAction}
+                onAutoNormalize={handleAutoLoudnessNormalizeAction}
+                onResetMeter={handleResetLoudnessMeter}
+                lastNormalizeDeltaDb={effectiveLastNormalizeDeltaDb}
+                lastNormalizeCeilingLimited={effectiveLastNormalizeCeilingLimited}
+                liveAnalysis={liveLoudness}
+                analysisSamples={analysisSamples}
+                inputLevelDb={inputLevelDb}
+                sampleRate={chain.sampleRateHz}
+                targetLabel={targetLabel}
+                compact={compact}
+              />
+            )}
+
             {/* ================================================================ */}
             {/* RACK 1: Interactive 6-Band Parametric EQ                         */}
             {/* ================================================================ */}

@@ -35,6 +35,12 @@ import {
   syncFairlightMixerWithTimeline,
   useFairlightStudioSession,
 } from "./features/audio/fairlightStudioStore";
+import {
+  FAIRLIGHT_MASTERING_PRESETS,
+  type FairlightMasteringPresetId,
+  type LoudnessAnalysisResult,
+  type LoudnessStandardId,
+} from "./features/audio/loudnessMasteringEngine";
 import { type HistoryApplyReason, HistoryPanel } from "./features/history/HistoryPanel";
 import {
   computeUndoStackSummary,
@@ -875,11 +881,7 @@ export function App({
     buildInitialProjectSettings(studio),
   );
   const [hasCustomProjectSettings, setHasCustomProjectSettings] = useState(false);
-  const [audioChainsByTarget, setAudioChainsByTarget] = useState<
-    Record<string, FairlightAudioChain>
-  >(() => ({
-    master: createDefaultFairlightChain(),
-  }));
+  const audioChainsByTarget = fairlightSession.audioChainsByTarget;
   const [selectedAudioTargetId, setSelectedAudioTargetId] = useState<string>("master");
 
   const historyStore = useMemo(
@@ -1225,29 +1227,118 @@ export function App({
     (nextChain: FairlightAudioChain) => {
       const targetId = activeAudioTarget.id;
       const targetLabel = activeAudioTarget.label;
-      setAudioChainsByTarget((prev) => {
-        const nextMap = { ...prev, [targetId]: nextChain };
-        const presetMeta = nextChain.activePresetId
-          ? FAIRLIGHT_PRESETS.find((item) => item.id === nextChain.activePresetId)
-          : null;
-        const label = presetMeta
-          ? `Fairlight プリセット: ${presetMeta.labelJa}`
-          : "Fairlight DSP 調整";
-        historyStore.pushEntry({
-          label,
-          workspace: "audio",
-          summary: `${targetLabel} · 出力 ${nextChain.outputGainDb >= 0 ? "+" : ""}${nextChain.outputGainDb.toFixed(1)}dB`,
-          coalesceKey: presetMeta ? undefined : `audio:${targetId}`,
-          snapshot: buildHistorySnapshot({
-            studioMode: "audio",
-            audioChains: nextMap,
-            activeAudioTargetId: targetId,
-          }),
-        });
-        return nextMap;
+      const updatedSession = fairlightStudioActions.setAudioChain(
+        activeProjectId,
+        targetId,
+        nextChain,
+      );
+      const nextMap = updatedSession.audioChainsByTarget;
+      const presetMeta = nextChain.activePresetId
+        ? FAIRLIGHT_PRESETS.find((item) => item.id === nextChain.activePresetId)
+        : null;
+      const label = presetMeta
+        ? `Fairlight プリセット: ${presetMeta.labelJa}`
+        : "Fairlight DSP 調整";
+      historyStore.pushEntry({
+        label,
+        workspace: "audio",
+        summary: `${targetLabel} · 出力 ${nextChain.outputGainDb >= 0 ? "+" : ""}${nextChain.outputGainDb.toFixed(1)}dB`,
+        coalesceKey: presetMeta ? undefined : `audio:${targetId}`,
+        snapshot: buildHistorySnapshot({
+          studioMode: "audio",
+          audioChains: nextMap,
+          activeAudioTargetId: targetId,
+        }),
       });
     },
-    [activeAudioTarget.id, activeAudioTarget.label, buildHistorySnapshot, historyStore],
+    [
+      activeAudioTarget.id,
+      activeAudioTarget.label,
+      activeProjectId,
+      buildHistorySnapshot,
+      historyStore,
+    ],
+  );
+
+  const handleSelectLoudnessStandard = useCallback(
+    (standardId: LoudnessStandardId) => {
+      fairlightStudioActions.setMasteringStandard(activeProjectId, standardId);
+    },
+    [activeProjectId],
+  );
+
+  const handleApplyMasteringPreset = useCallback(
+    (presetId: FairlightMasteringPresetId) => {
+      const targetId = activeAudioTarget.id;
+      const targetLabel = activeAudioTarget.label;
+      const updatedSession = fairlightStudioActions.applyMasteringPreset(
+        activeProjectId,
+        presetId,
+        targetId,
+      );
+      const presetMeta = FAIRLIGHT_MASTERING_PRESETS.find((item) => item.id === presetId);
+      historyStore.pushEntry({
+        label: `Fairlight マスタリング: ${presetMeta?.labelJa ?? presetId}`,
+        workspace: "audio",
+        summary: targetLabel,
+        snapshot: buildHistorySnapshot({
+          studioMode: "audio",
+          audioChains: updatedSession.audioChainsByTarget,
+          activeAudioTargetId: targetId,
+        }),
+      });
+    },
+    [
+      activeAudioTarget.id,
+      activeAudioTarget.label,
+      activeProjectId,
+      buildHistorySnapshot,
+      historyStore,
+    ],
+  );
+
+  const handleToggleMasteringAbCompare = useCallback(() => {
+    fairlightStudioActions.toggleMasteringAbCompare(activeProjectId, activeAudioTarget.id);
+  }, [activeAudioTarget.id, activeProjectId]);
+
+  const handleAutoLoudnessNormalize = useCallback(
+    (measurement: LoudnessAnalysisResult) => {
+      const targetId = activeAudioTarget.id;
+      const targetLabel = activeAudioTarget.label;
+      const { session: updatedSession, plan } = fairlightStudioActions.applyAutoLoudnessNormalize(
+        activeProjectId,
+        {
+          targetId,
+          integratedLufs: measurement.integratedLufs,
+          truePeakDbtp: measurement.truePeakDbtp,
+        },
+      );
+      if (targetId === "master") {
+        setMixerMasterVolumeDb(updatedSession.mixerState.buses.master.gainDb);
+      } else {
+        const matchedTrack = updatedSession.mixerState.tracks.find((t) => t.id === targetId);
+        if (matchedTrack) {
+          setMixerTrackVolumeDb(matchedTrack.id, matchedTrack.gainDb);
+        }
+      }
+      historyStore.pushEntry({
+        label: `自動ラウドネス正規化 (${plan.gainDb >= 0 ? "+" : ""}${plan.gainDb.toFixed(1)} dB)`,
+        workspace: "audio",
+        summary: `${targetLabel} · 目標 ${updatedSession.masteringStandardId}`,
+        snapshot: buildHistorySnapshot({
+          studioMode: "audio",
+          audioChains: updatedSession.audioChainsByTarget,
+          activeAudioTargetId: targetId,
+        }),
+      });
+    },
+    [
+      activeAudioTarget.id,
+      activeAudioTarget.label,
+      activeProjectId,
+      buildHistorySnapshot,
+      historyStore,
+    ],
   );
 
   const handleApplyProjectSettings = useCallback(
@@ -1271,7 +1362,7 @@ export function App({
       if (!snap) return;
 
       if (snap.audioChains) {
-        setAudioChainsByTarget(snap.audioChains);
+        fairlightStudioActions.setAudioChainsByTarget(activeProjectId, snap.audioChains);
       }
       if (snap.activeAudioTargetId) {
         setSelectedAudioTargetId(snap.activeAudioTargetId);
@@ -1321,7 +1412,7 @@ export function App({
         }
       }
     },
-    [studio],
+    [activeProjectId, studio],
   );
 
   const handleUnifiedUndo = useCallback(() => {
@@ -1882,6 +1973,15 @@ export function App({
               mixerState={effectiveFairlightMixerState}
               onMixerStateChange={handleFairlightMixerStateChange}
               mixerTracks={effectiveFairlightMixerState.tracks}
+              loudnessStandardId={fairlightSession.masteringStandardId}
+              onLoudnessStandardChange={handleSelectLoudnessStandard}
+              activeMasteringPresetId={fairlightSession.activeMasteringPresetId}
+              onApplyMasteringPreset={handleApplyMasteringPreset}
+              masteringAbCompareMode={fairlightSession.masteringAbCompare.mode}
+              onToggleMasteringAbCompare={handleToggleMasteringAbCompare}
+              onAutoLoudnessNormalize={handleAutoLoudnessNormalize}
+              lastNormalizeDeltaDb={fairlightSession.lastNormalizeDeltaDb}
+              lastNormalizeCeilingLimited={fairlightSession.lastNormalizeCeilingLimited}
               isPlaying={studio.isPlaying}
               onAddAudioTrack={(kind) => void studio.addTrack(kind ?? "audio_ambient")}
               compact={isCompact}
