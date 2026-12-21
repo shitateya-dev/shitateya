@@ -65,8 +65,13 @@ impl<'a> ProjectFlows<'a> {
     }
 
     pub fn open_project_from_path(&self, path: &str) -> Result<ProjectSnapshot, ProjectError> {
+        if path.trim().is_empty() {
+            return Err(ProjectError::InvalidSpec(
+                "Project file path must not be empty".to_string(),
+            ));
+        }
         let document = self.repository.load_document_from_path(path)?;
-        document.canvas.validate()?;
+        document.validate()?;
         let history = ProjectHistory::new(document);
         let snapshot = snapshot_from(&history);
         self.repository.save_history(history)?;
@@ -78,7 +83,13 @@ impl<'a> ProjectFlows<'a> {
         project_id: &str,
         path: &str,
     ) -> Result<ProjectSnapshot, ProjectError> {
+        if path.trim().is_empty() {
+            return Err(ProjectError::InvalidSpec(
+                "Project save path must not be empty".to_string(),
+            ));
+        }
         let history = self.repository.load_history(project_id)?;
+        history.current().validate()?;
         self.repository
             .save_document_to_path(history.current(), path)?;
         Ok(snapshot_from(&history))
@@ -102,19 +113,19 @@ impl<'a> ProjectFlows<'a> {
         kind: LayerKind,
         source_path: Option<String>,
     ) -> Result<ProjectSnapshot, ProjectError> {
-        let layer = Layer {
-            id: self.id_gen.next_id("layer"),
-            name,
-            kind,
-            visible: true,
-            opacity: 1.0,
-            blend_mode: BlendMode::Normal,
-            source_path,
-            adjustment: ColorAdjustment::default(),
-            locked: false,
-        };
-        layer.validate()?;
         self.mutate_project(project_id, |doc| {
+            let layer = Layer {
+                id: self.next_unique_layer_id(doc, "layer"),
+                name,
+                kind,
+                visible: true,
+                opacity: 1.0,
+                blend_mode: BlendMode::Normal,
+                source_path,
+                adjustment: ColorAdjustment::default(),
+                locked: false,
+            };
+            layer.validate()?;
             doc.layers.push(layer);
             Ok(())
         })
@@ -125,12 +136,17 @@ impl<'a> ProjectFlows<'a> {
         project_id: &str,
         psd_path: &str,
     ) -> Result<ProjectSnapshot, ProjectError> {
-        let imported_layers = self.psd_importer.import_layers(psd_path)?;
+        let mut imported_layers = self.psd_importer.import_layers(psd_path)?;
         for layer in &imported_layers {
             layer.validate()?;
         }
         self.mutate_project(project_id, |doc| {
-            doc.layers.extend(imported_layers);
+            for layer in &mut imported_layers {
+                if doc.layers.iter().any(|existing| existing.id == layer.id) {
+                    layer.id = self.next_unique_layer_id(doc, "psd_layer");
+                }
+                doc.layers.push(layer.clone());
+            }
             Ok(())
         })
     }
@@ -217,6 +233,15 @@ impl<'a> ProjectFlows<'a> {
         let snapshot = snapshot_from(&history);
         self.repository.save_history(history)?;
         Ok(snapshot)
+    }
+
+    fn next_unique_layer_id(&self, doc: &ProjectDocument, prefix: &str) -> String {
+        loop {
+            let candidate = self.id_gen.next_id(prefix);
+            if !doc.layers.iter().any(|layer| layer.id == candidate) {
+                return candidate;
+            }
+        }
     }
 
     fn mutate_project<F>(
