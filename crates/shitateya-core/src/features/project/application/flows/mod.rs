@@ -2,9 +2,10 @@ use crate::features::project::application::ports::{
     ClockPort, IdGeneratorPort, MediaProbePort, ProjectRepositoryPort, PsdImporterPort,
 };
 use crate::features::project::domain::{
-    normalize_project_save_path, BlendMode, CanvasSpec, ColorAdjustment, CropRect, Layer,
-    LayerEffectEntry, LayerKind, LayerTransform, MediaAsset, ProjectDocument, ProjectError,
-    ProjectHistory, ShapeLayerSpec, TextLayerSpec, WorkspaceMode,
+    normalize_project_save_path, BlendMode, CanvasSelection, CanvasSpec, ColorAdjustment,
+    ColorWheelsSpec, CropRect, Layer, LayerBrushStroke, LayerEffectEntry, LayerKind,
+    LayerTransform, MediaAsset, ProjectDocument, ProjectError, ProjectHistory, ProjectToneCurve,
+    ShapeLayerSpec, TextLayerSpec, WorkspaceMode,
 };
 
 #[derive(Debug, Clone)]
@@ -447,6 +448,60 @@ impl<'a> ProjectFlows<'a> {
             doc.crop = crop;
             Ok(())
         })
+    }
+
+    pub fn set_tone_curve(
+        &self,
+        project_id: &str,
+        tone_curve: ProjectToneCurve,
+    ) -> Result<ProjectSnapshot, ProjectError> {
+        tone_curve.validate()?;
+        self.mutate_project(project_id, |doc| doc.set_tone_curve(tone_curve))
+    }
+
+    pub fn set_color_wheels(
+        &self,
+        project_id: &str,
+        color_wheels: ColorWheelsSpec,
+    ) -> Result<ProjectSnapshot, ProjectError> {
+        color_wheels.validate()?;
+        self.mutate_project(project_id, |doc| doc.set_color_wheels(color_wheels))
+    }
+
+    pub fn set_selection(
+        &self,
+        project_id: &str,
+        selection: CanvasSelection,
+    ) -> Result<ProjectSnapshot, ProjectError> {
+        selection.validate()?;
+        self.mutate_project(project_id, |doc| doc.set_selection(selection))
+    }
+
+    pub fn clear_selection(&self, project_id: &str) -> Result<ProjectSnapshot, ProjectError> {
+        self.mutate_project(project_id, |doc| {
+            doc.clear_selection();
+            Ok(())
+        })
+    }
+
+    pub fn append_layer_brush_stroke(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+        stroke: LayerBrushStroke,
+    ) -> Result<ProjectSnapshot, ProjectError> {
+        stroke.validate()?;
+        self.mutate_project(project_id, |doc| {
+            doc.append_layer_brush_stroke(layer_id, stroke)
+        })
+    }
+
+    pub fn clear_layer_brush_strokes(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+    ) -> Result<ProjectSnapshot, ProjectError> {
+        self.mutate_project(project_id, |doc| doc.clear_layer_brush_strokes(layer_id))
     }
 
     pub fn undo(&self, project_id: &str) -> Result<ProjectSnapshot, ProjectError> {
