@@ -211,6 +211,8 @@ fn build_20_layer_1080x1920_project(app: &ShitateyaApp) -> (String, String) {
                     } else {
                         0.0
                     },
+                    width_px: None,
+                    height_px: None,
                 },
                 "gui",
             )
@@ -506,6 +508,8 @@ fn scenario_layer_mutation_invalidates_eyedropper_cache_immediately_without_stal
                 stroke_hex: Some("#ffffff".to_string()),
                 stroke_width: 6.0,
                 corner_radius: 28.0,
+                width_px: None,
+                height_px: None,
             },
             "gui",
         )
@@ -604,6 +608,8 @@ fn scenario_layer_mutation_invalidates_eyedropper_cache_immediately_without_stal
                 stroke_hex: None,
                 stroke_width: 0.0,
                 corner_radius: 0.0,
+                width_px: None,
+                height_px: None,
             }),
         })],
         master_adjustment: RenderAdjustment::default(),
@@ -628,6 +634,8 @@ fn scenario_layer_mutation_invalidates_eyedropper_cache_immediately_without_stal
             stroke_hex: None,
             stroke_width: 0.0,
             corner_radius: 0.0,
+            width_px: None,
+            height_px: None,
         }),
     });
     let direct_blue = flows

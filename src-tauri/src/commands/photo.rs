@@ -250,10 +250,12 @@ pub fn add_shape_layer(
     state: State<'_, AppState>,
     input: AddShapeLayerInput,
 ) -> Result<ProjectSnapshotDto, AppError> {
-    let snapshot = state.core.add_shape_layer(
+    let snapshot = state.core.add_shape_layer_at(
         &input.project_id,
         input.name,
         from_shape_spec_dto(input.spec),
+        input.x,
+        input.y,
         "gui",
     )?;
     Ok(to_project_snapshot_dto(snapshot))
@@ -309,6 +311,10 @@ pub fn update_shape_layer(
         stroke_hex,
         stroke_width: input.stroke_width,
         corner_radius: input.corner_radius,
+        width_px: input.width_px,
+        height_px: input.height_px,
+        x: input.x,
+        y: input.y,
     };
     let snapshot =
         state
@@ -1020,6 +1026,8 @@ fn from_shape_spec_dto(dto: ShapeLayerSpecDto) -> ShapeLayerSpec {
         stroke_hex: dto.stroke_hex,
         stroke_width: dto.stroke_width,
         corner_radius: dto.corner_radius,
+        width_px: dto.width_px,
+        height_px: dto.height_px,
     }
 }
 
@@ -1030,6 +1038,8 @@ fn to_shape_spec_dto(spec: ShapeLayerSpec) -> ShapeLayerSpecDto {
         stroke_hex: spec.stroke_hex,
         stroke_width: spec.stroke_width,
         corner_radius: spec.corner_radius,
+        width_px: spec.width_px,
+        height_px: spec.height_px,
     }
 }
 

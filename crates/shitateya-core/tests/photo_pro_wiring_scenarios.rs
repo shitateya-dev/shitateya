@@ -183,6 +183,8 @@ fn photo_pro_wiring_composite_histogram_duplicate_lock_and_undo_scenario() {
                 stroke_hex: Some("#ffffff".to_string()),
                 stroke_width: 3.0,
                 corner_radius: 16.0,
+                width_px: None,
+                height_px: None,
             },
             "gui",
         )

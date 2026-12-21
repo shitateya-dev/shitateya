@@ -181,6 +181,12 @@ pub enum ShapeKind {
     Line,
 }
 
+/// Default ratio of canvas width/height used when a shape layer omits explicit pixel dimensions.
+pub const DEFAULT_SHAPE_BOX_RATIO: f64 = 0.36;
+
+/// Maximum allowed explicit pixel dimension for a shape layer.
+pub const MAX_SHAPE_DIMENSION_PX: u32 = 16_384;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShapeLayerSpec {
     #[serde(default)]
@@ -193,6 +199,10 @@ pub struct ShapeLayerSpec {
     pub stroke_width: f64,
     #[serde(default)]
     pub corner_radius: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_px: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_px: Option<u32>,
 }
 
 impl Default for ShapeLayerSpec {
@@ -203,11 +213,36 @@ impl Default for ShapeLayerSpec {
             stroke_hex: None,
             stroke_width: 0.0,
             corner_radius: 0.0,
+            width_px: None,
+            height_px: None,
         }
     }
 }
 
 impl ShapeLayerSpec {
+    /// Returns the shape's base width in document pixels before layer scaling.
+    pub fn effective_width(&self, canvas_width: u32) -> f64 {
+        self.width_px.map_or_else(
+            || f64::from(canvas_width) * DEFAULT_SHAPE_BOX_RATIO,
+            f64::from,
+        )
+    }
+
+    /// Returns the shape's base height in document pixels before layer scaling.
+    pub fn effective_height(&self, canvas_height: u32) -> f64 {
+        if let Some(h) = self.height_px {
+            return f64::from(h);
+        }
+        if self.kind == ShapeKind::Line {
+            return if self.stroke_width > 0.0 {
+                self.stroke_width
+            } else {
+                2.0
+            };
+        }
+        f64::from(canvas_height) * DEFAULT_SHAPE_BOX_RATIO
+    }
+
     pub fn validate(&self) -> Result<(), ProjectError> {
         if self.fill_hex.is_none() && self.stroke_hex.is_none() {
             return Err(ProjectError::InvalidSpec(
@@ -230,6 +265,20 @@ impl ShapeLayerSpec {
                 "Shape layer corner_radius must be finite and within [0.0, 4096.0]".to_string(),
             ));
         }
+        if let Some(width_px) = self.width_px {
+            if width_px == 0 || width_px > MAX_SHAPE_DIMENSION_PX {
+                return Err(ProjectError::InvalidSpec(format!(
+                    "Shape layer width_px must be within [1, {MAX_SHAPE_DIMENSION_PX}] (got {width_px})"
+                )));
+            }
+        }
+        if let Some(height_px) = self.height_px {
+            if height_px == 0 || height_px > MAX_SHAPE_DIMENSION_PX {
+                return Err(ProjectError::InvalidSpec(format!(
+                    "Shape layer height_px must be within [1, {MAX_SHAPE_DIMENSION_PX}] (got {height_px})"
+                )));
+            }
+        }
         Ok(())
     }
 }
@@ -245,6 +294,14 @@ pub struct ShapeLayerPatch {
     pub stroke_hex: Option<Option<String>>,
     pub stroke_width: Option<f64>,
     pub corner_radius: Option<f64>,
+    #[serde(default)]
+    pub width_px: Option<u32>,
+    #[serde(default)]
+    pub height_px: Option<u32>,
+    #[serde(default)]
+    pub x: Option<f64>,
+    #[serde(default)]
+    pub y: Option<f64>,
 }
 
 impl ShapeLayerPatch {
@@ -266,6 +323,12 @@ impl ShapeLayerPatch {
         }
         if let Some(corner_radius) = self.corner_radius {
             next.corner_radius = corner_radius;
+        }
+        if let Some(width_px) = self.width_px {
+            next.width_px = Some(width_px);
+        }
+        if let Some(height_px) = self.height_px {
+            next.height_px = Some(height_px);
         }
         next.validate()?;
         Ok(next)

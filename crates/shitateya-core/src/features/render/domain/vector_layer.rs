@@ -81,6 +81,10 @@ pub struct ShapeRenderSpec {
     pub stroke_width: f64,
     #[serde(default)]
     pub corner_radius: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_px: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_px: Option<u32>,
 }
 
 impl VectorLayerSpec {
@@ -114,6 +118,13 @@ impl VectorLayerSpec {
                     return Err(RenderError::InvalidRequest(
                         "Shape stroke_width and corner_radius must be finite and non-negative"
                             .to_string(),
+                    ));
+                }
+                let dims_valid = shape.width_px.is_none_or(|w| (1..=16_384).contains(&w))
+                    && shape.height_px.is_none_or(|h| (1..=16_384).contains(&h));
+                if !dims_valid {
+                    return Err(RenderError::InvalidRequest(
+                        "Shape width_px and height_px must be within [1, 16384]".to_string(),
                     ));
                 }
             }
@@ -442,25 +453,60 @@ struct ShapeGeometry {
     half: (f32, f32),
     corner_radius: f32,
     line_half_width: f32,
+    /// When true, line capsule endpoints are inset by `line_half_width` so the rendered
+    /// bounding box (including rounded endcaps) matches the exact requested pixel dimensions.
+    exact_line_bounds: bool,
+    /// When true, a line taller than wide (`height_px > width_px`) is oriented vertically.
+    line_vertical: bool,
 }
 
 impl ShapeGeometry {
     fn new(spec: &ShapeRenderSpec, (layout_w, layout_h): (u32, u32)) -> Self {
         let half = (
-            layout_w as f32 * SHAPE_BOX_RATIO * 0.5,
-            layout_h as f32 * SHAPE_BOX_RATIO * 0.5,
+            spec.width_px
+                .map_or(layout_w as f32 * SHAPE_BOX_RATIO * 0.5, |w| w as f32 * 0.5),
+            spec.height_px
+                .map_or(layout_h as f32 * SHAPE_BOX_RATIO * 0.5, |h| h as f32 * 0.5),
         );
-        let line_width = if spec.stroke_width > 0.0 {
-            spec.stroke_width as f32
-        } else {
-            DEFAULT_LINE_WIDTH
-        };
+        let (line_half_width, exact_line_bounds, line_vertical) =
+            if spec.kind == ShapeKindSpec::Line {
+                match (spec.width_px, spec.height_px) {
+                    (Some(w), Some(h)) if h > w => (w as f32 * 0.5, true, true),
+                    (Some(w), Some(h)) => ((h as f32 * 0.5).min(w as f32 * 0.5), true, false),
+                    (Some(w), None) => {
+                        let lw = if spec.stroke_width > 0.0 {
+                            spec.stroke_width as f32
+                        } else {
+                            DEFAULT_LINE_WIDTH
+                        };
+                        ((lw * 0.5).min(w as f32 * 0.5), true, false)
+                    }
+                    (None, Some(h)) => (h as f32 * 0.5, false, false),
+                    (None, None) => {
+                        let lw = if spec.stroke_width > 0.0 {
+                            spec.stroke_width as f32
+                        } else {
+                            DEFAULT_LINE_WIDTH
+                        };
+                        (lw * 0.5, false, false)
+                    }
+                }
+            } else {
+                let lw = if spec.stroke_width > 0.0 {
+                    spec.stroke_width as f32
+                } else {
+                    DEFAULT_LINE_WIDTH
+                };
+                (lw * 0.5, false, false)
+            };
         Self {
             kind: spec.kind,
             center: (layout_w as f32 * 0.5, layout_h as f32 * 0.5),
             half,
             corner_radius: (spec.corner_radius as f32).min(half.0.min(half.1)),
-            line_half_width: line_width * 0.5,
+            line_half_width,
+            exact_line_bounds,
+            line_vertical,
         }
     }
 
@@ -489,8 +535,19 @@ impl ShapeGeometry {
             ShapeKindSpec::RoundedRect => rounded_box_distance(px, py, hw, hh, self.corner_radius),
             ShapeKindSpec::Ellipse => ellipse_distance(px, py, hw, hh),
             ShapeKindSpec::Line => {
-                let along = px.clamp(-hw, hw);
-                ((px - along).powi(2) + py * py).sqrt() - self.line_half_width
+                if self.line_vertical {
+                    let span = (hh - self.line_half_width).max(0.0);
+                    let along = py.clamp(-span, span);
+                    (px * px + (py - along).powi(2)).sqrt() - self.line_half_width
+                } else {
+                    let span = if self.exact_line_bounds {
+                        (hw - self.line_half_width).max(0.0)
+                    } else {
+                        hw
+                    };
+                    let along = px.clamp(-span, span);
+                    ((px - along).powi(2) + py * py).sqrt() - self.line_half_width
+                }
             }
         }
     }

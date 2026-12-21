@@ -185,6 +185,12 @@ pub struct ShapeLayerSpecDto {
     pub stroke_hex: Option<String>,
     pub stroke_width: f64,
     pub corner_radius: f64,
+    #[serde(default)]
+    #[specta(optional)]
+    pub width_px: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub height_px: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -482,6 +488,12 @@ pub struct AddShapeLayerInput {
     pub project_id: String,
     pub name: String,
     pub spec: ShapeLayerSpecDto,
+    #[serde(default)]
+    #[specta(optional)]
+    pub x: Option<f64>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub y: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -544,6 +556,18 @@ pub struct UpdateShapeLayerInput {
     #[serde(default)]
     #[specta(optional)]
     pub corner_radius: Option<f64>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub width_px: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub height_px: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub x: Option<f64>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub y: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

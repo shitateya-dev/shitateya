@@ -204,7 +204,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "add_shape_layer",
-            "Add a non-destructive vector shape layer (rectangle, ellipse, rounded_rect, line) with fill, stroke, and corner radius",
+            "Add a non-destructive vector shape layer (rectangle, ellipse, rounded_rect, line) with fill, stroke, corner radius, and optional exact pixel dimensions (width_px, height_px) and top-left placement (x, y)",
             json!({
                 "type": "object",
                 "required": ["project_path", "name"],
@@ -215,7 +215,11 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "fill_hex": { "type": "string" },
                     "stroke_hex": { "type": "string" },
                     "stroke_width": { "type": "number", "default": 0.0 },
-                    "corner_radius": { "type": "number", "default": 0.0 }
+                    "corner_radius": { "type": "number", "default": 0.0 },
+                    "width_px": { "type": "integer", "minimum": 1, "maximum": 16384, "description": "Exact shape width in pixels (1..=16384); defaults to 36% of canvas width when omitted" },
+                    "height_px": { "type": "integer", "minimum": 1, "maximum": 16384, "description": "Exact shape height in pixels (1..=16384); defaults to 36% of canvas height when omitted" },
+                    "x": { "type": "number", "description": "Top-left X coordinate on the canvas in pixels; centered horizontally when omitted" },
+                    "y": { "type": "number", "description": "Top-left Y coordinate on the canvas in pixels; centered vertically when omitted" }
                 }
             }),
         ),
@@ -241,7 +245,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "update_shape_layer",
-            "Update an existing Photo vector shape layer's kind, fill_hex, stroke_hex, stroke_width, or corner_radius in place while preserving its transform, opacity, blend mode, and effects",
+            "Update an existing Photo vector shape layer's kind, fill_hex, stroke_hex, stroke_width, corner_radius, exact pixel dimensions (width_px, height_px), or top-left position (x, y) in place while preserving its remaining transform, opacity, blend mode, and effects",
             json!({
                 "type": "object",
                 "required": ["project_path", "layer_id"],
@@ -252,7 +256,11 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "fill_hex": { "type": "string", "description": "#RRGGBB/#RRGGBBAA fill color, or null to clear" },
                     "stroke_hex": { "type": "string", "description": "#RRGGBB/#RRGGBBAA stroke color, or null to clear" },
                     "stroke_width": { "type": "number" },
-                    "corner_radius": { "type": "number" }
+                    "corner_radius": { "type": "number" },
+                    "width_px": { "type": "integer", "minimum": 1, "maximum": 16384, "description": "Exact shape width in pixels (1..=16384)" },
+                    "height_px": { "type": "integer", "minimum": 1, "maximum": 16384, "description": "Exact shape height in pixels (1..=16384)" },
+                    "x": { "type": "number", "description": "Top-left X coordinate on the canvas in pixels" },
+                    "y": { "type": "number", "description": "Top-left Y coordinate on the canvas in pixels" }
                 }
             }),
         ),

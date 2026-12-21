@@ -405,6 +405,8 @@ fn creator_finishes_vertical_thumbnail_with_real_text_and_shapes() {
             stroke_hex: Some("#ffffff".to_string()),
             stroke_width: 6.0 * S,
             corner_radius: 40.0 * S,
+            width_px: None,
+            height_px: None,
         },
     );
     studio.transform(&band, moved(0.0, 560.0 * S, 2.6, 0.6, 0.0));
@@ -422,6 +424,8 @@ fn creator_finishes_vertical_thumbnail_with_real_text_and_shapes() {
             stroke_hex: Some("#ffffff".to_string()),
             stroke_width: 8.0 * S,
             corner_radius: 0.0,
+            width_px: None,
+            height_px: None,
         },
     );
     studio.transform(&ellipse, moved(0.0, -640.0 * S, 1.0, 1.0, 0.0));
@@ -433,6 +437,8 @@ fn creator_finishes_vertical_thumbnail_with_real_text_and_shapes() {
             stroke_hex: Some("#ffd54f".to_string()),
             stroke_width: 12.0 * S,
             corner_radius: 0.0,
+            width_px: None,
+            height_px: None,
         },
     );
     studio.transform(&divider, moved(0.0, 300.0 * S, 2.4, 1.0, 0.0));

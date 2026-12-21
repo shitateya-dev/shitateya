@@ -226,18 +226,43 @@ function drawShapeLayerSpec(
   docWidth: number,
 ): void {
   const scaleRatio = w / Math.max(1, docWidth);
-  const boxW = w * 0.36;
-  const boxH = h * 0.36;
+  const boxW =
+    spec.widthPx !== undefined && spec.widthPx !== null && spec.widthPx > 0
+      ? spec.widthPx * scaleRatio
+      : w * 0.36;
+  const boxH =
+    spec.heightPx !== undefined && spec.heightPx !== null && spec.heightPx > 0
+      ? spec.heightPx * scaleRatio
+      : h * 0.36;
   const x = (w - boxW) / 2;
   const y = (h - boxH) / 2;
   const strokeW = Math.max(1, (spec.strokeWidth ?? 2) * scaleRatio);
 
   if (spec.kind === "line") {
+    const hasExactWidth = spec.widthPx !== undefined && spec.widthPx !== null && spec.widthPx > 0;
+    const hasExactHeight =
+      spec.heightPx !== undefined && spec.heightPx !== null && spec.heightPx > 0;
+    const isVertical = hasExactWidth && hasExactHeight && boxH > boxW;
+    const lineThickness = isVertical
+      ? boxW
+      : hasExactHeight
+        ? Math.min(boxH, boxW)
+        : Math.max(2, strokeW * 1.5);
+    const capInset = hasExactWidth || hasExactHeight ? lineThickness * 0.5 : 0;
     ctx.beginPath();
-    ctx.moveTo(x, y + boxH * 0.5);
-    ctx.lineTo(x + boxW, y + boxH * 0.5);
+    if (isVertical) {
+      const y0 = y + Math.min(capInset, boxH * 0.5);
+      const y1 = y + boxH - Math.min(capInset, boxH * 0.5);
+      ctx.moveTo(x + boxW * 0.5, y0);
+      ctx.lineTo(x + boxW * 0.5, y1);
+    } else {
+      const x0 = x + Math.min(capInset, boxW * 0.5);
+      const x1 = x + boxW - Math.min(capInset, boxW * 0.5);
+      ctx.moveTo(x0, y + boxH * 0.5);
+      ctx.lineTo(x1, y + boxH * 0.5);
+    }
     ctx.strokeStyle = spec.strokeHex || spec.fillHex || "#e6e8ec";
-    ctx.lineWidth = Math.max(2, strokeW * 1.5);
+    ctx.lineWidth = Math.max(1, lineThickness);
     ctx.lineCap = "round";
     ctx.stroke();
     return;

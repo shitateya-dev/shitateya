@@ -800,10 +800,18 @@ export function resolveShapeEditorStateFromLayer(
   const spec = options?.shapeSpecOverride ?? layer.shapeSpec;
   const transform = options?.transformOverride ?? layer.transform;
 
+  const baseWidth =
+    spec?.widthPx !== undefined && spec?.widthPx !== null && spec.widthPx > 0
+      ? spec.widthPx
+      : baseExtent.width;
+  const baseHeight =
+    spec?.heightPx !== undefined && spec?.heightPx !== null && spec.heightPx > 0
+      ? spec.heightPx
+      : baseExtent.height;
   const scaleX = transform?.scaleX ?? 1;
   const scaleY = transform?.scaleY ?? 1;
-  const width = Math.max(MIN_SHAPE_SIZE_PX, Math.round(baseExtent.width * scaleX));
-  const height = Math.max(MIN_SHAPE_SIZE_PX, Math.round(baseExtent.height * scaleY));
+  const width = Math.max(MIN_SHAPE_SIZE_PX, Math.round(baseWidth * scaleX));
+  const height = Math.max(MIN_SHAPE_SIZE_PX, Math.round(baseHeight * scaleY));
   const centerX = safeCanvas.width / 2 + (transform?.offsetX ?? 0);
   const centerY = safeCanvas.height / 2 + (transform?.offsetY ?? 0);
   const x = Math.round(centerX - width / 2);
@@ -841,7 +849,6 @@ export function buildShapeLayerUpdatePatch(
   clampOptions?: ClampShapeRectOptions,
 ): ShapeLayerUpdatePatch {
   const safeCanvas = normalizeCanvasSize(canvas);
-  const baseExtent = estimateShapeBaseExtent(safeCanvas);
   const currentTransform = existingTransform ?? layer.transform;
   const current = resolveShapeEditorStateFromLayer(layer, safeCanvas, {
     transformOverride: currentTransform,
@@ -862,6 +869,8 @@ export function buildShapeLayerUpdatePatch(
     strokeHex: normalized.strokeEnabled ? normalized.strokeHex : null,
     strokeWidth: normalized.strokeEnabled ? normalized.strokeWidth : 0,
     cornerRadius: normalized.kind === "rounded_rect" ? normalized.cornerRadius : 0,
+    widthPx: normalized.width,
+    heightPx: normalized.height,
   };
 
   const geometry: ShapeRectGeometry = {
@@ -875,14 +884,12 @@ export function buildShapeLayerUpdatePatch(
   const centerY = geometry.y + geometry.height / 2;
   const offsetX = roundToPrecision(centerX - safeCanvas.width / 2, 2);
   const offsetY = roundToPrecision(centerY - safeCanvas.height / 2, 2);
-  const scaleX = roundToPrecision(Math.max(0.005, geometry.width / baseExtent.width), 6);
-  const scaleY = roundToPrecision(Math.max(0.005, geometry.height / baseExtent.height), 6);
 
   const transform: LayerTransformDto = {
     offsetX,
     offsetY,
-    scaleX,
-    scaleY,
+    scaleX: 1,
+    scaleY: 1,
     rotationDeg: currentTransform?.rotationDeg ?? 0,
     flipX: Boolean(currentTransform?.flipX),
     flipY: Boolean(currentTransform?.flipY),

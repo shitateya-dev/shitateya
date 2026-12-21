@@ -696,9 +696,11 @@ impl ShitateyaMcpExecutor<'_> {
                 &[
                     "corner_radius",
                     "fill_hex",
+                    "height_px",
                     "kind",
                     "stroke_hex",
                     "stroke_width",
+                    "width_px",
                 ],
             )?;
         }
@@ -716,18 +718,29 @@ impl ShitateyaMcpExecutor<'_> {
         } else {
             Some("#ffffff".to_string())
         };
+        let width_px = opt_u32(spec_map, "width_px")?;
+        let height_px = opt_u32(spec_map, "height_px")?;
+        let x = opt_f64(args, "x")?;
+        let y = opt_f64(args, "y")?;
         let spec = ShapeLayerSpec {
             kind,
             fill_hex,
             stroke_hex,
             stroke_width: opt_f64(spec_map, "stroke_width")?.unwrap_or(0.0),
             corner_radius: opt_f64(spec_map, "corner_radius")?.unwrap_or(0.0),
+            width_px,
+            height_px,
         };
         let project_id = self.ensure_loaded(project_path)?;
         let updated = self
             .app
-            .add_shape_layer(&project_id, name, spec, &self.source)
-            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+            .add_shape_layer_at(&project_id, name, spec, x, y, &self.source)
+            .map_err(|err| match err {
+                CoreError::Project(ProjectError::InvalidSpec(msg)) => {
+                    AgentBridgeError::InvalidRequest(msg)
+                }
+                other => self.map_core_error(&project_id, other),
+            })?;
         let added_layer_id = updated
             .document
             .layers
@@ -922,6 +935,10 @@ impl ShitateyaMcpExecutor<'_> {
             stroke_hex,
             stroke_width: opt_f64(args, "stroke_width")?,
             corner_radius: opt_f64(args, "corner_radius")?,
+            width_px: opt_u32(args, "width_px")?,
+            height_px: opt_u32(args, "height_px")?,
+            x: opt_f64(args, "x")?,
+            y: opt_f64(args, "y")?,
         };
         let project_id = self.ensure_loaded(project_path)?;
         self.app

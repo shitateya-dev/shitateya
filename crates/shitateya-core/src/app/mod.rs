@@ -501,9 +501,21 @@ impl ShitateyaApp {
         spec: ShapeLayerSpec,
         source: &str,
     ) -> Result<ProjectSnapshot, CoreError> {
+        self.add_shape_layer_at(project_id, name, spec, None, None, source)
+    }
+
+    pub fn add_shape_layer_at(
+        &self,
+        project_id: &str,
+        name: String,
+        spec: ShapeLayerSpec,
+        x: Option<f64>,
+        y: Option<f64>,
+        source: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
         let snapshot = self
             .project_flows()
-            .add_shape_layer(project_id, name, spec)?;
+            .add_shape_layer_at(project_id, name, spec, x, y)?;
         self.finish_project_edit(project_id, snapshot, source, "Shape layer added")
     }
 
@@ -1999,6 +2011,8 @@ fn to_vector_layer_spec(
             stroke_hex: shape.stroke_hex.clone(),
             stroke_width: shape.stroke_width,
             corner_radius: shape.corner_radius,
+            width_px: shape.width_px,
+            height_px: shape.height_px,
         })
     })
 }
