@@ -41,9 +41,9 @@ pub use smooth_zoom::{
     smooth_zoom_frame_count, SmoothZoomMapping,
 };
 pub use subtitles::{
-    build_subtitle_overlay_svg, export_cues_to_srt, format_srt_timestamp, import_cues_from_srt,
-    subtitle_scale, SubtitleAnimation, SubtitleCue, SubtitleMotion, SubtitleMotionPlan,
-    SubtitlePosition, SubtitleShift, SubtitleStyle,
+    build_subtitle_overlay_svg, build_subtitle_overlay_svg_with_font, export_cues_to_srt,
+    format_srt_timestamp, import_cues_from_srt, subtitle_scale, SubtitleAnimation, SubtitleCue,
+    SubtitleMotion, SubtitleMotionPlan, SubtitlePosition, SubtitleShift, SubtitleStyle,
 };
 pub use transitions::{
     angled_wipe_mask_alpha, dip_to_color_channel, ffmpeg_angled_wipe_alpha_expr,

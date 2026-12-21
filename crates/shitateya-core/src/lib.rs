@@ -4,3 +4,4 @@
 pub mod app;
 pub mod features;
 pub mod media_binaries;
+pub mod shared;
