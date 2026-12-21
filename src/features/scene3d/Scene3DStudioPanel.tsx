@@ -53,6 +53,7 @@ import {
   runScene3DFramePngExportWorkflow,
   runScene3DMeshInspectWorkflow,
 } from "../audio/audio3dIpcBridge";
+import { getRecoveryState } from "../recovery/recoveryStore";
 import { computeFitCameraForObjects } from "./scene3dMath";
 import {
   CAMERA_MOTION_DURATION_OPTIONS,
@@ -82,6 +83,49 @@ const SCENE3D_EXPORT_RESOLUTIONS = [
 ] as const;
 
 type Scene3DExportResolutionId = (typeof SCENE3D_EXPORT_RESOLUTIONS)[number]["id"];
+
+export interface Scene3DShortcutKeyboardEventLike {
+  key: string;
+  code: string;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  repeat?: boolean;
+  defaultPrevented?: boolean;
+  target: EventTarget | null;
+  preventDefault(): void;
+}
+
+function isEditable3DShortcutTarget(target: EventTarget | null): boolean {
+  if (typeof HTMLElement === "undefined" || !(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+}
+
+export function handleScene3DStudioKeyDown(event: Scene3DShortcutKeyboardEventLike): boolean {
+  if (event.defaultPrevented) return false;
+  if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false;
+  if (isEditable3DShortcutTarget(event.target)) return false;
+
+  const recovery = getRecoveryState();
+  if (recovery.pendingGuard || recovery.shortcutsModalOpen) return false;
+
+  if (event.code === "Space" || event.key === " ") {
+    if (event.repeat) return false;
+    event.preventDefault();
+    scene3dActions.togglePlaying();
+    return true;
+  }
+
+  if (event.key.toLowerCase() === "r") {
+    event.preventDefault();
+    scene3dActions.resetCamera();
+    return true;
+  }
+
+  return false;
+}
 
 export interface Scene3DStudioPanelProps {
   /** 背景写真/動画フレーム URL（指定時は透過合成の背景プレビューとして描画可能） */
@@ -387,6 +431,16 @@ export function Scene3DStudioPanel({
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
   }, [scene.isPlaying]);
+
+  // 3D スタジオ専用キーボードショートカット（Space: 再生/停止、R: カメラ視点リセット）
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      handleScene3DStudioKeyDown(event);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   // 3D Canvas 2D リアルタイム描画
   useEffect(() => {

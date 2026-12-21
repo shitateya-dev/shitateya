@@ -303,6 +303,27 @@ export function formatCssCubicBezier(curve: CubicBezierCurve): string {
   return `cubic-bezier(${curve.x1.toFixed(2)}, ${curve.y1.toFixed(2)}, ${curve.x2.toFixed(2)}, ${curve.y2.toFixed(2)})`;
 }
 
+const HUMAN_BEZIER_DESCRIPTIONS: Record<NamedBezierCurveId, string> = {
+  linear: "一定速度（リニア）",
+  ease_in: "ゆっくり加速（イーズイン）",
+  ease_out: "なめらか減速（イーズアウト）",
+  ease_in_out: "なめらか加速・減速",
+  overshoot_pop: "弾み付き（オーバーシュート）",
+  whip_snap: "中央で急加速（ホイップ）",
+};
+
+export function formatHumanReadableBezierSummary(curve: CubicBezierCurve): string {
+  const matchedId = detectNamedBezierId(curve);
+  const hasOvershoot = curve.y1 > 1 || curve.y2 > 1 || curve.y1 < 0 || curve.y2 < 0;
+  const label =
+    matchedId === "custom"
+      ? hasOvershoot
+        ? "カスタム弾み補間"
+        : "なめらか加速・減速"
+      : HUMAN_BEZIER_DESCRIPTIONS[matchedId];
+  return `${label} (P1: ${curve.x1.toFixed(2)}, ${curve.y1.toFixed(2)} / P2: ${curve.x2.toFixed(2)}, ${curve.y2.toFixed(2)})`;
+}
+
 export function createBezierSvgLayout(
   curve: CubicBezierCurve,
   width = 240,

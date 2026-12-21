@@ -15,7 +15,7 @@ import {
   curvePointToSvg,
   detectNamedBezierId,
   evaluateCubicBezier,
-  formatCssCubicBezier,
+  formatHumanReadableBezierSummary,
   getNamedBezierCurve,
   MAX_BEZIER_X,
   MAX_BEZIER_Y,
@@ -92,6 +92,7 @@ export function BezierCurveEditor({
   const previewY = evaluateCubicBezier(curve, previewPhase);
   const previewDotSvg = curvePointToSvg(previewPhase, previewY, layout);
   const trackDotPercent = Math.max(0, Math.min(100, previewY * 100));
+  const curveSummaryLabel = useMemo(() => formatHumanReadableBezierSummary(curve), [curve]);
 
   const pointerToCurveCoords = (clientX: number, clientY: number): { x: number; y: number } => {
     const svg = svgRef.current;
@@ -175,10 +176,14 @@ export function BezierCurveEditor({
 
   return (
     <div data-testid="bezier-curve-editor" className="space-y-2">
-      {/* Header Row: CSS Signature + Preview Toggle + Reset */}
+      {/* Header Row: Human-Readable Easing Summary + Preview Toggle + Reset */}
       <div className="flex items-center justify-between gap-1.5">
-        <span className="font-timecode truncate text-[10px] text-[var(--text-secondary)]">
-          {formatCssCubicBezier(curve)}
+        <span
+          data-testid="bezier-human-summary"
+          title={curveSummaryLabel}
+          className="truncate text-[10px] text-[var(--text-secondary)] tabular-nums"
+        >
+          {curveSummaryLabel}
         </span>
         <div className="flex shrink-0 items-center gap-1">
           <button
@@ -213,7 +218,7 @@ export function BezierCurveEditor({
           ref={svgRef}
           viewBox={`0 0 ${layout.width} ${layout.height}`}
           role="img"
-          aria-label={`3次ベジェ曲線エディタ ${formatCssCubicBezier(curve)}`}
+          aria-label={`3次ベジェ曲線エディタ ${curveSummaryLabel}`}
           onPointerMove={handleSvgPointerMove}
           onPointerUp={handleSvgPointerUp}
           className="block h-[176px] w-full touch-none select-none"
@@ -325,7 +330,7 @@ export function BezierCurveEditor({
             role="slider"
             tabIndex={disabled ? -1 : 0}
             data-bezier-handle="p1"
-            aria-label={`制御点 P1 (x1=${curve.x1.toFixed(2)}, y1=${curve.y1.toFixed(2)})`}
+            aria-label={`制御点 P1 (X: ${curve.x1.toFixed(2)}, Y: ${curve.y1.toFixed(2)})`}
             aria-valuemin={MIN_BEZIER_X}
             aria-valuemax={MAX_BEZIER_X}
             aria-valuenow={curve.x1}
@@ -347,7 +352,7 @@ export function BezierCurveEditor({
             role="slider"
             tabIndex={disabled ? -1 : 0}
             data-bezier-handle="p2"
-            aria-label={`制御点 P2 (x2=${curve.x2.toFixed(2)}, y2=${curve.y2.toFixed(2)})`}
+            aria-label={`制御点 P2 (X: ${curve.x2.toFixed(2)}, Y: ${curve.y2.toFixed(2)})`}
             aria-valuemin={MIN_BEZIER_X}
             aria-valuemax={MAX_BEZIER_X}
             aria-valuenow={curve.x2}
@@ -371,7 +376,7 @@ export function BezierCurveEditor({
         <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)] tabular-nums">
           <span>進捗プレビュー</span>
           <span>
-            t={previewPhase.toFixed(2)} → y={previewY.toFixed(2)}
+            時間 {Math.round(previewPhase * 100)}% → 変化 {Math.round(previewY * 100)}%
           </span>
         </div>
         <div className="relative h-3 overflow-hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
