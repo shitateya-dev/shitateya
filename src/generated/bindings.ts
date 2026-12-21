@@ -32,14 +32,31 @@ export const commands = {
 	reorderLayers: (input: ReorderLayersInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("reorder_layers", { input }, options),
 	applyMasterAdjustment: (input: ApplyAdjustmentInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("apply_master_adjustment", { input }, options),
 	applyCrop: (input: ApplyCropInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("apply_crop", { input }, options),
+	setToneCurve: (input: SetToneCurveInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("set_tone_curve", { input }, options),
+	setColorWheels: (input: SetColorWheelsInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("set_color_wheels", { input }, options),
+	setSelection: (input: SetSelectionInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("set_selection", { input }, options),
+	clearSelection: (input: ClearSelectionInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("clear_selection", { input }, options),
+	appendLayerBrushStroke: (input: AppendLayerBrushStrokeInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("append_layer_brush_stroke", { input }, options),
+	clearLayerBrushStrokes: (input: ClearLayerBrushStrokesInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("clear_layer_brush_strokes", { input }, options),
+	samplePhotoPixel: (input: SamplePhotoPixelInput, options?: InvokeOptions) => __TAURI_INVOKE<SampledPixelDto>("sample_photo_pixel", { input }, options),
 	undoProject: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("undo_project", { projectId }, options),
 	redoProject: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("redo_project", { projectId }, options),
 	getPreviewMeta: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<PreviewMetaDto>("get_preview_meta", { projectId }, options),
 	getPhotoHistogram: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<PhotoHistogramDto>("get_photo_histogram", { projectId }, options),
 	exportImage: (input: ExportImageInput, options?: InvokeOptions) => __TAURI_INVOKE<ExportImageResultDto>("export_image", { input }, options),
+	listPresets: (options?: InvokeOptions) => __TAURI_INVOKE<CreativePresetDto_Serialize[]>("list_presets", undefined, options),
+	searchPresets: (input: SearchPresetsInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CreativePresetDto_Serialize[]>("search_presets", { input }, options),
+	tunePreset: (input: TunePresetInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CreativePresetDto_Serialize>("tune_preset", { input }, options),
+	saveCustomMacro: (input: SaveCustomMacroInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CreativePresetDto_Serialize>("save_custom_macro", { input }, options),
+	duplicatePreset: (input: DuplicatePresetInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CreativePresetDto_Serialize>("duplicate_preset", { input }, options),
+	deletePreset: (input: DeletePresetInput, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_preset", { input }, options),
+	exportPresetJson: (input: ExportPresetJsonInput, options?: InvokeOptions) => __TAURI_INVOKE<string>("export_preset_json", { input }, options),
+	importPresetJson: (input: ImportPresetJsonInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CreativePresetDto_Serialize>("import_preset_json", { input }, options),
 	getTimeline: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("get_timeline", { projectId }, options),
 	addTimelineTrack: (input: AddTrackInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("add_timeline_track", { input }, options),
 	setTrackState: (input: SetTrackStateInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_track_state", { input }, options),
+	setTrackAudioMix: (input: SetTrackAudioMixInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_track_audio_mix", { input }, options),
+	setClipAudioMix: (input: SetClipAudioMixInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_audio_mix", { input }, options),
 	addTimelineClip: (input: AddClipInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("add_timeline_clip", { input }, options),
 	appendMediaClips: (input: AppendMediaClipsInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("append_media_clips", { input }, options),
 	moveTimelineClip: (input: MoveTimelineClipInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("move_timeline_clip", { input }, options),
@@ -207,6 +224,12 @@ export type AppInfoDto = {
 	workspaces: string[],
 };
 
+export type AppendLayerBrushStrokeInput = {
+	projectId: string,
+	layerId: string,
+	stroke: LayerBrushStrokeDto,
+};
+
 export type AppendMediaClipItemDto = AppendMediaClipItemDto_Serialize | AppendMediaClipItemDto_Deserialize;
 
 export type AppendMediaClipItemDto_Deserialize = {
@@ -264,11 +287,37 @@ export type AudioMixPresetDto = "full_mix" | "music_only" | "voice_only";
 
 export type BlendModeDto = "normal" | "multiply" | "screen" | "overlay" | "darken" | "lighten";
 
+export type BrushPointDto = {
+	x: number | null,
+	y: number | null,
+};
+
+export type BrushStrokeModeDto = "paint" | "mask_hide" | "mask_reveal";
+
+export type CanvasSelectionDto = {
+	shape: SelectionShapeDto,
+	x: number | null,
+	y: number | null,
+	width: number | null,
+	height: number | null,
+	featherPx: number | null,
+	inverted: boolean,
+};
+
 export type CanvasSpecDto = {
 	width: number,
 	height: number,
 	fps: number,
 	backgroundHex: string,
+};
+
+export type ClearLayerBrushStrokesInput = {
+	projectId: string,
+	layerId: string,
+};
+
+export type ClearSelectionInput = {
+	projectId: string,
 };
 
 export type ClipColorAdjustmentDto = {
@@ -307,9 +356,60 @@ export type ColorAdjustmentDto = {
 	vignette: number | null,
 };
 
+export type ColorWheelOffsetDto = {
+	r: number | null,
+	g: number | null,
+	b: number | null,
+	luma: number | null,
+};
+
+export type ColorWheelsSpecDto = {
+	lift: ColorWheelOffsetDto,
+	gamma: ColorWheelOffsetDto,
+	gain: ColorWheelOffsetDto,
+};
+
 export type CreateProjectInput = {
 	name: string,
 	canvas: CanvasSpecDto,
+};
+
+export type CreativePresetDto = CreativePresetDto_Serialize | CreativePresetDto_Deserialize;
+
+export type CreativePresetDto_Deserialize = {
+	id: string,
+	name: string,
+	category: PresetCategoryDto,
+	isBuiltin: boolean,
+	tags: string[],
+	description: string,
+	durationMs?: number | null,
+	curve: CubicBezierCurveDto,
+	parameters: { [key in string]: PresetParamValueDto_Deserialize },
+	keyframes: PresetKeyframeTemplateDto_Deserialize[],
+	effects: PresetEffectTemplateDto_Deserialize[],
+	colorGrade?: PresetColorTemplateDto | null,
+	cropMask?: PresetMaskTemplateDto_Deserialize | null,
+	subtitleStyle?: PresetSubtitleTemplateDto | null,
+	sourcePresetIds: string[],
+};
+
+export type CreativePresetDto_Serialize = {
+	id: string,
+	name: string,
+	category: PresetCategoryDto,
+	isBuiltin: boolean,
+	tags: string[],
+	description: string,
+	durationMs: number | null,
+	curve: CubicBezierCurveDto,
+	parameters: { [key in string]: PresetParamValueDto_Serialize },
+	keyframes: PresetKeyframeTemplateDto_Serialize[],
+	effects: PresetEffectTemplateDto_Serialize[],
+	colorGrade: PresetColorTemplateDto | null,
+	cropMask: PresetMaskTemplateDto_Serialize | null,
+	subtitleStyle: PresetSubtitleTemplateDto | null,
+	sourcePresetIds: string[],
 };
 
 export type CropRectDto = {
@@ -318,6 +418,56 @@ export type CropRectDto = {
 	width: number,
 	height: number,
 	rotationDeg: number | null,
+};
+
+export type CubicBezierCurveDto = {
+	x1: number | null,
+	y1: number | null,
+	x2: number | null,
+	y2: number | null,
+};
+
+export type CurveControlPointDto = {
+	x: number | null,
+	y: number | null,
+};
+
+export type CustomMacroInputDto = CustomMacroInputDto_Serialize | CustomMacroInputDto_Deserialize;
+
+export type CustomMacroInputDto_Deserialize = {
+	id: string,
+	name: string,
+	description?: string,
+	category?: PresetCategoryDto | null,
+	tags?: string[],
+	durationMs?: number | null,
+	curve?: CubicBezierCurveDto | null,
+	parameters?: { [key in string]: PresetParamValueDto_Deserialize },
+	keyframes?: PresetKeyframeTemplateDto_Deserialize[],
+	effects?: PresetEffectTemplateDto_Deserialize[],
+	colorGrade?: PresetColorTemplateDto | null,
+	cropMask?: PresetMaskTemplateDto_Deserialize | null,
+	subtitleStyle?: PresetSubtitleTemplateDto | null,
+};
+
+export type CustomMacroInputDto_Serialize = {
+	id: string,
+	name: string,
+	description: string,
+	category?: PresetCategoryDto,
+	tags: string[],
+	durationMs?: number,
+	curve?: CubicBezierCurveDto,
+	parameters: { [key in string]: PresetParamValueDto_Serialize },
+	keyframes: PresetKeyframeTemplateDto_Serialize[],
+	effects: PresetEffectTemplateDto_Serialize[],
+	colorGrade?: PresetColorTemplateDto,
+	cropMask?: PresetMaskTemplateDto_Serialize,
+	subtitleStyle?: PresetSubtitleTemplateDto,
+};
+
+export type DeletePresetInput = {
+	id: string,
 };
 
 export type DuckingRuleDto = {
@@ -333,6 +483,20 @@ export type DuckingRuleDto = {
 export type DuplicateLayerInput = {
 	projectId: string,
 	layerId: string,
+};
+
+export type DuplicatePresetInput = DuplicatePresetInput_Serialize | DuplicatePresetInput_Deserialize;
+
+export type DuplicatePresetInput_Deserialize = {
+	sourceId: string,
+	newId: string,
+	newName?: string | null,
+};
+
+export type DuplicatePresetInput_Serialize = {
+	sourceId: string,
+	newId: string,
+	newName?: string,
 };
 
 export type EasingKindDto = "linear" | "ease_in" | "ease_out" | "ease_in_out";
@@ -373,6 +537,10 @@ export type ExportImageResultDto = {
 	byteSize: number,
 };
 
+export type ExportPresetJsonInput = {
+	id: string,
+};
+
 export type ExportSubtitlesSrtInput = ExportSubtitlesSrtInput_Serialize | ExportSubtitlesSrtInput_Deserialize;
 
 export type ExportSubtitlesSrtInput_Deserialize = {
@@ -405,6 +573,20 @@ export type ExportVideoResultDto = {
 
 export type ImageExportFormatDto = "png" | "jpeg" | "webp";
 
+export type ImportPresetJsonInput = ImportPresetJsonInput_Serialize | ImportPresetJsonInput_Deserialize;
+
+export type ImportPresetJsonInput_Deserialize = {
+	rawJson: string,
+	overrideId?: string | null,
+	overwrite?: boolean | null,
+};
+
+export type ImportPresetJsonInput_Serialize = {
+	rawJson: string,
+	overrideId?: string,
+	overwrite?: boolean,
+};
+
 export type ImportPsdInput = {
 	projectId: string,
 	psdPath: string,
@@ -427,6 +609,16 @@ export type KeyframeSpecDto = {
 	easing: EasingKindDto,
 };
 
+export type LayerBrushStrokeDto = {
+	id: string,
+	mode: BrushStrokeModeDto,
+	colorHex: string,
+	radiusPx: number | null,
+	hardness: number | null,
+	opacity: number | null,
+	points: BrushPointDto[],
+};
+
 export type LayerDto = LayerDto_Serialize | LayerDto_Deserialize;
 
 export type LayerDto_Deserialize = {
@@ -443,6 +635,7 @@ export type LayerDto_Deserialize = {
 	effects?: LayerEffectEntryDto[] | null,
 	textSpec?: TextLayerSpecDto_Deserialize | null,
 	shapeSpec?: ShapeLayerSpecDto_Deserialize | null,
+	brushStrokes?: LayerBrushStrokeDto[] | null,
 };
 
 export type LayerDto_Serialize = {
@@ -459,6 +652,7 @@ export type LayerDto_Serialize = {
 	effects?: LayerEffectEntryDto[],
 	textSpec?: TextLayerSpecDto_Serialize,
 	shapeSpec?: ShapeLayerSpecDto_Serialize,
+	brushStrokes?: LayerBrushStrokeDto[],
 };
 
 export type LayerEffectEntryDto = {
@@ -539,6 +733,144 @@ export type PhotoHistogramDto = {
 	pixelCount: number | null,
 };
 
+export type PresetCategoryDto = "transition" | "animation" | "effect" | "color_grade" | "crop_mask" | "subtitle_style" | "audio_mix" | "macro";
+
+export type PresetColorTemplateDto = {
+	exposure: number | null,
+	contrast: number | null,
+	highlights: number | null,
+	shadows: number | null,
+	saturation: number | null,
+	temperature: number | null,
+	tint: number | null,
+};
+
+export type PresetEffectTemplateDto = PresetEffectTemplateDto_Serialize | PresetEffectTemplateDto_Deserialize;
+
+export type PresetEffectTemplateDto_Deserialize = {
+	kind: string,
+	enabled: boolean,
+	intensity: number | null,
+	colorHex?: string | null,
+	secondary?: number | null,
+	params?: { [key in string]: PresetParamValueDto_Deserialize },
+};
+
+export type PresetEffectTemplateDto_Serialize = {
+	kind: string,
+	enabled: boolean,
+	intensity: number | null,
+	colorHex?: string,
+	secondary?: number | null,
+	params: { [key in string]: PresetParamValueDto_Serialize },
+};
+
+export type PresetKeyframeTemplateDto = PresetKeyframeTemplateDto_Serialize | PresetKeyframeTemplateDto_Deserialize;
+
+export type PresetKeyframeTemplateDto_Deserialize = {
+	property: string,
+	normalizedTime: number | null,
+	value: number | null,
+	curve?: CubicBezierCurveDto | null,
+};
+
+export type PresetKeyframeTemplateDto_Serialize = {
+	property: string,
+	normalizedTime: number | null,
+	value: number | null,
+	curve?: CubicBezierCurveDto,
+};
+
+export type PresetMaskShapeDto = "rectangle" | "rounded_rect" | "circle" | "ellipse" | "linear_gradient_fade";
+
+export type PresetMaskTemplateDto = PresetMaskTemplateDto_Serialize | PresetMaskTemplateDto_Deserialize;
+
+export type PresetMaskTemplateDto_Deserialize = {
+	shape: PresetMaskShapeDto,
+	aspectRatio?: string | null,
+	x: number | null,
+	y: number | null,
+	width: number | null,
+	height: number | null,
+	cornerRadius: number | null,
+	feather: number | null,
+	gradientAngleDeg: number | null,
+	invert: boolean,
+	fitCover: boolean,
+};
+
+export type PresetMaskTemplateDto_Serialize = {
+	shape: PresetMaskShapeDto,
+	aspectRatio?: string,
+	x: number | null,
+	y: number | null,
+	width: number | null,
+	height: number | null,
+	cornerRadius: number | null,
+	feather: number | null,
+	gradientAngleDeg: number | null,
+	invert: boolean,
+	fitCover: boolean,
+};
+
+export type PresetParamValueDto = PresetParamValueDto_Serialize | PresetParamValueDto_Deserialize;
+
+export type PresetParamValueDto_Deserialize = { kind: "number"; value: number | null } | { kind: "range"; value: number | null; min: number | null; max: number | null; step?: number | null; unit?: string | null } | { kind: "color_hex"; value: string } | { kind: "text"; value: string } | { kind: "bool"; value: boolean };
+
+export type PresetParamValueDto_Serialize = { kind: "number"; value: number | null } | { kind: "range"; value: number | null; min: number | null; max: number | null; step?: number | null; unit?: string } | { kind: "color_hex"; value: string } | { kind: "text"; value: string } | { kind: "bool"; value: boolean };
+
+export type PresetSubtitleTemplateDto = {
+	fontFamily: string,
+	fontSize: number,
+	fontWeight: number,
+	colorHex: string,
+	outlineColorHex: string,
+	outlineWidth: number | null,
+	backgroundHex: string,
+	backgroundOpacity: number | null,
+	position: string,
+	offsetX: number | null,
+	offsetY: number | null,
+	letterSpacing: number | null,
+	animation: string,
+};
+
+export type PresetTuningOverridesDto = PresetTuningOverridesDto_Serialize | PresetTuningOverridesDto_Deserialize;
+
+export type PresetTuningOverridesDto_Deserialize = {
+	newId?: string | null,
+	newName?: string | null,
+	newDescription?: string | null,
+	newCategory?: PresetCategoryDto | null,
+	extraTags?: string[] | null,
+	durationMs?: number | null,
+	curve?: CubicBezierCurveDto | null,
+	parameterOverrides?: { [key in string]: PresetParamValueDto_Deserialize } | null,
+	keyframesOverride?: PresetKeyframeTemplateDto_Deserialize[] | null,
+	effectsOverride?: PresetEffectTemplateDto_Deserialize[] | null,
+	appendEffects?: PresetEffectTemplateDto_Deserialize[] | null,
+	colorGradeOverride?: PresetColorTemplateDto | null,
+	cropMaskOverride?: PresetMaskTemplateDto_Deserialize | null,
+	subtitleStyleOverride?: PresetSubtitleTemplateDto | null,
+};
+
+export type PresetTuningOverridesDto_Serialize = {
+	newId?: string,
+	newName?: string,
+	newDescription?: string,
+	newCategory?: PresetCategoryDto,
+	extraTags?: string[],
+	durationMs?: number,
+	curve?: CubicBezierCurveDto,
+	parameterOverrides?: { [key in string]: PresetParamValueDto_Serialize },
+	keyframesOverride?: PresetKeyframeTemplateDto_Serialize[],
+	effectsOverride?: PresetEffectTemplateDto_Serialize[],
+	appendEffects?: PresetEffectTemplateDto_Serialize[],
+	colorGradeOverride?: PresetColorTemplateDto,
+	cropMaskOverride?: PresetMaskTemplateDto_Serialize,
+	subtitleStyleOverride?: PresetSubtitleTemplateDto,
+};
+
 export type PreviewMetaDto = {
 	projectId: string,
 	revision: number,
@@ -561,6 +893,9 @@ export type ProjectSnapshotDto_Deserialize = {
 	canvas: CanvasSpecDto,
 	crop?: CropRectDto | null,
 	masterAdjustment: ColorAdjustmentDto,
+	toneCurve?: ProjectToneCurveDto | null,
+	colorWheels?: ColorWheelsSpecDto | null,
+	selection?: CanvasSelectionDto | null,
 	layers: LayerDto_Deserialize[],
 	mediaPool: MediaAssetDto_Deserialize[],
 	activeWorkspace: WorkspaceModeDto,
@@ -579,12 +914,22 @@ export type ProjectSnapshotDto_Serialize = {
 	canvas: CanvasSpecDto,
 	crop: CropRectDto | null,
 	masterAdjustment: ColorAdjustmentDto,
+	toneCurve?: ProjectToneCurveDto,
+	colorWheels?: ColorWheelsSpecDto,
+	selection?: CanvasSelectionDto,
 	layers: LayerDto_Serialize[],
 	mediaPool: MediaAssetDto_Serialize[],
 	activeWorkspace: WorkspaceModeDto,
 	canUndo: boolean,
 	canRedo: boolean,
 	previewUri: string,
+};
+
+export type ProjectToneCurveDto = {
+	rgb: CurveControlPointDto[],
+	red: CurveControlPointDto[],
+	green: CurveControlPointDto[],
+	blue: CurveControlPointDto[],
 };
 
 export type RemoveClipEffectInput = {
@@ -654,14 +999,75 @@ export type ReorderLayersInput = {
 	orderedLayerIds: string[],
 };
 
+export type SamplePhotoPixelInput = {
+	projectId: string,
+	x: number,
+	y: number,
+};
+
+export type SampledPixelDto = {
+	x: number,
+	y: number,
+	r: number,
+	g: number,
+	b: number,
+	a: number,
+	hex: string,
+};
+
+export type SaveCustomMacroInput = SaveCustomMacroInput_Serialize | SaveCustomMacroInput_Deserialize;
+
+export type SaveCustomMacroInput_Deserialize = {
+	macroInput: CustomMacroInputDto_Deserialize,
+	basePresetIds?: string[],
+};
+
+export type SaveCustomMacroInput_Serialize = {
+	macroInput: CustomMacroInputDto_Serialize,
+	basePresetIds: string[],
+};
+
 export type SaveProjectInput = {
 	projectId: string,
 	path: string,
 };
 
+export type SearchPresetsInput = SearchPresetsInput_Serialize | SearchPresetsInput_Deserialize;
+
+export type SearchPresetsInput_Deserialize = {
+	category?: PresetCategoryDto | null,
+	tag?: string | null,
+	text?: string | null,
+	builtinOnly?: boolean | null,
+	customOnly?: boolean | null,
+};
+
+export type SearchPresetsInput_Serialize = {
+	category?: PresetCategoryDto,
+	tag?: string,
+	text?: string,
+	builtinOnly?: boolean,
+	customOnly?: boolean,
+};
+
+export type SelectionShapeDto = "rectangle" | "ellipse";
+
 export type SetAudioMixPresetInput = {
 	projectId: string,
 	preset: AudioMixPresetDto,
+};
+
+export type SetClipAudioMixInput = {
+	projectId: string,
+	clipId: string,
+	audioGainDb: number | null,
+	fadeInMs: number,
+	fadeOutMs: number,
+};
+
+export type SetColorWheelsInput = {
+	projectId: string,
+	colorWheels: ColorWheelsSpecDto,
 };
 
 export type SetLayerLockedInput = {
@@ -674,6 +1080,23 @@ export type SetLayerTransformInput = {
 	projectId: string,
 	layerId: string,
 	transform: LayerTransformDto,
+};
+
+export type SetSelectionInput = {
+	projectId: string,
+	selection: CanvasSelectionDto,
+};
+
+export type SetToneCurveInput = {
+	projectId: string,
+	toneCurve: ProjectToneCurveDto,
+};
+
+export type SetTrackAudioMixInput = {
+	projectId: string,
+	trackId: string,
+	gainDb: number | null,
+	pan: number | null,
 };
 
 export type SetTrackStateInput = SetTrackStateInput_Serialize | SetTrackStateInput_Deserialize;
@@ -834,6 +1257,9 @@ export type TimelineClipDto_Deserialize = {
 	keyframes?: KeyframeSpecDto[],
 	effects?: EffectSpecDto_Deserialize[],
 	volumeDb: number | null,
+	audioGainDb?: number | null,
+	fadeInMs?: number | null,
+	fadeOutMs?: number | null,
 	muted: boolean,
 };
 
@@ -850,6 +1276,9 @@ export type TimelineClipDto_Serialize = {
 	keyframes: KeyframeSpecDto[],
 	effects: EffectSpecDto_Serialize[],
 	volumeDb: number | null,
+	audioGainDb?: number | null,
+	fadeInMs?: number | null,
+	fadeOutMs?: number | null,
 	muted: boolean,
 };
 
@@ -903,6 +1332,8 @@ export type TimelineTrackDto_Deserialize = {
 	solo: boolean,
 	visible: boolean,
 	volumeDb: number | null,
+	gainDb?: number | null,
+	pan?: number | null,
 	clips: TimelineClipDto_Deserialize[],
 	subtitleCues: SubtitleCueDto[],
 };
@@ -915,6 +1346,8 @@ export type TimelineTrackDto_Serialize = {
 	solo: boolean,
 	visible: boolean,
 	volumeDb: number | null,
+	gainDb?: number | null,
+	pan?: number | null,
 	clips: TimelineClipDto_Serialize[],
 	subtitleCues: SubtitleCueDto[],
 };
@@ -946,6 +1379,18 @@ export type TrimTimelineClipInput_Serialize = {
 	startMs: number | null,
 	durationMs: number | null,
 	sourceInMs: number | null,
+};
+
+export type TunePresetInput = TunePresetInput_Serialize | TunePresetInput_Deserialize;
+
+export type TunePresetInput_Deserialize = {
+	basePresetId: string,
+	overrides: PresetTuningOverridesDto_Deserialize,
+};
+
+export type TunePresetInput_Serialize = {
+	basePresetId: string,
+	overrides: PresetTuningOverridesDto_Serialize,
 };
 
 export type UpdateClipAdjustmentInput = {

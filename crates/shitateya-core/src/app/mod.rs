@@ -2,7 +2,9 @@
 //!
 //! This is the single module allowed to wire concrete feature adapters and
 //! translate bounded-context types across `project`, `render`, `timeline`,
-//! and `agent_bridge`.
+//! `presets`, and `agent_bridge`.
+
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -12,6 +14,12 @@ use crate::features::agent_bridge::application::flows::AgentBridgeFlows;
 use crate::features::agent_bridge::domain::{
     AgentBridgeError, AgentBridgeStatus, AgentSyncEvent, McpToolDescriptor,
 };
+use crate::features::presets::adapters::{InMemoryPresetStore, JsonFilePresetStore};
+use crate::features::presets::application::flows::{PresetLibraryFlows, PresetSearchQuery};
+use crate::features::presets::application::ports::PresetStorePort;
+use crate::features::presets::domain::{
+    CreativePreset, CustomMacroInput, PresetError, PresetTuningOverrides,
+};
 use crate::features::project::adapters::{
     HostMediaProbeAdapter, InMemoryProjectRepository, SequentialIdGenerator, SystemClock,
     WalkingSkeletonPsdImporter,
@@ -19,16 +27,18 @@ use crate::features::project::adapters::{
 use crate::features::project::application::flows::{LayerPatch, ProjectFlows, ProjectSnapshot};
 use crate::features::project::application::ports::{ClockPort, IdGeneratorPort};
 use crate::features::project::domain::{
-    BlendMode, CanvasSpec, ColorAdjustment, CropRect, LayerEffectEntry, LayerEffectKind, LayerKind,
-    LayerTransform, MediaAsset, MediaAssetKind, ProjectDocument, ProjectError, ShapeLayerSpec,
-    TextLayerSpec, WorkspaceMode,
+    BlendMode, BrushStrokeMode, CanvasSelection, CanvasSpec, ColorAdjustment, ColorWheelsSpec,
+    CropRect, LayerBrushStroke, LayerEffectEntry, LayerEffectKind, LayerKind, LayerTransform,
+    MediaAsset, MediaAssetKind, ProjectDocument, ProjectError, ProjectToneCurve,
+    SelectionShape as ProjectSelectionShape, ShapeLayerSpec, TextLayerSpec, WorkspaceMode,
 };
 use crate::features::render::adapters::WalkingSkeletonRenderer;
 use crate::features::render::application::flows::RenderFlows;
 use crate::features::render::domain::{
-    ImageExportFormat, ImageExportResult, LayerEffectSpec, LayerTransformSpec, ProLayerSpec,
-    ProRenderRequest, RenderAdjustment, RenderCropBounds, RenderError, RenderedPreview,
-    RgbHistogram,
+    build_channel_lut, BrushPoint, BrushStrokeSpec, BrushTarget, CurvePoint, ImageExportFormat,
+    ImageExportResult, LayerEffectSpec, LayerTransformSpec, ProLayerSpec, RenderAdjustment,
+    RenderCropBounds, RenderError, RenderedPreview, RetouchLayerSpec, RetouchRenderRequest,
+    RgbHistogram, SelectionShape as RenderSelectionShape, SelectionSpec, ToneCurveSpec,
 };
 use crate::features::timeline::adapters::{
     InMemoryTimelineRepository, RealTimelineFrameRenderer, WalkingSkeletonVideoExporter,
@@ -100,7 +110,35 @@ pub enum CoreError {
     #[error(transparent)]
     Timeline(#[from] TimelineError),
     #[error(transparent)]
+    Preset(#[from] PresetError),
+    #[error(transparent)]
     AgentBridge(#[from] AgentBridgeError),
+}
+
+fn default_preset_store_dir() -> PathBuf {
+    if let Ok(explicit) = std::env::var("SHITATEYA_PRESETS_DIR") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    if let Ok(xdg_data) = std::env::var("XDG_DATA_HOME") {
+        let trimmed = xdg_data.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("shitateya").join("presets");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed)
+                .join(".local")
+                .join("share")
+                .join("shitateya")
+                .join("presets");
+        }
+    }
+    std::env::temp_dir().join("shitateya").join("presets")
 }
 
 pub struct ShitateyaApp {
@@ -113,6 +151,7 @@ pub struct ShitateyaApp {
     timeline_repo: InMemoryTimelineRepository,
     video_exporter: WalkingSkeletonVideoExporter,
     frame_renderer: RealTimelineFrameRenderer,
+    preset_store: Box<dyn PresetStorePort>,
     sync_bus: InMemorySyncEventBus,
 }
 
@@ -124,6 +163,18 @@ impl Default for ShitateyaApp {
 
 impl ShitateyaApp {
     pub fn new() -> Self {
+        Self::with_preset_dir(default_preset_store_dir())
+    }
+
+    pub fn with_in_memory_presets() -> Self {
+        Self::with_preset_store(Box::new(InMemoryPresetStore::default()))
+    }
+
+    pub fn with_preset_dir(root_dir: impl Into<PathBuf>) -> Self {
+        Self::with_preset_store(Box::new(JsonFilePresetStore::new(root_dir)))
+    }
+
+    pub fn with_preset_store(preset_store: Box<dyn PresetStorePort>) -> Self {
         Self {
             project_repo: InMemoryProjectRepository::default(),
             psd_importer: WalkingSkeletonPsdImporter::default(),
@@ -134,6 +185,7 @@ impl ShitateyaApp {
             timeline_repo: InMemoryTimelineRepository::default(),
             video_exporter: WalkingSkeletonVideoExporter,
             frame_renderer: RealTimelineFrameRenderer,
+            preset_store,
             sync_bus: InMemorySyncEventBus::default(),
         }
     }
@@ -158,6 +210,10 @@ impl ShitateyaApp {
             &self.video_exporter,
             &self.frame_renderer,
         )
+    }
+
+    pub fn preset_flows(&self) -> PresetLibraryFlows<'_> {
+        PresetLibraryFlows::new(self.preset_store.as_ref())
     }
 
     pub fn agent_bridge_flows(&self) -> AgentBridgeFlows<'_> {
@@ -587,6 +643,110 @@ impl ShitateyaApp {
         Ok(snapshot)
     }
 
+    pub fn set_tone_curve(
+        &self,
+        project_id: &str,
+        tone_curve: ProjectToneCurve,
+        source: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        let snapshot = self
+            .project_flows()
+            .set_tone_curve(project_id, tone_curve)?;
+        self.record_sync(
+            project_id,
+            snapshot.document.revision,
+            source,
+            "Tone curve updated",
+        )?;
+        Ok(snapshot)
+    }
+
+    pub fn set_color_wheels(
+        &self,
+        project_id: &str,
+        color_wheels: ColorWheelsSpec,
+        source: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        let snapshot = self
+            .project_flows()
+            .set_color_wheels(project_id, color_wheels)?;
+        self.record_sync(
+            project_id,
+            snapshot.document.revision,
+            source,
+            "Color wheels updated",
+        )?;
+        Ok(snapshot)
+    }
+
+    pub fn set_selection(
+        &self,
+        project_id: &str,
+        selection: CanvasSelection,
+        source: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        let snapshot = self.project_flows().set_selection(project_id, selection)?;
+        self.record_sync(
+            project_id,
+            snapshot.document.revision,
+            source,
+            "Canvas selection updated",
+        )?;
+        Ok(snapshot)
+    }
+
+    pub fn clear_selection(
+        &self,
+        project_id: &str,
+        source: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        let snapshot = self.project_flows().clear_selection(project_id)?;
+        self.record_sync(
+            project_id,
+            snapshot.document.revision,
+            source,
+            "Canvas selection cleared",
+        )?;
+        Ok(snapshot)
+    }
+
+    pub fn append_layer_brush_stroke(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+        stroke: LayerBrushStroke,
+        source: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        let snapshot = self
+            .project_flows()
+            .append_layer_brush_stroke(project_id, layer_id, stroke)?;
+        self.record_sync(
+            project_id,
+            snapshot.document.revision,
+            source,
+            "Layer brush stroke appended",
+        )?;
+        Ok(snapshot)
+    }
+
+    pub fn clear_layer_brush_strokes(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+        source: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        let snapshot = self
+            .project_flows()
+            .clear_layer_brush_strokes(project_id, layer_id)?;
+        self.record_sync(
+            project_id,
+            snapshot.document.revision,
+            source,
+            "Layer brush strokes cleared",
+        )?;
+        Ok(snapshot)
+    }
+
     pub fn undo(&self, project_id: &str, source: &str) -> Result<ProjectSnapshot, CoreError> {
         let snapshot = self.project_flows().undo(project_id)?;
         self.record_sync(
@@ -611,8 +771,8 @@ impl ShitateyaApp {
 
     pub fn render_project_preview(&self, project_id: &str) -> Result<RenderedPreview, CoreError> {
         let snapshot = self.project_flows().get_project(project_id)?;
-        let request = to_pro_render_request(&snapshot.document);
-        let rendered = self.render_flows().render_pro_preview(&request)?;
+        let request = to_retouch_render_request(&snapshot.document);
+        let rendered = self.render_flows().render_retouch_preview(&request)?;
         Ok(rendered.preview)
     }
 
@@ -623,17 +783,28 @@ impl ShitateyaApp {
         format: ImageExportFormat,
     ) -> Result<ImageExportResult, CoreError> {
         let snapshot = self.project_flows().get_project(project_id)?;
-        let request = to_pro_render_request(&snapshot.document);
+        let request = to_retouch_render_request(&snapshot.document);
         let exported = self
             .render_flows()
-            .export_pro_image(&request, output_path, format)?;
+            .export_retouch_image(&request, output_path, format)?;
         Ok(exported.export)
     }
 
     pub fn get_photo_histogram(&self, project_id: &str) -> Result<RgbHistogram, CoreError> {
         let snapshot = self.project_flows().get_project(project_id)?;
-        let request = to_pro_render_request(&snapshot.document);
-        Ok(self.render_flows().analyze_pro_histogram(&request)?)
+        let request = to_retouch_render_request(&snapshot.document);
+        Ok(self.render_flows().analyze_retouch_histogram(&request)?)
+    }
+
+    pub fn sample_photo_pixel(
+        &self,
+        project_id: &str,
+        x: u32,
+        y: u32,
+    ) -> Result<[u8; 4], CoreError> {
+        let snapshot = self.project_flows().get_project(project_id)?;
+        let request = to_retouch_render_request(&snapshot.document);
+        Ok(self.render_flows().sample_retouch_pixel(&request, x, y)?)
     }
 
     pub fn get_timeline(&self, project_id: &str) -> Result<TimelineSequence, CoreError> {
@@ -666,6 +837,41 @@ impl ShitateyaApp {
             .timeline_flows()
             .set_track_state(project_id, track_id, patch)?;
         self.record_sync(project_id, seq.revision, source, "Track state updated")?;
+        Ok(seq)
+    }
+
+    pub fn set_track_audio_mix(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        gain_db: f64,
+        pan: f64,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self
+            .timeline_flows()
+            .set_track_audio_mix(project_id, track_id, gain_db, pan)?;
+        self.record_sync(project_id, seq.revision, source, "Track audio mix updated")?;
+        Ok(seq)
+    }
+
+    pub fn set_clip_audio_mix(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        audio_gain_db: f64,
+        fade_in_ms: u32,
+        fade_out_ms: u32,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self.timeline_flows().set_clip_audio_mix(
+            project_id,
+            clip_id,
+            audio_gain_db,
+            fade_in_ms,
+            fade_out_ms,
+        )?;
+        self.record_sync(project_id, seq.revision, source, "Clip audio mix updated")?;
         Ok(seq)
     }
 
@@ -1066,6 +1272,73 @@ impl ShitateyaApp {
         Ok(self.timeline_flows().export_video(project_id, spec)?)
     }
 
+    pub fn list_presets(&self) -> Result<Vec<CreativePreset>, CoreError> {
+        Ok(self.preset_flows().list_all()?)
+    }
+
+    pub fn search_presets(
+        &self,
+        query: &PresetSearchQuery,
+    ) -> Result<Vec<CreativePreset>, CoreError> {
+        Ok(self.preset_flows().search(query)?)
+    }
+
+    pub fn get_preset(&self, id: &str) -> Result<CreativePreset, CoreError> {
+        Ok(self.preset_flows().get_preset(id)?)
+    }
+
+    pub fn tune_preset(
+        &self,
+        base_preset_id: &str,
+        overrides: &PresetTuningOverrides,
+    ) -> Result<CreativePreset, CoreError> {
+        Ok(self.preset_flows().tune_preset(base_preset_id, overrides)?)
+    }
+
+    pub fn save_custom_macro(
+        &self,
+        input: CustomMacroInput,
+        base_preset_ids: &[String],
+    ) -> Result<CreativePreset, CoreError> {
+        Ok(self
+            .preset_flows()
+            .create_and_save_macro(input, base_preset_ids)?)
+    }
+
+    pub fn save_custom_preset(&self, preset: CreativePreset) -> Result<CreativePreset, CoreError> {
+        Ok(self.preset_flows().save_custom_preset(preset)?)
+    }
+
+    pub fn duplicate_preset(
+        &self,
+        source_id: &str,
+        new_id: String,
+        new_name: Option<String>,
+    ) -> Result<CreativePreset, CoreError> {
+        Ok(self
+            .preset_flows()
+            .duplicate_preset(source_id, new_id, new_name)?)
+    }
+
+    pub fn delete_preset(&self, id: &str) -> Result<(), CoreError> {
+        Ok(self.preset_flows().delete_preset(id)?)
+    }
+
+    pub fn export_preset_json(&self, id: &str) -> Result<String, CoreError> {
+        Ok(self.preset_flows().export_preset_json(id)?)
+    }
+
+    pub fn import_preset_json(
+        &self,
+        raw_json: &str,
+        override_id: Option<String>,
+        overwrite: bool,
+    ) -> Result<CreativePreset, CoreError> {
+        Ok(self
+            .preset_flows()
+            .import_preset_json(raw_json, override_id, overwrite)?)
+    }
+
     pub fn agent_bridge_status(&self) -> Result<AgentBridgeStatus, CoreError> {
         Ok(self.agent_bridge_flows().status()?)
     }
@@ -1097,8 +1370,11 @@ impl ShitateyaApp {
     }
 }
 
-fn to_pro_render_request(doc: &ProjectDocument) -> ProRenderRequest {
-    ProRenderRequest {
+fn to_retouch_render_request(doc: &ProjectDocument) -> RetouchRenderRequest {
+    let tone_curve = compose_document_tone_curve(&doc.tone_curve, &doc.color_wheels);
+    let selection = doc.selection.as_ref().map(to_selection_spec);
+
+    RetouchRenderRequest {
         project_id: doc.id.clone(),
         revision: doc.revision,
         width: doc.canvas.width,
@@ -1107,31 +1383,168 @@ fn to_pro_render_request(doc: &ProjectDocument) -> ProRenderRequest {
         layers: doc
             .layers
             .iter()
-            .map(|layer| ProLayerSpec {
-                id: layer.id.clone(),
-                visible: layer.visible,
-                opacity: layer.opacity,
-                blend_mode_key: blend_mode_key(layer.blend_mode).to_string(),
-                source_path: layer.source_path.clone(),
-                adjustment: to_render_adjustment(&layer.adjustment),
-                color_preset: None,
-                transform: to_render_transform(&layer.transform),
-                effects: layer
-                    .effects
+            .map(|layer| RetouchLayerSpec {
+                base: ProLayerSpec {
+                    id: layer.id.clone(),
+                    visible: layer.visible,
+                    opacity: layer.opacity,
+                    blend_mode_key: blend_mode_key(layer.blend_mode).to_string(),
+                    source_path: layer.source_path.clone(),
+                    adjustment: to_render_adjustment(&layer.adjustment),
+                    color_preset: None,
+                    transform: to_render_transform(&layer.transform),
+                    effects: layer
+                        .effects
+                        .iter()
+                        .filter(|entry| entry.enabled)
+                        .map(|entry| to_render_effect(&entry.effect))
+                        .collect(),
+                },
+                tone_curve: None,
+                brush_strokes: layer
+                    .brush_strokes
                     .iter()
-                    .filter(|entry| entry.enabled)
-                    .map(|entry| to_render_effect(&entry.effect))
+                    .map(to_brush_stroke_spec)
                     .collect(),
+                selection: None,
             })
             .collect(),
         master_adjustment: to_render_adjustment(&doc.master_adjustment),
         master_preset: None,
+        tone_curve,
+        selection,
         crop: doc.crop.as_ref().map(|crop| RenderCropBounds {
             x: crop.x,
             y: crop.y,
             width: crop.width,
             height: crop.height,
         }),
+    }
+}
+
+fn compose_document_tone_curve(
+    curve: &ProjectToneCurve,
+    wheels: &ColorWheelsSpec,
+) -> Option<ToneCurveSpec> {
+    if curve.is_identity() && wheels.is_neutral() {
+        return None;
+    }
+
+    let base_spec = to_tone_curve_spec(curve);
+    if wheels.is_neutral() {
+        return Some(base_spec);
+    }
+
+    let red = compose_channel_with_wheel(
+        &base_spec.red,
+        wheels.lift.r + wheels.lift.luma,
+        wheels.gamma.r + wheels.gamma.luma,
+        wheels.gain.r + wheels.gain.luma,
+    );
+    let green = compose_channel_with_wheel(
+        &base_spec.green,
+        wheels.lift.g + wheels.lift.luma,
+        wheels.gamma.g + wheels.gamma.luma,
+        wheels.gain.g + wheels.gain.luma,
+    );
+    let blue = compose_channel_with_wheel(
+        &base_spec.blue,
+        wheels.lift.b + wheels.lift.luma,
+        wheels.gamma.b + wheels.gamma.luma,
+        wheels.gain.b + wheels.gain.luma,
+    );
+
+    Some(ToneCurveSpec {
+        rgb: base_spec.rgb,
+        red,
+        green,
+        blue,
+    })
+}
+
+fn compose_channel_with_wheel(
+    base_points: &[CurvePoint],
+    lift: f64,
+    gamma: f64,
+    gain: f64,
+) -> Vec<CurvePoint> {
+    let lut = build_channel_lut(base_points).ok();
+    let sample_xs: [f32; 9] = [0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0];
+    let power = 2.0_f64.powf((-gamma * 0.75).clamp(-3.0, 3.0));
+    let gain_scale = (1.0 + gain * 0.5).max(0.05);
+
+    sample_xs
+        .iter()
+        .map(|&x| {
+            let base_y = lut.as_ref().map_or(f64::from(x), |table| {
+                let idx = ((x * 255.0).round() as usize).min(255);
+                f64::from(table[idx])
+            });
+            let lifted = base_y + lift * 0.25 * (1.0 - base_y);
+            let gained = (lifted * gain_scale).clamp(0.0, 1.0);
+            let out = gained.powf(power).clamp(0.0, 1.0);
+            CurvePoint::new(x, out as f32)
+        })
+        .collect()
+}
+
+fn to_tone_curve_spec(curve: &ProjectToneCurve) -> ToneCurveSpec {
+    ToneCurveSpec {
+        rgb: curve
+            .rgb
+            .iter()
+            .map(|pt| CurvePoint::new(pt.x as f32, pt.y as f32))
+            .collect(),
+        red: curve
+            .red
+            .iter()
+            .map(|pt| CurvePoint::new(pt.x as f32, pt.y as f32))
+            .collect(),
+        green: curve
+            .green
+            .iter()
+            .map(|pt| CurvePoint::new(pt.x as f32, pt.y as f32))
+            .collect(),
+        blue: curve
+            .blue
+            .iter()
+            .map(|pt| CurvePoint::new(pt.x as f32, pt.y as f32))
+            .collect(),
+    }
+}
+
+fn to_selection_spec(selection: &CanvasSelection) -> SelectionSpec {
+    SelectionSpec {
+        shape: match selection.shape {
+            ProjectSelectionShape::Rectangle => RenderSelectionShape::Rectangle,
+            ProjectSelectionShape::Ellipse => RenderSelectionShape::Ellipse,
+        },
+        x: selection.x as f32,
+        y: selection.y as f32,
+        width: selection.width as f32,
+        height: selection.height as f32,
+        feather_px: selection.feather_px as f32,
+        inverted: selection.inverted,
+    }
+}
+
+fn to_brush_stroke_spec(stroke: &LayerBrushStroke) -> BrushStrokeSpec {
+    BrushStrokeSpec {
+        target: match stroke.mode {
+            BrushStrokeMode::Paint => BrushTarget::Paint,
+            BrushStrokeMode::MaskHide => BrushTarget::MaskHide,
+            BrushStrokeMode::MaskReveal => BrushTarget::MaskReveal,
+        },
+        points: stroke
+            .points
+            .iter()
+            .map(|&(x, y)| BrushPoint::new(x as f32, y as f32))
+            .collect(),
+        radius_px: stroke.radius_px as f32,
+        hardness: stroke.hardness as f32,
+        opacity: stroke.opacity as f32,
+        color_hex: stroke.color_hex.clone(),
+        spacing: 0.25,
     }
 }
 

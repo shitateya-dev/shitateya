@@ -17,12 +17,12 @@ use crate::contracts::{
     ExportVideoInput, ExportVideoResultDto, ImportSubtitlesSrtInput, KeyframePropertyDto,
     KeyframeSpecDto, MoveTimelineClipInput, RemoveClipEffectInput, RemoveClipKeyframeInput,
     RemoveSubtitleCueInput, RemoveTimelineClipInput, RenderTimelineFrameInput,
-    SetAudioMixPresetInput, SetTrackStateInput, SetTransitionInput, SplitTimelineClipInput,
-    SplitTimelineClipResultDto, SubtitleAnimationDto, SubtitleCueDto, SubtitlePositionDto,
-    SubtitleStyleDto, TimelineClipDto, TimelineFrameMetaDto, TimelineSnapshotDto, TimelineTrackDto,
-    TrackKindDto, TransitionKindDto, TransitionSpecDto, TrimTimelineClipInput,
-    UpdateClipAdjustmentInput, UpdateClipTransformInput, UpsertClipKeyframeInput,
-    UpsertDuckingRuleInput, UpsertSubtitleCueInput,
+    SetAudioMixPresetInput, SetClipAudioMixInput, SetTrackAudioMixInput, SetTrackStateInput,
+    SetTransitionInput, SplitTimelineClipInput, SplitTimelineClipResultDto, SubtitleAnimationDto,
+    SubtitleCueDto, SubtitlePositionDto, SubtitleStyleDto, TimelineClipDto, TimelineFrameMetaDto,
+    TimelineSnapshotDto, TimelineTrackDto, TrackKindDto, TransitionKindDto, TransitionSpecDto,
+    TrimTimelineClipInput, UpdateClipAdjustmentInput, UpdateClipTransformInput,
+    UpsertClipKeyframeInput, UpsertDuckingRuleInput, UpsertSubtitleCueInput,
 };
 
 #[tauri::command]
@@ -66,6 +66,39 @@ pub fn set_track_state(
             visible: input.visible,
             volume_db: input.volume_db,
         },
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_track_audio_mix(
+    state: State<'_, AppState>,
+    input: SetTrackAudioMixInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.set_track_audio_mix(
+        &input.project_id,
+        &input.track_id,
+        input.gain_db,
+        input.pan,
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_clip_audio_mix(
+    state: State<'_, AppState>,
+    input: SetClipAudioMixInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.set_clip_audio_mix(
+        &input.project_id,
+        &input.clip_id,
+        input.audio_gain_db,
+        input.fade_in_ms,
+        input.fade_out_ms,
         "gui",
     )?;
     Ok(to_timeline_snapshot_dto(seq))
@@ -725,9 +758,9 @@ fn from_clip_dto(dto: TimelineClipDto) -> TimelineClip {
         keyframes: dto.keyframes.into_iter().map(from_keyframe_dto).collect(),
         effects: dto.effects.into_iter().map(from_effect_dto).collect(),
         volume_db: dto.volume_db,
-        audio_gain_db: 0.0,
-        fade_in_ms: 0,
-        fade_out_ms: 0,
+        audio_gain_db: dto.audio_gain_db.unwrap_or(0.0),
+        fade_in_ms: dto.fade_in_ms.unwrap_or(0),
+        fade_out_ms: dto.fade_out_ms.unwrap_or(0),
         muted: dto.muted,
     }
 }
@@ -746,6 +779,9 @@ fn to_clip_dto(clip: TimelineClip) -> TimelineClipDto {
         keyframes: clip.keyframes.into_iter().map(to_keyframe_dto).collect(),
         effects: clip.effects.into_iter().map(to_effect_dto).collect(),
         volume_db: clip.volume_db,
+        audio_gain_db: Some(clip.audio_gain_db),
+        fade_in_ms: Some(clip.fade_in_ms),
+        fade_out_ms: Some(clip.fade_out_ms),
         muted: clip.muted,
     }
 }
@@ -783,6 +819,8 @@ fn to_track_dto(track: TimelineTrack) -> TimelineTrackDto {
         solo: track.solo,
         visible: track.visible,
         volume_db: track.volume_db,
+        gain_db: Some(track.gain_db),
+        pan: Some(track.pan),
         clips: track.clips.into_iter().map(to_clip_dto).collect(),
         subtitle_cues: track
             .subtitle_cues

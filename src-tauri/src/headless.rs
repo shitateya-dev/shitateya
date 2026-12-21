@@ -1,7 +1,7 @@
 //! Headless entrypoints invoked from `main.rs` before Tauri/WebView initialization,
 //! plus shared `.sht` project-bundle persistence used by MCP, CLI, and GUI live sync.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
@@ -15,11 +15,22 @@ use shitateya_core::app::{
 };
 use shitateya_core::features::agent_bridge::application::flows::McpDispatchFlow;
 use shitateya_core::features::agent_bridge::application::ports::McpToolExecutorPort;
-use shitateya_core::features::agent_bridge::domain::{AgentBridgeError, FileFingerprint};
+use shitateya_core::features::agent_bridge::domain::{
+    build_editing_recipes, validate_batch_plan, AgentBridgeError, BatchOperationPlan,
+    EditingRecipeCategory, FileFingerprint,
+};
+use shitateya_core::features::presets::application::flows::PresetSearchQuery;
+use shitateya_core::features::presets::domain::{
+    CubicBezierCurve, CustomMacroInput, PresetCategory, PresetColorTemplate, PresetEffectTemplate,
+    PresetKeyframeTemplate, PresetMaskTemplate, PresetParamValue, PresetSubtitleTemplate,
+    PresetTuningOverrides,
+};
 use shitateya_core::features::project::application::flows::{LayerPatch, ProjectSnapshot};
 use shitateya_core::features::project::domain::{
-    BlendMode, CanvasSpec, ColorAdjustment, CropRect, LayerEffectEntry, LayerEffectKind, LayerKind,
-    LayerTransform, ShapeKind, ShapeLayerSpec, TextAlign, TextLayerSpec,
+    BlendMode, BrushStrokeMode, CanvasSelection, CanvasSpec, ColorAdjustment, ColorWheelOffset,
+    ColorWheelsSpec, CropRect, CurveControlPoint, LayerBrushStroke, LayerEffectEntry,
+    LayerEffectKind, LayerKind, LayerTransform, ProjectToneCurve, SelectionShape, ShapeKind,
+    ShapeLayerSpec, TextAlign, TextLayerSpec,
 };
 use shitateya_core::features::render::domain::ImageExportFormat;
 use shitateya_core::features::timeline::application::flows::TrackStatePatch;
@@ -199,6 +210,20 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
         let args = arguments.as_object().ok_or_else(|| {
             AgentBridgeError::InvalidRequest("Tool arguments must be a JSON object".to_string())
         })?;
+
+        match tool_name {
+            "get_editing_recipes" => return self.tool_get_editing_recipes(args),
+            "batch_edit" => return self.tool_batch_edit(arguments),
+            "list_presets" => return self.tool_list_presets(args),
+            "tune_preset" => return self.tool_tune_preset(args),
+            "save_custom_macro" => return self.tool_save_custom_macro(args),
+            "duplicate_preset" => return self.tool_duplicate_preset(args),
+            "delete_preset" => return self.tool_delete_preset(args),
+            "export_preset_json" => return self.tool_export_preset_json(args),
+            "import_preset_json" => return self.tool_import_preset_json(args),
+            _ => {}
+        }
+
         let project_path = required_str(args, "project_path")?;
 
         match tool_name {
@@ -221,10 +246,19 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
             "update_layer" => self.tool_update_layer(project_path, args),
             "apply_adjustment" => self.tool_apply_adjustment(project_path, args),
             "apply_crop" => self.tool_apply_crop(project_path, args),
+            "set_tone_curve" => self.tool_set_tone_curve(project_path, args),
+            "set_color_wheels" => self.tool_set_color_wheels(project_path, args),
+            "set_selection" => self.tool_set_selection(project_path, args),
+            "clear_selection" => self.tool_clear_selection(project_path),
+            "append_layer_brush_stroke" => self.tool_append_layer_brush_stroke(project_path, args),
+            "clear_layer_brush_strokes" => self.tool_clear_layer_brush_strokes(project_path, args),
+            "sample_photo_pixel" => self.tool_sample_photo_pixel(project_path, args),
             "undo_project" => self.tool_undo_or_redo(project_path, true),
             "redo_project" => self.tool_undo_or_redo(project_path, false),
             "add_timeline_track" => self.tool_add_timeline_track(project_path, args),
             "set_track_state" => self.tool_set_track_state(project_path, args),
+            "set_track_audio_mix" => self.tool_set_track_audio_mix(project_path, args),
+            "set_clip_audio_mix" => self.tool_set_clip_audio_mix(project_path, args),
             "add_timeline_clip" => self.tool_add_timeline_clip(project_path, args),
             "append_media_clips" => self.tool_append_media_clips(project_path, args),
             "move_timeline_clip" => self.tool_move_timeline_clip(project_path, args),
@@ -1394,6 +1428,533 @@ impl ShitateyaMcpExecutor<'_> {
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
         serde_json::to_value(outcome).map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))
     }
+
+    fn tool_get_editing_recipes(
+        &self,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let mut recipes = build_editing_recipes();
+
+        if let Some(category_raw) = optional_str(args, "category") {
+            let trimmed = category_raw.trim();
+            if !trimmed.is_empty() {
+                let category = EditingRecipeCategory::parse_key(trimmed).ok_or_else(|| {
+                    AgentBridgeError::InvalidRequest(format!(
+                        "Invalid recipe category '{trimmed}'; expected photo, timeline, audio, or subtitle"
+                    ))
+                })?;
+                recipes.retain(|recipe| recipe.category == category);
+            }
+        }
+
+        if let Some(recipe_id_raw) = optional_str(args, "recipe_id") {
+            let trimmed = recipe_id_raw.trim();
+            if !trimmed.is_empty() {
+                recipes.retain(|recipe| recipe.id == trimmed);
+                if recipes.is_empty() {
+                    return Err(AgentBridgeError::InvalidRequest(format!(
+                        "Unknown editing recipe_id '{trimmed}'"
+                    )));
+                }
+            }
+        }
+
+        Ok(json!({
+            "recipe_count": recipes.len(),
+            "recipes": recipes,
+        }))
+    }
+
+    fn tool_batch_edit(&self, arguments: &Value) -> Result<Value, AgentBridgeError> {
+        let plan: BatchOperationPlan =
+            serde_json::from_value(arguments.clone()).map_err(|err| {
+                AgentBridgeError::InvalidRequest(format!("Invalid batch_edit plan: {err}"))
+            })?;
+        let available_tools = self.app.list_mcp_tools();
+        let validated = validate_batch_plan(&plan, &available_tools)?;
+
+        if validated.dry_run {
+            return Ok(json!({
+                "dry_run": true,
+                "valid": true,
+                "project_path": validated.project_path,
+                "stop_on_error": validated.stop_on_error,
+                "step_count": validated.step_count,
+                "steps": validated.steps,
+            }));
+        }
+
+        let mut results = Vec::with_capacity(validated.steps.len());
+        let mut succeeded_count = 0usize;
+        let mut failed_count = 0usize;
+
+        for step in &validated.steps {
+            match self.execute_tool(&step.tool, &step.arguments) {
+                Ok(payload) => {
+                    succeeded_count += 1;
+                    results.push(json!({
+                        "index": step.index,
+                        "label": step.label,
+                        "tool": step.tool,
+                        "status": "ok",
+                        "result": payload,
+                    }));
+                }
+                Err(err) => {
+                    failed_count += 1;
+                    if validated.stop_on_error {
+                        return Err(AgentBridgeError::SyncFailure(format!(
+                            "Batch aborted at step {} ({}): {err}",
+                            step.index, step.tool
+                        )));
+                    }
+                    results.push(json!({
+                        "index": step.index,
+                        "label": step.label,
+                        "tool": step.tool,
+                        "status": "error",
+                        "error": err.to_string(),
+                    }));
+                }
+            }
+        }
+
+        Ok(json!({
+            "dry_run": false,
+            "project_path": validated.project_path,
+            "step_count": validated.step_count,
+            "executed_count": results.len(),
+            "succeeded_count": succeeded_count,
+            "failed_count": failed_count,
+            "results": results,
+        }))
+    }
+
+    fn tool_list_presets(&self, args: &Map<String, Value>) -> Result<Value, AgentBridgeError> {
+        let category = match optional_str(args, "category") {
+            Some(key) if !key.trim().is_empty() => Some(parse_preset_category(key)?),
+            _ => None,
+        };
+        let query = PresetSearchQuery {
+            category,
+            tag: optional_str(args, "tag").map(str::to_string),
+            text: optional_str(args, "text").map(str::to_string),
+            builtin_only: optional_bool(args, "builtin_only").unwrap_or(false),
+            custom_only: optional_bool(args, "custom_only").unwrap_or(false),
+        };
+        let presets = self
+            .app
+            .search_presets(&query)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        Ok(json!({
+            "preset_count": presets.len(),
+            "presets": presets,
+        }))
+    }
+
+    fn tool_tune_preset(&self, args: &Map<String, Value>) -> Result<Value, AgentBridgeError> {
+        let base_preset_id = required_str(args, "base_preset_id")?;
+        let source_map = args
+            .get("overrides")
+            .and_then(Value::as_object)
+            .unwrap_or(args);
+        let overrides = parse_preset_tuning_overrides(source_map)?;
+        let tuned = self
+            .app
+            .tune_preset(base_preset_id, &overrides)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let final_preset = if optional_bool(args, "save").unwrap_or(false) {
+            self.app
+                .save_custom_preset(tuned)
+                .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?
+        } else {
+            tuned
+        };
+        Ok(json!({
+            "preset": final_preset,
+        }))
+    }
+
+    fn tool_save_custom_macro(&self, args: &Map<String, Value>) -> Result<Value, AgentBridgeError> {
+        let macro_map = args
+            .get("macro_input")
+            .and_then(Value::as_object)
+            .unwrap_or(args);
+        let base_preset_ids = parse_string_vec(args.get("base_preset_ids"))?;
+        let macro_input = parse_custom_macro_input(macro_map)?;
+        let saved = self
+            .app
+            .save_custom_macro(macro_input, &base_preset_ids)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        Ok(json!({
+            "preset": saved,
+        }))
+    }
+
+    fn tool_duplicate_preset(&self, args: &Map<String, Value>) -> Result<Value, AgentBridgeError> {
+        let source_id = required_str(args, "source_id")?;
+        let new_id = required_str(args, "new_id")?.to_string();
+        let new_name = optional_str(args, "new_name").map(str::to_string);
+        let duplicated = self
+            .app
+            .duplicate_preset(source_id, new_id, new_name)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        Ok(json!({
+            "preset": duplicated,
+        }))
+    }
+
+    fn tool_delete_preset(&self, args: &Map<String, Value>) -> Result<Value, AgentBridgeError> {
+        let id = required_str(args, "id")?;
+        self.app
+            .delete_preset(id)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        Ok(json!({
+            "deleted_id": id,
+        }))
+    }
+
+    fn tool_export_preset_json(
+        &self,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let id = required_str(args, "id")?;
+        let exported = self
+            .app
+            .export_preset_json(id)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        Ok(json!({
+            "id": id,
+            "json": exported,
+        }))
+    }
+
+    fn tool_import_preset_json(
+        &self,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let raw_json = required_str(args, "raw_json")?;
+        let override_id = optional_str(args, "override_id").map(str::to_string);
+        let overwrite = optional_bool(args, "overwrite").unwrap_or(false);
+        let imported = self
+            .app
+            .import_preset_json(raw_json, override_id, overwrite)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        Ok(json!({
+            "preset": imported,
+        }))
+    }
+
+    fn tool_set_tone_curve(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let tone_curve = if optional_bool(args, "reset").unwrap_or(false) {
+            ProjectToneCurve::default()
+        } else {
+            let current = self
+                .app
+                .get_project(&project_id)
+                .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+            let source_map = args
+                .get("tone_curve")
+                .and_then(Value::as_object)
+                .unwrap_or(args);
+            let mut merged = current.document.tone_curve;
+            if let Some(val) = source_map.get("rgb") {
+                merged.rgb = parse_curve_points(val, "rgb")?;
+            }
+            if let Some(val) = source_map.get("red") {
+                merged.red = parse_curve_points(val, "red")?;
+            }
+            if let Some(val) = source_map.get("green") {
+                merged.green = parse_curve_points(val, "green")?;
+            }
+            if let Some(val) = source_map.get("blue") {
+                merged.blue = parse_curve_points(val, "blue")?;
+            }
+            merged
+        };
+
+        self.app
+            .set_tone_curve(&project_id, tone_curve, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_set_color_wheels(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let wheels = if optional_bool(args, "reset").unwrap_or(false) {
+            ColorWheelsSpec::default()
+        } else {
+            let current = self
+                .app
+                .get_project(&project_id)
+                .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+            let source_map = args
+                .get("color_wheels")
+                .and_then(Value::as_object)
+                .unwrap_or(args);
+            let base = current.document.color_wheels;
+            ColorWheelsSpec {
+                lift: match source_map.get("lift").and_then(Value::as_object) {
+                    Some(obj) => merge_color_wheel_offset(&base.lift, obj),
+                    None => base.lift,
+                },
+                gamma: match source_map.get("gamma").and_then(Value::as_object) {
+                    Some(obj) => merge_color_wheel_offset(&base.gamma, obj),
+                    None => base.gamma,
+                },
+                gain: match source_map.get("gain").and_then(Value::as_object) {
+                    Some(obj) => merge_color_wheel_offset(&base.gain, obj),
+                    None => base.gain,
+                },
+            }
+        };
+
+        self.app
+            .set_color_wheels(&project_id, wheels, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_set_selection(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        if optional_bool(args, "clear").unwrap_or(false) {
+            self.app
+                .clear_selection(&project_id, &self.source)
+                .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        } else {
+            let source_map = args
+                .get("selection")
+                .and_then(Value::as_object)
+                .unwrap_or(args);
+            let shape = match optional_str(source_map, "shape") {
+                Some("ellipse") => SelectionShape::Ellipse,
+                Some("rectangle") | None => SelectionShape::Rectangle,
+                Some(other) => {
+                    return Err(AgentBridgeError::InvalidRequest(format!(
+                        "Invalid selection shape '{other}'"
+                    )));
+                }
+            };
+            let selection = CanvasSelection {
+                shape,
+                x: optional_f64(source_map, "x").unwrap_or(0.0),
+                y: optional_f64(source_map, "y").unwrap_or(0.0),
+                width: required_f64(source_map, "width")?,
+                height: required_f64(source_map, "height")?,
+                feather_px: optional_f64(source_map, "feather_px").unwrap_or(0.0),
+                inverted: optional_bool(source_map, "inverted").unwrap_or(false),
+            };
+            self.app
+                .set_selection(&project_id, selection, &self.source)
+                .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        }
+
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_clear_selection(&self, project_path: &str) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        self.app
+            .clear_selection(&project_id, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_append_layer_brush_stroke(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let layer_id = required_str(args, "layer_id")?;
+        let stroke_map = args
+            .get("stroke")
+            .and_then(Value::as_object)
+            .unwrap_or(args);
+        let id = match optional_str(stroke_map, "id").filter(|s| !s.trim().is_empty()) {
+            Some(explicit) => explicit.to_string(),
+            None => {
+                let current = self
+                    .app
+                    .get_project(&project_id)
+                    .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+                let existing_count = current
+                    .document
+                    .layers
+                    .iter()
+                    .find(|l| l.id == layer_id)
+                    .map_or(0, |l| l.brush_strokes.len());
+                let mut candidate_num = existing_count + 1;
+                loop {
+                    let candidate = format!("stroke_{candidate_num}");
+                    let exists = current
+                        .document
+                        .layers
+                        .iter()
+                        .find(|l| l.id == layer_id)
+                        .is_some_and(|l| l.brush_strokes.iter().any(|s| s.id == candidate));
+                    if !exists {
+                        break candidate;
+                    }
+                    candidate_num += 1;
+                }
+            }
+        };
+        let mode = match optional_str(stroke_map, "mode").unwrap_or("paint") {
+            "paint" => BrushStrokeMode::Paint,
+            "mask_hide" => BrushStrokeMode::MaskHide,
+            "mask_reveal" => BrushStrokeMode::MaskReveal,
+            other => {
+                return Err(AgentBridgeError::InvalidRequest(format!(
+                    "Invalid brush stroke mode '{other}'"
+                )));
+            }
+        };
+        let points_val = stroke_map.get("points").ok_or_else(|| {
+            AgentBridgeError::InvalidRequest("Missing required array argument 'points'".to_string())
+        })?;
+        let points = parse_brush_points(points_val)?;
+
+        let stroke = LayerBrushStroke {
+            id: id.clone(),
+            mode,
+            color_hex: optional_str(stroke_map, "color_hex")
+                .unwrap_or("#ffffff")
+                .to_string(),
+            radius_px: optional_f64(stroke_map, "radius_px").unwrap_or(16.0),
+            hardness: optional_f64(stroke_map, "hardness").unwrap_or(0.8),
+            opacity: optional_f64(stroke_map, "opacity").unwrap_or(1.0),
+            points,
+        };
+
+        self.app
+            .append_layer_brush_stroke(&project_id, layer_id, stroke, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        let mut resp = project_bundle_response(&saved_path, &snapshot, &timeline);
+        if let Value::Object(ref mut map) = resp {
+            map.insert("added_stroke_id".to_string(), Value::String(id));
+        }
+        Ok(resp)
+    }
+
+    fn tool_clear_layer_brush_strokes(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let layer_id = required_str(args, "layer_id")?;
+        self.app
+            .clear_layer_brush_strokes(&project_id, layer_id, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_sample_photo_pixel(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let x = required_u32(args, "x")?;
+        let y = required_u32(args, "y")?;
+        let [r, g, b, a] = self
+            .app
+            .sample_photo_pixel(&project_id, x, y)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        Ok(json!({
+            "project_path": project_path,
+            "project_id": project_id,
+            "x": x,
+            "y": y,
+            "r": r,
+            "g": g,
+            "b": b,
+            "a": a,
+            "hex": format!("#{r:02x}{g:02x}{b:02x}"),
+        }))
+    }
+
+    fn tool_set_track_audio_mix(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let track_id = required_str(args, "track_id")?;
+        let current_seq = self
+            .app
+            .get_timeline(&project_id)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let existing_track = current_seq
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or_else(|| AgentBridgeError::SyncFailure(format!("Track not found: {track_id}")))?;
+        let gain_db = optional_f64(args, "gain_db").unwrap_or(existing_track.gain_db);
+        let pan = optional_f64(args, "pan").unwrap_or(existing_track.pan);
+
+        self.app
+            .set_track_audio_mix(&project_id, track_id, gain_db, pan, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_set_clip_audio_mix(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let clip_id = required_str(args, "clip_id")?;
+        let current_seq = self
+            .app
+            .get_timeline(&project_id)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let existing_clip = current_seq
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .find(|c| c.id == clip_id)
+            .ok_or_else(|| AgentBridgeError::SyncFailure(format!("Clip not found: {clip_id}")))?;
+        let audio_gain_db =
+            optional_f64(args, "audio_gain_db").unwrap_or(existing_clip.audio_gain_db);
+        let fade_in_ms = optional_u32(args, "fade_in_ms").unwrap_or(existing_clip.fade_in_ms);
+        let fade_out_ms = optional_u32(args, "fade_out_ms").unwrap_or(existing_clip.fade_out_ms);
+
+        self.app
+            .set_clip_audio_mix(
+                &project_id,
+                clip_id,
+                audio_gain_db,
+                fade_in_ms,
+                fade_out_ms,
+                &self.source,
+            )
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
 }
 
 /// Stateful MCP JSON-RPC 2.0 session keeping Undo/Redo history across calls.
@@ -2130,6 +2691,314 @@ fn merge_clip_adjustment(
     }
 }
 
+fn parse_preset_category(key: &str) -> Result<PresetCategory, AgentBridgeError> {
+    match key.trim().to_ascii_lowercase().as_str() {
+        "transition" => Ok(PresetCategory::Transition),
+        "animation" => Ok(PresetCategory::Animation),
+        "effect" => Ok(PresetCategory::Effect),
+        "color_grade" => Ok(PresetCategory::ColorGrade),
+        "crop_mask" => Ok(PresetCategory::CropMask),
+        "subtitle_style" => Ok(PresetCategory::SubtitleStyle),
+        "audio_mix" => Ok(PresetCategory::AudioMix),
+        "macro" => Ok(PresetCategory::Macro),
+        other => Err(AgentBridgeError::InvalidRequest(format!(
+            "Invalid preset category '{other}'"
+        ))),
+    }
+}
+
+fn parse_bezier_curve(value: &Value) -> Result<CubicBezierCurve, AgentBridgeError> {
+    if let Some(name) = value.as_str() {
+        return CubicBezierCurve::from_named(name).ok_or_else(|| {
+            AgentBridgeError::InvalidRequest(format!("Unknown named Bezier curve '{name}'"))
+        });
+    }
+    serde_json::from_value(value.clone())
+        .map_err(|err| AgentBridgeError::InvalidRequest(format!("Invalid curve object: {err}")))
+}
+
+fn parse_preset_param_value(value: &Value) -> Result<PresetParamValue, AgentBridgeError> {
+    if let Some(num) = value.as_f64() {
+        return Ok(PresetParamValue::Number { value: num });
+    }
+    if let Some(flag) = value.as_bool() {
+        return Ok(PresetParamValue::Bool { value: flag });
+    }
+    if let Some(text) = value.as_str() {
+        if text.starts_with('#') && (text.len() == 7 || text.len() == 9) {
+            return Ok(PresetParamValue::ColorHex {
+                value: text.to_string(),
+            });
+        }
+        return Ok(PresetParamValue::Text {
+            value: text.to_string(),
+        });
+    }
+    serde_json::from_value(value.clone()).map_err(|err| {
+        AgentBridgeError::InvalidRequest(format!("Invalid preset parameter value: {err}"))
+    })
+}
+
+fn parse_preset_params_map(
+    value: Option<&Value>,
+) -> Result<BTreeMap<String, PresetParamValue>, AgentBridgeError> {
+    let Some(val) = value else {
+        return Ok(BTreeMap::new());
+    };
+    let obj = val.as_object().ok_or_else(|| {
+        AgentBridgeError::InvalidRequest("Preset parameters must be a JSON object".to_string())
+    })?;
+    let mut out = BTreeMap::new();
+    for (k, v) in obj {
+        out.insert(k.clone(), parse_preset_param_value(v)?);
+    }
+    Ok(out)
+}
+
+fn parse_string_vec(value: Option<&Value>) -> Result<Vec<String>, AgentBridgeError> {
+    let Some(val) = value else {
+        return Ok(Vec::new());
+    };
+    let arr = val.as_array().ok_or_else(|| {
+        AgentBridgeError::InvalidRequest("Expected JSON string array".to_string())
+    })?;
+    arr.iter()
+        .map(|entry| {
+            entry.as_str().map(str::to_string).ok_or_else(|| {
+                AgentBridgeError::InvalidRequest("Array element must be a string".to_string())
+            })
+        })
+        .collect()
+}
+
+fn parse_preset_tuning_overrides(
+    map: &Map<String, Value>,
+) -> Result<PresetTuningOverrides, AgentBridgeError> {
+    let new_category = match optional_str(map, "new_category") {
+        Some(key) => Some(parse_preset_category(key)?),
+        None => None,
+    };
+    let curve = match map.get("curve") {
+        Some(val) if !val.is_null() => Some(parse_bezier_curve(val)?),
+        _ => None,
+    };
+    let keyframes_override: Option<Vec<PresetKeyframeTemplate>> =
+        match map.get("keyframes_override") {
+            Some(val) if !val.is_null() => {
+                Some(serde_json::from_value(val.clone()).map_err(|err| {
+                    AgentBridgeError::InvalidRequest(format!("Invalid keyframes_override: {err}"))
+                })?)
+            }
+            _ => None,
+        };
+    let effects_override: Option<Vec<PresetEffectTemplate>> = match map.get("effects_override") {
+        Some(val) if !val.is_null() => {
+            Some(serde_json::from_value(val.clone()).map_err(|err| {
+                AgentBridgeError::InvalidRequest(format!("Invalid effects_override: {err}"))
+            })?)
+        }
+        _ => None,
+    };
+    let append_effects: Vec<PresetEffectTemplate> = match map.get("append_effects") {
+        Some(val) if !val.is_null() => serde_json::from_value(val.clone()).map_err(|err| {
+            AgentBridgeError::InvalidRequest(format!("Invalid append_effects: {err}"))
+        })?,
+        _ => Vec::new(),
+    };
+    let color_grade_override: Option<PresetColorTemplate> = match map.get("color_grade_override") {
+        Some(val) if !val.is_null() => {
+            Some(serde_json::from_value(val.clone()).map_err(|err| {
+                AgentBridgeError::InvalidRequest(format!("Invalid color_grade_override: {err}"))
+            })?)
+        }
+        _ => None,
+    };
+    let crop_mask_override: Option<PresetMaskTemplate> = match map.get("crop_mask_override") {
+        Some(val) if !val.is_null() => {
+            Some(serde_json::from_value(val.clone()).map_err(|err| {
+                AgentBridgeError::InvalidRequest(format!("Invalid crop_mask_override: {err}"))
+            })?)
+        }
+        _ => None,
+    };
+    let subtitle_style_override: Option<PresetSubtitleTemplate> = match map
+        .get("subtitle_style_override")
+    {
+        Some(val) if !val.is_null() => {
+            Some(serde_json::from_value(val.clone()).map_err(|err| {
+                AgentBridgeError::InvalidRequest(format!("Invalid subtitle_style_override: {err}"))
+            })?)
+        }
+        _ => None,
+    };
+
+    Ok(PresetTuningOverrides {
+        new_id: optional_str(map, "new_id").map(str::to_string),
+        new_name: optional_str(map, "new_name").map(str::to_string),
+        new_description: optional_str(map, "new_description").map(str::to_string),
+        new_category,
+        extra_tags: parse_string_vec(map.get("extra_tags"))?,
+        duration_ms: optional_u32(map, "duration_ms"),
+        curve,
+        parameter_overrides: parse_preset_params_map(map.get("parameter_overrides"))?,
+        keyframes_override,
+        effects_override,
+        append_effects,
+        color_grade_override,
+        crop_mask_override,
+        subtitle_style_override,
+    })
+}
+
+fn parse_custom_macro_input(
+    map: &Map<String, Value>,
+) -> Result<CustomMacroInput, AgentBridgeError> {
+    let category = match optional_str(map, "category") {
+        Some(key) => Some(parse_preset_category(key)?),
+        None => None,
+    };
+    let curve = match map.get("curve") {
+        Some(val) if !val.is_null() => Some(parse_bezier_curve(val)?),
+        _ => None,
+    };
+    let keyframes: Vec<PresetKeyframeTemplate> = match map.get("keyframes") {
+        Some(val) if !val.is_null() => serde_json::from_value(val.clone())
+            .map_err(|err| AgentBridgeError::InvalidRequest(format!("Invalid keyframes: {err}")))?,
+        _ => Vec::new(),
+    };
+    let effects: Vec<PresetEffectTemplate> = match map.get("effects") {
+        Some(val) if !val.is_null() => serde_json::from_value(val.clone())
+            .map_err(|err| AgentBridgeError::InvalidRequest(format!("Invalid effects: {err}")))?,
+        _ => Vec::new(),
+    };
+    let color_grade: Option<PresetColorTemplate> = match map.get("color_grade") {
+        Some(val) if !val.is_null() => {
+            Some(serde_json::from_value(val.clone()).map_err(|err| {
+                AgentBridgeError::InvalidRequest(format!("Invalid color_grade: {err}"))
+            })?)
+        }
+        _ => None,
+    };
+    let crop_mask: Option<PresetMaskTemplate> = match map.get("crop_mask") {
+        Some(val) if !val.is_null() => {
+            Some(serde_json::from_value(val.clone()).map_err(|err| {
+                AgentBridgeError::InvalidRequest(format!("Invalid crop_mask: {err}"))
+            })?)
+        }
+        _ => None,
+    };
+    let subtitle_style: Option<PresetSubtitleTemplate> = match map.get("subtitle_style") {
+        Some(val) if !val.is_null() => {
+            Some(serde_json::from_value(val.clone()).map_err(|err| {
+                AgentBridgeError::InvalidRequest(format!("Invalid subtitle_style: {err}"))
+            })?)
+        }
+        _ => None,
+    };
+
+    Ok(CustomMacroInput {
+        id: required_str(map, "id")?.to_string(),
+        name: required_str(map, "name")?.to_string(),
+        description: optional_str(map, "description")
+            .unwrap_or_default()
+            .to_string(),
+        category,
+        tags: parse_string_vec(map.get("tags"))?,
+        duration_ms: optional_u32(map, "duration_ms"),
+        curve,
+        parameters: parse_preset_params_map(map.get("parameters"))?,
+        keyframes,
+        effects,
+        color_grade,
+        crop_mask,
+        subtitle_style,
+    })
+}
+
+fn parse_curve_points(
+    value: &Value,
+    channel: &str,
+) -> Result<Vec<CurveControlPoint>, AgentBridgeError> {
+    let arr = value.as_array().ok_or_else(|| {
+        AgentBridgeError::InvalidRequest(format!(
+            "Tone curve channel '{channel}' must be an array of points"
+        ))
+    })?;
+    let mut points = Vec::with_capacity(arr.len());
+    for entry in arr {
+        if let Some(obj) = entry.as_object() {
+            points.push(CurveControlPoint {
+                x: required_f64(obj, "x")?,
+                y: required_f64(obj, "y")?,
+            });
+        } else if let Some(pair) = entry.as_array() {
+            if pair.len() != 2 {
+                return Err(AgentBridgeError::InvalidRequest(format!(
+                    "Tone curve '{channel}' tuple point must have 2 elements"
+                )));
+            }
+            let x = pair[0].as_f64().ok_or_else(|| {
+                AgentBridgeError::InvalidRequest(format!(
+                    "Tone curve '{channel}' point x must be a number"
+                ))
+            })?;
+            let y = pair[1].as_f64().ok_or_else(|| {
+                AgentBridgeError::InvalidRequest(format!(
+                    "Tone curve '{channel}' point y must be a number"
+                ))
+            })?;
+            points.push(CurveControlPoint { x, y });
+        } else {
+            return Err(AgentBridgeError::InvalidRequest(format!(
+                "Tone curve '{channel}' point must be {{x, y}} or [x, y]"
+            )));
+        }
+    }
+    Ok(points)
+}
+
+fn merge_color_wheel_offset(
+    base: &ColorWheelOffset,
+    patch: &Map<String, Value>,
+) -> ColorWheelOffset {
+    ColorWheelOffset {
+        r: optional_f64(patch, "r").unwrap_or(base.r),
+        g: optional_f64(patch, "g").unwrap_or(base.g),
+        b: optional_f64(patch, "b").unwrap_or(base.b),
+        luma: optional_f64(patch, "luma").unwrap_or(base.luma),
+    }
+}
+
+fn parse_brush_points(value: &Value) -> Result<Vec<(f64, f64)>, AgentBridgeError> {
+    let arr = value.as_array().ok_or_else(|| {
+        AgentBridgeError::InvalidRequest("Brush stroke 'points' must be an array".to_string())
+    })?;
+    let mut out = Vec::with_capacity(arr.len());
+    for entry in arr {
+        if let Some(obj) = entry.as_object() {
+            out.push((required_f64(obj, "x")?, required_f64(obj, "y")?));
+        } else if let Some(pair) = entry.as_array() {
+            if pair.len() != 2 {
+                return Err(AgentBridgeError::InvalidRequest(
+                    "Brush point tuple must have 2 numbers [x, y]".to_string(),
+                ));
+            }
+            let x = pair[0].as_f64().ok_or_else(|| {
+                AgentBridgeError::InvalidRequest("Brush point x must be a number".to_string())
+            })?;
+            let y = pair[1].as_f64().ok_or_else(|| {
+                AgentBridgeError::InvalidRequest("Brush point y must be a number".to_string())
+            })?;
+            out.push((x, y));
+        } else {
+            return Err(AgentBridgeError::InvalidRequest(
+                "Brush point must be {x, y} or [x, y]".to_string(),
+            ));
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod photo_pro_mcp_tests {
     use serde_json::json;
@@ -2311,5 +3180,228 @@ mod photo_pro_mcp_tests {
         );
 
         let _ = std::fs::remove_file(&project_path);
+    }
+
+    #[test]
+    fn mcp_presets_retouch_audio_mix_recipes_and_batch_edit_full_scenario() {
+        let app = ShitateyaApp::with_in_memory_presets();
+        let session = McpSession::new(&app);
+        let project_path = std::env::temp_dir().join(format!(
+            "shitateya_mcp_presets_retouch_batch_{}.sht",
+            std::process::id()
+        ));
+        let export_png = std::env::temp_dir().join(format!(
+            "shitateya_mcp_presets_retouch_batch_{}.png",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&project_path);
+        let _ = std::fs::remove_file(&export_png);
+        let path_str = project_path.to_string_lossy().to_string();
+        let png_str = export_png.to_string_lossy().to_string();
+
+        // 1. Verify tools/list exposes 60+ tools
+        let listed = session
+            .handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+            .expect("tools/list responds");
+        let tools = listed["result"]["tools"].as_array().expect("tools array");
+        assert!(
+            tools.len() >= 60,
+            "expected at least 60 MCP tools, got {}",
+            tools.len()
+        );
+
+        let call = |id: u32, name: &str, args: serde_json::Value| {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            });
+            let resp = session
+                .handle_line(&req.to_string())
+                .expect("MCP tool responds");
+            assert_eq!(
+                resp["result"]["isError"], false,
+                "tool {name} failed: {resp}"
+            );
+            resp["result"]["structuredContent"].clone()
+        };
+
+        // 2. get_editing_recipes works directly over live MCP server
+        let recipes = call(2, "get_editing_recipes", json!({ "category": "photo" }));
+        assert_eq!(recipes["recipe_count"], 1);
+
+        // 3. Preset catalog, tuning, macro save, export/import/delete via live MCP
+        let listed_presets = call(3, "list_presets", json!({ "builtin_only": true }));
+        assert!(listed_presets["preset_count"].as_u64().unwrap_or(0) >= 35);
+
+        let tuned = call(
+            4,
+            "tune_preset",
+            json!({
+                "base_preset_id": "builtin_transition_whip_zoom_in",
+                "new_id": "custom_mcp_whip",
+                "duration_ms": 340,
+                "parameter_overrides": { "zoom_peak": 1.6 }
+            }),
+        );
+        assert_eq!(tuned["preset"]["id"], "custom_mcp_whip");
+        assert_eq!(tuned["preset"]["duration_ms"], 340);
+
+        let saved_macro = call(
+            5,
+            "save_custom_macro",
+            json!({
+                "id": "macro_mcp_signature",
+                "name": "MCP シグネチャ演出",
+                "base_preset_ids": ["builtin_transition_whip_zoom_in", "builtin_look_bright_vivid_rescue"],
+                "tags": ["mcp", "signature"]
+            }),
+        );
+        assert_eq!(saved_macro["preset"]["id"], "macro_mcp_signature");
+
+        let exported_preset = call(
+            6,
+            "export_preset_json",
+            json!({ "id": "macro_mcp_signature" }),
+        );
+        let imported_preset = call(
+            7,
+            "import_preset_json",
+            json!({
+                "raw_json": exported_preset["json"].as_str().expect("json string"),
+                "override_id": "macro_mcp_imported"
+            }),
+        );
+        assert_eq!(imported_preset["preset"]["id"], "macro_mcp_imported");
+        call(8, "delete_preset", json!({ "id": "macro_mcp_imported" }));
+
+        // 4. Create project + add layer, then execute batch_edit combining retouching, brush, eyedropper, audio mix, and PNG export
+        call(
+            9,
+            "create_project",
+            json!({
+                "project_path": path_str,
+                "name": "Live MCP Retouch & Mix",
+                "width": 100,
+                "height": 80,
+                "fps": 30,
+                "background_hex": "#202020"
+            }),
+        );
+        let added_layer = call(
+            10,
+            "add_layer",
+            json!({
+                "project_path": path_str,
+                "name": "Canvas",
+                "kind": "solid_fill"
+            }),
+        );
+        let layer_id = added_layer["added_layer_id"]
+            .as_str()
+            .expect("added layer id")
+            .to_string();
+
+        let batch_result = call(
+            11,
+            "batch_edit",
+            json!({
+                "project_path": path_str,
+                "steps": [
+                    {
+                        "label": "Set S-curve",
+                        "tool": "set_tone_curve",
+                        "arguments": {
+                            "rgb": [
+                                { "x": 0.0, "y": 0.0 },
+                                { "x": 0.5, "y": 0.72 },
+                                { "x": 1.0, "y": 1.0 }
+                            ]
+                        }
+                    },
+                    {
+                        "label": "Set color wheels",
+                        "tool": "set_color_wheels",
+                        "arguments": {
+                            "gain": { "r": 0.15, "g": 0.05, "b": -0.1, "luma": 0.05 }
+                        }
+                    },
+                    {
+                        "label": "Set elliptical selection",
+                        "tool": "set_selection",
+                        "arguments": {
+                            "shape": "ellipse",
+                            "x": 10.0,
+                            "y": 10.0,
+                            "width": 60.0,
+                            "height": 60.0,
+                            "feather_px": 4.0
+                        }
+                    },
+                    {
+                        "label": "Paint brush stroke",
+                        "tool": "append_layer_brush_stroke",
+                        "arguments": {
+                            "layer_id": layer_id,
+                            "mode": "paint",
+                            "color_hex": "#00ff00",
+                            "radius_px": 10.0,
+                            "hardness": 1.0,
+                            "opacity": 1.0,
+                            "points": [[30.0, 30.0], [40.0, 30.0]]
+                        }
+                    },
+                    {
+                        "label": "Sample painted pixel",
+                        "tool": "sample_photo_pixel",
+                        "arguments": { "x": 35, "y": 30 }
+                    },
+                    {
+                        "label": "Add BGM clip",
+                        "tool": "add_timeline_clip",
+                        "arguments": {
+                            "track_id": "a_bgm",
+                            "id": "clip_live_bgm",
+                            "name": "Live BGM",
+                            "source_path": "/tmp/bgm.wav",
+                            "start_ms": 0,
+                            "duration_ms": 5000
+                        }
+                    },
+                    {
+                        "label": "Mix track gain & pan",
+                        "tool": "set_track_audio_mix",
+                        "arguments": { "track_id": "a_bgm", "gain_db": -5.0, "pan": -0.4 }
+                    },
+                    {
+                        "label": "Mix clip gain & fades",
+                        "tool": "set_clip_audio_mix",
+                        "arguments": {
+                            "clip_id": "clip_live_bgm",
+                            "audio_gain_db": -2.5,
+                            "fade_in_ms": 500,
+                            "fade_out_ms": 750
+                        }
+                    },
+                    {
+                        "label": "Export final PNG",
+                        "tool": "export_image",
+                        "arguments": { "output_path": png_str, "format": "png" }
+                    }
+                ]
+            }),
+        );
+        assert_eq!(batch_result["succeeded_count"], 9);
+        assert_eq!(batch_result["failed_count"], 0);
+        let sampled = &batch_result["results"][4]["result"];
+        assert!(
+            sampled["g"].as_u64().unwrap_or(0) > 180,
+            "eyedropper at green paint stroke must observe high green channel: {sampled}"
+        );
+        assert!(export_png.is_file());
+
+        let _ = std::fs::remove_file(&project_path);
+        let _ = std::fs::remove_file(&export_png);
     }
 }
