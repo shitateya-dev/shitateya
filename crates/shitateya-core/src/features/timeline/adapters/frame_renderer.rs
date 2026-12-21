@@ -13,8 +13,9 @@ use super::smooth_zoom_renderer::{render_smooth_zoom_frame, render_smooth_zoom_o
 use super::subtitle_renderer::{composite_subtitle, render_subtitle_cue_rgba};
 use crate::features::timeline::application::ports::TimelineFrameRendererPort;
 use crate::features::timeline::domain::{
-    fit_target_box, ActiveFrameLayer, ClipColorAdjustment, ClipFitMode, EffectKind,
-    RenderedTimelineFrame, SmoothZoomMapping, SubtitleMotionPlan, TimelineError, TimelineFrameSpec,
+    angled_wipe_mask_alpha, dip_to_color_channel, fit_target_box, slide_in_x_px, ActiveFrameLayer,
+    ClipColorAdjustment, ClipFitMode, EffectKind, PreviewTransitionMode, RenderedTimelineFrame,
+    SmoothZoomMapping, SubtitleMotionPlan, TimelineError, TimelineFrameSpec,
 };
 use crate::media_binaries::{resolve_media_binary, MediaBinary};
 
@@ -74,45 +75,68 @@ impl TimelineFrameRendererPort for RealTimelineFrameRenderer {
 
         let mut idx = 0usize;
         while idx < spec.layers.len() {
-            let next_blends_with_current = spec
+            let next_paired_mode = spec
                 .layers
                 .get(idx + 1)
                 .and_then(|next| next.transition.as_ref())
-                .is_some_and(|tr| tr.blend_with_previous);
+                .filter(|tr| tr.blend_with_previous)
+                .map(|tr| tr.mode);
 
-            if next_blends_with_current {
+            if let Some(mode) = next_paired_mode {
                 let outgoing = &spec.layers[idx];
                 let incoming = &spec.layers[idx + 1];
-                let tr = incoming
-                    .transition
-                    .as_ref()
-                    .expect("checked blend_with_previous above");
-                let out_canvas = render_layer_onto_transparent_canvas(
-                    outgoing,
-                    spec.width,
-                    spec.height,
-                    0.0,
-                    None,
-                );
-                let in_canvas = render_layer_onto_transparent_canvas(
-                    incoming,
-                    spec.width,
-                    spec.height,
-                    tr.blur_sigma,
-                    None,
-                );
-                if out_canvas.is_some() {
-                    active_clip_ids.push(outgoing.clip_id.clone());
+                match mode {
+                    PreviewTransitionMode::SlideInFromRight | PreviewTransitionMode::AngledWipe => {
+                        if render_standalone_layer_onto_canvas(
+                            &mut canvas,
+                            outgoing,
+                            spec.width,
+                            spec.height,
+                        ) {
+                            active_clip_ids.push(outgoing.clip_id.clone());
+                        }
+                        if render_standalone_layer_onto_canvas(
+                            &mut canvas,
+                            incoming,
+                            spec.width,
+                            spec.height,
+                        ) {
+                            active_clip_ids.push(incoming.clip_id.clone());
+                        }
+                    }
+                    PreviewTransitionMode::CrossDissolve | PreviewTransitionMode::DipToColor => {
+                        let tr = incoming
+                            .transition
+                            .as_ref()
+                            .expect("checked blend_with_previous above");
+                        let out_canvas = render_layer_onto_transparent_canvas(
+                            outgoing,
+                            spec.width,
+                            spec.height,
+                            0.0,
+                            None,
+                        );
+                        let in_canvas = render_layer_onto_transparent_canvas(
+                            incoming,
+                            spec.width,
+                            spec.height,
+                            tr.blur_sigma,
+                            None,
+                        );
+                        if out_canvas.is_some() {
+                            active_clip_ids.push(outgoing.clip_id.clone());
+                        }
+                        if in_canvas.is_some() {
+                            active_clip_ids.push(incoming.clip_id.clone());
+                        }
+                        composite_cross_dissolve(
+                            &mut canvas,
+                            out_canvas.as_ref(),
+                            in_canvas.as_ref(),
+                            tr.progress,
+                        );
+                    }
                 }
-                if in_canvas.is_some() {
-                    active_clip_ids.push(incoming.clip_id.clone());
-                }
-                composite_cross_dissolve(
-                    &mut canvas,
-                    out_canvas.as_ref(),
-                    in_canvas.as_ref(),
-                    tr.progress,
-                );
                 idx += 2;
                 continue;
             }
@@ -164,17 +188,33 @@ fn render_standalone_layer_onto_canvas(
     canvas_w: u32,
     canvas_h: u32,
 ) -> bool {
-    let (opacity_mult, extra_blur_sigma, dip_color) = match layer.transition.as_ref() {
-        Some(tr) => {
-            if let Some(ref hex) = tr.dip_color_hex {
-                let rgba = parse_hex_rgba(hex).unwrap_or(Rgba([0, 0, 0, 255]));
-                (1.0, tr.blur_sigma, Some((rgba, tr.progress)))
-            } else {
-                (tr.progress.clamp(0.0, 1.0), tr.blur_sigma, None)
-            }
-        }
-        None => (1.0, 0.0, None),
-    };
+    let (opacity_mult, extra_blur_sigma, dip_color, slide_progress, angled_wipe) =
+        match layer.transition.as_ref() {
+            Some(tr) => match tr.mode {
+                PreviewTransitionMode::DipToColor => {
+                    let rgba = tr
+                        .dip_color_hex
+                        .as_deref()
+                        .and_then(parse_hex_rgba)
+                        .unwrap_or(Rgba([0, 0, 0, 255]));
+                    (1.0, tr.blur_sigma, Some((rgba, tr.progress)), None, None)
+                }
+                PreviewTransitionMode::SlideInFromRight => {
+                    (1.0, tr.blur_sigma, None, Some(tr.progress), None)
+                }
+                PreviewTransitionMode::AngledWipe => (
+                    1.0,
+                    tr.blur_sigma,
+                    None,
+                    None,
+                    Some((tr.wipe_angle_deg, tr.progress)),
+                ),
+                PreviewTransitionMode::CrossDissolve => {
+                    (tr.progress.clamp(0.0, 1.0), tr.blur_sigma, None, None, None)
+                }
+            },
+            None => (1.0, 0.0, None, None, None),
+        };
 
     if layer.smooth_zoom {
         let Some((raw_img, is_opaque)) = load_layer_frame_shared(layer) else {
@@ -201,6 +241,9 @@ fn render_standalone_layer_onto_canvas(
         if let Some((dip_rgba, progress)) = dip_color {
             apply_dip_color(&mut processed, dip_rgba, progress);
         }
+        if let Some((angle_deg, progress)) = angled_wipe {
+            apply_angled_wipe_mask(&mut processed, angle_deg, progress);
+        }
         composite_full_canvas(canvas, &processed, layer.transform.opacity * opacity_mult);
     } else {
         let Some(raw_img) = load_layer_frame(layer) else {
@@ -215,11 +258,15 @@ fn render_standalone_layer_onto_canvas(
         if let Some((dip_rgba, progress)) = dip_color {
             apply_dip_color(&mut processed, dip_rgba, progress);
         }
+        if let Some((angle_deg, progress)) = angled_wipe {
+            apply_angled_wipe_mask(&mut processed, angle_deg, progress);
+        }
         composite_layer_with_opacity(
             canvas,
             &processed,
             layer,
             layer.transform.opacity * opacity_mult,
+            slide_progress,
         );
     }
     true
@@ -268,19 +315,25 @@ fn render_layer_onto_transparent_canvas(
         if let Some((dip_rgba, progress)) = dip_color {
             apply_dip_color(&mut processed, dip_rgba, progress);
         }
-        composite_layer_with_opacity(&mut buf, &processed, layer, layer.transform.opacity);
+        composite_layer_with_opacity(&mut buf, &processed, layer, layer.transform.opacity, None);
     }
     Some(buf)
 }
 
 fn apply_dip_color(img: &mut RgbaImage, dip_rgba: Rgba<u8>, progress: f64) {
-    let p = progress.clamp(0.0, 1.0);
-    let inv = 1.0 - p;
     for px in img.pixels_mut() {
         for ch in 0..3 {
-            let mixed = f64::from(dip_rgba[ch]) * inv + f64::from(px[ch]) * p;
-            px[ch] = mixed.round().clamp(0.0, 255.0) as u8;
+            px[ch] = dip_to_color_channel(dip_rgba[ch], px[ch], progress);
         }
+    }
+}
+
+fn apply_angled_wipe_mask(img: &mut RgbaImage, angle_deg: f64, progress: f64) {
+    let w = f64::from(img.width().max(1));
+    let h = f64::from(img.height().max(1));
+    for (x, y, px) in img.enumerate_pixels_mut() {
+        let mask = angled_wipe_mask_alpha(f64::from(x), f64::from(y), w, h, angle_deg, progress);
+        px[3] = (f64::from(px[3]) * mask).round().clamp(0.0, 255.0) as u8;
     }
 }
 
@@ -686,6 +739,7 @@ fn composite_layer_with_opacity(
     src: &RgbaImage,
     layer: &ActiveFrameLayer,
     raw_opacity: f64,
+    slide_progress: Option<f64>,
 ) {
     let (cw, ch) = canvas.dimensions();
     let (sw, sh) = src.dimensions();
@@ -694,8 +748,13 @@ fn composite_layer_with_opacity(
         return;
     }
 
-    let center_x = f64::from(cw) * 0.5 + layer.transform.pan_x * f64::from(cw);
+    let mut center_x = f64::from(cw) * 0.5 + layer.transform.pan_x * f64::from(cw);
     let center_y = f64::from(ch) * 0.5 + layer.transform.pan_y * f64::from(ch);
+    if let Some(progress) = slide_progress {
+        let base_x = center_x - f64::from(sw) * 0.5;
+        let slide_x = slide_in_x_px(f64::from(cw), base_x, progress);
+        center_x += slide_x - base_x;
+    }
     let rot_rad = layer.transform.rotation_deg.to_radians();
 
     if rot_rad.abs() < 1e-3 {

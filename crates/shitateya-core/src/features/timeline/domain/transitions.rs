@@ -8,13 +8,119 @@ use serde::{Deserialize, Serialize};
 
 use super::{StyledTransitionSpec, TransitionKind, TransitionSpec, TransitionStyle};
 
+/// `AngledWipe` の境界ぼかし幅（正規化比率）。プレビュー描画と FFmpeg `geq` 式で共通利用する。
+pub const ANGLED_WIPE_FEATHER: f64 = 0.08;
+pub const WHITE_FLASH_HOLD_RATIO: f64 = 0.45;
+
+/// スライドイン切り替え（右端から定位置へ滑り込む）の水平座標（px）。
+///
+/// `canvas_w` は出力キャンバス幅、`base_x` は遷移完了後の通常配置 X 座標（px）、
+/// `progress` は遷移進行度 `[0.0, 1.0]`。
+/// `progress = 0.0` でキャンバス右端 `canvas_w`、`progress = 1.0` で `base_x` に一致する。
+pub fn slide_in_x_px(canvas_w: f64, base_x: f64, progress: f64) -> f64 {
+    let p = progress.clamp(0.0, 1.0);
+    canvas_w - (canvas_w - base_x) * p
+}
+
+/// FFmpeg `overlay` の `x` 式として [`slide_in_x_px`] と同一の線形スライド式を返す。
+///
+/// 浮動小数点誤差（例: `159.99999999999994`）が `overlay` の切り捨て＋YUV420 偶数丸めで
+/// 2px ズレるのを防ぐため `round(...)` で最近接整数へ丸める。
+pub fn ffmpeg_slide_in_x_expr(base_x_expr: &str, start_sec: f64, duration_ms: u32) -> String {
+    let tr_sec = f64::from(duration_ms.max(1)) / 1_000.0;
+    format!(
+        "if(lt(t-{start_sec:.3},{tr_sec:.3}),round(W-(W-({base_x_expr}))*(t-{start_sec:.3})/{tr_sec:.3}),{base_x_expr})"
+    )
+}
+
+/// 単色ディップ（`DipToBlack` / `DipBlack` / `WhiteFlash`）の 1 チャンネル線形補間。
+///
+/// `progress = 0.0` で基準色 `dip`、`progress = 1.0` で元画素 `src` に一致する。
+pub fn dip_to_color_channel(dip: u8, src: u8, progress: f64) -> u8 {
+    let p = progress.clamp(0.0, 1.0);
+    (f64::from(dip) * (1.0 - p) + f64::from(src) * p)
+        .round()
+        .clamp(0.0, 255.0) as u8
+}
+
+/// 角度付きワイプ（`AngledWipe`）の指定画素 `(x, y)` におけるフェザー付き透過係数 `[0.0, 1.0]`。
+pub fn angled_wipe_mask_alpha(
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    angle_deg: f64,
+    progress: f64,
+) -> f64 {
+    let p = progress.clamp(0.0, 1.0);
+    if p >= 1.0 {
+        return 1.0;
+    }
+    let rad = angle_deg.to_radians();
+    let cos_a = rad.cos();
+    let sin_a = rad.sin();
+    let span = (cos_a.abs() + sin_a.abs()).max(0.001);
+    let proj =
+        ((x / width.max(1.0) - 0.5) * cos_a + (y / height.max(1.0) - 0.5) * sin_a) / span + 0.5;
+    ((p * (1.0 + ANGLED_WIPE_FEATHER) - proj) / ANGLED_WIPE_FEATHER).clamp(0.0, 1.0)
+}
+
+/// FFmpeg `alphaextract,geq` 用の角度付きワイプ透過式を返す（[`angled_wipe_mask_alpha`] と同一式）。
+pub fn ffmpeg_angled_wipe_alpha_expr(tr_sec: f64, angle_deg: f64) -> String {
+    let rad = angle_deg.to_radians();
+    let cos_a = rad.cos();
+    let sin_a = rad.sin();
+    let span = (cos_a.abs() + sin_a.abs()).max(0.001);
+    format!(
+        "if(gte(T,{tr_sec:.3}),lum(X,Y),lum(X,Y)*min(1,max(0,(T/{tr_sec:.3}*(1+{ANGLED_WIPE_FEATHER:.3})-(((X/W-0.5)*({cos_a:.5})+(Y/H-0.5)*({sin_a:.5}))/{span:.5}+0.5))/{ANGLED_WIPE_FEATHER:.3})))"
+    )
+}
+
+fn normalize_dip_hex(raw: Option<&str>, fallback: &str) -> String {
+    let trimmed = raw.unwrap_or(fallback).trim().trim_start_matches('#');
+    if trimmed.len() == 6 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+        format!("#{trimmed}")
+    } else {
+        fallback.to_string()
+    }
+}
+
+/// プレビュー 1 フレーム合成時のトランジション方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewTransitionMode {
+    #[default]
+    CrossDissolve,
+    DipToColor,
+    SlideInFromRight,
+    AngledWipe,
+}
+
 /// クリップの入りトランジションを、プレビューと FFmpeg の双方で解釈できる形へ正規化したもの。
 #[derive(Debug, Clone, PartialEq)]
 pub enum IncomingTransition {
-    CrossDissolve { duration_ms: u32 },
-    BlurDissolve { duration_ms: u32, blur_sigma: f64 },
-    DipToColor { duration_ms: u32, color_hex: String },
-    AlphaOverlay { duration_ms: u32 },
+    CrossDissolve {
+        duration_ms: u32,
+    },
+    BlurDissolve {
+        duration_ms: u32,
+        blur_sigma: f64,
+    },
+    DipToColor {
+        duration_ms: u32,
+        color_hex: String,
+        hold_ratio: f64,
+    },
+    SlideInFromRight {
+        duration_ms: u32,
+    },
+    AngledWipe {
+        duration_ms: u32,
+        angle_deg: f64,
+    },
+    AlphaOverlay {
+        duration_ms: u32,
+    },
 }
 
 impl IncomingTransition {
@@ -23,6 +129,8 @@ impl IncomingTransition {
             Self::CrossDissolve { duration_ms }
             | Self::BlurDissolve { duration_ms, .. }
             | Self::DipToColor { duration_ms, .. }
+            | Self::SlideInFromRight { duration_ms }
+            | Self::AngledWipe { duration_ms, .. }
             | Self::AlphaOverlay { duration_ms } => *duration_ms,
         }
     }
@@ -31,7 +139,11 @@ impl IncomingTransition {
     pub fn blends_over_previous_clip(&self) -> bool {
         matches!(
             self,
-            Self::CrossDissolve { .. } | Self::BlurDissolve { .. } | Self::AlphaOverlay { .. }
+            Self::CrossDissolve { .. }
+                | Self::BlurDissolve { .. }
+                | Self::SlideInFromRight { .. }
+                | Self::AngledWipe { .. }
+                | Self::AlphaOverlay { .. }
         )
     }
 
@@ -61,21 +173,54 @@ impl IncomingTransition {
         match self {
             Self::CrossDissolve { .. } | Self::AlphaOverlay { .. } => ActiveLayerTransition {
                 blend_with_previous,
+                mode: PreviewTransitionMode::CrossDissolve,
                 progress: clamped_progress,
                 dip_color_hex: None,
                 blur_sigma: 0.0,
+                wipe_angle_deg: 0.0,
             },
             Self::BlurDissolve { blur_sigma, .. } => ActiveLayerTransition {
                 blend_with_previous,
+                mode: PreviewTransitionMode::CrossDissolve,
                 progress: clamped_progress,
                 dip_color_hex: None,
                 blur_sigma: *blur_sigma,
+                wipe_angle_deg: 0.0,
             },
-            Self::DipToColor { color_hex, .. } => ActiveLayerTransition {
-                blend_with_previous: false,
+            Self::DipToColor {
+                color_hex,
+                hold_ratio,
+                ..
+            } => {
+                let effective_progress = if *hold_ratio <= 0.0 {
+                    clamped_progress
+                } else {
+                    ((clamped_progress - hold_ratio) / (1.0 - hold_ratio)).clamp(0.0, 1.0)
+                };
+                ActiveLayerTransition {
+                    blend_with_previous: false,
+                    mode: PreviewTransitionMode::DipToColor,
+                    progress: effective_progress,
+                    dip_color_hex: Some(color_hex.clone()),
+                    blur_sigma: 0.0,
+                    wipe_angle_deg: 0.0,
+                }
+            }
+            Self::SlideInFromRight { .. } => ActiveLayerTransition {
+                blend_with_previous,
+                mode: PreviewTransitionMode::SlideInFromRight,
                 progress: clamped_progress,
-                dip_color_hex: Some(color_hex.clone()),
+                dip_color_hex: None,
                 blur_sigma: 0.0,
+                wipe_angle_deg: 0.0,
+            },
+            Self::AngledWipe { angle_deg, .. } => ActiveLayerTransition {
+                blend_with_previous,
+                mode: PreviewTransitionMode::AngledWipe,
+                progress: clamped_progress,
+                dip_color_hex: None,
+                blur_sigma: 0.0,
+                wipe_angle_deg: *angle_deg,
             },
         }
     }
@@ -84,9 +229,11 @@ impl IncomingTransition {
 /// プレビュー 1 フレーム内のレイヤーに適用するトランジション合成指示。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActiveLayerTransition {
-    /// 直前の `ActiveFrameLayer`（同トラックの前クリップ）と線形クロスディゾルブ
-    /// `(1 - progress) * outgoing + progress * incoming` を行う場合は `true`。
+    /// 直前の `ActiveFrameLayer`（同トラックの前クリップ）とペアで遷移合成する場合は `true`。
     pub blend_with_previous: bool,
+    /// 遷移の合成方式（クロスディゾルブ／単色ディップ／右からのスライド／角度付きワイプ）。
+    #[serde(default)]
+    pub mode: PreviewTransitionMode,
     /// 遷移の進行度 `[0.0, 1.0]`（0.0 = 開始、1.0 = 完了）。
     pub progress: f64,
     /// 単色フェード（`DipToBlack` / `DipBlack` / `WhiteFlash`）の基準色 `#RRGGBB`。
@@ -95,6 +242,9 @@ pub struct ActiveLayerTransition {
     /// `BlurDissolve` 用の追加ガウスぼかし強度（0.0 なら追加なし）。
     #[serde(default)]
     pub blur_sigma: f64,
+    /// `AngledWipe` 用のワイプ角度（度）。
+    #[serde(default)]
+    pub wipe_angle_deg: f64,
 }
 
 /// 同じビデオトラック上で隣接（または重なり）する 2 クリップ間の遷移区間。
@@ -172,25 +322,24 @@ pub fn resolve_incoming_transition(
             }
             TransitionStyle::DipBlack => IncomingTransition::DipToColor {
                 duration_ms: dur_ms,
-                color_hex: styled
-                    .color_hex
-                    .clone()
-                    .unwrap_or_else(|| "#000000".to_string()),
+                color_hex: normalize_dip_hex(styled.color_hex.as_deref(), "#000000"),
+                hold_ratio: 0.0,
             },
             TransitionStyle::WhiteFlash => IncomingTransition::DipToColor {
                 duration_ms: dur_ms,
-                color_hex: styled
-                    .color_hex
-                    .clone()
-                    .unwrap_or_else(|| "#ffffff".to_string()),
+                color_hex: normalize_dip_hex(styled.color_hex.as_deref(), "#ffffff"),
+                hold_ratio: WHITE_FLASH_HOLD_RATIO,
+            },
+            TransitionStyle::AngledWipe => IncomingTransition::AngledWipe {
+                duration_ms: dur_ms,
+                angle_deg: styled.angle_deg.unwrap_or(45.0),
             },
             TransitionStyle::WhipZoomIn
             | TransitionStyle::WhipZoomOut
             | TransitionStyle::Spin
             | TransitionStyle::LightLeak
             | TransitionStyle::GlitchRgb
-            | TransitionStyle::FilmBurn
-            | TransitionStyle::AngledWipe => IncomingTransition::AlphaOverlay {
+            | TransitionStyle::FilmBurn => IncomingTransition::AlphaOverlay {
                 duration_ms: dur_ms,
             },
         });
@@ -208,8 +357,9 @@ pub fn resolve_incoming_transition(
         TransitionKind::DipToBlack => IncomingTransition::DipToColor {
             duration_ms: dur_ms,
             color_hex: "#000000".to_string(),
+            hold_ratio: 0.0,
         },
-        TransitionKind::Slide => IncomingTransition::AlphaOverlay {
+        TransitionKind::Slide => IncomingTransition::SlideInFromRight {
             duration_ms: dur_ms,
         },
     })
