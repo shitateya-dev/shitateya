@@ -18,6 +18,15 @@ export const commands = {
 	addMediaAssets: (input: AddMediaAssetsInput, options?: InvokeOptions) => __TAURI_INVOKE<AddMediaAssetsResultDto_Serialize>("add_media_assets", { input }, options),
 	removeMediaAsset: (input: RemoveMediaAssetInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("remove_media_asset", { input }, options),
 	addLayer: (input: AddLayerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("add_layer", { input }, options),
+	addTextLayer: (input: AddTextLayerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("add_text_layer", { input }, options),
+	addShapeLayer: (input: AddShapeLayerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("add_shape_layer", { input }, options),
+	duplicateLayer: (input: DuplicateLayerInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("duplicate_layer", { input }, options),
+	removeLayer: (input: RemoveLayerInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("remove_layer", { input }, options),
+	renameLayer: (input: RenameLayerInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("rename_layer", { input }, options),
+	setLayerLocked: (input: SetLayerLockedInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("set_layer_locked", { input }, options),
+	setLayerTransform: (input: SetLayerTransformInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("set_layer_transform", { input }, options),
+	addLayerEffect: (input: AddLayerEffectInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("add_layer_effect", { input }, options),
+	removeLayerEffect: (input: RemoveLayerEffectInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("remove_layer_effect", { input }, options),
 	importPsd: (input: ImportPsdInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("import_psd", { input }, options),
 	updateLayer: (input: UpdateLayerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("update_layer", { input }, options),
 	reorderLayers: (input: ReorderLayersInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("reorder_layers", { input }, options),
@@ -26,6 +35,7 @@ export const commands = {
 	undoProject: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("undo_project", { projectId }, options),
 	redoProject: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("redo_project", { projectId }, options),
 	getPreviewMeta: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<PreviewMetaDto>("get_preview_meta", { projectId }, options),
+	getPhotoHistogram: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<PhotoHistogramDto>("get_photo_histogram", { projectId }, options),
 	exportImage: (input: ExportImageInput, options?: InvokeOptions) => __TAURI_INVOKE<ExportImageResultDto>("export_image", { input }, options),
 	getTimeline: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("get_timeline", { projectId }, options),
 	addTimelineTrack: (input: AddTrackInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("add_timeline_track", { input }, options),
@@ -86,6 +96,12 @@ export type AddClipInput_Serialize = {
 	placementMode: ClipPlacementModeDto | null,
 };
 
+export type AddLayerEffectInput = {
+	projectId: string,
+	layerId: string,
+	effect: LayerEffectEntryDto,
+};
+
 export type AddLayerInput = AddLayerInput_Serialize | AddLayerInput_Deserialize;
 
 export type AddLayerInput_Deserialize = {
@@ -117,6 +133,34 @@ export type AddMediaAssetsResultDto_Deserialize = {
 export type AddMediaAssetsResultDto_Serialize = {
 	project: ProjectSnapshotDto_Serialize,
 	addedAssets: MediaAssetDto_Serialize[],
+};
+
+export type AddShapeLayerInput = AddShapeLayerInput_Serialize | AddShapeLayerInput_Deserialize;
+
+export type AddShapeLayerInput_Deserialize = {
+	projectId: string,
+	name: string,
+	spec: ShapeLayerSpecDto_Deserialize,
+};
+
+export type AddShapeLayerInput_Serialize = {
+	projectId: string,
+	name: string,
+	spec: ShapeLayerSpecDto_Serialize,
+};
+
+export type AddTextLayerInput = AddTextLayerInput_Serialize | AddTextLayerInput_Deserialize;
+
+export type AddTextLayerInput_Deserialize = {
+	projectId: string,
+	name: string,
+	spec: TextLayerSpecDto_Deserialize,
+};
+
+export type AddTextLayerInput_Serialize = {
+	projectId: string,
+	name: string,
+	spec: TextLayerSpecDto_Serialize,
 };
 
 export type AddTrackInput = {
@@ -286,6 +330,11 @@ export type DuckingRuleDto = {
 	enabled: boolean,
 };
 
+export type DuplicateLayerInput = {
+	projectId: string,
+	layerId: string,
+};
+
 export type EasingKindDto = "linear" | "ease_in" | "ease_out" | "ease_in_out";
 
 export type EffectKindDto = "gaussian_blur" | "glow" | "drop_shadow" | "border" | "vignette" | "speed" | "chroma_key";
@@ -390,6 +439,10 @@ export type LayerDto_Deserialize = {
 	sourcePath?: string | null,
 	adjustment: ColorAdjustmentDto,
 	locked: boolean,
+	transform?: LayerTransformDto | null,
+	effects?: LayerEffectEntryDto[] | null,
+	textSpec?: TextLayerSpecDto_Deserialize | null,
+	shapeSpec?: ShapeLayerSpecDto_Deserialize | null,
 };
 
 export type LayerDto_Serialize = {
@@ -402,9 +455,31 @@ export type LayerDto_Serialize = {
 	sourcePath: string | null,
 	adjustment: ColorAdjustmentDto,
 	locked: boolean,
+	transform?: LayerTransformDto,
+	effects?: LayerEffectEntryDto[],
+	textSpec?: TextLayerSpecDto_Serialize,
+	shapeSpec?: ShapeLayerSpecDto_Serialize,
 };
 
+export type LayerEffectEntryDto = {
+	id: string,
+	enabled: boolean,
+	effect: LayerEffectKindDto,
+};
+
+export type LayerEffectKindDto = { type: "blur"; radius: number | null } | { type: "drop_shadow"; offsetX: number | null; offsetY: number | null; blurRadius: number | null; colorHex: string; opacity: number | null } | { type: "stroke"; width: number | null; colorHex: string; opacity: number | null } | { type: "rounded_mask"; cornerRadius: number | null };
+
 export type LayerKindDto = "image" | "adjustment" | "text" | "solid_fill";
+
+export type LayerTransformDto = {
+	offsetX: number | null,
+	offsetY: number | null,
+	scaleX: number | null,
+	scaleY: number | null,
+	rotationDeg: number | null,
+	flipX: boolean,
+	flipY: boolean,
+};
 
 export type McpToolDescriptorDto = {
 	name: string,
@@ -453,6 +528,15 @@ export type MoveTimelineClipInput = {
 
 export type OpenProjectInput = {
 	path: string,
+};
+
+export type PhotoHistogramDto = {
+	r: number[],
+	g: number[],
+	b: number[],
+	luma: number[],
+	meanLuminance: number | null,
+	pixelCount: number | null,
 };
 
 export type PreviewMetaDto = {
@@ -517,6 +601,17 @@ export type RemoveClipKeyframeInput = {
 	keyframeId: string,
 };
 
+export type RemoveLayerEffectInput = {
+	projectId: string,
+	layerId: string,
+	effectId: string,
+};
+
+export type RemoveLayerInput = {
+	projectId: string,
+	layerId: string,
+};
+
 export type RemoveMediaAssetInput = {
 	projectId: string,
 	assetId: string,
@@ -532,6 +627,12 @@ export type RemoveTimelineClipInput = {
 	projectId: string,
 	trackId: string,
 	clipId: string,
+};
+
+export type RenameLayerInput = {
+	projectId: string,
+	layerId: string,
+	newName: string,
 };
 
 export type RenderTimelineFrameInput = RenderTimelineFrameInput_Serialize | RenderTimelineFrameInput_Deserialize;
@@ -561,6 +662,18 @@ export type SaveProjectInput = {
 export type SetAudioMixPresetInput = {
 	projectId: string,
 	preset: AudioMixPresetDto,
+};
+
+export type SetLayerLockedInput = {
+	projectId: string,
+	layerId: string,
+	locked: boolean,
+};
+
+export type SetLayerTransformInput = {
+	projectId: string,
+	layerId: string,
+	transform: LayerTransformDto,
 };
 
 export type SetTrackStateInput = SetTrackStateInput_Serialize | SetTrackStateInput_Deserialize;
@@ -602,6 +715,26 @@ export type SetTransitionInput_Serialize = {
 export type SetWorkspaceInput = {
 	projectId: string,
 	workspace: WorkspaceModeDto,
+};
+
+export type ShapeKindDto = "rectangle" | "ellipse" | "rounded_rect" | "line";
+
+export type ShapeLayerSpecDto = ShapeLayerSpecDto_Serialize | ShapeLayerSpecDto_Deserialize;
+
+export type ShapeLayerSpecDto_Deserialize = {
+	kind: ShapeKindDto,
+	fillHex?: string | null,
+	strokeHex?: string | null,
+	strokeWidth: number | null,
+	cornerRadius: number | null,
+};
+
+export type ShapeLayerSpecDto_Serialize = {
+	kind: ShapeKindDto,
+	fillHex: string | null,
+	strokeHex: string | null,
+	strokeWidth: number | null,
+	cornerRadius: number | null,
 };
 
 export type SplitTimelineClipInput = SplitTimelineClipInput_Serialize | SplitTimelineClipInput_Deserialize;
@@ -658,6 +791,32 @@ export type SubtitleStyleDto = {
 	offsetX: number | null,
 	offsetY: number | null,
 	animation: SubtitleAnimationDto,
+};
+
+export type TextAlignDto = "left" | "center" | "right";
+
+export type TextLayerSpecDto = TextLayerSpecDto_Serialize | TextLayerSpecDto_Deserialize;
+
+export type TextLayerSpecDto_Deserialize = {
+	text: string,
+	fontFamily: string,
+	fontSize: number | null,
+	colorHex: string,
+	align: TextAlignDto,
+	lineHeight: number | null,
+	outlineColorHex?: string | null,
+	outlineWidth: number | null,
+};
+
+export type TextLayerSpecDto_Serialize = {
+	text: string,
+	fontFamily: string,
+	fontSize: number | null,
+	colorHex: string,
+	align: TextAlignDto,
+	lineHeight: number | null,
+	outlineColorHex: string | null,
+	outlineWidth: number | null,
 };
 
 export type TimelineClipDto = TimelineClipDto_Serialize | TimelineClipDto_Deserialize;
