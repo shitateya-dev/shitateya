@@ -208,15 +208,19 @@ impl TimelineRenderPlan {
             .iter()
             .filter(|v| v.styled_transition_in.is_some())
             .count();
-        let speed_ramp_count = video_layers
+        let speed_ramp_clip_ids: std::collections::HashSet<&str> = video_layers
             .iter()
             .filter(|v| v.speed_ramp.is_some())
-            .count()
-            + audio_tracks
-                .iter()
-                .flat_map(|t| t.clips.iter())
-                .filter(|c| c.speed_ramp.is_some())
-                .count();
+            .map(|v| v.clip_id.as_str())
+            .chain(
+                audio_tracks
+                    .iter()
+                    .flat_map(|t| t.clips.iter())
+                    .filter(|c| c.speed_ramp.is_some())
+                    .map(|c| c.clip_id.as_str()),
+            )
+            .collect();
+        let speed_ramp_count = speed_ramp_clip_ids.len();
 
         let summary = format!(
             "scale={}x{},fps={},preset={},audible_tracks={},ducking_rules={},subtitles={},video_clips={},audio_clips={},subtitle_cues={},keyframes={},effects={},adjustment_clips={},styled_transitions={},speed_ramps={}",
