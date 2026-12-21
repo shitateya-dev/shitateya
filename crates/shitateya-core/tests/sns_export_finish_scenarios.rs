@@ -99,13 +99,18 @@ fn s(path: &Path) -> &str {
 // ---- 試験素材 ----
 
 fn make_motion_video(path: &Path, width: u32, height: u32, fps: u32, seconds: f64) {
+    make_motion_video_at(path, width, height, &fps.to_string(), seconds);
+}
+
+/// `rate` は `30000/1001` のような比でもよい。
+fn make_motion_video_at(path: &Path, width: u32, height: u32, rate: &str, seconds: f64) {
     run_ffmpeg(&[
         "-loglevel",
         "error",
         "-f",
         "lavfi",
         "-i",
-        &format!("testsrc2=size={width}x{height}:rate={fps}:duration={seconds}"),
+        &format!("testsrc2=size={width}x{height}:rate={rate}:duration={seconds}"),
         "-c:v",
         "libx264",
         "-crf",
@@ -587,6 +592,17 @@ fn scenario_default_export_is_sns_quality_and_quality_choices_show_in_the_file()
     assert_eq!(x264_option(&default_out, "crf").as_deref(), Some("17.0"));
     let default_subme: u32 = x264_option(&default_out, "subme").unwrap().parse().unwrap();
 
+    // GUI（Tauri IPC）が呼ぶ指定なしの書き出しも、同じ既定（slow・CRF 17・BT.709 通常レンジ）になる。
+    let gui_out = ws.path("gui_default.mp4");
+    app.export_video(&project_id, &spec(&gui_out, 1080, 1920, 20))
+        .expect("export without settings");
+    assert_bt709_limited(&gui_out);
+    assert_eq!(x264_option(&gui_out, "crf").as_deref(), Some("17.0"));
+    assert_eq!(
+        x264_option(&gui_out, "subme"),
+        x264_option(&default_out, "subme")
+    );
+
     // 下書き・中間: 速い設定で、ビットレートは draft < balanced < social_high。色は同じ。
     let draft_out = ws.path("draft.mp4");
     export(
@@ -816,6 +832,128 @@ fn scenario_frame_rate_modes_for_a_20fps_source_in_a_30fps_project() {
     assert!(note.contains("動画素材がない"), "note: {note}");
 }
 
+/// コマ数の扱い（続き）: 素材が複数でフレームレートが混在する・29.97fps・明示の fps と組み合わせる場合。
+#[test]
+fn scenario_frame_rate_modes_with_mixed_sources_and_an_explicit_fps() {
+    if !media_tools_available() {
+        return;
+    }
+    let ws = Workspace::new("framerate_mixed");
+    let app = ShitateyaApp::new();
+    let (w, h) = (320, 568);
+    let slow = ws.path("motion20.mp4");
+    make_motion_video(&slow, w, h, 20, 2.0);
+    let ntsc = ws.path("motion2997.mp4");
+    make_motion_video_at(&ntsc, w, h, "30000/1001", 2.0);
+    // 作品は 24fps。20fps と 29.97fps の素材を並べる。
+    let project_id = new_project(&app, w, h, 24);
+    place(&app, &project_id, "v1", clip("slow", &slow, 0, 2_000));
+    place(&app, &project_id, "v1", clip("ntsc", &ntsc, 2_000, 2_000));
+
+    let run = |mode: FrameRateMode, fps: u32, name: &str| {
+        let out = ws.path(name);
+        let outcome = export(
+            &app,
+            &project_id,
+            &spec(&out, w, h, fps),
+            &VideoEncodingSettings {
+                quality: ExportQuality::Draft,
+                frame_rate_mode: mode,
+                ..VideoEncodingSettings::default()
+            },
+        );
+        let written = rational(&probe_value(&out, "v:0", "avg_frame_rate"));
+        (outcome.encoding.unwrap().frame_rate, written)
+    };
+
+    // 素材に合わせる: 最も高い 29.97fps を最も近い整数の 30fps に丸めて書き出す。
+    // 明示の 25fps より素材に合わせることを優先し、そのことを表示する。
+    let (fr, written) = run(FrameRateMode::MatchSource, 25, "match_explicit.mp4");
+    assert!(
+        (written - 30.0).abs() < 0.01,
+        "match_source wrote {written}fps"
+    );
+    assert_eq!((fr.render_fps, fr.output_fps), (30, 30));
+    assert!((fr.source_fps.unwrap() - 29.97).abs() < 0.01);
+    let note = fr.note.unwrap_or_default();
+    assert!(
+        note.contains("25fps") && note.contains("30fps"),
+        "note: {note}"
+    );
+
+    // コマを混ぜる: 明示の 60fps が出力になり、素材（30fps）で合成してから 60fps へ混ぜる。
+    let (fr, written) = run(FrameRateMode::Blend, 60, "blend_explicit.mp4");
+    assert!((written - 60.0).abs() < 0.01, "blend wrote {written}fps");
+    assert_eq!(
+        (fr.render_fps, fr.output_fps, fr.blend_frames),
+        (30, 60, true)
+    );
+
+    // 素材が出力より遅くない場合は混ぜない: 明示の 25fps は素材の 30fps 以下。
+    let (fr, written) = run(FrameRateMode::Blend, 25, "blend_unneeded.mp4");
+    assert!((written - 25.0).abs() < 0.01, "blend wrote {written}fps");
+    assert!(!fr.blend_frames);
+    assert!(fr.note.unwrap_or_default().contains("混ぜずに"));
+}
+
+/// 書き出しの最中も、出力先の既存ファイルは完成した新しいファイルに置き換わるまで元のまま読める。
+#[test]
+fn scenario_existing_export_stays_readable_until_the_new_one_is_complete() {
+    if !media_tools_available() {
+        return;
+    }
+    let ws = Workspace::new("replace");
+    let app = ShitateyaApp::new();
+    let tone = ws.path("tone.wav");
+    make_sine(&tone, 0.2, 12.0);
+    let project_id = loudness_project(&app, &ws, Some(&tone));
+    let out = ws.path("reel.mp4");
+    fs::write(&out, b"previous export").unwrap();
+
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let (seen_partial, outcome) = std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            let mut seen_partial = false;
+            while !done.load(Ordering::SeqCst) {
+                let current = fs::read(&out).unwrap_or_default();
+                assert_eq!(
+                    current, b"previous export",
+                    "the existing file was touched before the new export was complete"
+                );
+                seen_partial |= ws
+                    .file_names()
+                    .iter()
+                    .any(|name| name.contains("shitateya-partial"));
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            seen_partial
+        });
+        let outcome = app.export_video_with_encoding(
+            &project_id,
+            &spec(&out, 320, 568, 30),
+            &VideoEncodingSettings {
+                quality: ExportQuality::Draft,
+                loudness: LoudnessPreset::Social,
+                ..VideoEncodingSettings::default()
+            },
+        );
+        done.store(true, Ordering::SeqCst);
+        (watcher.join().expect("watcher"), outcome)
+    });
+    outcome.expect("export");
+    assert!(
+        seen_partial,
+        "the export was written beside the destination first"
+    );
+    assert_eq!(probe_value(&out, "v:0", "codec_name"), "h264");
+    assert!(
+        !ws.file_names()
+            .iter()
+            .any(|name| name.contains("shitateya-partial")),
+        "no partial file remains after success"
+    );
+}
+
 fn loudness_project(app: &ShitateyaApp, ws: &Workspace, audio: Option<&Path>) -> String {
     let project_id = new_project(app, 320, 568, 30);
     let png = ws.path("still.png");
@@ -943,9 +1081,12 @@ fn scenario_loudness_targets_are_met_in_the_written_file() {
     assert!(dtp <= -1.0, "true peak {dtp} dBTP must still be <= -1");
     let dl = dominated_outcome.encoding.unwrap().loudness;
     assert_eq!(dl.target_reached, Some((di - -14.0).abs() <= 1.0));
-    if dl.target_reached == Some(false) {
-        assert!(dl.note.unwrap_or_default().contains("真のピークを優先"));
-    }
+    assert!(
+        di < -15.0,
+        "this source cannot reach -14 LUFS without clipping (got {di})"
+    );
+    assert_eq!(dl.target_reached, Some(false));
+    assert!(dl.note.unwrap_or_default().contains("真のピークを優先"));
     let dout = dl.measured_output.expect("measured output");
     assert!(
         (dout.integrated_lufs - di).abs() <= 0.3,

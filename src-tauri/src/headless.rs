@@ -4479,6 +4479,23 @@ mod sns_export_finish_entry_tests {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
+    /// 書き出したファイルの統合ラウドネス（LUFS）と真のピーク（dBTP）。
+    fn loudness(path: &str) -> (f64, f64) {
+        let ffmpeg = resolve_media_binary(MediaBinary::Ffmpeg).expect("ffmpeg");
+        let out = Command::new(&ffmpeg.path)
+            .args(["-hide_banner", "-nostats", "-i", path])
+            .args(["-map", "0:a", "-af", "ebur128=peak=true", "-f", "null", "-"])
+            .output()
+            .expect("ebur128");
+        let text = String::from_utf8_lossy(&out.stderr);
+        let summary = &text[text.rfind("Summary:").expect("summary")..];
+        let read = |label: &str| -> f64 {
+            let rest = &summary[summary.find(label).expect(label) + label.len()..];
+            rest.split_whitespace().next().unwrap().parse().unwrap()
+        };
+        (read("I:"), read("Peak:"))
+    }
+
     fn call(session: &McpSession<'_>, name: &str, args: Value) -> Value {
         let req = json!({
             "jsonrpc": "2.0",
@@ -4496,7 +4513,7 @@ mod sns_export_finish_entry_tests {
             "-f",
             "lavfi",
             "-i",
-            "testsrc2=size=180x320:rate=20:duration=2",
+            "testsrc2=size=180x320:rate=20:duration=4",
             "-pix_fmt",
             "yuv420p",
             &video,
@@ -4506,7 +4523,7 @@ mod sns_export_finish_entry_tests {
             "-f",
             "lavfi",
             "-i",
-            "sine=frequency=440:sample_rate=48000:duration=2",
+            "sine=frequency=440:sample_rate=48000:duration=4",
             "-af",
             "volume=0.05",
             "-ac",
@@ -4531,7 +4548,7 @@ mod sns_export_finish_entry_tests {
                     "name": id,
                     "source_path": source,
                     "start_ms": 0,
-                    "duration_ms": 2000
+                    "duration_ms": 4000
                 }),
             );
             assert_eq!(added["isError"], false, "{added}");
@@ -4630,6 +4647,24 @@ mod sns_export_finish_entry_tests {
             project_bytes,
             "export settings must not be written into the .sht"
         );
+
+        // 数値の目標（loudness は指定しない）: 書き出したファイルで -16 LUFS ±1・-2 dBTP 以下。
+        let custom = dir.path("custom_target.mp4");
+        let result = call(
+            &session,
+            "export_video",
+            json!({
+                "project_path": project,
+                "output_path": custom,
+                "quality": "draft",
+                "loudness_target_lufs": -16,
+                "true_peak_dbtp": -2
+            }),
+        );
+        assert_eq!(result["isError"], false, "{result}");
+        let (integrated, peak) = loudness(&custom);
+        assert!((integrated + 16.0).abs() <= 1.0, "{integrated} LUFS");
+        assert!(peak <= -2.0, "{peak} dBTP");
     }
 
     #[test]
@@ -4659,7 +4694,7 @@ mod sns_export_finish_entry_tests {
                 "--true-peak",
                 "-2",
                 "--video-bitrate",
-                "800",
+                "100",
                 "--encoder-preset",
                 "veryfast"
             ]),
@@ -4667,8 +4702,18 @@ mod sns_export_finish_entry_tests {
         );
         assert_eq!(probe(&out, "v:0", "avg_frame_rate"), "30/1");
         assert_eq!(probe(&out, "v:0", "color_primaries"), "bt709");
-        std::fs::remove_file(&out).unwrap();
+        // 指定が効いたことを書き出したファイルで測る（この素材は上限なしだと約 170kbps になる）。
+        let kbps = probe(&out, "v:0", "bit_rate").parse::<f64>().unwrap() / 1000.0;
+        assert!(
+            (70.0..=105.0).contains(&kbps),
+            "--video-bitrate 100 gave {kbps}kbps"
+        );
+        let (integrated, peak) = loudness(&out);
+        assert!((integrated + 16.0).abs() <= 1.0, "{integrated} LUFS");
+        assert!(peak <= -2.0, "{peak} dBTP");
 
+        // 不正な値: 既存の同名ファイルは変わらない。
+        std::fs::write(&out, b"previous export").unwrap();
         assert_eq!(cli(&["--crf", "abc"]), 2);
         assert_eq!(cli(&["--loudness-target", "loud"]), 2);
         assert_ne!(cli(&["--quality", "ultra"]), 0);
@@ -4678,9 +4723,10 @@ mod sns_export_finish_entry_tests {
             2,
             "a flag without its value is refused"
         );
-        assert!(
-            !Path::new(&out).exists(),
-            "rejected CLI export must not create a file"
+        assert_eq!(
+            std::fs::read(&out).unwrap(),
+            b"previous export",
+            "rejected CLI export must not touch the existing file"
         );
     }
 
