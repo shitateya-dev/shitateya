@@ -1,243 +1,232 @@
-import {
-  Clapperboard,
-  Crop,
-  Film,
-  Image as ImageIcon,
-  Layers,
-  Sliders,
-  Terminal,
-  Volume2,
-} from "lucide-react";
-import { useEffect, useState } from "react";
-import {
-  type AppInfoDto,
-  type AudioMixPresetDto,
-  commands,
-  type ProjectSnapshotDto,
-  type WorkspaceModeDto,
-} from "./generated/bindings";
-
-export interface StudioBridge {
-  getAppInfo(): Promise<AppInfoDto>;
-  createStarterProject(name: string): Promise<ProjectSnapshotDto>;
-  switchWorkspace(projectId: string, workspace: WorkspaceModeDto): Promise<ProjectSnapshotDto>;
-}
-
-const DEFAULT_FALLBACK_INFO: AppInfoDto = {
-  name: "Shitateya",
-  version: "0.0.1",
-  mediaProtocolScheme: "shitateya-media",
-  workspaces: ["photo", "timeline"],
-};
-
-export const tauriStudioBridge: StudioBridge = {
-  async getAppInfo() {
-    try {
-      return await commands.getAppInfo();
-    } catch {
-      return DEFAULT_FALLBACK_INFO;
-    }
-  },
-  async createStarterProject(name: string) {
-    return commands.createProject({
-      name,
-      canvas: {
-        width: 1920,
-        height: 1080,
-        fps: 30,
-        backgroundHex: "#16171a",
-      },
-    });
-  },
-  async switchWorkspace(projectId: string, workspace: WorkspaceModeDto) {
-    return commands.setWorkspace({ projectId, workspace });
-  },
-};
+import { FolderOpen, SlidersHorizontal } from "lucide-react";
+import { useState } from "react";
+import type { StudioClient } from "./app/studioTypes";
+import { audioMixPresetLabel, formatTimecode } from "./app/timecode";
+import { useStudioShortcuts } from "./app/useStudioShortcuts";
+import { useStudioState } from "./app/useStudioState";
+import { PhotoInspector } from "./features/inspector/PhotoInspector";
+import { RgbHistogram } from "./features/inspector/RgbHistogram";
+import { LayersPanel } from "./features/layers/LayersPanel";
+import { PhotoOptionBar } from "./features/photo/PhotoOptionBar";
+import { PhotoToolBar } from "./features/photo/PhotoToolBar";
+import { PhotoViewport } from "./features/photo/PhotoViewport";
+import { MediaPool } from "./features/timeline/MediaPool";
+import { MultiTrackTimeline } from "./features/timeline/MultiTrackTimeline";
+import { ProgramMonitor } from "./features/timeline/ProgramMonitor";
+import { TimelineInspector } from "./features/timeline/TimelineInspector";
+import { ExportModal } from "./features/topbar/ExportModal";
+import { TopBar } from "./features/topbar/TopBar";
 
 export interface AppProps {
-  bridge?: StudioBridge;
+  client?: StudioClient;
 }
 
-export function App({ bridge = tauriStudioBridge }: AppProps) {
-  const [appInfo, setAppInfo] = useState<AppInfoDto>(DEFAULT_FALLBACK_INFO);
-  const [workspace, setWorkspace] = useState<WorkspaceModeDto>("photo");
-  const [mixPreset, setMixPreset] = useState<AudioMixPresetDto>("full_mix");
-  const [project, setProject] = useState<ProjectSnapshotDto | null>(null);
-  const [statusMessage, setStatusMessage] = useState<string>("Ready — v0 Walking Skeleton");
+export function App({ client }: AppProps) {
+  const studio = useStudioState(client);
+  useStudioShortcuts(studio);
+  const [compactPhotoTab, setCompactPhotoTab] = useState<"adjust" | "layers">("adjust");
 
-  useEffect(() => {
-    let cancelled = false;
-    bridge.getAppInfo().then((info) => {
-      if (!cancelled) {
-        setAppInfo(info);
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [bridge]);
-
-  const handleCreateStarter = async () => {
-    try {
-      const created = await bridge.createStarterProject("Untitled Studio Project");
-      setProject(created);
-      setWorkspace(created.activeWorkspace);
-      setStatusMessage(
-        `Project ${created.id} (${created.canvas.width}x${created.canvas.height} @ ${created.canvas.fps}fps)`,
-      );
-    } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : "Failed to create project");
-    }
-  };
-
-  const handleWorkspaceChange = async (next: WorkspaceModeDto) => {
-    setWorkspace(next);
-    if (!project) {
-      return;
-    }
-    try {
-      const updated = await bridge.switchWorkspace(project.id, next);
-      setProject(updated);
-    } catch (err) {
-      setStatusMessage(err instanceof Error ? err.message : "Workspace switch failed");
-    }
-  };
+  const isCompact = studio.density === "compact";
+  const rightDockWidthClass =
+    studio.density === "desktop"
+      ? "w-[300px]"
+      : studio.density === "laptop"
+        ? "w-[280px]"
+        : "w-[256px]";
 
   return (
-    <div className="flex h-full flex-col bg-[var(--st-bg-canvas)] text-[var(--st-fg-primary)]">
-      <header className="flex h-11 items-center justify-between border-b border-[var(--st-border)] bg-[var(--st-bg-panel)] px-3 text-xs">
-        <div className="flex items-center gap-3">
-          <span className="font-semibold tracking-wide text-sm">{appInfo.name}</span>
-          <span className="rounded bg-[var(--st-bg-elevated)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--st-fg-muted)]">
-            v{appInfo.version}
-          </span>
-          <div
-            className="ml-2 flex rounded border border-[var(--st-border)] bg-[var(--st-bg-canvas)] p-0.5"
-            role="tablist"
-            aria-label="Workspace selector"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={workspace === "photo"}
-              onClick={() => void handleWorkspaceChange("photo")}
-              className={`flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium ${
-                workspace === "photo"
-                  ? "bg-[var(--st-bg-elevated)] text-[var(--st-fg-primary)]"
-                  : "text-[var(--st-fg-muted)] hover:text-[var(--st-fg-primary)]"
-              }`}
-            >
-              <ImageIcon className="h-3.5 w-3.5" />
-              Photo / Composite
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={workspace === "timeline"}
-              onClick={() => void handleWorkspaceChange("timeline")}
-              className={`flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium ${
-                workspace === "timeline"
-                  ? "bg-[var(--st-bg-elevated)] text-[var(--st-fg-primary)]"
-                  : "text-[var(--st-fg-muted)] hover:text-[var(--st-fg-primary)]"
-              }`}
-            >
-              <Film className="h-3.5 w-3.5" />
-              Timeline / Edit
-            </button>
-          </div>
-        </div>
+    <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      <TopBar studio={studio} />
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void handleCreateStarter()}
-            className="rounded border border-[var(--st-border)] bg-[var(--st-bg-elevated)] px-2.5 py-1 text-xs font-medium hover:border-[var(--st-accent)]"
-          >
-            New Project
-          </button>
-          <span className="flex items-center gap-1 text-[11px] text-[var(--st-fg-muted)]">
-            <Terminal className="h-3.5 w-3.5 text-[var(--st-accent)]" />
-            MCP / CLI Live Sync Ready
-          </span>
-        </div>
-      </header>
+      {/* Main Workspace Area */}
+      {studio.workspace === "photo" ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <PhotoOptionBar studio={studio} />
 
-      <div className="flex min-h-0 flex-1">
-        <aside className="flex w-12 flex-col items-center gap-3 border-r border-[var(--st-border)] bg-[var(--st-bg-panel)] py-3 text-[var(--st-fg-muted)]">
-          <ImageIcon className="h-4 w-4" aria-label="Composite tool" />
-          <Crop className="h-4 w-4" aria-label="Crop tool" />
-          <Sliders className="h-4 w-4" aria-label="Color grading tool" />
-          <Clapperboard className="h-4 w-4" aria-label="Timeline tool" />
-        </aside>
+          <div className="flex min-h-0 flex-1 overflow-hidden">
+            <PhotoToolBar studio={studio} />
+            <PhotoViewport studio={studio} />
 
-        <main className="flex min-w-0 flex-1 flex-col">
-          <section className="flex flex-1 items-center justify-center p-6">
-            <div className="flex flex-col items-center gap-2 rounded border border-dashed border-[var(--st-border)] bg-[var(--st-bg-panel)] px-8 py-6 text-center">
-              <p className="text-sm font-medium">
-                {project ? project.name : "Non-Destructive Canvas Viewport"}
-              </p>
-              <p className="font-mono text-xs text-[var(--st-fg-muted)]">
-                {project
-                  ? `${project.canvas.width}x${project.canvas.height} · ${project.canvas.fps}fps · rev ${project.revision}`
-                  : "1920x1080 · Linear f32 Pipeline · Binary Media Protocol"}
-              </p>
-              <p className="text-xs text-[var(--st-fg-muted)]">{statusMessage}</p>
-            </div>
-          </section>
-
-          {workspace === "timeline" && (
-            <section className="h-44 border-t border-[var(--st-border)] bg-[var(--st-bg-panel)] px-4 py-2.5">
-              <div className="mb-2 flex items-center justify-between text-xs">
-                <span className="font-medium text-[var(--st-fg-primary)]">
-                  Multi-Track Timeline (Video / Lyrics / BGM / Ambient / SFX)
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <Volume2 className="h-3.5 w-3.5 text-[var(--st-fg-muted)]" />
-                  {(["full_mix", "music_only", "voice_only"] as AudioMixPresetDto[]).map(
-                    (preset) => (
+            {/* Right Dock (RGB Histogram + Inspector + Layers) */}
+            {!studio.docksHidden && (
+              <aside
+                aria-label="Photo 右ドック"
+                className={`flex ${rightDockWidthClass} shrink-0 flex-col overflow-hidden border-l border-[var(--border-default)] bg-[var(--bg-panel)]`}
+              >
+                {isCompact ? (
+                  <>
+                    <div className="grid h-[28px] shrink-0 grid-cols-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] text-[11px]">
                       <button
-                        key={preset}
                         type="button"
-                        onClick={() => setMixPreset(preset)}
-                        className={`rounded px-2 py-0.5 text-[11px] ${
-                          mixPreset === preset
-                            ? "bg-[var(--st-accent)] text-[#16171a] font-semibold"
-                            : "bg-[var(--st-bg-elevated)] text-[var(--st-fg-muted)]"
+                        onClick={() => setCompactPhotoTab("adjust")}
+                        className={`font-medium ${
+                          compactPhotoTab === "adjust"
+                            ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
+                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                         }`}
                       >
-                        {preset}
+                        調整・クロップ
                       </button>
-                    ),
-                  )}
-                </div>
-              </div>
-              <div className="grid gap-1 text-[11px] text-[var(--st-fg-muted)]">
-                <div className="rounded bg-[var(--st-bg-canvas)] px-2 py-1">
-                  V1 Main · V2 Overlay / PiP
-                </div>
-                <div className="rounded bg-[var(--st-bg-canvas)] px-2 py-1">
-                  Lyrics / Subtitles Track
-                </div>
-                <div className="rounded bg-[var(--st-bg-canvas)] px-2 py-1">
-                  BGM · Ambient / Voice (Ducking) · SFX
-                </div>
-              </div>
-            </section>
-          )}
-        </main>
-
-        <aside className="flex w-64 flex-col border-l border-[var(--st-border)] bg-[var(--st-bg-panel)] p-3 text-xs">
-          <div className="mb-2 flex items-center gap-1.5 font-medium">
-            <Layers className="h-3.5 w-3.5 text-[var(--st-fg-muted)]" />
-            <span>Layers &amp; Inspector</span>
+                      <button
+                        type="button"
+                        onClick={() => setCompactPhotoTab("layers")}
+                        className={`font-medium ${
+                          compactPhotoTab === "layers"
+                            ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
+                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        レイヤー ({studio.project?.layers.length ?? 0})
+                      </button>
+                    </div>
+                    {compactPhotoTab === "adjust" ? (
+                      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                        <RgbHistogram histogram={studio.histogram} compact />
+                        <PhotoInspector studio={studio} />
+                      </div>
+                    ) : (
+                      <LayersPanel studio={studio} />
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <RgbHistogram
+                      histogram={studio.histogram}
+                      compact={studio.density === "laptop"}
+                    />
+                    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                      <div className="flex min-h-0 flex-[52] flex-col overflow-hidden">
+                        <PhotoInspector studio={studio} />
+                      </div>
+                      <div className="flex min-h-0 flex-[48] flex-col overflow-hidden">
+                        <LayersPanel studio={studio} />
+                      </div>
+                    </div>
+                  </>
+                )}
+              </aside>
+            )}
           </div>
-          <p className="text-[11px] text-[var(--st-fg-muted)]">
-            {project
-              ? `${project.layers.length} layer(s) · Undo: ${project.canUndo ? "available" : "none"}`
-              : "Create or open a project to inspect layers, adjustments, and crop settings."}
-          </p>
-        </aside>
-      </div>
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {/* Upper 3-Pane: Media Pool | Program Monitor | Inspector */}
+          <div className="flex min-h-0 flex-[54] overflow-hidden">
+            {isCompact ? (
+              <>
+                {/* Compact 32px left drawer rail */}
+                <div className="flex w-[32px] shrink-0 flex-col items-center gap-1 border-r border-[var(--border-default)] bg-[var(--bg-surface)] py-1.5">
+                  <button
+                    type="button"
+                    aria-label="メディアプールを表示"
+                    aria-pressed={studio.compactDrawer === "media"}
+                    onClick={() => studio.setCompactDrawer("media")}
+                    title="メディアプール"
+                    className={`flex h-6 w-6 items-center justify-center rounded-[2px] ${
+                      studio.compactDrawer === "media"
+                        ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="インスペクタを表示"
+                    aria-pressed={studio.compactDrawer === "inspector"}
+                    onClick={() => studio.setCompactDrawer("inspector")}
+                    title="インスペクタ"
+                    className={`flex h-6 w-6 items-center justify-center rounded-[2px] ${
+                      studio.compactDrawer === "inspector"
+                        ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                {studio.compactDrawer === "media" && <MediaPool studio={studio} />}
+                <ProgramMonitor studio={studio} />
+                {studio.compactDrawer === "inspector" && <TimelineInspector studio={studio} />}
+              </>
+            ) : (
+              <>
+                <MediaPool studio={studio} />
+                <ProgramMonitor studio={studio} />
+                <TimelineInspector studio={studio} />
+              </>
+            )}
+          </div>
+
+          {/* Lower Multi-Track Timeline */}
+          <div className="flex min-h-[210px] flex-[46] flex-col overflow-hidden">
+            <MultiTrackTimeline studio={studio} />
+          </div>
+        </div>
+      )}
+
+      {/* Bottom 22px Micro Status Bar */}
+      <footer className="flex h-[22px] shrink-0 items-center justify-between gap-3 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[10px] text-[var(--text-secondary)] tabular-nums">
+        <div className="flex min-w-0 items-center gap-3 overflow-hidden">
+          {studio.workspace === "photo" ? (
+            <>
+              <span className="shrink-0">
+                {studio.project
+                  ? `${studio.project.canvas.width} × ${studio.project.canvas.height} px · Linear f32`
+                  : "—"}
+              </span>
+              <span className="shrink-0 text-[var(--text-muted)]">|</span>
+              <span className="shrink-0">
+                ズーム: {studio.fitMode ? "Fit" : `${Math.round(studio.zoom * 100)}%`}
+              </span>
+              <span className="shrink-0 text-[var(--text-muted)]">|</span>
+              <span className="shrink-0">ツール: {studio.activeTool}</span>
+              {studio.cursorInfo && (
+                <>
+                  <span className="hidden shrink-0 text-[var(--text-muted)] md:inline">|</span>
+                  <span className="hidden shrink-0 md:inline">
+                    X:{studio.cursorInfo.x} Y:{studio.cursorInfo.y} RGBA(
+                    {studio.cursorInfo.rgba.join(",")})
+                  </span>
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              <span className="shrink-0">
+                {studio.timeline
+                  ? `${studio.timeline.width} × ${studio.timeline.height} · ${studio.timeline.fps}fps`
+                  : "—"}
+              </span>
+              <span className="shrink-0 text-[var(--text-muted)]">|</span>
+              <span className="shrink-0">
+                総尺:{" "}
+                {studio.timeline
+                  ? formatTimecode(studio.timeline.totalDurationMs, studio.timeline.fps)
+                  : "00:00:00:00"}
+              </span>
+              <span className="shrink-0 text-[var(--text-muted)]">|</span>
+              <span className="shrink-0">
+                ミックス: {audioMixPresetLabel(studio.timeline?.activeMixPreset ?? "full_mix")}
+              </span>
+            </>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2 truncate">
+          <span
+            className={`truncate ${
+              studio.lastError ? "text-[var(--status-danger)]" : "text-[var(--text-muted)]"
+            }`}
+          >
+            {studio.statusMessage}
+          </span>
+          <span className="text-[var(--text-muted)]">·</span>
+          <span className="text-[var(--text-secondary)]">rev.{studio.project?.revision ?? 0}</span>
+        </div>
+      </footer>
+
+      <ExportModal studio={studio} />
     </div>
   );
 }
