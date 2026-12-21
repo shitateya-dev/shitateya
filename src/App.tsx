@@ -1,5 +1,5 @@
 import { FolderOpen, SlidersHorizontal, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { isTauriRuntime } from "./app/studioClient";
 import type { StudioClient } from "./app/studioTypes";
 import { audioMixPresetLabel, formatTimecode } from "./app/timecode";
@@ -21,6 +21,15 @@ import { photoProActions } from "./features/photo/photoProStore";
 import { PresetsStudioPanel } from "./features/presets/PresetsStudioPanel";
 import { presetStoreActions } from "./features/presets/presetStore";
 import { createTauriPresetIpcBridge } from "./features/presets/tauriPresetBridge";
+import {
+  AUTOSAVE_DEBOUNCE_MS,
+  AUTOSAVE_INTERVAL_MS,
+  formatDraftClockLabel,
+  handleStudioBeforeUnload,
+  recoveryStoreActions,
+  useRecoveryState,
+} from "./features/recovery/recoveryStore";
+import { StudioOverlays } from "./features/recovery/StudioOverlays";
 import { MediaPool } from "./features/timeline/MediaPool";
 import { MultiTrackTimeline } from "./features/timeline/MultiTrackTimeline";
 import { ProgramMonitor } from "./features/timeline/ProgramMonitor";
@@ -38,7 +47,101 @@ export function App({ client, windowChrome }: AppProps) {
   useStudioShortcuts(studio);
   const detectedWindowChrome = useDesktopWindowChrome(isTauriRuntime());
   const activeWindowChrome = windowChrome ?? detectedWindowChrome;
+  const recovery = useRecoveryState();
   const [compactPhotoTab, setCompactPhotoTab] = useState<"adjust" | "layers">("adjust");
+  const wasDirtyRef = useRef(false);
+  const lastSurfacedErrorRef = useRef<string | null>(null);
+  const latestRecoverySnapshotRef = useRef({
+    isDirty: studio.isDirty,
+    project: studio.project,
+    timeline: studio.timeline,
+    workspace: studio.workspace,
+    playheadMs: studio.playheadMs,
+  });
+  latestRecoverySnapshotRef.current = {
+    isDirty: studio.isDirty,
+    project: studio.project,
+    timeline: studio.timeline,
+    workspace: studio.workspace,
+    playheadMs: studio.playheadMs,
+  };
+
+  // Detect any leftover autosave draft from a previous unclean shutdown on startup
+  useEffect(() => {
+    recoveryStoreActions.hydratePendingRecoveryDraft();
+  }, []);
+
+  // Clear autosave draft once dirty edits are cleanly saved or reset
+  useEffect(() => {
+    if (wasDirtyRef.current && !studio.isDirty) {
+      recoveryStoreActions.clearAutosaveDraft();
+    }
+    wasDirtyRef.current = studio.isDirty;
+  }, [studio.isDirty]);
+
+  // Debounced autosave when dirty project/timeline edits occur
+  useEffect(() => {
+    if (!studio.isDirty || !studio.project) return;
+    const projectSnap = studio.project;
+    const timelineSnap = studio.timeline;
+    const workspaceSnap = studio.workspace;
+    const timer = setTimeout(() => {
+      const snap = latestRecoverySnapshotRef.current;
+      if (snap.isDirty) {
+        recoveryStoreActions.saveAutosaveDraft({
+          project: projectSnap,
+          timeline: timelineSnap,
+          workspace: workspaceSnap,
+          playheadMs: snap.playheadMs,
+        });
+      }
+    }, AUTOSAVE_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [studio.isDirty, studio.project, studio.timeline, studio.workspace]);
+
+  // Periodic autosave heartbeat while unsaved edits are active
+  useEffect(() => {
+    if (!studio.isDirty || !studio.project) return;
+    const interval = setInterval(() => {
+      const snap = latestRecoverySnapshotRef.current;
+      if (snap.isDirty && snap.project) {
+        recoveryStoreActions.saveAutosaveDraft({
+          project: snap.project,
+          timeline: snap.timeline,
+          workspace: snap.workspace,
+          playheadMs: snap.playheadMs,
+        });
+      }
+    }, AUTOSAVE_INTERVAL_MS);
+    return () => clearInterval(interval);
+  }, [studio.isDirty, studio.project]);
+
+  // Warn before unloading when unsaved changes exist (and flush latest autosave draft)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      handleStudioBeforeUnload(event, latestRecoverySnapshotRef.current);
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => {
+      window.removeEventListener("beforeunload", onBeforeUnload);
+    };
+  }, []);
+
+  // Surface full error messages to the readable top-right toast stack
+  useEffect(() => {
+    if (studio.lastError && studio.lastError !== lastSurfacedErrorRef.current) {
+      lastSurfacedErrorRef.current = studio.lastError;
+      recoveryStoreActions.pushToast({
+        severity: "error",
+        title: "操作エラー",
+        message: studio.lastError,
+        autoDismissMs: null,
+      });
+    } else if (!studio.lastError) {
+      lastSurfacedErrorRef.current = null;
+    }
+  }, [studio.lastError]);
 
   const isCompact = studio.density === "compact";
   const rightDockWidthClass =
@@ -330,12 +433,25 @@ export function App({ client, windowChrome }: AppProps) {
           >
             {studio.statusMessage}
           </span>
+          {recovery.lastAutosavedAtIso && studio.isDirty && (
+            <>
+              <span className="text-[var(--text-muted)]">·</span>
+              <span
+                data-testid="footer-autosave-indicator"
+                title={`自動保存ドラフト更新: ${formatDraftClockLabel(recovery.lastAutosavedAtIso)}`}
+                className="shrink-0 text-[var(--status-ok)]"
+              >
+                自動保存 {formatDraftClockLabel(recovery.lastAutosavedAtIso).slice(0, 5)}
+              </span>
+            </>
+          )}
           <span className="text-[var(--text-muted)]">·</span>
           <span className="text-[var(--text-secondary)]">rev.{studio.project?.revision ?? 0}</span>
         </div>
       </footer>
 
       <ExportModal studio={studio} />
+      <StudioOverlays studio={studio} />
     </div>
   );
 }

@@ -1,5 +1,14 @@
 import { RotateCcw } from "lucide-react";
-import { type PointerEvent, useRef, useState } from "react";
+import { type PointerEvent, useEffect, useRef, useState } from "react";
+
+export function focusAndSelectNumericInput(
+  input: { focus(): void; select(): void } | null,
+): boolean {
+  if (!input) return false;
+  input.focus();
+  input.select();
+  return true;
+}
 
 export interface PrecisionSliderProps {
   label: string;
@@ -33,6 +42,12 @@ export function PrecisionSlider({
   const [editing, setEditing] = useState(false);
   const [draftText, setDraftText] = useState("");
   const scrubStartRef = useRef<{ x: number; startVal: number } | null>(null);
+  const numericInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!editing) return;
+    focusAndSelectNumericInput(numericInputRef.current);
+  }, [editing]);
 
   const clamp = (n: number) => {
     const clamped = Math.max(min, Math.min(max, n));
@@ -114,8 +129,10 @@ export function PrecisionSlider({
         <div className="flex items-center gap-1">
           {editing ? (
             <input
+              ref={numericInputRef}
               type="text"
               value={draftText}
+              onFocus={(e) => e.currentTarget.select()}
               onChange={(e) => setDraftText(e.target.value)}
               onBlur={commitText}
               onKeyDown={(e) => {
