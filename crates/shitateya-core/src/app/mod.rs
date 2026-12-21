@@ -41,15 +41,18 @@ use crate::features::render::domain::{
     RgbHistogram, SelectionShape as RenderSelectionShape, SelectionSpec, ToneCurveSpec,
 };
 use crate::features::timeline::adapters::{
-    InMemoryTimelineRepository, RealTimelineFrameRenderer, WalkingSkeletonVideoExporter,
+    BeatDetectionAdapter, InMemoryTimelineRepository, RealTimelineFrameRenderer,
+    WalkingSkeletonVideoExporter,
 };
 use crate::features::timeline::application::flows::{
     BatchClipDraft, TimelineFlows, TrackStatePatch,
 };
 use crate::features::timeline::domain::{
-    AudioMixPreset, ClipColorAdjustment, ClipPlacementMode, ClipTransform, DuckingRule, EffectSpec,
-    KeyframeSpec, RenderedTimelineFrame, SubtitleCue, TimelineClip, TimelineError,
-    TimelineSequence, TrackKind, TransitionSpec, VideoExportOutcome, VideoExportSpec,
+    AdjustmentClip, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipColorAdjustment,
+    ClipPlacementMode, ClipTransform, DetectedBeats, DuckingRule, EffectSpec, KeyframeSpec,
+    RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue, TimelineClip,
+    TimelineError, TimelineMarker, TimelineSequence, TrackKind, TransitionSpec, VideoExportOutcome,
+    VideoExportSpec,
 };
 
 const SHT_FORMAT_MAGIC: &str = "shitateya-project";
@@ -151,6 +154,7 @@ pub struct ShitateyaApp {
     timeline_repo: InMemoryTimelineRepository,
     video_exporter: WalkingSkeletonVideoExporter,
     frame_renderer: RealTimelineFrameRenderer,
+    beat_detector: BeatDetectionAdapter,
     preset_store: Box<dyn PresetStorePort>,
     sync_bus: InMemorySyncEventBus,
 }
@@ -185,6 +189,7 @@ impl ShitateyaApp {
             timeline_repo: InMemoryTimelineRepository::default(),
             video_exporter: WalkingSkeletonVideoExporter,
             frame_renderer: RealTimelineFrameRenderer,
+            beat_detector: BeatDetectionAdapter,
             preset_store,
             sync_bus: InMemorySyncEventBus::default(),
         }
@@ -1285,6 +1290,179 @@ impl ShitateyaApp {
         spec: &VideoExportSpec,
     ) -> Result<VideoExportOutcome, CoreError> {
         Ok(self.timeline_flows().export_video(project_id, spec)?)
+    }
+
+    pub fn upsert_adjustment_clip(
+        &self,
+        project_id: &str,
+        adjustment: AdjustmentClip,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self
+            .timeline_flows()
+            .upsert_adjustment_clip(project_id, adjustment)?;
+        self.record_sync(project_id, seq.revision, source, "Adjustment clip updated")?;
+        Ok(seq)
+    }
+
+    pub fn remove_adjustment_clip(
+        &self,
+        project_id: &str,
+        adjustment_id: &str,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self
+            .timeline_flows()
+            .remove_adjustment_clip(project_id, adjustment_id)?;
+        self.record_sync(project_id, seq.revision, source, "Adjustment clip removed")?;
+        Ok(seq)
+    }
+
+    pub fn set_audio_split_edit(
+        &self,
+        project_id: &str,
+        edit: AudioSplitEdit,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self
+            .timeline_flows()
+            .set_audio_split_edit(project_id, edit)?;
+        self.record_sync(project_id, seq.revision, source, "Audio split edit updated")?;
+        Ok(seq)
+    }
+
+    pub fn remove_audio_split_edit(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self
+            .timeline_flows()
+            .remove_audio_split_edit(project_id, clip_id)?;
+        self.record_sync(project_id, seq.revision, source, "Audio split edit removed")?;
+        Ok(seq)
+    }
+
+    pub fn set_clip_speed_ramp(
+        &self,
+        project_id: &str,
+        ramp: SpeedRampSpec,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self
+            .timeline_flows()
+            .set_clip_speed_ramp(project_id, ramp)?;
+        self.record_sync(project_id, seq.revision, source, "Clip speed ramp updated")?;
+        Ok(seq)
+    }
+
+    pub fn remove_clip_speed_ramp(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self
+            .timeline_flows()
+            .remove_clip_speed_ramp(project_id, clip_id)?;
+        self.record_sync(project_id, seq.revision, source, "Clip speed ramp removed")?;
+        Ok(seq)
+    }
+
+    pub fn set_styled_transition(
+        &self,
+        project_id: &str,
+        spec: StyledTransitionSpec,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self
+            .timeline_flows()
+            .set_styled_transition(project_id, spec)?;
+        self.record_sync(
+            project_id,
+            seq.revision,
+            source,
+            "Styled transition updated",
+        )?;
+        Ok(seq)
+    }
+
+    pub fn remove_styled_transition(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self
+            .timeline_flows()
+            .remove_styled_transition(project_id, clip_id)?;
+        self.record_sync(
+            project_id,
+            seq.revision,
+            source,
+            "Styled transition removed",
+        )?;
+        Ok(seq)
+    }
+
+    pub fn add_timeline_marker(
+        &self,
+        project_id: &str,
+        marker: TimelineMarker,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self.timeline_flows().add_marker(project_id, marker)?;
+        self.record_sync(project_id, seq.revision, source, "Timeline marker added")?;
+        Ok(seq)
+    }
+
+    pub fn remove_timeline_marker(
+        &self,
+        project_id: &str,
+        marker_id: &str,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self.timeline_flows().remove_marker(project_id, marker_id)?;
+        self.record_sync(project_id, seq.revision, source, "Timeline marker removed")?;
+        Ok(seq)
+    }
+
+    pub fn snap_to_nearest_marker(
+        &self,
+        project_id: &str,
+        time_ms: u32,
+        tolerance_ms: u32,
+    ) -> Result<Option<u32>, CoreError> {
+        Ok(self
+            .timeline_flows()
+            .snap_to_nearest_marker(project_id, time_ms, tolerance_ms)?)
+    }
+
+    pub fn detect_audio_beats_to_markers(
+        &self,
+        project_id: &str,
+        audio_path: &str,
+        options: &BeatDetectionOptions,
+        source: &str,
+    ) -> Result<(TimelineSequence, DetectedBeats), CoreError> {
+        let (seq, detected) = self.timeline_flows().detect_audio_beats_to_markers(
+            project_id,
+            audio_path,
+            options,
+            &self.beat_detector,
+        )?;
+        self.record_sync(
+            project_id,
+            seq.revision,
+            source,
+            &format!(
+                "{} beat marker(s) detected ({:.1} BPM)",
+                detected.beat_times_ms.len(),
+                detected.estimated_bpm
+            ),
+        )?;
+        Ok((seq, detected))
     }
 
     pub fn list_presets(&self) -> Result<Vec<CreativePreset>, CoreError> {

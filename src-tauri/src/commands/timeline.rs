@@ -3,27 +3,35 @@ use std::sync::Arc;
 use shitateya_core::app::{AppendMediaClipRequest, AppendMediaClipsOptions, ClipTrimPatch};
 use shitateya_core::features::timeline::application::flows::TrackStatePatch;
 use shitateya_core::features::timeline::domain::{
-    AudioMixPreset, ClipColorAdjustment, ClipPlacementMode, ClipTransform, DuckingRule, EasingKind,
-    EffectKind, EffectSpec, KeyframeProperty, KeyframeSpec, SubtitleAnimation, SubtitleCue,
-    SubtitlePosition, SubtitleStyle, TimelineClip, TimelineSequence, TimelineTrack, TrackKind,
-    TransitionKind, TransitionSpec, VideoExportSpec,
+    AdjustmentClip, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipColorAdjustment,
+    ClipPlacementMode, ClipTransform, DuckingRule, EasingKind, EffectKind, EffectSpec,
+    KeyframeProperty, KeyframeSpec, SpeedRampSegment, SpeedRampSpec, StyledTransitionSpec,
+    SubtitleAnimation, SubtitleCue, SubtitlePosition, SubtitleStyle, TimelineClip, TimelineMarker,
+    TimelineMarkerKind, TimelineSequence, TimelineTrack, TrackKind, TransitionKind, TransitionSpec,
+    TransitionStyle, VideoExportSpec,
 };
 use tauri::State;
 
 use crate::commands::photo::MEDIA_PROTOCOL_SCHEME;
 use crate::commands::{run_blocking, AppState};
 use crate::contracts::{
-    AddClipEffectInput, AddClipInput, AddTrackInput, AppError, AppendMediaClipsInput,
-    AudioMixPresetDto, ClipColorAdjustmentDto, ClipPlacementModeDto, ClipTransformDto,
+    AddClipEffectInput, AddClipInput, AddTimelineMarkerInput, AddTrackInput, AdjustmentClipDto,
+    AppError, AppendMediaClipsInput, AudioMixPresetDto, AudioSplitEditDto, ClipColorAdjustmentDto,
+    ClipPlacementModeDto, ClipTransformDto, DetectAudioBeatsInput, DetectAudioBeatsResultDto,
     DuckingRuleDto, EasingKindDto, EffectKindDto, EffectSpecDto, ExportSubtitlesSrtInput,
     ExportVideoInput, ExportVideoResultDto, ImportSubtitlesSrtInput, KeyframePropertyDto,
-    KeyframeSpecDto, MoveTimelineClipInput, RemoveClipEffectInput, RemoveClipKeyframeInput,
-    RemoveSubtitleCueInput, RemoveTimelineClipInput, RenderTimelineFrameInput,
-    SetAudioMixPresetInput, SetClipAudioMixInput, SetTrackAudioMixInput, SetTrackStateInput,
-    SetTransitionInput, SplitTimelineClipInput, SplitTimelineClipResultDto, SubtitleAnimationDto,
-    SubtitleCueDto, SubtitlePositionDto, SubtitleStyleDto, TimelineClipDto, TimelineFrameMetaDto,
-    TimelineSnapshotDto, TimelineTrackDto, TrackKindDto, TransitionKindDto, TransitionSpecDto,
-    TrimTimelineClipInput, UpdateClipAdjustmentInput, UpdateClipTransformInput,
+    KeyframeSpecDto, MoveTimelineClipInput, RemoveAdjustmentClipInput, RemoveAudioSplitEditInput,
+    RemoveClipEffectInput, RemoveClipKeyframeInput, RemoveClipSpeedRampInput,
+    RemoveStyledTransitionInput, RemoveSubtitleCueInput, RemoveTimelineClipInput,
+    RemoveTimelineMarkerInput, RenderTimelineFrameInput, SetAudioMixPresetInput,
+    SetAudioSplitEditInput, SetClipAudioMixInput, SetClipSpeedRampInput, SetStyledTransitionInput,
+    SetTrackAudioMixInput, SetTrackStateInput, SetTransitionInput, SnapToNearestMarkerInput,
+    SnapToNearestMarkerResultDto, SpeedRampSegmentDto, SpeedRampSpecDto, SplitTimelineClipInput,
+    SplitTimelineClipResultDto, StyledTransitionSpecDto, SubtitleAnimationDto, SubtitleCueDto,
+    SubtitlePositionDto, SubtitleStyleDto, TimelineClipDto, TimelineFrameMetaDto,
+    TimelineMarkerDto, TimelineMarkerKindDto, TimelineSnapshotDto, TimelineTrackDto, TrackKindDto,
+    TransitionKindDto, TransitionSpecDto, TransitionStyleDto, TrimTimelineClipInput,
+    UpdateClipAdjustmentInput, UpdateClipTransformInput, UpsertAdjustmentClipInput,
     UpsertClipKeyframeInput, UpsertDuckingRuleInput, UpsertSubtitleCueInput,
 };
 
@@ -484,6 +492,196 @@ pub async fn export_video(
     .await
 }
 
+#[tauri::command]
+#[specta::specta]
+pub fn upsert_adjustment_clip(
+    state: State<'_, AppState>,
+    input: UpsertAdjustmentClipInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.upsert_adjustment_clip(
+        &input.project_id,
+        from_adjustment_clip_dto(input.adjustment),
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn remove_adjustment_clip(
+    state: State<'_, AppState>,
+    input: RemoveAdjustmentClipInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state
+        .core
+        .remove_adjustment_clip(&input.project_id, &input.adjustment_id, "gui")?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_audio_split_edit(
+    state: State<'_, AppState>,
+    input: SetAudioSplitEditInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.set_audio_split_edit(
+        &input.project_id,
+        from_audio_split_edit_dto(input.edit),
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn remove_audio_split_edit(
+    state: State<'_, AppState>,
+    input: RemoveAudioSplitEditInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state
+        .core
+        .remove_audio_split_edit(&input.project_id, &input.clip_id, "gui")?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_clip_speed_ramp(
+    state: State<'_, AppState>,
+    input: SetClipSpeedRampInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.set_clip_speed_ramp(
+        &input.project_id,
+        from_speed_ramp_dto(input.ramp),
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn remove_clip_speed_ramp(
+    state: State<'_, AppState>,
+    input: RemoveClipSpeedRampInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state
+        .core
+        .remove_clip_speed_ramp(&input.project_id, &input.clip_id, "gui")?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_styled_transition(
+    state: State<'_, AppState>,
+    input: SetStyledTransitionInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.set_styled_transition(
+        &input.project_id,
+        from_styled_transition_dto(input.transition),
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn remove_styled_transition(
+    state: State<'_, AppState>,
+    input: RemoveStyledTransitionInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state
+        .core
+        .remove_styled_transition(&input.project_id, &input.clip_id, "gui")?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn add_timeline_marker(
+    state: State<'_, AppState>,
+    input: AddTimelineMarkerInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.add_timeline_marker(
+        &input.project_id,
+        from_timeline_marker_dto(input.marker),
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn remove_timeline_marker(
+    state: State<'_, AppState>,
+    input: RemoveTimelineMarkerInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state
+        .core
+        .remove_timeline_marker(&input.project_id, &input.marker_id, "gui")?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn snap_to_nearest_marker(
+    state: State<'_, AppState>,
+    input: SnapToNearestMarkerInput,
+) -> Result<SnapToNearestMarkerResultDto, AppError> {
+    let snapped_time_ms =
+        state
+            .core
+            .snap_to_nearest_marker(&input.project_id, input.time_ms, input.tolerance_ms)?;
+    Ok(SnapToNearestMarkerResultDto { snapped_time_ms })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn detect_audio_beats_to_markers(
+    state: State<'_, AppState>,
+    input: DetectAudioBeatsInput,
+) -> Result<DetectAudioBeatsResultDto, AppError> {
+    let core = Arc::clone(&state.core);
+    run_blocking(move || {
+        let defaults = BeatDetectionOptions::default();
+        let timeline_offset_ms = input
+            .timeline_offset_ms
+            .unwrap_or(defaults.timeline_offset_ms);
+        let options = BeatDetectionOptions {
+            timeline_offset_ms,
+            source_in_ms: input.source_in_ms.unwrap_or(defaults.source_in_ms),
+            max_duration_ms: input.max_duration_ms.or(defaults.max_duration_ms),
+            min_beat_interval_ms: input
+                .min_beat_interval_ms
+                .unwrap_or(defaults.min_beat_interval_ms),
+            sensitivity: input.sensitivity.unwrap_or(defaults.sensitivity),
+            marker_color_hex: input.marker_color_hex.unwrap_or(defaults.marker_color_hex),
+            replace_existing_beats: input
+                .replace_existing_beats
+                .unwrap_or(defaults.replace_existing_beats),
+        };
+        let (seq, detected) = core.detect_audio_beats_to_markers(
+            &input.project_id,
+            &input.source_path,
+            &options,
+            "gui",
+        )?;
+        let beat_times_ms = detected
+            .beat_times_ms
+            .into_iter()
+            .map(|t| t.saturating_add(timeline_offset_ms))
+            .collect();
+        Ok(DetectAudioBeatsResultDto {
+            source_path: detected.source_path,
+            estimated_bpm: detected.estimated_bpm,
+            beat_times_ms,
+            analyzed_duration_ms: detected.analyzed_duration_ms,
+            timeline: to_timeline_snapshot_dto(seq),
+        })
+    })
+    .await
+}
+
 fn from_track_kind_dto(dto: TrackKindDto) -> TrackKind {
     match dto {
         TrackKindDto::Video => TrackKind::Video,
@@ -840,6 +1038,197 @@ fn to_track_dto(track: TimelineTrack) -> TimelineTrackDto {
     }
 }
 
+fn from_transition_style_dto(dto: TransitionStyleDto) -> TransitionStyle {
+    match dto {
+        TransitionStyleDto::CrossDissolve => TransitionStyle::CrossDissolve,
+        TransitionStyleDto::DipBlack => TransitionStyle::DipBlack,
+        TransitionStyleDto::WhiteFlash => TransitionStyle::WhiteFlash,
+        TransitionStyleDto::WhipZoomIn => TransitionStyle::WhipZoomIn,
+        TransitionStyleDto::WhipZoomOut => TransitionStyle::WhipZoomOut,
+        TransitionStyleDto::Spin => TransitionStyle::Spin,
+        TransitionStyleDto::BlurDissolve => TransitionStyle::BlurDissolve,
+        TransitionStyleDto::LightLeak => TransitionStyle::LightLeak,
+        TransitionStyleDto::GlitchRgb => TransitionStyle::GlitchRgb,
+        TransitionStyleDto::FilmBurn => TransitionStyle::FilmBurn,
+        TransitionStyleDto::AngledWipe => TransitionStyle::AngledWipe,
+    }
+}
+
+fn to_transition_style_dto(style: TransitionStyle) -> TransitionStyleDto {
+    match style {
+        TransitionStyle::CrossDissolve => TransitionStyleDto::CrossDissolve,
+        TransitionStyle::DipBlack => TransitionStyleDto::DipBlack,
+        TransitionStyle::WhiteFlash => TransitionStyleDto::WhiteFlash,
+        TransitionStyle::WhipZoomIn => TransitionStyleDto::WhipZoomIn,
+        TransitionStyle::WhipZoomOut => TransitionStyleDto::WhipZoomOut,
+        TransitionStyle::Spin => TransitionStyleDto::Spin,
+        TransitionStyle::BlurDissolve => TransitionStyleDto::BlurDissolve,
+        TransitionStyle::LightLeak => TransitionStyleDto::LightLeak,
+        TransitionStyle::GlitchRgb => TransitionStyleDto::GlitchRgb,
+        TransitionStyle::FilmBurn => TransitionStyleDto::FilmBurn,
+        TransitionStyle::AngledWipe => TransitionStyleDto::AngledWipe,
+    }
+}
+
+fn from_styled_transition_dto(dto: StyledTransitionSpecDto) -> StyledTransitionSpec {
+    StyledTransitionSpec {
+        clip_id: dto.clip_id,
+        style: from_transition_style_dto(dto.style),
+        duration_ms: dto.duration_ms,
+        intensity: dto.intensity.unwrap_or(1.0),
+        color_hex: dto.color_hex,
+        angle_deg: dto.angle_deg,
+    }
+}
+
+fn to_styled_transition_dto(spec: StyledTransitionSpec) -> StyledTransitionSpecDto {
+    StyledTransitionSpecDto {
+        clip_id: spec.clip_id,
+        style: to_transition_style_dto(spec.style),
+        duration_ms: spec.duration_ms,
+        intensity: Some(spec.intensity),
+        color_hex: spec.color_hex,
+        angle_deg: spec.angle_deg,
+    }
+}
+
+fn from_adjustment_clip_dto(dto: AdjustmentClipDto) -> AdjustmentClip {
+    AdjustmentClip {
+        id: dto.id,
+        name: dto.name,
+        start_ms: dto.start_ms,
+        duration_ms: dto.duration_ms,
+        enabled: dto.enabled.unwrap_or(true),
+        color_adjustment: dto
+            .color_adjustment
+            .map_or_else(ClipColorAdjustment::default, from_clip_adjustment_dto),
+        zoom: dto.zoom.unwrap_or(1.0),
+        gaussian_blur_sigma: dto.gaussian_blur_sigma.unwrap_or(0.0),
+        light_leak_intensity: dto.light_leak_intensity.unwrap_or(0.0),
+        light_leak_color_hex: dto.light_leak_color_hex,
+        rgb_glitch_px: dto.rgb_glitch_px.unwrap_or(0.0),
+        vignette_intensity: dto.vignette_intensity.unwrap_or(0.0),
+        flash_intensity: dto.flash_intensity.unwrap_or(0.0),
+        flash_color_hex: dto.flash_color_hex,
+        transition_style: dto.transition_style.map(from_transition_style_dto),
+    }
+}
+
+fn to_adjustment_clip_dto(adj: AdjustmentClip) -> AdjustmentClipDto {
+    AdjustmentClipDto {
+        id: adj.id,
+        name: adj.name,
+        start_ms: adj.start_ms,
+        duration_ms: adj.duration_ms,
+        enabled: Some(adj.enabled),
+        color_adjustment: Some(to_clip_adjustment_dto(adj.color_adjustment)),
+        zoom: Some(adj.zoom),
+        gaussian_blur_sigma: Some(adj.gaussian_blur_sigma),
+        light_leak_intensity: Some(adj.light_leak_intensity),
+        light_leak_color_hex: adj.light_leak_color_hex,
+        rgb_glitch_px: Some(adj.rgb_glitch_px),
+        vignette_intensity: Some(adj.vignette_intensity),
+        flash_intensity: Some(adj.flash_intensity),
+        flash_color_hex: adj.flash_color_hex,
+        transition_style: adj.transition_style.map(to_transition_style_dto),
+    }
+}
+
+fn from_audio_split_edit_dto(dto: AudioSplitEditDto) -> AudioSplitEdit {
+    AudioSplitEdit {
+        clip_id: dto.clip_id,
+        audio_lead_in_ms: dto.audio_lead_in_ms.unwrap_or(0),
+        audio_trail_out_ms: dto.audio_trail_out_ms.unwrap_or(0),
+        detached: dto.detached.unwrap_or(false),
+        detached_start_ms: dto.detached_start_ms,
+        detached_duration_ms: dto.detached_duration_ms,
+        audio_source_path: dto.audio_source_path,
+        audio_gain_db: dto.audio_gain_db.unwrap_or(0.0),
+        fade_in_ms: dto.fade_in_ms.unwrap_or(0),
+        fade_out_ms: dto.fade_out_ms.unwrap_or(0),
+        muted: dto.muted.unwrap_or(false),
+    }
+}
+
+fn to_audio_split_edit_dto(edit: AudioSplitEdit) -> AudioSplitEditDto {
+    AudioSplitEditDto {
+        clip_id: edit.clip_id,
+        audio_lead_in_ms: Some(edit.audio_lead_in_ms),
+        audio_trail_out_ms: Some(edit.audio_trail_out_ms),
+        detached: Some(edit.detached),
+        detached_start_ms: edit.detached_start_ms,
+        detached_duration_ms: edit.detached_duration_ms,
+        audio_source_path: edit.audio_source_path,
+        audio_gain_db: Some(edit.audio_gain_db),
+        fade_in_ms: Some(edit.fade_in_ms),
+        fade_out_ms: Some(edit.fade_out_ms),
+        muted: Some(edit.muted),
+    }
+}
+
+fn from_speed_ramp_dto(dto: SpeedRampSpecDto) -> SpeedRampSpec {
+    SpeedRampSpec::new(
+        dto.clip_id,
+        dto.segments
+            .into_iter()
+            .map(|seg| SpeedRampSegment::new(seg.start_ms, seg.end_ms, seg.speed))
+            .collect(),
+    )
+}
+
+fn to_speed_ramp_dto(ramp: SpeedRampSpec) -> SpeedRampSpecDto {
+    SpeedRampSpecDto {
+        clip_id: ramp.clip_id,
+        segments: ramp
+            .segments
+            .into_iter()
+            .map(|seg| SpeedRampSegmentDto {
+                start_ms: seg.start_ms,
+                end_ms: seg.end_ms,
+                speed: seg.speed,
+            })
+            .collect(),
+    }
+}
+
+fn from_timeline_marker_kind_dto(dto: TimelineMarkerKindDto) -> TimelineMarkerKind {
+    match dto {
+        TimelineMarkerKindDto::Manual => TimelineMarkerKind::Manual,
+        TimelineMarkerKindDto::Beat => TimelineMarkerKind::Beat,
+        TimelineMarkerKindDto::Section => TimelineMarkerKind::Section,
+    }
+}
+
+fn to_timeline_marker_kind_dto(kind: TimelineMarkerKind) -> TimelineMarkerKindDto {
+    match kind {
+        TimelineMarkerKind::Manual => TimelineMarkerKindDto::Manual,
+        TimelineMarkerKind::Beat => TimelineMarkerKindDto::Beat,
+        TimelineMarkerKind::Section => TimelineMarkerKindDto::Section,
+    }
+}
+
+fn from_timeline_marker_dto(dto: TimelineMarkerDto) -> TimelineMarker {
+    TimelineMarker {
+        id: dto.id,
+        time_ms: dto.time_ms,
+        label: dto.label,
+        color_hex: dto.color_hex,
+        kind: dto
+            .kind
+            .map_or(TimelineMarkerKind::Manual, from_timeline_marker_kind_dto),
+    }
+}
+
+fn to_timeline_marker_dto(marker: TimelineMarker) -> TimelineMarkerDto {
+    TimelineMarkerDto {
+        id: marker.id,
+        time_ms: marker.time_ms,
+        label: marker.label,
+        color_hex: marker.color_hex,
+        kind: Some(to_timeline_marker_kind_dto(marker.kind)),
+    }
+}
+
 fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapshotDto {
     let total_duration_ms = seq.total_duration_ms();
     let audible_track_ids = seq.audible_track_ids(seq.active_mix_preset);
@@ -853,6 +1242,31 @@ fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapshotDto {
         audible_track_ids,
         tracks: seq.tracks.into_iter().map(to_track_dto).collect(),
         ducking_rules: seq.ducking_rules.into_iter().map(to_ducking_dto).collect(),
+        adjustment_clips: Some(
+            seq.adjustment_clips
+                .into_iter()
+                .map(to_adjustment_clip_dto)
+                .collect(),
+        ),
+        audio_split_edits: Some(
+            seq.audio_split_edits
+                .into_iter()
+                .map(to_audio_split_edit_dto)
+                .collect(),
+        ),
+        speed_ramps: Some(seq.speed_ramps.into_iter().map(to_speed_ramp_dto).collect()),
+        styled_transitions: Some(
+            seq.styled_transitions
+                .into_iter()
+                .map(to_styled_transition_dto)
+                .collect(),
+        ),
+        markers: Some(
+            seq.markers
+                .into_iter()
+                .map(to_timeline_marker_dto)
+                .collect(),
+        ),
         revision: seq.revision,
     }
 }

@@ -35,10 +35,12 @@ use shitateya_core::features::project::domain::{
 use shitateya_core::features::render::domain::ImageExportFormat;
 use shitateya_core::features::timeline::application::flows::TrackStatePatch;
 use shitateya_core::features::timeline::domain::{
-    AudioMixPreset, ClipColorAdjustment, ClipPlacementMode, ClipTransform, DuckingRule, EasingKind,
-    EffectKind, EffectSpec, KeyframeProperty, KeyframeSpec, SubtitleAnimation, SubtitleCue,
-    SubtitlePosition, SubtitleStyle, TimelineClip, TimelineSequence, TrackKind, TransitionKind,
-    TransitionSpec, VideoExportSpec,
+    AdjustmentClip, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipColorAdjustment,
+    ClipPlacementMode, ClipTransform, DuckingRule, EasingKind, EffectKind, EffectSpec,
+    KeyframeProperty, KeyframeSpec, SpeedKeyframe, SpeedRampSegment, SpeedRampSpec,
+    StyledTransitionSpec, SubtitleAnimation, SubtitleCue, SubtitlePosition, SubtitleStyle,
+    TimelineClip, TimelineMarker, TimelineMarkerKind, TimelineSequence, TrackKind, TransitionKind,
+    TransitionSpec, TransitionStyle, VideoExportSpec,
 };
 
 pub fn version_line() -> String {
@@ -281,6 +283,20 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
             "render_timeline_frame" => self.tool_render_timeline_frame(project_path, args),
             "export_image" => self.tool_export_image(project_path, args),
             "export_video" => self.tool_export_video(project_path, args),
+            "upsert_adjustment_clip" => self.tool_upsert_adjustment_clip(project_path, args),
+            "remove_adjustment_clip" => self.tool_remove_adjustment_clip(project_path, args),
+            "set_audio_split_edit" => self.tool_set_audio_split_edit(project_path, args),
+            "remove_audio_split_edit" => self.tool_remove_audio_split_edit(project_path, args),
+            "set_clip_speed_ramp" => self.tool_set_clip_speed_ramp(project_path, args),
+            "remove_clip_speed_ramp" => self.tool_remove_clip_speed_ramp(project_path, args),
+            "set_styled_transition" => self.tool_set_styled_transition(project_path, args),
+            "remove_styled_transition" => self.tool_remove_styled_transition(project_path, args),
+            "add_timeline_marker" => self.tool_add_timeline_marker(project_path, args),
+            "remove_timeline_marker" => self.tool_remove_timeline_marker(project_path, args),
+            "snap_to_nearest_marker" => self.tool_snap_to_nearest_marker(project_path, args),
+            "detect_audio_beats_to_markers" => {
+                self.tool_detect_audio_beats_to_markers(project_path, args)
+            }
             other => Err(AgentBridgeError::InvalidRequest(format!(
                 "Unsupported tool: {other}"
             ))),
@@ -1955,6 +1971,299 @@ impl ShitateyaMcpExecutor<'_> {
         let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
         Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
     }
+
+    fn tool_upsert_adjustment_clip(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let src = args
+            .get("adjustment")
+            .and_then(Value::as_object)
+            .unwrap_or(args);
+        let color_adjustment = src
+            .get("color_adjustment")
+            .and_then(Value::as_object)
+            .map_or_else(ClipColorAdjustment::default, |obj| {
+                merge_clip_adjustment(&ClipColorAdjustment::default(), obj)
+            });
+        let transition_style = match optional_str(src, "transition_style") {
+            Some(key) if !key.trim().is_empty() => Some(parse_transition_style(key)?),
+            _ => None,
+        };
+        let adjustment = AdjustmentClip {
+            id: required_str(src, "id")?.to_string(),
+            name: required_str(src, "name")?.to_string(),
+            start_ms: required_u32(src, "start_ms")?,
+            duration_ms: required_u32(src, "duration_ms")?,
+            enabled: optional_bool(src, "enabled").unwrap_or(true),
+            color_adjustment,
+            zoom: optional_f64(src, "zoom").unwrap_or(1.0),
+            gaussian_blur_sigma: optional_f64(src, "gaussian_blur_sigma").unwrap_or(0.0),
+            light_leak_intensity: optional_f64(src, "light_leak_intensity").unwrap_or(0.0),
+            light_leak_color_hex: optional_str(src, "light_leak_color_hex").map(str::to_string),
+            rgb_glitch_px: optional_f64(src, "rgb_glitch_px").unwrap_or(0.0),
+            vignette_intensity: optional_f64(src, "vignette_intensity").unwrap_or(0.0),
+            flash_intensity: optional_f64(src, "flash_intensity").unwrap_or(0.0),
+            flash_color_hex: optional_str(src, "flash_color_hex").map(str::to_string),
+            transition_style,
+        };
+        self.app
+            .upsert_adjustment_clip(&project_id, adjustment, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_remove_adjustment_clip(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let adjustment_id = required_str(args, "adjustment_id")?;
+        self.app
+            .remove_adjustment_clip(&project_id, adjustment_id, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_set_audio_split_edit(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let src = args.get("edit").and_then(Value::as_object).unwrap_or(args);
+        let edit = AudioSplitEdit {
+            clip_id: required_str(src, "clip_id")?.to_string(),
+            audio_lead_in_ms: optional_u32(src, "audio_lead_in_ms").unwrap_or(0),
+            audio_trail_out_ms: optional_u32(src, "audio_trail_out_ms").unwrap_or(0),
+            detached: optional_bool(src, "detached").unwrap_or(false),
+            detached_start_ms: optional_u32(src, "detached_start_ms"),
+            detached_duration_ms: optional_u32(src, "detached_duration_ms"),
+            audio_source_path: optional_str(src, "audio_source_path").map(str::to_string),
+            audio_gain_db: optional_f64(src, "audio_gain_db").unwrap_or(0.0),
+            fade_in_ms: optional_u32(src, "fade_in_ms").unwrap_or(0),
+            fade_out_ms: optional_u32(src, "fade_out_ms").unwrap_or(0),
+            muted: optional_bool(src, "muted").unwrap_or(false),
+        };
+        self.app
+            .set_audio_split_edit(&project_id, edit, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_remove_audio_split_edit(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let clip_id = required_str(args, "clip_id")?;
+        self.app
+            .remove_audio_split_edit(&project_id, clip_id, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_set_clip_speed_ramp(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let src = args.get("ramp").and_then(Value::as_object).unwrap_or(args);
+        let clip_id = required_str(src, "clip_id")?.to_string();
+        let ramp = if let Some(seg_val) = src.get("segments") {
+            SpeedRampSpec::new(clip_id, parse_speed_ramp_segments(seg_val)?)
+        } else if let Some(kf_val) = src.get("keyframes") {
+            let keyframes = parse_speed_keyframes(kf_val)?;
+            let steps = optional_u32(src, "steps_per_span").unwrap_or(4) as usize;
+            SpeedRampSpec::from_keyframes(clip_id, &keyframes, steps)
+                .map_err(|err| AgentBridgeError::InvalidRequest(err.to_string()))?
+        } else {
+            return Err(AgentBridgeError::InvalidRequest(
+                "Missing required array argument 'segments' or 'keyframes'".to_string(),
+            ));
+        };
+        self.app
+            .set_clip_speed_ramp(&project_id, ramp, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_remove_clip_speed_ramp(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let clip_id = required_str(args, "clip_id")?;
+        self.app
+            .remove_clip_speed_ramp(&project_id, clip_id, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_set_styled_transition(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let src = args
+            .get("transition")
+            .and_then(Value::as_object)
+            .unwrap_or(args);
+        let spec = StyledTransitionSpec {
+            clip_id: required_str(src, "clip_id")?.to_string(),
+            style: parse_transition_style(required_str(src, "style")?)?,
+            duration_ms: required_u32(src, "duration_ms")?,
+            intensity: optional_f64(src, "intensity").unwrap_or(1.0),
+            color_hex: optional_str(src, "color_hex").map(str::to_string),
+            angle_deg: optional_f64(src, "angle_deg"),
+        };
+        self.app
+            .set_styled_transition(&project_id, spec, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_remove_styled_transition(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let clip_id = required_str(args, "clip_id")?;
+        self.app
+            .remove_styled_transition(&project_id, clip_id, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_add_timeline_marker(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let src = args
+            .get("marker")
+            .and_then(Value::as_object)
+            .unwrap_or(args);
+        let kind = match optional_str(src, "kind") {
+            Some(key) => parse_marker_kind(key)?,
+            None => TimelineMarkerKind::Manual,
+        };
+        let marker = TimelineMarker {
+            id: required_str(src, "id")?.to_string(),
+            time_ms: required_u32(src, "time_ms")?,
+            label: optional_str(src, "label").unwrap_or_default().to_string(),
+            color_hex: optional_str(src, "color_hex")
+                .unwrap_or("#4b8df8")
+                .to_string(),
+            kind,
+        };
+        self.app
+            .add_timeline_marker(&project_id, marker, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_remove_timeline_marker(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let marker_id = required_str(args, "marker_id")?;
+        self.app
+            .remove_timeline_marker(&project_id, marker_id, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_snap_to_nearest_marker(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let time_ms = required_u32(args, "time_ms")?;
+        let tolerance_ms = optional_u32(args, "tolerance_ms").unwrap_or(100);
+        let snapped_time_ms = self
+            .app
+            .snap_to_nearest_marker(&project_id, time_ms, tolerance_ms)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        Ok(json!({
+            "project_path": project_path,
+            "project_id": project_id,
+            "time_ms": time_ms,
+            "tolerance_ms": tolerance_ms,
+            "snapped_time_ms": snapped_time_ms,
+        }))
+    }
+
+    fn tool_detect_audio_beats_to_markers(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let source_path = optional_str(args, "source_path")
+            .or_else(|| optional_str(args, "audio_path"))
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                AgentBridgeError::InvalidRequest(
+                    "Missing required string argument 'source_path'".to_string(),
+                )
+            })?;
+        let defaults = BeatDetectionOptions::default();
+        let timeline_offset_ms =
+            optional_u32(args, "timeline_offset_ms").unwrap_or(defaults.timeline_offset_ms);
+        let options = BeatDetectionOptions {
+            timeline_offset_ms,
+            source_in_ms: optional_u32(args, "source_in_ms").unwrap_or(defaults.source_in_ms),
+            max_duration_ms: optional_u32(args, "max_duration_ms").or(defaults.max_duration_ms),
+            min_beat_interval_ms: optional_u32(args, "min_beat_interval_ms")
+                .unwrap_or(defaults.min_beat_interval_ms),
+            sensitivity: optional_f64(args, "sensitivity").unwrap_or(defaults.sensitivity),
+            marker_color_hex: optional_str(args, "marker_color_hex")
+                .map(str::to_string)
+                .unwrap_or(defaults.marker_color_hex),
+            replace_existing_beats: optional_bool(args, "replace_existing_beats")
+                .unwrap_or(defaults.replace_existing_beats),
+        };
+        let (_, detected) = self
+            .app
+            .detect_audio_beats_to_markers(&project_id, source_path, &options, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let shifted_beats: Vec<u32> = detected
+            .beat_times_ms
+            .iter()
+            .map(|&t| t.saturating_add(timeline_offset_ms))
+            .collect();
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        let mut resp = project_bundle_response(&saved_path, &snapshot, &timeline);
+        if let Value::Object(ref mut map) = resp {
+            map.insert("estimated_bpm".to_string(), json!(detected.estimated_bpm));
+            map.insert("beat_times_ms".to_string(), json!(shifted_beats));
+            map.insert("detected_beats".to_string(), json!(detected));
+        }
+        Ok(resp)
+    }
 }
 
 /// Stateful MCP JSON-RPC 2.0 session keeping Undo/Redo history across calls.
@@ -2969,6 +3278,75 @@ fn merge_color_wheel_offset(
     }
 }
 
+fn parse_transition_style(key: &str) -> Result<TransitionStyle, AgentBridgeError> {
+    match key.trim().to_ascii_lowercase().as_str() {
+        "cross_dissolve" => Ok(TransitionStyle::CrossDissolve),
+        "dip_black" => Ok(TransitionStyle::DipBlack),
+        "white_flash" => Ok(TransitionStyle::WhiteFlash),
+        "whip_zoom_in" => Ok(TransitionStyle::WhipZoomIn),
+        "whip_zoom_out" => Ok(TransitionStyle::WhipZoomOut),
+        "spin" => Ok(TransitionStyle::Spin),
+        "blur_dissolve" => Ok(TransitionStyle::BlurDissolve),
+        "light_leak" => Ok(TransitionStyle::LightLeak),
+        "glitch_rgb" => Ok(TransitionStyle::GlitchRgb),
+        "film_burn" => Ok(TransitionStyle::FilmBurn),
+        "angled_wipe" => Ok(TransitionStyle::AngledWipe),
+        other => Err(AgentBridgeError::InvalidRequest(format!(
+            "Invalid transition style '{other}'"
+        ))),
+    }
+}
+
+fn parse_marker_kind(key: &str) -> Result<TimelineMarkerKind, AgentBridgeError> {
+    match key.trim().to_ascii_lowercase().as_str() {
+        "manual" => Ok(TimelineMarkerKind::Manual),
+        "beat" => Ok(TimelineMarkerKind::Beat),
+        "section" => Ok(TimelineMarkerKind::Section),
+        other => Err(AgentBridgeError::InvalidRequest(format!(
+            "Invalid timeline marker kind '{other}'"
+        ))),
+    }
+}
+
+fn parse_speed_ramp_segments(value: &Value) -> Result<Vec<SpeedRampSegment>, AgentBridgeError> {
+    let arr = value.as_array().ok_or_else(|| {
+        AgentBridgeError::InvalidRequest("Speed ramp 'segments' must be an array".to_string())
+    })?;
+    let mut out = Vec::with_capacity(arr.len());
+    for entry in arr {
+        let obj = entry.as_object().ok_or_else(|| {
+            AgentBridgeError::InvalidRequest(
+                "Each speed ramp segment must be a JSON object".to_string(),
+            )
+        })?;
+        out.push(SpeedRampSegment::new(
+            required_u32(obj, "start_ms")?,
+            required_u32(obj, "end_ms")?,
+            required_f64(obj, "speed")?,
+        ));
+    }
+    Ok(out)
+}
+
+fn parse_speed_keyframes(value: &Value) -> Result<Vec<SpeedKeyframe>, AgentBridgeError> {
+    let arr = value.as_array().ok_or_else(|| {
+        AgentBridgeError::InvalidRequest("Speed ramp 'keyframes' must be an array".to_string())
+    })?;
+    let mut out = Vec::with_capacity(arr.len());
+    for entry in arr {
+        let obj = entry.as_object().ok_or_else(|| {
+            AgentBridgeError::InvalidRequest(
+                "Each speed keyframe must be a JSON object".to_string(),
+            )
+        })?;
+        out.push(SpeedKeyframe {
+            time_ms: required_u32(obj, "time_ms")?,
+            speed: required_f64(obj, "speed")?,
+        });
+    }
+    Ok(out)
+}
+
 fn parse_brush_points(value: &Value) -> Result<Vec<(f64, f64)>, AgentBridgeError> {
     let arr = value.as_array().ok_or_else(|| {
         AgentBridgeError::InvalidRequest("Brush stroke 'points' must be an array".to_string())
@@ -3403,5 +3781,267 @@ mod photo_pro_mcp_tests {
 
         let _ = std::fs::remove_file(&project_path);
         let _ = std::fs::remove_file(&export_png);
+    }
+
+    #[test]
+    fn mcp_pro_video_ceiling_75_tools_and_beat_detection_scenario() {
+        let app = ShitateyaApp::with_in_memory_presets();
+        let session = McpSession::new(&app);
+        let project_path =
+            std::env::temp_dir().join(format!("shitateya_mcp_ceiling_{}.sht", std::process::id()));
+        let click_wav = std::env::temp_dir().join(format!(
+            "shitateya_mcp_ceiling_120bpm_{}.wav",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&project_path);
+        let _ = std::fs::remove_file(&click_wav);
+        let path_str = project_path.to_string_lossy().to_string();
+        let wav_str = click_wav.to_string_lossy().to_string();
+
+        // Write a 3-second 120 BPM click track WAV
+        let sample_rate: u32 = 22_050;
+        let num_samples = (sample_rate * 3) as usize;
+        let mut pcm: Vec<i16> = vec![0; num_samples];
+        for beat_idx in 0..6usize {
+            let start = beat_idx * (sample_rate as usize / 2);
+            let len = sample_rate as usize / 40;
+            for offset in 0..len {
+                if start + offset >= num_samples {
+                    break;
+                }
+                let env = 1.0 - (offset as f64 / len as f64);
+                let t = offset as f64 / f64::from(sample_rate);
+                let s = (2.0 * std::f64::consts::PI * 880.0 * t).sin() * env * 0.92;
+                pcm[start + offset] = (s * f64::from(i16::MAX)) as i16;
+            }
+        }
+        let data_bytes = (pcm.len() * 2) as u32;
+        let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_bytes.to_le_bytes());
+        for s in pcm {
+            wav.extend_from_slice(&s.to_le_bytes());
+        }
+        std::fs::write(&click_wav, wav).expect("click wav written");
+
+        // 1. tools/list advertises 75 tools (71+ target)
+        let listed = session
+            .handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+            .expect("tools/list responds");
+        let tools = listed["result"]["tools"].as_array().expect("tools array");
+        assert!(
+            tools.len() >= 75,
+            "expected at least 75 MCP tools, got {}",
+            tools.len()
+        );
+
+        let call = |id: u32, name: &str, args: serde_json::Value| {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            });
+            let resp = session
+                .handle_line(&req.to_string())
+                .expect("MCP tool responds");
+            assert_eq!(
+                resp["result"]["isError"], false,
+                "tool {name} failed: {resp}"
+            );
+            resp["result"]["structuredContent"].clone()
+        };
+
+        call(
+            2,
+            "create_project",
+            json!({
+                "project_path": path_str,
+                "name": "MCP Pro Video Ceiling",
+                "width": 1080,
+                "height": 1920,
+                "fps": 30
+            }),
+        );
+        call(
+            3,
+            "add_timeline_clip",
+            json!({
+                "project_path": path_str,
+                "track_id": "v1",
+                "id": "v_clip_a",
+                "name": "Opener",
+                "source_path": "/tmp/a.mp4",
+                "duration_ms": 2000
+            }),
+        );
+        call(
+            4,
+            "add_timeline_clip",
+            json!({
+                "project_path": path_str,
+                "track_id": "v1",
+                "id": "v_clip_b",
+                "name": "Hero",
+                "source_path": "/tmp/b.mp4",
+                "duration_ms": 2000
+            }),
+        );
+
+        // 2. Adjustment clip, J/L cut, speed ramp (keyframes), styled transition, manual marker, snap
+        let adj_res = call(
+            5,
+            "upsert_adjustment_clip",
+            json!({
+                "project_path": path_str,
+                "id": "adj_1",
+                "name": "Boundary Flash",
+                "start_ms": 1700,
+                "duration_ms": 600,
+                "zoom": 1.15,
+                "flash_intensity": 0.5,
+                "flash_color_hex": "#ffffff",
+                "transition_style": "white_flash"
+            }),
+        );
+        assert_eq!(
+            adj_res["timeline"]["adjustment_clips"]
+                .as_array()
+                .expect("adj")
+                .len(),
+            1
+        );
+
+        let jl_res = call(
+            6,
+            "set_audio_split_edit",
+            json!({
+                "project_path": path_str,
+                "clip_id": "v_clip_b",
+                "audio_lead_in_ms": 400,
+                "audio_trail_out_ms": 250,
+                "audio_gain_db": -1.5
+            }),
+        );
+        assert_eq!(
+            jl_res["timeline"]["audio_split_edits"]
+                .as_array()
+                .expect("jl")
+                .len(),
+            1
+        );
+
+        let ramp_res = call(
+            7,
+            "set_clip_speed_ramp",
+            json!({
+                "project_path": path_str,
+                "clip_id": "v_clip_a",
+                "keyframes": [
+                    { "time_ms": 0, "speed": 2.5 },
+                    { "time_ms": 1000, "speed": 0.4 },
+                    { "time_ms": 2000, "speed": 1.0 }
+                ],
+                "steps_per_span": 2
+            }),
+        );
+        assert_eq!(
+            ramp_res["timeline"]["speed_ramps"]
+                .as_array()
+                .expect("ramps")
+                .len(),
+            1
+        );
+
+        let tr_res = call(
+            8,
+            "set_styled_transition",
+            json!({
+                "project_path": path_str,
+                "clip_id": "v_clip_b",
+                "style": "film_burn",
+                "duration_ms": 480,
+                "intensity": 0.9,
+                "color_hex": "#ff5c1a"
+            }),
+        );
+        assert_eq!(
+            tr_res["timeline"]["styled_transitions"][0]["style"],
+            "film_burn"
+        );
+
+        call(
+            9,
+            "add_timeline_marker",
+            json!({
+                "project_path": path_str,
+                "id": "m_hook",
+                "time_ms": 1500,
+                "label": "Hook",
+                "color_hex": "#f59e0b",
+                "kind": "section"
+            }),
+        );
+        let snap_res = call(
+            10,
+            "snap_to_nearest_marker",
+            json!({
+                "project_path": path_str,
+                "time_ms": 1520,
+                "tolerance_ms": 50
+            }),
+        );
+        assert_eq!(snap_res["snapped_time_ms"], 1500);
+
+        if shitateya_core::features::timeline::adapters::BeatDetectionAdapter::is_ffmpeg_available()
+        {
+            let beats_res = call(
+                11,
+                "detect_audio_beats_to_markers",
+                json!({
+                    "project_path": path_str,
+                    "source_path": wav_str,
+                    "timeline_offset_ms": 200,
+                    "replace_existing_beats": true
+                }),
+            );
+            let bpm = beats_res["estimated_bpm"].as_f64().unwrap_or(0.0);
+            assert!(
+                (115.0..=125.0).contains(&bpm),
+                "expected ~120 BPM, got {bpm}"
+            );
+            assert!(beats_res["beat_times_ms"].as_array().expect("beats").len() >= 4);
+        }
+
+        // 3. Remove operations via batch_edit
+        let batch_rm = call(
+            12,
+            "batch_edit",
+            json!({
+                "project_path": path_str,
+                "steps": [
+                    { "tool": "remove_adjustment_clip", "arguments": { "adjustment_id": "adj_1" } },
+                    { "tool": "remove_audio_split_edit", "arguments": { "clip_id": "v_clip_b" } },
+                    { "tool": "remove_clip_speed_ramp", "arguments": { "clip_id": "v_clip_a" } },
+                    { "tool": "remove_styled_transition", "arguments": { "clip_id": "v_clip_b" } },
+                    { "tool": "remove_timeline_marker", "arguments": { "marker_id": "m_hook" } }
+                ]
+            }),
+        );
+        assert_eq!(batch_rm["succeeded_count"], 5);
+        assert_eq!(batch_rm["failed_count"], 0);
+
+        let _ = std::fs::remove_file(&project_path);
+        let _ = std::fs::remove_file(&click_wav);
     }
 }

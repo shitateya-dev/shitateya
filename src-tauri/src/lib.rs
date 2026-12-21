@@ -38,13 +38,16 @@ use crate::commands::presets::{
     save_custom_macro, search_presets, tune_preset,
 };
 use crate::commands::timeline::{
-    add_clip_effect, add_timeline_clip, add_timeline_track, append_media_clips,
-    export_subtitles_srt, export_video, get_timeline, import_subtitles_srt, move_timeline_clip,
-    remove_clip_effect, remove_clip_keyframe, remove_subtitle_cue, remove_timeline_clip,
-    render_timeline_frame, set_audio_mix_preset, set_clip_audio_mix, set_clip_transition,
-    set_track_audio_mix, set_track_state, split_timeline_clip, trim_timeline_clip,
-    update_clip_adjustment, update_clip_transform, upsert_clip_keyframe, upsert_ducking_rule,
-    upsert_subtitle_cue,
+    add_clip_effect, add_timeline_clip, add_timeline_marker, add_timeline_track,
+    append_media_clips, detect_audio_beats_to_markers, export_subtitles_srt, export_video,
+    get_timeline, import_subtitles_srt, move_timeline_clip, remove_adjustment_clip,
+    remove_audio_split_edit, remove_clip_effect, remove_clip_keyframe, remove_clip_speed_ramp,
+    remove_styled_transition, remove_subtitle_cue, remove_timeline_clip, remove_timeline_marker,
+    render_timeline_frame, set_audio_mix_preset, set_audio_split_edit, set_clip_audio_mix,
+    set_clip_speed_ramp, set_clip_transition, set_styled_transition, set_track_audio_mix,
+    set_track_state, snap_to_nearest_marker, split_timeline_clip, trim_timeline_clip,
+    update_clip_adjustment, update_clip_transform, upsert_adjustment_clip, upsert_clip_keyframe,
+    upsert_ducking_rule, upsert_subtitle_cue,
 };
 use crate::commands::AppState;
 use crate::contracts::AgentSyncEventDto;
@@ -294,6 +297,18 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             export_subtitles_srt,
             render_timeline_frame,
             export_video,
+            upsert_adjustment_clip,
+            remove_adjustment_clip,
+            set_audio_split_edit,
+            remove_audio_split_edit,
+            set_clip_speed_ramp,
+            remove_clip_speed_ramp,
+            set_styled_transition,
+            remove_styled_transition,
+            add_timeline_marker,
+            remove_timeline_marker,
+            snap_to_nearest_marker,
+            detect_audio_beats_to_markers,
         ])
 }
 
@@ -918,5 +933,171 @@ mod tests {
             .is_err());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn pro_edits_tauri_ipc_beat_detection_dto_and_async_blocking_contract() {
+        use std::sync::Arc;
+
+        use shitateya_core::features::project::domain::CanvasSpec;
+        use shitateya_core::features::timeline::adapters::BeatDetectionAdapter;
+        use shitateya_core::features::timeline::domain::BeatDetectionOptions;
+
+        use crate::contracts::{DetectAudioBeatsInput, DetectAudioBeatsResultDto};
+
+        let app = Arc::new(ShitateyaApp::with_in_memory_presets());
+        let created = app
+            .create_project(
+                "ProEdits IPC Contract".to_string(),
+                CanvasSpec {
+                    width: 1080,
+                    height: 1920,
+                    fps: 30,
+                    background_hex: "#141518".to_string(),
+                },
+                "gui",
+            )
+            .expect("project created");
+        let project_id = created.document.id.clone();
+
+        let tmp_wav =
+            std::env::temp_dir().join(format!("shitateya_ipc_beats_{}.wav", std::process::id()));
+        let sample_rate: u32 = 22_050;
+        let num_samples = (sample_rate * 3) as usize;
+        let mut pcm: Vec<i16> = vec![0; num_samples];
+        for beat_idx in 0..6usize {
+            let start = beat_idx * (sample_rate as usize / 2);
+            let len = sample_rate as usize / 40;
+            for offset in 0..len {
+                if start + offset >= num_samples {
+                    break;
+                }
+                let env = 1.0 - (offset as f64 / len as f64);
+                let t = offset as f64 / f64::from(sample_rate);
+                let s = (2.0 * std::f64::consts::PI * 880.0 * t).sin() * env * 0.92;
+                pcm[start + offset] = (s * f64::from(i16::MAX)) as i16;
+            }
+        }
+        let data_bytes = (pcm.len() * 2) as u32;
+        let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_bytes.to_le_bytes());
+        for s in pcm {
+            wav.extend_from_slice(&s.to_le_bytes());
+        }
+        std::fs::write(&tmp_wav, wav).expect("wav written");
+
+        // Exact JSON payload shape sent by `src/features/timeline/proEditsStore.ts`
+        let ui_payload = json!({
+            "projectId": project_id,
+            "sourcePath": tmp_wav.to_string_lossy(),
+            "timelineOffsetMs": 250,
+            "maxDurationMs": 3000,
+            "sensitivity": 1.5,
+            "replaceExistingBeats": true
+        });
+        let parsed: DetectAudioBeatsInput =
+            serde_json::from_value(ui_payload).expect("UI beat payload deserializes cleanly");
+        assert_eq!(parsed.timeline_offset_ms, Some(250));
+        assert_eq!(parsed.max_duration_ms, Some(3000));
+
+        if BeatDetectionAdapter::is_ffmpeg_available() {
+            let caller_thread = thread::current().id();
+            let core_for_worker = Arc::clone(&app);
+            let (worker_thread, result_dto) = tauri::async_runtime::block_on(async {
+                crate::commands::run_blocking(move || {
+                    let defaults = BeatDetectionOptions::default();
+                    let offset_ms = parsed
+                        .timeline_offset_ms
+                        .unwrap_or(defaults.timeline_offset_ms);
+                    let options = BeatDetectionOptions {
+                        timeline_offset_ms: offset_ms,
+                        source_in_ms: parsed.source_in_ms.unwrap_or(defaults.source_in_ms),
+                        max_duration_ms: parsed.max_duration_ms.or(defaults.max_duration_ms),
+                        min_beat_interval_ms: parsed
+                            .min_beat_interval_ms
+                            .unwrap_or(defaults.min_beat_interval_ms),
+                        sensitivity: parsed.sensitivity.unwrap_or(defaults.sensitivity),
+                        marker_color_hex: parsed
+                            .marker_color_hex
+                            .unwrap_or(defaults.marker_color_hex),
+                        replace_existing_beats: parsed
+                            .replace_existing_beats
+                            .unwrap_or(defaults.replace_existing_beats),
+                    };
+                    let (seq, detected) = core_for_worker.detect_audio_beats_to_markers(
+                        &parsed.project_id,
+                        &parsed.source_path,
+                        &options,
+                        "gui",
+                    )?;
+                    let beat_times_ms = detected
+                        .beat_times_ms
+                        .into_iter()
+                        .map(|t| t.saturating_add(offset_ms))
+                        .collect();
+                    let dto = DetectAudioBeatsResultDto {
+                        source_path: detected.source_path,
+                        estimated_bpm: detected.estimated_bpm,
+                        beat_times_ms,
+                        analyzed_duration_ms: detected.analyzed_duration_ms,
+                        timeline: crate::contracts::TimelineSnapshotDto {
+                            project_id: seq.project_id,
+                            width: seq.width,
+                            height: seq.height,
+                            fps: seq.fps,
+                            total_duration_ms: 0,
+                            active_mix_preset: crate::contracts::AudioMixPresetDto::FullMix,
+                            audible_track_ids: Vec::new(),
+                            tracks: Vec::new(),
+                            ducking_rules: Vec::new(),
+                            adjustment_clips: Some(Vec::new()),
+                            audio_split_edits: Some(Vec::new()),
+                            speed_ramps: Some(Vec::new()),
+                            styled_transitions: Some(Vec::new()),
+                            markers: Some(
+                                seq.markers
+                                    .into_iter()
+                                    .map(|m| crate::contracts::TimelineMarkerDto {
+                                        id: m.id,
+                                        time_ms: m.time_ms,
+                                        label: m.label,
+                                        color_hex: m.color_hex,
+                                        kind: Some(crate::contracts::TimelineMarkerKindDto::Beat),
+                                    })
+                                    .collect(),
+                            ),
+                            revision: seq.revision,
+                        },
+                    };
+                    Ok((thread::current().id(), dto))
+                })
+                .await
+            })
+            .expect("beat detection runs cleanly inside run_blocking");
+            assert_ne!(worker_thread, caller_thread);
+
+            let serialized = serde_json::to_value(&result_dto).expect("serialize result DTO");
+            let bpm = serialized["estimatedBpm"].as_f64().unwrap_or(0.0);
+            assert!(
+                (115.0..=125.0).contains(&bpm),
+                "expected ~120 BPM, got {bpm}"
+            );
+            let times = serialized["beatTimesMs"].as_array().expect("beatTimesMs");
+            assert!(times.len() >= 4);
+            assert!(times[0].as_u64().unwrap_or(0) >= 250);
+        }
+
+        let _ = std::fs::remove_file(&tmp_wav);
     }
 }

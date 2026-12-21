@@ -1059,6 +1059,224 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                 }
             }),
         ),
+        tool(
+            "upsert_adjustment_clip",
+            "Create or update a global AdjustmentClip spanning across timeline cut boundaries with color grading, zoom, blur, light leak, RGB glitch, vignette, flash, or transition styling",
+            json!({
+                "type": "object",
+                "required": ["project_path", "id", "name", "start_ms", "duration_ms"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "id": { "type": "string" },
+                    "name": { "type": "string" },
+                    "start_ms": { "type": "integer" },
+                    "duration_ms": { "type": "integer" },
+                    "enabled": { "type": "boolean", "default": true },
+                    "color_adjustment": { "type": "object" },
+                    "zoom": { "type": "number", "default": 1.0 },
+                    "gaussian_blur_sigma": { "type": "number", "default": 0.0 },
+                    "light_leak_intensity": { "type": "number", "default": 0.0 },
+                    "light_leak_color_hex": { "type": "string" },
+                    "rgb_glitch_px": { "type": "number", "default": 0.0 },
+                    "vignette_intensity": { "type": "number", "default": 0.0 },
+                    "flash_intensity": { "type": "number", "default": 0.0 },
+                    "flash_color_hex": { "type": "string" },
+                    "transition_style": {
+                        "type": "string",
+                        "enum": [
+                            "cross_dissolve",
+                            "dip_black",
+                            "white_flash",
+                            "whip_zoom_in",
+                            "whip_zoom_out",
+                            "spin",
+                            "blur_dissolve",
+                            "light_leak",
+                            "glitch_rgb",
+                            "film_burn",
+                            "angled_wipe"
+                        ]
+                    }
+                }
+            }),
+        ),
+        tool(
+            "remove_adjustment_clip",
+            "Remove a global AdjustmentClip from the timeline by adjustment_id",
+            json!({
+                "type": "object",
+                "required": ["project_path", "adjustment_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "adjustment_id": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
+            "set_audio_split_edit",
+            "Configure J-cut (audio lead-in), L-cut (audio trail-out), or detached audio placement linked to a video clip",
+            json!({
+                "type": "object",
+                "required": ["project_path", "clip_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "clip_id": { "type": "string" },
+                    "audio_lead_in_ms": { "type": "integer", "default": 0 },
+                    "audio_trail_out_ms": { "type": "integer", "default": 0 },
+                    "detached": { "type": "boolean", "default": false },
+                    "detached_start_ms": { "type": "integer" },
+                    "detached_duration_ms": { "type": "integer" },
+                    "audio_source_path": { "type": "string" },
+                    "audio_gain_db": { "type": "number", "default": 0.0 },
+                    "fade_in_ms": { "type": "integer", "default": 0 },
+                    "fade_out_ms": { "type": "integer", "default": 0 },
+                    "muted": { "type": "boolean", "default": false }
+                }
+            }),
+        ),
+        tool(
+            "remove_audio_split_edit",
+            "Remove a J-cut / L-cut / detached audio split edit from a video clip by clip_id",
+            json!({
+                "type": "object",
+                "required": ["project_path", "clip_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "clip_id": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
+            "set_clip_speed_ramp",
+            "Set a piecewise variable-speed ramp (via segments or speed keyframes) on a timeline clip for FFmpeg setpts/atempo concat rendering",
+            json!({
+                "type": "object",
+                "required": ["project_path", "clip_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "clip_id": { "type": "string" },
+                    "segments": { "type": "array" },
+                    "keyframes": { "type": "array" },
+                    "steps_per_span": { "type": "integer", "default": 4 }
+                }
+            }),
+        ),
+        tool(
+            "remove_clip_speed_ramp",
+            "Remove a variable-speed ramp from a timeline clip by clip_id",
+            json!({
+                "type": "object",
+                "required": ["project_path", "clip_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "clip_id": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
+            "set_styled_transition",
+            "Attach one of the 11 pro-grade TransitionStyle entries (cross_dissolve, dip_black, white_flash, whip_zoom_in, whip_zoom_out, spin, blur_dissolve, light_leak, glitch_rgb, film_burn, angled_wipe) to a video clip",
+            json!({
+                "type": "object",
+                "required": ["project_path", "clip_id", "style", "duration_ms"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "clip_id": { "type": "string" },
+                    "style": {
+                        "type": "string",
+                        "enum": [
+                            "cross_dissolve",
+                            "dip_black",
+                            "white_flash",
+                            "whip_zoom_in",
+                            "whip_zoom_out",
+                            "spin",
+                            "blur_dissolve",
+                            "light_leak",
+                            "glitch_rgb",
+                            "film_burn",
+                            "angled_wipe"
+                        ]
+                    },
+                    "duration_ms": { "type": "integer" },
+                    "intensity": { "type": "number", "default": 1.0 },
+                    "color_hex": { "type": "string" },
+                    "angle_deg": { "type": "number" }
+                }
+            }),
+        ),
+        tool(
+            "remove_styled_transition",
+            "Remove a styled transition from a video clip by clip_id",
+            json!({
+                "type": "object",
+                "required": ["project_path", "clip_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "clip_id": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
+            "add_timeline_marker",
+            "Add a named manual, beat, or section marker to the timeline",
+            json!({
+                "type": "object",
+                "required": ["project_path", "id", "time_ms"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "id": { "type": "string" },
+                    "time_ms": { "type": "integer" },
+                    "label": { "type": "string", "default": "" },
+                    "color_hex": { "type": "string", "default": "#4b8df8" },
+                    "kind": { "type": "string", "enum": ["manual", "beat", "section"], "default": "manual" }
+                }
+            }),
+        ),
+        tool(
+            "remove_timeline_marker",
+            "Remove a timeline marker by marker_id",
+            json!({
+                "type": "object",
+                "required": ["project_path", "marker_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "marker_id": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
+            "snap_to_nearest_marker",
+            "Query the nearest timeline marker timestamp within tolerance_ms of time_ms for beat-synced cut snapping",
+            json!({
+                "type": "object",
+                "required": ["project_path", "time_ms"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "time_ms": { "type": "integer" },
+                    "tolerance_ms": { "type": "integer", "default": 100 }
+                }
+            }),
+        ),
+        tool(
+            "detect_audio_beats_to_markers",
+            "Analyze an audio file via FFmpeg PCM onset detection to estimate BPM and automatically place Beat timeline markers",
+            json!({
+                "type": "object",
+                "required": ["project_path", "source_path"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "source_path": { "type": "string" },
+                    "timeline_offset_ms": { "type": "integer", "default": 0 },
+                    "source_in_ms": { "type": "integer", "default": 0 },
+                    "max_duration_ms": { "type": "integer" },
+                    "min_beat_interval_ms": { "type": "integer", "default": 250 },
+                    "sensitivity": { "type": "number", "default": 1.5 },
+                    "marker_color_hex": { "type": "string", "default": "#38bdf8" },
+                    "replace_existing_beats": { "type": "boolean", "default": true }
+                }
+            }),
+        ),
     ]
 }
 
