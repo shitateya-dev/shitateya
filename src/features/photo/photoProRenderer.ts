@@ -47,6 +47,7 @@ import {
   hasActiveLensPerspective,
   type LensPerspectiveConfig,
 } from "./lensPerspectiveEngine";
+import { applyRefinedMaskToRgbaBuffer, type MagicWandConfig } from "./magicWandRefineEngine";
 import {
   type CloneStampStrokeRecord,
   getPhotoProState,
@@ -55,6 +56,7 @@ import {
   resolveProjectCropStraighten,
   resolveProjectLensPerspective,
   resolveProjectLutGrading,
+  resolveProjectMagicWand,
   resolveProjectSmartFilters,
   type SpotHealingPatchRecord,
 } from "./photoProStore";
@@ -85,6 +87,7 @@ export interface PhotoProRenderOptions {
   lutGrading?: LutGradingState | null;
   customLuts?: readonly ParsedLut[];
   colorMatchWipe?: ColorMatchWipeState | null;
+  magicWand?: MagicWandConfig | null;
   layerStyles?: Readonly<Record<string, LayerStyleConfig>> | null;
   lensPerspective?: LensPerspectiveConfig | null;
   cropStraighten?: CropStraightenConfig | null;
@@ -1080,6 +1083,22 @@ export function applySmartFiltersToImageData(
   return computeHistogramFromRgba(imageData.data, imageData.width, imageData.height);
 }
 
+export function applyMagicWandToImageData(
+  imageData: PixelBufferLike,
+  config?: MagicWandConfig | null,
+): HistogramBuckets {
+  if (config?.enabled) {
+    const masked = applyRefinedMaskToRgbaBuffer(
+      imageData.data,
+      imageData.width,
+      imageData.height,
+      config,
+    );
+    imageData.data.set(masked);
+  }
+  return computeHistogramFromRgba(imageData.data, imageData.width, imageData.height);
+}
+
 export function applyLayerStylesToImageData(
   imageData: PixelBufferLike,
   config?: LayerStyleConfig | null,
@@ -1277,6 +1296,11 @@ export function renderPhotoProToCanvas(
       : null;
   const effectiveLayerStyles: Readonly<Record<string, LayerStyleConfig>> =
     options.layerStyles !== undefined ? (options.layerStyles ?? {}) : proState.layerStyles;
+  const effectiveMagicWand: MagicWandConfig | null =
+    options.magicWand !== undefined
+      ? options.magicWand
+      : resolveProjectMagicWand(proState, project.id);
+  const hasMagicWand = Boolean(!options.bypassAdjustment && effectiveMagicWand?.enabled);
   const effectiveLensPerspective: LensPerspectiveConfig | null =
     options.lensPerspective !== undefined
       ? options.lensPerspective
@@ -1331,8 +1355,10 @@ export function renderPhotoProToCanvas(
       return null;
     }
 
-    ctx.fillStyle = project.canvas.backgroundHex || "#141518";
-    ctx.fillRect(0, 0, w, h);
+    if (!hasMagicWand) {
+      ctx.fillStyle = project.canvas.backgroundHex || "#141518";
+      ctx.fillRect(0, 0, w, h);
+    }
     if (previewImg) {
       const scale = Math.min(w / previewImg.naturalWidth, h / previewImg.naturalHeight);
       const dw = previewImg.naturalWidth * scale;
@@ -1364,6 +1390,9 @@ export function renderPhotoProToCanvas(
         const beforeWipeSnapshot = hasSplitScreenWipe
           ? new Uint8ClampedArray(imageData.data)
           : null;
+        if (hasMagicWand && effectiveMagicWand) {
+          applyMagicWandToImageData(imageData, effectiveMagicWand);
+        }
         const fallbackLayerStyles = resolveFallbackLayerStylesToApply(
           project,
           effectiveLayerStyles,
@@ -1415,14 +1444,29 @@ export function renderPhotoProToCanvas(
     return null;
   }
 
-  ctx.fillStyle = project.canvas.backgroundHex || "#141518";
-  ctx.fillRect(0, 0, w, h);
+  const visibleLayers = project.layers.filter((layer) => layer.visible);
+  const magicWandTargetLayerId: string | null = hasMagicWand
+    ? options.activeLayerId && visibleLayers.some((layer) => layer.id === options.activeLayerId)
+      ? options.activeLayerId
+      : (visibleLayers[visibleLayers.length - 1]?.id ?? null)
+    : null;
+  const keepTransparentBackground = hasMagicWand && visibleLayers.length <= 1;
+
+  if (!keepTransparentBackground) {
+    ctx.fillStyle = project.canvas.backgroundHex || "#141518";
+    ctx.fillRect(0, 0, w, h);
+  }
 
   let appliedPerLayerStylesOffscreen = false;
+  let appliedMagicWandOffscreen = false;
   for (const layer of project.layers) {
     if (!layer.visible) continue;
     const styleConfig = !options.bypassAdjustment ? effectiveLayerStyles[layer.id] : undefined;
-    if (styleConfig && hasActiveLayerStyles(styleConfig)) {
+    const layerHasActiveStyles = Boolean(styleConfig && hasActiveLayerStyles(styleConfig));
+    const layerHasMagicWand = Boolean(
+      hasMagicWand && effectiveMagicWand && layer.id === magicWandTargetLayerId,
+    );
+    if (layerHasActiveStyles || layerHasMagicWand) {
       const offscreen = createOffscreenStyleCanvas(w, h);
       if (offscreen) {
         renderLayerWithEffects(
@@ -1436,15 +1480,31 @@ export function renderPhotoProToCanvas(
         );
         try {
           const layerImageData = offscreen.ctx.getImageData(0, 0, w, h);
-          const styled = applyLayerStylesToRgbaBuffer(layerImageData.data, w, h, styleConfig);
-          layerImageData.data.set(styled);
+          if (layerHasMagicWand && effectiveMagicWand) {
+            const masked = applyRefinedMaskToRgbaBuffer(
+              layerImageData.data,
+              w,
+              h,
+              effectiveMagicWand,
+            );
+            layerImageData.data.set(masked);
+          }
+          if (layerHasActiveStyles && styleConfig) {
+            const styled = applyLayerStylesToRgbaBuffer(layerImageData.data, w, h, styleConfig);
+            layerImageData.data.set(styled);
+          }
           offscreen.ctx.putImageData(layerImageData, 0, 0);
           ctx.save();
           ctx.globalAlpha = Math.max(0, Math.min(1, layer.opacity ?? 1));
           ctx.globalCompositeOperation = mapBlendMode(layer.blendMode);
           ctx.drawImage(offscreen.canvas, 0, 0);
           ctx.restore();
-          appliedPerLayerStylesOffscreen = true;
+          if (layerHasMagicWand) {
+            appliedMagicWandOffscreen = true;
+          }
+          if (layerHasActiveStyles) {
+            appliedPerLayerStylesOffscreen = true;
+          }
           continue;
         } catch {
           // Fallback to direct layer draw if offscreen pixel read is restricted.
@@ -1470,6 +1530,9 @@ export function renderPhotoProToCanvas(
 
   const imageData = ctx.getImageData(0, 0, w, h);
   const beforeWipeSnapshot = hasSplitScreenWipe ? new Uint8ClampedArray(imageData.data) : null;
+  if (hasMagicWand && effectiveMagicWand && !appliedMagicWandOffscreen) {
+    applyMagicWandToImageData(imageData, effectiveMagicWand);
+  }
   if (!options.bypassAdjustment && !appliedPerLayerStylesOffscreen) {
     const fallbackLayerStyles = resolveFallbackLayerStylesToApply(
       project,

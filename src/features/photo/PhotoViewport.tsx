@@ -70,6 +70,7 @@ import {
   resolveProjectHslMixer,
   resolveProjectLensPerspective,
   resolveProjectLevels,
+  resolveProjectMagicWand,
   type SpotHealingPatchRecord,
   useEffectivePhotoTool,
   usePhotoProState,
@@ -99,6 +100,7 @@ import {
   type BrushStrokeRecord,
   computeSelectionFromDrag,
   createSampledColor,
+  rgbaToHex,
 } from "./selectionGeometry";
 import { flattenVectorPenPath, polygonToSvgD, vectorPenPathToSvgD } from "./vectorPathMath";
 import {
@@ -320,6 +322,28 @@ export function isPointerOverRulerTrack(
   rulerThicknessPx = RULER_THICKNESS_PX,
 ): boolean {
   return clientCoord <= containerStartClient + rulerThicknessPx;
+}
+
+export function computeNormalizedCanvasSeedFromClient(
+  clientX: number,
+  clientY: number,
+  rect: { left: number; top: number; width: number; height: number },
+): { seedX: number; seedY: number } | null {
+  if (rect.width <= 0 || rect.height <= 0) return null;
+  if (
+    clientX < rect.left ||
+    clientX > rect.left + rect.width ||
+    clientY < rect.top ||
+    clientY > rect.top + rect.height
+  ) {
+    return null;
+  }
+  const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  const ny = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+  return {
+    seedX: Number(nx.toFixed(3)),
+    seedY: Number(ny.toFixed(3)),
+  };
 }
 
 export function isPointNearPathOrigin(
@@ -549,6 +573,10 @@ export function PhotoViewport({
   );
   const activeLensPerspective = useMemo(
     () => resolveProjectLensPerspective(proState, projectId),
+    [proState, projectId],
+  );
+  const activeMagicWand = useMemo(
+    () => resolveProjectMagicWand(proState, projectId),
     [proState, projectId],
   );
   const activeColorMatchWipe = useMemo(
@@ -791,6 +819,11 @@ export function PhotoViewport({
       const current = getPhotoProState();
 
       if (e.key === "Escape") {
+        if (current.magicWandSeedPickActive) {
+          e.preventDefault();
+          photoProActions.setMagicWandSeedPickActive(false);
+          return;
+        }
         if (current.draftPenPath || current.draftLasso) {
           e.preventDefault();
           photoProActions.cancelDraftPath();
@@ -925,6 +958,7 @@ export function PhotoViewport({
       toneCurve: proState.toneCurve,
       levels: activeLevels,
       hslMixer: activeHslMixer,
+      magicWand: activeMagicWand,
       layerStyles: proState.layerStyles,
       colorMatchWipe: activeColorMatchWipe,
       lensPerspective: activeLensPerspective,
@@ -954,6 +988,7 @@ export function PhotoViewport({
         toneCurve: proState.toneCurve,
         levels: null,
         hslMixer: null,
+        magicWand: null,
         layerStyles: null,
         colorMatchWipe: null,
         lensPerspective: null,
@@ -976,6 +1011,7 @@ export function PhotoViewport({
     proState.toneCurve,
     activeLevels,
     activeHslMixer,
+    activeMagicWand,
     proState.layerStyles,
     activeColorMatchWipe,
     activeLensPerspective,
@@ -1105,6 +1141,45 @@ export function PhotoViewport({
     } catch {
       return false;
     }
+  };
+
+  const pickMagicWandSeedAt = (clientX: number, clientY: number, keepPickMode = false): boolean => {
+    const canvas = canvasRef.current;
+    const stageEl = stageRef.current;
+    const rect = canvas?.getBoundingClientRect() ?? stageEl?.getBoundingClientRect();
+    if (!rect) return false;
+    const seed = computeNormalizedCanvasSeedFromClient(clientX, clientY, rect);
+    if (!seed) return false;
+
+    let sampledHex: string | undefined;
+    if (canvas) {
+      const ctx = canvas.getContext("2d");
+      if (ctx && canvas.width > 0 && canvas.height > 0) {
+        const px = Math.min(
+          canvas.width - 1,
+          Math.max(0, Math.round(seed.seedX * (canvas.width - 1))),
+        );
+        const py = Math.min(
+          canvas.height - 1,
+          Math.max(0, Math.round(seed.seedY * (canvas.height - 1))),
+        );
+        try {
+          const data = ctx.getImageData(px, py, 1, 1).data;
+          if (data[3] > 0) {
+            sampledHex = rgbaToHex(data[0], data[1], data[2]);
+          }
+        } catch {
+          // Ignore tainted canvas reads; normalized seed coordinates are still persisted.
+        }
+      }
+    }
+
+    photoProActions.pickMagicWandSeedFromCanvas(seed.seedX, seed.seedY, {
+      ...(sampledHex ? { targetColorHex: sampledHex } : {}),
+      projectId,
+      keepPickMode,
+    });
+    return true;
   };
 
   const beginPanDrag = (startX: number, startY: number) => {
@@ -1855,6 +1930,12 @@ export function PhotoViewport({
 
     if (!hasLayers) return;
 
+    if (proState.magicWandSeedPickActive) {
+      e.preventDefault();
+      pickMagicWandSeedAt(e.clientX, e.clientY, e.shiftKey);
+      return;
+    }
+
     if (activeTool === "eyedropper") {
       e.preventDefault();
       beginEyedropperDrag(e.clientX, e.clientY);
@@ -1966,6 +2047,9 @@ export function PhotoViewport({
         e.preventDefault();
         photoProActions.commitPolygonalLasso();
       }
+      return;
+    }
+    if (proState.magicWandSeedPickActive) {
       return;
     }
     if (
@@ -2158,22 +2242,24 @@ export function PhotoViewport({
     ? "cursor-grabbing"
     : activeTool === "hand" || isSpacePanning
       ? "cursor-grab"
-      : activeTool === "zoom"
-        ? "cursor-zoom-in"
-        : isBrushLikeTool && brushCursorPos
-          ? "cursor-none"
-          : activeTool === "crop" ||
-              activeTool === "marquee" ||
-              activeTool === "pen" ||
-              activeTool === "lasso" ||
-              activeTool === "polygonal_lasso" ||
-              activeTool === "eyedropper" ||
-              isBrushLikeTool ||
-              activeTool === "shape"
-            ? "cursor-crosshair"
-            : activeTool === "text"
-              ? "cursor-text"
-              : "cursor-default";
+      : proState.magicWandSeedPickActive
+        ? "cursor-crosshair"
+        : activeTool === "zoom"
+          ? "cursor-zoom-in"
+          : isBrushLikeTool && brushCursorPos
+            ? "cursor-none"
+            : activeTool === "crop" ||
+                activeTool === "marquee" ||
+                activeTool === "pen" ||
+                activeTool === "lasso" ||
+                activeTool === "polygonal_lasso" ||
+                activeTool === "eyedropper" ||
+                isBrushLikeTool ||
+                activeTool === "shape"
+              ? "cursor-crosshair"
+              : activeTool === "text"
+                ? "cursor-text"
+                : "cursor-default";
 
   const hasExactZoomPreset = VIEWPORT_ZOOM_PRESETS.some(
     (preset) => Math.abs(preset - effectiveZoom) < 0.005,
@@ -2641,6 +2727,8 @@ export function PhotoViewport({
           data-testid="photo-canvas-stage"
           data-frame-size={`${project.canvas.width}x${project.canvas.height}`}
           data-brush-cursor-diameter={isBrushLikeTool ? brushCursorDiameterPx : undefined}
+          data-magic-wand-seed-pick={proState.magicWandSeedPickActive ? "true" : "false"}
+          data-magic-wand-enabled={activeMagicWand.enabled ? "true" : "false"}
           className="checkerboard-bg relative border border-[var(--border-default)] shadow-md"
           style={{
             width: `${displayW}px`,
@@ -2655,7 +2743,13 @@ export function PhotoViewport({
                 src={effectivePreviewUri ?? project.previewUri}
                 crossOrigin="anonymous"
                 alt={project.name}
-                className="pointer-events-none absolute inset-0 h-full w-full object-contain"
+                className={`pointer-events-none absolute inset-0 h-full w-full object-contain ${
+                  activeMagicWand.enabled &&
+                  tauriPreviewImage?.complete &&
+                  tauriPreviewImage.naturalWidth > 0
+                    ? "opacity-0"
+                    : ""
+                }`}
                 onError={(e) => {
                   e.currentTarget.style.display = "none";
                 }}
@@ -3432,6 +3526,32 @@ export function PhotoViewport({
                 style={{ backgroundColor: proState.sampledColor.hex }}
               />
             </div>
+          )}
+
+          {/* Magic Wand Canvas Seed-Pick Marker & HUD */}
+          {proState.magicWandSeedPickActive && (
+            <>
+              <div
+                role="img"
+                data-testid="photo-magic-wand-seed-marker"
+                aria-label={`マジックワンド基準点 X:${Math.round(activeMagicWand.seedX * 100)}% Y:${Math.round(activeMagicWand.seedY * 100)}%`}
+                className="pointer-events-none absolute z-30 h-5 w-5 -translate-x-1/2 -translate-y-1/2"
+                style={{
+                  left: `${activeMagicWand.seedX * 100}%`,
+                  top: `${activeMagicWand.seedY * 100}%`,
+                }}
+              >
+                <span className="absolute inset-0 rounded-full border border-[var(--accent-focus)] shadow-[0_0_0_1px_rgba(0,0,0,0.85)]" />
+                <span className="absolute left-1/2 top-0 bottom-0 w-[1px] -translate-x-1/2 bg-[var(--accent-focus)]" />
+                <span className="absolute top-1/2 left-0 right-0 h-[1px] -translate-y-1/2 bg-[var(--accent-focus)]" />
+              </div>
+              <div
+                data-testid="photo-magic-wand-seed-pick-banner"
+                className="pointer-events-none absolute bottom-2 left-2 z-30 rounded-[2px] border border-[var(--accent-focus)]/80 bg-[var(--bg-canvas)]/90 px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] shadow"
+              >
+                マジックワンド基準点指定中：キャンバスをクリックして色・開始点を指定（Escで解除）
+              </div>
+            </>
           )}
 
           {/* Before / After Interactive Split View */}

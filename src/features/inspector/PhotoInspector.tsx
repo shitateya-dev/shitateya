@@ -47,7 +47,10 @@ import {
   type LensPerspectiveConfig,
   resetLensPerspectiveConfig,
 } from "../photo/lensPerspectiveEngine";
+import { MagicWandRefinePanel } from "../photo/MagicWandRefinePanel";
+import { type MagicWandConfig, resetMagicWandConfig } from "../photo/magicWandRefineEngine";
 import {
+  isDefaultMagicWandConfig,
   photoProActions,
   resolveEffectiveProject,
   resolveLayerStyle,
@@ -57,6 +60,7 @@ import {
   resolveProjectLensPerspective,
   resolveProjectLevels,
   resolveProjectLutGrading,
+  resolveProjectMagicWand,
   resolveProjectSmartFilters,
   usePhotoProState,
 } from "../photo/photoProStore";
@@ -116,7 +120,13 @@ export type PhotoInspectorSectionId =
   "grade" | "transform" | "curve" | "wheels" | "levelsHsl" | "scopes" | "cropStraighten";
 
 export type PhotoInspectorExtendedSectionId =
-  PhotoInspectorSectionId | "filters" | "lut" | "colorMatch" | "layerStyles" | "lensPerspective";
+  | PhotoInspectorSectionId
+  | "filters"
+  | "lut"
+  | "colorMatch"
+  | "layerStyles"
+  | "magicWand"
+  | "lensPerspective";
 
 export interface PhotoInspectorCategoryMeta {
   readonly id: PhotoInspectorCategoryId;
@@ -127,7 +137,11 @@ export interface PhotoInspectorCategoryMeta {
 export const PHOTO_INSPECTOR_CATEGORIES: readonly PhotoInspectorCategoryMeta[] = [
   { id: "color", label: "色調", sections: ["grade", "lut", "colorMatch"] },
   { id: "detailColor", label: "詳細色", sections: ["curve", "wheels", "levelsHsl"] },
-  { id: "effects", label: "効果・変形", sections: ["layerStyles", "filters", "transform"] },
+  {
+    id: "effects",
+    label: "効果・変形",
+    sections: ["layerStyles", "magicWand", "filters", "transform"],
+  },
   {
     id: "frameScopes",
     label: "切り抜き・計器",
@@ -169,6 +183,7 @@ export interface PhotoInspectorProps {
   colorMatchWipe?: ColorMatchWipeState;
   layerStyle?: LayerStyleConfig;
   copiedLayerStyle?: LayerStyleConfig | null;
+  magicWand?: MagicWandConfig;
   cropStraighten?: CropStraightenConfig;
   lensPerspective?: LensPerspectiveConfig;
   initialOpenSection?: PhotoInspectorExtendedSectionId | "crop" | "all";
@@ -176,6 +191,7 @@ export interface PhotoInspectorProps {
   initialLutOpen?: boolean;
   initialColorMatchOpen?: boolean;
   initialLayerStylesOpen?: boolean;
+  initialMagicWandOpen?: boolean;
   initialCropStraightenOpen?: boolean;
   initialLensPerspectiveOpen?: boolean;
   initialLevelsHslOpen?: boolean;
@@ -188,6 +204,7 @@ export interface PhotoInspectorProps {
   onImportLut?: (lut: ParsedLut) => void;
   onColorMatchWipeChange?: (next: ColorMatchWipeState) => void;
   onLayerStyleChange?: (layerId: string, next: LayerStyleConfig) => void;
+  onMagicWandChange?: (next: MagicWandConfig) => void;
   onCropStraightenChange?: (next: CropStraightenConfig) => void;
   onApplyCropStraighten?: (config: CropStraightenConfig) => void;
   onLensPerspectiveChange?: (next: LensPerspectiveConfig) => void;
@@ -205,6 +222,7 @@ const INSPECTOR_SECTION_PILLS: ReadonlyArray<{
   { id: "wheels", category: "detailColor", shortLabel: "ホイール" },
   { id: "levelsHsl", category: "detailColor", shortLabel: "レベル/HSL" },
   { id: "layerStyles", category: "effects", shortLabel: "fx スタイル" },
+  { id: "magicWand", category: "effects", shortLabel: "自動選択" },
   { id: "filters", category: "effects", shortLabel: "フィルター" },
   { id: "transform", category: "effects", shortLabel: "変形/FX" },
   { id: "cropStraighten", category: "frameScopes", shortLabel: "切り抜き" },
@@ -227,6 +245,7 @@ export function PhotoInspector({
   colorMatchWipe: controlledColorMatchWipe,
   layerStyle: controlledLayerStyle,
   copiedLayerStyle: controlledCopiedLayerStyle,
+  magicWand: controlledMagicWand,
   cropStraighten: controlledCropStraighten,
   lensPerspective: controlledLensPerspective,
   initialOpenSection = "grade",
@@ -234,6 +253,7 @@ export function PhotoInspector({
   initialLutOpen,
   initialColorMatchOpen,
   initialLayerStylesOpen,
+  initialMagicWandOpen,
   initialCropStraightenOpen,
   initialLensPerspectiveOpen,
   initialLevelsHslOpen,
@@ -246,6 +266,7 @@ export function PhotoInspector({
   onImportLut,
   onColorMatchWipeChange,
   onLayerStyleChange,
+  onMagicWandChange,
   onCropStraightenChange,
   onApplyCropStraighten,
   onLensPerspectiveChange,
@@ -286,6 +307,9 @@ export function PhotoInspector({
   const [layerStylesOpen, setLayerStylesOpen] = useState(
     initialLayerStylesOpen ?? (isAllOpenInitial || normalizedInitialSection === "layerStyles"),
   );
+  const [magicWandOpen, setMagicWandOpen] = useState(
+    initialMagicWandOpen ?? (isAllOpenInitial || normalizedInitialSection === "magicWand"),
+  );
   const [cropStraightenOpen, setCropStraightenOpen] = useState(
     initialCropStraightenOpen ??
       (isAllOpenInitial || normalizedInitialSection === "cropStraighten"),
@@ -316,6 +340,7 @@ export function PhotoInspector({
   const [lutMounted, setLutMounted] = useState(initialLutOpen !== false);
   const [colorMatchMounted, setColorMatchMounted] = useState(initialColorMatchOpen !== false);
   const [layerStylesMounted, setLayerStylesMounted] = useState(initialLayerStylesOpen !== false);
+  const [magicWandMounted, setMagicWandMounted] = useState(initialMagicWandOpen !== false);
   const [cropStraightenMounted, setCropStraightenMounted] = useState(
     initialCropStraightenOpen !== false,
   );
@@ -331,6 +356,7 @@ export function PhotoInspector({
     lut: lutOpen,
     colorMatch: colorMatchOpen,
     layerStyles: layerStylesOpen,
+    magicWand: magicWandOpen,
     cropStraighten: cropStraightenOpen,
     lensPerspective: lensPerspectiveOpen,
     transform: transformOpen,
@@ -346,6 +372,7 @@ export function PhotoInspector({
     lutOpen &&
     colorMatchOpen &&
     layerStylesOpen &&
+    magicWandOpen &&
     cropStraightenOpen &&
     lensPerspectiveOpen &&
     transformOpen &&
@@ -395,6 +422,10 @@ export function PhotoInspector({
       setLayerStylesOpen(true);
       setLayerStylesMounted(true);
     }
+    if (sectionId === "magicWand") {
+      setMagicWandOpen(true);
+      setMagicWandMounted(true);
+    }
     if (sectionId === "cropStraighten") {
       setCropStraightenOpen(true);
       setCropStraightenMounted(true);
@@ -430,6 +461,7 @@ export function PhotoInspector({
     setLutOpen(sectionId === "lut");
     setColorMatchOpen(sectionId === "colorMatch");
     setLayerStylesOpen(sectionId === "layerStyles");
+    setMagicWandOpen(sectionId === "magicWand");
     setCropStraightenOpen(sectionId === "cropStraighten");
     setLensPerspectiveOpen(sectionId === "lensPerspective");
     setTransformOpen(sectionId === "transform");
@@ -446,6 +478,9 @@ export function PhotoInspector({
     }
     if (sectionId === "layerStyles") {
       setLayerStylesMounted(true);
+    }
+    if (sectionId === "magicWand") {
+      setMagicWandMounted(true);
     }
     if (sectionId === "cropStraighten") {
       setCropStraightenMounted(true);
@@ -503,6 +538,7 @@ export function PhotoInspector({
     setLutOpen(true);
     setColorMatchOpen(true);
     setLayerStylesOpen(true);
+    setMagicWandOpen(true);
     setCropStraightenOpen(true);
     setLensPerspectiveOpen(true);
     setTransformOpen(true);
@@ -514,6 +550,7 @@ export function PhotoInspector({
     setLutMounted(true);
     setColorMatchMounted(true);
     setLayerStylesMounted(true);
+    setMagicWandMounted(true);
     setCropStraightenMounted(true);
     setLensPerspectiveMounted(true);
     setFiltersMounted(true);
@@ -801,11 +838,42 @@ export function PhotoInspector({
     onLensPerspectiveChange?.(resetConfig);
   };
 
+  const activeMagicWand = useMemo(
+    () => controlledMagicWand ?? resolveProjectMagicWand(proState, project?.id ?? null),
+    [controlledMagicWand, proState, project?.id],
+  );
+  const magicWandModified = activeMagicWand.enabled;
+  const magicWandHasNonDefault = !isDefaultMagicWandConfig(activeMagicWand);
+
+  const handleMagicWandChange = (next: MagicWandConfig) => {
+    if (!controlledMagicWand) {
+      photoProActions.setMagicWand(next, project?.id ?? null);
+    }
+    onMagicWandChange?.(next);
+  };
+
+  const handleResetMagicWand = () => {
+    if (!project) return;
+    const resetConfig = controlledMagicWand
+      ? resetMagicWandConfig()
+      : photoProActions.resetMagicWand(project.id);
+    if (controlledMagicWand) {
+      photoProActions.setMagicWandSeedPickActive(false);
+    }
+    onMagicWandChange?.(resetConfig);
+  };
+
+  const handleToggleMagicWandSeedPick = () => {
+    if (!project) return;
+    photoProActions.toggleMagicWandSeedPickActive();
+  };
+
   const modifiedIndicators: Record<PhotoInspectorExtendedSectionId, boolean> = {
     grade: scopeGradeModified,
     lut: lutModified,
     colorMatch: colorMatchModified,
     layerStyles: layerStylesModified,
+    magicWand: magicWandModified,
     cropStraighten: cropStraightenModified || Boolean(project?.crop),
     lensPerspective: lensPerspectiveModified,
     transform: Boolean(selectedLayer?.effects?.some((fx) => fx.enabled)),
@@ -820,6 +888,7 @@ export function PhotoInspector({
   const lutVisible = isSectionVisible("lut");
   const colorMatchVisible = isSectionVisible("colorMatch");
   const layerStylesVisible = isSectionVisible("layerStyles");
+  const magicWandVisible = isSectionVisible("magicWand");
   const cropStraightenVisible = isSectionVisible("cropStraighten");
   const lensPerspectiveVisible = isSectionVisible("lensPerspective");
   const transformVisible = isSectionVisible("transform");
@@ -1337,6 +1406,82 @@ export function PhotoInspector({
               onCopyStyle={handleCopyLayerStyle}
               onPasteStyle={handlePasteLayerStyle}
               onReset={handleResetLayerStyle}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Non-Destructive Magic Wand / Color-Range Selection & Refine Edge Section */}
+      <div
+        ref={(el) => {
+          sectionRefs.current.magicWand = el;
+        }}
+        hidden={!magicWandVisible}
+        data-testid="photo-inspector-magic-wand-section"
+        data-inspector-section-visible={magicWandVisible ? "true" : "false"}
+        className={
+          magicWandVisible ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]" : "hidden"
+        }
+      >
+        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+          <button
+            type="button"
+            data-testid="photo-magic-wand-toggle"
+            aria-expanded={magicWandOpen}
+            onClick={() => {
+              setMagicWandOpen((o) => {
+                const next = !o;
+                if (next) setMagicWandMounted(true);
+                return next;
+              });
+            }}
+            className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            {magicWandOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="truncate">自動選択・境界調整</span>
+            {(magicWandModified || magicWandHasNonDefault) && (
+              <span
+                data-testid="photo-magic-wand-badge"
+                className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+              >
+                {activeMagicWand.enabled ? "透過中" : "バイパス"}
+              </span>
+            )}
+            {magicWandModified && (
+              <span
+                aria-hidden="true"
+                data-testid="photo-magic-wand-modified-dot"
+                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={!project || !magicWandHasNonDefault}
+            data-testid="photo-magic-wand-reset-btn"
+            onClick={handleResetMagicWand}
+            title="自動選択・境界調整をすべて初期化"
+            aria-label="自動選択・境界調整を初期化"
+            className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+          >
+            <RotateCcw className="h-2.5 w-2.5" />
+            <span>初期化</span>
+          </button>
+        </div>
+        {(magicWandMounted || magicWandOpen) && (
+          <div hidden={!magicWandOpen} className={magicWandOpen ? undefined : "hidden"}>
+            <MagicWandRefinePanel
+              config={activeMagicWand}
+              disabled={!project}
+              canvasSeedPickActive={proState.magicWandSeedPickActive}
+              onToggleCanvasSeedPick={handleToggleMagicWandSeedPick}
+              onChange={handleMagicWandChange}
+              onReset={handleResetMagicWand}
             />
           </div>
         )}
