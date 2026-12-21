@@ -45,6 +45,14 @@ import {
   setActiveDraftCrop,
   subscribeActiveDraftCrop,
 } from "./cropGeometry";
+import {
+  type ActiveSnapLine,
+  getPhotoGuidesSnapshot,
+  type PhotoGuide,
+  type SiblingLayerBounds,
+  snapLayerPosition,
+  usePhotoGuidesState,
+} from "./guidesAlignmentEngine";
 import { samplePixelHexAtNormalizedCoords } from "./magicWandRefineEngine";
 import { type PhotoErrorDiagnostic, photoErrorCategoryLabel } from "./photoErrorDiagnostics";
 import {
@@ -90,7 +98,6 @@ import {
   resolvePhotoCanvasShortcut,
   type SmartGuideLine,
   setSelectionInverted,
-  snapLayerTranslationWithGuides,
   useSelectionInverted,
 } from "./photoTransformHandles";
 import {
@@ -451,6 +458,7 @@ export function PhotoViewport({
   const [retryingPreview, setRetryingPreview] = useState(false);
   const [draftTransform, setDraftTransform] = useState<LayerTransformDto | null>(null);
   const [activeSmartGuides, setActiveSmartGuides] = useState<SmartGuideLine[]>([]);
+  const [activeSnapLines, setActiveSnapLines] = useState<ActiveSnapLine[]>([]);
   const [transformHudText, setTransformHudText] = useState<string | null>(null);
   const [brushCursorPos, setBrushCursorPos] = useState<Point2D | null>(null);
   const [pathCursorDoc, setPathCursorDoc] = useState<Point2D | null>(null);
@@ -474,6 +482,7 @@ export function PhotoViewport({
 
   const project = useEffectivePhotoProject(studio.project, proState);
   const projectId = project?.id ?? null;
+  const photoGuidesState = usePhotoGuidesState(projectId);
   const projectRevision = project?.revision ?? 0;
   const projectPreviewUri = project?.previewUri ?? null;
   const effectivePreviewUri = useMemo(() => {
@@ -1805,7 +1814,35 @@ export function PhotoViewport({
     const stageH = Math.max(1, rect.height);
     const startTransform = resolveEffectiveLayerTransform(selectedLayer, getPhotoProState());
     const baseExtent = resolveSelectedLayerBaseExtent();
-    const snapThresholdDocPx = Math.max(6, Math.round(8 / Math.max(0.1, effectiveScale)));
+    const initialProState = getPhotoProState();
+    const siblingBounds: SiblingLayerBounds[] = [];
+    for (const sibling of project.layers) {
+      if (sibling.id === selectedLayer.id || !sibling.visible) continue;
+      const sibImg = sibling.sourcePath ? studio.loadedImages.get(sibling.sourcePath) : null;
+      const sibImgSize =
+        sibImg?.complete && sibImg.naturalWidth > 0 && sibImg.naturalHeight > 0
+          ? { width: sibImg.naturalWidth, height: sibImg.naturalHeight }
+          : null;
+      const sibExtent = estimateLayerBaseExtent(
+        sibling,
+        project.canvas.width,
+        project.canvas.height,
+        sibImgSize,
+      );
+      const sibTransform = resolveEffectiveLayerTransform(sibling, initialProState);
+      const sibBox = computeLayerBoundingBox(
+        sibExtent,
+        sibTransform,
+        project.canvas.width,
+        project.canvas.height,
+      );
+      siblingBounds.push({
+        x: sibBox.aabb.left,
+        y: sibBox.aabb.top,
+        width: sibBox.aabb.right - sibBox.aabb.left,
+        height: sibBox.aabb.bottom - sibBox.aabb.top,
+      });
+    }
 
     let latestTransform = startTransform;
     let moved = false;
@@ -1817,6 +1854,7 @@ export function PhotoViewport({
       window.removeEventListener("keydown", onKeyDown);
       setDraftTransform(null);
       setActiveSmartGuides([]);
+      setActiveSnapLines([]);
       setTransformHudText(null);
     };
 
@@ -1835,28 +1873,90 @@ export function PhotoViewport({
       if (!moved && Math.hypot(dxScreen, dyScreen) < 2) return;
       moved = true;
 
-      const deltaDocX = (dxScreen / stageW) * project.canvas.width;
-      const deltaDocY = (dyScreen / stageH) * project.canvas.height;
-      const result = snapLayerTranslationWithGuides(
-        baseExtent,
-        startTransform,
-        deltaDocX,
-        deltaDocY,
-        project.canvas.width,
-        project.canvas.height,
-        {
-          snapEnabled: !ev.altKey,
-          thresholdDocPx: snapThresholdDocPx,
-          lockAxis: ev.shiftKey,
-        },
-      );
-      latestTransform = result.transform;
-      setDraftTransform(result.transform);
-      setActiveSmartGuides(result.guides);
+      let deltaDocX = (dxScreen / stageW) * project.canvas.width;
+      let deltaDocY = (dyScreen / stageH) * project.canvas.height;
+      if (ev.shiftKey) {
+        if (Math.abs(deltaDocX) >= Math.abs(deltaDocY)) {
+          deltaDocY = 0;
+        } else {
+          deltaDocX = 0;
+        }
+      }
+
+      const guidesState = getPhotoGuidesSnapshot(project.id);
+      const shouldSnap = guidesState.snapEnabled && !ev.altKey;
+      const rawOffsetX = (startTransform.offsetX ?? 0) + deltaDocX;
+      const rawOffsetY = (startTransform.offsetY ?? 0) + deltaDocY;
+
+      let nextTransform: LayerTransformDto = {
+        ...startTransform,
+        offsetX: Math.round(rawOffsetX),
+        offsetY: Math.round(rawOffsetY),
+      };
+
+      if (shouldSnap) {
+        const candidateBox = computeLayerBoundingBox(
+          baseExtent,
+          {
+            ...startTransform,
+            offsetX: rawOffsetX,
+            offsetY: rawOffsetY,
+          },
+          project.canvas.width,
+          project.canvas.height,
+        );
+        const candidateX = candidateBox.aabb.left;
+        const candidateY = candidateBox.aabb.top;
+        const candidateW = candidateBox.aabb.right - candidateBox.aabb.left;
+        const candidateH = candidateBox.aabb.bottom - candidateBox.aabb.top;
+
+        const rulerGuidesAsRatio: PhotoGuide[] = getPhotoProState().guides.map((g) => ({
+          id: `ruler_${g.id}`,
+          axis: g.axis === "v" ? "vertical" : "horizontal",
+          positionRatio:
+            g.axis === "v"
+              ? g.positionPx / Math.max(1, project.canvas.width)
+              : g.positionPx / Math.max(1, project.canvas.height),
+        }));
+        const activeGuides: PhotoGuide[] = [
+          ...(guidesState.visible ? guidesState.guides : []),
+          ...rulerGuidesAsRatio,
+        ];
+        const snapThresholdDocPx = Math.max(
+          guidesState.snapThresholdPx,
+          Math.round(guidesState.snapThresholdPx / Math.max(0.1, effectiveScale)),
+        );
+
+        const snapResult = snapLayerPosition(
+          candidateX,
+          candidateY,
+          candidateW,
+          candidateH,
+          project.canvas.width,
+          project.canvas.height,
+          activeGuides,
+          siblingBounds,
+          snapThresholdDocPx,
+          true,
+        );
+        nextTransform = {
+          ...startTransform,
+          offsetX: Math.round(rawOffsetX + (snapResult.snappedX - candidateX)),
+          offsetY: Math.round(rawOffsetY + (snapResult.snappedY - candidateY)),
+        };
+        setActiveSnapLines(snapResult.activeSnapLines);
+        setActiveSmartGuides([]);
+      } else {
+        setActiveSnapLines([]);
+        setActiveSmartGuides([]);
+      }
+
+      latestTransform = nextTransform;
+      setDraftTransform(nextTransform);
       setTransformHudText(
-        `X:${Math.round(result.transform.offsetX ?? 0)} Y:${Math.round(result.transform.offsetY ?? 0)}`,
+        `X:${Math.round(nextTransform.offsetX ?? 0)} Y:${Math.round(nextTransform.offsetY ?? 0)}`,
       );
-      photoProActions.setLayerTransformOverride(selectedLayer.id, result.transform);
+      photoProActions.setLayerTransformOverride(selectedLayer.id, nextTransform);
     };
 
     const onUp = () => {
@@ -3603,6 +3703,82 @@ export function PhotoViewport({
                   </div>
                 )}
               </div>
+            </div>
+          )}
+
+          {/* Custom Studio Guide Lines (Crisp Cyan, Normalized 0..1 Ratio, Non-Blocking) */}
+          {photoGuidesState.visible && photoGuidesState.guides.length > 0 && (
+            <div
+              data-testid="photo-custom-guides-overlay"
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-20 overflow-hidden"
+            >
+              {photoGuidesState.guides.map((guide) =>
+                guide.axis === "vertical" ? (
+                  <div
+                    key={guide.id}
+                    data-testid="photo-custom-guide-line"
+                    data-guide-id={guide.id}
+                    data-guide-axis="vertical"
+                    data-guide-ratio={guide.positionRatio.toFixed(4)}
+                    className="pointer-events-none absolute bottom-0 top-0 w-[1px] bg-[#22d3ee]/90 shadow-[0_0_4px_rgba(34,211,238,0.75)]"
+                    style={{ left: `${guide.positionRatio * 100}%` }}
+                  />
+                ) : (
+                  <div
+                    key={guide.id}
+                    data-testid="photo-custom-guide-line"
+                    data-guide-id={guide.id}
+                    data-guide-axis="horizontal"
+                    data-guide-ratio={guide.positionRatio.toFixed(4)}
+                    className="pointer-events-none absolute left-0 right-0 h-[1px] bg-[#22d3ee]/90 shadow-[0_0_4px_rgba(34,211,238,0.75)]"
+                    style={{ top: `${guide.positionRatio * 100}%` }}
+                  />
+                ),
+              )}
+            </div>
+          )}
+
+          {/* Smart Snap Indicator Lines (Crisp Magenta, Rendered Only While Dragging) */}
+          {activeSnapLines.length > 0 && (
+            <div
+              data-testid="smart-snap-lines-overlay"
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-30 overflow-hidden"
+            >
+              {activeSnapLines.map((line) => {
+                const badgeLabel =
+                  line.kind === "center" ? "中央" : line.kind === "guide" ? "ガイド" : "レイヤー";
+                return line.axis === "vertical" ? (
+                  <div
+                    key={`snap-v-${line.kind}-${line.positionRatio}`}
+                    data-testid="smart-snap-line"
+                    data-snap-axis="vertical"
+                    data-snap-kind={line.kind}
+                    data-snap-ratio={line.positionRatio.toFixed(4)}
+                    className="pointer-events-none absolute bottom-0 top-0 w-[1px] bg-[#e879f9] shadow-[0_0_6px_rgba(232,121,249,0.9)]"
+                    style={{ left: `${line.positionRatio * 100}%` }}
+                  >
+                    <span className="absolute left-1 top-1.5 whitespace-nowrap rounded-[2px] bg-[#d946ef] px-1 py-0 text-[9px] font-semibold text-white">
+                      {badgeLabel}
+                    </span>
+                  </div>
+                ) : (
+                  <div
+                    key={`snap-h-${line.kind}-${line.positionRatio}`}
+                    data-testid="smart-snap-line"
+                    data-snap-axis="horizontal"
+                    data-snap-kind={line.kind}
+                    data-snap-ratio={line.positionRatio.toFixed(4)}
+                    className="pointer-events-none absolute left-0 right-0 h-[1px] bg-[#e879f9] shadow-[0_0_6px_rgba(232,121,249,0.9)]"
+                    style={{ top: `${line.positionRatio * 100}%` }}
+                  >
+                    <span className="absolute left-1.5 top-1 whitespace-nowrap rounded-[2px] bg-[#d946ef] px-1 py-0 text-[9px] font-semibold text-white">
+                      {badgeLabel}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           )}
 
