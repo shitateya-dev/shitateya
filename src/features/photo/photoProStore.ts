@@ -17,6 +17,7 @@ import {
   type LevelsState,
 } from "../inspector/PhotoLevelsHslPanel";
 import { createDefaultToneCurve, type ToneCurveState } from "../inspector/toneCurveMath";
+import type { PhotoErrorDiagnostic } from "./photoErrorDiagnostics";
 import {
   type BrushStrokeRecord,
   clampBrushSettings,
@@ -208,6 +209,11 @@ export interface PhotoProState {
   removedLayerIds: Record<string, true>;
   tauriSnapshotOverride: ProjectSnapshotDto_Serialize | null;
   pendingAttachment: PendingLayerAttachment | null;
+  previewDiagnostic: PhotoErrorDiagnostic | null;
+  histogramDiagnostic: PhotoErrorDiagnostic | null;
+  eyedropperDiagnostic: PhotoErrorDiagnostic | null;
+  exportDiagnostic: PhotoErrorDiagnostic | null;
+  previewReloadNonce: number;
 }
 
 function createInitialState(): PhotoProState {
@@ -251,6 +257,11 @@ function createInitialState(): PhotoProState {
     removedLayerIds: {},
     tauriSnapshotOverride: null,
     pendingAttachment: null,
+    previewDiagnostic: null,
+    histogramDiagnostic: null,
+    eyedropperDiagnostic: null,
+    exportDiagnostic: null,
+    previewReloadNonce: 0,
   };
 }
 
@@ -1519,6 +1530,53 @@ export const photoProActions = {
       ...prev,
       tauriSnapshotOverride: snapshot,
     }));
+  },
+  setPreviewDiagnostic(previewDiagnostic: PhotoErrorDiagnostic | null): void {
+    setState((prev) => ({
+      ...prev,
+      previewDiagnostic,
+    }));
+  },
+  setHistogramDiagnostic(histogramDiagnostic: PhotoErrorDiagnostic | null): void {
+    setState((prev) => ({
+      ...prev,
+      histogramDiagnostic,
+    }));
+  },
+  setEyedropperDiagnostic(eyedropperDiagnostic: PhotoErrorDiagnostic | null): void {
+    setState((prev) => ({
+      ...prev,
+      eyedropperDiagnostic,
+    }));
+  },
+  setExportDiagnostic(exportDiagnostic: PhotoErrorDiagnostic | null): void {
+    setState((prev) => ({
+      ...prev,
+      exportDiagnostic,
+    }));
+  },
+  clearPhotoDiagnostics(): void {
+    setState((prev) => ({
+      ...prev,
+      previewDiagnostic: null,
+      histogramDiagnostic: null,
+      eyedropperDiagnostic: null,
+      exportDiagnostic: null,
+    }));
+  },
+  requestPreviewReload(): number {
+    let nextNonce = state.previewReloadNonce + 1;
+    setState((prev) => {
+      nextNonce = prev.previewReloadNonce + 1;
+      return {
+        ...prev,
+        previewDiagnostic: null,
+        histogramDiagnostic: null,
+        eyedropperDiagnostic: null,
+        previewReloadNonce: nextNonce,
+      };
+    });
+    return nextNonce;
   },
   resetPhotoProState(): void {
     retouchSyncContext = { ...DEFAULT_RETOUCH_SYNC_CONTEXT };

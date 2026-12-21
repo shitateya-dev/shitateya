@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  classifyPhotoError,
+  extractBackendErrorMessage,
+} from "../features/photo/photoErrorDiagnostics";
 import { executeAddLayerEffect } from "../features/photo/photoLayerCommands";
+import { getPhotoProState, photoProActions } from "../features/photo/photoProStore";
 import { type CubicBezierCurve, detectNamedBezierId } from "../features/presets/bezierMath";
 import {
   type CreativePreset,
@@ -1349,7 +1354,7 @@ export function useStudioState(
         if (okLabel) setStatusMessage(okLabel);
         return result;
       } catch (err) {
-        const message = err instanceof Error ? err.message : "操作に失敗しました";
+        const message = extractBackendErrorMessage(err, "操作に失敗しました");
         setLastError(message);
         setStatusMessage(message);
         return null;
@@ -1522,11 +1527,22 @@ export function useStudioState(
     if (typeof Image === "undefined") return;
     const img = new Image();
     img.onload = () => {
+      if (getPhotoProState().previewDiagnostic !== null) {
+        photoProActions.setPreviewDiagnostic(null);
+      }
       setLoadedImages((prev) => {
         const next = new Map(prev);
         next.set(key, img);
         return next;
       });
+    };
+    img.onerror = () => {
+      photoProActions.setPreviewDiagnostic(
+        classifyPhotoError(
+          new Error(`Failed to decode layer image '${key}': corrupt or unreadable image`),
+          "preview",
+        ),
+      );
     };
     img.src = dataUrl;
   }, []);
@@ -1896,6 +1912,7 @@ export function useStudioState(
       outputName: string,
     ): Promise<ExportImageResultDto | null> => {
       if (!project) return null;
+      photoProActions.setExportDiagnostic(null);
       const outputPath =
         client.mode === "tauri"
           ? ((await client.pickFilePath({
@@ -1906,38 +1923,54 @@ export function useStudioState(
             })) ?? `${outputName}.${format}`)
           : `${outputName}.${format}`;
 
-      const result = await runAction(
-        () =>
-          client.exportImage({
-            projectId: project.id,
-            outputPath,
-            format,
-          }),
-        `静止画書き出し完了: ${outputPath}`,
-      );
-      if (result) {
+      try {
+        setLastError(null);
+        const result = await client.exportImage({
+          projectId: project.id,
+          outputPath,
+          format,
+        });
+        setStatusMessage(`静止画書き出し完了: ${outputPath}`);
         setLastExportSummary(
           `${result.outputPath} (${result.width}×${result.height} · ${result.format.toUpperCase()} · ${Math.round(result.byteSize / 1024)} KB)`,
         );
+        return result;
+      } catch (err) {
+        const diagnostic = classifyPhotoError(err, "export");
+        photoProActions.setExportDiagnostic(diagnostic);
+        const detailedMessage = `${diagnostic.title} — ${diagnostic.reason} ${diagnostic.remediation}`;
+        setLastError(detailedMessage);
+        setStatusMessage(diagnostic.title);
+        return null;
       }
-      return result;
     },
-    [client, project, runAction],
+    [client, project],
   );
 
   const exportPhotoPsd = useCallback(
     async (outputName: string): Promise<ExportPsdResultDto | null> => {
       if (!project) return null;
-      const result = await runAction(() => executePhotoPsdExport(client, project.id, outputName));
-      if (result) {
-        setStatusMessage(`PSD 書き出し完了: ${result.outputPath}`);
-        setLastExportSummary(
-          `${result.outputPath} (${result.width}×${result.height} · PSD · ${result.layerCount} レイヤー · ${Math.round(result.byteSize / 1024)} KB)`,
-        );
+      photoProActions.setExportDiagnostic(null);
+      try {
+        setLastError(null);
+        const result = await executePhotoPsdExport(client, project.id, outputName);
+        if (result) {
+          setStatusMessage(`PSD 書き出し完了: ${result.outputPath}`);
+          setLastExportSummary(
+            `${result.outputPath} (${result.width}×${result.height} · PSD · ${result.layerCount} レイヤー · ${Math.round(result.byteSize / 1024)} KB)`,
+          );
+        }
+        return result;
+      } catch (err) {
+        const diagnostic = classifyPhotoError(err, "export");
+        photoProActions.setExportDiagnostic(diagnostic);
+        const detailedMessage = `${diagnostic.title} — ${diagnostic.reason} ${diagnostic.remediation}`;
+        setLastError(detailedMessage);
+        setStatusMessage(diagnostic.title);
+        return null;
       }
-      return result;
     },
-    [client, project, runAction],
+    [client, project],
   );
 
   // Timeline actions

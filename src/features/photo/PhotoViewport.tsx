@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   Check,
   ChevronsLeftRight,
   FilePlus2,
@@ -8,6 +9,7 @@ import {
   Maximize2,
   Minus,
   Plus,
+  RefreshCw,
   RotateCcw,
   RotateCw,
   Scissors,
@@ -38,11 +40,15 @@ import {
   setActiveDraftCrop,
   subscribeActiveDraftCrop,
 } from "./cropGeometry";
+import { type PhotoErrorDiagnostic, photoErrorCategoryLabel } from "./photoErrorDiagnostics";
 import {
   executeAddShapeLayer,
   executeAddTextLayer,
   executeSetLayerTransform,
-  fetchTauriPhotoHistogram,
+  fetchTauriPhotoHistogramWithDiagnostic,
+  type PhotoDiagnosticsBackend,
+  probeTauriPhotoPreview,
+  retryTauriPhotoPreview,
 } from "./photoLayerCommands";
 import { renderPhotoProToCanvas } from "./photoProRenderer";
 import {
@@ -99,6 +105,9 @@ export interface PhotoViewportProps {
   onDropImageFiles?: (files: File[]) => void | Promise<void>;
   onImportPsdFile?: (file: File) => void | Promise<void>;
   onRequestNewProject?: () => void;
+  previewDiagnostic?: PhotoErrorDiagnostic | null;
+  onRetryPreview?: () => void | Promise<void>;
+  previewBackend?: Pick<PhotoDiagnosticsBackend, "getPreviewMeta" | "getPhotoHistogram">;
 }
 
 const CROP_HANDLES: readonly {
@@ -346,6 +355,9 @@ export function PhotoViewport({
   onDropImageFiles,
   onImportPsdFile,
   onRequestNewProject,
+  previewDiagnostic,
+  onRetryPreview,
+  previewBackend,
 }: PhotoViewportProps) {
   const proState = usePhotoProState();
   const { activeTool, selectTool } = useEffectivePhotoTool(studio);
@@ -383,6 +395,7 @@ export function PhotoViewport({
     overRuler: boolean;
   } | null>(null);
   const [tauriPreviewImage, setTauriPreviewImage] = useState<HTMLImageElement | null>(null);
+  const [retryingPreview, setRetryingPreview] = useState(false);
   const [draftTransform, setDraftTransform] = useState<LayerTransformDto | null>(null);
   const [activeSmartGuides, setActiveSmartGuides] = useState<SmartGuideLine[]>([]);
   const [transformHudText, setTransformHudText] = useState<string | null>(null);
@@ -412,10 +425,39 @@ export function PhotoViewport({
   const projectId = project?.id ?? null;
   const projectRevision = project?.revision ?? 0;
   const projectPreviewUri = project?.previewUri ?? null;
+  const effectivePreviewUri = useMemo(() => {
+    if (!projectPreviewUri) return null;
+    if (proState.previewReloadNonce <= 0) return projectPreviewUri;
+    const separator = projectPreviewUri.includes("?") ? "&" : "?";
+    return `${projectPreviewUri}${separator}reload=${proState.previewReloadNonce}`;
+  }, [projectPreviewUri, proState.previewReloadNonce]);
+  const activePreviewDiagnostic =
+    previewDiagnostic !== undefined ? previewDiagnostic : proState.previewDiagnostic;
   const hasProject = Boolean(project);
   const hasLayers = (project?.layers.length ?? 0) > 0;
   const setHistogram = studio.setHistogram;
   const isSelectionInverted = useSelectionInverted(Boolean(proState.selection));
+
+  const handleRetryPreview = useCallback(async () => {
+    if (retryingPreview) return;
+    setRetryingPreview(true);
+    try {
+      if (onRetryPreview) {
+        await onRetryPreview();
+        return;
+      }
+      if (studio.clientMode === "tauri" && projectId) {
+        const result = await retryTauriPhotoPreview(projectId, previewBackend);
+        if (result.ok) {
+          lastHistogramKeyRef.current = null;
+        }
+        return;
+      }
+      photoProActions.requestPreviewReload();
+    } finally {
+      setRetryingPreview(false);
+    }
+  }, [onRetryPreview, previewBackend, projectId, retryingPreview, studio.clientMode]);
 
   const selectedLayer = useMemo(() => {
     if (!project || project.layers.length === 0) return null;
@@ -738,9 +780,19 @@ export function PhotoViewport({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [cancelCrop, confirmCrop, activeTool]);
 
-  // Preload Rust-rendered preview image in Tauri mode only when previewUri changes
+  // Preload Rust-rendered preview image in Tauri mode only when previewUri or reload nonce changes
   useEffect(() => {
-    if (studio.clientMode !== "tauri" || !hasLayers || !projectPreviewUri) {
+    if (!hasLayers) {
+      setTauriPreviewImage(null);
+      if (
+        getPhotoProState().previewDiagnostic !== null ||
+        getPhotoProState().histogramDiagnostic !== null
+      ) {
+        photoProActions.clearPhotoDiagnostics();
+      }
+      return;
+    }
+    if (studio.clientMode !== "tauri" || !effectivePreviewUri) {
       setTauriPreviewImage(null);
       return;
     }
@@ -753,18 +805,24 @@ export function PhotoViewport({
     img.onload = () => {
       if (active) {
         setTauriPreviewImage(img);
+        if (getPhotoProState().previewDiagnostic !== null) {
+          photoProActions.setPreviewDiagnostic(null);
+        }
       }
     };
     img.onerror = () => {
       if (active) {
         setTauriPreviewImage(null);
+        if (projectId) {
+          void probeTauriPhotoPreview(projectId, previewBackend);
+        }
       }
     };
-    img.src = projectPreviewUri;
+    img.src = effectivePreviewUri;
     return () => {
       active = false;
     };
-  }, [studio.clientMode, hasLayers, projectPreviewUri]);
+  }, [studio.clientMode, hasLayers, projectId, effectivePreviewUri, previewBackend]);
 
   // Render live composite canvas (After) + optional Before canvas for split comparison
   useEffect(() => {
@@ -840,23 +898,36 @@ export function PhotoViewport({
     activeCloneStroke,
   ]);
 
-  // Fetch real 256-bin Rust RGB histogram once per (projectId, revision) in Tauri desktop app
+  // Fetch real 256-bin Rust RGB histogram once per (projectId, revision, reloadNonce) in Tauri desktop app
   useEffect(() => {
     if (studio.clientMode !== "tauri" || !projectId || !hasLayers) return;
-    const key = `${projectId}:${projectRevision}`;
+    const key = `${projectId}:${projectRevision}:${proState.previewReloadNonce}`;
     if (lastHistogramKeyRef.current === key) return;
     lastHistogramKeyRef.current = key;
 
     let active = true;
-    void fetchTauriPhotoHistogram(projectId).then((dto) => {
-      if (active && dto) {
-        setHistogram(convertPhotoHistogramDto(dto));
+    void fetchTauriPhotoHistogramWithDiagnostic(projectId, previewBackend, {
+      notifyToast: true,
+    }).then((result) => {
+      if (!active) return;
+      if (result.ok) {
+        setHistogram(convertPhotoHistogramDto(result.histogram));
+      } else {
+        setHistogram(null);
       }
     });
     return () => {
       active = false;
     };
-  }, [studio.clientMode, projectId, projectRevision, hasLayers, setHistogram]);
+  }, [
+    studio.clientMode,
+    projectId,
+    projectRevision,
+    proState.previewReloadNonce,
+    hasLayers,
+    previewBackend,
+    setHistogram,
+  ]);
 
   if (!project) {
     return (
@@ -2487,8 +2558,8 @@ export function PhotoViewport({
           {studio.clientMode === "tauri" ? (
             <>
               <img
-                key={project.previewUri}
-                src={project.previewUri}
+                key={effectivePreviewUri ?? project.previewUri}
+                src={effectivePreviewUri ?? project.previewUri}
                 crossOrigin="anonymous"
                 alt={project.name}
                 className="pointer-events-none absolute inset-0 h-full w-full object-contain"
@@ -2509,6 +2580,102 @@ export function PhotoViewport({
               aria-label="Photo プレビューキャンバス"
             />
           )}
+
+          {/* In-Place Preview Error Diagnostic Overlay Card */}
+          {activePreviewDiagnostic && (
+            <div
+              role="alert"
+              aria-live="assertive"
+              data-testid="photo-preview-error-diagnostic"
+              data-diagnostic-category={activePreviewDiagnostic.category}
+              data-viewport-control="true"
+              className="absolute inset-0 z-30 flex items-center justify-center bg-[#141518]/92 p-4 backdrop-blur-[2px]"
+            >
+              <div className="w-full max-w-[460px] rounded-[4px] border border-[var(--status-danger)]/80 bg-[#23191b] p-4 text-left text-[12px] text-[var(--text-primary)] shadow-2xl">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle
+                    className="mt-0.5 h-5 w-5 shrink-0 text-[var(--status-danger)]"
+                    strokeWidth={1.8}
+                  />
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="rounded-[2px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#fecaca]">
+                        {photoErrorCategoryLabel(activePreviewDiagnostic.category)}
+                      </span>
+                      <h3 className="m-0 text-[13px] font-semibold leading-snug text-[var(--text-primary)]">
+                        {activePreviewDiagnostic.title}
+                      </h3>
+                    </div>
+
+                    <div className="space-y-1 rounded-[3px] border border-white/10 bg-black/25 px-2.5 py-2 text-[11px] leading-relaxed">
+                      <div className="font-semibold text-[#fecaca]">原因</div>
+                      <p className="m-0 whitespace-pre-wrap break-words text-[var(--text-primary)]/95">
+                        {activePreviewDiagnostic.reason}
+                      </p>
+                    </div>
+
+                    <div className="space-y-1 rounded-[3px] border border-[var(--accent-focus)]/35 bg-[#172130]/80 px-2.5 py-2 text-[11px] leading-relaxed">
+                      <div className="font-semibold text-[var(--accent-focus)]">直し方</div>
+                      <p className="m-0 whitespace-pre-wrap break-words text-[var(--text-primary)]/95">
+                        {activePreviewDiagnostic.remediation}
+                      </p>
+                    </div>
+
+                    {activePreviewDiagnostic.canRetry && (
+                      <div className="flex items-center justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          data-testid="photo-preview-retry-btn"
+                          data-viewport-control="true"
+                          disabled={retryingPreview}
+                          onClick={() => void handleRetryPreview()}
+                          className="flex h-[28px] items-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[#111318] hover:brightness-110 disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 ${retryingPreview ? "animate-spin" : ""}`}
+                          />
+                          <span>{retryingPreview ? "再読み込み中..." : "再読み込み"}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Inline Eyedropper Error Diagnostic Banner */}
+          {!activePreviewDiagnostic &&
+            activeTool === "eyedropper" &&
+            proState.eyedropperDiagnostic && (
+              <div
+                role="alert"
+                data-testid="photo-eyedropper-error-diagnostic"
+                data-diagnostic-category={proState.eyedropperDiagnostic.category}
+                data-viewport-control="true"
+                className="absolute bottom-2 left-2 right-2 z-30 flex items-start gap-2 rounded-[4px] border border-[var(--status-danger)]/80 bg-[#23191b]/95 px-3 py-2 text-[11px] text-[var(--text-primary)] shadow-xl"
+              >
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-danger)]" />
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="font-semibold text-[#fecaca]">
+                    {proState.eyedropperDiagnostic.title}
+                  </div>
+                  <p className="m-0 break-words text-[10px] leading-relaxed text-[var(--text-primary)]/90">
+                    {proState.eyedropperDiagnostic.reason}{" "}
+                    {proState.eyedropperDiagnostic.remediation}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-viewport-control="true"
+                  aria-label="スポイトエラー通知を閉じる"
+                  onClick={() => photoProActions.setEyedropperDiagnostic(null)}
+                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-white/10 hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            )}
 
           {/* Selection Marquee Marching-Ants SVG Overlay (supports normal & inverted modes) */}
           {selection && (
