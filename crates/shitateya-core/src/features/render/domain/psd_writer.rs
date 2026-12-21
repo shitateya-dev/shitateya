@@ -34,7 +34,9 @@ const PSD_DEPTH_8BIT: u16 = 8;
 const PSD_COLOR_MODE_RGB: u16 = 3;
 const PSD_COMPRESSION_RAW: u16 = 0;
 const PSD_RESOURCE_RESOLUTION_INFO: i16 = 1005;
-const PSD_FLAG_VISIBLE_BIT: u8 = 1 << 1;
+/// Adobe Photoshop Layer Record `flags` bit 1 (`0x02`):
+/// `0` = visible, `1` = hidden (matches Photoshop, GIMP, Photopea, and `psd-tools`).
+const PSD_FLAG_HIDDEN_BIT: u8 = 1 << 1;
 // Cap legacy Pascal name below 255 so `(name_len + 1)` never overflows u8 in strict readers;
 // full untruncated Unicode names are always stored in the `luni` tagged block.
 const MAX_PASCAL_NAME_BYTES: usize = 251;
@@ -363,13 +365,13 @@ fn write_layer_record(out: &mut Vec<u8>, layer: &PsdExportLayer) -> Result<(), R
     out.extend_from_slice(PSD_TAG_SIGNATURE);
     out.extend_from_slice(psd_blend_mode_key(layer.blend_mode));
 
-    // Opacity, clipping (0 = base), flags, filler (0)
+    // Opacity, clipping (0 = base), flags (bit 1 = 1 means hidden per Adobe PSD spec), filler (0)
     out.push(layer.opacity);
     out.push(0);
     out.push(if layer.visible {
-        PSD_FLAG_VISIBLE_BIT
-    } else {
         0
+    } else {
+        PSD_FLAG_HIDDEN_BIT
     });
     out.push(0);
 
