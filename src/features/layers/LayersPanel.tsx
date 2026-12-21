@@ -30,6 +30,11 @@ import type {
   TextLayerSpecDto_Serialize,
 } from "../../generated/bindings";
 import {
+  BLEND_MODE_GROUPS,
+  type ProBlendModeId,
+  resolveBlendMode,
+} from "../inspector/blendModeCatalog";
+import {
   executeAddShapeLayer,
   executeAddTextLayer,
   executeDuplicateLayer,
@@ -87,6 +92,7 @@ export function filterLayersForPanel(
   layers: readonly LayerDto_Serialize[],
   query: string,
   kindFilter: LayerFilterKind,
+  blendModeOverrides: Readonly<Record<string, LayerBlendModeOverride | ProBlendModeId>> = {},
 ): LayerDto_Serialize[] {
   const normalizedQuery = query.trim().toLowerCase();
   return layers.filter((layer) => {
@@ -95,9 +101,14 @@ export function filterLayersForPanel(
       return false;
     }
     if (!normalizedQuery) return true;
+    const effectiveMode = resolveLayerEffectiveBlendMode(layer, blendModeOverrides);
+    const blendDef = resolveBlendMode(effectiveMode);
     const haystack = [
       layer.name,
       layer.blendMode,
+      effectiveMode,
+      blendDef.label,
+      blendDef.englishLabel,
       layer.textSpec?.text ?? "",
       LAYER_KIND_SEARCH_KEYWORDS[classified],
     ]
@@ -166,25 +177,135 @@ export function resolveLayerColorChipHex(layer: LayerDto_Serialize): string | nu
   return null;
 }
 
+export const BACKEND_SUPPORTED_BLEND_MODES: readonly BlendModeDto[] = [
+  "normal",
+  "darken",
+  "multiply",
+  "lighten",
+  "screen",
+  "overlay",
+];
+
+const BACKEND_SUPPORTED_BLEND_MODE_SET = new Set<string>(BACKEND_SUPPORTED_BLEND_MODES);
+
+export function isBackendBlendMode(mode: string): mode is BlendModeDto {
+  return BACKEND_SUPPORTED_BLEND_MODE_SET.has(mode);
+}
+
+/**
+ * Maps any of the 17 ProBlendModeId entries (or PSD key/alias) to a backend-safe BlendModeDto.
+ * Extended modes fall back to their closest visual counterpart so legacy IPC never crashes.
+ */
+export function toBackendBlendModeDto(mode: ProBlendModeId | string): BlendModeDto {
+  const resolved = resolveBlendMode(mode).id;
+  if (isBackendBlendMode(resolved)) {
+    return resolved;
+  }
+  switch (resolved) {
+    case "color_burn":
+      return "multiply";
+    case "color_dodge":
+    case "add":
+      return "screen";
+    case "soft_light":
+    case "hard_light":
+      return "overlay";
+    default:
+      return "normal";
+  }
+}
+
+export interface LayerBlendModeOverride {
+  mode: ProBlendModeId;
+  baseBackendMode: BlendModeDto;
+  syncedBackendMode: BlendModeDto;
+}
+
+export function resolveLayerEffectiveBlendMode(
+  layer: Pick<LayerDto_Serialize, "id" | "blendMode"> | null | undefined,
+  overrides: Readonly<Record<string, LayerBlendModeOverride | ProBlendModeId>> = {},
+): ProBlendModeId {
+  if (!layer) return "normal";
+  const override = overrides[layer.id];
+  if (override) {
+    if (typeof override === "string") {
+      return resolveBlendMode(override).id;
+    }
+    if (
+      layer.blendMode === override.syncedBackendMode ||
+      layer.blendMode === override.baseBackendMode
+    ) {
+      return override.mode;
+    }
+  }
+  return resolveBlendMode(layer.blendMode).id;
+}
+
+export interface LayerBlendModeChangeResult {
+  mode: ProBlendModeId;
+  backendBlendMode: BlendModeDto;
+  usedFallback: boolean;
+  override: LayerBlendModeOverride;
+}
+
+export async function executeLayerBlendModeChange(
+  studio: Pick<StudioStateController, "updateLayer">,
+  layer: Pick<LayerDto_Serialize, "id" | "blendMode" | "locked">,
+  rawMode: ProBlendModeId | string,
+  options?: {
+    onBlendModeChange?: (
+      layerId: string,
+      mode: ProBlendModeId,
+      backendFallback: BlendModeDto,
+    ) => void | Promise<void>;
+  },
+): Promise<LayerBlendModeChangeResult | null> {
+  if (layer.locked) return null;
+  const mode = resolveBlendMode(rawMode).id;
+  const backendBlendMode = toBackendBlendModeDto(mode);
+  const usedFallback = !isBackendBlendMode(mode);
+  const override: LayerBlendModeOverride = {
+    mode,
+    baseBackendMode: layer.blendMode,
+    syncedBackendMode: backendBlendMode,
+  };
+
+  try {
+    await options?.onBlendModeChange?.(layer.id, mode, backendBlendMode);
+  } catch {
+    // Keep UI responsive even if host observer fails
+  }
+
+  try {
+    await studio.updateLayer(layer.id, { blendMode: backendBlendMode });
+  } catch {
+    // Preserve selected extended mode in local UI state without crashing
+  }
+
+  return {
+    mode,
+    backendBlendMode,
+    usedFallback,
+    override,
+  };
+}
+
 export interface LayersPanelProps {
   studio: StudioStateController;
   initialSearchQuery?: string;
   initialKindFilter?: LayerFilterKind;
+  initialBlendModeOverrides?: Record<string, ProBlendModeId>;
+  onBlendModeChange?: (
+    layerId: string,
+    mode: ProBlendModeId,
+    backendFallback: BlendModeDto,
+  ) => void | Promise<void>;
   onReorderLayers?: (orderedLayerIds: string[]) => void | Promise<void>;
   onDuplicateLayer?: (layerId: string) => void | Promise<void>;
   onRemoveLayer?: (layerId: string) => void | Promise<void>;
   onAddTextLayer?: (name: string, spec: TextLayerSpecDto_Serialize) => void | Promise<void>;
   onAddShapeLayer?: (name: string, spec: ShapeLayerSpecDto_Serialize) => void | Promise<void>;
 }
-
-const BLEND_MODES: { value: BlendModeDto; label: string }[] = [
-  { value: "normal", label: "通常 (Normal)" },
-  { value: "multiply", label: "乗算 (Multiply)" },
-  { value: "screen", label: "スクリーン (Screen)" },
-  { value: "overlay", label: "オーバーレイ (Overlay)" },
-  { value: "darken", label: "比較(暗) (Darken)" },
-  { value: "lighten", label: "比較(明) (Lighten)" },
-];
 
 function LayerKindIcon({ layer }: { layer: LayerDto_Serialize }) {
   if (layer.shapeSpec) {
@@ -315,6 +436,8 @@ export function LayersPanel({
   studio,
   initialSearchQuery = "",
   initialKindFilter = "all",
+  initialBlendModeOverrides,
+  onBlendModeChange,
   onReorderLayers,
   onDuplicateLayer,
   onRemoveLayer,
@@ -329,6 +452,9 @@ export function LayersPanel({
 
   const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
   const [kindFilter, setKindFilter] = useState<LayerFilterKind>(initialKindFilter);
+  const [blendModeOverrides, setBlendModeOverrides] = useState<
+    Record<string, LayerBlendModeOverride | ProBlendModeId>
+  >(() => ({ ...(initialBlendModeOverrides ?? {}) }));
   const [draggingLayerId, setDraggingLayerId] = useState<string | null>(null);
   const [dropIndicator, setDropIndicator] = useState<{
     targetId: string;
@@ -350,12 +476,20 @@ export function LayersPanel({
   // Display top-most layer first (Photoshop convention: last in array = top)
   const displayLayers = useMemo(() => layers.slice().reverse(), [layers]);
   const filteredLayers = useMemo(
-    () => filterLayersForPanel(displayLayers, searchQuery, kindFilter),
-    [displayLayers, searchQuery, kindFilter],
+    () => filterLayersForPanel(displayLayers, searchQuery, kindFilter, blendModeOverrides),
+    [displayLayers, searchQuery, kindFilter, blendModeOverrides],
   );
   const isFilterActive = searchQuery.trim().length > 0 || kindFilter !== "all";
   const selectedLayer =
     layers.find((item) => item.id === studio.selectedLayerId) ?? layers[layers.length - 1] ?? null;
+  const selectedBlendMode = resolveLayerEffectiveBlendMode(selectedLayer, blendModeOverrides);
+  const selectedBlendModeDef = resolveBlendMode(selectedBlendMode);
+  const selectedBlendUsesFallback = Boolean(
+    selectedLayer && !isBackendBlendMode(selectedBlendMode),
+  );
+  const selectedBlendFallbackDef = selectedBlendUsesFallback
+    ? resolveBlendMode(toBackendBlendModeDto(selectedBlendMode))
+    : null;
 
   useEffect(() => {
     if (editingLayerId && renameInputRef.current) {
@@ -581,23 +715,56 @@ export function LayersPanel({
           <span className="shrink-0 text-[11px] text-[var(--text-secondary)]">描画</span>
           <select
             aria-label="ブレンドモード"
+            data-testid="layer-blend-mode-select"
             disabled={controlsDisabled}
-            value={selectedLayer?.blendMode ?? "normal"}
+            value={selectedBlendMode}
+            title={selectedBlendModeDef.description}
             onChange={(e) => {
               if (!selectedLayer || selectedLayer.locked) return;
-              void studio.updateLayer(selectedLayer.id, {
-                blendMode: e.target.value as BlendModeDto,
+              const nextMode = resolveBlendMode(e.target.value).id;
+              const syncedBackendMode = toBackendBlendModeDto(nextMode);
+              setBlendModeOverrides((prev) => ({
+                ...prev,
+                [selectedLayer.id]: {
+                  mode: nextMode,
+                  baseBackendMode: selectedLayer.blendMode,
+                  syncedBackendMode,
+                },
+              }));
+              void executeLayerBlendModeChange(studio, selectedLayer, nextMode, {
+                onBlendModeChange,
               });
             }}
             className="h-[24px] min-w-0 flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-50"
           >
-            {BLEND_MODES.map((mode) => (
-              <option key={mode.value} value={mode.value}>
-                {mode.label}
-              </option>
+            {BLEND_MODE_GROUPS.map((group) => (
+              <optgroup
+                key={group.id}
+                label={`${group.label} (${group.englishLabel})`}
+                data-blend-group={group.id}
+              >
+                {group.modes.map((mode) => (
+                  <option key={mode.id} value={mode.id}>
+                    {mode.label} ({mode.englishLabel})
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
         </div>
+
+        {selectedBlendUsesFallback && selectedBlendFallbackDef && (
+          <div
+            data-testid="blend-mode-fallback-hint"
+            className="flex items-center justify-between rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-1.5 py-0.5 text-[9px] text-[var(--text-muted)]"
+          >
+            <span className="truncate">
+              拡張合成:{" "}
+              <strong className="text-[var(--text-secondary)]">{selectedBlendModeDef.label}</strong>
+            </span>
+            <span className="shrink-0">保存互換: {selectedBlendFallbackDef.label}</span>
+          </div>
+        )}
 
         <PrecisionSlider
           label="不透明度"
@@ -719,6 +886,8 @@ export function LayersPanel({
             ).length;
             const strokeCounts = countLayerBrushAndMaskStrokes(layer, proState.strokes, isSelected);
             const thumbnailUrl = resolveLayerThumbnailUrl(layer, studio);
+            const effectiveBlendMode = resolveLayerEffectiveBlendMode(layer, blendModeOverrides);
+            const blendModeDef = resolveBlendMode(effectiveBlendMode);
             const showTopLine =
               dropIndicator?.targetId === layer.id &&
               dropIndicator.edge === "above" &&
@@ -858,7 +1027,12 @@ export function LayersPanel({
                         )}
                       </div>
                       <div className="flex items-center gap-1.5 text-[10px] text-[var(--text-muted)] tabular-nums">
-                        <span>{layer.blendMode}</span>
+                        <span
+                          data-layer-blend-mode={effectiveBlendMode}
+                          title={`${blendModeDef.label} (${blendModeDef.englishLabel})`}
+                        >
+                          {blendModeDef.label}
+                        </span>
                         <span>·</span>
                         <span>{Math.round((layer.opacity ?? 1) * 100)}%</span>
                       </div>
