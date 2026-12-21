@@ -122,6 +122,55 @@ impl TextLayerSpec {
     }
 }
 
+/// Partial in-place update patch for an existing Photo text layer.
+/// Only `Some(...)` fields are modified; omitted (`None`) fields retain their current values.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TextLayerPatch {
+    pub text: Option<String>,
+    pub font_family: Option<String>,
+    pub font_size: Option<f64>,
+    pub color_hex: Option<String>,
+    pub align: Option<TextAlign>,
+    pub line_height: Option<f64>,
+    /// `None` keeps the current outline color; `Some(None)` clears it; `Some(Some(hex))` replaces it.
+    pub outline_color_hex: Option<Option<String>>,
+    pub outline_width: Option<f64>,
+}
+
+impl TextLayerPatch {
+    /// Applies this partial patch onto `current` and validates the resulting [`TextLayerSpec`]
+    /// without mutating `current` on failure.
+    pub fn apply_to(&self, current: &TextLayerSpec) -> Result<TextLayerSpec, ProjectError> {
+        let mut next = current.clone();
+        if let Some(ref text) = self.text {
+            next.text = text.clone();
+        }
+        if let Some(ref font_family) = self.font_family {
+            next.font_family = font_family.clone();
+        }
+        if let Some(font_size) = self.font_size {
+            next.font_size = font_size;
+        }
+        if let Some(ref color_hex) = self.color_hex {
+            next.color_hex = color_hex.clone();
+        }
+        if let Some(align) = self.align {
+            next.align = align;
+        }
+        if let Some(line_height) = self.line_height {
+            next.line_height = line_height;
+        }
+        if let Some(ref outline_color_hex) = self.outline_color_hex {
+            next.outline_color_hex = outline_color_hex.clone();
+        }
+        if let Some(outline_width) = self.outline_width {
+            next.outline_width = outline_width;
+        }
+        next.validate()?;
+        Ok(next)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShapeKind {
@@ -182,6 +231,44 @@ impl ShapeLayerSpec {
             ));
         }
         Ok(())
+    }
+}
+
+/// Partial in-place update patch for an existing Photo shape layer.
+/// Only `Some(...)` fields are modified; omitted (`None`) fields retain their current values.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ShapeLayerPatch {
+    pub kind: Option<ShapeKind>,
+    /// `None` keeps the current fill; `Some(None)` clears it; `Some(Some(hex))` replaces it.
+    pub fill_hex: Option<Option<String>>,
+    /// `None` keeps the current stroke; `Some(None)` clears it; `Some(Some(hex))` replaces it.
+    pub stroke_hex: Option<Option<String>>,
+    pub stroke_width: Option<f64>,
+    pub corner_radius: Option<f64>,
+}
+
+impl ShapeLayerPatch {
+    /// Applies this partial patch onto `current` and validates the resulting [`ShapeLayerSpec`]
+    /// without mutating `current` on failure.
+    pub fn apply_to(&self, current: &ShapeLayerSpec) -> Result<ShapeLayerSpec, ProjectError> {
+        let mut next = current.clone();
+        if let Some(kind) = self.kind {
+            next.kind = kind;
+        }
+        if let Some(ref fill_hex) = self.fill_hex {
+            next.fill_hex = fill_hex.clone();
+        }
+        if let Some(ref stroke_hex) = self.stroke_hex {
+            next.stroke_hex = stroke_hex.clone();
+        }
+        if let Some(stroke_width) = self.stroke_width {
+            next.stroke_width = stroke_width;
+        }
+        if let Some(corner_radius) = self.corner_radius {
+            next.corner_radius = corner_radius;
+        }
+        next.validate()?;
+        Ok(next)
     }
 }
 

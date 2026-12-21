@@ -17,7 +17,7 @@ import {
   Type,
   Unlink2,
 } from "lucide-react";
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
   LayerDto_Serialize,
@@ -30,11 +30,12 @@ import {
   executeAddLayerEffect,
   executeRemoveLayerEffect,
   executeSetLayerTransform,
+  executeUpdateShapeLayer,
+  executeUpdateTextLayer,
 } from "../photo/photoLayerCommands";
 import {
   createDefaultLayerEffect,
   DEFAULT_LAYER_TRANSFORM,
-  photoProActions,
   resolveEffectiveLayerEffects,
   resolveEffectiveLayerTransform,
   usePhotoProState,
@@ -125,10 +126,15 @@ function TextLayerEditorSection({
   onResetStyle,
   fontDiagnosticOverride,
 }: TextLayerEditorSectionProps) {
+  const [draftText, setDraftText] = useState(state.text);
+  useEffect(() => {
+    setDraftText(state.text);
+  }, [state.text]);
+  const textIsEmpty = draftText.trim().length === 0;
   const hasPresetFont = TEXT_FONT_FAMILY_PRESETS.some((preset) => preset.id === state.fontFamily);
   const fontDiagnostic = useFontResolutionDiagnostic(
     state.fontFamily,
-    state.text,
+    draftText,
     "photo_text",
     fontDiagnosticOverride,
   );
@@ -176,11 +182,22 @@ function TextLayerEditorSection({
           data-testid="text-editor-content"
           rows={3}
           disabled={disabled}
-          value={state.text}
-          onChange={(e) => onChange({ text: e.target.value })}
+          value={draftText}
+          onChange={(e) => {
+            const nextText = e.target.value;
+            setDraftText(nextText);
+            if (nextText.trim().length > 0) {
+              onChange({ text: nextText });
+            }
+          }}
           placeholder="見出しや本文を入力（改行可）"
           className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[11px] leading-snug text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-50"
         />
+        {textIsEmpty && (
+          <p data-testid="text-editor-empty-hint" className="text-[10px] text-[var(--status-warn)]">
+            テキスト本文を 1 文字以上入力してください
+          </p>
+        )}
       </label>
 
       {/* Font Family Select */}
@@ -300,7 +317,7 @@ function TextLayerEditorSection({
           </button>
         </div>
 
-        <div className="flex items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
+        <div className="flex shrink-0 items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
           {TEXT_ALIGN_OPTIONS.map((opt) => (
             <button
               key={opt.id}
@@ -311,13 +328,14 @@ function TextLayerEditorSection({
               aria-pressed={state.align === opt.id}
               title={opt.label}
               onClick={() => onChange({ align: opt.id })}
-              className={`flex h-[20px] w-[24px] items-center justify-center rounded-[2px] disabled:opacity-45 ${
+              className={`flex h-[20px] shrink-0 items-center gap-0.5 rounded-[2px] px-1 text-[9px] font-medium disabled:opacity-45 ${
                 state.align === opt.id
                   ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
               {renderAlignIcon(opt.id)}
+              <span className="shrink-0">{opt.shortLabel}</span>
             </button>
           ))}
         </div>
@@ -617,13 +635,13 @@ function ShapeLayerEditorSection({
             data-testid={`shape-editor-kind-${opt.id}`}
             aria-pressed={state.kind === opt.id}
             onClick={() => handleKindChange(opt.id)}
-            className={`flex h-[22px] items-center justify-center rounded-[2px] border px-1.5 text-[10px] font-medium disabled:opacity-45 ${
+            className={`flex h-[22px] shrink-0 items-center justify-center rounded-[2px] border px-1.5 text-[10px] font-medium disabled:opacity-45 ${
               state.kind === opt.id
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
-            {opt.label}
+            <span className="shrink-0">{opt.shortLabel}</span>
           </button>
         ))}
       </div>
@@ -918,14 +936,24 @@ export function LayerTransformEffectsPanel({
     };
     const updatePatch = buildTextLayerUpdatePatch(effectiveLayer, nextState, effects);
     setTextLayerTypography(layer.id, updatePatch.typography);
-    photoProActions.attachLayerMeta(layer.id, {
-      baselineLayerIds: [],
-      textSpec: updatePatch.textSpec,
-    });
-    if (updatePatch.dropShadowEffect) {
+    const hasSpecFieldChange =
+      patchInput.text !== undefined ||
+      patchInput.fontFamily !== undefined ||
+      patchInput.fontSize !== undefined ||
+      patchInput.colorHex !== undefined ||
+      patchInput.align !== undefined ||
+      patchInput.lineHeight !== undefined ||
+      patchInput.outlineEnabled !== undefined ||
+      patchInput.outlineColorHex !== undefined ||
+      patchInput.outlineWidth !== undefined;
+    if (hasSpecFieldChange) {
+      void executeUpdateTextLayer(studio, layer, updatePatch, onUpdateTextLayer);
+    } else {
+      void onUpdateTextLayer?.(updatePatch);
+    }
+    if (patchInput.dropShadow !== undefined && updatePatch.dropShadowEffect) {
       void executeAddLayerEffect(studio, layer, updatePatch.dropShadowEffect, onAddLayerEffect);
     }
-    void onUpdateTextLayer?.(updatePatch);
   };
 
   const commitShapeEdit = (patchInput: Partial<ShapeLayerEditorState>) => {
@@ -940,12 +968,27 @@ export function LayerTransformEffectsPanel({
       canvasSize,
       transform,
     );
-    photoProActions.attachLayerMeta(layer.id, {
-      baselineLayerIds: [],
-      shapeSpec: updatePatch.shapeSpec,
-    });
-    void executeSetLayerTransform(studio, layer, updatePatch.transform, onSetLayerTransform);
-    void onUpdateShapeLayer?.(updatePatch);
+    const hasSpecFieldChange =
+      patchInput.kind !== undefined ||
+      patchInput.fillEnabled !== undefined ||
+      patchInput.fillHex !== undefined ||
+      patchInput.strokeEnabled !== undefined ||
+      patchInput.strokeHex !== undefined ||
+      patchInput.strokeWidth !== undefined ||
+      patchInput.cornerRadius !== undefined;
+    const hasGeometryChange =
+      patchInput.x !== undefined ||
+      patchInput.y !== undefined ||
+      patchInput.width !== undefined ||
+      patchInput.height !== undefined;
+    if (hasSpecFieldChange) {
+      void executeUpdateShapeLayer(studio, layer, updatePatch, onUpdateShapeLayer);
+    } else {
+      void onUpdateShapeLayer?.(updatePatch);
+    }
+    if (hasGeometryChange) {
+      void executeSetLayerTransform(studio, layer, updatePatch.transform, onSetLayerTransform);
+    }
   };
 
   const handleAddEffect = (type: LayerEffectKindDto["type"]) => {

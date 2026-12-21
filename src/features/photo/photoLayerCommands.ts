@@ -20,7 +20,13 @@ import {
   type SetToneCurveInput,
   type ShapeLayerSpecDto_Serialize,
   type TextLayerSpecDto_Serialize,
+  type UpdateShapeLayerInput_Deserialize,
+  type UpdateTextLayerInput_Deserialize,
 } from "../../generated/bindings";
+import type {
+  ShapeLayerUpdatePatch,
+  TextLayerUpdatePatch,
+} from "../inspector/textShapeEditorModel";
 import {
   type CurveControlPoint,
   normalizeCurvePoints,
@@ -180,6 +186,113 @@ export async function executeAddShapeLayer(
       : {}),
   });
   await studio.addLayerOfKind("solid_fill", safeName);
+}
+
+export function buildUpdateTextLayerCommandInput(
+  projectId: string,
+  layerId: string,
+  spec: TextLayerSpecDto_Serialize,
+): UpdateTextLayerInput_Deserialize {
+  return {
+    projectId,
+    layerId,
+    text: spec.text,
+    fontFamily: spec.fontFamily,
+    fontSize: spec.fontSize,
+    colorHex: spec.colorHex,
+    align: spec.align,
+    lineHeight: spec.lineHeight,
+    ...(spec.outlineColorHex
+      ? { outlineColorHex: spec.outlineColorHex, clearOutlineColor: false }
+      : { clearOutlineColor: true }),
+    outlineWidth: spec.outlineWidth,
+  };
+}
+
+export function buildUpdateShapeLayerCommandInput(
+  projectId: string,
+  layerId: string,
+  spec: ShapeLayerSpecDto_Serialize,
+): UpdateShapeLayerInput_Deserialize {
+  return {
+    projectId,
+    layerId,
+    kind: spec.kind,
+    ...(spec.fillHex ? { fillHex: spec.fillHex, clearFill: false } : { clearFill: true }),
+    ...(spec.strokeHex ? { strokeHex: spec.strokeHex, clearStroke: false } : { clearStroke: true }),
+    strokeWidth: spec.strokeWidth,
+    cornerRadius: spec.cornerRadius,
+  };
+}
+
+export async function executeUpdateTextLayer(
+  studio: StudioStateController,
+  layer: LayerDto_Serialize,
+  patch: TextLayerUpdatePatch,
+  onUpdateTextLayer?: (patch: TextLayerUpdatePatch) => void | Promise<void>,
+): Promise<void> {
+  const project = studio.project;
+  if (!project || layer.locked) return;
+  if (patch.textSpec.text.trim().length === 0) return;
+
+  const input = buildUpdateTextLayerCommandInput(project.id, layer.id, patch.textSpec);
+  const { projectId: _projectId, layerId: _layerId, ...partialPatch } = input;
+
+  if (studio.updateTextLayer) {
+    await studio.updateTextLayer(layer.id, partialPatch);
+  } else if (studio.clientMode === "tauri") {
+    try {
+      const updated = await commands.updateTextLayer(input);
+      photoProActions.applyTauriSnapshot(updated);
+    } catch {
+      photoProActions.attachLayerMeta(layer.id, {
+        baselineLayerIds: [],
+        textSpec: patch.textSpec,
+      });
+    }
+  } else {
+    photoProActions.attachLayerMeta(layer.id, {
+      baselineLayerIds: [],
+      textSpec: patch.textSpec,
+    });
+  }
+
+  await onUpdateTextLayer?.(patch);
+}
+
+export async function executeUpdateShapeLayer(
+  studio: StudioStateController,
+  layer: LayerDto_Serialize,
+  patch: ShapeLayerUpdatePatch,
+  onUpdateShapeLayer?: (patch: ShapeLayerUpdatePatch) => void | Promise<void>,
+): Promise<void> {
+  const project = studio.project;
+  if (!project || layer.locked) return;
+  if (!patch.shapeSpec.fillHex && !patch.shapeSpec.strokeHex) return;
+
+  const input = buildUpdateShapeLayerCommandInput(project.id, layer.id, patch.shapeSpec);
+  const { projectId: _projectId, layerId: _layerId, ...partialPatch } = input;
+
+  if (studio.updateShapeLayer) {
+    await studio.updateShapeLayer(layer.id, partialPatch);
+  } else if (studio.clientMode === "tauri") {
+    try {
+      const updated = await commands.updateShapeLayer(input);
+      photoProActions.applyTauriSnapshot(updated);
+    } catch {
+      photoProActions.attachLayerMeta(layer.id, {
+        baselineLayerIds: [],
+        shapeSpec: patch.shapeSpec,
+      });
+    }
+  } else {
+    photoProActions.attachLayerMeta(layer.id, {
+      baselineLayerIds: [],
+      shapeSpec: patch.shapeSpec,
+    });
+  }
+
+  await onUpdateShapeLayer?.(patch);
 }
 
 export async function executeDuplicateLayer(

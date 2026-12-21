@@ -34,7 +34,8 @@ use shitateya_core::features::project::domain::{
     ColorAdjustment, ColorWheelOffset, ColorWheelsSpec, CropRect, CurveControlPoint, HslAdjustment,
     HslBandAdjustment, LayerBrushStroke, LayerEffectEntry, LayerEffectKind, LayerKind,
     LayerTransform, LevelsAdjustment, LevelsChannel, ProjectError, ProjectToneCurve,
-    SelectionShape, ShapeKind, ShapeLayerSpec, TextAlign, TextLayerSpec,
+    SelectionShape, ShapeKind, ShapeLayerPatch, ShapeLayerSpec, TextAlign, TextLayerPatch,
+    TextLayerSpec,
 };
 use shitateya_core::features::render::domain::ImageExportFormat;
 use shitateya_core::features::timeline::application::flows::TrackStatePatch;
@@ -371,6 +372,8 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
             "add_layer" => self.tool_add_layer(project_path, args),
             "add_text_layer" => self.tool_add_text_layer(project_path, args),
             "add_shape_layer" => self.tool_add_shape_layer(project_path, args),
+            "update_text_layer" => self.tool_update_text_layer(project_path, args),
+            "update_shape_layer" => self.tool_update_shape_layer(project_path, args),
             "duplicate_layer" => self.tool_duplicate_layer(project_path, args),
             "remove_layer" => self.tool_remove_layer(project_path, args),
             "rename_layer" => self.tool_rename_layer(project_path, args),
@@ -735,6 +738,207 @@ impl ShitateyaMcpExecutor<'_> {
         let mut resp = project_bundle_response(&saved_path, &snapshot, &timeline);
         if let Value::Object(ref mut map) = resp {
             map.insert("added_layer_id".to_string(), Value::String(added_layer_id));
+        }
+        Ok(resp)
+    }
+
+    fn tool_update_text_layer(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let layer_id = required_str(args, "layer_id")?;
+        let text = match args.get("text") {
+            None => None,
+            Some(Value::Null) => {
+                return Err(AgentBridgeError::InvalidRequest(
+                    "Text layer parameter 'text' must not be null or empty".to_string(),
+                ));
+            }
+            Some(Value::String(s)) if s.trim().is_empty() => {
+                return Err(AgentBridgeError::InvalidRequest(
+                    "Text layer parameter 'text' must not be empty or whitespace-only".to_string(),
+                ));
+            }
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(other) => {
+                return Err(AgentBridgeError::InvalidRequest(format!(
+                    "parameter 'text' must be a string, got {} {other}",
+                    json_type_name(other)
+                )));
+            }
+        };
+        let font_family = match args.get("font_family") {
+            None => None,
+            Some(Value::Null) => {
+                return Err(AgentBridgeError::InvalidRequest(
+                    "Text layer parameter 'font_family' must not be null or empty".to_string(),
+                ));
+            }
+            Some(Value::String(s)) if s.trim().is_empty() => {
+                return Err(AgentBridgeError::InvalidRequest(
+                    "Text layer parameter 'font_family' must not be empty".to_string(),
+                ));
+            }
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(other) => {
+                return Err(AgentBridgeError::InvalidRequest(format!(
+                    "parameter 'font_family' must be a string, got {} {other}",
+                    json_type_name(other)
+                )));
+            }
+        };
+        let color_hex = match args.get("color_hex") {
+            None => None,
+            Some(Value::Null) => {
+                return Err(AgentBridgeError::InvalidRequest(
+                    "Text layer parameter 'color_hex' must not be null".to_string(),
+                ));
+            }
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(other) => {
+                return Err(AgentBridgeError::InvalidRequest(format!(
+                    "parameter 'color_hex' must be a string, got {} {other}",
+                    json_type_name(other)
+                )));
+            }
+        };
+        let align = match args.get("align") {
+            None => None,
+            Some(Value::Null) => {
+                return Err(AgentBridgeError::InvalidRequest(
+                    "Text layer parameter 'align' must not be null".to_string(),
+                ));
+            }
+            Some(Value::String(key)) => Some(parse_text_align(key)?),
+            Some(other) => {
+                return Err(AgentBridgeError::InvalidRequest(format!(
+                    "parameter 'align' must be a string, got {} {other}",
+                    json_type_name(other)
+                )));
+            }
+        };
+        let outline_color_hex = match args.get("outline_color_hex") {
+            None => None,
+            Some(Value::Null) => Some(None),
+            Some(Value::String(s)) => Some(Some(s.clone())),
+            Some(other) => {
+                return Err(AgentBridgeError::InvalidRequest(format!(
+                    "parameter 'outline_color_hex' must be a string or null, got {} {other}",
+                    json_type_name(other)
+                )));
+            }
+        };
+        let patch = TextLayerPatch {
+            text,
+            font_family,
+            font_size: opt_f64(args, "font_size")?,
+            color_hex,
+            align,
+            line_height: opt_f64(args, "line_height")?,
+            outline_color_hex,
+            outline_width: opt_f64(args, "outline_width")?,
+        };
+        let project_id = self.ensure_loaded(project_path)?;
+        let updated = self
+            .app
+            .update_text_layer(&project_id, layer_id, patch, &self.source)
+            .map_err(|err| match err {
+                CoreError::Project(ProjectError::InvalidSpec(msg)) => {
+                    AgentBridgeError::InvalidRequest(msg)
+                }
+                other => self.map_core_error(&project_id, other),
+            })?;
+        let font_resolution = updated
+            .document
+            .layers
+            .iter()
+            .find(|l| l.id == layer_id)
+            .and_then(|l| l.text_spec.as_ref())
+            .map(|spec| {
+                self.app
+                    .resolve_photo_text_font(&spec.font_family, Some(&spec.text))
+            });
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        let mut resp = project_bundle_response(&saved_path, &snapshot, &timeline);
+        if let Value::Object(ref mut map) = resp {
+            map.insert(
+                "updated_layer_id".to_string(),
+                Value::String(layer_id.to_string()),
+            );
+            if let Some(resolution) = font_resolution {
+                attach_font_diagnostics(map, resolution);
+            }
+        }
+        Ok(resp)
+    }
+
+    fn tool_update_shape_layer(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let layer_id = required_str(args, "layer_id")?;
+        let kind = match args.get("kind") {
+            None => None,
+            Some(Value::Null) => {
+                return Err(AgentBridgeError::InvalidRequest(
+                    "Shape layer parameter 'kind' must not be null".to_string(),
+                ));
+            }
+            Some(Value::String(key)) => Some(parse_shape_kind(key)?),
+            Some(other) => {
+                return Err(AgentBridgeError::InvalidRequest(format!(
+                    "parameter 'kind' must be a string, got {} {other}",
+                    json_type_name(other)
+                )));
+            }
+        };
+        let fill_hex = match args.get("fill_hex") {
+            None => None,
+            Some(Value::Null) => Some(None),
+            Some(Value::String(s)) => Some(Some(s.clone())),
+            Some(other) => {
+                return Err(AgentBridgeError::InvalidRequest(format!(
+                    "parameter 'fill_hex' must be a string or null, got {} {other}",
+                    json_type_name(other)
+                )));
+            }
+        };
+        let stroke_hex = match args.get("stroke_hex") {
+            None => None,
+            Some(Value::Null) => Some(None),
+            Some(Value::String(s)) => Some(Some(s.clone())),
+            Some(other) => {
+                return Err(AgentBridgeError::InvalidRequest(format!(
+                    "parameter 'stroke_hex' must be a string or null, got {} {other}",
+                    json_type_name(other)
+                )));
+            }
+        };
+        let patch = ShapeLayerPatch {
+            kind,
+            fill_hex,
+            stroke_hex,
+            stroke_width: opt_f64(args, "stroke_width")?,
+            corner_radius: opt_f64(args, "corner_radius")?,
+        };
+        let project_id = self.ensure_loaded(project_path)?;
+        self.app
+            .update_shape_layer(&project_id, layer_id, patch, &self.source)
+            .map_err(|err| match err {
+                CoreError::Project(ProjectError::InvalidSpec(msg)) => {
+                    AgentBridgeError::InvalidRequest(msg)
+                }
+                other => self.map_core_error(&project_id, other),
+            })?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        let mut resp = project_bundle_response(&saved_path, &snapshot, &timeline);
+        if let Value::Object(ref mut map) = resp {
+            map.insert(
+                "updated_layer_id".to_string(),
+                Value::String(layer_id.to_string()),
+            );
         }
         Ok(resp)
     }

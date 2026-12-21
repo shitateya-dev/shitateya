@@ -42,8 +42,8 @@ use crate::features::project::domain::{
     CropRect, HslAdjustment, HslBandAdjustment, LayerBrushStroke, LayerEffectEntry,
     LayerEffectKind, LayerKind, LayerTransform, LevelsAdjustment, LevelsChannel, MediaAsset,
     MediaAssetKind, ProjectDocument, ProjectError, ProjectToneCurve,
-    SelectionShape as ProjectSelectionShape, ShapeKind, ShapeLayerSpec, TextAlign, TextLayerSpec,
-    WorkspaceMode,
+    SelectionShape as ProjectSelectionShape, ShapeKind, ShapeLayerPatch, ShapeLayerSpec, TextAlign,
+    TextLayerPatch, TextLayerSpec, WorkspaceMode,
 };
 use crate::features::render::adapters::{
     resolve_photo_text_font as resolve_photo_text_font_adapter, InMemoryCompositeFrameCache,
@@ -505,6 +505,32 @@ impl ShitateyaApp {
             .project_flows()
             .add_shape_layer(project_id, name, spec)?;
         self.finish_project_edit(project_id, snapshot, source, "Shape layer added")
+    }
+
+    pub fn update_text_layer(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+        patch: TextLayerPatch,
+        source: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        let snapshot = self
+            .project_flows()
+            .update_text_layer(project_id, layer_id, patch)?;
+        self.finish_project_edit(project_id, snapshot, source, "Text layer updated")
+    }
+
+    pub fn update_shape_layer(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+        patch: ShapeLayerPatch,
+        source: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        let snapshot = self
+            .project_flows()
+            .update_shape_layer(project_id, layer_id, patch)?;
+        self.finish_project_edit(project_id, snapshot, source, "Shape layer updated")
     }
 
     pub fn duplicate_layer(

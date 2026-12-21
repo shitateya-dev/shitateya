@@ -3843,11 +3843,54 @@ export const photoProActions = {
       removedLayerIds: { ...prev.removedLayerIds, [layerId]: true },
     }));
   },
+  clearLayerSpecOverrides(layerId?: string): void {
+    setState((prev) => {
+      if (!layerId) {
+        if (
+          Object.keys(prev.layerTextSpecs).length === 0 &&
+          Object.keys(prev.layerShapeSpecs).length === 0
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          layerTextSpecs: {},
+          layerShapeSpecs: {},
+        };
+      }
+      if (!(layerId in prev.layerTextSpecs) && !(layerId in prev.layerShapeSpecs)) {
+        return prev;
+      }
+      const nextTextSpecs = { ...prev.layerTextSpecs };
+      const nextShapeSpecs = { ...prev.layerShapeSpecs };
+      delete nextTextSpecs[layerId];
+      delete nextShapeSpecs[layerId];
+      return {
+        ...prev,
+        layerTextSpecs: nextTextSpecs,
+        layerShapeSpecs: nextShapeSpecs,
+      };
+    });
+  },
   applyTauriSnapshot(snapshot: ProjectSnapshotDto_Serialize): void {
-    setState((prev) => ({
-      ...prev,
-      tauriSnapshotOverride: snapshot,
-    }));
+    setState((prev) => {
+      const nextTextSpecs = { ...prev.layerTextSpecs };
+      const nextShapeSpecs = { ...prev.layerShapeSpecs };
+      for (const layer of snapshot.layers) {
+        if (layer.textSpec && layer.id in nextTextSpecs) {
+          delete nextTextSpecs[layer.id];
+        }
+        if (layer.shapeSpec && layer.id in nextShapeSpecs) {
+          delete nextShapeSpecs[layer.id];
+        }
+      }
+      return {
+        ...prev,
+        layerTextSpecs: nextTextSpecs,
+        layerShapeSpecs: nextShapeSpecs,
+        tauriSnapshotOverride: snapshot,
+      };
+    });
   },
   setPreviewDiagnostic(previewDiagnostic: PhotoErrorDiagnostic | null): void {
     setState((prev) => ({

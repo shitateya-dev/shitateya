@@ -8,7 +8,8 @@ use crate::features::project::domain::{
     normalize_project_save_path, validate_hex_color, BlendMode, CanvasSelection, CanvasSpec,
     ColorAdjustment, ColorWheelsSpec, CropRect, Layer, LayerBrushStroke, LayerEffectEntry,
     LayerKind, LayerTransform, MediaAsset, ProjectDocument, ProjectError, ProjectHistory,
-    ProjectToneCurve, ShapeLayerSpec, TextLayerSpec, WorkspaceMode,
+    ProjectToneCurve, ShapeLayerPatch, ShapeLayerSpec, TextLayerPatch, TextLayerSpec,
+    WorkspaceMode,
 };
 
 #[derive(Debug, Clone)]
@@ -350,6 +351,24 @@ impl<'a> ProjectFlows<'a> {
             let layer_id = self.next_unique_layer_id(doc, "shape_layer");
             doc.add_shape_layer(layer_id, name, spec)
         })
+    }
+
+    pub fn update_text_layer(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+        patch: TextLayerPatch,
+    ) -> Result<ProjectSnapshot, ProjectError> {
+        self.mutate_project(project_id, |doc| doc.update_text_layer(layer_id, patch))
+    }
+
+    pub fn update_shape_layer(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+        patch: ShapeLayerPatch,
+    ) -> Result<ProjectSnapshot, ProjectError> {
+        self.mutate_project(project_id, |doc| doc.update_shape_layer(layer_id, patch))
     }
 
     pub fn duplicate_layer(

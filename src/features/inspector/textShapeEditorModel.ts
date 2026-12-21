@@ -129,10 +129,14 @@ export const TEXT_FONT_FAMILY_PRESETS: readonly FontFamilyPreset[] = [
   { id: "monospace", label: "等幅 (Monospace)", category: "mono" },
 ];
 
-export const TEXT_ALIGN_OPTIONS: readonly { id: TextAlignDto; label: string }[] = [
-  { id: "left", label: "左揃え" },
-  { id: "center", label: "中央揃え" },
-  { id: "right", label: "右揃え" },
+export const TEXT_ALIGN_OPTIONS: readonly {
+  id: TextAlignDto;
+  label: string;
+  shortLabel: string;
+}[] = [
+  { id: "left", label: "左揃え", shortLabel: "左" },
+  { id: "center", label: "中央揃え", shortLabel: "中央" },
+  { id: "right", label: "右揃え", shortLabel: "右" },
 ];
 
 export const SHAPE_KIND_OPTIONS: readonly {
@@ -140,10 +144,10 @@ export const SHAPE_KIND_OPTIONS: readonly {
   label: string;
   shortLabel: string;
 }[] = [
-  { id: "rectangle", label: "矩形", shortLabel: "矩形" },
-  { id: "rounded_rect", label: "角丸矩形", shortLabel: "角丸矩形" },
+  { id: "rectangle", label: "四角", shortLabel: "四角" },
+  { id: "rounded_rect", label: "角丸四角", shortLabel: "角丸四角" },
   { id: "ellipse", label: "楕円", shortLabel: "楕円" },
-  { id: "line", label: "直線・区切り線", shortLabel: "直線" },
+  { id: "line", label: "直線", shortLabel: "直線" },
 ];
 
 export const MIN_TEXT_FONT_SIZE = 8;
