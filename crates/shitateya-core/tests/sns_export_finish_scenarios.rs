@@ -376,7 +376,7 @@ fn x264_option(path: &Path, key: &str) -> Option<String> {
     let bytes = fs::read(path).expect("read mp4");
     let text = String::from_utf8_lossy(&bytes);
     let start = text.find("options: ")?;
-    let opts = &text[start..start + 2000.min(text.len() - start)];
+    let opts: String = text[start..].chars().take(2000).collect();
     opts.split_whitespace()
         .find_map(|tok| tok.strip_prefix(&format!("{key}=")).map(str::to_string))
 }
