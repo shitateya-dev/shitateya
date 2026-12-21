@@ -1,6 +1,17 @@
+pub mod markers;
+pub mod pro_edits;
 pub mod render_plan;
 pub mod subtitles;
 
+pub use markers::{
+    estimate_beats_from_mono_pcm, BeatDetectionOptions, DetectedBeats, TimelineMarker,
+    TimelineMarkerKind,
+};
+pub use pro_edits::{
+    AdjustmentClip, AudioSplitEdit, ResolvedAudioWindow, SpeedKeyframe, SpeedRampSegment,
+    SpeedRampSpec, StyledTransitionSpec, TransitionStyle, MAX_ADJUSTMENT_ZOOM,
+    MAX_SPEED_MULTIPLIER, MAX_TRANSITION_DURATION_MS, MIN_ADJUSTMENT_ZOOM, MIN_SPEED_MULTIPLIER,
+};
 pub use render_plan::{
     AudioClipPlan, AudioTrackPlan, DuckingWindow, FfmpegInputSpec, TimelineRenderPlan,
     VideoLayerPlan,
@@ -701,6 +712,16 @@ pub struct TimelineSequence {
     pub active_mix_preset: AudioMixPreset,
     pub tracks: Vec<TimelineTrack>,
     pub ducking_rules: Vec<DuckingRule>,
+    #[serde(default)]
+    pub adjustment_clips: Vec<AdjustmentClip>,
+    #[serde(default)]
+    pub audio_split_edits: Vec<AudioSplitEdit>,
+    #[serde(default)]
+    pub speed_ramps: Vec<SpeedRampSpec>,
+    #[serde(default)]
+    pub styled_transitions: Vec<StyledTransitionSpec>,
+    #[serde(default)]
+    pub markers: Vec<TimelineMarker>,
     pub revision: u32,
 }
 
@@ -722,6 +743,11 @@ impl TimelineSequence {
             active_mix_preset: AudioMixPreset::FullMix,
             tracks,
             ducking_rules: Vec::new(),
+            adjustment_clips: Vec::new(),
+            audio_split_edits: Vec::new(),
+            speed_ramps: Vec::new(),
+            styled_transitions: Vec::new(),
+            markers: Vec::new(),
             revision: 1,
         }
     }
@@ -739,7 +765,263 @@ impl TimelineSequence {
             .flat_map(|t| t.subtitle_cues.iter().map(|c| c.end_ms))
             .max()
             .unwrap_or(0);
-        max_clip.max(max_subtitle)
+        let max_adjustment = self
+            .adjustment_clips
+            .iter()
+            .filter(|adj| adj.enabled)
+            .map(AdjustmentClip::end_ms)
+            .max()
+            .unwrap_or(0);
+        let max_split_audio = self
+            .audio_split_edits
+            .iter()
+            .filter(|edit| !edit.muted)
+            .filter_map(|edit| {
+                self.find_clip(&edit.clip_id)
+                    .map(|(_, clip)| edit.resolve_audio_window(clip).end_ms)
+            })
+            .max()
+            .unwrap_or(0);
+        max_clip
+            .max(max_subtitle)
+            .max(max_adjustment)
+            .max(max_split_audio)
+    }
+
+    pub fn find_clip(&self, clip_id: &str) -> Option<(&TimelineTrack, &TimelineClip)> {
+        for track in &self.tracks {
+            if let Some(clip) = track.clips.iter().find(|c| c.id == clip_id) {
+                return Some((track, clip));
+            }
+        }
+        None
+    }
+
+    /// Inserts or replaces a global `AdjustmentClip` spanning arbitrary timeline intervals.
+    pub fn upsert_adjustment_clip(
+        &mut self,
+        adjustment: AdjustmentClip,
+    ) -> Result<(), TimelineError> {
+        adjustment.validate()?;
+        if let Some(existing) = self
+            .adjustment_clips
+            .iter_mut()
+            .find(|item| item.id == adjustment.id)
+        {
+            *existing = adjustment;
+        } else {
+            self.adjustment_clips.push(adjustment);
+        }
+        self.adjustment_clips
+            .sort_by_key(|item| (item.start_ms, item.id.clone()));
+        Ok(())
+    }
+
+    pub fn remove_adjustment_clip(&mut self, adjustment_id: &str) -> Result<(), TimelineError> {
+        let before = self.adjustment_clips.len();
+        self.adjustment_clips
+            .retain(|item| item.id != adjustment_id);
+        if self.adjustment_clips.len() == before {
+            return Err(TimelineError::NotFound(format!(
+                "AdjustmentClip not found: {adjustment_id}"
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn active_adjustment_clips_at(&self, time_ms: u32) -> Vec<&AdjustmentClip> {
+        self.adjustment_clips
+            .iter()
+            .filter(|adj| adj.overlaps_time(time_ms))
+            .collect()
+    }
+
+    /// Configures a J-cut / L-cut / detached audio split edit linked to a video clip.
+    pub fn set_audio_split_edit(&mut self, edit: AudioSplitEdit) -> Result<(), TimelineError> {
+        edit.validate()?;
+        let (track, _) = self
+            .find_clip(&edit.clip_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(edit.clip_id.clone()))?;
+        if track.kind != TrackKind::Video {
+            return Err(TimelineError::InvalidSpec(format!(
+                "AudioSplitEdit clip '{}' must belong to a video track",
+                edit.clip_id
+            )));
+        }
+        if let Some(existing) = self
+            .audio_split_edits
+            .iter_mut()
+            .find(|item| item.clip_id == edit.clip_id)
+        {
+            *existing = edit;
+        } else {
+            self.audio_split_edits.push(edit);
+        }
+        Ok(())
+    }
+
+    pub fn remove_audio_split_edit(&mut self, clip_id: &str) -> Result<(), TimelineError> {
+        let before = self.audio_split_edits.len();
+        self.audio_split_edits
+            .retain(|item| item.clip_id != clip_id);
+        if self.audio_split_edits.len() == before {
+            return Err(TimelineError::NotFound(format!(
+                "AudioSplitEdit not found for clip: {clip_id}"
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn audio_split_edit_for_clip(&self, clip_id: &str) -> Option<&AudioSplitEdit> {
+        self.audio_split_edits
+            .iter()
+            .find(|item| item.clip_id == clip_id)
+    }
+
+    /// Configures a piecewise variable-speed ramp on an existing clip.
+    pub fn set_clip_speed_ramp(&mut self, ramp: SpeedRampSpec) -> Result<(), TimelineError> {
+        ramp.validate()?;
+        if !self.clip_id_exists(&ramp.clip_id) {
+            return Err(TimelineError::ClipNotFound(ramp.clip_id.clone()));
+        }
+        if let Some(existing) = self
+            .speed_ramps
+            .iter_mut()
+            .find(|item| item.clip_id == ramp.clip_id)
+        {
+            *existing = ramp;
+        } else {
+            self.speed_ramps.push(ramp);
+        }
+        Ok(())
+    }
+
+    pub fn remove_clip_speed_ramp(&mut self, clip_id: &str) -> Result<(), TimelineError> {
+        let before = self.speed_ramps.len();
+        self.speed_ramps.retain(|item| item.clip_id != clip_id);
+        if self.speed_ramps.len() == before {
+            return Err(TimelineError::NotFound(format!(
+                "SpeedRampSpec not found for clip: {clip_id}"
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn speed_ramp_for_clip(&self, clip_id: &str) -> Option<&SpeedRampSpec> {
+        self.speed_ramps.iter().find(|item| item.clip_id == clip_id)
+    }
+
+    /// Attaches one of the 11 rich `TransitionStyle` entries to a video clip.
+    pub fn set_styled_transition(
+        &mut self,
+        spec: StyledTransitionSpec,
+    ) -> Result<(), TimelineError> {
+        spec.validate()?;
+        let (track, _) = self
+            .find_clip(&spec.clip_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(spec.clip_id.clone()))?;
+        if track.kind != TrackKind::Video {
+            return Err(TimelineError::InvalidSpec(format!(
+                "StyledTransitionSpec clip '{}' must belong to a video track",
+                spec.clip_id
+            )));
+        }
+        if let Some(existing) = self
+            .styled_transitions
+            .iter_mut()
+            .find(|item| item.clip_id == spec.clip_id)
+        {
+            *existing = spec;
+        } else {
+            self.styled_transitions.push(spec);
+        }
+        Ok(())
+    }
+
+    pub fn remove_styled_transition(&mut self, clip_id: &str) -> Result<(), TimelineError> {
+        let before = self.styled_transitions.len();
+        self.styled_transitions
+            .retain(|item| item.clip_id != clip_id);
+        if self.styled_transitions.len() == before {
+            return Err(TimelineError::NotFound(format!(
+                "StyledTransitionSpec not found for clip: {clip_id}"
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn styled_transition_for_clip(&self, clip_id: &str) -> Option<&StyledTransitionSpec> {
+        self.styled_transitions
+            .iter()
+            .find(|item| item.clip_id == clip_id)
+    }
+
+    /// Adds a manual, beat, or section marker to the timeline, keeping markers time-ordered.
+    pub fn add_marker(&mut self, marker: TimelineMarker) -> Result<(), TimelineError> {
+        marker.validate()?;
+        if self.markers.iter().any(|existing| existing.id == marker.id) {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Marker id already exists: {}",
+                marker.id
+            )));
+        }
+        self.markers.push(marker);
+        self.markers
+            .sort_by_key(|item| (item.time_ms, item.id.clone()));
+        Ok(())
+    }
+
+    pub fn remove_marker(&mut self, marker_id: &str) -> Result<(), TimelineError> {
+        let before = self.markers.len();
+        self.markers.retain(|item| item.id != marker_id);
+        if self.markers.len() == before {
+            return Err(TimelineError::NotFound(format!(
+                "TimelineMarker not found: {marker_id}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Replaces all markers of `kind` with `new_markers` (e.g. refreshing auto-detected BGM beats).
+    pub fn replace_markers_of_kind(
+        &mut self,
+        kind: TimelineMarkerKind,
+        new_markers: Vec<TimelineMarker>,
+    ) -> Result<(), TimelineError> {
+        for marker in &new_markers {
+            marker.validate()?;
+        }
+        self.markers.retain(|existing| existing.kind != kind);
+        for marker in new_markers {
+            if self.markers.iter().any(|existing| existing.id == marker.id) {
+                return Err(TimelineError::InvalidSpec(format!(
+                    "Marker id already exists: {}",
+                    marker.id
+                )));
+            }
+            self.markers.push(marker);
+        }
+        self.markers
+            .sort_by_key(|item| (item.time_ms, item.id.clone()));
+        Ok(())
+    }
+
+    /// Returns the nearest marker within `tolerance_ms` of `time_ms`, if any.
+    pub fn nearest_marker(&self, time_ms: u32, tolerance_ms: u32) -> Option<&TimelineMarker> {
+        self.markers
+            .iter()
+            .filter_map(|marker| {
+                let dist = marker.time_ms.abs_diff(time_ms);
+                (dist <= tolerance_ms).then_some((dist, marker))
+            })
+            .min_by_key(|(dist, marker)| (*dist, marker.time_ms))
+            .map(|(_, marker)| marker)
+    }
+
+    /// Snaps `time_ms` to the nearest marker timestamp within `tolerance_ms`.
+    pub fn snap_to_nearest_marker(&self, time_ms: u32, tolerance_ms: u32) -> Option<u32> {
+        self.nearest_marker(time_ms, tolerance_ms)
+            .map(|marker| marker.time_ms)
     }
 
     pub fn audible_track_ids(&self, preset: AudioMixPreset) -> Vec<String> {
@@ -1156,6 +1438,11 @@ impl TimelineSequence {
         if track.clips.len() == before {
             return Err(TimelineError::ClipNotFound(clip_id.to_string()));
         }
+        self.audio_split_edits
+            .retain(|item| item.clip_id != clip_id);
+        self.speed_ramps.retain(|item| item.clip_id != clip_id);
+        self.styled_transitions
+            .retain(|item| item.clip_id != clip_id);
         Ok(())
     }
 
@@ -1194,14 +1481,16 @@ impl TimelineSequence {
                         &evaluated_transform,
                         &active_effects,
                     );
+                    let source_advance = self.speed_ramp_for_clip(&clip.id).map_or_else(
+                        || (f64::from(local_time_ms) * clip.effective_speed()).round() as u32,
+                        |ramp| ramp.map_output_to_source_ms(local_time_ms),
+                    );
                     active_layers.push(ActiveFrameLayer {
                         track_id: track.id.clone(),
                         clip_id: clip.id.clone(),
                         source_path: clip.source_path.clone(),
                         is_still_image: is_still_image_path(&clip.source_path),
-                        source_time_ms: clip.source_in_ms.saturating_add(
-                            (f64::from(local_time_ms) * clip.effective_speed()).round() as u32,
-                        ),
+                        source_time_ms: clip.source_in_ms.saturating_add(source_advance),
                         transform: evaluated_transform,
                         adjustment: clip.adjustment.clone(),
                         effects: active_effects,

@@ -1,11 +1,13 @@
 use crate::features::timeline::application::ports::{
-    TimelineFrameRendererPort, TimelineRepositoryPort, VideoExporterPort,
+    BeatDetectionPort, TimelineFrameRendererPort, TimelineRepositoryPort, VideoExporterPort,
 };
 use crate::features::timeline::domain::{
-    export_cues_to_srt, import_cues_from_srt, AudioMixPreset, ClipColorAdjustment,
-    ClipPlacementMode, ClipTransform, DuckingRule, EffectSpec, KeyframeSpec, RenderedTimelineFrame,
-    SubtitleCue, TimelineClip, TimelineError, TimelineRenderPlan, TimelineSequence, TimelineTrack,
-    TrackKind, TransitionSpec, VideoExportOutcome, VideoExportSpec,
+    export_cues_to_srt, import_cues_from_srt, AdjustmentClip, AudioMixPreset, AudioSplitEdit,
+    BeatDetectionOptions, ClipColorAdjustment, ClipPlacementMode, ClipTransform, DetectedBeats,
+    DuckingRule, EffectSpec, KeyframeSpec, RenderedTimelineFrame, SpeedRampSpec,
+    StyledTransitionSpec, SubtitleCue, TimelineClip, TimelineError, TimelineMarker,
+    TimelineMarkerKind, TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind,
+    TransitionSpec, VideoExportOutcome, VideoExportSpec,
 };
 
 #[derive(Debug, Clone)]
@@ -76,6 +78,21 @@ impl<'a> TimelineFlows<'a> {
         }
         for rule in &sequence.ducking_rules {
             rule.validate()?;
+        }
+        for adjustment in &sequence.adjustment_clips {
+            adjustment.validate()?;
+        }
+        for split_edit in &sequence.audio_split_edits {
+            split_edit.validate()?;
+        }
+        for ramp in &sequence.speed_ramps {
+            ramp.validate()?;
+        }
+        for styled in &sequence.styled_transitions {
+            styled.validate()?;
+        }
+        for marker in &sequence.markers {
+            marker.validate()?;
         }
         self.repository.save(sequence.clone())?;
         Ok(sequence)
@@ -622,6 +639,151 @@ impl<'a> TimelineFlows<'a> {
     ) -> Result<VideoExportOutcome, TimelineError> {
         let plan = self.plan_video_export(project_id, spec)?;
         self.exporter.export_video(&plan)
+    }
+
+    /// Places or updates a global adjustment clip across arbitrary cut boundaries.
+    pub fn upsert_adjustment_clip(
+        &self,
+        project_id: &str,
+        adjustment: AdjustmentClip,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.upsert_adjustment_clip(adjustment)
+        })
+    }
+
+    pub fn remove_adjustment_clip(
+        &self,
+        project_id: &str,
+        adjustment_id: &str,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.remove_adjustment_clip(adjustment_id)
+        })
+    }
+
+    /// Sets J-cut / L-cut / detached audio timing for a linked video clip.
+    pub fn set_audio_split_edit(
+        &self,
+        project_id: &str,
+        edit: AudioSplitEdit,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| sequence.set_audio_split_edit(edit))
+    }
+
+    pub fn remove_audio_split_edit(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.remove_audio_split_edit(clip_id)
+        })
+    }
+
+    /// Sets a piecewise variable-speed ramp on an existing clip.
+    pub fn set_clip_speed_ramp(
+        &self,
+        project_id: &str,
+        ramp: SpeedRampSpec,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| sequence.set_clip_speed_ramp(ramp))
+    }
+
+    pub fn remove_clip_speed_ramp(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.remove_clip_speed_ramp(clip_id)
+        })
+    }
+
+    /// Attaches one of the 11 rich `TransitionStyle` entries to a video clip.
+    pub fn set_styled_transition(
+        &self,
+        project_id: &str,
+        spec: StyledTransitionSpec,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| sequence.set_styled_transition(spec))
+    }
+
+    pub fn remove_styled_transition(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.remove_styled_transition(clip_id)
+        })
+    }
+
+    /// Adds a manual, beat, or section marker to the timeline.
+    pub fn add_marker(
+        &self,
+        project_id: &str,
+        marker: TimelineMarker,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| sequence.add_marker(marker))
+    }
+
+    pub fn remove_marker(
+        &self,
+        project_id: &str,
+        marker_id: &str,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| sequence.remove_marker(marker_id))
+    }
+
+    pub fn snap_to_nearest_marker(
+        &self,
+        project_id: &str,
+        time_ms: u32,
+        tolerance_ms: u32,
+    ) -> Result<Option<u32>, TimelineError> {
+        let sequence = self.repository.load(project_id)?;
+        Ok(sequence.snap_to_nearest_marker(time_ms, tolerance_ms))
+    }
+
+    /// Analyzes a real audio file (WAV/MP3/etc.) through `BeatDetectionPort`,
+    /// materializes detected beat onsets as `TimelineMarkerKind::Beat` markers
+    /// on the timeline sequence, and persists the updated revision.
+    pub fn detect_audio_beats_to_markers(
+        &self,
+        project_id: &str,
+        audio_path: &str,
+        options: &BeatDetectionOptions,
+        detector: &dyn BeatDetectionPort,
+    ) -> Result<(TimelineSequence, DetectedBeats), TimelineError> {
+        options.validate()?;
+        let detected = detector.detect_beats(audio_path, options)?;
+        let beat_markers: Vec<TimelineMarker> = detected
+            .beat_times_ms
+            .iter()
+            .enumerate()
+            .map(|(idx, &beat_ms)| {
+                TimelineMarker::new(
+                    format!("beat_{:04}", idx + 1),
+                    beat_ms.saturating_add(options.timeline_offset_ms),
+                    format!("Beat {}", idx + 1),
+                    options.marker_color_hex.clone(),
+                    TimelineMarkerKind::Beat,
+                )
+            })
+            .collect();
+
+        let sequence = self.mutate_timeline(project_id, |sequence| {
+            if options.replace_existing_beats {
+                sequence.replace_markers_of_kind(TimelineMarkerKind::Beat, beat_markers)
+            } else {
+                for marker in beat_markers {
+                    sequence.add_marker(marker)?;
+                }
+                Ok(())
+            }
+        })?;
+        Ok((sequence, detected))
     }
 
     fn mutate_timeline<F>(

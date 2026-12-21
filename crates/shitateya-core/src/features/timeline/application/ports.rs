@@ -1,6 +1,6 @@
 use crate::features::timeline::domain::{
-    RenderedTimelineFrame, TimelineError, TimelineFrameSpec, TimelineRenderPlan, TimelineSequence,
-    VideoExportOutcome,
+    BeatDetectionOptions, DetectedBeats, RenderedTimelineFrame, TimelineError, TimelineFrameSpec,
+    TimelineRenderPlan, TimelineSequence, VideoExportOutcome,
 };
 
 pub trait TimelineRepositoryPort: Send + Sync {
@@ -17,4 +17,12 @@ pub trait TimelineFrameRendererPort: Send + Sync {
         &self,
         spec: &TimelineFrameSpec,
     ) -> Result<RenderedTimelineFrame, TimelineError>;
+}
+
+pub trait BeatDetectionPort: Send + Sync {
+    fn detect_beats(
+        &self,
+        audio_path: &str,
+        options: &BeatDetectionOptions,
+    ) -> Result<DetectedBeats, TimelineError>;
 }
