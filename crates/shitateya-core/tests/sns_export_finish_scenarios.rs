@@ -1118,7 +1118,8 @@ fn scenario_invalid_settings_and_failed_exports_leave_existing_files_untouched()
         assert!(err.to_string().contains("must be"), "reason: {err}");
     }
 
-    // 壊れた音の素材: 音の測定（または符号化）で失敗しても、既存のファイルと置き場は変わらない。
+    // 壊れた音の素材: 一時ファイルを置いた後に、音の測定（または符号化）で失敗する。
+    // それでも既存のファイルは変わらず、一時ファイルも残らない。
     let err = app
         .export_video_with_encoding(&project_id, &spec(&out, 320, 568, 30), &social())
         .expect_err("broken source must fail");
@@ -1134,4 +1135,72 @@ fn scenario_invalid_settings_and_failed_exports_leave_existing_files_untouched()
         before_names,
         "no partial or temporary files remain"
     );
+}
+
+/// 失敗: 書き出し先がフォルダ・読み取り専用のファイルなら、長い処理の前に理由付きで断る。
+/// シンボリックリンクはリンクを残したまま、リンク先の実体を置き換える。
+#[test]
+fn scenario_output_destination_is_checked_before_encoding() {
+    if !media_tools_available() {
+        return;
+    }
+    let ws = Workspace::new("destination");
+    let app = ShitateyaApp::new();
+    let tone = ws.path("tone.wav");
+    make_sine(&tone, 0.2, 12.0);
+    let project_id = loudness_project(&app, &ws, Some(&tone));
+
+    let folder = ws.path("folder.mp4");
+    fs::create_dir_all(&folder).unwrap();
+    let readonly = ws.path("readonly.mp4");
+    fs::write(&readonly, b"keep me").unwrap();
+    let mut perms = fs::metadata(&readonly).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&readonly, perms).unwrap();
+    let before_names = ws.file_names();
+
+    for (target, reason) in [
+        (folder.clone(), "フォルダ"),
+        (
+            PathBuf::from(format!("{}/", ws.path("slash").display())),
+            "ファイル名",
+        ),
+        (readonly.clone(), "読み取り専用"),
+    ] {
+        let err = app
+            .export_video_with_encoding(&project_id, &spec(&target, 320, 568, 30), &social())
+            .expect_err("unusable destination must be refused");
+        let message = err.to_string();
+        assert!(message.contains(reason), "reason in: {message}");
+        assert!(
+            message.contains(&*target.to_string_lossy()),
+            "path in: {message}"
+        );
+    }
+    assert_eq!(fs::read(&readonly).unwrap(), b"keep me");
+    assert!(folder.is_dir());
+    assert_eq!(ws.file_names(), before_names, "nothing is left behind");
+
+    #[cfg(unix)]
+    {
+        let real = ws.path("real.mp4");
+        fs::write(&real, b"old").unwrap();
+        let link = ws.path("link.mp4");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        app.export_video_with_encoding(&project_id, &spec(&link, 320, 568, 30), &draft())
+            .expect("export through a symlink");
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the link itself stays a link"
+        );
+        assert_eq!(probe_value(&real, "v:0", "codec_name"), "h264");
+    }
+
+    let mut perms = fs::metadata(&readonly).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    fs::set_permissions(&readonly, perms).unwrap();
 }
