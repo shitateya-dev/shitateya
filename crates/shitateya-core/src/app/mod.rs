@@ -52,9 +52,9 @@ use crate::features::timeline::application::flows::{
 };
 use crate::features::timeline::domain::{
     AdjustmentClip, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipColorAdjustment,
-    ClipPlacementMode, ClipTransform, DetectedBeats, DuckingRule, EffectSpec, KeyframeSpec,
-    RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue, TimelineClip,
-    TimelineError, TimelineMarker, TimelineSequence, TrackKind, TransitionSpec,
+    ClipFitMode, ClipPlacementMode, ClipTransform, DetectedBeats, DuckingRule, EffectSpec,
+    KeyframeSpec, RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue,
+    TimelineClip, TimelineError, TimelineMarker, TimelineSequence, TrackKind, TransitionSpec,
     VideoEncodingSettings, VideoExportOutcome, VideoExportSpec,
 };
 
@@ -918,6 +918,34 @@ impl ShitateyaApp {
             fade_out_ms,
         )?;
         self.record_sync(project_id, seq.revision, source, "Clip audio mix updated")?;
+        Ok(seq)
+    }
+
+    pub fn set_clip_fit_mode(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        fit_mode: Option<ClipFitMode>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self
+            .timeline_flows()
+            .set_clip_fit_mode(project_id, clip_id, fit_mode)?;
+        self.record_sync(project_id, seq.revision, source, "Clip fit mode updated")?;
+        Ok(seq)
+    }
+
+    pub fn set_track_default_fit_mode(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        fit_mode: Option<ClipFitMode>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self
+            .timeline_flows()
+            .set_track_default_fit_mode(project_id, track_id, fit_mode)?;
+        self.record_sync(project_id, seq.revision, source, "Track fit mode updated")?;
         Ok(seq)
     }
 

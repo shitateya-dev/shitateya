@@ -37,7 +37,7 @@ use shitateya_core::features::timeline::application::flows::TrackStatePatch;
 use shitateya_core::features::timeline::domain::export_encoding::MAX_CRF;
 use shitateya_core::features::timeline::domain::{
     AdjustmentClip, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipColorAdjustment,
-    ClipPlacementMode, ClipTransform, DuckingRule, EasingKind, EffectKind, EffectSpec,
+    ClipFitMode, ClipPlacementMode, ClipTransform, DuckingRule, EasingKind, EffectKind, EffectSpec,
     EncoderSpeed, ExportQuality, FrameRateMode, KeyframeProperty, KeyframeSpec, LoudnessPreset,
     SpeedKeyframe, SpeedRampSegment, SpeedRampSpec, StyledTransitionSpec, SubtitleAnimation,
     SubtitleCue, SubtitlePosition, SubtitleStyle, TimelineClip, TimelineMarker, TimelineMarkerKind,
@@ -298,6 +298,7 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
             "add_timeline_marker" => self.tool_add_timeline_marker(project_path, args),
             "remove_timeline_marker" => self.tool_remove_timeline_marker(project_path, args),
             "snap_to_nearest_marker" => self.tool_snap_to_nearest_marker(project_path, args),
+            "set_clip_fit_mode" => self.tool_set_clip_fit_mode(project_path, args),
             "detect_audio_beats_to_markers" => {
                 self.tool_detect_audio_beats_to_markers(project_path, args)
             }
@@ -847,15 +848,26 @@ impl ShitateyaMcpExecutor<'_> {
     ) -> Result<Value, AgentBridgeError> {
         let project_id = self.ensure_loaded(project_path)?;
         let track_id = required_str(args, "track_id")?;
+        let default_fit_mode = optional_fit_choice(args, "default_fit_mode")?;
         let patch = TrackStatePatch {
             muted: optional_bool(args, "muted"),
             solo: optional_bool(args, "solo"),
             visible: optional_bool(args, "visible"),
             volume_db: optional_f64(args, "volume_db"),
         };
-        self.app
-            .set_track_state(&project_id, track_id, patch, &self.source)
-            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let changes_state = ["muted", "solo", "visible", "volume_db"]
+            .iter()
+            .any(|key| args.contains_key(*key));
+        if changes_state || default_fit_mode.is_none() {
+            self.app
+                .set_track_state(&project_id, track_id, patch, &self.source)
+                .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        }
+        if let Some(fit_mode) = default_fit_mode {
+            self.app
+                .set_track_default_fit_mode(&project_id, track_id, fit_mode, &self.source)
+                .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        }
         let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
         Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
     }
@@ -903,6 +915,7 @@ impl ShitateyaMcpExecutor<'_> {
             fade_in_ms: optional_u32(clip_map, "fade_in_ms").unwrap_or(0),
             fade_out_ms: optional_u32(clip_map, "fade_out_ms").unwrap_or(0),
             muted: optional_bool(clip_map, "muted").unwrap_or(false),
+            fit_mode: optional_fit_choice(clip_map, "fit_mode")?.flatten(),
         };
 
         self.app
@@ -2303,6 +2316,42 @@ impl ShitateyaMcpExecutor<'_> {
         }
         Ok(resp)
     }
+}
+
+impl ShitateyaMcpExecutor<'_> {
+    /// Chooses cover / contain / auto (= defer to the track and automatic rules) for one clip.
+    fn tool_set_clip_fit_mode(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let clip_id = required_str(args, "clip_id")?;
+        let fit_mode = optional_fit_choice(args, "fit_mode")?.ok_or_else(|| {
+            AgentBridgeError::InvalidRequest(
+                "Missing required string argument 'fit_mode' (cover, contain, auto)".to_string(),
+            )
+        })?;
+        self.app
+            .set_clip_fit_mode(&project_id, clip_id, fit_mode, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+}
+
+/// Reads an optional fit choice: absent → `None`, `"auto"` → `Some(None)`,
+/// `"cover"`/`"contain"` → `Some(Some(mode))`; anything else is rejected before any edit.
+fn optional_fit_choice(
+    args: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<Option<ClipFitMode>>, AgentBridgeError> {
+    optional_str(args, key)
+        .map(|raw| {
+            ClipFitMode::parse_choice(raw)
+                .map_err(|err| AgentBridgeError::InvalidRequest(format!("{key}: {err}")))
+        })
+        .transpose()
 }
 
 /// Stateful MCP JSON-RPC 2.0 session keeping Undo/Redo history across calls.

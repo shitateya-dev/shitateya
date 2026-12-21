@@ -530,6 +530,7 @@ fn walking_skeleton_end_to_end_photo_timeline_and_agent_sync() {
             fade_in_ms: 0,
             fade_out_ms: 0,
             muted: false,
+            fit_mode: None,
         },
         ClipPlacementMode::Append,
         "agent:mcp",
