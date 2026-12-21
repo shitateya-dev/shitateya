@@ -72,6 +72,7 @@ import {
   resolveProjectHslMixer,
   resolveProjectLensPerspective,
   resolveProjectLevels,
+  resolveProjectLiquifyMap,
   resolveProjectMagicWand,
   resolveProjectMagicWandPreviewSample,
   type SpotHealingPatchRecord,
@@ -600,6 +601,10 @@ export function PhotoViewport({
     () => resolveProjectMagicWand(proState, projectId),
     [proState, projectId],
   );
+  const activeLayerLiquify = useMemo(
+    () => resolveProjectLiquifyMap(proState, projectId),
+    [proState, projectId],
+  );
   const activeColorMatchWipe = useMemo(
     () => resolveProjectColorMatchWipe(proState, projectId),
     [proState, projectId],
@@ -986,6 +991,7 @@ export function PhotoViewport({
       hslMixer: activeHslMixer,
       magicWand: activeMagicWand,
       layerStyles: proState.layerStyles,
+      layerLiquify: activeLayerLiquify,
       colorMatchWipe: activeColorMatchWipe,
       lensPerspective: activeLensPerspective,
       cropStraighten: activeCropStraighten,
@@ -1016,6 +1022,7 @@ export function PhotoViewport({
         hslMixer: null,
         magicWand: null,
         layerStyles: null,
+        layerLiquify: null,
         colorMatchWipe: null,
         lensPerspective: null,
         cropStraighten: null,
@@ -1039,6 +1046,7 @@ export function PhotoViewport({
     activeHslMixer,
     activeMagicWand,
     proState.layerStyles,
+    activeLayerLiquify,
     activeColorMatchWipe,
     activeLensPerspective,
     activeCropStraighten,

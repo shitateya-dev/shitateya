@@ -256,6 +256,7 @@ describe("Issue #193: Photo 画面のインスペクタ埋没・重複整理・�
       levelsHsl: "photo-inspector-levels-hsl-section",
       layerStyles: "photo-inspector-layer-styles-section",
       magicWand: "photo-inspector-magic-wand-section",
+      liquify: "photo-inspector-liquify-section",
       filters: "photo-inspector-filters-section",
       transform: "photo-inspector-transform-section",
       cropStraighten: "photo-inspector-crop-straighten-section",
@@ -276,12 +277,12 @@ describe("Issue #193: Photo 画面のインスペクタ埋没・重複整理・�
       assertSectionVisibility(switchedHtml, sectionTestId, true);
     }
 
-    // 全展開モードでは 13 セクションすべてが可視・展開される
+    // 全展開モードでは 14 セクションすべてが可視・展開される
     const allOpenHtml = renderToStaticMarkup(
       createElement(PhotoInspector, { studio, initialOpenSection: "all" }),
     );
     expect(allOpenHtml).toContain('data-all-sections-open="true"');
-    expect(countVisibleSections(allOpenHtml)).toBe(13);
+    expect(countVisibleSections(allOpenHtml)).toBe(14);
   });
 
   it("シナリオ 2: 重複していた「クロップ」セクションと上部バーの「安全枠」トグルが整理され、切り抜きと構図・安全枠がそれぞれ 1 導線へ統一される", async () => {

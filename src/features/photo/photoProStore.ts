@@ -91,6 +91,20 @@ import {
   resetLensPerspectiveConfig,
 } from "./lensPerspectiveEngine";
 import {
+  appendLiquifyStroke as appendLiquifyStrokeToConfig,
+  applyLiquifyPreset as applyLiquifyPresetToConfig,
+  cloneLiquifyConfig,
+  createDefaultLiquifyConfig,
+  hasActiveLiquify,
+  type LiquifyConfig,
+  type LiquifyPresetId,
+  type LiquifyStroke,
+  normalizeLiquifyConfig,
+  resetLiquifyConfig,
+  toggleLiquifyEnabled,
+  undoLastLiquifyStroke as undoLastLiquifyStrokeInConfig,
+} from "./liquifyWarpEngine";
+import {
   applyMagicWandPreset as applyMagicWandPresetToConfig,
   cloneMagicWandConfig,
   createDefaultMagicWandConfig,
@@ -304,6 +318,8 @@ export interface PhotoProState {
   layerEffects: Record<string, LayerEffectEntryDto[]>;
   layerStyles: Record<string, LayerStyleConfig>;
   copiedLayerStyle: LayerStyleConfig | null;
+  layerLiquify: Record<string, LiquifyConfig>;
+  layerLiquifyByProject: Record<string, Record<string, LiquifyConfig>>;
   layerTextSpecs: Record<string, TextLayerSpecDto_Serialize>;
   layerShapeSpecs: Record<string, ShapeLayerSpecDto_Serialize>;
   removedLayerIds: Record<string, true>;
@@ -323,6 +339,7 @@ const PHOTO_LENS_PERSPECTIVE_STORAGE_KEY = "shitateya.photo.lensPerspective.v1";
 const PHOTO_MAGIC_WAND_STORAGE_KEY = "shitateya.photo.magicWand.v1";
 const PHOTO_COLOR_MATCH_WIPE_STORAGE_KEY = "shitateya.photo.colorMatchWipe.v1";
 const PHOTO_LEVELS_HSL_STORAGE_KEY = "shitateya.photo.levelsHsl.v1";
+const PHOTO_LIQUIFY_STORAGE_KEY = "shitateya.photo.liquify.v1";
 
 const VALID_CROP_ASPECT_PRESETS = new Set<CropAspectPresetId>(
   CROP_ASPECT_PRESETS.map((preset) => preset.id),
@@ -501,6 +518,76 @@ function clearPersistedPhotoLayerStylesState(): void {
   if (!storage) return;
   try {
     storage.removeItem(PHOTO_LAYER_STYLES_STORAGE_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
+interface PersistedPhotoLiquifyPayload {
+  layerLiquify?: Record<string, unknown>;
+  layerLiquifyByProject?: Record<string, Record<string, unknown>>;
+}
+
+function readPersistedPhotoLiquifyState(): {
+  layerLiquify: Record<string, LiquifyConfig>;
+  layerLiquifyByProject: Record<string, Record<string, LiquifyConfig>>;
+} {
+  const storage = resolveLutStorage();
+  if (!storage) {
+    return { layerLiquify: {}, layerLiquifyByProject: {} };
+  }
+  try {
+    const raw = storage.getItem(PHOTO_LIQUIFY_STORAGE_KEY);
+    if (!raw) {
+      return { layerLiquify: {}, layerLiquifyByProject: {} };
+    }
+    const parsed = JSON.parse(raw) as PersistedPhotoLiquifyPayload;
+    const layerLiquify: Record<string, LiquifyConfig> = {};
+    if (parsed?.layerLiquify && typeof parsed.layerLiquify === "object") {
+      for (const [layerId, entry] of Object.entries(parsed.layerLiquify)) {
+        if (layerId) {
+          layerLiquify[layerId] = normalizeLiquifyConfig(entry);
+        }
+      }
+    }
+    const layerLiquifyByProject: Record<string, Record<string, LiquifyConfig>> = {};
+    if (parsed?.layerLiquifyByProject && typeof parsed.layerLiquifyByProject === "object") {
+      for (const [projectId, layerMap] of Object.entries(parsed.layerLiquifyByProject)) {
+        if (!projectId || !layerMap || typeof layerMap !== "object") continue;
+        const normalizedMap: Record<string, LiquifyConfig> = {};
+        for (const [layerId, entry] of Object.entries(layerMap)) {
+          if (layerId) {
+            normalizedMap[layerId] = normalizeLiquifyConfig(entry);
+          }
+        }
+        layerLiquifyByProject[projectId] = normalizedMap;
+      }
+    }
+    return { layerLiquify, layerLiquifyByProject };
+  } catch {
+    return { layerLiquify: {}, layerLiquifyByProject: {} };
+  }
+}
+
+function writePersistedPhotoLiquifyState(current: PhotoProState): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    const payload = {
+      layerLiquify: current.layerLiquify,
+      layerLiquifyByProject: current.layerLiquifyByProject,
+    };
+    storage.setItem(PHOTO_LIQUIFY_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota / private mode failures
+  }
+}
+
+function clearPersistedPhotoLiquifyState(): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(PHOTO_LIQUIFY_STORAGE_KEY);
   } catch {
     // Ignore storage removal errors
   }
@@ -1089,6 +1176,12 @@ function createInitialState(hydrateStorage = true): PhotoProState {
         layerStyles: {},
         copiedLayerStyle: null,
       };
+  const persistedLiquify = hydrateStorage
+    ? readPersistedPhotoLiquifyState()
+    : {
+        layerLiquify: {},
+        layerLiquifyByProject: {},
+      };
   const persistedCropStraighten = hydrateStorage
     ? readPersistedPhotoCropStraightenState()
     : {
@@ -1164,6 +1257,8 @@ function createInitialState(hydrateStorage = true): PhotoProState {
     layerEffects: {},
     layerStyles: persistedLayerStyles.layerStyles,
     copiedLayerStyle: persistedLayerStyles.copiedLayerStyle,
+    layerLiquify: persistedLiquify.layerLiquify,
+    layerLiquifyByProject: persistedLiquify.layerLiquifyByProject,
     layerTextSpecs: {},
     layerShapeSpecs: {},
     removedLayerIds: {},
@@ -1935,6 +2030,93 @@ export function countEnabledStylesForLayer(
   if (!layerId) return 0;
   const config = proState.layerStyles[layerId];
   return config ? countEnabledLayerStyles(config) : 0;
+}
+
+export function resolveLayerLiquify(
+  proState: PhotoProState,
+  layerId?: string | null,
+  projectId?: string | null,
+): LiquifyConfig {
+  if (projectId && layerId && proState.layerLiquifyByProject[projectId]?.[layerId]) {
+    return proState.layerLiquifyByProject[projectId][layerId];
+  }
+  if (layerId && proState.layerLiquify[layerId]) {
+    return proState.layerLiquify[layerId];
+  }
+  return createDefaultLiquifyConfig();
+}
+
+export function resolveProjectLiquifyMap(
+  proState: PhotoProState,
+  projectId?: string | null,
+): Readonly<Record<string, LiquifyConfig>> {
+  if (projectId && proState.layerLiquifyByProject[projectId]) {
+    return {
+      ...proState.layerLiquify,
+      ...proState.layerLiquifyByProject[projectId],
+    };
+  }
+  return proState.layerLiquify;
+}
+
+export function hasActiveLiquifyForLayer(
+  proState: PhotoProState,
+  layerId?: string | null,
+  projectId?: string | null,
+): boolean {
+  if (!layerId) return false;
+  return hasActiveLiquify(resolveLayerLiquify(proState, layerId, projectId));
+}
+
+function updateLayerLiquifyConfig(
+  layerId: string,
+  projectId: string | null | undefined,
+  updater: (current: LiquifyConfig) => LiquifyConfig,
+): LiquifyConfig {
+  let nextConfig: LiquifyConfig = createDefaultLiquifyConfig();
+  setState((prev) => {
+    if (projectId) {
+      const projectMap = prev.layerLiquifyByProject[projectId] ?? {};
+      const current = projectMap[layerId] ?? createDefaultLiquifyConfig();
+      nextConfig = normalizeLiquifyConfig(updater(current));
+      return {
+        ...prev,
+        layerLiquifyByProject: {
+          ...prev.layerLiquifyByProject,
+          [projectId]: {
+            ...projectMap,
+            [layerId]: nextConfig,
+          },
+        },
+      };
+    }
+    const syncedProjectId = retouchSyncContext.projectId;
+    const current =
+      (syncedProjectId && prev.layerLiquifyByProject[syncedProjectId]?.[layerId]) ||
+      prev.layerLiquify[layerId] ||
+      createDefaultLiquifyConfig();
+    nextConfig = normalizeLiquifyConfig(updater(current));
+    return {
+      ...prev,
+      layerLiquify: {
+        ...prev.layerLiquify,
+        [layerId]: nextConfig,
+      },
+      ...(syncedProjectId
+        ? {
+            layerLiquifyByProject: {
+              ...prev.layerLiquifyByProject,
+              [syncedProjectId]: {
+                ...(prev.layerLiquifyByProject[syncedProjectId] ?? {}),
+                [layerId]: nextConfig,
+              },
+            },
+          }
+        : {}),
+    };
+  });
+  writePersistedPhotoLiquifyState(state);
+  return cloneLiquifyConfig(nextConfig);
 }
 
 export function resolveEffectiveProject(
@@ -3218,6 +3400,86 @@ export const photoProActions = {
       copiedLayerStyle: persisted.copiedLayerStyle,
     }));
   },
+  getLayerLiquify(layerId: string, projectId?: string | null): LiquifyConfig {
+    return cloneLiquifyConfig(resolveLayerLiquify(state, layerId, projectId));
+  },
+  setLayerLiquify(
+    layerId: string,
+    config: LiquifyConfig,
+    projectId?: string | null,
+  ): LiquifyConfig {
+    return updateLayerLiquifyConfig(layerId, projectId, () => cloneLiquifyConfig(config));
+  },
+  appendLayerLiquifyStroke(
+    layerId: string,
+    stroke: Omit<LiquifyStroke, "id"> & { id?: string },
+    projectId?: string | null,
+  ): LiquifyConfig {
+    return updateLayerLiquifyConfig(layerId, projectId, (current) =>
+      appendLiquifyStrokeToConfig(current, stroke),
+    );
+  },
+  undoLayerLiquifyStroke(layerId: string, projectId?: string | null): LiquifyConfig {
+    return updateLayerLiquifyConfig(layerId, projectId, (current) =>
+      undoLastLiquifyStrokeInConfig(current),
+    );
+  },
+  applyLayerLiquifyPreset(
+    layerId: string,
+    presetId: LiquifyPresetId,
+    projectId?: string | null,
+  ): LiquifyConfig {
+    return updateLayerLiquifyConfig(layerId, projectId, (current) =>
+      applyLiquifyPresetToConfig(presetId, current),
+    );
+  },
+  toggleLayerLiquifyBypass(layerId: string, projectId?: string | null): LiquifyConfig {
+    return updateLayerLiquifyConfig(layerId, projectId, (current) => toggleLiquifyEnabled(current));
+  },
+  resetLayerLiquify(layerId: string, projectId?: string | null): LiquifyConfig {
+    setState((prev) => {
+      if (projectId) {
+        const projectMap = prev.layerLiquifyByProject[projectId];
+        if (!projectMap || !(layerId in projectMap)) return prev;
+        const nextProjectMap = { ...projectMap };
+        delete nextProjectMap[layerId];
+        return {
+          ...prev,
+          layerLiquifyByProject: {
+            ...prev.layerLiquifyByProject,
+            [projectId]: nextProjectMap,
+          },
+        };
+      }
+      const nextUnscoped = { ...prev.layerLiquify };
+      delete nextUnscoped[layerId];
+      const syncedProjectId = retouchSyncContext.projectId;
+      let nextByProject = prev.layerLiquifyByProject;
+      if (syncedProjectId && prev.layerLiquifyByProject[syncedProjectId]?.[layerId]) {
+        const nextProjectMap = { ...prev.layerLiquifyByProject[syncedProjectId] };
+        delete nextProjectMap[layerId];
+        nextByProject = {
+          ...prev.layerLiquifyByProject,
+          [syncedProjectId]: nextProjectMap,
+        };
+      }
+      return {
+        ...prev,
+        layerLiquify: nextUnscoped,
+        layerLiquifyByProject: nextByProject,
+      };
+    });
+    writePersistedPhotoLiquifyState(state);
+    return resetLiquifyConfig();
+  },
+  hydrateLiquifyFromStorage(): void {
+    const persisted = readPersistedPhotoLiquifyState();
+    setState((prev) => ({
+      ...prev,
+      layerLiquify: persisted.layerLiquify,
+      layerLiquifyByProject: persisted.layerLiquifyByProject,
+    }));
+  },
   attachLayerMeta(layerId: string, attachment: PendingLayerAttachment): void {
     setState((prev) => ({
       ...prev,
@@ -3307,6 +3569,7 @@ export const photoProActions = {
       clearPersistedPhotoMagicWandState();
       clearPersistedPhotoColorMatchWipeState();
       clearPersistedPhotoLevelsHslState();
+      clearPersistedPhotoLiquifyState();
     }
     retouchSyncContext = { ...DEFAULT_RETOUCH_SYNC_CONTEXT };
     retouchIpcBridge = null;
