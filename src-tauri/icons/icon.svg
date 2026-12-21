@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Shitateya アプリケーションアイコン">
+  <title>Shitateya</title>
+  <defs>
+    <linearGradient id="tileBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#252830" />
+      <stop offset="100%" stop-color="#141518" />
+    </linearGradient>
+    <linearGradient id="rearLayer" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#383f4d" />
+      <stop offset="100%" stop-color="#252933" />
+    </linearGradient>
+    <linearGradient id="needleMetal" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="50%" stop-color="#e4e8f0" />
+      <stop offset="100%" stop-color="#b4bece" />
+    </linearGradient>
+    <linearGradient id="threadBlue" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#6ba4ff" />
+      <stop offset="55%" stop-color="#4b8df8" />
+      <stop offset="100%" stop-color="#3877de" />
+    </linearGradient>
+    <!-- 針穴から外へ抜ける糸の前面セグメントのみを切り出すクリップ -->
+    <clipPath id="threadEyeOver">
+      <rect x="356" y="100" width="134" height="110" />
+    </clipPath>
+    <!-- 連続した1本の糸パス（完全な曲率連続性） -->
+    <path
+      id="threadPath"
+      d="M 378 134 C 446 168, 458 274, 398 346 C 350 404, 266 412, 212 372"
+    />
+  </defs>
+
+  <!-- ベースタイル（ニュートラルダークグレー） -->
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#tileBg)" stroke="#343841" stroke-width="6" />
+
+  <!-- 下層レイヤー（オフセット配置された写真・ベースレイヤー） -->
+  <rect x="92" y="176" width="224" height="224" rx="22" fill="url(#rearLayer)" stroke="#555f73" stroke-width="10" />
+
+  <!-- 糸（背面側：裁ちフレームの後ろをくぐる） -->
+  <use
+    href="#threadPath"
+    fill="none"
+    stroke="url(#threadBlue)"
+    stroke-width="22"
+    stroke-linecap="round"
+  />
+
+  <!-- 上層レイヤー内面（半透明キャンバス領域） -->
+  <rect x="176" y="112" width="220" height="220" fill="#1a1d24" fill-opacity="0.90" />
+
+  <!-- 裁ちフレーム（水平・垂直が寸分違わず交差するクロップ枠） -->
+  <path
+    d="M 142 112 H 396 V 366 M 176 78 V 332 H 430"
+    fill="none"
+    stroke="#e1e5ed"
+    stroke-width="18"
+    stroke-linecap="round"
+    stroke-linejoin="miter"
+  />
+
+  <!-- 針の背面ノックアウト（フレームとの交差を明瞭に分離） -->
+  <path
+    d="M 409 103 C 421 115, 417 134, 400 151 L 360 190 L 122 390 L 322 152 L 361 112 C 378 95, 397 91, 409 103 Z"
+    fill="#141518"
+    stroke="#141518"
+    stroke-width="18"
+    stroke-linejoin="round"
+  />
+
+  <!-- 仕立て針（頭から針先へ滑らかに細まる幾何学フォルム） -->
+  <path
+    d="M 406 106 C 416 116, 412 133, 397 148 L 356 186 L 124 388 L 326 156 L 364 115 C 379 100, 396 96, 406 106 Z"
+    fill="url(#needleMetal)"
+  />
+
+  <!-- 針穴（アイレット） -->
+  <ellipse
+    cx="379"
+    cy="133"
+    rx="20"
+    ry="7.5"
+    transform="rotate(-45 379 133)"
+    fill="#141518"
+  />
+
+  <!-- 糸（針穴から手前へ通る同一パスの連続セグメント） -->
+  <use
+    href="#threadPath"
+    clip-path="url(#threadEyeOver)"
+    fill="none"
+    stroke="url(#threadBlue)"
+    stroke-width="22"
+    stroke-linecap="round"
+  />
+</svg>

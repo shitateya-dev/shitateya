@@ -1,0 +1,59 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Shitateya",
+  "version": "0.0.1",
+  "identifier": "dev.shitateya.app",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Shitateya",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1024,
+        "minHeight": 680,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "Graphics",
+    "shortDescription": "Non-destructive photo, composite, and timeline video editor with AI MCP/CLI sync",
+    "longDescription": "Shitateya combines non-destructive layered image/PSD editing, multi-track video and audio timeline editing with ducking and alternate mixes, and headless MCP/CLI live sync for AI agents.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/64x64.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    },
+    "linux": {
+      "deb": {
+        "depends": [
+          "ffmpeg",
+          "libwebkit2gtk-4.1-0",
+          "libgtk-3-0t64 | libgtk-3-0",
+          "libssl3t64 | libssl3",
+          "libasound2t64 | libasound2"
+        ],
+        "section": "graphics",
+        "priority": "optional"
+      }
+    }
+  }
+}

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.shitateya.app</id>
+  <name>Shitateya</name>
+  <summary>Non-destructive photo, composite, and timeline video editor with AI MCP/CLI sync</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      Shitateya combines non-destructive layered photo/PSD editing, multi-track video
+      and audio timeline editing with ducking and alternate mixes, and headless MCP/CLI
+      live sync for AI agents.
+    </p>
+  </description>
+  <launchable type="desktop-id">Shitateya.desktop</launchable>
+  <url type="homepage">https://github.com/shitateya-dev/shitateya</url>
+  <url type="bugtracker">https://github.com/shitateya-dev/shitateya/issues</url>
+  <provides>
+    <binary>shitateya</binary>
+  </provides>
+  <categories>
+    <category>Graphics</category>
+    <category>AudioVideo</category>
+    <category>AudioVideoEditing</category>
+  </categories>
+</component>
