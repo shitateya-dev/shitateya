@@ -1,20 +1,32 @@
 import { ChevronDown, ChevronRight, Crop, RotateCcw } from "lucide-react";
 import { useState } from "react";
-import { PrecisionSlider } from "../../app/PrecisionSlider";
 import { ZERO_COLOR_ADJUSTMENT } from "../../app/studioTypes";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { ColorAdjustmentDto } from "../../generated/bindings";
+import {
+  COLOR_GRADE_PRESETS,
+  type ColorGradePresetId,
+  detectActiveColorPreset,
+  resolveColorPresetAdjustment,
+} from "./colorPresets";
+import { InspectorSlider } from "./InspectorSlider";
 
 export interface PhotoInspectorProps {
   studio: StudioStateController;
+  onPresetApplied?: (presetId: ColorGradePresetId, adjustment: ColorAdjustmentDto) => void;
 }
 
-export function PhotoInspector({ studio }: PhotoInspectorProps) {
+type CropFieldKey = "x" | "y" | "width" | "height";
+
+export function PhotoInspector({ studio, onPresetApplied }: PhotoInspectorProps) {
   const [gradeOpen, setGradeOpen] = useState(true);
   const [cropOpen, setCropOpen] = useState(true);
+  const [editingCropField, setEditingCropField] = useState<CropFieldKey | null>(null);
+  const [cropDraftText, setCropDraftText] = useState("");
 
   const project = studio.project;
   const adj = project?.masterAdjustment ?? ZERO_COLOR_ADJUSTMENT;
+  const activePresetId = detectActiveColorPreset(adj);
 
   const updateField = (key: keyof ColorAdjustmentDto, value: number) => {
     void studio.applyMasterAdjustment({
@@ -23,21 +35,60 @@ export function PhotoInspector({ studio }: PhotoInspectorProps) {
     });
   };
 
+  const applyPreset = (presetId: ColorGradePresetId) => {
+    const nextAdjustment = resolveColorPresetAdjustment(presetId);
+    void studio.applyMasterAdjustment(nextAdjustment);
+    onPresetApplied?.(presetId, nextAdjustment);
+  };
+
+  const canvasW = project?.canvas.width ?? 1920;
+  const canvasH = project?.canvas.height ?? 1080;
   const cropX = project?.crop?.x ?? 0;
   const cropY = project?.crop?.y ?? 0;
-  const cropW = project?.crop?.width ?? project?.canvas.width ?? 1920;
-  const cropH = project?.crop?.height ?? project?.canvas.height ?? 1080;
+  const cropW = project?.crop?.width ?? canvasW;
+  const cropH = project?.crop?.height ?? canvasH;
 
-  const updateCropField = (field: "x" | "y" | "width" | "height", nextVal: number) => {
+  const updateCropField = (field: CropFieldKey, nextVal: number) => {
     if (!project) return;
-    const safe = Math.max(field === "width" || field === "height" ? 16 : 0, Math.round(nextVal));
+    const minVal = field === "width" || field === "height" ? 16 : 0;
+    const safe = Math.max(minVal, Math.round(nextVal));
+    const nextW = field === "width" ? Math.min(project.canvas.width, safe) : cropW;
+    const nextH = field === "height" ? Math.min(project.canvas.height, safe) : cropH;
+    const nextX =
+      field === "x"
+        ? Math.min(Math.max(0, project.canvas.width - nextW), safe)
+        : Math.min(Math.max(0, project.canvas.width - nextW), cropX);
+    const nextY =
+      field === "y"
+        ? Math.min(Math.max(0, project.canvas.height - nextH), safe)
+        : Math.min(Math.max(0, project.canvas.height - nextH), cropY);
+
     void studio.applyCrop({
-      x: field === "x" ? safe : cropX,
-      y: field === "y" ? safe : cropY,
-      width: field === "width" ? Math.min(project.canvas.width, safe) : cropW,
-      height: field === "height" ? Math.min(project.canvas.height, safe) : cropH,
+      x: nextX,
+      y: nextY,
+      width: nextW,
+      height: nextH,
       rotationDeg: project.crop?.rotationDeg ?? 0,
     });
+  };
+
+  const commitCropDraft = (field: CropFieldKey) => {
+    setEditingCropField(null);
+    const parsed = Number.parseInt(cropDraftText.trim(), 10);
+    if (!Number.isNaN(parsed)) {
+      updateCropField(field, parsed);
+    }
+  };
+
+  const resetCropField = (field: CropFieldKey) => {
+    setEditingCropField(null);
+    if (field === "x" || field === "y") {
+      updateCropField(field, 0);
+    } else if (field === "width") {
+      updateCropField(field, canvasW);
+    } else {
+      updateCropField(field, canvasH);
+    }
   };
 
   return (
@@ -63,18 +114,50 @@ export function PhotoInspector({ studio }: PhotoInspectorProps) {
 
           <button
             type="button"
-            onClick={() => void studio.applyMasterAdjustment({ ...ZERO_COLOR_ADJUSTMENT })}
+            onClick={() => applyPreset("reset")}
             title="色調補正をすべてリセット"
             className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <RotateCcw className="h-2.5 w-2.5" />
-            <span>リセット</span>
+            <span>初期化</span>
           </button>
         </div>
 
         {gradeOpen && (
           <div className="space-y-1 px-2.5 py-2">
-            <PrecisionSlider
+            {/* One-Click Color Preset Bar */}
+            <div className="mb-2 border-b border-[var(--border-subtle)] pb-2">
+              <div className="mb-1 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+                <span>色調プリセット</span>
+                {activePresetId === null && <span>カスタム</span>}
+              </div>
+              <fieldset
+                aria-label="ワンクリック色調プリセット"
+                className="m-0 flex flex-wrap gap-1 border-0 p-0"
+              >
+                {COLOR_GRADE_PRESETS.map((preset) => {
+                  const isActive = activePresetId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      aria-pressed={isActive}
+                      title={preset.description}
+                      onClick={() => applyPreset(preset.id)}
+                      className={`rounded-[2px] border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                        isActive
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </fieldset>
+            </div>
+
+            <InspectorSlider
               label="露出 (EV)"
               value={adj.exposure ?? 0}
               min={-3}
@@ -84,7 +167,7 @@ export function PhotoInspector({ studio }: PhotoInspectorProps) {
               precision={2}
               onChange={(v) => updateField("exposure", v)}
             />
-            <PrecisionSlider
+            <InspectorSlider
               label="コントラスト"
               value={adj.contrast ?? 0}
               min={-1}
@@ -94,7 +177,7 @@ export function PhotoInspector({ studio }: PhotoInspectorProps) {
               precision={2}
               onChange={(v) => updateField("contrast", v)}
             />
-            <PrecisionSlider
+            <InspectorSlider
               label="ハイライト"
               value={adj.highlights ?? 0}
               min={-1}
@@ -104,7 +187,7 @@ export function PhotoInspector({ studio }: PhotoInspectorProps) {
               precision={2}
               onChange={(v) => updateField("highlights", v)}
             />
-            <PrecisionSlider
+            <InspectorSlider
               label="シャドウ"
               value={adj.shadows ?? 0}
               min={-1}
@@ -114,7 +197,7 @@ export function PhotoInspector({ studio }: PhotoInspectorProps) {
               precision={2}
               onChange={(v) => updateField("shadows", v)}
             />
-            <PrecisionSlider
+            <InspectorSlider
               label="彩度"
               value={adj.saturation ?? 0}
               min={-1}
@@ -124,7 +207,7 @@ export function PhotoInspector({ studio }: PhotoInspectorProps) {
               precision={2}
               onChange={(v) => updateField("saturation", v)}
             />
-            <PrecisionSlider
+            <InspectorSlider
               label="色温度"
               value={adj.temperature ?? 0}
               min={-1}
@@ -134,7 +217,7 @@ export function PhotoInspector({ studio }: PhotoInspectorProps) {
               precision={2}
               onChange={(v) => updateField("temperature", v)}
             />
-            <PrecisionSlider
+            <InspectorSlider
               label="ティント"
               value={adj.tint ?? 0}
               min={-1}
@@ -144,7 +227,7 @@ export function PhotoInspector({ studio }: PhotoInspectorProps) {
               precision={2}
               onChange={(v) => updateField("tint", v)}
             />
-            <PrecisionSlider
+            <InspectorSlider
               label="シャープ"
               value={adj.sharpness ?? 0}
               min={0}
@@ -153,7 +236,7 @@ export function PhotoInspector({ studio }: PhotoInspectorProps) {
               precision={2}
               onChange={(v) => updateField("sharpness", v)}
             />
-            <PrecisionSlider
+            <InspectorSlider
               label="ビネット"
               value={adj.vignette ?? 0}
               min={0}
@@ -185,7 +268,11 @@ export function PhotoInspector({ studio }: PhotoInspectorProps) {
           <button
             type="button"
             onClick={() => studio.setActiveTool("crop")}
-            className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className={`flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] ${
+              studio.activeTool === "crop"
+                ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
           >
             <Crop className="h-2.5 w-2.5" />
             <span>枠編集</span>
@@ -202,23 +289,49 @@ export function PhotoInspector({ studio }: PhotoInspectorProps) {
                   { key: "width", label: "W", value: cropW },
                   { key: "height", label: "H", value: cropH },
                 ] as const
-              ).map((item) => (
-                <label
-                  key={item.key}
-                  className="flex items-center justify-between rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px]"
-                >
-                  <span className="text-[var(--text-muted)]">{item.label}</span>
-                  <input
-                    type="number"
-                    value={item.value}
-                    aria-label={`クロップ ${item.label}`}
-                    onChange={(e) =>
-                      updateCropField(item.key, Number.parseInt(e.target.value, 10) || 0)
-                    }
-                    className="w-16 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none"
-                  />
-                </label>
-              ))}
+              ).map((item) => {
+                const isEditing = editingCropField === item.key;
+                return (
+                  <label
+                    key={item.key}
+                    onDoubleClick={() => resetCropField(item.key)}
+                    title={`${item.label}（直接入力＋Enter で確定 / ダブルクリックで初期値）`}
+                    className={`flex items-center justify-between rounded-[2px] border px-1.5 py-0.5 text-[11px] ${
+                      isEditing
+                        ? "border-[var(--accent-focus)] bg-[var(--bg-canvas)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-surface)]"
+                    }`}
+                  >
+                    <span className="text-[var(--text-muted)]">{item.label}</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={isEditing ? cropDraftText : String(item.value)}
+                      aria-label={`クロップ ${item.label}`}
+                      onFocus={(e) => {
+                        setEditingCropField(item.key);
+                        setCropDraftText(String(item.value));
+                        e.currentTarget.select();
+                      }}
+                      onChange={(e) => setCropDraftText(e.target.value)}
+                      onBlur={() => commitCropDraft(item.key)}
+                      onKeyDown={(e) => {
+                        e.stopPropagation();
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          commitCropDraft(item.key);
+                          e.currentTarget.blur();
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          setEditingCropField(null);
+                          e.currentTarget.blur();
+                        }
+                      }}
+                      className="w-16 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none"
+                    />
+                  </label>
+                );
+              })}
             </div>
 
             {project?.crop && (

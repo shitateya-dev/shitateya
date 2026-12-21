@@ -1,5 +1,6 @@
-import { Check, Eye, Grid2x2, Plus, RotateCcw, Ruler } from "lucide-react";
+import { Check, Eye, Grid2x2, Plus, RotateCcw, Ruler, X } from "lucide-react";
 import type { StudioStateController } from "../../app/useStudioState";
+import { getActiveDraftCrop, setActiveDraftCrop } from "./cropGeometry";
 
 export interface PhotoOptionBarProps {
   studio: StudioStateController;
@@ -20,25 +21,28 @@ export function PhotoOptionBar({ studio }: PhotoOptionBarProps) {
     if (!project) return;
     const cw = project.canvas.width;
     const ch = project.canvas.height;
+    let nextCrop: { x: number; y: number; width: number; height: number; rotationDeg: number };
     if (!ratio) {
-      void studio.applyCrop({
+      nextCrop = {
         x: Math.round(cw * 0.08),
         y: Math.round(ch * 0.08),
         width: Math.round(cw * 0.84),
         height: Math.round(ch * 0.84),
         rotationDeg: 0,
-      });
-      return;
+      };
+    } else {
+      let w = cw;
+      let h = Math.round(cw / ratio);
+      if (h > ch) {
+        h = ch;
+        w = Math.round(ch * ratio);
+      }
+      const x = Math.round((cw - w) / 2);
+      const y = Math.round((ch - h) / 2);
+      nextCrop = { x, y, width: w, height: h, rotationDeg: 0 };
     }
-    let w = cw;
-    let h = Math.round(cw / ratio);
-    if (h > ch) {
-      h = ch;
-      w = Math.round(ch * ratio);
-    }
-    const x = Math.round((cw - w) / 2);
-    const y = Math.round((ch - h) / 2);
-    void studio.applyCrop({ x, y, width: w, height: h, rotationDeg: 0 });
+    setActiveDraftCrop(nextCrop);
+    void studio.applyCrop(nextCrop);
   };
 
   return (
@@ -77,7 +81,11 @@ export function PhotoOptionBar({ studio }: PhotoOptionBarProps) {
             <button
               type="button"
               onClick={() => {
-                if (project && !project.crop) {
+                const liveDraft = getActiveDraftCrop();
+                if (liveDraft) {
+                  void studio.applyCrop(liveDraft);
+                  setActiveDraftCrop(null);
+                } else if (project && !project.crop) {
                   applyRatioCrop(null);
                 }
                 studio.setActiveTool("select");
@@ -87,10 +95,24 @@ export function PhotoOptionBar({ studio }: PhotoOptionBarProps) {
               <Check className="h-3 w-3" />
               確定
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveDraftCrop(null);
+                studio.setActiveTool("select");
+              }}
+              className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] px-1.5 py-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-3 w-3" />
+              キャンセル
+            </button>
             {project?.crop && (
               <button
                 type="button"
-                onClick={() => void studio.applyCrop(null)}
+                onClick={() => {
+                  setActiveDraftCrop(null);
+                  void studio.applyCrop(null);
+                }}
                 className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] px-1.5 py-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 <RotateCcw className="h-3 w-3" />
@@ -149,12 +171,9 @@ export function PhotoOptionBar({ studio }: PhotoOptionBarProps) {
 
         <button
           type="button"
-          onMouseDown={() => studio.setCompareBefore(true)}
-          onMouseUp={() => studio.setCompareBefore(false)}
-          onMouseLeave={() => studio.setCompareBefore(false)}
           onClick={() => studio.setCompareBefore(!studio.compareBefore)}
           aria-pressed={studio.compareBefore}
-          title="補正前後の一時比較 (\\ キー長押し)"
+          title="前後比較スプリットビュー切替 (\\ キー長押しで一時比較)"
           className={`flex h-[22px] items-center gap-1 rounded-[2px] px-1.5 text-[11px] ${
             studio.compareBefore
               ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
@@ -162,7 +181,7 @@ export function PhotoOptionBar({ studio }: PhotoOptionBarProps) {
           }`}
         >
           <Eye className="h-3 w-3" strokeWidth={1.6} />
-          <span>{studio.compareBefore ? "補正前" : "前後比較"}</span>
+          <span>{studio.compareBefore ? "スプリット比較中" : "前後比較"}</span>
         </button>
       </div>
     </div>

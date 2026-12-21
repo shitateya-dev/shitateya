@@ -1,0 +1,370 @@
+use serde::{Deserialize, Serialize};
+
+use super::ProjectError;
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_font_family() -> String {
+    "Sans".to_string()
+}
+
+fn default_font_size() -> f64 {
+    48.0
+}
+
+fn default_text_color_hex() -> String {
+    "#ffffff".to_string()
+}
+
+fn default_line_height() -> f64 {
+    1.2
+}
+
+fn default_unit_scale() -> f64 {
+    1.0
+}
+
+/// Validates `#RRGGBB` or `#RRGGBBAA` hexadecimal color strings.
+pub fn validate_hex_color(field_name: &str, raw: &str) -> Result<(), ProjectError> {
+    let trimmed = raw.trim();
+    let hex = trimmed.strip_prefix('#').ok_or_else(|| {
+        ProjectError::InvalidSpec(format!(
+            "{field_name} must start with '#' (got '{trimmed}')"
+        ))
+    })?;
+    let valid_len = hex.len() == 6 || hex.len() == 8;
+    if !valid_len || !hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return Err(ProjectError::InvalidSpec(format!(
+            "{field_name} must be #RRGGBB or #RRGGBBAA (got '{trimmed}')"
+        )));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextLayerSpec {
+    pub text: String,
+    #[serde(default = "default_font_family")]
+    pub font_family: String,
+    #[serde(default = "default_font_size")]
+    pub font_size: f64,
+    #[serde(default = "default_text_color_hex")]
+    pub color_hex: String,
+    #[serde(default)]
+    pub align: TextAlign,
+    #[serde(default = "default_line_height")]
+    pub line_height: f64,
+    #[serde(default)]
+    pub outline_color_hex: Option<String>,
+    #[serde(default)]
+    pub outline_width: f64,
+}
+
+impl Default for TextLayerSpec {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            font_family: default_font_family(),
+            font_size: default_font_size(),
+            color_hex: default_text_color_hex(),
+            align: TextAlign::Left,
+            line_height: default_line_height(),
+            outline_color_hex: None,
+            outline_width: 0.0,
+        }
+    }
+}
+
+impl TextLayerSpec {
+    pub fn validate(&self) -> Result<(), ProjectError> {
+        if self.text.trim().is_empty() {
+            return Err(ProjectError::InvalidSpec(
+                "Text layer content must not be empty".to_string(),
+            ));
+        }
+        if self.font_family.trim().is_empty() {
+            return Err(ProjectError::InvalidSpec(
+                "Text layer font_family must not be empty".to_string(),
+            ));
+        }
+        if !self.font_size.is_finite() || !(4.0..=1000.0).contains(&self.font_size) {
+            return Err(ProjectError::InvalidSpec(
+                "Text layer font_size must be finite and within [4.0, 1000.0]".to_string(),
+            ));
+        }
+        validate_hex_color("text_spec.color_hex", &self.color_hex)?;
+        if !self.line_height.is_finite() || !(0.5..=5.0).contains(&self.line_height) {
+            return Err(ProjectError::InvalidSpec(
+                "Text layer line_height must be finite and within [0.5, 5.0]".to_string(),
+            ));
+        }
+        if !self.outline_width.is_finite() || !(0.0..=100.0).contains(&self.outline_width) {
+            return Err(ProjectError::InvalidSpec(
+                "Text layer outline_width must be finite and within [0.0, 100.0]".to_string(),
+            ));
+        }
+        if let Some(ref outline_hex) = self.outline_color_hex {
+            validate_hex_color("text_spec.outline_color_hex", outline_hex)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShapeKind {
+    #[default]
+    Rectangle,
+    Ellipse,
+    RoundedRect,
+    Line,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShapeLayerSpec {
+    #[serde(default)]
+    pub kind: ShapeKind,
+    #[serde(default)]
+    pub fill_hex: Option<String>,
+    #[serde(default)]
+    pub stroke_hex: Option<String>,
+    #[serde(default)]
+    pub stroke_width: f64,
+    #[serde(default)]
+    pub corner_radius: f64,
+}
+
+impl Default for ShapeLayerSpec {
+    fn default() -> Self {
+        Self {
+            kind: ShapeKind::Rectangle,
+            fill_hex: Some("#ffffff".to_string()),
+            stroke_hex: None,
+            stroke_width: 0.0,
+            corner_radius: 0.0,
+        }
+    }
+}
+
+impl ShapeLayerSpec {
+    pub fn validate(&self) -> Result<(), ProjectError> {
+        if self.fill_hex.is_none() && self.stroke_hex.is_none() {
+            return Err(ProjectError::InvalidSpec(
+                "Shape layer must specify at least fill_hex or stroke_hex".to_string(),
+            ));
+        }
+        if let Some(ref fill) = self.fill_hex {
+            validate_hex_color("shape_spec.fill_hex", fill)?;
+        }
+        if let Some(ref stroke) = self.stroke_hex {
+            validate_hex_color("shape_spec.stroke_hex", stroke)?;
+        }
+        if !self.stroke_width.is_finite() || !(0.0..=500.0).contains(&self.stroke_width) {
+            return Err(ProjectError::InvalidSpec(
+                "Shape layer stroke_width must be finite and within [0.0, 500.0]".to_string(),
+            ));
+        }
+        if !self.corner_radius.is_finite() || !(0.0..=4096.0).contains(&self.corner_radius) {
+            return Err(ProjectError::InvalidSpec(
+                "Shape layer corner_radius must be finite and within [0.0, 4096.0]".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayerTransform {
+    #[serde(default)]
+    pub offset_x: f64,
+    #[serde(default)]
+    pub offset_y: f64,
+    #[serde(default = "default_unit_scale")]
+    pub scale_x: f64,
+    #[serde(default = "default_unit_scale")]
+    pub scale_y: f64,
+    #[serde(default)]
+    pub rotation_deg: f64,
+    #[serde(default)]
+    pub flip_x: bool,
+    #[serde(default)]
+    pub flip_y: bool,
+}
+
+impl Default for LayerTransform {
+    fn default() -> Self {
+        Self {
+            offset_x: 0.0,
+            offset_y: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation_deg: 0.0,
+            flip_x: false,
+            flip_y: false,
+        }
+    }
+}
+
+impl LayerTransform {
+    pub fn is_identity(&self) -> bool {
+        self.offset_x.abs() <= 1e-6
+            && self.offset_y.abs() <= 1e-6
+            && (self.scale_x - 1.0).abs() <= 1e-6
+            && (self.scale_y - 1.0).abs() <= 1e-6
+            && self.rotation_deg.abs() <= 1e-6
+            && !self.flip_x
+            && !self.flip_y
+    }
+
+    pub fn validate(&self) -> Result<(), ProjectError> {
+        if !self.offset_x.is_finite()
+            || !(-32_768.0..=32_768.0).contains(&self.offset_x)
+            || !self.offset_y.is_finite()
+            || !(-32_768.0..=32_768.0).contains(&self.offset_y)
+        {
+            return Err(ProjectError::InvalidSpec(
+                "Layer transform offset_x and offset_y must be finite and within [-32768.0, 32768.0]"
+                    .to_string(),
+            ));
+        }
+        if !self.scale_x.is_finite()
+            || !(0.01..=100.0).contains(&self.scale_x)
+            || !self.scale_y.is_finite()
+            || !(0.01..=100.0).contains(&self.scale_y)
+        {
+            return Err(ProjectError::InvalidSpec(
+                "Layer transform scale_x and scale_y must be finite and within [0.01, 100.0]"
+                    .to_string(),
+            ));
+        }
+        if !self.rotation_deg.is_finite() || !(-3600.0..=3600.0).contains(&self.rotation_deg) {
+            return Err(ProjectError::InvalidSpec(
+                "Layer transform rotation_deg must be finite and within [-3600.0, 3600.0]"
+                    .to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum LayerEffectKind {
+    Blur {
+        radius: f64,
+    },
+    DropShadow {
+        offset_x: f64,
+        offset_y: f64,
+        blur_radius: f64,
+        color_hex: String,
+        opacity: f64,
+    },
+    Stroke {
+        width: f64,
+        color_hex: String,
+        opacity: f64,
+    },
+    RoundedMask {
+        corner_radius: f64,
+    },
+}
+
+impl LayerEffectKind {
+    pub fn validate(&self) -> Result<(), ProjectError> {
+        match self {
+            Self::Blur { radius } => {
+                if !radius.is_finite() || !(0.0..=256.0).contains(radius) {
+                    return Err(ProjectError::InvalidSpec(
+                        "Blur effect radius must be finite and within [0.0, 256.0]".to_string(),
+                    ));
+                }
+            }
+            Self::DropShadow {
+                offset_x,
+                offset_y,
+                blur_radius,
+                color_hex,
+                opacity,
+            } => {
+                if !offset_x.is_finite()
+                    || !(-2048.0..=2048.0).contains(offset_x)
+                    || !offset_y.is_finite()
+                    || !(-2048.0..=2048.0).contains(offset_y)
+                {
+                    return Err(ProjectError::InvalidSpec(
+                        "DropShadow offset_x and offset_y must be finite and within [-2048.0, 2048.0]"
+                            .to_string(),
+                    ));
+                }
+                if !blur_radius.is_finite() || !(0.0..=256.0).contains(blur_radius) {
+                    return Err(ProjectError::InvalidSpec(
+                        "DropShadow blur_radius must be finite and within [0.0, 256.0]".to_string(),
+                    ));
+                }
+                validate_hex_color("drop_shadow.color_hex", color_hex)?;
+                if !opacity.is_finite() || !(0.0..=1.0).contains(opacity) {
+                    return Err(ProjectError::InvalidSpec(
+                        "DropShadow opacity must be finite and within [0.0, 1.0]".to_string(),
+                    ));
+                }
+            }
+            Self::Stroke {
+                width,
+                color_hex,
+                opacity,
+            } => {
+                if !width.is_finite() || !(0.0..=256.0).contains(width) {
+                    return Err(ProjectError::InvalidSpec(
+                        "Stroke effect width must be finite and within [0.0, 256.0]".to_string(),
+                    ));
+                }
+                validate_hex_color("stroke.color_hex", color_hex)?;
+                if !opacity.is_finite() || !(0.0..=1.0).contains(opacity) {
+                    return Err(ProjectError::InvalidSpec(
+                        "Stroke effect opacity must be finite and within [0.0, 1.0]".to_string(),
+                    ));
+                }
+            }
+            Self::RoundedMask { corner_radius } => {
+                if !corner_radius.is_finite() || !(0.0..=4096.0).contains(corner_radius) {
+                    return Err(ProjectError::InvalidSpec(
+                        "RoundedMask corner_radius must be finite and within [0.0, 4096.0]"
+                            .to_string(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayerEffectEntry {
+    pub id: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub effect: LayerEffectKind,
+}
+
+impl LayerEffectEntry {
+    pub fn validate(&self) -> Result<(), ProjectError> {
+        if self.id.trim().is_empty() {
+            return Err(ProjectError::InvalidSpec(
+                "Layer effect id must not be empty".to_string(),
+            ));
+        }
+        self.effect.validate()
+    }
+}

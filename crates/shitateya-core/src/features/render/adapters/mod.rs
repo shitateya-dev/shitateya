@@ -38,6 +38,19 @@ impl ImageRendererPort for LinearF32ImageRenderer {
         }))
     }
 
+    fn decode_image_bytes(&self, bytes: &[u8]) -> Result<DecodedLayerImage, RenderError> {
+        let decoded = image::load_from_memory(bytes).map_err(|err| {
+            RenderError::Backend(format!("Failed to decode in-memory layer image: {err}"))
+        })?;
+        let rgba = decoded.to_rgba8();
+        let (width, height) = rgba.dimensions();
+        Ok(DecodedLayerImage {
+            width,
+            height,
+            rgba8: rgba.into_raw(),
+        })
+    }
+
     fn encode_image(
         &self,
         width: u32,
