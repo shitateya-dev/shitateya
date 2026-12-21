@@ -10,8 +10,8 @@ use shitateya_core::features::project::domain::{
 };
 use shitateya_core::features::render::domain::ImageExportFormat;
 use shitateya_core::features::timeline::domain::{
-    AudioMixPreset, ClipColorAdjustment, ClipTransform, DuckingRule, LyricsCue, TimelineClip,
-    TransitionKind, TransitionSpec, VideoExportSpec,
+    AudioMixPreset, ClipColorAdjustment, ClipPlacementMode, ClipTransform, DuckingRule,
+    SubtitleCue, SubtitleStyle, TimelineClip, TransitionKind, TransitionSpec, VideoExportSpec,
 };
 
 static TEST_DIR_SEQ: AtomicU32 = AtomicU32::new(1);
@@ -455,16 +455,32 @@ fn walking_skeleton_end_to_end_photo_timeline_and_agent_sync() {
         (160, 90)
     );
 
-    // JSON persistence round-trip in a brand new ShitateyaApp instance
-    let project_json_path = ws.path("autumn-memories.shitateya.json");
+    // .sht full bundle persistence round-trip (Photo + MediaPool + Timeline) in a brand new ShitateyaApp instance
+    let (_, probed_assets) = app
+        .add_media_assets(
+            &project_id,
+            &[base_png_path.to_string_lossy().into_owned()],
+            "gui",
+        )
+        .expect("real PNG should probe and enter media pool");
+    assert_eq!(probed_assets.len(), 1);
+    assert_eq!(probed_assets[0].width, Some(192));
+    assert_eq!(probed_assets[0].height, Some(108));
+
+    let project_sht_path = ws.path("autumn-memories.sht");
     let saved_snap = app
-        .save_project_to_path(&project_id, project_json_path.to_str().expect("utf8 path"))
-        .expect("project JSON should save");
+        .save_project_to_path(&project_id, project_sht_path.to_str().expect("utf8 path"))
+        .expect("project .sht should save");
+    assert_eq!(
+        saved_snap.file_path.as_deref(),
+        Some(project_sht_path.to_str().expect("utf8 path"))
+    );
     let fresh_app = ShitateyaApp::new();
     let reopened = fresh_app
-        .open_project_from_path(project_json_path.to_str().expect("utf8 path"), "gui")
-        .expect("project JSON should reopen cleanly");
+        .open_project_from_path(project_sht_path.to_str().expect("utf8 path"), "gui")
+        .expect("project .sht should reopen cleanly");
     assert_eq!(reopened.document, saved_snap.document);
+    assert_eq!(reopened.document.media_pool.len(), 1);
     let reopened_preview = fresh_app
         .render_project_preview(&reopened.document.id)
         .expect("reopened project should render identically");
@@ -474,7 +490,7 @@ fn walking_skeleton_end_to_end_photo_timeline_and_agent_sync() {
         "reopened project must render pixel-identically to the saved state"
     );
 
-    // Scenario 3: Switch to Timeline, configure clips, crop/zoom, color grade, transition, lyrics, ducking, FullMix vs MusicOnly
+    // Scenario 3: Switch to Timeline, configure clips, crop/zoom, color grade, transition, subtitles, ducking, FullMix vs MusicOnly
     let switched = app
         .set_workspace(&project_id, WorkspaceMode::Timeline, "gui")
         .expect("workspace switched");
@@ -505,25 +521,29 @@ fn walking_skeleton_end_to_end_photo_timeline_and_agent_sync() {
                 kind: TransitionKind::CrossDissolve,
                 duration_ms: 500,
             }),
+            keyframes: Vec::new(),
+            effects: Vec::new(),
             volume_db: 0.0,
             muted: false,
         },
+        ClipPlacementMode::Append,
         "agent:mcp",
     )
     .expect("video clip added");
 
-    app.upsert_lyrics_cue(
+    app.upsert_subtitle_cue(
         &project_id,
-        "lyrics_1",
-        LyricsCue {
+        "sub_1",
+        SubtitleCue {
             id: "cue_1".to_string(),
             start_ms: 1_000,
             end_ms: 5_000,
             text: "Walking through golden autumn leaves".to_string(),
+            style: SubtitleStyle::default(),
         },
         "agent:mcp",
     )
-    .expect("lyrics cue added");
+    .expect("subtitle cue added");
 
     app.upsert_ducking_rule(
         &project_id,
@@ -549,7 +569,7 @@ fn walking_skeleton_end_to_end_photo_timeline_and_agent_sync() {
                 height: 1080,
                 fps: 30,
                 mix_preset: AudioMixPreset::FullMix,
-                include_lyrics: true,
+                include_subtitles: true,
             },
         )
         .expect("full mix export plan succeeds");
@@ -571,12 +591,43 @@ fn walking_skeleton_end_to_end_photo_timeline_and_agent_sync() {
                 height: 1080,
                 fps: 30,
                 mix_preset: AudioMixPreset::MusicOnly,
-                include_lyrics: true,
+                include_subtitles: true,
             },
         )
         .expect("music only export plan succeeds");
     assert_eq!(music_only.audible_track_ids, vec!["a_bgm".to_string()]);
     assert!(music_only.ffmpeg_filter_summary.contains("ducking_rules=0"));
+
+    // Save complete .sht including Timeline & verify full reload restores Timeline tracks/cues/rules
+    let saved_with_timeline = ws.path("autumn-complete");
+    let saved_auto_ext = app
+        .save_project_to_path(
+            &project_id,
+            saved_with_timeline.to_str().expect("utf8 path"),
+        )
+        .expect("save auto-appends .sht");
+    assert!(saved_auto_ext
+        .file_path
+        .as_deref()
+        .is_some_and(|p| p.ends_with(".sht")));
+
+    let reloaded_app = ShitateyaApp::new();
+    let reloaded_snap = reloaded_app
+        .open_project_from_path(saved_auto_ext.file_path.as_deref().unwrap(), "gui")
+        .expect("reopen full .sht");
+    let reloaded_tl = reloaded_app
+        .get_timeline(&reloaded_snap.document.id)
+        .expect("timeline restored from .sht");
+    assert_eq!(reloaded_tl.active_mix_preset, AudioMixPreset::MusicOnly);
+    assert_eq!(reloaded_tl.ducking_rules.len(), 1);
+    assert_eq!(
+        reloaded_tl
+            .tracks
+            .iter()
+            .find(|t| t.id == "sub_1")
+            .map(|t| t.subtitle_cues.len()),
+        Some(1)
+    );
 
     // Scenario 4: Live sync events and MCP tool descriptors recorded
     let status = app.agent_bridge_status().expect("status loads");

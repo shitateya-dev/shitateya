@@ -1,17 +1,18 @@
 //! Headless entrypoints invoked from `main.rs` before Tauri/WebView initialization,
-//! plus shared project-bundle persistence used by MCP, CLI, and GUI live sync.
+//! plus shared `.sht` project-bundle persistence used by MCP, CLI, and GUI live sync.
 
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 use serde_json::{json, Map, Value};
-use shitateya_core::app::ShitateyaApp;
+use shitateya_core::app::{
+    AppendMediaClipRequest, AppendMediaClipsOptions, ClipTrimPatch, ShitateyaApp,
+};
 use shitateya_core::features::agent_bridge::application::flows::McpDispatchFlow;
 use shitateya_core::features::agent_bridge::application::ports::McpToolExecutorPort;
 use shitateya_core::features::agent_bridge::domain::{AgentBridgeError, FileFingerprint};
@@ -20,12 +21,13 @@ use shitateya_core::features::project::domain::{
     BlendMode, CanvasSpec, ColorAdjustment, CropRect, LayerKind,
 };
 use shitateya_core::features::render::domain::ImageExportFormat;
+use shitateya_core::features::timeline::application::flows::TrackStatePatch;
 use shitateya_core::features::timeline::domain::{
-    AudioMixPreset, ClipColorAdjustment, ClipTransform, DuckingRule, LyricsCue, TimelineClip,
-    TimelineSequence, TrackKind, TransitionKind, TransitionSpec, VideoExportSpec,
+    AudioMixPreset, ClipColorAdjustment, ClipPlacementMode, ClipTransform, DuckingRule, EasingKind,
+    EffectKind, EffectSpec, KeyframeProperty, KeyframeSpec, SubtitleAnimation, SubtitleCue,
+    SubtitlePosition, SubtitleStyle, TimelineClip, TimelineSequence, TrackKind, TransitionKind,
+    TransitionSpec, VideoExportSpec,
 };
-
-static ATOMIC_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub fn version_line() -> String {
     format!("shitateya {}", env!("CARGO_PKG_VERSION"))
@@ -35,7 +37,7 @@ pub fn usage_text() -> &'static str {
     "Shitateya — Non-destructive photo, composite & timeline video studio\n\
 \n\
 Usage:\n\
-  shitateya                                        Launch desktop GUI\n\
+  shitateya [project.sht]                          Launch desktop GUI (optionally opening a .sht file)\n\
   shitateya --version | -V                         Print version and exit\n\
   shitateya --help | -h                            Show this help message\n\
   shitateya cli <subcommand> [args...]             Run headless CLI against shitateya-core\n\
@@ -44,11 +46,12 @@ Usage:\n\
 CLI subcommands:\n\
   shitateya cli info                               Print engine capabilities as JSON\n\
   shitateya cli tools                              List available MCP tool descriptors as JSON\n\
-  shitateya cli init <project.json> [options]      Create a non-destructive project JSON\n\
-  shitateya cli inspect <project.json>             Inspect project layers, adjustments, and timeline\n\
-  shitateya cli apply <project.json> <op> [json]   Execute an edit operation and persist JSON\n\
-  shitateya cli export-image <project.json> <out>  Export rendered still image (png/jpeg/webp)\n\
-  shitateya cli export-video <project.json> <out>  Export timeline video via FFmpeg (mp4)\n"
+  shitateya cli init <project.sht> [options]       Create a non-destructive .sht project file\n\
+  shitateya cli inspect <project.sht>              Inspect canvas, media pool, layers, and timeline\n\
+  shitateya cli apply <project.sht> <op> [json]    Execute an edit operation and persist .sht\n\
+  shitateya cli render-frame <project.sht> <ms> <out.png>  Render timeline preview frame PNG\n\
+  shitateya cli export-image <project.sht> <out>   Export rendered still image (png/jpeg/webp)\n\
+  shitateya cli export-video <project.sht> <out>   Export timeline video via FFmpeg (mp4)\n"
 }
 
 /// Reads the file mtime + size fingerprint used to detect external changes.
@@ -69,8 +72,8 @@ pub fn read_file_fingerprint(path: &str) -> Result<Option<FileFingerprint>, Stri
     }))
 }
 
-/// Loads both the `ProjectDocument` and any embedded `timeline` section from
-/// a single Shitateya project JSON file into `app`.
+/// Loads a `.sht` (or legacy `.json`) project bundle including Photo, MediaPool,
+/// and Timeline into `app`.
 pub fn load_project_bundle(
     app: &ShitateyaApp,
     project_path: &str,
@@ -79,82 +82,25 @@ pub fn load_project_bundle(
     let snapshot = app
         .open_project_from_path(project_path, source)
         .map_err(|err| err.to_string())?;
-    let project_id = snapshot.document.id.clone();
-
-    if let Ok(raw) = fs::read_to_string(project_path) {
-        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
-            if let Some(timeline_val) = map.get("timeline") {
-                if let Ok(mut seq) =
-                    serde_json::from_value::<TimelineSequence>(timeline_val.clone())
-                {
-                    seq.project_id = project_id.clone();
-                    app.timeline_flows()
-                        .restore_timeline(seq)
-                        .map_err(|err| err.to_string())?;
-                }
-            }
-        }
-    }
-
     let timeline = app
-        .get_timeline(&project_id)
+        .get_timeline(&snapshot.document.id)
         .map_err(|err| err.to_string())?;
     Ok((snapshot, timeline))
 }
 
-/// Persists both `ProjectDocument` and its `TimelineSequence` into one atomic
-/// JSON file compatible with `ProjectDocument` deserialization.
+/// Persists Photo, MediaPool, and Timeline atomically into a single `.sht` file.
 pub fn save_project_bundle(
     app: &ShitateyaApp,
     project_id: &str,
     project_path: &str,
 ) -> Result<(ProjectSnapshot, TimelineSequence), String> {
-    let snapshot = app.get_project(project_id).map_err(|err| err.to_string())?;
+    let snapshot = app
+        .save_project_to_path(project_id, project_path)
+        .map_err(|err| err.to_string())?;
     let timeline = app
         .get_timeline(project_id)
         .map_err(|err| err.to_string())?;
-
-    let mut doc_value = serde_json::to_value(&snapshot.document)
-        .map_err(|err| format!("Failed to serialize project document: {err}"))?;
-    let timeline_value = serde_json::to_value(&timeline)
-        .map_err(|err| format!("Failed to serialize timeline: {err}"))?;
-    if let Value::Object(ref mut map) = doc_value {
-        map.insert("timeline".to_string(), timeline_value);
-    }
-
-    let target = Path::new(project_path);
-    if let Some(parent) = target.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
-                .map_err(|err| format!("Failed to create project directory: {err}"))?;
-        }
-    }
-
-    let serialized = serde_json::to_string_pretty(&doc_value)
-        .map_err(|err| format!("Failed to format project JSON: {err}"))?;
-    write_file_atomically(target, serialized.as_bytes())?;
-
     Ok((snapshot, timeline))
-}
-
-fn write_file_atomically(target: &Path, bytes: &[u8]) -> Result<(), String> {
-    let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let file_name = target
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("project.json");
-    let tmp_path = target.with_file_name(format!(".{file_name}.tmp.{pid}.{seq}"));
-
-    fs::write(&tmp_path, bytes)
-        .map_err(|err| format!("Failed to write temporary project file: {err}"))?;
-    if let Err(rename_err) = fs::rename(&tmp_path, target) {
-        let _ = fs::remove_file(&tmp_path);
-        fs::write(target, bytes).map_err(|write_err| {
-            format!("Failed to persist project file ({rename_err}; fallback: {write_err})")
-        })?;
-    }
-    Ok(())
 }
 
 struct LoadedSession {
@@ -162,7 +108,7 @@ struct LoadedSession {
     fingerprint: Option<FileFingerprint>,
 }
 
-/// Session-aware MCP tool executor backed by `ShitateyaApp` and atomic JSON files.
+/// Session-aware MCP tool executor backed by `ShitateyaApp` and atomic `.sht` files.
 pub struct ShitateyaMcpExecutor<'a> {
     app: &'a ShitateyaApp,
     source: String,
@@ -214,23 +160,36 @@ impl<'a> ShitateyaMcpExecutor<'a> {
         &self,
         project_path: &str,
         project_id: &str,
-    ) -> Result<(ProjectSnapshot, TimelineSequence), AgentBridgeError> {
-        let bundle = save_project_bundle(self.app, project_id, project_path)
+    ) -> Result<(ProjectSnapshot, TimelineSequence, String), AgentBridgeError> {
+        let (snapshot, timeline) = save_project_bundle(self.app, project_id, project_path)
             .map_err(AgentBridgeError::SyncFailure)?;
-        let fp = read_file_fingerprint(project_path).map_err(AgentBridgeError::SyncFailure)?;
+        let saved_path = snapshot
+            .file_path
+            .clone()
+            .unwrap_or_else(|| project_path.to_string());
+        let fp = read_file_fingerprint(&saved_path).map_err(AgentBridgeError::SyncFailure)?;
 
         let mut guard = self
             .sessions
             .lock()
             .map_err(|_| AgentBridgeError::SyncFailure("MCP session lock poisoned".to_string()))?;
         guard.insert(
-            project_path.to_string(),
+            saved_path.clone(),
             LoadedSession {
                 project_id: project_id.to_string(),
-                fingerprint: fp,
+                fingerprint: fp.clone(),
             },
         );
-        Ok(bundle)
+        if saved_path != project_path {
+            guard.insert(
+                project_path.to_string(),
+                LoadedSession {
+                    project_id: project_id.to_string(),
+                    fingerprint: fp,
+                },
+            );
+        }
+        Ok((snapshot, timeline, saved_path))
     }
 }
 
@@ -244,6 +203,8 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
         match tool_name {
             "create_project" => self.tool_create_project(project_path, args),
             "inspect_project" => self.tool_inspect_project(project_path),
+            "add_media_assets" => self.tool_add_media_assets(project_path, args),
+            "remove_media_asset" => self.tool_remove_media_asset(project_path, args),
             "add_layer" => self.tool_add_layer(project_path, args),
             "import_psd" => self.tool_import_psd(project_path, args),
             "update_layer" => self.tool_update_layer(project_path, args),
@@ -252,13 +213,27 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
             "undo_project" => self.tool_undo_or_redo(project_path, true),
             "redo_project" => self.tool_undo_or_redo(project_path, false),
             "add_timeline_track" => self.tool_add_timeline_track(project_path, args),
+            "set_track_state" => self.tool_set_track_state(project_path, args),
             "add_timeline_clip" => self.tool_add_timeline_clip(project_path, args),
+            "append_media_clips" => self.tool_append_media_clips(project_path, args),
+            "move_timeline_clip" => self.tool_move_timeline_clip(project_path, args),
+            "trim_timeline_clip" => self.tool_trim_timeline_clip(project_path, args),
+            "split_timeline_clip" => self.tool_split_timeline_clip(project_path, args),
+            "remove_timeline_clip" => self.tool_remove_timeline_clip(project_path, args),
             "update_clip_transform" => self.tool_update_clip_transform(project_path, args),
             "update_clip_adjustment" => self.tool_update_clip_adjustment(project_path, args),
             "set_clip_transition" => self.tool_set_clip_transition(project_path, args),
+            "upsert_clip_keyframe" => self.tool_upsert_clip_keyframe(project_path, args),
+            "remove_clip_keyframe" => self.tool_remove_clip_keyframe(project_path, args),
+            "add_clip_effect" => self.tool_add_clip_effect(project_path, args),
+            "remove_clip_effect" => self.tool_remove_clip_effect(project_path, args),
             "upsert_ducking_rule" => self.tool_upsert_ducking_rule(project_path, args),
             "set_audio_mix_preset" => self.tool_set_audio_mix_preset(project_path, args),
-            "upsert_lyrics_cue" => self.tool_upsert_lyrics_cue(project_path, args),
+            "upsert_subtitle_cue" => self.tool_upsert_subtitle_cue(project_path, args),
+            "remove_subtitle_cue" => self.tool_remove_subtitle_cue(project_path, args),
+            "import_subtitles_srt" => self.tool_import_subtitles_srt(project_path, args),
+            "export_subtitles_srt" => self.tool_export_subtitles_srt(project_path, args),
+            "render_timeline_frame" => self.tool_render_timeline_frame(project_path, args),
             "export_image" => self.tool_export_image(project_path, args),
             "export_video" => self.tool_export_video(project_path, args),
             other => Err(AgentBridgeError::InvalidRequest(format!(
@@ -289,8 +264,9 @@ impl ShitateyaMcpExecutor<'_> {
             .app
             .create_project(name, canvas, &self.source)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
-        let (snapshot, timeline) = self.persist_session(project_path, &created.document.id)?;
-        Ok(project_bundle_response(project_path, &snapshot, &timeline))
+        let (snapshot, timeline, saved_path) =
+            self.persist_session(project_path, &created.document.id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
     }
 
     fn tool_inspect_project(&self, project_path: &str) -> Result<Value, AgentBridgeError> {
@@ -304,6 +280,50 @@ impl ShitateyaMcpExecutor<'_> {
             .get_timeline(&project_id)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
         Ok(project_bundle_response(project_path, &snapshot, &timeline))
+    }
+
+    fn tool_add_media_assets(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let paths: Vec<String> = args
+            .get("paths")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                AgentBridgeError::InvalidRequest(
+                    "Missing required string array 'paths'".to_string(),
+                )
+            })?
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        let (_, added) = self
+            .app
+            .add_media_assets(&project_id, &paths, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        let mut resp = project_bundle_response(&saved_path, &snapshot, &timeline);
+        if let Value::Object(ref mut map) = resp {
+            map.insert("added_assets".to_string(), json!(added));
+        }
+        Ok(resp)
+    }
+
+    fn tool_remove_media_asset(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let asset_id = required_str(args, "asset_id")?;
+        self.app
+            .remove_media_asset(&project_id, asset_id, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
     }
 
     fn tool_add_layer(
@@ -335,8 +355,8 @@ impl ShitateyaMcpExecutor<'_> {
             .last()
             .map(|layer| layer.id.clone())
             .unwrap_or_default();
-        let (snapshot, timeline) = self.persist_session(project_path, &project_id)?;
-        let mut resp = project_bundle_response(project_path, &snapshot, &timeline);
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        let mut resp = project_bundle_response(&saved_path, &snapshot, &timeline);
         if let Value::Object(ref mut map) = resp {
             map.insert("added_layer_id".to_string(), Value::String(added_layer_id));
         }
@@ -353,8 +373,8 @@ impl ShitateyaMcpExecutor<'_> {
         self.app
             .import_psd(&project_id, psd_path, &self.source)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
-        let (snapshot, timeline) = self.persist_session(project_path, &project_id)?;
-        Ok(project_bundle_response(project_path, &snapshot, &timeline))
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
     }
 
     fn tool_update_layer(
@@ -396,8 +416,8 @@ impl ShitateyaMcpExecutor<'_> {
         self.app
             .update_layer(&project_id, layer_id, patch, &self.source)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
-        let (snapshot, timeline) = self.persist_session(project_path, &project_id)?;
-        Ok(project_bundle_response(project_path, &snapshot, &timeline))
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
     }
 
     fn tool_apply_adjustment(
@@ -419,8 +439,8 @@ impl ShitateyaMcpExecutor<'_> {
         self.app
             .apply_master_adjustment(&project_id, merged, &self.source)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
-        let (snapshot, timeline) = self.persist_session(project_path, &project_id)?;
-        Ok(project_bundle_response(project_path, &snapshot, &timeline))
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
     }
 
     fn tool_apply_crop(
@@ -446,8 +466,8 @@ impl ShitateyaMcpExecutor<'_> {
         self.app
             .apply_crop(&project_id, crop, &self.source)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
-        let (snapshot, timeline) = self.persist_session(project_path, &project_id)?;
-        Ok(project_bundle_response(project_path, &snapshot, &timeline))
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
     }
 
     fn tool_undo_or_redo(
@@ -462,8 +482,8 @@ impl ShitateyaMcpExecutor<'_> {
             self.app.redo(&project_id, &self.source)
         };
         res.map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
-        let (snapshot, timeline) = self.persist_session(project_path, &project_id)?;
-        Ok(project_bundle_response(project_path, &snapshot, &timeline))
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
     }
 
     fn tool_add_timeline_track(
@@ -479,8 +499,28 @@ impl ShitateyaMcpExecutor<'_> {
         self.app
             .add_timeline_track(&project_id, id, name, kind, &self.source)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
-        let (snapshot, timeline) = self.persist_session(project_path, &project_id)?;
-        Ok(project_bundle_response(project_path, &snapshot, &timeline))
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_set_track_state(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let track_id = required_str(args, "track_id")?;
+        let patch = TrackStatePatch {
+            muted: optional_bool(args, "muted"),
+            solo: optional_bool(args, "solo"),
+            visible: optional_bool(args, "visible"),
+            volume_db: optional_f64(args, "volume_db"),
+        };
+        self.app
+            .set_track_state(&project_id, track_id, patch, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
     }
 
     fn tool_add_timeline_clip(
@@ -490,6 +530,10 @@ impl ShitateyaMcpExecutor<'_> {
     ) -> Result<Value, AgentBridgeError> {
         let project_id = self.ensure_loaded(project_path)?;
         let track_id = required_str(args, "track_id")?;
+        let placement_mode = match optional_str(args, "placement_mode") {
+            Some(key) => parse_placement_mode(key)?,
+            None => ClipPlacementMode::Append,
+        };
         let clip_map = args.get("clip").and_then(Value::as_object).unwrap_or(args);
 
         let transform = match clip_map.get("transform").and_then(Value::as_object) {
@@ -515,15 +559,178 @@ impl ShitateyaMcpExecutor<'_> {
             transform,
             adjustment,
             transition_in,
+            keyframes: Vec::new(),
+            effects: Vec::new(),
             volume_db: optional_f64(clip_map, "volume_db").unwrap_or(0.0),
             muted: optional_bool(clip_map, "muted").unwrap_or(false),
         };
 
         self.app
-            .add_timeline_clip(&project_id, track_id, clip, &self.source)
+            .add_timeline_clip(&project_id, track_id, clip, placement_mode, &self.source)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
-        let (snapshot, timeline) = self.persist_session(project_path, &project_id)?;
-        Ok(project_bundle_response(project_path, &snapshot, &timeline))
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_append_media_clips(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let track_id = optional_str(args, "track_id");
+        let placement_mode = match optional_str(args, "placement_mode") {
+            Some(key) => parse_placement_mode(key)?,
+            None => ClipPlacementMode::Append,
+        };
+        let start_ms = optional_u32(args, "start_ms");
+        let default_image_duration_ms = optional_u32(args, "default_image_duration_ms");
+
+        let mut items = Vec::new();
+        if let Some(arr) = args.get("items").and_then(Value::as_array) {
+            for entry in arr {
+                if let Some(obj) = entry.as_object() {
+                    items.push(AppendMediaClipRequest {
+                        asset_id: optional_str(obj, "asset_id").map(str::to_string),
+                        source_path: optional_str(obj, "source_path").map(str::to_string),
+                        name: optional_str(obj, "name").map(str::to_string),
+                        duration_ms: optional_u32(obj, "duration_ms"),
+                    });
+                }
+            }
+        }
+        if let Some(arr) = args.get("asset_ids").and_then(Value::as_array) {
+            for aid in arr.iter().filter_map(Value::as_str) {
+                items.push(AppendMediaClipRequest {
+                    asset_id: Some(aid.to_string()),
+                    source_path: None,
+                    name: None,
+                    duration_ms: None,
+                });
+            }
+        }
+        if let Some(arr) = args.get("source_paths").and_then(Value::as_array) {
+            for sp in arr.iter().filter_map(Value::as_str) {
+                items.push(AppendMediaClipRequest {
+                    asset_id: None,
+                    source_path: Some(sp.to_string()),
+                    name: None,
+                    duration_ms: None,
+                });
+            }
+        }
+
+        self.app
+            .append_media_clips(
+                &project_id,
+                &items,
+                AppendMediaClipsOptions {
+                    track_id: track_id.map(str::to_string),
+                    placement_mode,
+                    start_ms,
+                    default_image_duration_ms,
+                },
+                &self.source,
+            )
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_move_timeline_clip(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let from_track_id = required_str(args, "from_track_id")?;
+        let clip_id = required_str(args, "clip_id")?;
+        let to_track_id = optional_str(args, "to_track_id").unwrap_or(from_track_id);
+        let target_start_ms = required_u32(args, "target_start_ms")?;
+
+        self.app
+            .move_timeline_clip(
+                &project_id,
+                from_track_id,
+                clip_id,
+                to_track_id,
+                target_start_ms,
+                &self.source,
+            )
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_trim_timeline_clip(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let track_id = required_str(args, "track_id")?;
+        let clip_id = required_str(args, "clip_id")?;
+
+        self.app
+            .trim_timeline_clip(
+                &project_id,
+                track_id,
+                clip_id,
+                ClipTrimPatch {
+                    start_ms: optional_u32(args, "start_ms"),
+                    duration_ms: optional_u32(args, "duration_ms"),
+                    source_in_ms: optional_u32(args, "source_in_ms"),
+                },
+                &self.source,
+            )
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_split_timeline_clip(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let track_id = required_str(args, "track_id")?;
+        let clip_id = required_str(args, "clip_id")?;
+        let split_at_ms = required_u32(args, "split_at_ms")?;
+        let right_clip_id = optional_str(args, "right_clip_id").map(str::to_string);
+
+        let (_, created_right_id) = self
+            .app
+            .split_timeline_clip(
+                &project_id,
+                track_id,
+                clip_id,
+                split_at_ms,
+                right_clip_id,
+                &self.source,
+            )
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        let mut resp = project_bundle_response(&saved_path, &snapshot, &timeline);
+        if let Value::Object(ref mut map) = resp {
+            map.insert("right_clip_id".to_string(), Value::String(created_right_id));
+        }
+        Ok(resp)
+    }
+
+    fn tool_remove_timeline_clip(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let track_id = required_str(args, "track_id")?;
+        let clip_id = required_str(args, "clip_id")?;
+        self.app
+            .remove_timeline_clip(&project_id, track_id, clip_id, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
     }
 
     fn tool_update_clip_transform(
@@ -548,8 +755,8 @@ impl ShitateyaMcpExecutor<'_> {
         self.app
             .update_clip_transform(&project_id, track_id, clip_id, merged, &self.source)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
-        let (snapshot, timeline) = self.persist_session(project_path, &project_id)?;
-        Ok(project_bundle_response(project_path, &snapshot, &timeline))
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
     }
 
     fn tool_update_clip_adjustment(
@@ -574,8 +781,8 @@ impl ShitateyaMcpExecutor<'_> {
         self.app
             .update_clip_adjustment(&project_id, track_id, clip_id, merged, &self.source)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
-        let (snapshot, timeline) = self.persist_session(project_path, &project_id)?;
-        Ok(project_bundle_response(project_path, &snapshot, &timeline))
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
     }
 
     fn tool_set_clip_transition(
@@ -600,8 +807,96 @@ impl ShitateyaMcpExecutor<'_> {
         self.app
             .set_clip_transition(&project_id, track_id, clip_id, transition, &self.source)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
-        let (snapshot, timeline) = self.persist_session(project_path, &project_id)?;
-        Ok(project_bundle_response(project_path, &snapshot, &timeline))
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_upsert_clip_keyframe(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let track_id = required_str(args, "track_id")?;
+        let clip_id = required_str(args, "clip_id")?;
+        let source_map = args
+            .get("keyframe")
+            .and_then(Value::as_object)
+            .unwrap_or(args);
+        let keyframe = KeyframeSpec {
+            id: required_str(source_map, "id")?.to_string(),
+            property: parse_keyframe_property(required_str(source_map, "property")?)?,
+            time_ms: required_u32(source_map, "time_ms")?,
+            value: required_f64(source_map, "value")?,
+            easing: match optional_str(source_map, "easing") {
+                Some(key) => parse_easing_kind(key)?,
+                None => EasingKind::Linear,
+            },
+        };
+        self.app
+            .upsert_clip_keyframe(&project_id, track_id, clip_id, keyframe, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_remove_clip_keyframe(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let track_id = required_str(args, "track_id")?;
+        let clip_id = required_str(args, "clip_id")?;
+        let keyframe_id = required_str(args, "keyframe_id")?;
+        self.app
+            .remove_clip_keyframe(&project_id, track_id, clip_id, keyframe_id, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_add_clip_effect(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let track_id = required_str(args, "track_id")?;
+        let clip_id = required_str(args, "clip_id")?;
+        let source_map = args
+            .get("effect")
+            .and_then(Value::as_object)
+            .unwrap_or(args);
+        let effect = EffectSpec {
+            id: required_str(source_map, "id")?.to_string(),
+            kind: parse_effect_kind(required_str(source_map, "kind")?)?,
+            enabled: optional_bool(source_map, "enabled").unwrap_or(true),
+            intensity: required_f64(source_map, "intensity")?,
+            color_hex: optional_str(source_map, "color_hex").map(str::to_string),
+            secondary: optional_f64(source_map, "secondary"),
+        };
+        self.app
+            .add_clip_effect(&project_id, track_id, clip_id, effect, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_remove_clip_effect(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let track_id = required_str(args, "track_id")?;
+        let clip_id = required_str(args, "clip_id")?;
+        let effect_id = required_str(args, "effect_id")?;
+        self.app
+            .remove_clip_effect(&project_id, track_id, clip_id, effect_id, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
     }
 
     fn tool_upsert_ducking_rule(
@@ -624,8 +919,8 @@ impl ShitateyaMcpExecutor<'_> {
         self.app
             .upsert_ducking_rule(&project_id, rule, &self.source)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
-        let (snapshot, timeline) = self.persist_session(project_path, &project_id)?;
-        Ok(project_bundle_response(project_path, &snapshot, &timeline))
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
     }
 
     fn tool_set_audio_mix_preset(
@@ -639,30 +934,131 @@ impl ShitateyaMcpExecutor<'_> {
         self.app
             .set_audio_mix_preset(&project_id, preset, &self.source)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
-        let (snapshot, timeline) = self.persist_session(project_path, &project_id)?;
-        Ok(project_bundle_response(project_path, &snapshot, &timeline))
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
     }
 
-    fn tool_upsert_lyrics_cue(
+    fn tool_upsert_subtitle_cue(
         &self,
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
         let project_id = self.ensure_loaded(project_path)?;
-        let track_id = optional_str(args, "track_id").unwrap_or("lyrics_1");
+        let track_id = optional_str(args, "track_id").unwrap_or("sub_1");
         let source_map = args.get("cue").and_then(Value::as_object).unwrap_or(args);
-        let cue = LyricsCue {
+        let style = match source_map.get("style").and_then(Value::as_object) {
+            Some(style_obj) => merge_subtitle_style(&SubtitleStyle::default(), style_obj)?,
+            None => SubtitleStyle::default(),
+        };
+        let cue = SubtitleCue {
             id: required_str(source_map, "id")?.to_string(),
             start_ms: required_u32(source_map, "start_ms")?,
             end_ms: required_u32(source_map, "end_ms")?,
             text: required_str(source_map, "text")?.to_string(),
+            style,
         };
 
         self.app
-            .upsert_lyrics_cue(&project_id, track_id, cue, &self.source)
+            .upsert_subtitle_cue(&project_id, track_id, cue, &self.source)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
-        let (snapshot, timeline) = self.persist_session(project_path, &project_id)?;
-        Ok(project_bundle_response(project_path, &snapshot, &timeline))
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_remove_subtitle_cue(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let track_id = optional_str(args, "track_id").unwrap_or("sub_1");
+        let cue_id = required_str(args, "cue_id")?;
+        self.app
+            .remove_subtitle_cue(&project_id, track_id, cue_id, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_import_subtitles_srt(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let track_id = optional_str(args, "track_id").unwrap_or("sub_1");
+        let raw_srt = required_str(args, "srt")?;
+        let replace_existing = optional_bool(args, "replace_existing").unwrap_or(false);
+        self.app
+            .import_subtitles_srt(
+                &project_id,
+                track_id,
+                raw_srt,
+                replace_existing,
+                &self.source,
+            )
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_export_subtitles_srt(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let track_id = optional_str(args, "track_id");
+        let srt = self
+            .app
+            .export_subtitles_srt(&project_id, track_id)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        Ok(json!({
+            "project_path": project_path,
+            "project_id": project_id,
+            "srt": srt,
+        }))
+    }
+
+    fn tool_render_timeline_frame(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let time_ms = required_u32(args, "time_ms")?;
+        let output_path = required_str(args, "output_path")?;
+        let max_width = optional_u32(args, "max_width");
+
+        let frame = self
+            .app
+            .render_timeline_frame(&project_id, time_ms, max_width)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+
+        let target = Path::new(output_path);
+        if let Some(parent) = target.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|err| {
+                    AgentBridgeError::SyncFailure(format!(
+                        "Failed to create frame output directory: {err}"
+                    ))
+                })?;
+            }
+        }
+        fs::write(target, &frame.bytes).map_err(|err| {
+            AgentBridgeError::SyncFailure(format!("Failed to write timeline frame PNG: {err}"))
+        })?;
+
+        Ok(json!({
+            "output_path": output_path,
+            "project_id": frame.project_id,
+            "revision": frame.revision,
+            "time_ms": frame.time_ms,
+            "width": frame.width,
+            "height": frame.height,
+            "byte_size": frame.bytes.len(),
+            "active_clip_ids": frame.active_clip_ids,
+        }))
     }
 
     fn tool_export_image(
@@ -704,7 +1100,7 @@ impl ShitateyaMcpExecutor<'_> {
             height: optional_u32(args, "height").unwrap_or(timeline.height),
             fps: optional_u32(args, "fps").unwrap_or(timeline.fps),
             mix_preset,
-            include_lyrics: optional_bool(args, "include_lyrics").unwrap_or(true),
+            include_subtitles: optional_bool(args, "include_subtitles").unwrap_or(true),
         };
         let outcome = self
             .app
@@ -775,14 +1171,20 @@ pub fn run_cli(args: &[String]) -> i32 {
                 .arg("-version")
                 .output()
                 .is_ok_and(|out| out.status.success());
+            let ffprobe_available = Command::new("ffprobe")
+                .arg("-version")
+                .output()
+                .is_ok_and(|out| out.status.success());
             let payload = json!({
                 "name": "Shitateya",
                 "version": env!("CARGO_PKG_VERSION"),
                 "mode": "headless-cli",
+                "project_extension": ".sht",
                 "workspaces": ["photo", "timeline"],
                 "mcp_ready": true,
                 "ffmpeg_available": ffmpeg_available,
-                "commands": ["info", "tools", "init", "inspect", "apply", "export-image", "export-video"],
+                "ffprobe_available": ffprobe_available,
+                "commands": ["info", "tools", "init", "inspect", "apply", "render-frame", "export-image", "export-video"],
             });
             println!("{payload}");
             0
@@ -794,6 +1196,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         Some("init") => run_cli_init(&executor, &args[1..]),
         Some("inspect") => run_cli_inspect(&executor, &args[1..]),
         Some("apply") => run_cli_apply(&executor, &args[1..]),
+        Some("render-frame") => run_cli_render_frame(&executor, &args[1..]),
         Some("export-image") => run_cli_export_image(&executor, &args[1..]),
         Some("export-video") => run_cli_export_video(&executor, &args[1..]),
         Some(other) => {
@@ -809,7 +1212,7 @@ pub fn run_cli(args: &[String]) -> i32 {
 fn run_cli_init(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
     let Some(path) = args.first() else {
         eprintln!(
-            "Error: missing output path. Usage: shitateya cli init <project.json> [--name <name>] [--width <w>] [--height <h>] [--fps <fps>]"
+            "Error: missing output path. Usage: shitateya cli init <project.sht> [--name <name>] [--width <w>] [--height <h>] [--fps <fps>]"
         );
         return 2;
     };
@@ -860,7 +1263,7 @@ fn run_cli_init(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
 
 fn run_cli_inspect(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
     let Some(path) = args.first() else {
-        eprintln!("Error: missing project path. Usage: shitateya cli inspect <project.json>");
+        eprintln!("Error: missing project path. Usage: shitateya cli inspect <project.sht>");
         return 2;
     };
     execute_cli_tool(executor, "inspect_project", json!({ "project_path": path }))
@@ -869,7 +1272,7 @@ fn run_cli_inspect(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 
 fn run_cli_apply(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
     if args.len() < 2 {
         eprintln!(
-            "Error: Usage: shitateya cli apply <project.json> <operation> ['{{\"key\":\"value\"}}' | -]"
+            "Error: Usage: shitateya cli apply <project.sht> <operation> ['{{\"key\":\"value\"}}' | -]"
         );
         return 2;
     }
@@ -910,10 +1313,47 @@ fn run_cli_apply(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
     execute_cli_tool(executor, operation, payload)
 }
 
+fn run_cli_render_frame(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
+    if args.len() < 3 {
+        eprintln!(
+            "Error: Usage: shitateya cli render-frame <project.sht> <time_ms> <output.png> [--max-width <px>]"
+        );
+        return 2;
+    }
+    let Ok(time_ms) = args[1].parse::<u32>() else {
+        eprintln!("Error: invalid time_ms value '{}'", args[1]);
+        return 2;
+    };
+    let mut payload = Map::new();
+    payload.insert("project_path".to_string(), Value::String(args[0].clone()));
+    payload.insert("time_ms".to_string(), json!(time_ms));
+    payload.insert("output_path".to_string(), Value::String(args[2].clone()));
+
+    let mut idx = 3;
+    while idx < args.len() {
+        if args[idx] == "--max-width" && idx + 1 < args.len() {
+            if let Ok(v) = args[idx + 1].parse::<u32>() {
+                payload.insert("max_width".to_string(), json!(v));
+            } else {
+                eprintln!("Error: invalid --max-width value");
+                return 2;
+            }
+            idx += 2;
+        } else {
+            eprintln!(
+                "Error: unrecognized option '{}' for render-frame",
+                args[idx]
+            );
+            return 2;
+        }
+    }
+    execute_cli_tool(executor, "render_timeline_frame", Value::Object(payload))
+}
+
 fn run_cli_export_image(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
     if args.len() < 2 {
         eprintln!(
-            "Error: Usage: shitateya cli export-image <project.json> <output_path> [--format png|jpeg|webp]"
+            "Error: Usage: shitateya cli export-image <project.sht> <output_path> [--format png|jpeg|webp]"
         );
         return 2;
     }
@@ -940,7 +1380,7 @@ fn run_cli_export_image(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) ->
 fn run_cli_export_video(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
     if args.len() < 2 {
         eprintln!(
-            "Error: Usage: shitateya cli export-video <project.json> <output.mp4> [--preset full_mix|music_only|voice_only] [--width <w>] [--height <h>] [--fps <fps>] [--no-lyrics]"
+            "Error: Usage: shitateya cli export-video <project.sht> <output.mp4> [--preset full_mix|music_only|voice_only] [--width <w>] [--height <h>] [--fps <fps>] [--no-subtitles]"
         );
         return 2;
     }
@@ -985,8 +1425,8 @@ fn run_cli_export_video(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) ->
                 }
                 idx += 2;
             }
-            "--no-lyrics" => {
-                payload.insert("include_lyrics".to_string(), Value::Bool(false));
+            "--no-subtitles" => {
+                payload.insert("include_subtitles".to_string(), Value::Bool(false));
                 idx += 1;
             }
             flag => {
@@ -1115,9 +1555,20 @@ fn parse_track_kind(key: &str) -> Result<TrackKind, AgentBridgeError> {
         "audio_bgm" => Ok(TrackKind::AudioBgm),
         "audio_ambient" => Ok(TrackKind::AudioAmbient),
         "audio_sfx" => Ok(TrackKind::AudioSfx),
-        "lyrics" => Ok(TrackKind::Lyrics),
+        "subtitle" => Ok(TrackKind::Subtitle),
         other => Err(AgentBridgeError::InvalidRequest(format!(
             "Invalid track kind '{other}'"
+        ))),
+    }
+}
+
+fn parse_placement_mode(key: &str) -> Result<ClipPlacementMode, AgentBridgeError> {
+    match key {
+        "append" => Ok(ClipPlacementMode::Append),
+        "overlay" => Ok(ClipPlacementMode::Overlay),
+        "exact" => Ok(ClipPlacementMode::Exact),
+        other => Err(AgentBridgeError::InvalidRequest(format!(
+            "Invalid placement_mode '{other}'"
         ))),
     }
 }
@@ -1147,6 +1598,101 @@ fn parse_transition_spec(map: &Map<String, Value>) -> Result<TransitionSpec, Age
     };
     let duration_ms = optional_u32(map, "duration_ms").unwrap_or(500);
     Ok(TransitionSpec { kind, duration_ms })
+}
+
+fn parse_keyframe_property(key: &str) -> Result<KeyframeProperty, AgentBridgeError> {
+    match key {
+        "pan_x" => Ok(KeyframeProperty::PanX),
+        "pan_y" => Ok(KeyframeProperty::PanY),
+        "zoom" => Ok(KeyframeProperty::Zoom),
+        "rotation" => Ok(KeyframeProperty::Rotation),
+        "opacity" => Ok(KeyframeProperty::Opacity),
+        "crop_x" => Ok(KeyframeProperty::CropX),
+        "crop_y" => Ok(KeyframeProperty::CropY),
+        "crop_width" => Ok(KeyframeProperty::CropWidth),
+        "crop_height" => Ok(KeyframeProperty::CropHeight),
+        other => Err(AgentBridgeError::InvalidRequest(format!(
+            "Invalid keyframe property '{other}'"
+        ))),
+    }
+}
+
+fn parse_easing_kind(key: &str) -> Result<EasingKind, AgentBridgeError> {
+    match key {
+        "linear" => Ok(EasingKind::Linear),
+        "ease_in" => Ok(EasingKind::EaseIn),
+        "ease_out" => Ok(EasingKind::EaseOut),
+        "ease_in_out" => Ok(EasingKind::EaseInOut),
+        other => Err(AgentBridgeError::InvalidRequest(format!(
+            "Invalid easing kind '{other}'"
+        ))),
+    }
+}
+
+fn parse_effect_kind(key: &str) -> Result<EffectKind, AgentBridgeError> {
+    match key {
+        "gaussian_blur" => Ok(EffectKind::GaussianBlur),
+        "glow" => Ok(EffectKind::Glow),
+        "drop_shadow" => Ok(EffectKind::DropShadow),
+        "border" => Ok(EffectKind::Border),
+        "vignette" => Ok(EffectKind::Vignette),
+        "speed" => Ok(EffectKind::Speed),
+        "chroma_key" => Ok(EffectKind::ChromaKey),
+        other => Err(AgentBridgeError::InvalidRequest(format!(
+            "Invalid effect kind '{other}'"
+        ))),
+    }
+}
+
+fn merge_subtitle_style(
+    base: &SubtitleStyle,
+    patch: &Map<String, Value>,
+) -> Result<SubtitleStyle, AgentBridgeError> {
+    let position = match optional_str(patch, "position") {
+        Some("top") => SubtitlePosition::Top,
+        Some("center") => SubtitlePosition::Center,
+        Some("bottom") => SubtitlePosition::Bottom,
+        Some(other) => {
+            return Err(AgentBridgeError::InvalidRequest(format!(
+                "Invalid subtitle position '{other}'"
+            )));
+        }
+        None => base.position,
+    };
+    let animation = match optional_str(patch, "animation") {
+        Some("none") => SubtitleAnimation::None,
+        Some("fade") => SubtitleAnimation::Fade,
+        Some("slide_up") => SubtitleAnimation::SlideUp,
+        Some("pop") => SubtitleAnimation::Pop,
+        Some(other) => {
+            return Err(AgentBridgeError::InvalidRequest(format!(
+                "Invalid subtitle animation '{other}'"
+            )));
+        }
+        None => base.animation,
+    };
+    Ok(SubtitleStyle {
+        font_family: optional_str(patch, "font_family")
+            .unwrap_or(&base.font_family)
+            .to_string(),
+        font_size: optional_u32(patch, "font_size").unwrap_or(base.font_size),
+        color_hex: optional_str(patch, "color_hex")
+            .unwrap_or(&base.color_hex)
+            .to_string(),
+        outline_color_hex: optional_str(patch, "outline_color_hex")
+            .unwrap_or(&base.outline_color_hex)
+            .to_string(),
+        outline_width: optional_f64(patch, "outline_width").unwrap_or(base.outline_width),
+        background_hex: optional_str(patch, "background_hex")
+            .unwrap_or(&base.background_hex)
+            .to_string(),
+        background_opacity: optional_f64(patch, "background_opacity")
+            .unwrap_or(base.background_opacity),
+        position,
+        offset_x: optional_f64(patch, "offset_x").unwrap_or(base.offset_x),
+        offset_y: optional_f64(patch, "offset_y").unwrap_or(base.offset_y),
+        animation,
+    })
 }
 
 fn parse_image_format(key: &str) -> Result<ImageExportFormat, AgentBridgeError> {
@@ -1196,6 +1742,7 @@ fn merge_clip_transform(base: &ClipTransform, patch: &Map<String, Value>) -> Cli
         zoom: optional_f64(patch, "zoom").unwrap_or(base.zoom),
         pan_x: optional_f64(patch, "pan_x").unwrap_or(base.pan_x),
         pan_y: optional_f64(patch, "pan_y").unwrap_or(base.pan_y),
+        rotation_deg: optional_f64(patch, "rotation_deg").unwrap_or(base.rotation_deg),
         opacity: optional_f64(patch, "opacity").unwrap_or(base.opacity),
     }
 }

@@ -47,12 +47,12 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
     vec![
         tool(
             "create_project",
-            "Create a new non-destructive Shitateya project JSON with default Photo canvas and Timeline tracks",
+            "Create a new non-destructive Shitateya project (.sht) with default Photo canvas, empty MediaPool, and universal Timeline tracks",
             json!({
                 "type": "object",
                 "required": ["project_path", "name"],
                 "properties": {
-                    "project_path": { "type": "string", "description": "Destination path for the project JSON file" },
+                    "project_path": { "type": "string", "description": "Destination path for the .sht project file" },
                     "name": { "type": "string", "description": "Human-readable project name" },
                     "width": { "type": "integer", "default": 1920 },
                     "height": { "type": "integer", "default": 1080 },
@@ -63,7 +63,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "inspect_project",
-            "Read a project JSON and inspect its canvas, layers, adjustments, crop, and timeline state",
+            "Read a .sht (or legacy .json) project and inspect its canvas, layers, media_pool, adjustments, crop, and timeline state",
             json!({
                 "type": "object",
                 "required": ["project_path"],
@@ -73,8 +73,32 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
             }),
         ),
         tool(
+            "add_media_assets",
+            "Probe real local image, video, audio, or PSD files (dimensions, duration, FPS, audio waveform peaks) and register them into the project MediaPool",
+            json!({
+                "type": "object",
+                "required": ["project_path", "paths"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "paths": { "type": "array", "items": { "type": "string" } }
+                }
+            }),
+        ),
+        tool(
+            "remove_media_asset",
+            "Remove a registered media asset from the project MediaPool by asset_id",
+            json!({
+                "type": "object",
+                "required": ["project_path", "asset_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "asset_id": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
             "add_layer",
-            "Add a non-destructive layer (image, adjustment, text, solid_fill) to the project and persist",
+            "Add a non-destructive layer (image, adjustment, text, solid_fill) to the Photo canvas and persist",
             json!({
                 "type": "object",
                 "required": ["project_path", "name"],
@@ -177,7 +201,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "add_timeline_track",
-            "Add a video, audio (bgm/ambient/sfx), or lyrics track to the project timeline",
+            "Add a video, audio (bgm/ambient/sfx), or subtitle track to the project timeline",
             json!({
                 "type": "object",
                 "required": ["project_path", "id", "name", "kind"],
@@ -185,23 +209,40 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "project_path": { "type": "string" },
                     "id": { "type": "string" },
                     "name": { "type": "string" },
-                    "kind": { "type": "string", "enum": ["video", "audio_bgm", "audio_ambient", "audio_sfx", "lyrics"] }
+                    "kind": { "type": "string", "enum": ["video", "audio_bgm", "audio_ambient", "audio_sfx", "subtitle"] }
+                }
+            }),
+        ),
+        tool(
+            "set_track_state",
+            "Toggle mute, solo, visible, or volume_db on a timeline track",
+            json!({
+                "type": "object",
+                "required": ["project_path", "track_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "track_id": { "type": "string" },
+                    "muted": { "type": "boolean" },
+                    "solo": { "type": "boolean" },
+                    "visible": { "type": "boolean" },
+                    "volume_db": { "type": "number" }
                 }
             }),
         ),
         tool(
             "add_timeline_clip",
-            "Add a photo, video, or audio clip to a timeline track with optional transform, color adjustment, and transition",
+            "Add a photo, video, or audio clip to a timeline track without overlap (placement_mode: append | overlay | exact)",
             json!({
                 "type": "object",
-                "required": ["project_path", "track_id", "id", "name", "source_path", "start_ms", "duration_ms"],
+                "required": ["project_path", "track_id", "id", "name", "source_path", "duration_ms"],
                 "properties": {
                     "project_path": { "type": "string" },
                     "track_id": { "type": "string" },
+                    "placement_mode": { "type": "string", "enum": ["append", "overlay", "exact"], "default": "append" },
                     "id": { "type": "string" },
                     "name": { "type": "string" },
                     "source_path": { "type": "string" },
-                    "start_ms": { "type": "integer" },
+                    "start_ms": { "type": "integer", "default": 0 },
                     "duration_ms": { "type": "integer" },
                     "source_in_ms": { "type": "integer", "default": 0 },
                     "volume_db": { "type": "number", "default": 0.0 },
@@ -213,8 +254,84 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
             }),
         ),
         tool(
+            "append_media_clips",
+            "Batch-add multiple MediaPool assets or file paths onto the timeline serially (append) or onto auto-allocated non-overlapping upper tracks (overlay)",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "track_id": { "type": "string", "default": "v1" },
+                    "placement_mode": { "type": "string", "enum": ["append", "overlay", "exact"], "default": "append" },
+                    "start_ms": { "type": "integer" },
+                    "default_image_duration_ms": { "type": "integer", "default": 3000 },
+                    "asset_ids": { "type": "array", "items": { "type": "string" } },
+                    "source_paths": { "type": "array", "items": { "type": "string" } }
+                }
+            }),
+        ),
+        tool(
+            "move_timeline_clip",
+            "Move a timeline clip to a new start_ms and/or another compatible track with automatic overlap snapping",
+            json!({
+                "type": "object",
+                "required": ["project_path", "from_track_id", "clip_id", "to_track_id", "target_start_ms"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "from_track_id": { "type": "string" },
+                    "clip_id": { "type": "string" },
+                    "to_track_id": { "type": "string" },
+                    "target_start_ms": { "type": "integer" }
+                }
+            }),
+        ),
+        tool(
+            "trim_timeline_clip",
+            "Adjust a timeline clip's start_ms, duration_ms, and/or source_in_ms without creating track overlap",
+            json!({
+                "type": "object",
+                "required": ["project_path", "track_id", "clip_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "track_id": { "type": "string" },
+                    "clip_id": { "type": "string" },
+                    "start_ms": { "type": "integer" },
+                    "duration_ms": { "type": "integer" },
+                    "source_in_ms": { "type": "integer" }
+                }
+            }),
+        ),
+        tool(
+            "split_timeline_clip",
+            "Split a timeline clip into two consecutive clips at an absolute timeline timestamp (split_at_ms)",
+            json!({
+                "type": "object",
+                "required": ["project_path", "track_id", "clip_id", "split_at_ms"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "track_id": { "type": "string" },
+                    "clip_id": { "type": "string" },
+                    "split_at_ms": { "type": "integer" },
+                    "right_clip_id": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
+            "remove_timeline_clip",
+            "Remove a clip from a timeline track",
+            json!({
+                "type": "object",
+                "required": ["project_path", "track_id", "clip_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "track_id": { "type": "string" },
+                    "clip_id": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
             "update_clip_transform",
-            "Update crop, zoom, pan, and opacity of a timeline clip",
+            "Update crop, zoom, pan, rotation, and opacity of a timeline clip",
             json!({
                 "type": "object",
                 "required": ["project_path", "track_id", "clip_id"],
@@ -229,6 +346,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "zoom": { "type": "number" },
                     "pan_x": { "type": "number" },
                     "pan_y": { "type": "number" },
+                    "rotation_deg": { "type": "number" },
                     "opacity": { "type": "number" }
                 }
             }),
@@ -270,6 +388,71 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
             }),
         ),
         tool(
+            "upsert_clip_keyframe",
+            "Create or update a generic keyframe (pan_x, pan_y, zoom, rotation, opacity, crop_*) on a timeline clip",
+            json!({
+                "type": "object",
+                "required": ["project_path", "track_id", "clip_id", "id", "property", "time_ms", "value"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "track_id": { "type": "string" },
+                    "clip_id": { "type": "string" },
+                    "id": { "type": "string" },
+                    "property": { "type": "string", "enum": ["pan_x", "pan_y", "zoom", "rotation", "opacity", "crop_x", "crop_y", "crop_width", "crop_height"] },
+                    "time_ms": { "type": "integer" },
+                    "value": { "type": "number" },
+                    "easing": { "type": "string", "enum": ["linear", "ease_in", "ease_out", "ease_in_out"], "default": "linear" }
+                }
+            }),
+        ),
+        tool(
+            "remove_clip_keyframe",
+            "Remove a keyframe from a timeline clip by keyframe_id",
+            json!({
+                "type": "object",
+                "required": ["project_path", "track_id", "clip_id", "keyframe_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "track_id": { "type": "string" },
+                    "clip_id": { "type": "string" },
+                    "keyframe_id": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
+            "add_clip_effect",
+            "Add or update a stackable visual/speed effect (gaussian_blur, glow, drop_shadow, border, vignette, speed, chroma_key) on a timeline clip",
+            json!({
+                "type": "object",
+                "required": ["project_path", "track_id", "clip_id", "id", "kind", "intensity"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "track_id": { "type": "string" },
+                    "clip_id": { "type": "string" },
+                    "id": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["gaussian_blur", "glow", "drop_shadow", "border", "vignette", "speed", "chroma_key"] },
+                    "enabled": { "type": "boolean", "default": true },
+                    "intensity": { "type": "number" },
+                    "color_hex": { "type": "string" },
+                    "secondary": { "type": "number" }
+                }
+            }),
+        ),
+        tool(
+            "remove_clip_effect",
+            "Remove an effect from a timeline clip by effect_id",
+            json!({
+                "type": "object",
+                "required": ["project_path", "track_id", "clip_id", "effect_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "track_id": { "type": "string" },
+                    "clip_id": { "type": "string" },
+                    "effect_id": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
             "upsert_ducking_rule",
             "Create or update an audio ducking rule (e.g., attenuate BGM when ambient voice speaks)",
             json!({
@@ -300,8 +483,8 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
             }),
         ),
         tool(
-            "upsert_lyrics_cue",
-            "Create or update a timed lyrics/subtitle cue on a lyrics track",
+            "upsert_subtitle_cue",
+            "Create or update a timed subtitle cue with full styling and animation on a subtitle track",
             json!({
                 "type": "object",
                 "required": ["project_path", "track_id", "id", "start_ms", "end_ms", "text"],
@@ -311,7 +494,61 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "id": { "type": "string" },
                     "start_ms": { "type": "integer" },
                     "end_ms": { "type": "integer" },
-                    "text": { "type": "string" }
+                    "text": { "type": "string" },
+                    "style": { "type": "object" }
+                }
+            }),
+        ),
+        tool(
+            "remove_subtitle_cue",
+            "Remove a subtitle cue from a subtitle track by cue_id",
+            json!({
+                "type": "object",
+                "required": ["project_path", "track_id", "cue_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "track_id": { "type": "string" },
+                    "cue_id": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
+            "import_subtitles_srt",
+            "Import standard SubRip (.srt) text into a subtitle track",
+            json!({
+                "type": "object",
+                "required": ["project_path", "track_id", "srt"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "track_id": { "type": "string" },
+                    "srt": { "type": "string" },
+                    "replace_existing": { "type": "boolean", "default": false }
+                }
+            }),
+        ),
+        tool(
+            "export_subtitles_srt",
+            "Export subtitle cues from a subtitle track (or all visible subtitle tracks) as standard SubRip (.srt) text",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "track_id": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
+            "render_timeline_frame",
+            "Composite visible photo/video clips at time_ms into a PNG preview frame and write it to output_path",
+            json!({
+                "type": "object",
+                "required": ["project_path", "time_ms", "output_path"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "time_ms": { "type": "integer" },
+                    "output_path": { "type": "string" },
+                    "max_width": { "type": "integer" }
                 }
             }),
         ),
@@ -330,7 +567,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "export_video",
-            "Export the project timeline to MP4 via FFmpeg with selected audio mix preset and lyrics toggle",
+            "Export the project timeline to MP4 via FFmpeg with keyframes, effects, audio ducking, mix preset, and subtitles",
             json!({
                 "type": "object",
                 "required": ["project_path", "output_path"],
@@ -341,7 +578,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "height": { "type": "integer" },
                     "fps": { "type": "integer" },
                     "mix_preset": { "type": "string", "enum": ["full_mix", "music_only", "voice_only"] },
-                    "include_lyrics": { "type": "boolean", "default": true }
+                    "include_subtitles": { "type": "boolean", "default": true }
                 }
             }),
         ),

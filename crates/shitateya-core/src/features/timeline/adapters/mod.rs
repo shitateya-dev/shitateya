@@ -1,4 +1,5 @@
 mod ffmpeg_exporter;
+mod frame_renderer;
 
 use std::collections::HashMap;
 use std::sync::RwLock;
@@ -9,6 +10,7 @@ use crate::features::timeline::domain::{
 };
 
 pub use ffmpeg_exporter::FfmpegVideoExporter;
+pub use frame_renderer::RealTimelineFrameRenderer;
 
 pub struct InMemoryTimelineRepository {
     store: RwLock<HashMap<String, TimelineSequence>>,

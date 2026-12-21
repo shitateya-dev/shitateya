@@ -1,17 +1,19 @@
 use shitateya_core::features::project::application::flows::{LayerPatch, ProjectSnapshot};
 use shitateya_core::features::project::domain::{
-    BlendMode, CanvasSpec, ColorAdjustment, CropRect, Layer, LayerKind, WorkspaceMode,
+    BlendMode, CanvasSpec, ColorAdjustment, CropRect, Layer, LayerKind, MediaAsset, MediaAssetKind,
+    WorkspaceMode,
 };
 use shitateya_core::features::render::domain::ImageExportFormat;
 use tauri::State;
 
 use crate::commands::AppState;
 use crate::contracts::{
-    AddLayerInput, AppError, ApplyAdjustmentInput, ApplyCropInput, BlendModeDto, CanvasSpecDto,
-    ColorAdjustmentDto, CreateProjectInput, CropRectDto, ExportImageInput, ExportImageResultDto,
-    ImageExportFormatDto, ImportPsdInput, LayerDto, LayerKindDto, OpenProjectInput, PreviewMetaDto,
-    ProjectSnapshotDto, ReorderLayersInput, SaveProjectInput, SetWorkspaceInput, UpdateLayerInput,
-    WorkspaceModeDto,
+    AddLayerInput, AddMediaAssetsInput, AddMediaAssetsResultDto, AppError, ApplyAdjustmentInput,
+    ApplyCropInput, BlendModeDto, CanvasSpecDto, ColorAdjustmentDto, CreateProjectInput,
+    CropRectDto, ExportImageInput, ExportImageResultDto, ImageExportFormatDto, ImportPsdInput,
+    LayerDto, LayerKindDto, MediaAssetDto, MediaAssetKindDto, OpenProjectInput, PreviewMetaDto,
+    ProjectSnapshotDto, RemoveMediaAssetInput, ReorderLayersInput, SaveProjectInput,
+    SetWorkspaceInput, UpdateLayerInput, WorkspaceModeDto,
 };
 
 pub const MEDIA_PROTOCOL_SCHEME: &str = "shitateya-media";
@@ -71,6 +73,37 @@ pub fn set_workspace(
         from_workspace_dto(input.workspace),
         "gui",
     )?;
+    Ok(to_project_snapshot_dto(snapshot))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn add_media_assets(
+    state: State<'_, AppState>,
+    input: AddMediaAssetsInput,
+) -> Result<AddMediaAssetsResultDto, AppError> {
+    let (snapshot, added) = state
+        .core
+        .add_media_assets(&input.project_id, &input.paths, "gui")?;
+    let project_id = snapshot.document.id.clone();
+    Ok(AddMediaAssetsResultDto {
+        project: to_project_snapshot_dto(snapshot),
+        added_assets: added
+            .into_iter()
+            .map(|asset| to_media_asset_dto(&project_id, asset))
+            .collect(),
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn remove_media_asset(
+    state: State<'_, AppState>,
+    input: RemoveMediaAssetInput,
+) -> Result<ProjectSnapshotDto, AppError> {
+    let snapshot = state
+        .core
+        .remove_media_asset(&input.project_id, &input.asset_id, "gui")?;
     Ok(to_project_snapshot_dto(snapshot))
 }
 
@@ -249,6 +282,35 @@ fn to_workspace_dto(mode: WorkspaceMode) -> WorkspaceModeDto {
     }
 }
 
+fn to_media_asset_kind_dto(kind: MediaAssetKind) -> MediaAssetKindDto {
+    match kind {
+        MediaAssetKind::Image => MediaAssetKindDto::Image,
+        MediaAssetKind::Video => MediaAssetKindDto::Video,
+        MediaAssetKind::Audio => MediaAssetKindDto::Audio,
+        MediaAssetKind::Psd => MediaAssetKindDto::Psd,
+    }
+}
+
+fn to_media_asset_dto(project_id: &str, asset: MediaAsset) -> MediaAssetDto {
+    let thumbnail_uri = format!(
+        "{MEDIA_PROTOCOL_SCHEME}://localhost/media-thumb/{project_id}/{}",
+        asset.id
+    );
+    MediaAssetDto {
+        id: asset.id,
+        name: asset.name,
+        path: asset.path,
+        kind: to_media_asset_kind_dto(asset.kind),
+        width: asset.width,
+        height: asset.height,
+        duration_ms: asset.duration_ms,
+        fps: asset.fps,
+        waveform_peaks: asset.waveform_peaks,
+        file_size_bytes: asset.file_size_bytes as f64,
+        thumbnail_uri,
+    }
+}
+
 fn from_layer_kind_dto(dto: LayerKindDto) -> LayerKind {
     match dto {
         LayerKindDto::Image => LayerKind::Image,
@@ -353,6 +415,7 @@ fn to_layer_dto(layer: Layer) -> LayerDto {
 
 pub fn to_project_snapshot_dto(snapshot: ProjectSnapshot) -> ProjectSnapshotDto {
     let doc = snapshot.document;
+    let project_id = doc.id.clone();
     let preview_uri = format!(
         "{MEDIA_PROTOCOL_SCHEME}://localhost/preview/{}/{}",
         doc.id, doc.revision
@@ -363,6 +426,7 @@ pub fn to_project_snapshot_dto(snapshot: ProjectSnapshot) -> ProjectSnapshotDto 
         revision: doc.revision,
         created_at: doc.created_at,
         updated_at: doc.updated_at,
+        file_path: snapshot.file_path,
         canvas: CanvasSpecDto {
             width: doc.canvas.width,
             height: doc.canvas.height,
@@ -372,6 +436,11 @@ pub fn to_project_snapshot_dto(snapshot: ProjectSnapshot) -> ProjectSnapshotDto 
         crop: doc.crop.map(to_crop_dto),
         master_adjustment: to_adjustment_dto(doc.master_adjustment),
         layers: doc.layers.into_iter().map(to_layer_dto).collect(),
+        media_pool: doc
+            .media_pool
+            .into_iter()
+            .map(|asset| to_media_asset_dto(&project_id, asset))
+            .collect(),
         active_workspace: to_workspace_dto(doc.active_workspace),
         can_undo: snapshot.can_undo,
         can_redo: snapshot.can_redo,

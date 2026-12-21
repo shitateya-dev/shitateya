@@ -1,3 +1,5 @@
+mod media_probe;
+
 use std::collections::HashMap;
 use std::fs;
 use std::panic::{self, AssertUnwindSafe};
@@ -8,6 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::{ImageFormat, RgbaImage};
 use psd::{ColorMode, Psd};
+
+pub use media_probe::HostMediaProbeAdapter;
 
 use crate::features::project::application::ports::{
     ClockPort, IdGeneratorPort, ProjectRepositoryPort, PsdImporterPort,
@@ -56,6 +60,18 @@ impl ProjectRepositoryPort for InMemoryProjectRepository {
         document: &ProjectDocument,
         path: &str,
     ) -> Result<(), ProjectError> {
+        let json = serde_json::to_string_pretty(document)
+            .map_err(|err| ProjectError::Storage(format!("Serialize failed: {err}")))?;
+        self.save_raw_bundle_to_path(&json, path)
+    }
+
+    fn load_document_from_path(&self, path: &str) -> Result<ProjectDocument, ProjectError> {
+        let content = self.load_raw_bundle_from_path(path)?;
+        serde_json::from_str(&content)
+            .map_err(|err| ProjectError::Storage(format!("Deserialize '{path}' failed: {err}")))
+    }
+
+    fn save_raw_bundle_to_path(&self, content: &str, path: &str) -> Result<(), ProjectError> {
         let target = Path::new(path);
         if let Some(parent) = target.parent() {
             if !parent.as_os_str().is_empty() {
@@ -63,20 +79,18 @@ impl ProjectRepositoryPort for InMemoryProjectRepository {
                     .map_err(|err| ProjectError::Storage(format!("Create dir failed: {err}")))?;
             }
         }
-        let json = serde_json::to_string_pretty(document)
-            .map_err(|err| ProjectError::Storage(format!("Serialize failed: {err}")))?;
 
         let seq = self.write_seq.fetch_add(1, Ordering::Relaxed);
         let file_name = target
             .file_name()
             .and_then(|name| name.to_str())
-            .unwrap_or("project.json");
+            .unwrap_or("project.sht");
         let tmp_path = target.with_file_name(format!(
             ".{file_name}.shitateya-tmp-{}-{seq}",
             std::process::id()
         ));
 
-        fs::write(&tmp_path, json)
+        fs::write(&tmp_path, content)
             .map_err(|err| ProjectError::Storage(format!("Write temp file failed: {err}")))?;
         if let Err(err) = fs::rename(&tmp_path, target) {
             let _ = fs::remove_file(&tmp_path);
@@ -87,11 +101,9 @@ impl ProjectRepositoryPort for InMemoryProjectRepository {
         Ok(())
     }
 
-    fn load_document_from_path(&self, path: &str) -> Result<ProjectDocument, ProjectError> {
-        let content = fs::read_to_string(path)
-            .map_err(|err| ProjectError::Storage(format!("Read '{path}' failed: {err}")))?;
-        serde_json::from_str(&content)
-            .map_err(|err| ProjectError::Storage(format!("Deserialize '{path}' failed: {err}")))
+    fn load_raw_bundle_from_path(&self, path: &str) -> Result<String, ProjectError> {
+        fs::read_to_string(path)
+            .map_err(|err| ProjectError::Storage(format!("Read '{path}' failed: {err}")))
     }
 
     fn list_project_ids(&self) -> Result<Vec<String>, ProjectError> {

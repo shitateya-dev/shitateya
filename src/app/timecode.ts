@@ -45,7 +45,7 @@ export function isTrackExcludedByMixPreset(
   track: TimelineTrackDto_Serialize,
   preset: AudioMixPresetDto,
 ): boolean {
-  if (track.kind === "video" || track.kind === "lyrics") {
+  if (track.kind === "video" || track.kind === "subtitle") {
     return false;
   }
   if (preset === "full_mix") {

@@ -6,6 +6,7 @@ import type { InvokeOptions } from "@tauri-apps/api/core";
 /** Commands */
 export const commands = {
 	getAppInfo: (options?: InvokeOptions) => __TAURI_INVOKE<AppInfoDto>("get_app_info", undefined, options),
+	getLaunchProjectPath: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("get_launch_project_path", undefined, options),
 	getAgentBridgeStatus: (options?: InvokeOptions) => __TAURI_INVOKE<AgentBridgeStatusDto_Serialize>("get_agent_bridge_status", undefined, options),
 	listRecentSyncEvents: (options?: InvokeOptions) => __TAURI_INVOKE<AgentSyncEventDto[]>("list_recent_sync_events", undefined, options),
 	listMcpTools: (options?: InvokeOptions) => __TAURI_INVOKE<McpToolDescriptorDto[]>("list_mcp_tools", undefined, options),
@@ -14,6 +15,8 @@ export const commands = {
 	openProject: (input: OpenProjectInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("open_project", { input }, options),
 	saveProject: (input: SaveProjectInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("save_project", { input }, options),
 	setWorkspace: (input: SetWorkspaceInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("set_workspace", { input }, options),
+	addMediaAssets: (input: AddMediaAssetsInput, options?: InvokeOptions) => __TAURI_INVOKE<AddMediaAssetsResultDto_Serialize>("add_media_assets", { input }, options),
+	removeMediaAsset: (input: RemoveMediaAssetInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("remove_media_asset", { input }, options),
 	addLayer: (input: AddLayerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("add_layer", { input }, options),
 	importPsd: (input: ImportPsdInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("import_psd", { input }, options),
 	updateLayer: (input: UpdateLayerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("update_layer", { input }, options),
@@ -26,29 +29,61 @@ export const commands = {
 	exportImage: (input: ExportImageInput, options?: InvokeOptions) => __TAURI_INVOKE<ExportImageResultDto>("export_image", { input }, options),
 	getTimeline: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("get_timeline", { projectId }, options),
 	addTimelineTrack: (input: AddTrackInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("add_timeline_track", { input }, options),
+	setTrackState: (input: SetTrackStateInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_track_state", { input }, options),
 	addTimelineClip: (input: AddClipInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("add_timeline_clip", { input }, options),
+	appendMediaClips: (input: AppendMediaClipsInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("append_media_clips", { input }, options),
+	moveTimelineClip: (input: MoveTimelineClipInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("move_timeline_clip", { input }, options),
+	trimTimelineClip: (input: TrimTimelineClipInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("trim_timeline_clip", { input }, options),
+	splitTimelineClip: (input: SplitTimelineClipInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SplitTimelineClipResultDto_Serialize>("split_timeline_clip", { input }, options),
+	removeTimelineClip: (input: RemoveTimelineClipInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_timeline_clip", { input }, options),
 	updateClipTransform: (input: UpdateClipTransformInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("update_clip_transform", { input }, options),
 	updateClipAdjustment: (input: UpdateClipAdjustmentInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("update_clip_adjustment", { input }, options),
 	setClipTransition: (input: SetTransitionInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_transition", { input }, options),
+	upsertClipKeyframe: (input: UpsertClipKeyframeInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("upsert_clip_keyframe", { input }, options),
+	removeClipKeyframe: (input: RemoveClipKeyframeInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_clip_keyframe", { input }, options),
+	addClipEffect: (input: AddClipEffectInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("add_clip_effect", { input }, options),
+	removeClipEffect: (input: RemoveClipEffectInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_clip_effect", { input }, options),
 	upsertDuckingRule: (input: UpsertDuckingRuleInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("upsert_ducking_rule", { input }, options),
 	setAudioMixPreset: (input: SetAudioMixPresetInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_audio_mix_preset", { input }, options),
-	upsertLyricsCue: (input: UpsertLyricsCueInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("upsert_lyrics_cue", { input }, options),
+	upsertSubtitleCue: (input: UpsertSubtitleCueInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("upsert_subtitle_cue", { input }, options),
+	removeSubtitleCue: (input: RemoveSubtitleCueInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_subtitle_cue", { input }, options),
+	importSubtitlesSrt: (input: ImportSubtitlesSrtInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("import_subtitles_srt", { input }, options),
+	exportSubtitlesSrt: (input: ExportSubtitlesSrtInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("export_subtitles_srt", { input }, options),
+	renderTimelineFrame: (input: RenderTimelineFrameInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineFrameMetaDto>("render_timeline_frame", { input }, options),
 	exportVideo: (input: ExportVideoInput, options?: InvokeOptions) => __TAURI_INVOKE<ExportVideoResultDto>("export_video", { input }, options),
 };
 
 /* Types */
+export type AddClipEffectInput = AddClipEffectInput_Serialize | AddClipEffectInput_Deserialize;
+
+export type AddClipEffectInput_Deserialize = {
+	projectId: string,
+	trackId: string,
+	clipId: string,
+	effect: EffectSpecDto_Deserialize,
+};
+
+export type AddClipEffectInput_Serialize = {
+	projectId: string,
+	trackId: string,
+	clipId: string,
+	effect: EffectSpecDto_Serialize,
+};
+
 export type AddClipInput = AddClipInput_Serialize | AddClipInput_Deserialize;
 
 export type AddClipInput_Deserialize = {
 	projectId: string,
 	trackId: string,
 	clip: TimelineClipDto_Deserialize,
+	placementMode?: ClipPlacementModeDto | null,
 };
 
 export type AddClipInput_Serialize = {
 	projectId: string,
 	trackId: string,
 	clip: TimelineClipDto_Serialize,
+	placementMode: ClipPlacementModeDto | null,
 };
 
 export type AddLayerInput = AddLayerInput_Serialize | AddLayerInput_Deserialize;
@@ -65,6 +100,23 @@ export type AddLayerInput_Serialize = {
 	name: string,
 	kind: LayerKindDto,
 	sourcePath: string | null,
+};
+
+export type AddMediaAssetsInput = {
+	projectId: string,
+	paths: string[],
+};
+
+export type AddMediaAssetsResultDto = AddMediaAssetsResultDto_Serialize | AddMediaAssetsResultDto_Deserialize;
+
+export type AddMediaAssetsResultDto_Deserialize = {
+	project: ProjectSnapshotDto_Deserialize,
+	addedAssets: MediaAssetDto_Deserialize[],
+};
+
+export type AddMediaAssetsResultDto_Serialize = {
+	project: ProjectSnapshotDto_Serialize,
+	addedAssets: MediaAssetDto_Serialize[],
 };
 
 export type AddTrackInput = {
@@ -111,6 +163,42 @@ export type AppInfoDto = {
 	workspaces: string[],
 };
 
+export type AppendMediaClipItemDto = AppendMediaClipItemDto_Serialize | AppendMediaClipItemDto_Deserialize;
+
+export type AppendMediaClipItemDto_Deserialize = {
+	assetId?: string | null,
+	sourcePath?: string | null,
+	name?: string | null,
+	durationMs?: number | null,
+};
+
+export type AppendMediaClipItemDto_Serialize = {
+	assetId: string | null,
+	sourcePath: string | null,
+	name: string | null,
+	durationMs: number | null,
+};
+
+export type AppendMediaClipsInput = AppendMediaClipsInput_Serialize | AppendMediaClipsInput_Deserialize;
+
+export type AppendMediaClipsInput_Deserialize = {
+	projectId: string,
+	trackId?: string | null,
+	items: AppendMediaClipItemDto_Deserialize[],
+	placementMode?: ClipPlacementModeDto | null,
+	startMs?: number | null,
+	defaultImageDurationMs?: number | null,
+};
+
+export type AppendMediaClipsInput_Serialize = {
+	projectId: string,
+	trackId: string | null,
+	items: AppendMediaClipItemDto_Serialize[],
+	placementMode: ClipPlacementModeDto | null,
+	startMs: number | null,
+	defaultImageDurationMs: number | null,
+};
+
 export type ApplyAdjustmentInput = {
 	projectId: string,
 	adjustment: ColorAdjustmentDto,
@@ -149,6 +237,8 @@ export type ClipColorAdjustmentDto = {
 	tint: number | null,
 };
 
+export type ClipPlacementModeDto = "append" | "overlay" | "exact";
+
 export type ClipTransformDto = {
 	cropX: number | null,
 	cropY: number | null,
@@ -157,6 +247,7 @@ export type ClipTransformDto = {
 	zoom: number | null,
 	panX: number | null,
 	panY: number | null,
+	rotationDeg: number | null,
 	opacity: number | null,
 };
 
@@ -195,6 +286,30 @@ export type DuckingRuleDto = {
 	enabled: boolean,
 };
 
+export type EasingKindDto = "linear" | "ease_in" | "ease_out" | "ease_in_out";
+
+export type EffectKindDto = "gaussian_blur" | "glow" | "drop_shadow" | "border" | "vignette" | "speed" | "chroma_key";
+
+export type EffectSpecDto = EffectSpecDto_Serialize | EffectSpecDto_Deserialize;
+
+export type EffectSpecDto_Deserialize = {
+	id: string,
+	kind: EffectKindDto,
+	enabled: boolean,
+	intensity: number | null,
+	colorHex?: string | null,
+	secondary?: number | null,
+};
+
+export type EffectSpecDto_Serialize = {
+	id: string,
+	kind: EffectKindDto,
+	enabled: boolean,
+	intensity: number | null,
+	colorHex: string | null,
+	secondary: number | null,
+};
+
 export type ExportImageInput = {
 	projectId: string,
 	outputPath: string,
@@ -209,6 +324,18 @@ export type ExportImageResultDto = {
 	byteSize: number,
 };
 
+export type ExportSubtitlesSrtInput = ExportSubtitlesSrtInput_Serialize | ExportSubtitlesSrtInput_Deserialize;
+
+export type ExportSubtitlesSrtInput_Deserialize = {
+	projectId: string,
+	trackId?: string | null,
+};
+
+export type ExportSubtitlesSrtInput_Serialize = {
+	projectId: string,
+	trackId: string | null,
+};
+
 export type ExportVideoInput = {
 	projectId: string,
 	outputPath: string,
@@ -216,7 +343,7 @@ export type ExportVideoInput = {
 	height: number,
 	fps: number,
 	mixPreset: AudioMixPresetDto,
-	includeLyrics: boolean,
+	includeSubtitles: boolean,
 };
 
 export type ExportVideoResultDto = {
@@ -232,6 +359,23 @@ export type ImageExportFormatDto = "png" | "jpeg" | "webp";
 export type ImportPsdInput = {
 	projectId: string,
 	psdPath: string,
+};
+
+export type ImportSubtitlesSrtInput = {
+	projectId: string,
+	trackId: string,
+	rawSrt: string,
+	replaceExisting: boolean,
+};
+
+export type KeyframePropertyDto = "pan_x" | "pan_y" | "zoom" | "rotation" | "opacity" | "crop_x" | "crop_y" | "crop_width" | "crop_height";
+
+export type KeyframeSpecDto = {
+	id: string,
+	property: KeyframePropertyDto,
+	timeMs: number,
+	value: number | null,
+	easing: EasingKindDto,
 };
 
 export type LayerDto = LayerDto_Serialize | LayerDto_Deserialize;
@@ -262,16 +406,49 @@ export type LayerDto_Serialize = {
 
 export type LayerKindDto = "image" | "adjustment" | "text" | "solid_fill";
 
-export type LyricsCueDto = {
-	id: string,
-	startMs: number,
-	endMs: number,
-	text: string,
-};
-
 export type McpToolDescriptorDto = {
 	name: string,
 	description: string,
+};
+
+export type MediaAssetDto = MediaAssetDto_Serialize | MediaAssetDto_Deserialize;
+
+export type MediaAssetDto_Deserialize = {
+	id: string,
+	name: string,
+	path: string,
+	kind: MediaAssetKindDto,
+	width?: number | null,
+	height?: number | null,
+	durationMs?: number | null,
+	fps?: number | null,
+	waveformPeaks: (number | null)[],
+	fileSizeBytes: number | null,
+	thumbnailUri: string,
+};
+
+export type MediaAssetDto_Serialize = {
+	id: string,
+	name: string,
+	path: string,
+	kind: MediaAssetKindDto,
+	width: number | null,
+	height: number | null,
+	durationMs: number | null,
+	fps: number | null,
+	waveformPeaks: (number | null)[],
+	fileSizeBytes: number | null,
+	thumbnailUri: string,
+};
+
+export type MediaAssetKindDto = "image" | "video" | "audio" | "psd";
+
+export type MoveTimelineClipInput = {
+	projectId: string,
+	fromTrackId: string,
+	clipId: string,
+	toTrackId: string,
+	targetStartMs: number,
 };
 
 export type OpenProjectInput = {
@@ -296,10 +473,12 @@ export type ProjectSnapshotDto_Deserialize = {
 	revision: number,
 	createdAt: string,
 	updatedAt: string,
+	filePath?: string | null,
 	canvas: CanvasSpecDto,
 	crop?: CropRectDto | null,
 	masterAdjustment: ColorAdjustmentDto,
 	layers: LayerDto_Deserialize[],
+	mediaPool: MediaAssetDto_Deserialize[],
 	activeWorkspace: WorkspaceModeDto,
 	canUndo: boolean,
 	canRedo: boolean,
@@ -312,14 +491,61 @@ export type ProjectSnapshotDto_Serialize = {
 	revision: number,
 	createdAt: string,
 	updatedAt: string,
+	filePath: string | null,
 	canvas: CanvasSpecDto,
 	crop: CropRectDto | null,
 	masterAdjustment: ColorAdjustmentDto,
 	layers: LayerDto_Serialize[],
+	mediaPool: MediaAssetDto_Serialize[],
 	activeWorkspace: WorkspaceModeDto,
 	canUndo: boolean,
 	canRedo: boolean,
 	previewUri: string,
+};
+
+export type RemoveClipEffectInput = {
+	projectId: string,
+	trackId: string,
+	clipId: string,
+	effectId: string,
+};
+
+export type RemoveClipKeyframeInput = {
+	projectId: string,
+	trackId: string,
+	clipId: string,
+	keyframeId: string,
+};
+
+export type RemoveMediaAssetInput = {
+	projectId: string,
+	assetId: string,
+};
+
+export type RemoveSubtitleCueInput = {
+	projectId: string,
+	trackId: string,
+	cueId: string,
+};
+
+export type RemoveTimelineClipInput = {
+	projectId: string,
+	trackId: string,
+	clipId: string,
+};
+
+export type RenderTimelineFrameInput = RenderTimelineFrameInput_Serialize | RenderTimelineFrameInput_Deserialize;
+
+export type RenderTimelineFrameInput_Deserialize = {
+	projectId: string,
+	timeMs: number,
+	maxWidth?: number | null,
+};
+
+export type RenderTimelineFrameInput_Serialize = {
+	projectId: string,
+	timeMs: number,
+	maxWidth: number | null,
 };
 
 export type ReorderLayersInput = {
@@ -335,6 +561,26 @@ export type SaveProjectInput = {
 export type SetAudioMixPresetInput = {
 	projectId: string,
 	preset: AudioMixPresetDto,
+};
+
+export type SetTrackStateInput = SetTrackStateInput_Serialize | SetTrackStateInput_Deserialize;
+
+export type SetTrackStateInput_Deserialize = {
+	projectId: string,
+	trackId: string,
+	muted?: boolean | null,
+	solo?: boolean | null,
+	visible?: boolean | null,
+	volumeDb?: number | null,
+};
+
+export type SetTrackStateInput_Serialize = {
+	projectId: string,
+	trackId: string,
+	muted: boolean | null,
+	solo: boolean | null,
+	visible: boolean | null,
+	volumeDb: number | null,
 };
 
 export type SetTransitionInput = SetTransitionInput_Serialize | SetTransitionInput_Deserialize;
@@ -358,6 +604,62 @@ export type SetWorkspaceInput = {
 	workspace: WorkspaceModeDto,
 };
 
+export type SplitTimelineClipInput = SplitTimelineClipInput_Serialize | SplitTimelineClipInput_Deserialize;
+
+export type SplitTimelineClipInput_Deserialize = {
+	projectId: string,
+	trackId: string,
+	clipId: string,
+	splitAtMs: number,
+	rightClipId?: string | null,
+};
+
+export type SplitTimelineClipInput_Serialize = {
+	projectId: string,
+	trackId: string,
+	clipId: string,
+	splitAtMs: number,
+	rightClipId: string | null,
+};
+
+export type SplitTimelineClipResultDto = SplitTimelineClipResultDto_Serialize | SplitTimelineClipResultDto_Deserialize;
+
+export type SplitTimelineClipResultDto_Deserialize = {
+	timeline: TimelineSnapshotDto_Deserialize,
+	rightClipId: string,
+};
+
+export type SplitTimelineClipResultDto_Serialize = {
+	timeline: TimelineSnapshotDto_Serialize,
+	rightClipId: string,
+};
+
+export type SubtitleAnimationDto = "none" | "fade" | "slide_up" | "pop";
+
+export type SubtitleCueDto = {
+	id: string,
+	startMs: number,
+	endMs: number,
+	text: string,
+	style: SubtitleStyleDto,
+};
+
+export type SubtitlePositionDto = "top" | "center" | "bottom";
+
+export type SubtitleStyleDto = {
+	fontFamily: string,
+	fontSize: number,
+	colorHex: string,
+	outlineColorHex: string,
+	outlineWidth: number | null,
+	backgroundHex: string,
+	backgroundOpacity: number | null,
+	position: SubtitlePositionDto,
+	offsetX: number | null,
+	offsetY: number | null,
+	animation: SubtitleAnimationDto,
+};
+
 export type TimelineClipDto = TimelineClipDto_Serialize | TimelineClipDto_Deserialize;
 
 export type TimelineClipDto_Deserialize = {
@@ -370,6 +672,8 @@ export type TimelineClipDto_Deserialize = {
 	transform: ClipTransformDto,
 	adjustment: ClipColorAdjustmentDto,
 	transitionIn?: TransitionSpecDto | null,
+	keyframes?: KeyframeSpecDto[],
+	effects?: EffectSpecDto_Deserialize[],
 	volumeDb: number | null,
 	muted: boolean,
 };
@@ -384,8 +688,22 @@ export type TimelineClipDto_Serialize = {
 	transform: ClipTransformDto,
 	adjustment: ClipColorAdjustmentDto,
 	transitionIn: TransitionSpecDto | null,
+	keyframes: KeyframeSpecDto[],
+	effects: EffectSpecDto_Serialize[],
 	volumeDb: number | null,
 	muted: boolean,
+};
+
+export type TimelineFrameMetaDto = {
+	projectId: string,
+	revision: number,
+	timeMs: number,
+	width: number,
+	height: number,
+	mimeType: string,
+	mediaUri: string,
+	byteSize: number,
+	activeClipIds: string[],
 };
 
 export type TimelineSnapshotDto = TimelineSnapshotDto_Serialize | TimelineSnapshotDto_Deserialize;
@@ -424,9 +742,10 @@ export type TimelineTrackDto_Deserialize = {
 	kind: TrackKindDto,
 	muted: boolean,
 	solo: boolean,
+	visible: boolean,
 	volumeDb: number | null,
 	clips: TimelineClipDto_Deserialize[],
-	lyricsCues: LyricsCueDto[],
+	subtitleCues: SubtitleCueDto[],
 };
 
 export type TimelineTrackDto_Serialize = {
@@ -435,18 +754,39 @@ export type TimelineTrackDto_Serialize = {
 	kind: TrackKindDto,
 	muted: boolean,
 	solo: boolean,
+	visible: boolean,
 	volumeDb: number | null,
 	clips: TimelineClipDto_Serialize[],
-	lyricsCues: LyricsCueDto[],
+	subtitleCues: SubtitleCueDto[],
 };
 
-export type TrackKindDto = "video" | "audio_bgm" | "audio_ambient" | "audio_sfx" | "lyrics";
+export type TrackKindDto = "video" | "audio_bgm" | "audio_ambient" | "audio_sfx" | "subtitle";
 
 export type TransitionKindDto = "cross_dissolve" | "fade" | "dip_to_black" | "slide";
 
 export type TransitionSpecDto = {
 	kind: TransitionKindDto,
 	durationMs: number,
+};
+
+export type TrimTimelineClipInput = TrimTimelineClipInput_Serialize | TrimTimelineClipInput_Deserialize;
+
+export type TrimTimelineClipInput_Deserialize = {
+	projectId: string,
+	trackId: string,
+	clipId: string,
+	startMs?: number | null,
+	durationMs?: number | null,
+	sourceInMs?: number | null,
+};
+
+export type TrimTimelineClipInput_Serialize = {
+	projectId: string,
+	trackId: string,
+	clipId: string,
+	startMs: number | null,
+	durationMs: number | null,
+	sourceInMs: number | null,
 };
 
 export type UpdateClipAdjustmentInput = {
@@ -487,15 +827,22 @@ export type UpdateLayerInput_Serialize = {
 	locked: boolean | null,
 };
 
+export type UpsertClipKeyframeInput = {
+	projectId: string,
+	trackId: string,
+	clipId: string,
+	keyframe: KeyframeSpecDto,
+};
+
 export type UpsertDuckingRuleInput = {
 	projectId: string,
 	rule: DuckingRuleDto,
 };
 
-export type UpsertLyricsCueInput = {
+export type UpsertSubtitleCueInput = {
 	projectId: string,
 	trackId: string,
-	cue: LyricsCueDto,
+	cue: SubtitleCueDto,
 };
 
 export type WorkspaceModeDto = "photo" | "timeline";

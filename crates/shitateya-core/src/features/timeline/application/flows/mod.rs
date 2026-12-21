@@ -1,23 +1,46 @@
-use crate::features::timeline::application::ports::{TimelineRepositoryPort, VideoExporterPort};
-use crate::features::timeline::domain::{
-    AudioMixPreset, ClipColorAdjustment, ClipTransform, DuckingRule, LyricsCue, TimelineClip,
-    TimelineError, TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind, TransitionSpec,
-    VideoExportOutcome, VideoExportSpec,
+use crate::features::timeline::application::ports::{
+    TimelineFrameRendererPort, TimelineRepositoryPort, VideoExporterPort,
 };
+use crate::features::timeline::domain::{
+    export_cues_to_srt, import_cues_from_srt, AudioMixPreset, ClipColorAdjustment,
+    ClipPlacementMode, ClipTransform, DuckingRule, EffectSpec, KeyframeSpec, RenderedTimelineFrame,
+    SubtitleCue, TimelineClip, TimelineError, TimelineRenderPlan, TimelineSequence, TimelineTrack,
+    TrackKind, TransitionSpec, VideoExportOutcome, VideoExportSpec,
+};
+
+#[derive(Debug, Clone)]
+pub struct BatchClipDraft {
+    pub id: String,
+    pub name: String,
+    pub source_path: String,
+    pub duration_ms: u32,
+    pub source_in_ms: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct TrackStatePatch {
+    pub muted: Option<bool>,
+    pub solo: Option<bool>,
+    pub visible: Option<bool>,
+    pub volume_db: Option<f64>,
+}
 
 pub struct TimelineFlows<'a> {
     repository: &'a dyn TimelineRepositoryPort,
     exporter: &'a dyn VideoExporterPort,
+    frame_renderer: &'a dyn TimelineFrameRendererPort,
 }
 
 impl<'a> TimelineFlows<'a> {
     pub fn new(
         repository: &'a dyn TimelineRepositoryPort,
         exporter: &'a dyn VideoExporterPort,
+        frame_renderer: &'a dyn TimelineFrameRendererPort,
     ) -> Self {
         Self {
             repository,
             exporter,
+            frame_renderer,
         }
     }
 
@@ -37,8 +60,8 @@ impl<'a> TimelineFlows<'a> {
         self.repository.load(project_id)
     }
 
-    /// Replaces the stored timeline sequence after validating all clips, rules, and cues
-    /// (used when hydrating persisted project JSON from disk or external live sync).
+    /// Replaces the stored timeline sequence after validating all clips, keyframes,
+    /// effects, ducking rules, and subtitle cues.
     pub fn restore_timeline(
         &self,
         sequence: TimelineSequence,
@@ -52,7 +75,7 @@ impl<'a> TimelineFlows<'a> {
             for clip in &track.clips {
                 clip.validate()?;
             }
-            for cue in &track.lyrics_cues {
+            for cue in &track.subtitle_cues {
                 cue.validate()?;
             }
         }
@@ -75,25 +98,60 @@ impl<'a> TimelineFlows<'a> {
                 "Track id and name must not be empty".to_string(),
             ));
         }
-        let mut sequence = self.repository.load(project_id)?;
-        if sequence.tracks.iter().any(|t| t.id == id) {
-            return Err(TimelineError::InvalidSpec(format!(
-                "Track id already exists: {id}"
-            )));
+        self.mutate_timeline(project_id, |sequence| {
+            if sequence.tracks.iter().any(|t| t.id == id) {
+                return Err(TimelineError::InvalidSpec(format!(
+                    "Track id already exists: {id}"
+                )));
+            }
+            sequence.tracks.push(TimelineTrack {
+                id,
+                name: name.trim().to_string(),
+                kind,
+                muted: false,
+                solo: false,
+                visible: true,
+                volume_db: 0.0,
+                clips: Vec::new(),
+                subtitle_cues: Vec::new(),
+            });
+            Ok(())
+        })
+    }
+
+    pub fn set_track_state(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        patch: TrackStatePatch,
+    ) -> Result<TimelineSequence, TimelineError> {
+        if let Some(vol) = patch.volume_db {
+            if !vol.is_finite() || !(-60.0..=24.0).contains(&vol) {
+                return Err(TimelineError::InvalidSpec(
+                    "Track volume_db must be finite and within [-60.0, 24.0]".to_string(),
+                ));
+            }
         }
-        sequence.tracks.push(TimelineTrack {
-            id,
-            name: name.trim().to_string(),
-            kind,
-            muted: false,
-            solo: false,
-            volume_db: 0.0,
-            clips: Vec::new(),
-            lyrics_cues: Vec::new(),
-        });
-        sequence.touch();
-        self.repository.save(sequence.clone())?;
-        Ok(sequence)
+        self.mutate_timeline(project_id, |sequence| {
+            let track = sequence
+                .tracks
+                .iter_mut()
+                .find(|t| t.id == track_id)
+                .ok_or_else(|| TimelineError::TrackNotFound(track_id.to_string()))?;
+            if let Some(muted) = patch.muted {
+                track.muted = muted;
+            }
+            if let Some(solo) = patch.solo {
+                track.solo = solo;
+            }
+            if let Some(visible) = patch.visible {
+                track.visible = visible;
+            }
+            if let Some(volume_db) = patch.volume_db {
+                track.volume_db = volume_db;
+            }
+            Ok(())
+        })
     }
 
     pub fn add_clip(
@@ -101,18 +159,124 @@ impl<'a> TimelineFlows<'a> {
         project_id: &str,
         track_id: &str,
         clip: TimelineClip,
+        placement_mode: ClipPlacementMode,
     ) -> Result<TimelineSequence, TimelineError> {
-        clip.validate()?;
-        let mut sequence = self.repository.load(project_id)?;
-        let track = sequence
-            .tracks
-            .iter_mut()
-            .find(|t| t.id == track_id)
-            .ok_or_else(|| TimelineError::TrackNotFound(track_id.to_string()))?;
-        track.clips.push(clip);
-        sequence.touch();
-        self.repository.save(sequence.clone())?;
-        Ok(sequence)
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.place_clip(track_id, clip, placement_mode)?;
+            Ok(())
+        })
+    }
+
+    pub fn append_clips_batch(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        drafts: Vec<BatchClipDraft>,
+        placement_mode: ClipPlacementMode,
+        start_ms: Option<u32>,
+    ) -> Result<TimelineSequence, TimelineError> {
+        if drafts.is_empty() {
+            return Err(TimelineError::InvalidSpec(
+                "At least one media clip is required".to_string(),
+            ));
+        }
+        self.mutate_timeline(project_id, |sequence| {
+            let initial_cursor = match placement_mode {
+                ClipPlacementMode::Append => {
+                    let tail = sequence
+                        .tracks
+                        .iter()
+                        .find(|t| t.id == track_id)
+                        .map(TimelineTrack::tail_ms)
+                        .ok_or_else(|| TimelineError::TrackNotFound(track_id.to_string()))?;
+                    start_ms.map_or(tail, |requested| requested.max(tail))
+                }
+                ClipPlacementMode::Overlay | ClipPlacementMode::Exact => start_ms.unwrap_or(0),
+            };
+
+            let mut cursor = initial_cursor;
+            for draft in drafts {
+                let clip_start = match placement_mode {
+                    ClipPlacementMode::Append => cursor,
+                    ClipPlacementMode::Overlay | ClipPlacementMode::Exact => initial_cursor,
+                };
+                let duration_ms = draft.duration_ms;
+                let clip = TimelineClip {
+                    id: draft.id,
+                    name: draft.name,
+                    source_path: draft.source_path,
+                    start_ms: clip_start,
+                    duration_ms,
+                    source_in_ms: draft.source_in_ms,
+                    transform: ClipTransform::default(),
+                    adjustment: ClipColorAdjustment::default(),
+                    transition_in: None,
+                    keyframes: Vec::new(),
+                    effects: Vec::new(),
+                    volume_db: 0.0,
+                    muted: false,
+                };
+                sequence.place_clip(track_id, clip, placement_mode)?;
+                if placement_mode == ClipPlacementMode::Append {
+                    cursor = cursor.saturating_add(duration_ms);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub fn move_clip(
+        &self,
+        project_id: &str,
+        from_track_id: &str,
+        clip_id: &str,
+        to_track_id: &str,
+        target_start_ms: u32,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.move_clip(from_track_id, clip_id, to_track_id, target_start_ms)
+        })
+    }
+
+    pub fn trim_clip(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: &str,
+        start_ms: Option<u32>,
+        duration_ms: Option<u32>,
+        source_in_ms: Option<u32>,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.trim_clip(track_id, clip_id, start_ms, duration_ms, source_in_ms)
+        })
+    }
+
+    pub fn split_clip(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: &str,
+        split_at_ms: u32,
+        right_clip_id: Option<String>,
+    ) -> Result<(TimelineSequence, String), TimelineError> {
+        let mut created_id = String::new();
+        let sequence = self.mutate_timeline(project_id, |sequence| {
+            created_id = sequence.split_clip(track_id, clip_id, split_at_ms, right_clip_id)?;
+            Ok(())
+        })?;
+        Ok((sequence, created_id))
+    }
+
+    pub fn remove_clip(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: &str,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.remove_clip(track_id, clip_id)
+        })
     }
 
     pub fn update_clip_transform(
@@ -123,12 +287,11 @@ impl<'a> TimelineFlows<'a> {
         transform: ClipTransform,
     ) -> Result<TimelineSequence, TimelineError> {
         transform.validate()?;
-        let mut sequence = self.repository.load(project_id)?;
-        let clip = find_clip_mut(&mut sequence, track_id, clip_id)?;
-        clip.transform = transform;
-        sequence.touch();
-        self.repository.save(sequence.clone())?;
-        Ok(sequence)
+        self.mutate_timeline(project_id, |sequence| {
+            let clip = find_clip_mut(sequence, track_id, clip_id)?;
+            clip.transform = transform;
+            Ok(())
+        })
     }
 
     pub fn update_clip_adjustment(
@@ -139,12 +302,11 @@ impl<'a> TimelineFlows<'a> {
         adjustment: ClipColorAdjustment,
     ) -> Result<TimelineSequence, TimelineError> {
         adjustment.validate()?;
-        let mut sequence = self.repository.load(project_id)?;
-        let clip = find_clip_mut(&mut sequence, track_id, clip_id)?;
-        clip.adjustment = adjustment;
-        sequence.touch();
-        self.repository.save(sequence.clone())?;
-        Ok(sequence)
+        self.mutate_timeline(project_id, |sequence| {
+            let clip = find_clip_mut(sequence, track_id, clip_id)?;
+            clip.adjustment = adjustment;
+            Ok(())
+        })
     }
 
     pub fn set_transition(
@@ -157,12 +319,86 @@ impl<'a> TimelineFlows<'a> {
         if let Some(ref tr) = transition {
             tr.validate()?;
         }
-        let mut sequence = self.repository.load(project_id)?;
-        let clip = find_clip_mut(&mut sequence, track_id, clip_id)?;
-        clip.transition_in = transition;
-        sequence.touch();
-        self.repository.save(sequence.clone())?;
-        Ok(sequence)
+        self.mutate_timeline(project_id, |sequence| {
+            let clip = find_clip_mut(sequence, track_id, clip_id)?;
+            clip.transition_in = transition;
+            Ok(())
+        })
+    }
+
+    pub fn upsert_clip_keyframe(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: &str,
+        keyframe: KeyframeSpec,
+    ) -> Result<TimelineSequence, TimelineError> {
+        keyframe.validate()?;
+        self.mutate_timeline(project_id, |sequence| {
+            let clip = find_clip_mut(sequence, track_id, clip_id)?;
+            if let Some(existing) = clip.keyframes.iter_mut().find(|kf| kf.id == keyframe.id) {
+                *existing = keyframe;
+            } else {
+                clip.keyframes.push(keyframe);
+            }
+            clip.keyframes.sort_by_key(|kf| kf.time_ms);
+            Ok(())
+        })
+    }
+
+    pub fn remove_clip_keyframe(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: &str,
+        keyframe_id: &str,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            let clip = find_clip_mut(sequence, track_id, clip_id)?;
+            let before = clip.keyframes.len();
+            clip.keyframes.retain(|kf| kf.id != keyframe_id);
+            if clip.keyframes.len() == before {
+                return Err(TimelineError::KeyframeNotFound(keyframe_id.to_string()));
+            }
+            Ok(())
+        })
+    }
+
+    pub fn add_clip_effect(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: &str,
+        effect: EffectSpec,
+    ) -> Result<TimelineSequence, TimelineError> {
+        effect.validate()?;
+        self.mutate_timeline(project_id, |sequence| {
+            let clip = find_clip_mut(sequence, track_id, clip_id)?;
+            if let Some(existing) = clip.effects.iter_mut().find(|e| e.id == effect.id) {
+                *existing = effect;
+            } else {
+                clip.effects.push(effect);
+            }
+            Ok(())
+        })
+    }
+
+    pub fn remove_clip_effect(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: &str,
+        effect_id: &str,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            let clip = find_clip_mut(sequence, track_id, clip_id)?;
+            let before = clip.effects.len();
+            clip.effects.retain(|e| e.id != effect_id);
+            if clip.effects.len() == before {
+                return Err(TimelineError::EffectNotFound(effect_id.to_string()));
+            }
+            Ok(())
+        })
     }
 
     pub fn upsert_ducking_rule(
@@ -171,26 +407,25 @@ impl<'a> TimelineFlows<'a> {
         rule: DuckingRule,
     ) -> Result<TimelineSequence, TimelineError> {
         rule.validate()?;
-        let mut sequence = self.repository.load(project_id)?;
-        let has_trigger = sequence
-            .tracks
-            .iter()
-            .any(|t| t.id == rule.trigger_track_id);
-        let has_target = sequence.tracks.iter().any(|t| t.id == rule.target_track_id);
-        if !has_trigger {
-            return Err(TimelineError::TrackNotFound(rule.trigger_track_id));
-        }
-        if !has_target {
-            return Err(TimelineError::TrackNotFound(rule.target_track_id));
-        }
-        if let Some(existing) = sequence.ducking_rules.iter_mut().find(|r| r.id == rule.id) {
-            *existing = rule;
-        } else {
-            sequence.ducking_rules.push(rule);
-        }
-        sequence.touch();
-        self.repository.save(sequence.clone())?;
-        Ok(sequence)
+        self.mutate_timeline(project_id, |sequence| {
+            let has_trigger = sequence
+                .tracks
+                .iter()
+                .any(|t| t.id == rule.trigger_track_id);
+            let has_target = sequence.tracks.iter().any(|t| t.id == rule.target_track_id);
+            if !has_trigger {
+                return Err(TimelineError::TrackNotFound(rule.trigger_track_id));
+            }
+            if !has_target {
+                return Err(TimelineError::TrackNotFound(rule.target_track_id));
+            }
+            if let Some(existing) = sequence.ducking_rules.iter_mut().find(|r| r.id == rule.id) {
+                *existing = rule;
+            } else {
+                sequence.ducking_rules.push(rule);
+            }
+            Ok(())
+        })
     }
 
     pub fn set_audio_mix_preset(
@@ -198,39 +433,142 @@ impl<'a> TimelineFlows<'a> {
         project_id: &str,
         preset: AudioMixPreset,
     ) -> Result<TimelineSequence, TimelineError> {
-        let mut sequence = self.repository.load(project_id)?;
-        sequence.active_mix_preset = preset;
-        sequence.touch();
-        self.repository.save(sequence.clone())?;
-        Ok(sequence)
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.active_mix_preset = preset;
+            Ok(())
+        })
     }
 
-    pub fn upsert_lyrics_cue(
+    pub fn upsert_subtitle_cue(
         &self,
         project_id: &str,
         track_id: &str,
-        cue: LyricsCue,
+        cue: SubtitleCue,
     ) -> Result<TimelineSequence, TimelineError> {
         cue.validate()?;
-        let mut sequence = self.repository.load(project_id)?;
-        let track = sequence
-            .tracks
-            .iter_mut()
-            .find(|t| t.id == track_id)
-            .ok_or_else(|| TimelineError::TrackNotFound(track_id.to_string()))?;
-        if track.kind != TrackKind::Lyrics {
-            return Err(TimelineError::InvalidSpec(format!(
-                "Track {track_id} is not a lyrics track"
-            )));
-        }
-        if let Some(existing) = track.lyrics_cues.iter_mut().find(|c| c.id == cue.id) {
-            *existing = cue;
-        } else {
-            track.lyrics_cues.push(cue);
-        }
-        sequence.touch();
-        self.repository.save(sequence.clone())?;
-        Ok(sequence)
+        self.mutate_timeline(project_id, |sequence| {
+            let track = sequence
+                .tracks
+                .iter_mut()
+                .find(|t| t.id == track_id)
+                .ok_or_else(|| TimelineError::TrackNotFound(track_id.to_string()))?;
+            if track.kind != TrackKind::Subtitle {
+                return Err(TimelineError::InvalidSpec(format!(
+                    "Track {track_id} is not a subtitle track"
+                )));
+            }
+            if let Some(existing) = track.subtitle_cues.iter_mut().find(|c| c.id == cue.id) {
+                *existing = cue;
+            } else {
+                track.subtitle_cues.push(cue);
+            }
+            track.subtitle_cues.sort_by_key(|c| (c.start_ms, c.end_ms));
+            Ok(())
+        })
+    }
+
+    pub fn remove_subtitle_cue(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        cue_id: &str,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            let track = sequence
+                .tracks
+                .iter_mut()
+                .find(|t| t.id == track_id)
+                .ok_or_else(|| TimelineError::TrackNotFound(track_id.to_string()))?;
+            if track.kind != TrackKind::Subtitle {
+                return Err(TimelineError::InvalidSpec(format!(
+                    "Track {track_id} is not a subtitle track"
+                )));
+            }
+            let before = track.subtitle_cues.len();
+            track.subtitle_cues.retain(|c| c.id != cue_id);
+            if track.subtitle_cues.len() == before {
+                return Err(TimelineError::SubtitleCueNotFound(cue_id.to_string()));
+            }
+            Ok(())
+        })
+    }
+
+    pub fn import_subtitles_srt(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        raw_srt: &str,
+        replace_existing: bool,
+    ) -> Result<TimelineSequence, TimelineError> {
+        let cues = import_cues_from_srt(raw_srt)?;
+        self.mutate_timeline(project_id, |sequence| {
+            let track = sequence
+                .tracks
+                .iter_mut()
+                .find(|t| t.id == track_id)
+                .ok_or_else(|| TimelineError::TrackNotFound(track_id.to_string()))?;
+            if track.kind != TrackKind::Subtitle {
+                return Err(TimelineError::InvalidSpec(format!(
+                    "Track {track_id} is not a subtitle track"
+                )));
+            }
+            if replace_existing {
+                track.subtitle_cues = cues;
+            } else {
+                for cue in cues {
+                    if let Some(existing) = track.subtitle_cues.iter_mut().find(|c| c.id == cue.id)
+                    {
+                        *existing = cue;
+                    } else {
+                        track.subtitle_cues.push(cue);
+                    }
+                }
+                track.subtitle_cues.sort_by_key(|c| (c.start_ms, c.end_ms));
+            }
+            Ok(())
+        })
+    }
+
+    pub fn export_subtitles_srt(
+        &self,
+        project_id: &str,
+        track_id: Option<&str>,
+    ) -> Result<String, TimelineError> {
+        let sequence = self.repository.load(project_id)?;
+        let cues: Vec<SubtitleCue> = match track_id {
+            Some(tid) => {
+                let track = sequence
+                    .tracks
+                    .iter()
+                    .find(|t| t.id == tid)
+                    .ok_or_else(|| TimelineError::TrackNotFound(tid.to_string()))?;
+                if track.kind != TrackKind::Subtitle {
+                    return Err(TimelineError::InvalidSpec(format!(
+                        "Track {tid} is not a subtitle track"
+                    )));
+                }
+                track.subtitle_cues.clone()
+            }
+            None => sequence
+                .tracks
+                .iter()
+                .filter(|t| t.kind == TrackKind::Subtitle && !t.muted && t.visible)
+                .flat_map(|t| t.subtitle_cues.iter().cloned())
+                .collect(),
+        };
+        Ok(export_cues_to_srt(&cues))
+    }
+
+    pub fn render_timeline_frame(
+        &self,
+        project_id: &str,
+        time_ms: u32,
+        max_width: Option<u32>,
+        background_hex: String,
+    ) -> Result<RenderedTimelineFrame, TimelineError> {
+        let sequence = self.repository.load(project_id)?;
+        let spec = sequence.build_frame_spec(time_ms, max_width, background_hex);
+        self.frame_renderer.render_frame(&spec)
     }
 
     pub fn plan_video_export(
@@ -250,6 +588,21 @@ impl<'a> TimelineFlows<'a> {
     ) -> Result<VideoExportOutcome, TimelineError> {
         let plan = self.plan_video_export(project_id, spec)?;
         self.exporter.export_video(&plan)
+    }
+
+    fn mutate_timeline<F>(
+        &self,
+        project_id: &str,
+        mutate: F,
+    ) -> Result<TimelineSequence, TimelineError>
+    where
+        F: FnOnce(&mut TimelineSequence) -> Result<(), TimelineError>,
+    {
+        let mut sequence = self.repository.load(project_id)?;
+        mutate(&mut sequence)?;
+        sequence.touch();
+        self.repository.save(sequence.clone())?;
+        Ok(sequence)
     }
 }
 

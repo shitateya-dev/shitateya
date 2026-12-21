@@ -19,6 +19,16 @@ pub fn get_app_info() -> AppInfoDto {
 
 #[tauri::command]
 #[specta::specta]
+pub fn get_launch_project_path(state: State<'_, AppState>) -> Option<String> {
+    state
+        .launch_project_path
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn get_agent_bridge_status(
     state: State<'_, AppState>,
 ) -> Result<AgentBridgeStatusDto, AppError> {

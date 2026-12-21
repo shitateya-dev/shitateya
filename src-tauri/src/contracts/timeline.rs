@@ -8,7 +8,15 @@ pub enum TrackKindDto {
     AudioBgm,
     AudioAmbient,
     AudioSfx,
-    Lyrics,
+    Subtitle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipPlacementModeDto {
+    Append,
+    Overlay,
+    Exact,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -35,6 +43,105 @@ pub struct TransitionSpecDto {
     pub duration_ms: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyframePropertyDto {
+    PanX,
+    PanY,
+    Zoom,
+    Rotation,
+    Opacity,
+    CropX,
+    CropY,
+    CropWidth,
+    CropHeight,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum EasingKindDto {
+    Linear,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyframeSpecDto {
+    pub id: String,
+    pub property: KeyframePropertyDto,
+    pub time_ms: u32,
+    pub value: f64,
+    pub easing: EasingKindDto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectKindDto {
+    GaussianBlur,
+    Glow,
+    DropShadow,
+    Border,
+    Vignette,
+    Speed,
+    ChromaKey,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EffectSpecDto {
+    pub id: String,
+    pub kind: EffectKindDto,
+    pub enabled: bool,
+    pub intensity: f64,
+    pub color_hex: Option<String>,
+    pub secondary: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtitlePositionDto {
+    Top,
+    Center,
+    Bottom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtitleAnimationDto {
+    None,
+    Fade,
+    SlideUp,
+    Pop,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitleStyleDto {
+    pub font_family: String,
+    pub font_size: u32,
+    pub color_hex: String,
+    pub outline_color_hex: String,
+    pub outline_width: f64,
+    pub background_hex: String,
+    pub background_opacity: f64,
+    pub position: SubtitlePositionDto,
+    pub offset_x: f64,
+    pub offset_y: f64,
+    pub animation: SubtitleAnimationDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitleCueDto {
+    pub id: String,
+    pub start_ms: u32,
+    pub end_ms: u32,
+    pub text: String,
+    pub style: SubtitleStyleDto,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipTransformDto {
@@ -45,6 +152,7 @@ pub struct ClipTransformDto {
     pub zoom: f64,
     pub pan_x: f64,
     pub pan_y: f64,
+    pub rotation_deg: f64,
     pub opacity: f64,
 }
 
@@ -72,17 +180,12 @@ pub struct TimelineClipDto {
     pub transform: ClipTransformDto,
     pub adjustment: ClipColorAdjustmentDto,
     pub transition_in: Option<TransitionSpecDto>,
+    #[serde(default)]
+    pub keyframes: Vec<KeyframeSpecDto>,
+    #[serde(default)]
+    pub effects: Vec<EffectSpecDto>,
     pub volume_db: f64,
     pub muted: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct LyricsCueDto {
-    pub id: String,
-    pub start_ms: u32,
-    pub end_ms: u32,
-    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -105,9 +208,10 @@ pub struct TimelineTrackDto {
     pub kind: TrackKindDto,
     pub muted: bool,
     pub solo: bool,
+    pub visible: bool,
     pub volume_db: f64,
     pub clips: Vec<TimelineClipDto>,
-    pub lyrics_cues: Vec<LyricsCueDto>,
+    pub subtitle_cues: Vec<SubtitleCueDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -136,10 +240,90 @@ pub struct AddTrackInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct SetTrackStateInput {
+    pub project_id: String,
+    pub track_id: String,
+    pub muted: Option<bool>,
+    pub solo: Option<bool>,
+    pub visible: Option<bool>,
+    pub volume_db: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct AddClipInput {
     pub project_id: String,
     pub track_id: String,
     pub clip: TimelineClipDto,
+    #[serde(default)]
+    pub placement_mode: Option<ClipPlacementModeDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AppendMediaClipItemDto {
+    pub asset_id: Option<String>,
+    pub source_path: Option<String>,
+    pub name: Option<String>,
+    pub duration_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AppendMediaClipsInput {
+    pub project_id: String,
+    pub track_id: Option<String>,
+    pub items: Vec<AppendMediaClipItemDto>,
+    #[serde(default)]
+    pub placement_mode: Option<ClipPlacementModeDto>,
+    pub start_ms: Option<u32>,
+    pub default_image_duration_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveTimelineClipInput {
+    pub project_id: String,
+    pub from_track_id: String,
+    pub clip_id: String,
+    pub to_track_id: String,
+    pub target_start_ms: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TrimTimelineClipInput {
+    pub project_id: String,
+    pub track_id: String,
+    pub clip_id: String,
+    pub start_ms: Option<u32>,
+    pub duration_ms: Option<u32>,
+    pub source_in_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitTimelineClipInput {
+    pub project_id: String,
+    pub track_id: String,
+    pub clip_id: String,
+    pub split_at_ms: u32,
+    pub right_clip_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitTimelineClipResultDto {
+    pub timeline: TimelineSnapshotDto,
+    pub right_clip_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveTimelineClipInput {
+    pub project_id: String,
+    pub track_id: String,
+    pub clip_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -171,6 +355,42 @@ pub struct SetTransitionInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct UpsertClipKeyframeInput {
+    pub project_id: String,
+    pub track_id: String,
+    pub clip_id: String,
+    pub keyframe: KeyframeSpecDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveClipKeyframeInput {
+    pub project_id: String,
+    pub track_id: String,
+    pub clip_id: String,
+    pub keyframe_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AddClipEffectInput {
+    pub project_id: String,
+    pub track_id: String,
+    pub clip_id: String,
+    pub effect: EffectSpecDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveClipEffectInput {
+    pub project_id: String,
+    pub track_id: String,
+    pub clip_id: String,
+    pub effect_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct UpsertDuckingRuleInput {
     pub project_id: String,
     pub rule: DuckingRuleDto,
@@ -185,10 +405,56 @@ pub struct SetAudioMixPresetInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub struct UpsertLyricsCueInput {
+pub struct UpsertSubtitleCueInput {
     pub project_id: String,
     pub track_id: String,
-    pub cue: LyricsCueDto,
+    pub cue: SubtitleCueDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveSubtitleCueInput {
+    pub project_id: String,
+    pub track_id: String,
+    pub cue_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportSubtitlesSrtInput {
+    pub project_id: String,
+    pub track_id: String,
+    pub raw_srt: String,
+    pub replace_existing: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportSubtitlesSrtInput {
+    pub project_id: String,
+    pub track_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderTimelineFrameInput {
+    pub project_id: String,
+    pub time_ms: u32,
+    pub max_width: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineFrameMetaDto {
+    pub project_id: String,
+    pub revision: u32,
+    pub time_ms: u32,
+    pub width: u32,
+    pub height: u32,
+    pub mime_type: String,
+    pub media_uri: String,
+    pub byte_size: u32,
+    pub active_clip_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -200,7 +466,7 @@ pub struct ExportVideoInput {
     pub height: u32,
     pub fps: u32,
     pub mix_preset: AudioMixPresetDto,
-    pub include_lyrics: bool,
+    pub include_subtitles: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

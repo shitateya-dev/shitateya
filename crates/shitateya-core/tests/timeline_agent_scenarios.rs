@@ -3,16 +3,21 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::{json, Value};
-use shitateya_core::app::{CoreError, ShitateyaApp};
+use shitateya_core::app::{
+    AppendMediaClipRequest, AppendMediaClipsOptions, ClipTrimPatch, CoreError, ShitateyaApp,
+};
 use shitateya_core::features::agent_bridge::application::flows::McpDispatchFlow;
 use shitateya_core::features::agent_bridge::application::ports::McpToolExecutorPort;
 use shitateya_core::features::agent_bridge::domain::AgentBridgeError;
 use shitateya_core::features::project::domain::{
-    CanvasSpec, ColorAdjustment, LayerKind, WorkspaceMode,
+    CanvasSpec, ColorAdjustment, LayerKind, MediaAssetKind, WorkspaceMode,
 };
+use shitateya_core::features::timeline::application::flows::TrackStatePatch;
 use shitateya_core::features::timeline::domain::{
-    AudioMixPreset, ClipColorAdjustment, ClipTransform, DuckingRule, LyricsCue, TimelineClip,
-    TimelineError, TimelineSequence, TrackKind, TransitionKind, TransitionSpec, VideoExportSpec,
+    AudioMixPreset, ClipColorAdjustment, ClipPlacementMode, ClipTransform, DuckingRule, EasingKind,
+    EffectKind, EffectSpec, KeyframeProperty, KeyframeSpec, SubtitleAnimation, SubtitleCue,
+    SubtitlePosition, SubtitleStyle, TimelineClip, TimelineError, TrackKind, TransitionKind,
+    TransitionSpec, VideoExportSpec,
 };
 
 fn ffmpeg_available() -> bool {
@@ -108,7 +113,7 @@ fn generate_test_media(dir: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf, PathB
 }
 
 #[test]
-fn scenario_timeline_photo_video_collage_ducking_and_music_only_export() {
+fn scenario_timeline_photo_video_collage_keyframes_effects_ducking_and_music_only_export() {
     let work_dir = std::env::temp_dir().join(format!(
         "shitateya_timeline_scenario_{}",
         std::process::id()
@@ -143,6 +148,46 @@ fn scenario_timeline_photo_video_collage_ducking_and_music_only_export() {
         .expect("project created");
     let project_id = created.document.id;
 
+    // Probe real media files into MediaPool when ffmpeg generated fixtures
+    if has_ffmpeg {
+        let (snap_after_probe, added) = app
+            .add_media_assets(
+                &project_id,
+                &[
+                    base_video.to_string_lossy().to_string(),
+                    collage_photo.to_string_lossy().to_string(),
+                    bgm_wav.to_string_lossy().to_string(),
+                ],
+                "gui",
+            )
+            .expect("real media files probe cleanly");
+        assert_eq!(added.len(), 3);
+        assert_eq!(snap_after_probe.document.media_pool.len(), 3);
+
+        let video_asset = added
+            .iter()
+            .find(|a| a.kind == MediaAssetKind::Video)
+            .expect("video");
+        assert_eq!(video_asset.width, Some(320));
+        assert_eq!(video_asset.height, Some(180));
+        assert!(video_asset.duration_ms.unwrap_or(0) >= 2_500);
+
+        let image_asset = added
+            .iter()
+            .find(|a| a.kind == MediaAssetKind::Image)
+            .expect("image");
+        assert_eq!(image_asset.width, Some(160));
+        assert_eq!(image_asset.height, Some(160));
+
+        let audio_asset = added
+            .iter()
+            .find(|a| a.kind == MediaAssetKind::Audio)
+            .expect("audio");
+        assert!(audio_asset.duration_ms.unwrap_or(0) >= 2_500);
+        assert_eq!(audio_asset.waveform_peaks.len(), 64);
+        assert!(audio_asset.waveform_peaks.iter().any(|&p| p > 0.05));
+    }
+
     app.set_workspace(&project_id, WorkspaceMode::Timeline, "gui")
         .expect("switched to timeline");
     app.add_timeline_track(
@@ -154,7 +199,7 @@ fn scenario_timeline_photo_video_collage_ducking_and_music_only_export() {
     )
     .expect("added v3 track");
 
-    // Base video on V1 with anti-head-cut crop, slight zoom, brighten shadows, and Fade in
+    // Base video on V1 with anti-head-cut crop, slight zoom, brighten shadows, Fade in, and subtle vignette
     app.add_timeline_clip(
         &project_id,
         "v1",
@@ -173,6 +218,7 @@ fn scenario_timeline_photo_video_collage_ducking_and_music_only_export() {
                 zoom: 1.1,
                 pan_x: 0.0,
                 pan_y: -0.04,
+                rotation_deg: 0.0,
                 opacity: 1.0,
             },
             adjustment: ClipColorAdjustment {
@@ -186,14 +232,24 @@ fn scenario_timeline_photo_video_collage_ducking_and_music_only_export() {
                 kind: TransitionKind::Fade,
                 duration_ms: 400,
             }),
+            keyframes: Vec::new(),
+            effects: vec![EffectSpec {
+                id: "eff_vignette".to_string(),
+                kind: EffectKind::Vignette,
+                enabled: true,
+                intensity: 0.35,
+                color_hex: None,
+                secondary: None,
+            }],
             volume_db: 0.0,
             muted: false,
         },
+        ClipPlacementMode::Append,
         "gui",
     )
     .expect("v1 clip added");
 
-    // Photo collage / PiP overlay on V2 with opacity and CrossDissolve
+    // Photo collage / PiP overlay on V2 with keyframed PanX/Zoom animation + Border effect + CrossDissolve
     app.add_timeline_clip(
         &project_id,
         "v2",
@@ -208,6 +264,7 @@ fn scenario_timeline_photo_video_collage_ducking_and_music_only_export() {
                 zoom: 0.45,
                 pan_x: 0.22,
                 pan_y: -0.18,
+                rotation_deg: 0.0,
                 opacity: 0.90,
                 ..ClipTransform::default()
             },
@@ -216,12 +273,103 @@ fn scenario_timeline_photo_video_collage_ducking_and_music_only_export() {
                 kind: TransitionKind::CrossDissolve,
                 duration_ms: 350,
             }),
+            keyframes: Vec::new(),
+            effects: Vec::new(),
             volume_db: 0.0,
             muted: false,
         },
+        ClipPlacementMode::Append,
         "gui",
     )
     .expect("v2 photo PiP added");
+
+    app.upsert_clip_keyframe(
+        &project_id,
+        "v2",
+        "clip_photo_pip",
+        KeyframeSpec {
+            id: "kf_pan_0".to_string(),
+            property: KeyframeProperty::PanX,
+            time_ms: 0,
+            value: -0.15,
+            easing: EasingKind::EaseInOut,
+        },
+        "gui",
+    )
+    .expect("pan keyframe 0");
+    app.upsert_clip_keyframe(
+        &project_id,
+        "v2",
+        "clip_photo_pip",
+        KeyframeSpec {
+            id: "kf_pan_1".to_string(),
+            property: KeyframeProperty::PanX,
+            time_ms: 2_000,
+            value: 0.22,
+            easing: EasingKind::EaseInOut,
+        },
+        "gui",
+    )
+    .expect("pan keyframe 1");
+    app.upsert_clip_keyframe(
+        &project_id,
+        "v2",
+        "clip_photo_pip",
+        KeyframeSpec {
+            id: "kf_zoom_0".to_string(),
+            property: KeyframeProperty::Zoom,
+            time_ms: 0,
+            value: 0.40,
+            easing: EasingKind::EaseOut,
+        },
+        "gui",
+    )
+    .expect("zoom keyframe 0");
+    app.upsert_clip_keyframe(
+        &project_id,
+        "v2",
+        "clip_photo_pip",
+        KeyframeSpec {
+            id: "kf_zoom_1".to_string(),
+            property: KeyframeProperty::Zoom,
+            time_ms: 2_000,
+            value: 0.55,
+            easing: EasingKind::EaseOut,
+        },
+        "gui",
+    )
+    .expect("zoom keyframe 1");
+
+    app.add_clip_effect(
+        &project_id,
+        "v2",
+        "clip_photo_pip",
+        EffectSpec {
+            id: "eff_border".to_string(),
+            kind: EffectKind::Border,
+            enabled: true,
+            intensity: 4.0,
+            color_hex: Some("#ffffff".to_string()),
+            secondary: None,
+        },
+        "gui",
+    )
+    .expect("border effect added");
+    app.add_clip_effect(
+        &project_id,
+        "v2",
+        "clip_photo_pip",
+        EffectSpec {
+            id: "eff_blur".to_string(),
+            kind: EffectKind::GaussianBlur,
+            enabled: true,
+            intensity: 0.8,
+            color_hex: None,
+            secondary: None,
+        },
+        "gui",
+    )
+    .expect("blur effect added");
 
     // Multi-track audio: A1 BGM, A2 Ambient voice (1.0s-2.0s), A3 SFX (2.2s-2.7s)
     app.add_timeline_clip(
@@ -237,9 +385,12 @@ fn scenario_timeline_photo_video_collage_ducking_and_music_only_export() {
             transform: ClipTransform::default(),
             adjustment: ClipColorAdjustment::default(),
             transition_in: None,
+            keyframes: Vec::new(),
+            effects: Vec::new(),
             volume_db: 0.0,
             muted: false,
         },
+        ClipPlacementMode::Append,
         "gui",
     )
     .expect("BGM clip added");
@@ -257,9 +408,12 @@ fn scenario_timeline_photo_video_collage_ducking_and_music_only_export() {
             transform: ClipTransform::default(),
             adjustment: ClipColorAdjustment::default(),
             transition_in: None,
+            keyframes: Vec::new(),
+            effects: Vec::new(),
             volume_db: 0.0,
             muted: false,
         },
+        ClipPlacementMode::Append,
         "gui",
     )
     .expect("ambient voice clip added");
@@ -277,9 +431,12 @@ fn scenario_timeline_photo_video_collage_ducking_and_music_only_export() {
             transform: ClipTransform::default(),
             adjustment: ClipColorAdjustment::default(),
             transition_in: None,
+            keyframes: Vec::new(),
+            effects: Vec::new(),
             volume_db: -3.0,
             muted: false,
         },
+        ClipPlacementMode::Append,
         "gui",
     )
     .expect("SFX clip added");
@@ -300,31 +457,63 @@ fn scenario_timeline_photo_video_collage_ducking_and_music_only_export() {
     )
     .expect("ducking rule configured");
 
-    // Timed lyrics cues
-    app.upsert_lyrics_cue(
+    // Universal styled subtitle cues + SRT round-trip check
+    app.upsert_subtitle_cue(
         &project_id,
-        "lyrics_1",
-        LyricsCue {
+        "sub_1",
+        SubtitleCue {
             id: "cue_1".to_string(),
             start_ms: 200,
             end_ms: 1_500,
             text: "Walking together at sunset".to_string(),
+            style: SubtitleStyle {
+                font_size: 46,
+                position: SubtitlePosition::Bottom,
+                animation: SubtitleAnimation::Fade,
+                ..SubtitleStyle::default()
+            },
         },
         "gui",
     )
-    .expect("lyrics cue 1 added");
-    app.upsert_lyrics_cue(
+    .expect("subtitle cue 1 added");
+    app.upsert_subtitle_cue(
         &project_id,
-        "lyrics_1",
-        LyricsCue {
+        "sub_1",
+        SubtitleCue {
             id: "cue_2".to_string(),
             start_ms: 1_500,
             end_ms: 2_800,
             text: "Holding onto this moment".to_string(),
+            style: SubtitleStyle {
+                font_size: 46,
+                position: SubtitlePosition::Center,
+                animation: SubtitleAnimation::SlideUp,
+                ..SubtitleStyle::default()
+            },
         },
         "gui",
     )
-    .expect("lyrics cue 2 added");
+    .expect("subtitle cue 2 added");
+
+    let exported_srt = app
+        .export_subtitles_srt(&project_id, Some("sub_1"))
+        .expect("SRT export succeeds");
+    assert!(exported_srt.contains("00:00:00,200 --> 00:00:01,500"));
+    assert!(exported_srt.contains("Walking together at sunset"));
+    assert!(exported_srt.contains("Holding onto this moment"));
+
+    // Verify real timeline frame preview renders valid composited PNG at t=1000ms
+    let frame_1s = app
+        .render_timeline_frame(&project_id, 1_000, Some(320))
+        .expect("timeline frame preview renders");
+    assert!(frame_1s.bytes.starts_with(b"\x89PNG"));
+    assert_eq!(frame_1s.width, 320);
+    if has_ffmpeg {
+        assert_eq!(
+            frame_1s.active_clip_ids,
+            vec!["clip_base".to_string(), "clip_photo_pip".to_string()]
+        );
+    }
 
     // Verify pure domain gain rules across FullMix / MusicOnly / VoiceOnly
     let seq = app.get_timeline(&project_id).expect("timeline loaded");
@@ -340,7 +529,6 @@ fn scenario_timeline_photo_video_collage_ducking_and_music_only_export() {
         seq.effective_audio_gain_db("a_ambient", 1_500, AudioMixPreset::FullMix),
         Some(0.0)
     );
-    // In MusicOnly, ambient & SFX are muted and BGM ducking is lifted back to 0 dB
     assert_eq!(
         seq.effective_audio_gain_db("a_bgm", 1_500, AudioMixPreset::MusicOnly),
         Some(0.0)
@@ -353,7 +541,6 @@ fn scenario_timeline_photo_video_collage_ducking_and_music_only_export() {
         seq.effective_audio_gain_db("a_sfx", 2_300, AudioMixPreset::MusicOnly),
         None
     );
-    // In VoiceOnly, only ambient voice remains audible
     assert_eq!(
         seq.effective_audio_gain_db("a_ambient", 1_500, AudioMixPreset::VoiceOnly),
         Some(0.0)
@@ -363,7 +550,7 @@ fn scenario_timeline_photo_video_collage_ducking_and_music_only_export() {
         None
     );
 
-    // Export 1: FullMix with lyrics enabled
+    // Export 1: FullMix with subtitles, keyframes, and effects enabled
     let full_mp4 = work_dir.join("out_full_mix.mp4");
     let full_outcome = app
         .export_video(
@@ -374,7 +561,7 @@ fn scenario_timeline_photo_video_collage_ducking_and_music_only_export() {
                 height: 568,
                 fps: 24,
                 mix_preset: AudioMixPreset::FullMix,
-                include_lyrics: true,
+                include_subtitles: true,
             },
         )
         .expect("FullMix export succeeds");
@@ -383,11 +570,18 @@ fn scenario_timeline_photo_video_collage_ducking_and_music_only_export() {
     assert!(full_outcome
         .ffmpeg_filter_summary
         .contains("ducking_rules=1"));
-    assert!(full_outcome.ffmpeg_filter_summary.contains("lyrics=true"));
+    assert!(full_outcome
+        .ffmpeg_filter_summary
+        .contains("subtitles=true"));
+    assert!(full_outcome.ffmpeg_filter_summary.contains("keyframes=4"));
+    assert!(full_outcome.ffmpeg_filter_summary.contains("effects=3"));
     let full_args_joined = full_outcome.ffmpeg_args.join(" ");
     assert!(full_args_joined.contains("eval=frame"));
     assert!(full_args_joined.contains("colorbalance="));
     assert!(full_args_joined.contains("eq=brightness="));
+    assert!(full_args_joined.contains("gblur=sigma="));
+    assert!(full_args_joined.contains("vignette="));
+    assert!(full_args_joined.contains("zoompan="));
 
     if has_ffmpeg {
         assert!(full_outcome.executed_ffmpeg);
@@ -397,7 +591,7 @@ fn scenario_timeline_photo_video_collage_ducking_and_music_only_export() {
         assert_eq!(&bytes[4..8], b"ftyp", "FullMix output must be valid MP4");
     }
 
-    // Export 2: Switch to MusicOnly (ambient & SFX excluded, BGM unducked) and lyrics OFF
+    // Export 2: Switch to MusicOnly (ambient & SFX excluded, BGM unducked) and subtitles OFF
     app.set_audio_mix_preset(&project_id, AudioMixPreset::MusicOnly, "gui")
         .expect("switched to MusicOnly");
     let music_mp4 = work_dir.join("out_music_only.mp4");
@@ -410,7 +604,7 @@ fn scenario_timeline_photo_video_collage_ducking_and_music_only_export() {
                 height: 568,
                 fps: 24,
                 mix_preset: AudioMixPreset::MusicOnly,
-                include_lyrics: false,
+                include_subtitles: false,
             },
         )
         .expect("MusicOnly export succeeds");
@@ -419,7 +613,9 @@ fn scenario_timeline_photo_video_collage_ducking_and_music_only_export() {
     assert!(music_outcome
         .ffmpeg_filter_summary
         .contains("ducking_rules=0"));
-    assert!(music_outcome.ffmpeg_filter_summary.contains("lyrics=false"));
+    assert!(music_outcome
+        .ffmpeg_filter_summary
+        .contains("subtitles=false"));
     let music_args_joined = music_outcome.ffmpeg_args.join(" ");
     assert!(
         !music_args_joined.contains("ambient_voice.wav"),
@@ -431,7 +627,7 @@ fn scenario_timeline_photo_video_collage_ducking_and_music_only_export() {
     );
     assert!(
         !music_args_joined.contains("mov_text"),
-        "include_lyrics=false must omit subtitle stream"
+        "include_subtitles=false must omit subtitle stream"
     );
 
     if has_ffmpeg {
@@ -457,9 +653,12 @@ fn scenario_timeline_photo_video_collage_ducking_and_music_only_export() {
                 transform: ClipTransform::default(),
                 adjustment: ClipColorAdjustment::default(),
                 transition_in: None,
+                keyframes: Vec::new(),
+                effects: Vec::new(),
                 volume_db: 0.0,
                 muted: false,
             },
+            ClipPlacementMode::Append,
             "gui",
         )
         .expect("missing clip added");
@@ -474,7 +673,7 @@ fn scenario_timeline_photo_video_collage_ducking_and_music_only_export() {
                 height: 568,
                 fps: 24,
                 mix_preset: AudioMixPreset::MusicOnly,
-                include_lyrics: false,
+                include_subtitles: false,
             },
         );
         assert!(matches!(
@@ -498,6 +697,208 @@ fn scenario_timeline_photo_video_collage_ducking_and_music_only_export() {
     let _ = fs::remove_dir_all(&work_dir);
 }
 
+#[test]
+fn scenario_collision_free_append_overlay_move_trim_split_and_srt_import() {
+    let app = ShitateyaApp::new();
+    let created = app
+        .create_project(
+            "Collision Prevention Studio".to_string(),
+            CanvasSpec {
+                width: 1920,
+                height: 1080,
+                fps: 30,
+                background_hex: "#101216".to_string(),
+            },
+            "gui",
+        )
+        .expect("project created");
+    let pid = created.document.id;
+
+    // 1. Batch append 3 photos onto v1 in Append mode -> strictly sequential [0..3000], [3000..6000], [6000..9000]
+    let after_append = app
+        .append_media_clips(
+            &pid,
+            &[
+                AppendMediaClipRequest {
+                    asset_id: None,
+                    source_path: Some("/tmp/photo_a.png".to_string()),
+                    name: Some("Photo A".to_string()),
+                    duration_ms: Some(3_000),
+                },
+                AppendMediaClipRequest {
+                    asset_id: None,
+                    source_path: Some("/tmp/photo_b.png".to_string()),
+                    name: Some("Photo B".to_string()),
+                    duration_ms: Some(3_000),
+                },
+                AppendMediaClipRequest {
+                    asset_id: None,
+                    source_path: Some("/tmp/photo_c.png".to_string()),
+                    name: Some("Photo C".to_string()),
+                    duration_ms: Some(3_000),
+                },
+            ],
+            AppendMediaClipsOptions {
+                track_id: Some("v1".to_string()),
+                placement_mode: ClipPlacementMode::Append,
+                ..AppendMediaClipsOptions::default()
+            },
+            "gui",
+        )
+        .expect("batch append succeeds");
+
+    let v1 = after_append
+        .tracks
+        .iter()
+        .find(|t| t.id == "v1")
+        .expect("v1 exists");
+    assert_eq!(v1.clips.len(), 3);
+    assert_eq!(v1.clips[0].start_ms, 0);
+    assert_eq!(v1.clips[1].start_ms, 3_000);
+    assert_eq!(v1.clips[2].start_ms, 6_000);
+
+    // 2. Batch overlay 2 photos at t=1000ms on v1 -> auto-routes to v2 and auto-creates v3 with zero overlap!
+    let after_overlay = app
+        .append_media_clips(
+            &pid,
+            &[
+                AppendMediaClipRequest {
+                    asset_id: None,
+                    source_path: Some("/tmp/pip_1.png".to_string()),
+                    name: Some("PiP 1".to_string()),
+                    duration_ms: Some(2_000),
+                },
+                AppendMediaClipRequest {
+                    asset_id: None,
+                    source_path: Some("/tmp/pip_2.png".to_string()),
+                    name: Some("PiP 2".to_string()),
+                    duration_ms: Some(2_000),
+                },
+            ],
+            AppendMediaClipsOptions {
+                track_id: Some("v1".to_string()),
+                placement_mode: ClipPlacementMode::Overlay,
+                start_ms: Some(1_000),
+                ..AppendMediaClipsOptions::default()
+            },
+            "gui",
+        )
+        .expect("batch overlay succeeds");
+
+    let v2 = after_overlay
+        .tracks
+        .iter()
+        .find(|t| t.id == "v2")
+        .expect("v2 exists");
+    let v3 = after_overlay
+        .tracks
+        .iter()
+        .find(|t| t.id == "v3")
+        .expect("v3 auto-allocated");
+    assert_eq!(v2.clips.len(), 1);
+    assert_eq!(v2.clips[0].start_ms, 1_000);
+    assert_eq!(v3.clips.len(), 1);
+    assert_eq!(v3.clips[0].start_ms, 1_000);
+
+    // 3. Move clip on v1[2] onto colliding slot 500ms -> automatically snaps past existing clips without overlapping!
+    let clip_c_id = v1.clips[2].id.clone();
+    let moved = app
+        .move_timeline_clip(&pid, "v1", &clip_c_id, "v1", 500, "gui")
+        .expect("move snaps cleanly");
+    let v1_after_move = moved.tracks.iter().find(|t| t.id == "v1").unwrap();
+    for pair in v1_after_move.clips.windows(2) {
+        assert!(
+            pair[0].end_ms() <= pair[1].start_ms,
+            "no two clips on v1 may overlap after move"
+        );
+    }
+
+    // 4. Split v1[0] at 1500ms -> two consecutive halves [0..1500] and [1500..3000]
+    let clip_a_id = v1.clips[0].id.clone();
+    let (after_split, right_id) = app
+        .split_timeline_clip(&pid, "v1", &clip_a_id, 1_500, None, "gui")
+        .expect("split succeeds");
+    let v1_split = after_split.tracks.iter().find(|t| t.id == "v1").unwrap();
+    let left = v1_split.clips.iter().find(|c| c.id == clip_a_id).unwrap();
+    let right = v1_split.clips.iter().find(|c| c.id == right_id).unwrap();
+    assert_eq!((left.start_ms, left.duration_ms), (0, 1_500));
+    assert_eq!(
+        (right.start_ms, right.duration_ms, right.source_in_ms),
+        (1_500, 1_500, 1_500)
+    );
+
+    // 5. Trim & toggle track visibility/mute/solo
+    let trimmed = app
+        .trim_timeline_clip(
+            &pid,
+            "v1",
+            &right_id,
+            ClipTrimPatch {
+                start_ms: None,
+                duration_ms: Some(1_200),
+                source_in_ms: Some(1_800),
+            },
+            "gui",
+        )
+        .expect("trim succeeds");
+    let right_trimmed = trimmed
+        .tracks
+        .iter()
+        .find(|t| t.id == "v1")
+        .unwrap()
+        .clips
+        .iter()
+        .find(|c| c.id == right_id)
+        .unwrap();
+    assert_eq!(right_trimmed.duration_ms, 1_200);
+    assert_eq!(right_trimmed.source_in_ms, 1_800);
+
+    let track_hidden = app
+        .set_track_state(
+            &pid,
+            "v2",
+            TrackStatePatch {
+                muted: None,
+                solo: None,
+                visible: Some(false),
+                volume_db: None,
+            },
+            "gui",
+        )
+        .expect("track visibility updated");
+    assert!(
+        !track_hidden
+            .tracks
+            .iter()
+            .find(|t| t.id == "v2")
+            .unwrap()
+            .visible
+    );
+
+    // 6. SRT import -> cue removal -> SRT export
+    let sample_srt = "1\n00:00:00,500 --> 00:00:02,000\nFirst subtitle line\n\n2\n00:00:02,500 --> 00:00:04,000\nSecond subtitle line\n";
+    let imported = app
+        .import_subtitles_srt(&pid, "sub_1", sample_srt, true, "gui")
+        .expect("SRT import succeeds");
+    let sub_track = imported.tracks.iter().find(|t| t.id == "sub_1").unwrap();
+    assert_eq!(sub_track.subtitle_cues.len(), 2);
+    let first_cue_id = sub_track.subtitle_cues[0].id.clone();
+
+    let after_rm = app
+        .remove_subtitle_cue(&pid, "sub_1", &first_cue_id, "gui")
+        .expect("remove subtitle cue succeeds");
+    assert_eq!(
+        after_rm
+            .tracks
+            .iter()
+            .find(|t| t.id == "sub_1")
+            .unwrap()
+            .subtitle_cues
+            .len(),
+        1
+    );
+}
+
 struct CoreScenarioMcpExecutor<'a> {
     app: &'a ShitateyaApp,
 }
@@ -506,24 +907,14 @@ impl CoreScenarioMcpExecutor<'_> {
     fn save_bundle(&self, project_id: &str, project_path: &str) -> Result<Value, AgentBridgeError> {
         let snap = self
             .app
-            .get_project(project_id)
+            .save_project_to_path(project_id, project_path)
             .map_err(|e| AgentBridgeError::SyncFailure(e.to_string()))?;
         let tl = self
             .app
             .get_timeline(project_id)
             .map_err(|e| AgentBridgeError::SyncFailure(e.to_string()))?;
-        let mut doc = serde_json::to_value(&snap.document)
-            .map_err(|e| AgentBridgeError::SyncFailure(e.to_string()))?;
-        let tl_val =
-            serde_json::to_value(&tl).map_err(|e| AgentBridgeError::SyncFailure(e.to_string()))?;
-        if let Value::Object(ref mut map) = doc {
-            map.insert("timeline".to_string(), tl_val);
-        }
-        let body = serde_json::to_string_pretty(&doc)
-            .map_err(|e| AgentBridgeError::SyncFailure(e.to_string()))?;
-        fs::write(project_path, body).map_err(|e| AgentBridgeError::SyncFailure(e.to_string()))?;
         Ok(json!({
-            "project_path": project_path,
+            "project_path": snap.file_path.unwrap_or_else(|| project_path.to_string()),
             "project": snap.document,
             "timeline": tl,
         }))
@@ -534,19 +925,6 @@ impl CoreScenarioMcpExecutor<'_> {
             .app
             .open_project_from_path(project_path, "agent:mcp")
             .map_err(|e| AgentBridgeError::SyncFailure(e.to_string()))?;
-        let raw = fs::read_to_string(project_path)
-            .map_err(|e| AgentBridgeError::SyncFailure(e.to_string()))?;
-        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
-            if let Some(tl_val) = map.get("timeline") {
-                if let Ok(mut seq) = serde_json::from_value::<TimelineSequence>(tl_val.clone()) {
-                    seq.project_id = snap.document.id.clone();
-                    self.app
-                        .timeline_flows()
-                        .restore_timeline(seq)
-                        .map_err(|e| AgentBridgeError::SyncFailure(e.to_string()))?;
-                }
-            }
-        }
         Ok(snap.document.id)
     }
 }
@@ -623,9 +1001,12 @@ impl McpToolExecutorPort for CoreScenarioMcpExecutor<'_> {
                             transform: ClipTransform::default(),
                             adjustment: ClipColorAdjustment::default(),
                             transition_in: None,
+                            keyframes: Vec::new(),
+                            effects: Vec::new(),
                             volume_db: 0.0,
                             muted: false,
                         },
+                        ClipPlacementMode::Append,
                         "agent:mcp",
                     )
                     .map_err(|e| AgentBridgeError::SyncFailure(e.to_string()))?;
@@ -655,9 +1036,9 @@ impl McpToolExecutorPort for CoreScenarioMcpExecutor<'_> {
 }
 
 #[test]
-fn scenario_mcp_tools_call_edit_and_reload_consistency() {
+fn scenario_mcp_tools_call_edit_and_sht_reload_consistency() {
     let project_path = std::env::temp_dir().join(format!(
-        "shitateya_mcp_reload_scenario_{}.json",
+        "shitateya_mcp_reload_scenario_{}.sht",
         std::process::id()
     ));
     let path_str = project_path.to_string_lossy().to_string();
@@ -686,10 +1067,11 @@ fn scenario_mcp_tools_call_edit_and_reload_consistency() {
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(tool_names.len(), 19);
+    assert!(tool_names.len() >= 34);
     for required in [
         "create_project",
         "inspect_project",
+        "add_media_assets",
         "add_layer",
         "import_psd",
         "update_layer",
@@ -698,13 +1080,23 @@ fn scenario_mcp_tools_call_edit_and_reload_consistency() {
         "undo_project",
         "redo_project",
         "add_timeline_track",
+        "set_track_state",
         "add_timeline_clip",
+        "append_media_clips",
+        "move_timeline_clip",
+        "trim_timeline_clip",
+        "split_timeline_clip",
+        "remove_timeline_clip",
         "update_clip_transform",
         "update_clip_adjustment",
         "set_clip_transition",
+        "upsert_clip_keyframe",
+        "add_clip_effect",
         "upsert_ducking_rule",
         "set_audio_mix_preset",
-        "upsert_lyrics_cue",
+        "upsert_subtitle_cue",
+        "remove_subtitle_cue",
+        "render_timeline_frame",
         "export_image",
         "export_video",
     ] {
@@ -768,29 +1160,19 @@ fn scenario_mcp_tools_call_edit_and_reload_consistency() {
         .expect("unknown tool responds");
     assert_eq!(unknown_resp["result"]["isError"], true);
 
-    // 2. Reload the saved JSON in a brand-new ShitateyaApp instance (simulating GUI live reload)
+    // 2. Reload the saved .sht in a brand-new ShitateyaApp instance (both Photo and Timeline hydrate automatically!)
     let gui_app = ShitateyaApp::new();
     let reloaded_project = gui_app
         .open_project_from_path(&path_str, "gui")
-        .expect("GUI opens agent-saved project JSON");
+        .expect("GUI opens agent-saved .sht project");
     assert_eq!(reloaded_project.document.name, "AI Basted Film");
     assert_eq!(reloaded_project.document.layers.len(), 1);
     assert_eq!(reloaded_project.document.layers[0].name, "Cover Still");
     assert!((reloaded_project.document.master_adjustment.exposure - 0.65).abs() < 1e-6);
 
-    let raw_json: Value =
-        serde_json::from_str(&fs::read_to_string(&project_path).expect("read saved json"))
-            .expect("valid json");
-    let persisted_timeline: TimelineSequence =
-        serde_json::from_value(raw_json["timeline"].clone()).expect("timeline persisted in JSON");
-    gui_app
-        .timeline_flows()
-        .restore_timeline(persisted_timeline)
-        .expect("timeline hydrated");
-
     let reloaded_timeline = gui_app
         .get_timeline(&reloaded_project.document.id)
-        .expect("reloaded timeline readable");
+        .expect("reloaded timeline readable automatically from .sht");
     assert_eq!(
         reloaded_timeline.active_mix_preset,
         AudioMixPreset::MusicOnly
@@ -800,7 +1182,7 @@ fn scenario_mcp_tools_call_edit_and_reload_consistency() {
         .tracks
         .iter()
         .find(|t| t.id == "v1")
-        .expect("v1 track present");
+        .expect("v1 track");
     assert_eq!(v1.clips.len(), 1);
     assert_eq!(v1.clips[0].name, "Opening");
 

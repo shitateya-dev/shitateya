@@ -28,12 +28,12 @@ impl From<CoreError> for AppError {
     fn from(err: CoreError) -> Self {
         match err {
             CoreError::Project(e) => match e {
-                ProjectError::NotFound(msg) | ProjectError::LayerNotFound(msg) => {
-                    Self::NotFound(msg)
-                }
-                ProjectError::InvalidSpec(msg) | ProjectError::PsdImport(msg) => {
-                    Self::InvalidInput(msg)
-                }
+                ProjectError::NotFound(msg)
+                | ProjectError::LayerNotFound(msg)
+                | ProjectError::MediaAssetNotFound(msg) => Self::NotFound(msg),
+                ProjectError::InvalidSpec(msg)
+                | ProjectError::PsdImport(msg)
+                | ProjectError::MediaProbe(msg) => Self::InvalidInput(msg),
                 ProjectError::NothingToUndo => Self::HistoryUnavailable("Nothing to undo".into()),
                 ProjectError::NothingToRedo => Self::HistoryUnavailable("Nothing to redo".into()),
                 ProjectError::Storage(msg) => Self::IoError(msg),
@@ -45,10 +45,14 @@ impl From<CoreError> for AppError {
             CoreError::Timeline(e) => match e {
                 TimelineError::NotFound(msg)
                 | TimelineError::TrackNotFound(msg)
-                | TimelineError::ClipNotFound(msg) => Self::NotFound(msg),
+                | TimelineError::ClipNotFound(msg)
+                | TimelineError::KeyframeNotFound(msg)
+                | TimelineError::EffectNotFound(msg)
+                | TimelineError::SubtitleCueNotFound(msg) => Self::NotFound(msg),
                 TimelineError::InvalidSpec(msg) => Self::InvalidInput(msg),
                 TimelineError::Storage(msg) => Self::IoError(msg),
                 TimelineError::Export(msg) => Self::ExportError(msg),
+                TimelineError::Preview(msg) => Self::RenderError(msg),
             },
             CoreError::AgentBridge(e) => match e {
                 AgentBridgeError::InvalidRequest(msg) => Self::InvalidInput(msg),

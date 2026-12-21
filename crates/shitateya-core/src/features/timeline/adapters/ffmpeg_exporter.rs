@@ -2,17 +2,20 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 use crate::features::timeline::application::ports::VideoExporterPort;
 use crate::features::timeline::domain::{TimelineError, TimelineRenderPlan, VideoExportOutcome};
 
 static TEMP_SRT_COUNTER: AtomicU64 = AtomicU64::new(1);
+static DRAWTEXT_AVAILABLE: OnceLock<bool> = OnceLock::new();
 
 /// Concrete FFmpeg video exporter that turns a pure `TimelineRenderPlan`
 /// into an `ffmpeg` invocation. When all referenced source assets exist on
 /// disk and `ffmpeg` is available, renders a real H.264/AAC MP4 (with optional
-/// timed `mov_text` lyrics). When assets are virtual paths (e.g. dry-run /
-/// unit planning), safely returns the verified filter plan without failing.
+/// timed `mov_text` subtitles and styled `drawtext` burn-in when supported).
+/// When assets are virtual paths (e.g. dry-run / unit planning), safely returns
+/// the verified filter plan without failing.
 #[derive(Default)]
 pub struct FfmpegVideoExporter;
 
@@ -24,7 +27,26 @@ impl FfmpegVideoExporter {
             .is_ok_and(|out| out.status.success())
     }
 
-    pub fn build_ffmpeg_args(plan: &TimelineRenderPlan, srt_path: Option<&Path>) -> Vec<String> {
+    pub fn is_drawtext_available() -> bool {
+        *DRAWTEXT_AVAILABLE.get_or_init(|| {
+            Command::new("ffmpeg")
+                .args(["-hide_banner", "-filters"])
+                .output()
+                .ok()
+                .filter(|out| out.status.success())
+                .is_some_and(|out| {
+                    String::from_utf8_lossy(&out.stdout)
+                        .lines()
+                        .any(|line| line.contains(" drawtext "))
+                })
+        })
+    }
+
+    pub fn build_ffmpeg_args(
+        plan: &TimelineRenderPlan,
+        srt_path: Option<&Path>,
+        enable_drawtext: bool,
+    ) -> Vec<String> {
         let mut args = vec![
             "-y".to_string(),
             "-hide_banner".to_string(),
@@ -62,8 +84,14 @@ impl FfmpegVideoExporter {
             None
         };
 
+        let active_filter_graph = if enable_drawtext && !plan.subtitle_drawtext_filters.is_empty() {
+            &plan.filter_complex_with_drawtext
+        } else {
+            &plan.filter_complex
+        };
+
         args.push("-filter_complex".to_string());
-        args.push(plan.filter_complex.clone());
+        args.push(active_filter_graph.clone());
 
         args.push("-map".to_string());
         args.push("[vout]".to_string());
@@ -119,7 +147,7 @@ impl VideoExporterPort for FfmpegVideoExporter {
         let all_virtual_or_empty =
             media_paths.is_empty() || missing_paths.len() == media_paths.len();
         if all_virtual_or_empty {
-            let planned_args = Self::build_ffmpeg_args(plan, None);
+            let planned_args = Self::build_ffmpeg_args(plan, None, false);
             return Ok(VideoExportOutcome {
                 output_path: plan.output_path.clone(),
                 mix_preset: plan.mix_preset,
@@ -158,14 +186,15 @@ impl VideoExporterPort for FfmpegVideoExporter {
             Some(srt_body) => {
                 let path = create_temp_srt_path(&plan.project_id);
                 fs::write(&path, srt_body).map_err(|err| {
-                    TimelineError::Export(format!("Failed to write temporary lyrics SRT: {err}"))
+                    TimelineError::Export(format!("Failed to write temporary subtitle SRT: {err}"))
                 })?;
                 Some(path)
             }
             None => None,
         };
 
-        let args = Self::build_ffmpeg_args(plan, temp_srt_path.as_deref());
+        let use_drawtext = Self::is_drawtext_available();
+        let args = Self::build_ffmpeg_args(plan, temp_srt_path.as_deref(), use_drawtext);
         let command_result = Command::new("ffmpeg").args(&args).output();
 
         if let Some(ref srt_file) = temp_srt_path {
@@ -216,5 +245,5 @@ fn create_temp_srt_path(project_id: &str) -> PathBuf {
         .chars()
         .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
         .collect();
-    std::env::temp_dir().join(format!("shitateya_lyrics_{safe_id}_{pid}_{seq}.srt"))
+    std::env::temp_dir().join(format!("shitateya_subtitles_{safe_id}_{pid}_{seq}.srt"))
 }

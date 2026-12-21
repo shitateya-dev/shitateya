@@ -545,10 +545,12 @@ export function renderTimelineFrameToCanvas(
     ctx.fillText("プレイヘッド位置に映像クリップがありません", w / 2, h / 2);
   }
 
-  // Render active lyrics track cues on top
-  const lyricsTracks = timeline.tracks.filter((track) => track.kind === "lyrics" && !track.muted);
-  for (const track of lyricsTracks) {
-    const activeCue = track.lyricsCues.find(
+  // Render active subtitle track cues on top
+  const subtitleTracks = timeline.tracks.filter(
+    (track) => track.kind === "subtitle" && !track.muted && track.visible,
+  );
+  for (const track of subtitleTracks) {
+    const activeCue = track.subtitleCues.find(
       (cue) => playheadMs >= cue.startMs && playheadMs <= cue.endMs,
     );
     if (!activeCue) continue;

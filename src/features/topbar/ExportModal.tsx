@@ -19,7 +19,7 @@ export function ExportModal({ studio }: ExportModalProps) {
   const [mixPreset, setMixPreset] = useState<AudioMixPresetDto>(
     studio.timeline?.activeMixPreset ?? "full_mix",
   );
-  const [includeLyrics, setIncludeLyrics] = useState<boolean>(true);
+  const [includeSubtitles, setIncludeSubtitles] = useState<boolean>(true);
   const [fileName, setFileName] = useState<string>(studio.project?.name ?? "shitateya_export");
   const [busy, setBusy] = useState(false);
 
@@ -43,7 +43,7 @@ export function ExportModal({ studio }: ExportModalProps) {
           presetId: videoPresetId,
           fps: videoFps,
           mixPreset,
-          includeLyrics,
+          includeSubtitles,
         });
       }
       studio.setExportModalOpen(false);
@@ -177,11 +177,11 @@ export function ExportModal({ studio }: ExportModalProps) {
                 <label className="flex items-end gap-2 pb-1 text-[11px] text-[var(--text-primary)]">
                   <input
                     type="checkbox"
-                    checked={includeLyrics}
-                    onChange={(e) => setIncludeLyrics(e.target.checked)}
+                    checked={includeSubtitles}
+                    onChange={(e) => setIncludeSubtitles(e.target.checked)}
                     className="accent-[var(--accent-focus)]"
                   />
-                  <span>T1 歌詞・字幕を焼き込む</span>
+                  <span>字幕を焼き込む / SRT 同梱</span>
                 </label>
               </div>
 

@@ -8,7 +8,11 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
-import { DEFAULT_CLIP_TRANSFORM, ZERO_CLIP_ADJUSTMENT } from "../../app/studioTypes";
+import {
+  DEFAULT_CLIP_TRANSFORM,
+  DEFAULT_SUBTITLE_STYLE,
+  ZERO_CLIP_ADJUSTMENT,
+} from "../../app/studioTypes";
 import { audioMixPresetLabel, formatRulerLabel } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
@@ -36,8 +40,8 @@ export function TimelineInspector({ studio }: TimelineInspectorProps) {
   const [transformOpen, setTransformOpen] = useState(true);
   const [gradeOpen, setGradeOpen] = useState(true);
   const [duckingOpen, setDuckingOpen] = useState(true);
-  const [lyricsOpen, setLyricsOpen] = useState(true);
-  const [newLyricText, setNewLyricText] = useState("");
+  const [subtitlesOpen, setSubtitlesOpen] = useState(true);
+  const [newSubtitleText, setNewSubtitleText] = useState("");
 
   const timeline = studio.timeline;
   const selectedTrack = timeline?.tracks.find((t) => t.id === studio.selectedTrackId) ?? null;
@@ -54,7 +58,7 @@ export function TimelineInspector({ studio }: TimelineInspectorProps) {
     releaseMs: 420,
     enabled: true,
   };
-  const lyricsTrack = timeline?.tracks.find((t) => t.kind === "lyrics") ?? null;
+  const subtitleTrack = timeline?.tracks.find((t) => t.kind === "subtitle") ?? null;
 
   const widthClass =
     studio.density === "desktop"
@@ -71,17 +75,18 @@ export function TimelineInspector({ studio }: TimelineInspectorProps) {
     void studio.updateSelectedClipAdjustment({ ...clipAdj, ...patch });
   };
 
-  const handleAddLyricCue = () => {
-    const trimmed = newLyricText.trim();
+  const handleAddSubtitleCue = () => {
+    const trimmed = newSubtitleText.trim();
     if (!trimmed) return;
     const startMs = Math.round(studio.playheadMs);
-    void studio.upsertLyricsCue({
+    void studio.upsertSubtitleCue({
       id: `cue_${Date.now().toString(36)}`,
       startMs,
       endMs: startMs + 4200,
       text: trimmed,
+      style: { ...DEFAULT_SUBTITLE_STYLE },
     });
-    setNewLyricText("");
+    setNewSubtitleText("");
   };
 
   return (
@@ -396,40 +401,40 @@ export function TimelineInspector({ studio }: TimelineInspectorProps) {
           )}
         </div>
 
-        {/* Lyrics Cue Editor */}
+        {/* Subtitle Cue Editor */}
         <div>
           <button
             type="button"
-            onClick={() => setLyricsOpen((o) => !o)}
+            onClick={() => setSubtitlesOpen((o) => !o)}
             className="flex h-[26px] w-full items-center gap-1 bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
-            {lyricsOpen ? (
+            {subtitlesOpen ? (
               <ChevronDown className="h-3.5 w-3.5" />
             ) : (
               <ChevronRight className="h-3.5 w-3.5" />
             )}
             <MessageSquareText className="h-3 w-3 text-[#c78d36]" />
-            <span>歌詞キュー (T1)</span>
+            <span>字幕キュー</span>
           </button>
 
-          {lyricsOpen && (
+          {subtitlesOpen && (
             <div className="space-y-2 px-2.5 py-2">
               <div className="flex gap-1">
                 <input
                   type="text"
-                  value={newLyricText}
-                  onChange={(e) => setNewLyricText(e.target.value)}
+                  value={newSubtitleText}
+                  onChange={(e) => setNewSubtitleText(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") handleAddLyricCue();
+                    if (e.key === "Enter") handleAddSubtitleCue();
                   }}
-                  placeholder="現在時刻に歌詞を追加..."
-                  aria-label="新規歌詞キューテキスト"
+                  placeholder="現在時刻に字幕を追加..."
+                  aria-label="新規字幕キューテキスト"
                   className="min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)]"
                 />
                 <button
                   type="button"
-                  onClick={handleAddLyricCue}
-                  aria-label="歌詞キューを追加"
+                  onClick={handleAddSubtitleCue}
+                  aria-label="字幕キューを追加"
                   className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
                 >
                   <Plus className="h-3.5 w-3.5" />
@@ -437,7 +442,7 @@ export function TimelineInspector({ studio }: TimelineInspectorProps) {
               </div>
 
               <div className="space-y-1">
-                {(lyricsTrack?.lyricsCues ?? []).map((cue) => (
+                {(subtitleTrack?.subtitleCues ?? []).map((cue) => (
                   <div
                     key={cue.id}
                     className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px]"
@@ -452,9 +457,9 @@ export function TimelineInspector({ studio }: TimelineInspectorProps) {
                     <input
                       type="text"
                       value={cue.text}
-                      aria-label={`歌詞キュー ${cue.id}`}
+                      aria-label={`字幕キュー ${cue.id}`}
                       onChange={(e) =>
-                        void studio.upsertLyricsCue({
+                        void studio.upsertSubtitleCue({
                           ...cue,
                           text: e.target.value,
                         })

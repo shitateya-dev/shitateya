@@ -25,6 +25,7 @@ import type {
   SetAudioMixPresetInput,
   SetTransitionInput_Deserialize,
   SetWorkspaceInput,
+  SubtitleStyleDto,
   TimelineSnapshotDto_Serialize,
   TrackKindDto,
   TransitionKindDto,
@@ -32,7 +33,7 @@ import type {
   UpdateClipTransformInput,
   UpdateLayerInput_Deserialize,
   UpsertDuckingRuleInput,
-  UpsertLyricsCueInput,
+  UpsertSubtitleCueInput,
   WorkspaceModeDto,
 } from "../generated/bindings";
 
@@ -135,7 +136,7 @@ export interface StudioClient {
   setClipTransition(input: SetTransitionInput_Deserialize): Promise<TimelineSnapshotDto_Serialize>;
   upsertDuckingRule(input: UpsertDuckingRuleInput): Promise<TimelineSnapshotDto_Serialize>;
   setAudioMixPreset(input: SetAudioMixPresetInput): Promise<TimelineSnapshotDto_Serialize>;
-  upsertLyricsCue(input: UpsertLyricsCueInput): Promise<TimelineSnapshotDto_Serialize>;
+  upsertSubtitleCue(input: UpsertSubtitleCueInput): Promise<TimelineSnapshotDto_Serialize>;
   exportVideo(input: ExportVideoInput): Promise<ExportVideoResultDto>;
   subscribeProjectUpdated(handler: (event: AgentSyncEventDto) => void): Promise<() => void>;
   pickFilePath(options: {
@@ -176,7 +177,22 @@ export const DEFAULT_CLIP_TRANSFORM: ClipTransformDto = {
   zoom: 1,
   panX: 0,
   panY: 0,
+  rotationDeg: 0,
   opacity: 1,
+};
+
+export const DEFAULT_SUBTITLE_STYLE: SubtitleStyleDto = {
+  fontFamily: "Sans",
+  fontSize: 42,
+  colorHex: "#ffffff",
+  outlineColorHex: "#000000",
+  outlineWidth: 2,
+  backgroundHex: "#000000",
+  backgroundOpacity: 0.45,
+  position: "bottom",
+  offsetX: 0,
+  offsetY: 0,
+  animation: "none",
 };
 
 export type ActiveWorkspaceState = {

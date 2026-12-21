@@ -1,4 +1,4 @@
-//! Multi-track video, audio (BGM/ambient/SFX), lyrics, ducking, mix presets, and FFmpeg export.
+//! Multi-track video, audio (BGM/ambient/SFX), subtitles, keyframes, effects, ducking, mix presets, and FFmpeg export.
 
 pub(crate) mod adapters;
 pub mod application;
