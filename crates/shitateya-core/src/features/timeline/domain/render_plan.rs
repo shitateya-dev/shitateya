@@ -200,6 +200,8 @@ pub struct TimelineRenderPlan {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_hex: Option<String>,
     pub total_duration_ms: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range_start_ms: Option<u32>,
@@ -231,7 +233,7 @@ impl TimelineRenderPlan {
         sequence: &TimelineSequence,
         spec: &VideoExportSpec,
     ) -> Result<Self, TimelineError> {
-        Self::from_sequence_in_range(sequence, spec, None, None)
+        Self::from_sequence_in_range(sequence, spec, None, None, None)
     }
 
     pub fn from_sequence_in_range(
@@ -239,6 +241,7 @@ impl TimelineRenderPlan {
         spec: &VideoExportSpec,
         range_start_ms: Option<u32>,
         range_end_ms: Option<u32>,
+        background_hex: Option<&str>,
     ) -> Result<Self, TimelineError> {
         spec.validate()?;
 
@@ -275,6 +278,7 @@ impl TimelineRenderPlan {
             spec.width,
             spec.height,
             spec.fps,
+            background_hex,
             total_duration_ms,
             resolved_range,
             &video_layers,
@@ -334,6 +338,7 @@ impl TimelineRenderPlan {
             width: spec.width,
             height: spec.height,
             fps: spec.fps,
+            background_hex: background_hex.map(str::to_string),
             total_duration_ms,
             range_start_ms: norm_start,
             range_end_ms: norm_end,
@@ -484,6 +489,7 @@ impl TimelineRenderPlan {
                 self.width,
                 self.height,
                 self.fps,
+                self.background_hex.as_deref(),
                 self.total_duration_ms,
                 self.active_range_ms(),
                 &self.video_layers,
@@ -912,6 +918,7 @@ fn build_filter_graph(
     width: u32,
     height: u32,
     fps: u32,
+    background_hex: Option<&str>,
     total_duration_ms: u32,
     export_range_ms: Option<(u32, u32)>,
     video_layers: &[VideoLayerPlan],
@@ -920,11 +927,12 @@ fn build_filter_graph(
     smooth_zoom_layers: &[usize],
 ) -> BuiltFilterGraph {
     let total_sec = f64::from(total_duration_ms.max(1_000)) / 1_000.0;
+    let bg_color = normalize_canvas_background_ffmpeg_color(background_hex);
     let mut inputs = Vec::new();
     let mut video_filters = Vec::new();
 
     video_filters.push(format!(
-        "color=c=black:s={width}x{height}:r={fps}:d={total_sec:.3}[v_base]"
+        "color=c={bg_color}:s={width}x{height}:r={fps}:d={total_sec:.3},format=rgba[v_base]"
     ));
 
     let mut current_video_label = "v_base".to_string();
@@ -1305,10 +1313,10 @@ fn build_filter_graph(
             chain.push_str(&format!("[{raw_lbl}]"));
             video_filters.push(chain);
             video_filters.push(format!(
-                "color=c=black:s={width}x{height}:r={fps}:d={dur_sec:.3},format=rgba[{bg_lbl}]"
+                "color=c={bg_color}:s={width}x{height}:r={fps}:d={dur_sec:.3},format=rgba[{bg_lbl}]"
             ));
             video_filters.push(format!(
-                "[{bg_lbl}][{raw_lbl}]overlay=x='{local_x_expr}':y='{local_y_expr}':eof_action=pass:shortest=0,format=rgba[{canvas_lbl}]"
+                "[{bg_lbl}][{raw_lbl}]overlay=x='{local_x_expr}':y='{local_y_expr}':format=rgb:eof_action=pass:shortest=0,format=rgba[{canvas_lbl}]"
             ));
             chain = format!("[{canvas_lbl}]null");
         }
@@ -1369,7 +1377,7 @@ fn build_filter_graph(
 
         let next_label = format!("v_stage_{idx}");
         video_filters.push(format!(
-            "[{current_video_label}][{clip_label}]overlay=x='{x_expr}':y='{y_expr}':enable='gte(t,{start_sec:.3})*lt(t,{visible_end_sec:.3})':eof_action=pass:shortest=0[{next_label}]"
+            "[{current_video_label}][{clip_label}]overlay=x='{x_expr}':y='{y_expr}':format=rgb:enable='gte(t,{start_sec:.3})*lt(t,{visible_end_sec:.3})':eof_action=pass:shortest=0[{next_label}]"
         ));
         current_video_label = next_label;
     }
@@ -1381,6 +1389,7 @@ fn build_filter_graph(
             adj,
             width,
             height,
+            &bg_color,
             &mut current_video_label,
             &mut video_filters,
         );
@@ -1591,17 +1600,17 @@ fn resolve_overlay_position_exprs(
 
     let base_x = if pan_x_kfs.len() >= 2 {
         let expr = build_keyframe_expr(&pan_x_kfs, &local_t);
-        format!("(W-w)/2+(({expr})*W)")
+        format!("round((W-w)/2+(({expr})*W))")
     } else {
         let px = pan_x_kfs.first().map_or(layer.transform.pan_x, |k| k.value);
-        format!("(W-w)/2+({px:.4}*W)")
+        format!("round((W-w)/2+({px:.4}*W))")
     };
     let y_expr = if pan_y_kfs.len() >= 2 {
         let expr = build_keyframe_expr(&pan_y_kfs, &local_t);
-        format!("(H-h)/2+(({expr})*H)")
+        format!("round((H-h)/2+(({expr})*H))")
     } else {
         let py = pan_y_kfs.first().map_or(layer.transform.pan_y, |k| k.value);
-        format!("(H-h)/2+({py:.4}*H)")
+        format!("round((H-h)/2+({py:.4}*H))")
     };
 
     let x_expr = if in_local_time {
@@ -1781,6 +1790,31 @@ fn normalize_hex_arg(raw: Option<&str>, fallback: &str) -> String {
         format!("#{trimmed}")
     } else {
         fallback.to_string()
+    }
+}
+
+/// Normalizes a canvas `background_hex` (`#RRGGBB` / `#RRGGBBAA`) into FFmpeg color syntax.
+///
+/// - `None` (no project canvas background supplied) preserves `"black"`.
+/// - Valid `#000000` / `#000000aa` emits `"black"` so legacy filter strings stay unchanged.
+/// - Any other valid hex emits `"0xrrggbb"`.
+/// - Invalid / empty `Some(...)` falls back to `"0x141518"`, matching `frame_renderer`'s
+///   `Rgba([20, 21, 24, 255])`.
+fn normalize_canvas_background_ffmpeg_color(raw: Option<&str>) -> String {
+    let Some(raw) = raw else {
+        return "black".to_string();
+    };
+    let cleaned = raw.trim().trim_start_matches('#');
+    let valid_rgb = (cleaned.len() == 6 || cleaned.len() == 8)
+        && cleaned.chars().all(|c| c.is_ascii_hexdigit());
+    if !valid_rgb {
+        return "0x141518".to_string();
+    }
+    let rgb = cleaned[..6].to_ascii_lowercase();
+    if rgb == "000000" {
+        "black".to_string()
+    } else {
+        format!("0x{rgb}")
     }
 }
 
@@ -2166,6 +2200,7 @@ fn append_adjustment_clip_filters(
     adj: &AdjustmentClip,
     width: u32,
     height: u32,
+    bg_color: &str,
     current_video_label: &mut String,
     video_filters: &mut Vec<String>,
 ) {
@@ -2194,7 +2229,7 @@ fn append_adjustment_clip_filters(
         let zw = round_even_px((f64::from(width) * adj.zoom).clamp(16.0, f64::from(width)));
         let zh = round_even_px((f64::from(height) * adj.zoom).clamp(16.0, f64::from(height)));
         fx_chain.push_str(&format!(
-            ",scale={zw}:{zh}:flags=bilinear,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black"
+            ",scale={zw}:{zh}:flags=bilinear,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color={bg_color}"
         ));
     }
 

@@ -778,9 +778,18 @@ impl<'a> TimelineFlows<'a> {
         project_id: &str,
         spec: &VideoExportSpec,
     ) -> Result<TimelineRenderPlan, TimelineError> {
+        self.plan_video_export_with_background(project_id, spec, None)
+    }
+
+    pub fn plan_video_export_with_background(
+        &self,
+        project_id: &str,
+        spec: &VideoExportSpec,
+        background_hex: Option<&str>,
+    ) -> Result<TimelineRenderPlan, TimelineError> {
         spec.validate()?;
         let sequence = self.repository.load(project_id)?;
-        sequence.build_render_plan(spec)
+        sequence.build_render_plan_in_range(spec, None, None, background_hex)
     }
 
     /// 既定の仕上げ（SNS 投稿向けの高画質・作品のフレームレート・音はミックスどおり）で書き出す。
@@ -789,7 +798,7 @@ impl<'a> TimelineFlows<'a> {
         project_id: &str,
         spec: &VideoExportSpec,
     ) -> Result<VideoExportOutcome, TimelineError> {
-        self.export_video_with_encoding(project_id, spec, &VideoEncodingSettings::default())
+        self.export_video_with_encoding(project_id, spec, &VideoEncodingSettings::default(), None)
     }
 
     /// 書き出しの仕上げの指定（画質・書き出し速度・目標ビットレート・コマ数の扱い・音の大きさ）を付けて書き出す。
@@ -804,9 +813,16 @@ impl<'a> TimelineFlows<'a> {
         project_id: &str,
         spec: &VideoExportSpec,
         settings: &VideoEncodingSettings,
+        background_hex: Option<&str>,
     ) -> Result<VideoExportOutcome, TimelineError> {
         let mut noop = |_progress: VideoExportProgress| {};
-        self.export_video_with_encoding_and_progress(project_id, spec, settings, &mut noop)
+        self.export_video_with_encoding_and_progress(
+            project_id,
+            spec,
+            settings,
+            background_hex,
+            &mut noop,
+        )
     }
 
     /// 書き出しの仕上げの指定（画質・I/O 範囲・コマ数の扱い・音の大きさ）を付けて書き出し、
@@ -816,6 +832,7 @@ impl<'a> TimelineFlows<'a> {
         project_id: &str,
         spec: &VideoExportSpec,
         settings: &VideoEncodingSettings,
+        background_hex: Option<&str>,
         on_progress: &mut (dyn FnMut(VideoExportProgress) + Send),
     ) -> Result<VideoExportOutcome, TimelineError> {
         spec.validate()?;
@@ -825,6 +842,7 @@ impl<'a> TimelineFlows<'a> {
             spec,
             settings.range_start_ms,
             settings.range_end_ms,
+            background_hex,
         )?;
 
         let source_fps = match settings.frame_rate_mode {
@@ -843,6 +861,7 @@ impl<'a> TimelineFlows<'a> {
                 &render_spec,
                 settings.range_start_ms,
                 settings.range_end_ms,
+                background_hex,
             )?;
         }
         self.exporter
