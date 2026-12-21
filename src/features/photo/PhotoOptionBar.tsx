@@ -16,6 +16,7 @@ import {
 import { useMemo, useState } from "react";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { ShapeKindDto, TextAlignDto } from "../../generated/bindings";
+import { AlignDistributePopover } from "./AlignDistributePopover";
 import { getActiveDraftCrop, setActiveDraftCrop } from "./cropGeometry";
 import {
   executeAddShapeLayer,
@@ -42,6 +43,7 @@ import {
 
 export interface PhotoOptionBarProps {
   studio: StudioStateController;
+  initialGuidesPopoverOpen?: boolean;
 }
 
 const CROP_RATIOS: { label: string; ratio: number | null }[] = [
@@ -143,7 +145,7 @@ export function formatPhotoStatusBarToolLabel(tool: ExtendedPhotoToolId): string
   }
 }
 
-export function PhotoOptionBar({ studio }: PhotoOptionBarProps) {
+export function PhotoOptionBar({ studio, initialGuidesPopoverOpen = false }: PhotoOptionBarProps) {
   const proState = usePhotoProState();
   const { activeTool, selectTool } = useEffectivePhotoTool(studio);
   const [copiedHex, setCopiedHex] = useState(false);
@@ -1255,7 +1257,14 @@ export function PhotoOptionBar({ studio }: PhotoOptionBarProps) {
         )}
       </div>
 
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="relative flex shrink-0 items-center gap-1">
+        <AlignDistributePopover
+          studio={studio}
+          project={project}
+          selectedLayer={selectedLayer}
+          initialOpen={initialGuidesPopoverOpen}
+        />
+
         <button
           type="button"
           onClick={() => studio.setShowRulers(!studio.showRulers)}
