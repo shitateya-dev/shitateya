@@ -54,6 +54,17 @@ import {
 } from "../inspector/PhotoLevelsHslPanel";
 import { createDefaultToneCurve, type ToneCurveState } from "../inspector/toneCurveMath";
 import {
+  applyBlendIfPreset as applyBlendIfPresetToConfig,
+  type BlendIfConfig,
+  type BlendIfPresetId,
+  cloneBlendIfConfig,
+  createDefaultBlendIfConfig,
+  hasActiveBlendIf,
+  normalizeBlendIfConfig,
+  resetBlendIfConfig,
+  toggleBlendIfEnabled,
+} from "./blendIfEngine";
+import {
   CROP_ASPECT_PRESETS,
   CROP_GUIDE_OVERLAYS,
   type CropAspectPresetId,
@@ -320,6 +331,8 @@ export interface PhotoProState {
   copiedLayerStyle: LayerStyleConfig | null;
   layerLiquify: Record<string, LiquifyConfig>;
   layerLiquifyByProject: Record<string, Record<string, LiquifyConfig>>;
+  layerBlendIf: Record<string, BlendIfConfig>;
+  layerBlendIfByProject: Record<string, Record<string, BlendIfConfig>>;
   layerTextSpecs: Record<string, TextLayerSpecDto_Serialize>;
   layerShapeSpecs: Record<string, ShapeLayerSpecDto_Serialize>;
   removedLayerIds: Record<string, true>;
@@ -340,6 +353,7 @@ const PHOTO_MAGIC_WAND_STORAGE_KEY = "shitateya.photo.magicWand.v1";
 const PHOTO_COLOR_MATCH_WIPE_STORAGE_KEY = "shitateya.photo.colorMatchWipe.v1";
 const PHOTO_LEVELS_HSL_STORAGE_KEY = "shitateya.photo.levelsHsl.v1";
 const PHOTO_LIQUIFY_STORAGE_KEY = "shitateya.photo.liquify.v1";
+const PHOTO_BLEND_IF_STORAGE_KEY = "shitateya.photo.blendIf.v1";
 
 const VALID_CROP_ASPECT_PRESETS = new Set<CropAspectPresetId>(
   CROP_ASPECT_PRESETS.map((preset) => preset.id),
@@ -588,6 +602,76 @@ function clearPersistedPhotoLiquifyState(): void {
   if (!storage) return;
   try {
     storage.removeItem(PHOTO_LIQUIFY_STORAGE_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
+interface PersistedPhotoBlendIfPayload {
+  layerBlendIf?: Record<string, unknown>;
+  layerBlendIfByProject?: Record<string, Record<string, unknown>>;
+}
+
+function readPersistedPhotoBlendIfState(): {
+  layerBlendIf: Record<string, BlendIfConfig>;
+  layerBlendIfByProject: Record<string, Record<string, BlendIfConfig>>;
+} {
+  const storage = resolveLutStorage();
+  if (!storage) {
+    return { layerBlendIf: {}, layerBlendIfByProject: {} };
+  }
+  try {
+    const raw = storage.getItem(PHOTO_BLEND_IF_STORAGE_KEY);
+    if (!raw) {
+      return { layerBlendIf: {}, layerBlendIfByProject: {} };
+    }
+    const parsed = JSON.parse(raw) as PersistedPhotoBlendIfPayload;
+    const layerBlendIf: Record<string, BlendIfConfig> = {};
+    if (parsed?.layerBlendIf && typeof parsed.layerBlendIf === "object") {
+      for (const [layerId, entry] of Object.entries(parsed.layerBlendIf)) {
+        if (layerId) {
+          layerBlendIf[layerId] = normalizeBlendIfConfig(entry);
+        }
+      }
+    }
+    const layerBlendIfByProject: Record<string, Record<string, BlendIfConfig>> = {};
+    if (parsed?.layerBlendIfByProject && typeof parsed.layerBlendIfByProject === "object") {
+      for (const [projectId, layerMap] of Object.entries(parsed.layerBlendIfByProject)) {
+        if (!projectId || !layerMap || typeof layerMap !== "object") continue;
+        const normalizedMap: Record<string, BlendIfConfig> = {};
+        for (const [layerId, entry] of Object.entries(layerMap)) {
+          if (layerId) {
+            normalizedMap[layerId] = normalizeBlendIfConfig(entry);
+          }
+        }
+        layerBlendIfByProject[projectId] = normalizedMap;
+      }
+    }
+    return { layerBlendIf, layerBlendIfByProject };
+  } catch {
+    return { layerBlendIf: {}, layerBlendIfByProject: {} };
+  }
+}
+
+function writePersistedPhotoBlendIfState(current: PhotoProState): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    const payload = {
+      layerBlendIf: current.layerBlendIf,
+      layerBlendIfByProject: current.layerBlendIfByProject,
+    };
+    storage.setItem(PHOTO_BLEND_IF_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota / private mode failures
+  }
+}
+
+function clearPersistedPhotoBlendIfState(): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(PHOTO_BLEND_IF_STORAGE_KEY);
   } catch {
     // Ignore storage removal errors
   }
@@ -1182,6 +1266,12 @@ function createInitialState(hydrateStorage = true): PhotoProState {
         layerLiquify: {},
         layerLiquifyByProject: {},
       };
+  const persistedBlendIf = hydrateStorage
+    ? readPersistedPhotoBlendIfState()
+    : {
+        layerBlendIf: {},
+        layerBlendIfByProject: {},
+      };
   const persistedCropStraighten = hydrateStorage
     ? readPersistedPhotoCropStraightenState()
     : {
@@ -1259,6 +1349,8 @@ function createInitialState(hydrateStorage = true): PhotoProState {
     copiedLayerStyle: persistedLayerStyles.copiedLayerStyle,
     layerLiquify: persistedLiquify.layerLiquify,
     layerLiquifyByProject: persistedLiquify.layerLiquifyByProject,
+    layerBlendIf: persistedBlendIf.layerBlendIf,
+    layerBlendIfByProject: persistedBlendIf.layerBlendIfByProject,
     layerTextSpecs: {},
     layerShapeSpecs: {},
     removedLayerIds: {},
@@ -2145,6 +2237,93 @@ function updateLayerLiquifyConfig(
   });
   writePersistedPhotoLiquifyState(state);
   return cloneLiquifyConfig(nextConfig);
+}
+
+export function resolveLayerBlendIf(
+  proState: PhotoProState,
+  layerId?: string | null,
+  projectId?: string | null,
+): BlendIfConfig {
+  if (projectId && layerId && proState.layerBlendIfByProject[projectId]?.[layerId]) {
+    return proState.layerBlendIfByProject[projectId][layerId];
+  }
+  if (layerId && proState.layerBlendIf[layerId]) {
+    return proState.layerBlendIf[layerId];
+  }
+  return createDefaultBlendIfConfig();
+}
+
+export function resolveProjectBlendIfMap(
+  proState: PhotoProState,
+  projectId?: string | null,
+): Readonly<Record<string, BlendIfConfig>> {
+  if (projectId && proState.layerBlendIfByProject[projectId]) {
+    return {
+      ...proState.layerBlendIf,
+      ...proState.layerBlendIfByProject[projectId],
+    };
+  }
+  return proState.layerBlendIf;
+}
+
+export function hasActiveBlendIfForLayer(
+  proState: PhotoProState,
+  layerId?: string | null,
+  projectId?: string | null,
+): boolean {
+  if (!layerId) return false;
+  return hasActiveBlendIf(resolveLayerBlendIf(proState, layerId, projectId));
+}
+
+function updateLayerBlendIfConfig(
+  layerId: string,
+  projectId: string | null | undefined,
+  updater: (current: BlendIfConfig) => BlendIfConfig,
+): BlendIfConfig {
+  let nextConfig: BlendIfConfig = createDefaultBlendIfConfig();
+  setState((prev) => {
+    if (projectId) {
+      const projectMap = prev.layerBlendIfByProject[projectId] ?? {};
+      const current = projectMap[layerId] ?? createDefaultBlendIfConfig();
+      nextConfig = normalizeBlendIfConfig(updater(current));
+      return {
+        ...prev,
+        layerBlendIfByProject: {
+          ...prev.layerBlendIfByProject,
+          [projectId]: {
+            ...projectMap,
+            [layerId]: nextConfig,
+          },
+        },
+      };
+    }
+    const syncedProjectId = retouchSyncContext.projectId;
+    const current =
+      (syncedProjectId && prev.layerBlendIfByProject[syncedProjectId]?.[layerId]) ||
+      prev.layerBlendIf[layerId] ||
+      createDefaultBlendIfConfig();
+    nextConfig = normalizeBlendIfConfig(updater(current));
+    return {
+      ...prev,
+      layerBlendIf: {
+        ...prev.layerBlendIf,
+        [layerId]: nextConfig,
+      },
+      ...(syncedProjectId
+        ? {
+            layerBlendIfByProject: {
+              ...prev.layerBlendIfByProject,
+              [syncedProjectId]: {
+                ...(prev.layerBlendIfByProject[syncedProjectId] ?? {}),
+                [layerId]: nextConfig,
+              },
+            },
+          }
+        : {}),
+    };
+  });
+  writePersistedPhotoBlendIfState(state);
+  return cloneBlendIfConfig(nextConfig);
 }
 
 export type EffectivePhotoProjectSlice = Pick<
@@ -3573,6 +3752,70 @@ export const photoProActions = {
       layerLiquifyByProject: persisted.layerLiquifyByProject,
     }));
   },
+  getLayerBlendIf(layerId: string, projectId?: string | null): BlendIfConfig {
+    return cloneBlendIfConfig(resolveLayerBlendIf(state, layerId, projectId));
+  },
+  setLayerBlendIf(
+    layerId: string,
+    config: BlendIfConfig,
+    projectId?: string | null,
+  ): BlendIfConfig {
+    return updateLayerBlendIfConfig(layerId, projectId, () => cloneBlendIfConfig(config));
+  },
+  applyLayerBlendIfPreset(
+    layerId: string,
+    presetId: BlendIfPresetId,
+    projectId?: string | null,
+  ): BlendIfConfig {
+    return updateLayerBlendIfConfig(layerId, projectId, () => applyBlendIfPresetToConfig(presetId));
+  },
+  toggleLayerBlendIfEnabled(layerId: string, projectId?: string | null): BlendIfConfig {
+    return updateLayerBlendIfConfig(layerId, projectId, (current) => toggleBlendIfEnabled(current));
+  },
+  resetLayerBlendIf(layerId: string, projectId?: string | null): BlendIfConfig {
+    setState((prev) => {
+      if (projectId) {
+        const projectMap = prev.layerBlendIfByProject[projectId];
+        if (!projectMap || !(layerId in projectMap)) return prev;
+        const nextProjectMap = { ...projectMap };
+        delete nextProjectMap[layerId];
+        return {
+          ...prev,
+          layerBlendIfByProject: {
+            ...prev.layerBlendIfByProject,
+            [projectId]: nextProjectMap,
+          },
+        };
+      }
+      const nextUnscoped = { ...prev.layerBlendIf };
+      delete nextUnscoped[layerId];
+      const syncedProjectId = retouchSyncContext.projectId;
+      let nextByProject = prev.layerBlendIfByProject;
+      if (syncedProjectId && prev.layerBlendIfByProject[syncedProjectId]?.[layerId]) {
+        const nextProjectMap = { ...prev.layerBlendIfByProject[syncedProjectId] };
+        delete nextProjectMap[layerId];
+        nextByProject = {
+          ...prev.layerBlendIfByProject,
+          [syncedProjectId]: nextProjectMap,
+        };
+      }
+      return {
+        ...prev,
+        layerBlendIf: nextUnscoped,
+        layerBlendIfByProject: nextByProject,
+      };
+    });
+    writePersistedPhotoBlendIfState(state);
+    return resetBlendIfConfig();
+  },
+  hydrateBlendIfFromStorage(): void {
+    const persisted = readPersistedPhotoBlendIfState();
+    setState((prev) => ({
+      ...prev,
+      layerBlendIf: persisted.layerBlendIf,
+      layerBlendIfByProject: persisted.layerBlendIfByProject,
+    }));
+  },
   attachLayerMeta(layerId: string, attachment: PendingLayerAttachment): void {
     setState((prev) => ({
       ...prev,
@@ -3663,6 +3906,7 @@ export const photoProActions = {
       clearPersistedPhotoColorMatchWipeState();
       clearPersistedPhotoLevelsHslState();
       clearPersistedPhotoLiquifyState();
+      clearPersistedPhotoBlendIfState();
     }
     retouchSyncContext = { ...DEFAULT_RETOUCH_SYNC_CONTEXT };
     retouchIpcBridge = null;
