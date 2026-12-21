@@ -64,6 +64,24 @@ pub enum RenderError {
     Backend(String),
 }
 
+pub fn format_missing_layer_images_error(missing: &[(&str, &str)]) -> String {
+    let details: Vec<String> = missing
+        .iter()
+        .map(|(layer_label, path)| {
+            let trimmed = layer_label.trim();
+            if trimmed.is_empty() {
+                (*path).to_string()
+            } else {
+                format!("「{trimmed}」({path})")
+            }
+        })
+        .collect();
+    format!(
+        "見つからない画像ファイルがあるため書き出せません（出力ファイルは作成されていません）: {}。画像ファイルの場所を確認するか、欠損素材をつなぎ直してから再度書き出してください。",
+        details.join("、")
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImageExportFormat {
@@ -490,6 +508,7 @@ impl ProLayerSpec {
     pub fn into_retouch(self) -> RetouchLayerSpec {
         RetouchLayerSpec {
             base: self,
+            name: None,
             is_adjustment: false,
             tone_curve: None,
             brush_strokes: Vec::new(),
@@ -529,6 +548,9 @@ impl ProRenderRequest {
 pub struct RetouchLayerSpec {
     #[serde(flatten)]
     pub base: ProLayerSpec,
+    /// Optional human-readable layer name used in user-facing diagnostics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// When true, evaluates this layer as a non-destructive Adjustment layer over the
     /// accumulated canvas below it (never drawing a placeholder color card).
     #[serde(default)]
@@ -548,6 +570,7 @@ impl From<&ProLayerSpec> for RetouchLayerSpec {
     fn from(spec: &ProLayerSpec) -> Self {
         Self {
             base: spec.clone(),
+            name: None,
             is_adjustment: false,
             tone_curve: None,
             brush_strokes: Vec::new(),
@@ -570,6 +593,14 @@ impl From<&RenderLayerSpec> for RetouchLayerSpec {
 }
 
 impl RetouchLayerSpec {
+    pub fn display_name(&self) -> &str {
+        self.name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(self.base.id.as_str())
+    }
+
     pub fn as_adjustment(mut self) -> Self {
         self.is_adjustment = true;
         self

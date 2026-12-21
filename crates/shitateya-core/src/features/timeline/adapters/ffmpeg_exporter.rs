@@ -14,7 +14,8 @@ use super::smooth_zoom_renderer::SmoothZoomExportSession;
 use super::subtitle_renderer::render_subtitle_cues_to_pngs;
 use crate::features::timeline::application::ports::VideoExporterPort;
 use crate::features::timeline::domain::{
-    subtitle_overlay_duration_sec, AppliedVideoEncoding, AudioMixPlan, FfmpegInputSpec,
+    format_missing_media_error, format_unreadable_media_error, subtitle_overlay_duration_sec,
+    AppliedVideoEncoding, AudioMixPlan, FfmpegInputSpec, ReferencedMediaAsset,
     ResolvedVideoEncoding, TimelineError, TimelineRenderPlan, VideoExportOutcome,
     AUDIO_SAMPLE_RATE,
 };
@@ -39,8 +40,9 @@ struct OutputFinish<'a> {
 /// No separate text subtitle track is muxed: MP4 cannot mark it "off by
 /// default" (FFmpeg always enables the first subtitle track), so players
 /// would show every subtitle twice. Text subtitles are exported as SRT.
-/// When assets are virtual paths (e.g. dry-run / unit planning), safely returns
-/// the verified filter plan (with the requested encoding) without failing.
+/// If any active referenced media asset is missing or unreadable, export fails
+/// immediately with a Japanese error naming the missing asset(s) and creates no
+/// output file.
 ///
 /// 実際に書き出すときは次の順で進める。
 /// 1. 音の大きさの指定があれば、完成ミックスを 1 回測る（2 パスの 1 回目）。
@@ -63,34 +65,25 @@ impl FfmpegVideoExporter {
         encoding: &ResolvedVideoEncoding,
         audio_decoder: &FfmpegAudioClipDecoder,
     ) -> Result<VideoExportOutcome, TimelineError> {
-        let media_paths = plan.referenced_media_paths();
-        let missing_paths: Vec<&str> = media_paths
-            .iter()
-            .copied()
-            .filter(|path| !Path::new(path).is_file())
-            .collect();
-
-        let all_virtual_or_empty =
-            media_paths.is_empty() || missing_paths.len() == media_paths.len();
-        if all_virtual_or_empty {
-            let planned_args = Self::build_ffmpeg_args(plan, &[], encoding);
-            return Ok(VideoExportOutcome {
-                output_path: plan.output_path.clone(),
-                mix_preset: plan.mix_preset,
-                duration_ms: plan.total_duration_ms,
-                audible_track_ids: plan.audible_track_ids.clone(),
-                ffmpeg_filter_summary: plan.summary.clone(),
-                executed_ffmpeg: false,
-                subtitles_burned_in: false,
-                ffmpeg_args: planned_args,
-                encoding: None,
-            });
+        let media_assets = plan.referenced_media_assets();
+        let mut missing_assets: Vec<ReferencedMediaAsset<'_>> = Vec::new();
+        let mut unreadable_assets: Vec<(&ReferencedMediaAsset<'_>, String)> = Vec::new();
+        for asset in &media_assets {
+            let path = Path::new(asset.source_path);
+            if !path.is_file() {
+                missing_assets.push(asset.clone());
+            } else if let Err(err) = fs::File::open(path) {
+                unreadable_assets.push((asset, err.to_string()));
+            }
         }
-
-        if !missing_paths.is_empty() {
-            return Err(TimelineError::Export(format!(
-                "Missing media source file(s): {}",
-                missing_paths.join(", ")
+        if !missing_assets.is_empty() {
+            return Err(TimelineError::Export(format_missing_media_error(
+                &missing_assets,
+            )));
+        }
+        if !unreadable_assets.is_empty() {
+            return Err(TimelineError::Export(format_unreadable_media_error(
+                &unreadable_assets,
             )));
         }
 
@@ -158,6 +151,7 @@ impl FfmpegVideoExporter {
         check_ffmpeg_finished(command_result, &ffmpeg.path, partial.path())?;
         let loudness = loudness_step.into_applied(&ffmpeg.path, partial.path());
         partial.publish(&output_path)?;
+        verify_published_output(&output_path)?;
 
         // 利用者へ返す引数は、一時ファイルではなく実際の出力先で終わる形にする（引数の最後が出力先）。
         let mut reported_args = args;
@@ -568,12 +562,33 @@ fn check_ffmpeg_finished(
             }
         )));
     }
-    let metadata = fs::metadata(written)
-        .map_err(|err| TimelineError::Export(format!("Exported MP4 was not created: {err}")))?;
-    if metadata.len() == 0 {
-        return Err(TimelineError::Export(
-            "ffmpeg produced an empty output file".to_string(),
-        ));
+    let metadata = fs::metadata(written).map_err(|err| {
+        TimelineError::Export(format!(
+            "書き出した動画ファイルが作成されませんでした（{}）: {err}",
+            written.display()
+        ))
+    })?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err(TimelineError::Export(format!(
+            "書き出した動画ファイルが空（0 バイト）のため失敗しました（{}）",
+            written.display()
+        )));
+    }
+    Ok(())
+}
+
+fn verify_published_output(output_path: &Path) -> Result<(), TimelineError> {
+    let metadata = fs::metadata(output_path).map_err(|err| {
+        TimelineError::Export(format!(
+            "書き出した動画ファイル（{}）が見つかりません: {err}",
+            output_path.display()
+        ))
+    })?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err(TimelineError::Export(format!(
+            "書き出した動画ファイル（{}）が空（0 バイト）のため失敗しました",
+            output_path.display()
+        )));
     }
     Ok(())
 }

@@ -32,9 +32,9 @@ pub use pro_edits::{
     MAX_SPEED_MULTIPLIER, MAX_TRANSITION_DURATION_MS, MIN_ADJUSTMENT_ZOOM, MIN_SPEED_MULTIPLIER,
 };
 pub use render_plan::{
-    audio_clip_source_duration_ms, build_clip_audio_decode_filter, subtitle_overlay_duration_sec,
-    AudioClipPlan, AudioTrackPlan, DuckingWindow, FfmpegInputSpec, TimelineRenderPlan,
-    VideoLayerPlan,
+    audio_clip_source_duration_ms, build_clip_audio_decode_filter, format_missing_media_error,
+    format_unreadable_media_error, subtitle_overlay_duration_sec, AudioClipPlan, AudioTrackPlan,
+    DuckingWindow, FfmpegInputSpec, ReferencedMediaAsset, TimelineRenderPlan, VideoLayerPlan,
 };
 pub use smooth_zoom::{
     evaluate_keyframes_at_ms_f64, is_smooth_zoom_eligible, resolve_smooth_zoom_transform,

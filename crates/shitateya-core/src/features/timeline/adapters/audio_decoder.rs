@@ -7,9 +7,9 @@ use std::time::UNIX_EPOCH;
 
 use crate::features::timeline::application::ports::AudioClipDecoderPort;
 use crate::features::timeline::domain::{
-    audio_clip_source_duration_ms, build_clip_audio_decode_filter, mix_audio_window, AudioClipPlan,
-    AudioMixPlan, DecodedClipAudio, RenderedAudioChunk, SpeedRampSegment, TimelineError,
-    AUDIO_SAMPLE_RATE,
+    audio_clip_source_duration_ms, build_clip_audio_decode_filter, format_missing_media_error,
+    mix_audio_window, AudioClipPlan, AudioMixPlan, DecodedClipAudio, ReferencedMediaAsset,
+    RenderedAudioChunk, SpeedRampSegment, TimelineError, AUDIO_SAMPLE_RATE,
 };
 use crate::media_binaries::{resolve_media_binary, MediaBinary};
 
@@ -178,10 +178,12 @@ impl FfmpegAudioClipDecoder {
 
     fn decode_via_ffmpeg(&self, clip: &AudioClipPlan) -> Result<DecodedClipAudio, TimelineError> {
         if !Path::new(&clip.source_path).is_file() {
-            return Err(TimelineError::Export(format!(
-                "Missing media source file(s): {}",
-                clip.source_path
-            )));
+            let missing = [ReferencedMediaAsset {
+                clip_id: &clip.clip_id,
+                clip_name: &clip.clip_name,
+                source_path: &clip.source_path,
+            }];
+            return Err(TimelineError::Export(format_missing_media_error(&missing)));
         }
         let ffmpeg = resolve_media_binary(MediaBinary::Ffmpeg)
             .map_err(|err| TimelineError::Export(err.to_string()))?;

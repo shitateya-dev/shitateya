@@ -28,6 +28,7 @@ impl TempWorkspace {
             std::process::id()
         ));
         fs::create_dir_all(&root).expect("temp workspace directory should be created");
+        let root = fs::canonicalize(&root).unwrap_or(root);
         Self { root }
     }
 
@@ -567,21 +568,26 @@ fn walking_skeleton_end_to_end_photo_timeline_and_agent_sync() {
     )
     .expect("ducking rule configured");
 
+    let full_mix_spec = VideoExportSpec {
+        output_path: ws.path("autumn_full.mp4").to_string_lossy().into_owned(),
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        mix_preset: AudioMixPreset::FullMix,
+        include_subtitles: true,
+    };
     let full_mix = app
-        .export_video(
-            &project_id,
-            &VideoExportSpec {
-                output_path: "/tmp/autumn_full.mp4".to_string(),
-                width: 1920,
-                height: 1080,
-                fps: 30,
-                mix_preset: AudioMixPreset::FullMix,
-                include_subtitles: true,
-            },
-        )
+        .timeline_flows()
+        .plan_video_export(&project_id, &full_mix_spec)
         .expect("full mix export plan succeeds");
     assert_eq!(full_mix.audible_track_ids.len(), 3);
-    assert!(full_mix.ffmpeg_filter_summary.contains("ducking_rules=1"));
+    assert!(full_mix.summary.contains("ducking_rules=1"));
+    // Missing source file must fail real export rather than silently succeeding
+    assert!(
+        app.export_video(&project_id, &full_mix_spec).is_err(),
+        "export_video must fail when source media file is missing"
+    );
+    assert!(!Path::new(&full_mix_spec.output_path).exists());
 
     let music_seq = app
         .set_audio_mix_preset(&project_id, AudioMixPreset::MusicOnly, "gui")
@@ -590,10 +596,14 @@ fn walking_skeleton_end_to_end_photo_timeline_and_agent_sync() {
     assert_eq!(music_seq.ducking_rules.len(), 1);
 
     let music_only = app
-        .export_video(
+        .timeline_flows()
+        .plan_video_export(
             &project_id,
             &VideoExportSpec {
-                output_path: "/tmp/autumn_music_only.mp4".to_string(),
+                output_path: ws
+                    .path("autumn_music_only.mp4")
+                    .to_string_lossy()
+                    .into_owned(),
                 width: 1920,
                 height: 1080,
                 fps: 30,
@@ -603,7 +613,7 @@ fn walking_skeleton_end_to_end_photo_timeline_and_agent_sync() {
         )
         .expect("music only export plan succeeds");
     assert_eq!(music_only.audible_track_ids, vec!["a_bgm".to_string()]);
-    assert!(music_only.ffmpeg_filter_summary.contains("ducking_rules=0"));
+    assert!(music_only.summary.contains("ducking_rules=0"));
 
     // Save complete .sht including Timeline & verify full reload restores Timeline tracks/cues/rules
     let saved_with_timeline = ws.path("autumn-complete");
