@@ -1,0 +1,1063 @@
+import {
+  Activity,
+  Bookmark,
+  ChevronDown,
+  ChevronRight,
+  Gauge,
+  Layers,
+  Link2,
+  Link2Off,
+  Plus,
+  RotateCcw,
+  Shuffle,
+  Trash2,
+} from "lucide-react";
+import { useState } from "react";
+import { PrecisionSlider } from "../../app/PrecisionSlider";
+import { formatRulerLabel } from "../../app/timecode";
+import type { StudioStateController } from "../../app/useStudioState";
+import type { TimelineClipDto_Serialize } from "../../generated/bindings";
+import {
+  type AdjustmentClipSpec,
+  type AudioSplitEditSpec,
+  computeSpeedRampSummary,
+  findTransitionStyleMeta,
+  mapLegacyKindToTransitionStyle,
+  mapTransitionStyleToLegacyKind,
+  proEditsStoreActions,
+  resolveAudioSplitWindow,
+  SPEED_RAMP_PRESETS,
+  type SpeedRampSpec,
+  summarizeAdjustmentEffects,
+  TRANSITION_STYLE_CATALOG,
+  type TransitionStyleId,
+  useProEditsState,
+} from "./proEditsStore";
+
+export interface ProEditsInspectorTabProps {
+  studio: StudioStateController;
+  selectedClip: TimelineClipDto_Serialize | null;
+}
+
+function SpeedRampCurveGraph({ ramp }: { ramp: SpeedRampSpec }) {
+  const width = 256;
+  const height = 66;
+  const padX = 8;
+  const padY = 8;
+  const innerW = width - padX * 2;
+  const innerH = height - padY * 2;
+
+  const totalSrc = Math.max(
+    1,
+    ramp.segments.reduce((max, s) => Math.max(max, s.endMs), 0),
+  );
+  const speedToY = (speed: number) => {
+    const clamped = Math.max(0.25, Math.min(4.0, speed));
+    const norm = (clamped - 0.25) / (4.0 - 0.25);
+    return padY + (1 - norm) * innerH;
+  };
+  const msToX = (ms: number) => padX + (ms / totalSrc) * innerW;
+
+  const points: string[] = [];
+  for (const seg of ramp.segments) {
+    const x1 = msToX(seg.startMs).toFixed(1);
+    const x2 = msToX(seg.endMs).toFixed(1);
+    const y = speedToY(seg.speed).toFixed(1);
+    points.push(`${x1},${y}`, `${x2},${y}`);
+  }
+  const oneXY = speedToY(1.0);
+
+  return (
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      role="img"
+      aria-label="スピードランプ速度カーブ"
+      className="h-[66px] w-full rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
+    >
+      {/* 1.0x reference line */}
+      <line
+        x1={padX}
+        y1={oneXY}
+        x2={width - padX}
+        y2={oneXY}
+        stroke="#4b5160"
+        strokeDasharray="3 3"
+        strokeWidth="1"
+      />
+      <text x={width - padX - 2} y={oneXY - 3} textAnchor="end" fontSize="8" fill="#636977">
+        1.0x
+      </text>
+
+      {points.length >= 2 && (
+        <>
+          <polyline
+            fill="none"
+            stroke="#38bdf8"
+            strokeWidth="1.75"
+            strokeLinejoin="miter"
+            points={points.join(" ")}
+          />
+          {ramp.segments.map((seg) => {
+            const cx = msToX((seg.startMs + seg.endMs) / 2);
+            const cy = speedToY(seg.speed);
+            return (
+              <g key={seg.id}>
+                <circle cx={cx} cy={cy} r="2.5" fill="#e6e8ec" stroke="#38bdf8" strokeWidth="1" />
+                <text
+                  x={cx}
+                  y={Math.max(10, cy - 5)}
+                  textAnchor="middle"
+                  fontSize="8"
+                  fill="#9aa0ad"
+                >
+                  {seg.speed.toFixed(1)}x
+                </text>
+              </g>
+            );
+          })}
+        </>
+      )}
+    </svg>
+  );
+}
+
+export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspectorTabProps) {
+  const proEdits = useProEditsState();
+  const [transitionOpen, setTransitionOpen] = useState(true);
+  const [adjustmentOpen, setAdjustmentOpen] = useState(true);
+  const [jlCutOpen, setJlCutOpen] = useState(true);
+  const [speedRampOpen, setSpeedRampOpen] = useState(true);
+  const [markersOpen, setMarkersOpen] = useState(true);
+
+  const timeline = studio.timeline;
+
+  // Resolve current clip styled transition
+  const storedTransition = selectedClip
+    ? (proEdits.styledTransitions[selectedClip.id] ?? null)
+    : null;
+  const activeTransitionStyle: TransitionStyleId | null = storedTransition
+    ? storedTransition.style
+    : selectedClip?.transitionIn
+      ? mapLegacyKindToTransitionStyle(selectedClip.transitionIn.kind)
+      : null;
+  const activeTransitionDurationMs =
+    storedTransition?.durationMs ?? selectedClip?.transitionIn?.durationMs ?? 500;
+  const activeTransitionIntensity = storedTransition?.intensity ?? 1.0;
+  const activeTransitionMeta = activeTransitionStyle
+    ? findTransitionStyleMeta(activeTransitionStyle)
+    : null;
+
+  // Resolve selected adjustment clip
+  const selectedAdjustment: AdjustmentClipSpec | null =
+    proEdits.adjustmentClips.find((c) => c.id === proEdits.selectedAdjustmentClipId) ??
+    proEdits.adjustmentClips[0] ??
+    null;
+
+  // Resolve J/L cut for selected clip
+  const currentSplitEdit: AudioSplitEditSpec | null = selectedClip
+    ? (proEdits.audioSplitEdits[selectedClip.id] ?? null)
+    : null;
+  const effectiveSplitEdit: AudioSplitEditSpec = currentSplitEdit ?? {
+    clipId: selectedClip?.id ?? "",
+    audioLeadInMs: 0,
+    audioTrailOutMs: 0,
+    detached: false,
+    detachedStartMs: null,
+    detachedDurationMs: null,
+    audioGainDb: 0,
+    muted: false,
+  };
+  const resolvedAudioWindow = selectedClip
+    ? resolveAudioSplitWindow(effectiveSplitEdit, selectedClip)
+    : null;
+
+  // Resolve speed ramp for selected clip
+  const activeSpeedRamp: SpeedRampSpec | null = selectedClip
+    ? (proEdits.speedRamps[selectedClip.id] ?? null)
+    : null;
+  const speedRampSummary = activeSpeedRamp ? computeSpeedRampSummary(activeSpeedRamp) : null;
+
+  const beatCount = proEdits.markers.filter((m) => m.kind === "beat").length;
+
+  const handleSelectTransitionStyle = (style: TransitionStyleId | null) => {
+    if (!selectedClip) return;
+    if (!style) {
+      proEditsStoreActions.setStyledTransition(selectedClip.id, null);
+      void studio.setSelectedClipTransition(null);
+      return;
+    }
+    const meta = findTransitionStyleMeta(style);
+    const nextDuration = storedTransition?.durationMs ?? meta.defaultDurationMs;
+    proEditsStoreActions.setStyledTransition(selectedClip.id, {
+      clipId: selectedClip.id,
+      style,
+      durationMs: nextDuration,
+      intensity: activeTransitionIntensity,
+      colorHex: meta.supportsColor
+        ? (storedTransition?.colorHex ?? meta.defaultColorHex ?? "#ffffff")
+        : null,
+      angleDeg: meta.supportsAngle
+        ? (storedTransition?.angleDeg ?? meta.defaultAngleDeg ?? 35)
+        : null,
+    });
+    void studio.setSelectedClipTransition({
+      kind: mapTransitionStyleToLegacyKind(style),
+      durationMs: nextDuration,
+    });
+  };
+
+  const handleUpdateTransitionParams = (patch: {
+    durationMs?: number;
+    intensity?: number;
+    colorHex?: string;
+    angleDeg?: number;
+  }) => {
+    if (!selectedClip || !activeTransitionStyle) return;
+    const meta = findTransitionStyleMeta(activeTransitionStyle);
+    const nextDuration = patch.durationMs ?? activeTransitionDurationMs;
+    proEditsStoreActions.setStyledTransition(selectedClip.id, {
+      clipId: selectedClip.id,
+      style: activeTransitionStyle,
+      durationMs: nextDuration,
+      intensity: patch.intensity ?? activeTransitionIntensity,
+      colorHex: meta.supportsColor
+        ? (patch.colorHex ?? storedTransition?.colorHex ?? meta.defaultColorHex ?? "#ffffff")
+        : null,
+      angleDeg: meta.supportsAngle
+        ? (patch.angleDeg ?? storedTransition?.angleDeg ?? meta.defaultAngleDeg ?? 35)
+        : null,
+    });
+    if (patch.durationMs !== undefined) {
+      void studio.setSelectedClipTransition({
+        kind: mapTransitionStyleToLegacyKind(activeTransitionStyle),
+        durationMs: nextDuration,
+      });
+    }
+  };
+
+  const handleDetectBeats = () => {
+    const bgmTrack = timeline?.tracks.find((t) => t.kind === "audio_bgm");
+    const firstBgmClip = bgmTrack?.clips[0];
+    const matchedAsset = firstBgmClip
+      ? studio.mediaAssets.find((a) => a.path === firstBgmClip.sourcePath)
+      : undefined;
+    const durationMs =
+      firstBgmClip?.durationMs ?? Math.max(8000, timeline?.totalDurationMs ?? 12000);
+    const offsetMs = firstBgmClip?.startMs ?? 0;
+
+    void proEditsStoreActions.detectBeatsToMarkers({
+      projectId: studio.project?.id,
+      sourcePath: firstBgmClip?.sourcePath,
+      sourceName: firstBgmClip?.name ?? "タイムライン BGM",
+      timelineOffsetMs: offsetMs,
+      durationMs,
+      targetBpm: proEdits.beatTargetBpm,
+      sensitivity: proEdits.beatSensitivity,
+      waveformPeaks: matchedAsset?.waveformPeaks.filter((v): v is number => typeof v === "number"),
+      replaceExistingBeats: true,
+    });
+  };
+
+  const handleUpdateSplitEdit = (patch: Partial<AudioSplitEditSpec>) => {
+    if (!selectedClip) return;
+    proEditsStoreActions.setAudioSplitEdit({
+      ...effectiveSplitEdit,
+      clipId: selectedClip.id,
+      ...patch,
+    });
+  };
+
+  return (
+    <div
+      data-testid="pro-edits-inspector"
+      className="divide-y divide-[var(--border-subtle)] text-[11px]"
+    >
+      {/* 1. 11-Style Transition Picker & Tuner */}
+      <section data-testid="pro-transitions-section">
+        <button
+          type="button"
+          onClick={() => setTransitionOpen((o) => !o)}
+          className="flex h-[26px] w-full items-center justify-between bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+        >
+          <span className="flex items-center gap-1">
+            {transitionOpen ? (
+              <ChevronDown className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
+            <Shuffle className="h-3 w-3 text-[var(--accent-focus)]" />
+            <span>11 種トランジション</span>
+          </span>
+          <span className="truncate text-[10px] font-normal text-[var(--text-muted)]">
+            {activeTransitionMeta ? activeTransitionMeta.shortLabel : "なし"}
+          </span>
+        </button>
+
+        {transitionOpen && (
+          <div className="space-y-2 px-2.5 py-2">
+            <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+              <span className="truncate">
+                対象: {selectedClip ? selectedClip.name : "クリップ未選択"}
+              </span>
+              {activeTransitionStyle && selectedClip && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectTransitionStyle(null)}
+                  className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <RotateCcw className="h-2.5 w-2.5" />
+                  <span>解除</span>
+                </button>
+              )}
+            </div>
+
+            <fieldset
+              aria-label="11 種トランジション選択"
+              className="m-0 grid grid-cols-2 gap-1 border-0 p-0"
+            >
+              {TRANSITION_STYLE_CATALOG.map((item) => {
+                const selected = activeTransitionStyle === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={selected}
+                    disabled={!selectedClip}
+                    data-testid={`transition-style-${item.id}`}
+                    onClick={() => handleSelectTransitionStyle(item.id)}
+                    className={`truncate rounded-[2px] border px-1.5 py-1 text-left text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                      selected
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </fieldset>
+
+            <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
+              <PrecisionSlider
+                label="トランジション尺"
+                value={activeTransitionDurationMs}
+                min={100}
+                max={3000}
+                step={50}
+                defaultValue={activeTransitionMeta?.defaultDurationMs ?? 500}
+                precision={0}
+                unit="ms"
+                disabled={!selectedClip || !activeTransitionStyle}
+                onChange={(durationMs) => handleUpdateTransitionParams({ durationMs })}
+              />
+              <PrecisionSlider
+                label="演出強度"
+                value={Math.round(activeTransitionIntensity * 100)}
+                min={0}
+                max={100}
+                step={1}
+                defaultValue={100}
+                precision={0}
+                unit="%"
+                disabled={!selectedClip || !activeTransitionStyle}
+                onChange={(pct) => handleUpdateTransitionParams({ intensity: pct / 100 })}
+              />
+              {activeTransitionMeta?.supportsAngle && (
+                <PrecisionSlider
+                  label="回転・ワイプ角度"
+                  value={storedTransition?.angleDeg ?? activeTransitionMeta.defaultAngleDeg ?? 35}
+                  min={-360}
+                  max={360}
+                  step={5}
+                  defaultValue={activeTransitionMeta.defaultAngleDeg ?? 35}
+                  bipolar
+                  precision={0}
+                  unit="°"
+                  disabled={!selectedClip}
+                  onChange={(angleDeg) => handleUpdateTransitionParams({ angleDeg })}
+                />
+              )}
+              {activeTransitionMeta?.supportsColor && (
+                <label className="flex items-center justify-between pt-0.5 text-[10px] text-[var(--text-secondary)]">
+                  <span>演出カラー</span>
+                  <input
+                    type="color"
+                    aria-label="トランジション演出カラー"
+                    disabled={!selectedClip}
+                    value={
+                      storedTransition?.colorHex ??
+                      activeTransitionMeta.defaultColorHex ??
+                      "#ffffff"
+                    }
+                    onChange={(e) => handleUpdateTransitionParams({ colorHex: e.target.value })}
+                    className="h-5 w-14 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5"
+                  />
+                </label>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* 2. Adjustment Clip Settings */}
+      <section data-testid="pro-adjustment-clip-section">
+        <button
+          type="button"
+          onClick={() => setAdjustmentOpen((o) => !o)}
+          className="flex h-[26px] w-full items-center justify-between bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+        >
+          <span className="flex items-center gap-1">
+            {adjustmentOpen ? (
+              <ChevronDown className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
+            <Layers className="h-3 w-3 text-[#a882ff]" />
+            <span>調整クリップ</span>
+          </span>
+          <span className="text-[10px] font-normal text-[var(--text-muted)] tabular-nums">
+            {proEdits.adjustmentClips.length} 件
+          </span>
+        </button>
+
+        {adjustmentOpen && (
+          <div className="space-y-2 px-2.5 py-2">
+            <div className="flex items-center justify-between gap-1">
+              <button
+                type="button"
+                data-testid="inspector-add-adjustment-btn"
+                onClick={() => proEditsStoreActions.addAdjustmentClip(studio.playheadMs, 2000)}
+                className="flex h-[24px] flex-1 items-center justify-center gap-1 rounded-[2px] border border-[#8a63c6] bg-[#342847] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#3f3157]"
+              >
+                <Plus className="h-3 w-3 text-[#c4a7ff]" />
+                <span>現在位置に調整クリップを追加</span>
+              </button>
+            </div>
+
+            {proEdits.adjustmentClips.length === 0 ? (
+              <p className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 py-2 text-center text-[10px] text-[var(--text-muted)]">
+                カット境界をまたぐフラッシュ・ブラー・光漏れ・グリッチ・一括色調を適用できます。
+              </p>
+            ) : (
+              <>
+                <div className="space-y-1">
+                  {proEdits.adjustmentClips.map((adj) => {
+                    const active = selectedAdjustment?.id === adj.id;
+                    const tags = summarizeAdjustmentEffects(adj);
+                    return (
+                      <div
+                        key={adj.id}
+                        className={`flex items-center justify-between gap-1 rounded-[2px] border px-1.5 py-1 ${
+                          active
+                            ? "border-[#a882ff] bg-[#342847]/75"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          aria-label={`${adj.name} を有効化`}
+                          checked={adj.enabled}
+                          onChange={(e) =>
+                            proEditsStoreActions.updateAdjustmentClip(adj.id, {
+                              enabled: e.target.checked,
+                            })
+                          }
+                          className="accent-[#a882ff]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            proEditsStoreActions.selectAdjustmentClip(adj.id);
+                            studio.setPlayheadMs(adj.startMs);
+                          }}
+                          className="min-w-0 flex-1 text-left"
+                        >
+                          <div className="truncate text-[10px] font-medium text-[var(--text-primary)]">
+                            {adj.name}
+                          </div>
+                          <div className="truncate text-[9px] text-[var(--text-muted)] tabular-nums">
+                            {formatRulerLabel(adj.startMs)} –{" "}
+                            {formatRulerLabel(adj.startMs + adj.durationMs)}
+                            {tags.length > 0 ? ` · ${tags.join(" / ")}` : ""}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`${adj.name} を削除`}
+                          onClick={() => proEditsStoreActions.removeAdjustmentClip(adj.id)}
+                          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-canvas)] hover:text-[var(--status-danger)]"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {selectedAdjustment && (
+                  <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <PrecisionSlider
+                        label="開始"
+                        value={selectedAdjustment.startMs}
+                        min={0}
+                        max={Math.max(20000, timeline?.totalDurationMs ?? 20000)}
+                        step={100}
+                        defaultValue={0}
+                        precision={0}
+                        unit="ms"
+                        onChange={(startMs) =>
+                          proEditsStoreActions.updateAdjustmentClip(selectedAdjustment.id, {
+                            startMs,
+                          })
+                        }
+                      />
+                      <PrecisionSlider
+                        label="尺"
+                        value={selectedAdjustment.durationMs}
+                        min={200}
+                        max={15000}
+                        step={100}
+                        defaultValue={2000}
+                        precision={0}
+                        unit="ms"
+                        onChange={(durationMs) =>
+                          proEditsStoreActions.updateAdjustmentClip(selectedAdjustment.id, {
+                            durationMs,
+                          })
+                        }
+                      />
+                    </div>
+
+                    <PrecisionSlider
+                      label="フラッシュ強度"
+                      value={Math.round(selectedAdjustment.flashIntensity * 100)}
+                      min={0}
+                      max={100}
+                      step={1}
+                      defaultValue={0}
+                      precision={0}
+                      unit="%"
+                      disabled={!selectedAdjustment.enabled}
+                      onChange={(pct) =>
+                        proEditsStoreActions.updateAdjustmentClip(selectedAdjustment.id, {
+                          flashIntensity: pct / 100,
+                        })
+                      }
+                    />
+                    <PrecisionSlider
+                      label="ガウスブラー"
+                      value={selectedAdjustment.gaussianBlurSigma}
+                      min={0}
+                      max={30}
+                      step={0.5}
+                      defaultValue={0}
+                      precision={1}
+                      unit="px"
+                      disabled={!selectedAdjustment.enabled}
+                      onChange={(gaussianBlurSigma) =>
+                        proEditsStoreActions.updateAdjustmentClip(selectedAdjustment.id, {
+                          gaussianBlurSigma,
+                        })
+                      }
+                    />
+                    <PrecisionSlider
+                      label="光漏れ"
+                      value={Math.round(selectedAdjustment.lightLeakIntensity * 100)}
+                      min={0}
+                      max={100}
+                      step={1}
+                      defaultValue={0}
+                      precision={0}
+                      unit="%"
+                      disabled={!selectedAdjustment.enabled}
+                      onChange={(pct) =>
+                        proEditsStoreActions.updateAdjustmentClip(selectedAdjustment.id, {
+                          lightLeakIntensity: pct / 100,
+                        })
+                      }
+                    />
+                    <PrecisionSlider
+                      label="RGB グリッチ"
+                      value={selectedAdjustment.rgbGlitchPx}
+                      min={0}
+                      max={40}
+                      step={1}
+                      defaultValue={0}
+                      precision={0}
+                      unit="px"
+                      disabled={!selectedAdjustment.enabled}
+                      onChange={(rgbGlitchPx) =>
+                        proEditsStoreActions.updateAdjustmentClip(selectedAdjustment.id, {
+                          rgbGlitchPx,
+                        })
+                      }
+                    />
+                    <PrecisionSlider
+                      label="全体ズーム"
+                      value={selectedAdjustment.zoom}
+                      min={0.5}
+                      max={3.0}
+                      step={0.02}
+                      defaultValue={1.0}
+                      precision={2}
+                      unit="x"
+                      disabled={!selectedAdjustment.enabled}
+                      onChange={(zoom) =>
+                        proEditsStoreActions.updateAdjustmentClip(selectedAdjustment.id, { zoom })
+                      }
+                    />
+                    <PrecisionSlider
+                      label="色調 露出 (EV)"
+                      value={selectedAdjustment.colorAdjustment.exposure}
+                      min={-2}
+                      max={2}
+                      step={0.05}
+                      bipolar
+                      precision={2}
+                      disabled={!selectedAdjustment.enabled}
+                      onChange={(exposure) =>
+                        proEditsStoreActions.updateAdjustmentClip(selectedAdjustment.id, {
+                          colorAdjustment: {
+                            ...selectedAdjustment.colorAdjustment,
+                            exposure,
+                          },
+                        })
+                      }
+                    />
+                    <PrecisionSlider
+                      label="色調 彩度"
+                      value={selectedAdjustment.colorAdjustment.saturation}
+                      min={-1}
+                      max={1}
+                      step={0.02}
+                      bipolar
+                      precision={2}
+                      disabled={!selectedAdjustment.enabled}
+                      onChange={(saturation) =>
+                        proEditsStoreActions.updateAdjustmentClip(selectedAdjustment.id, {
+                          colorAdjustment: {
+                            ...selectedAdjustment.colorAdjustment,
+                            saturation,
+                          },
+                        })
+                      }
+                    />
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* 3. J/L Cut (Independent Audio Offset) */}
+      <section data-testid="pro-jl-cut-section">
+        <button
+          type="button"
+          onClick={() => setJlCutOpen((o) => !o)}
+          className="flex h-[26px] w-full items-center justify-between bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+        >
+          <span className="flex items-center gap-1">
+            {jlCutOpen ? (
+              <ChevronDown className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
+            {effectiveSplitEdit.detached ? (
+              <Link2Off className="h-3 w-3 text-[#4db6ac]" />
+            ) : (
+              <Link2 className="h-3 w-3 text-[#4db6ac]" />
+            )}
+            <span>J/L カット（音声独立）</span>
+          </span>
+          <span className="text-[10px] font-normal text-[var(--text-muted)] tabular-nums">
+            {effectiveSplitEdit.detached
+              ? "独立"
+              : effectiveSplitEdit.audioLeadInMs > 0 || effectiveSplitEdit.audioTrailOutMs > 0
+                ? `J-${effectiveSplitEdit.audioLeadInMs} / L+${effectiveSplitEdit.audioTrailOutMs}`
+                : "標準"}
+          </span>
+        </button>
+
+        {jlCutOpen && (
+          <div className="space-y-2 px-2.5 py-2">
+            {!selectedClip ? (
+              <p className="text-center text-[10px] text-[var(--text-muted)]">
+                対象クリップをタイムラインから選択してください。
+              </p>
+            ) : (
+              <>
+                {resolvedAudioWindow && (
+                  <div className="flex items-center justify-between rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[10px] tabular-nums">
+                    <span className="text-[var(--text-muted)]">音声範囲</span>
+                    <span className="text-[#4db6ac]">
+                      {formatRulerLabel(resolvedAudioWindow.startMs)} –{" "}
+                      {formatRulerLabel(resolvedAudioWindow.endMs)}
+                    </span>
+                  </div>
+                )}
+
+                <PrecisionSlider
+                  label="先行音 (J カット)"
+                  value={effectiveSplitEdit.audioLeadInMs}
+                  min={0}
+                  max={4000}
+                  step={50}
+                  defaultValue={0}
+                  precision={0}
+                  unit="ms"
+                  onChange={(audioLeadInMs) => handleUpdateSplitEdit({ audioLeadInMs })}
+                />
+                <PrecisionSlider
+                  label="残響音 (L カット)"
+                  value={effectiveSplitEdit.audioTrailOutMs}
+                  min={0}
+                  max={4000}
+                  step={50}
+                  defaultValue={0}
+                  precision={0}
+                  unit="ms"
+                  onChange={(audioTrailOutMs) => handleUpdateSplitEdit({ audioTrailOutMs })}
+                />
+
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <label className="flex items-center gap-1.5 text-[10px] text-[var(--text-secondary)]">
+                    <input
+                      type="checkbox"
+                      aria-label="音声リンク解除"
+                      checked={effectiveSplitEdit.detached}
+                      onChange={(e) => {
+                        const detached = e.target.checked;
+                        handleUpdateSplitEdit({
+                          detached,
+                          detachedStartMs: detached
+                            ? (resolvedAudioWindow?.startMs ?? selectedClip.startMs)
+                            : null,
+                          detachedDurationMs: detached
+                            ? (resolvedAudioWindow?.durationMs ?? selectedClip.durationMs)
+                            : null,
+                        });
+                      }}
+                      className="accent-[#4db6ac]"
+                    />
+                    <span>音声リンク解除（独立配置）</span>
+                  </label>
+
+                  {currentSplitEdit && (
+                    <button
+                      type="button"
+                      onClick={() => proEditsStoreActions.removeAudioSplitEdit(selectedClip.id)}
+                      className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    >
+                      リセット
+                    </button>
+                  )}
+                </div>
+
+                {effectiveSplitEdit.detached && (
+                  <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
+                    <PrecisionSlider
+                      label="独立開始時刻"
+                      value={effectiveSplitEdit.detachedStartMs ?? selectedClip.startMs}
+                      min={0}
+                      max={Math.max(20000, timeline?.totalDurationMs ?? 20000)}
+                      step={50}
+                      defaultValue={selectedClip.startMs}
+                      precision={0}
+                      unit="ms"
+                      onChange={(detachedStartMs) => handleUpdateSplitEdit({ detachedStartMs })}
+                    />
+                    <PrecisionSlider
+                      label="独立音声尺"
+                      value={effectiveSplitEdit.detachedDurationMs ?? selectedClip.durationMs}
+                      min={200}
+                      max={30000}
+                      step={50}
+                      defaultValue={selectedClip.durationMs}
+                      precision={0}
+                      unit="ms"
+                      onChange={(detachedDurationMs) =>
+                        handleUpdateSplitEdit({ detachedDurationMs })
+                      }
+                    />
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* 4. Speed Ramp (Velocity Curve) */}
+      <section data-testid="pro-speed-ramp-section">
+        <button
+          type="button"
+          onClick={() => setSpeedRampOpen((o) => !o)}
+          className="flex h-[26px] w-full items-center justify-between bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+        >
+          <span className="flex items-center gap-1">
+            {speedRampOpen ? (
+              <ChevronDown className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
+            <Gauge className="h-3 w-3 text-[#38bdf8]" />
+            <span>スピードランプ</span>
+          </span>
+          <span className="text-[10px] font-normal text-[var(--text-muted)] tabular-nums">
+            {speedRampSummary
+              ? `${speedRampSummary.minSpeed.toFixed(1)}x–${speedRampSummary.maxSpeed.toFixed(1)}x`
+              : "1.0x"}
+          </span>
+        </button>
+
+        {speedRampOpen && (
+          <div className="space-y-2 px-2.5 py-2">
+            {!selectedClip ? (
+              <p className="text-center text-[10px] text-[var(--text-muted)]">
+                速度カーブを設定するクリップを選択してください。
+              </p>
+            ) : (
+              <>
+                <div className="grid grid-cols-3 gap-1">
+                  {SPEED_RAMP_PRESETS.map((preset) => {
+                    const active = activeSpeedRamp?.presetId === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        data-testid={`speed-ramp-preset-${preset.id}`}
+                        title={preset.description}
+                        onClick={() =>
+                          proEditsStoreActions.applySpeedRampPreset(
+                            selectedClip.id,
+                            selectedClip.durationMs,
+                            preset.id,
+                          )
+                        }
+                        className={`truncate rounded-[2px] border px-1 py-1 text-[10px] font-medium transition-colors ${
+                          active
+                            ? "border-[#38bdf8] bg-[#38bdf8]/15 text-[var(--text-primary)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {activeSpeedRamp && speedRampSummary ? (
+                  <>
+                    <SpeedRampCurveGraph ramp={activeSpeedRamp} />
+
+                    <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)] tabular-nums">
+                      <span>
+                        出力尺 {(speedRampSummary.outputDurationMs / 1000).toFixed(2)}s (元{" "}
+                        {(speedRampSummary.sourceDurationMs / 1000).toFixed(2)}s)
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            proEditsStoreActions.addSpeedRampSegment(
+                              selectedClip.id,
+                              selectedClip.durationMs,
+                            )
+                          }
+                          className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        >
+                          + 区間
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => proEditsStoreActions.removeSpeedRamp(selectedClip.id)}
+                          className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:text-[var(--status-danger)]"
+                        >
+                          解除
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {activeSpeedRamp.segments.map((seg, idx) => (
+                        <div
+                          key={seg.id}
+                          className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1"
+                        >
+                          <div className="flex items-center justify-between text-[10px]">
+                            <span className="font-medium text-[var(--text-secondary)] tabular-nums">
+                              区間 {idx + 1} ({(seg.startMs / 1000).toFixed(1)}s –{" "}
+                              {(seg.endMs / 1000).toFixed(1)}s)
+                            </span>
+                            {activeSpeedRamp.segments.length > 1 && (
+                              <button
+                                type="button"
+                                aria-label={`速度区間 ${idx + 1} を削除`}
+                                onClick={() =>
+                                  proEditsStoreActions.removeSpeedRampSegment(
+                                    selectedClip.id,
+                                    seg.id,
+                                  )
+                                }
+                                className="text-[var(--text-muted)] hover:text-[var(--status-danger)]"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
+                          <PrecisionSlider
+                            label={`区間 ${idx + 1} 速度倍率`}
+                            value={seg.speed}
+                            min={0.25}
+                            max={4.0}
+                            step={0.05}
+                            defaultValue={1.0}
+                            precision={2}
+                            unit="x"
+                            onChange={(speed) =>
+                              proEditsStoreActions.updateSpeedRampSegment(selectedClip.id, seg.id, {
+                                speed,
+                              })
+                            }
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <p className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 py-2 text-center text-[10px] text-[var(--text-muted)]">
+                    プリセットを選択すると速度カーブ区間（0.25x〜4.0x）を編集できます。
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* 5. Markers & BGM Beat Detection */}
+      <section data-testid="pro-markers-section">
+        <button
+          type="button"
+          onClick={() => setMarkersOpen((o) => !o)}
+          className="flex h-[26px] w-full items-center justify-between bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+        >
+          <span className="flex items-center gap-1">
+            {markersOpen ? (
+              <ChevronDown className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
+            <Activity className="h-3 w-3 text-[#f59e0b]" />
+            <span>マーカー・BGM ビート</span>
+          </span>
+          <span className="text-[10px] font-normal text-[var(--text-muted)] tabular-nums">
+            {proEdits.lastBeatDetection
+              ? `${proEdits.lastBeatDetection.estimatedBpm.toFixed(1)} BPM`
+              : `${proEdits.markers.length} 点`}
+          </span>
+        </button>
+
+        {markersOpen && (
+          <div className="space-y-2 px-2.5 py-2">
+            <div className="flex items-center justify-between rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[10px] tabular-nums">
+              <span className="text-[var(--text-muted)]">推定テンポ</span>
+              <span data-testid="estimated-bpm-readout" className="font-semibold text-[#f59e0b]">
+                {proEdits.lastBeatDetection
+                  ? `${proEdits.lastBeatDetection.estimatedBpm.toFixed(1)} BPM · ${proEdits.lastBeatDetection.beatCount} ビート`
+                  : `基準 ${proEdits.beatTargetBpm} BPM (未検出)`}
+              </span>
+            </div>
+
+            <PrecisionSlider
+              label="ビート基準 BPM"
+              value={proEdits.beatTargetBpm}
+              min={60}
+              max={200}
+              step={1}
+              defaultValue={120}
+              precision={0}
+              unit=" BPM"
+              onChange={(bpm) => proEditsStoreActions.setBeatTargetBpm(bpm)}
+            />
+
+            <div className="flex gap-1">
+              <button
+                type="button"
+                data-testid="inspector-detect-beats-btn"
+                disabled={proEdits.detectingBeats}
+                onClick={handleDetectBeats}
+                className="flex h-[24px] flex-1 items-center justify-center gap-1 rounded-[2px] border border-[#f59e0b]/60 bg-[#f59e0b]/15 px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#f59e0b]/25 disabled:opacity-50"
+              >
+                <Activity className="h-3 w-3 text-[#f59e0b]" />
+                <span>{proEdits.detectingBeats ? "解析中..." : "BGM ビート検出"}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="inspector-add-marker-btn"
+                onClick={() => proEditsStoreActions.addManualMarker(studio.playheadMs)}
+                className="flex h-[24px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+              >
+                <Bookmark className="h-3 w-3 text-[var(--accent-focus)]" />
+                <span>+ M</span>
+              </button>
+              {beatCount > 0 && (
+                <button
+                  type="button"
+                  title="ビートマーカーのみ消去"
+                  onClick={() => proEditsStoreActions.clearBeatMarkers()}
+                  className="flex h-[24px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)]"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+
+            {proEdits.markers.length === 0 ? (
+              <p className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 py-2 text-center text-[10px] text-[var(--text-muted)]">
+                マーカーは未登録です。M キーまたはビート検出でスナップ点を生成できます。
+              </p>
+            ) : (
+              <div className="max-h-[156px] space-y-1 overflow-y-auto pr-0.5">
+                {proEdits.markers.map((marker) => (
+                  <div
+                    key={marker.id}
+                    className="flex items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px]"
+                  >
+                    <button
+                      type="button"
+                      data-testid={`jump-marker-${marker.id}`}
+                      onClick={() => studio.setPlayheadMs(marker.timeMs)}
+                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left hover:text-[var(--text-primary)]"
+                    >
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-[1px]"
+                        style={{ backgroundColor: marker.colorHex }}
+                      />
+                      <span className="truncate font-medium text-[var(--text-primary)]">
+                        {marker.label}
+                      </span>
+                      <span className="ml-auto shrink-0 text-[9px] text-[var(--text-muted)] tabular-nums">
+                        {formatRulerLabel(marker.timeMs)}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`マーカー ${marker.label} を削除`}
+                      onClick={() => proEditsStoreActions.removeMarker(marker.id)}
+                      className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:text-[var(--status-danger)]"
+                    >
+                      <Trash2 className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

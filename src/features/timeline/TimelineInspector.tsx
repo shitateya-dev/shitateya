@@ -4,6 +4,7 @@ import {
   Diamond,
   Disc,
   Download,
+  Layers,
   MessageSquareText,
   Scissors,
   SlidersHorizontal,
@@ -20,12 +21,21 @@ import type {
   AudioMixPresetDto,
   ClipColorAdjustmentDto,
   ClipTransformDto,
-  TransitionKindDto,
 } from "../../generated/bindings";
 import { ColorWheelsPanel } from "./ColorWheelsPanel";
 import type { ColorGradeClipboard } from "./colorWheelsModel";
 import { EffectsInspectorTab } from "./EffectsInspectorTab";
 import { KeyframeInspectorTab } from "./KeyframeInspectorTab";
+import { ProEditsInspectorTab } from "./ProEditsInspectorTab";
+import {
+  findTransitionStyleMeta,
+  mapLegacyKindToTransitionStyle,
+  mapTransitionStyleToLegacyKind,
+  proEditsStoreActions,
+  TRANSITION_STYLE_CATALOG,
+  type TransitionStyleId,
+  useProEditsState,
+} from "./proEditsStore";
 import { SubtitleInspectorTab } from "./SubtitleInspectorTab";
 
 export interface TimelineInspectorProps {
@@ -33,17 +43,9 @@ export interface TimelineInspectorProps {
   initialTab?: InspectorTabId;
 }
 
-export type InspectorTabId = "clip" | "color" | "subtitle" | "keyframe" | "effects";
+export type InspectorTabId = "clip" | "pro" | "color" | "subtitle" | "keyframe" | "effects";
 
 const MIX_PRESETS: AudioMixPresetDto[] = ["full_mix", "music_only", "voice_only"];
-
-const TRANSITION_OPTIONS: { value: "" | TransitionKindDto; label: string }[] = [
-  { value: "", label: "なし" },
-  { value: "cross_dissolve", label: "クロスディゾルブ" },
-  { value: "fade", label: "フェード" },
-  { value: "dip_to_black", label: "黒フェード" },
-  { value: "slide", label: "スライド" },
-];
 
 export function TimelineInspector({ studio, initialTab = "clip" }: TimelineInspectorProps) {
   const [activeTab, setActiveTab] = useState<InspectorTabId>(initialTab);
@@ -51,10 +53,19 @@ export function TimelineInspector({ studio, initialTab = "clip" }: TimelineInspe
   const [transformOpen, setTransformOpen] = useState(true);
   const [gradeOpen, setGradeOpen] = useState(true);
   const [duckingOpen, setDuckingOpen] = useState(false);
+  const proEdits = useProEditsState();
 
   const timeline = studio.timeline;
   const selectedTrack = timeline?.tracks.find((t) => t.id === studio.selectedTrackId) ?? null;
   const selectedClip = selectedTrack?.clips.find((c) => c.id === studio.selectedClipId) ?? null;
+  const selectedStyledTransition = selectedClip
+    ? (proEdits.styledTransitions[selectedClip.id] ?? null)
+    : null;
+  const effectiveTransitionStyleValue: "" | TransitionStyleId = selectedStyledTransition
+    ? selectedStyledTransition.style
+    : selectedClip?.transitionIn
+      ? mapLegacyKindToTransitionStyle(selectedClip.transitionIn.kind)
+      : "";
 
   const transform: ClipTransformDto = selectedClip?.transform ?? DEFAULT_CLIP_TRANSFORM;
   const clipAdj: ClipColorAdjustmentDto = selectedClip?.adjustment ?? ZERO_CLIP_ADJUSTMENT;
@@ -139,11 +150,11 @@ export function TimelineInspector({ studio, initialTab = "clip" }: TimelineInspe
         </fieldset>
       </div>
 
-      {/* Compact 5-Tab Pro Inspector Navigation */}
+      {/* Compact 6-Tab Pro Inspector Navigation */}
       <div
         role="tablist"
         aria-label="インスペクタセクション"
-        className="grid h-[30px] shrink-0 grid-cols-5 border-b border-[var(--border-default)] bg-[var(--bg-surface)] text-[10px]"
+        className="grid h-[30px] shrink-0 grid-cols-6 border-b border-[var(--border-default)] bg-[var(--bg-surface)] text-[10px]"
       >
         <button
           type="button"
@@ -158,6 +169,22 @@ export function TimelineInspector({ studio, initialTab = "clip" }: TimelineInspe
         >
           <SlidersHorizontal className="h-3 w-3 shrink-0" />
           <span className="truncate">クリップ</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          data-testid="inspector-tab-pro"
+          aria-selected={activeTab === "pro"}
+          onClick={() => setActiveTab("pro")}
+          className={`flex items-center justify-center gap-0.5 font-medium ${
+            activeTab === "pro"
+              ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <Layers className="h-3 w-3 shrink-0 text-[#a882ff]" />
+          <span className="truncate">演出</span>
         </button>
 
         <button
@@ -227,6 +254,10 @@ export function TimelineInspector({ studio, initialTab = "clip" }: TimelineInspe
 
       {/* Scrollable Active Tab Body */}
       <div className="min-h-0 flex-1 overflow-y-auto">
+        {activeTab === "pro" && (
+          <ProEditsInspectorTab studio={studio} selectedClip={selectedClip} />
+        )}
+
         {activeTab === "color" && (
           <ColorWheelsPanel
             studio={studio}
@@ -396,22 +427,38 @@ export function TimelineInspector({ studio, initialTab = "clip" }: TimelineInspe
                     <select
                       aria-label="クリップトランジション"
                       disabled={!selectedClip}
-                      value={selectedClip?.transitionIn?.kind ?? ""}
+                      value={effectiveTransitionStyleValue}
                       onChange={(e) => {
-                        const val = e.target.value as "" | TransitionKindDto;
-                        void studio.setSelectedClipTransition(
-                          val
-                            ? {
-                                kind: val,
-                                durationMs: selectedClip?.transitionIn?.durationMs ?? 600,
-                              }
-                            : null,
-                        );
+                        if (!selectedClip) return;
+                        const val = e.target.value as "" | TransitionStyleId;
+                        if (!val) {
+                          proEditsStoreActions.setStyledTransition(selectedClip.id, null);
+                          void studio.setSelectedClipTransition(null);
+                          return;
+                        }
+                        const meta = findTransitionStyleMeta(val);
+                        const durationMs =
+                          selectedStyledTransition?.durationMs ??
+                          selectedClip.transitionIn?.durationMs ??
+                          meta.defaultDurationMs;
+                        proEditsStoreActions.setStyledTransition(selectedClip.id, {
+                          clipId: selectedClip.id,
+                          style: val,
+                          durationMs,
+                          intensity: selectedStyledTransition?.intensity ?? 1.0,
+                          colorHex: meta.supportsColor ? (meta.defaultColorHex ?? "#ffffff") : null,
+                          angleDeg: meta.supportsAngle ? (meta.defaultAngleDeg ?? 35) : null,
+                        });
+                        void studio.setSelectedClipTransition({
+                          kind: mapTransitionStyleToLegacyKind(val),
+                          durationMs,
+                        });
                       }}
                       className="h-[24px] min-w-0 flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none"
                     >
-                      {TRANSITION_OPTIONS.map((opt) => (
-                        <option key={opt.label} value={opt.value}>
+                      <option value="">なし</option>
+                      {TRANSITION_STYLE_CATALOG.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
                           {opt.label}
                         </option>
                       ))}
