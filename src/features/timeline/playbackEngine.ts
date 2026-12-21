@@ -4,6 +4,7 @@ import type {
   AudioMixPresetDto,
   DuckingRuleDto,
   MediaAssetDto_Serialize,
+  StyledTransitionSpecDto_Serialize,
   TimelineClipDto_Serialize,
   TimelineSnapshotDto_Serialize,
   TimelineTrackDto_Serialize,
@@ -2110,6 +2111,276 @@ export function useLiveEngineAudioMeter(): LiveEngineAudioMeter {
     getLiveEngineAudioMeter,
     () => INITIAL_LIVE_ENGINE_METER,
   );
+}
+
+// ---------------------------------------------------------------------------
+// Visual Clip Visibility Single Source of Truth (TS mirror of timeline/domain/visibility.rs)
+// ---------------------------------------------------------------------------
+
+export interface RenderableVisualClipRef {
+  track: TimelineTrackDto_Serialize;
+  clip: TimelineClipDto_Serialize;
+  videoTrackOrder: number;
+}
+
+export interface VisibleVisualClipRef {
+  track: TimelineTrackDto_Serialize;
+  clip: TimelineClipDto_Serialize;
+  videoTrackOrder: number;
+  /** True when held past nominal end during a same-track overlap transition. */
+  isTransitionOutgoing: boolean;
+  /** Active same-track overlap transition progress in [0, 1] for incoming clips, else null. */
+  transitionProgress: number | null;
+}
+
+interface SameTrackBlendTransitionPair {
+  trackId: string;
+  outgoingClipId: string;
+  incomingClipId: string;
+  windowStartMs: number;
+  windowEndMs: number;
+}
+
+/**
+ * Mirrors `is_visual_track_renderable` in `crates/shitateya-core/src/features/timeline/domain/visibility.rs`.
+ * Video track mute hides picture as well; audio/subtitle tracks are never visual.
+ */
+export function isVisualTrackRenderable(track: TimelineTrackDto_Serialize): boolean {
+  return track.kind === "video" && track.visible && !track.muted;
+}
+
+/**
+ * Mirrors `is_visual_clip_renderable` in `crates/shitateya-core/src/features/timeline/domain/visibility.rs`.
+ * `clip.muted` is audio-only and NEVER hides a clip's picture (Issue #60).
+ */
+export function isVisualClipRenderable(
+  track: TimelineTrackDto_Serialize,
+  clip: TimelineClipDto_Serialize,
+): boolean {
+  return isVisualTrackRenderable(track) && clip.durationMs > 0 && clip.sourcePath.trim().length > 0;
+}
+
+/**
+ * Mirrors `is_subtitle_track_renderable` in `crates/shitateya-core/src/features/timeline/domain/visibility.rs`.
+ */
+export function isSubtitleTrackRenderable(track: TimelineTrackDto_Serialize): boolean {
+  return track.kind === "subtitle" && track.visible && !track.muted;
+}
+
+function resolveBlendingTransitionDurationMs(
+  clip: TimelineClipDto_Serialize,
+  styledTransition: StyledTransitionSpecDto_Serialize | undefined,
+): number {
+  if (clip.durationMs <= 0) return 0;
+
+  if (styledTransition) {
+    const durMs = Math.min(styledTransition.durationMs, clip.durationMs);
+    if (durMs <= 0) return 0;
+    if (styledTransition.style === "dip_black" || styledTransition.style === "white_flash") {
+      return 0;
+    }
+    return durMs;
+  }
+
+  const tr = clip.transitionIn;
+  if (!tr) return 0;
+  const durMs = Math.min(tr.durationMs, clip.durationMs);
+  if (durMs <= 0 || tr.kind === "dip_to_black") {
+    return 0;
+  }
+  return durMs;
+}
+
+function compareVisualClipOrder(
+  a: TimelineClipDto_Serialize,
+  b: TimelineClipDto_Serialize,
+): number {
+  if (a.startMs !== b.startMs) return a.startMs - b.startMs;
+  if (a.id < b.id) return -1;
+  if (a.id > b.id) return 1;
+  return 0;
+}
+
+/**
+ * Mirrors `collect_renderable_visual_clips` in `crates/shitateya-core/src/features/timeline/domain/visibility.rs`.
+ * Returns all renderable visual clips strictly back-to-front (`tracks` order, then `(startMs, id)`).
+ */
+export function collectRenderableVisualClips(
+  timeline: TimelineSnapshotDto_Serialize,
+): RenderableVisualClipRef[] {
+  const clips: RenderableVisualClipRef[] = [];
+  let videoTrackOrder = 0;
+
+  for (const track of timeline.tracks) {
+    if (!isVisualTrackRenderable(track)) {
+      continue;
+    }
+    const sorted = track.clips
+      .filter((clip) => isVisualClipRenderable(track, clip))
+      .slice()
+      .sort(compareVisualClipOrder);
+
+    for (const clip of sorted) {
+      clips.push({ track, clip, videoTrackOrder });
+    }
+    videoTrackOrder += 1;
+  }
+
+  return clips;
+}
+
+function planSameTrackBlendTransitions(
+  renderable: RenderableVisualClipRef[],
+  styledTransitions: StyledTransitionSpecDto_Serialize[] | undefined,
+): SameTrackBlendTransitionPair[] {
+  const styledByClipId = new Map<string, StyledTransitionSpecDto_Serialize>();
+  if (styledTransitions) {
+    for (const spec of styledTransitions) {
+      styledByClipId.set(spec.clipId, spec);
+    }
+  }
+
+  const byTrack = new Map<string, RenderableVisualClipRef[]>();
+  for (const entry of renderable) {
+    const list = byTrack.get(entry.track.id);
+    if (list) {
+      list.push(entry);
+    } else {
+      byTrack.set(entry.track.id, [entry]);
+    }
+  }
+
+  const pairs: SameTrackBlendTransitionPair[] = [];
+  for (const [trackId, trackEntries] of byTrack.entries()) {
+    for (let idx = 1; idx < trackEntries.length; idx += 1) {
+      const incoming = trackEntries[idx].clip;
+      const blendDurMs = resolveBlendingTransitionDurationMs(
+        incoming,
+        styledByClipId.get(incoming.id),
+      );
+      if (blendDurMs <= 0) continue;
+
+      let outgoing: TimelineClipDto_Serialize | null = null;
+      for (let prevIdx = idx - 1; prevIdx >= 0; prevIdx -= 1) {
+        const prev = trackEntries[prevIdx].clip;
+        if (prev.startMs < incoming.startMs && prev.startMs + prev.durationMs >= incoming.startMs) {
+          outgoing = prev;
+          break;
+        }
+      }
+      if (!outgoing) continue;
+
+      const windowStartMs = incoming.startMs;
+      const windowEndMs = incoming.startMs + blendDurMs;
+      if (windowEndMs <= windowStartMs) continue;
+
+      pairs.push({
+        trackId,
+        outgoingClipId: outgoing.id,
+        incomingClipId: incoming.id,
+        windowStartMs,
+        windowEndMs,
+      });
+    }
+  }
+
+  return pairs;
+}
+
+function transitionPairProgressAt(
+  pair: SameTrackBlendTransitionPair,
+  timeMs: number,
+): number | null {
+  if (timeMs < pair.windowStartMs || timeMs >= pair.windowEndMs) {
+    return null;
+  }
+  const span = pair.windowEndMs - pair.windowStartMs;
+  if (span <= 0) return null;
+  return Math.max(0, Math.min(1, (timeMs - pair.windowStartMs) / span));
+}
+
+/**
+ * Single TypeScript source of truth for "which visual clips are visible at `timeMs`",
+ * mirroring `resolve_visible_visual_clips_at` in `crates/shitateya-core/src/features/timeline/domain/visibility.rs`.
+ *
+ * Rules:
+ * - Only renderable video tracks (`kind === "video" && visible && !muted`).
+ * - Only renderable clips (`durationMs > 0 && sourcePath.trim().length > 0`); `clip.muted` NEVER hides video.
+ * - Half-open range `[startMs, startMs + durationMs)`, plus held outgoing clips during active
+ *   same-track overlap transitions (`[outgoing, incoming]`).
+ * - Ordered strictly back-to-front (`v1` -> `v2` -> ..., then `(startMs, id)`).
+ */
+export function resolveVisibleVisualClipsAt(
+  timeline: TimelineSnapshotDto_Serialize,
+  timeMs: number,
+): VisibleVisualClipRef[] {
+  const renderable = collectRenderableVisualClips(timeline);
+  const sameTrackPairs = planSameTrackBlendTransitions(renderable, timeline.styledTransitions);
+  const visible: VisibleVisualClipRef[] = [];
+
+  for (const entry of renderable) {
+    const clip = entry.clip;
+    const pairedAsOutgoingNow = sameTrackPairs.some(
+      (pair) =>
+        pair.trackId === entry.track.id &&
+        pair.outgoingClipId === clip.id &&
+        transitionPairProgressAt(pair, timeMs) !== null,
+    );
+    if (pairedAsOutgoingNow) {
+      continue;
+    }
+
+    const clipEndMs = clip.startMs + clip.durationMs;
+    if (timeMs < clip.startMs || timeMs >= clipEndMs) {
+      continue;
+    }
+
+    let activePair: SameTrackBlendTransitionPair | null = null;
+    let activeProgress: number | null = null;
+    for (const pair of sameTrackPairs) {
+      if (pair.trackId === entry.track.id && pair.incomingClipId === clip.id) {
+        const progress = transitionPairProgressAt(pair, timeMs);
+        if (progress !== null) {
+          activePair = pair;
+          activeProgress = progress;
+          break;
+        }
+      }
+    }
+
+    if (activePair && activeProgress !== null) {
+      const outgoingEntry = renderable.find(
+        (candidate) =>
+          candidate.track.id === entry.track.id && candidate.clip.id === activePair.outgoingClipId,
+      );
+      if (outgoingEntry) {
+        visible.push({
+          track: outgoingEntry.track,
+          clip: outgoingEntry.clip,
+          videoTrackOrder: outgoingEntry.videoTrackOrder,
+          isTransitionOutgoing: true,
+          transitionProgress: null,
+        });
+      }
+      visible.push({
+        track: entry.track,
+        clip,
+        videoTrackOrder: entry.videoTrackOrder,
+        isTransitionOutgoing: false,
+        transitionProgress: activeProgress,
+      });
+    } else {
+      visible.push({
+        track: entry.track,
+        clip,
+        videoTrackOrder: entry.videoTrackOrder,
+        isTransitionOutgoing: false,
+        transitionProgress: null,
+      });
+    }
+  }
+
+  return visible;
 }
 
 const shuttleStopListeners = new Set<() => void>();

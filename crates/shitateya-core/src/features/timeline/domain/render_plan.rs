@@ -6,6 +6,10 @@ use super::transitions::{
     ffmpeg_angled_wipe_alpha_expr, ffmpeg_slide_in_x_expr, plan_same_track_transitions,
     resolve_incoming_transition, IncomingTransition, TrackClipTransitionInput,
 };
+use super::visibility::{
+    collect_renderable_visual_clips, is_subtitle_track_renderable, is_visual_track_renderable,
+    visual_clip_visible_end_ms,
+};
 use super::{
     fit_target_box, resolve_clip_fit_mode, AdjustmentClip, AudioMixPreset, ClipColorAdjustment,
     ClipFitMode, ClipTransform, EasingKind, EffectKind, EffectSpec, KeyframeProperty, KeyframeSpec,
@@ -327,6 +331,36 @@ impl TimelineRenderPlan {
             .collect()
     }
 
+    /// 書き出し計画において、時刻 `time_ms` に映像合成へ参加するクリップ ID を奥→手前順で返す。
+    pub fn visible_video_clip_ids_at(&self, time_ms: u32) -> Vec<&str> {
+        let transition_inputs: Vec<TrackClipTransitionInput<'_>> = self
+            .video_layers
+            .iter()
+            .map(|layer| TrackClipTransitionInput {
+                track_id: layer.track_id.as_str(),
+                clip_id: layer.clip_id.as_str(),
+                start_ms: layer.start_ms,
+                duration_ms: layer.duration_ms,
+                transition_in: layer.transition_in.as_ref(),
+                styled_transition_in: layer.styled_transition_in.as_ref(),
+            })
+            .collect();
+        let same_track_pairs = plan_same_track_transitions(&transition_inputs);
+
+        self.video_layers
+            .iter()
+            .filter(|layer| {
+                let outgoing_pair = same_track_pairs.iter().find(|pair| {
+                    pair.track_id == layer.track_id && pair.outgoing_clip_id == layer.clip_id
+                });
+                let visible_end_ms =
+                    visual_clip_visible_end_ms(layer.start_ms, layer.duration_ms, outgoing_pair);
+                time_ms >= layer.start_ms && time_ms < visible_end_ms
+            })
+            .map(|layer| layer.clip_id.as_str())
+            .collect()
+    }
+
     /// Filter graph that burns in subtitles from one transparent full-frame
     /// picture per cue (rendered from [`super::build_subtitle_overlay_svg`]),
     /// in `subtitle_cues` order. Each picture input must be a looped still of
@@ -494,81 +528,73 @@ pub(crate) fn collect_video_layers(
     out_height: u32,
 ) -> Vec<VideoLayerPlan> {
     let mut layers = Vec::new();
-    let mut track_order = 0usize;
 
-    for track in &sequence.tracks {
-        if track.kind != TrackKind::Video || track.muted || !track.visible {
-            continue;
-        }
-        // A muted clip only loses its sound; its picture is still composited.
-        let mut clips: Vec<_> = track.clips.iter().collect();
-        clips.sort_by_key(|clip| clip.start_ms);
-
-        for clip in clips {
-            let base_zoom = clip
-                .evaluate_property(KeyframeProperty::Zoom, 0)
-                .unwrap_or(clip.transform.zoom)
-                .clamp(0.1, 10.0);
-            let rot_kfs = sorted_keyframes(&clip.keyframes, KeyframeProperty::Rotation);
-            let active_effects: Vec<EffectSpec> = clip
-                .effects
-                .iter()
-                .filter(|eff| eff.enabled)
-                .cloned()
-                .collect();
-            let fit_mode = resolve_clip_fit_mode(
-                clip.fit_mode,
-                track.default_fit_mode,
-                track_order,
-                out_width,
-                out_height,
-                &clip.transform,
-                &active_effects,
-            );
-            let (box_w, box_h, rotated_cover) = cover_rotation_target_box(
-                fit_mode,
-                out_width,
-                out_height,
-                base_zoom,
-                &rot_kfs,
-                clip.transform.rotation_deg,
-            );
-            let (scaled_width, scaled_height) = if rotated_cover {
-                let max_dim = f64::from(out_width.max(out_height).saturating_mul(4));
-                (
-                    ceil_even_px((box_w + 2.0).clamp(16.0, max_dim)),
-                    ceil_even_px((box_h + 2.0).clamp(16.0, max_dim)),
-                )
-            } else {
-                (
-                    round_even_px(box_w.clamp(16.0, f64::from(out_width.saturating_mul(4)))),
-                    round_even_px(box_h.clamp(16.0, f64::from(out_height.saturating_mul(4)))),
-                )
-            };
-            layers.push(VideoLayerPlan {
-                track_id: track.id.clone(),
-                track_order,
-                clip_id: clip.id.clone(),
-                clip_name: clip.name.clone(),
-                source_path: clip.source_path.clone(),
-                is_still_image: is_still_image_path(&clip.source_path),
-                start_ms: clip.start_ms,
-                duration_ms: clip.duration_ms,
-                source_in_ms: clip.source_in_ms,
-                speed: clip.effective_speed(),
-                transform: clip.transform.clone(),
-                adjustment: clip.adjustment.clone(),
-                transition_in: clip.transition_in.clone(),
-                styled_transition_in: sequence.styled_transition_for_clip(&clip.id).cloned(),
-                speed_ramp: sequence.speed_ramp_for_clip(&clip.id).cloned(),
-                keyframes: clip.keyframes.clone(),
-                effects: active_effects,
-                scaled_width,
-                scaled_height,
-                fit_mode,
-            });
-        }
-        track_order += 1;
+    for entry in collect_renderable_visual_clips(sequence) {
+        let track = entry.track;
+        let clip = entry.clip;
+        let track_order = entry.video_track_order;
+        let base_zoom = clip
+            .evaluate_property(KeyframeProperty::Zoom, 0)
+            .unwrap_or(clip.transform.zoom)
+            .clamp(0.1, 10.0);
+        let rot_kfs = sorted_keyframes(&clip.keyframes, KeyframeProperty::Rotation);
+        let active_effects: Vec<EffectSpec> = clip
+            .effects
+            .iter()
+            .filter(|eff| eff.enabled)
+            .cloned()
+            .collect();
+        let fit_mode = resolve_clip_fit_mode(
+            clip.fit_mode,
+            track.default_fit_mode,
+            track_order,
+            out_width,
+            out_height,
+            &clip.transform,
+            &active_effects,
+        );
+        let (box_w, box_h, rotated_cover) = cover_rotation_target_box(
+            fit_mode,
+            out_width,
+            out_height,
+            base_zoom,
+            &rot_kfs,
+            clip.transform.rotation_deg,
+        );
+        let (scaled_width, scaled_height) = if rotated_cover {
+            let max_dim = f64::from(out_width.max(out_height).saturating_mul(4));
+            (
+                ceil_even_px((box_w + 2.0).clamp(16.0, max_dim)),
+                ceil_even_px((box_h + 2.0).clamp(16.0, max_dim)),
+            )
+        } else {
+            (
+                round_even_px(box_w.clamp(16.0, f64::from(out_width.saturating_mul(4)))),
+                round_even_px(box_h.clamp(16.0, f64::from(out_height.saturating_mul(4)))),
+            )
+        };
+        layers.push(VideoLayerPlan {
+            track_id: track.id.clone(),
+            track_order,
+            clip_id: clip.id.clone(),
+            clip_name: clip.name.clone(),
+            source_path: clip.source_path.clone(),
+            is_still_image: is_still_image_path(&clip.source_path),
+            start_ms: clip.start_ms,
+            duration_ms: clip.duration_ms,
+            source_in_ms: clip.source_in_ms,
+            speed: clip.effective_speed(),
+            transform: clip.transform.clone(),
+            adjustment: clip.adjustment.clone(),
+            transition_in: clip.transition_in.clone(),
+            styled_transition_in: sequence.styled_transition_for_clip(&clip.id).cloned(),
+            speed_ramp: sequence.speed_ramp_for_clip(&clip.id).cloned(),
+            keyframes: clip.keyframes.clone(),
+            effects: active_effects,
+            scaled_width,
+            scaled_height,
+            fit_mode,
+        });
     }
 
     layers
@@ -658,11 +684,7 @@ pub(crate) fn collect_audio_tracks(
             .iter()
             .any(|t| (t.kind.is_audio() || t.kind == TrackKind::Video) && t.solo);
         for track in &sequence.tracks {
-            if track.kind != TrackKind::Video
-                || track.muted
-                || !track.visible
-                || (any_solo && !track.solo)
-            {
+            if !is_visual_track_renderable(track) || (any_solo && !track.solo) {
                 continue;
             }
             let track_effective_db = track.effective_gain_db();
@@ -788,7 +810,7 @@ fn collect_subtitle_cues(sequence: &TimelineSequence) -> Vec<SubtitleCue> {
     let mut cues: Vec<SubtitleCue> = sequence
         .tracks
         .iter()
-        .filter(|track| track.kind == TrackKind::Subtitle && !track.muted && track.visible)
+        .filter(|track| is_subtitle_track_renderable(track))
         .flat_map(|track| track.subtitle_cues.iter().cloned())
         .collect();
     cues.sort_by_key(|cue| (cue.start_ms, cue.end_ms));
@@ -860,17 +882,10 @@ fn build_filter_graph(
         let dur_sec = f64::from(layer.duration_ms) / 1_000.0;
         let outgoing_pair = same_track_pairs
             .iter()
-            .find(|pair| pair.outgoing_clip_id == layer.clip_id);
+            .find(|pair| pair.track_id == layer.track_id && pair.outgoing_clip_id == layer.clip_id);
         let outgoing_hold_ms = outgoing_pair.map_or(0, |pair| pair.outgoing_hold_ms);
-        let visible_end_ms = outgoing_pair.map_or_else(
-            || layer.start_ms.saturating_add(layer.duration_ms),
-            |pair| {
-                layer
-                    .start_ms
-                    .saturating_add(layer.duration_ms)
-                    .max(pair.window_end_ms)
-            },
-        );
+        let visible_end_ms =
+            visual_clip_visible_end_ms(layer.start_ms, layer.duration_ms, outgoing_pair);
         let visible_end_sec = f64::from(visible_end_ms) / 1_000.0;
         let incoming_pair = same_track_pairs
             .iter()

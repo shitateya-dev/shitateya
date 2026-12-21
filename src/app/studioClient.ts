@@ -1,5 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { resolveVisibleVisualClipsAt } from "../features/timeline/playbackEngine";
 import {
   type AddClipEffectInput_Deserialize,
   type AddClipInput_Deserialize,
@@ -1405,14 +1406,9 @@ export function createBrowserStudioClient(options?: {
     ): Promise<TimelineFrameMetaDto> {
       const record = requireRecord(input.projectId);
       const tl = record.timeline;
-      const activeClipIds = tl.tracks
-        .filter((t) => t.kind === "video" && t.visible && !t.muted)
-        .flatMap((t) =>
-          t.clips
-            // A muted clip only loses its sound; its picture is still drawn.
-            .filter((c) => input.timeMs >= c.startMs && input.timeMs <= c.startMs + c.durationMs)
-            .map((c) => c.id),
-        );
+      const activeClipIds = resolveVisibleVisualClipsAt(tl, input.timeMs).map(
+        (entry) => entry.clip.id,
+      );
       return {
         projectId: tl.projectId,
         revision: tl.revision,

@@ -1,4 +1,8 @@
 import { mapBlendModeToCanvasOperation } from "../features/inspector/blendModeCatalog";
+import {
+  isSubtitleTrackRenderable,
+  resolveVisibleVisualClipsAt,
+} from "../features/timeline/playbackEngine";
 import type {
   BlendModeDto,
   ClipColorAdjustmentDto,
@@ -458,21 +462,13 @@ export function renderTimelineFrameToCanvas(
   ctx.fillRect(0, 0, w, h);
 
   const timeSec = playheadMs / 1000;
-  // Render bottom-to-top: V1 -> V2 -> V3
-  const videoTracks = timeline.tracks
-    .filter((track) => track.kind === "video" && !track.muted)
-    .slice()
-    .reverse();
+  // Render strictly back-to-front using the single visual clip visibility SSOT.
+  const visibleClips = resolveVisibleVisualClipsAt(timeline, playheadMs);
 
   let drewAnyClip = false;
   let activeClipAdjustment: ClipColorAdjustmentDto | null = null;
 
-  for (const track of videoTracks) {
-    // A muted clip only loses its sound; its picture is still drawn.
-    const activeClip = track.clips.find(
-      (clip) => playheadMs >= clip.startMs && playheadMs <= clip.startMs + clip.durationMs,
-    );
-    if (!activeClip) continue;
+  for (const { clip: activeClip } of visibleClips) {
     drewAnyClip = true;
 
     const tr = activeClip.transform;
@@ -537,12 +533,10 @@ export function renderTimelineFrameToCanvas(
   }
 
   // Render active subtitle track cues on top
-  const subtitleTracks = timeline.tracks.filter(
-    (track) => track.kind === "subtitle" && !track.muted && track.visible,
-  );
+  const subtitleTracks = timeline.tracks.filter(isSubtitleTrackRenderable);
   for (const track of subtitleTracks) {
     const activeCue = track.subtitleCues.find(
-      (cue) => playheadMs >= cue.startMs && playheadMs <= cue.endMs,
+      (cue) => playheadMs >= cue.startMs && playheadMs < cue.endMs,
     );
     if (!activeCue) continue;
     const fontSize = Math.max(10, Math.round(Math.min(w * 0.052, h * 0.036)));

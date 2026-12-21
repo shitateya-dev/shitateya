@@ -6,14 +6,14 @@ use crate::features::timeline::application::ports::{
     TimelineRepositoryPort, VideoExporterPort,
 };
 use crate::features::timeline::domain::{
-    export_cues_to_srt, import_cues_from_srt, mix_audio_window, AdjustmentClip, AudioMixPlan,
-    AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipColorAdjustment, ClipFitMode,
-    ClipPlacementMode, ClipPresetPatch, ClipTransform, DecodedClipAudio, DetectedBeats,
-    DuckingRule, EffectSpec, FrameRateMode, KeyframeSpec, RenderedAudioChunk,
-    RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue, TimelineClip,
-    TimelineError, TimelineMarker, TimelineMarkerKind, TimelineRenderPlan, TimelineSequence,
-    TimelineTrack, TrackKind, TransitionSpec, VideoEncodingSettings, VideoExportOutcome,
-    VideoExportSpec, MAX_PREVIEW_CHUNK_FRAMES,
+    export_cues_to_srt, import_cues_from_srt, is_subtitle_track_renderable, mix_audio_window,
+    AdjustmentClip, AudioMixPlan, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions,
+    ClipColorAdjustment, ClipFitMode, ClipPlacementMode, ClipPresetPatch, ClipTransform,
+    DecodedClipAudio, DetectedBeats, DuckingRule, EffectSpec, FrameRateMode, KeyframeSpec,
+    RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue,
+    TimelineClip, TimelineError, TimelineMarker, TimelineMarkerKind, TimelineRenderPlan,
+    TimelineSequence, TimelineTrack, TrackKind, TransitionSpec, VideoEncodingSettings,
+    VideoExportOutcome, VideoExportSpec, MAX_PREVIEW_CHUNK_FRAMES,
 };
 
 #[derive(Debug, Clone)]
@@ -676,7 +676,7 @@ impl<'a> TimelineFlows<'a> {
             None => sequence
                 .tracks
                 .iter()
-                .filter(|t| t.kind == TrackKind::Subtitle && !t.muted && t.visible)
+                .filter(|t| is_subtitle_track_renderable(t))
                 .flat_map(|t| t.subtitle_cues.iter().cloned())
                 .collect(),
         };
