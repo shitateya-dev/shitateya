@@ -34,6 +34,7 @@ import {
 } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
+  SubtitleCueDto,
   TimelineClipDto_Serialize,
   TimelineTrackDto_Serialize,
 } from "../../generated/bindings";
@@ -58,18 +59,24 @@ import {
 import {
   buildWaveformSvgGeometry,
   type ClipRef,
+  collectSubtitleSnapPoints,
   computeBatchMovePlan,
   computeCloseAllTrackGapsPlan,
   computeCloseGapPlan,
   computeFadeHandleDragMs,
   computeInOutRangeMetrics,
   computeRippleDeletePlan,
+  computeSubtitleCueMove,
+  computeSubtitleCueTrimLeft,
+  computeSubtitleCueTrimRight,
   detectAllTimelineGaps,
   detectTrackGaps,
   isClipInSelection,
+  MIN_SUBTITLE_CUE_DURATION_MS,
   pruneClipSelection,
   sampleAudioClipPeaks64,
   selectClipRangeOnTrack,
+  splitSubtitleCueAtTime,
   type TimelineGap,
   timelineEditingStoreActions,
   useTimelineEditingSession,
@@ -165,6 +172,40 @@ type ClipDragInteraction =
       currentStartMs: number;
       snapGuideMs: number | null;
       moved: boolean;
+    }
+  | {
+      kind: "subtitle-move";
+      trackId: string;
+      cue: SubtitleCueDto;
+      origStartMs: number;
+      origEndMs: number;
+      startClientX: number;
+      currentStartMs: number;
+      currentEndMs: number;
+      snapGuideMs: number | null;
+      moved: boolean;
+    }
+  | {
+      kind: "subtitle-trim-left";
+      trackId: string;
+      cue: SubtitleCueDto;
+      origStartMs: number;
+      origEndMs: number;
+      startClientX: number;
+      currentStartMs: number;
+      currentEndMs: number;
+      snapGuideMs: number | null;
+    }
+  | {
+      kind: "subtitle-trim-right";
+      trackId: string;
+      cue: SubtitleCueDto;
+      origStartMs: number;
+      origEndMs: number;
+      startClientX: number;
+      currentStartMs: number;
+      currentEndMs: number;
+      snapGuideMs: number | null;
     };
 
 function getTrackPalette(
@@ -477,6 +518,17 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
       proEdits.adjustmentClips,
       ignoreClipId,
     );
+
+  const subtitleSnapPointsMs = (ignoreCueId: string): number[] => {
+    const extraSnapPoints: number[] = [];
+    for (const marker of proEdits.markers) {
+      extraSnapPoints.push(marker.timeMs);
+    }
+    for (const adj of proEdits.adjustmentClips) {
+      extraSnapPoints.push(adj.startMs, adj.startMs + adj.durationMs);
+    }
+    return collectSubtitleSnapPoints(timeline, studio.playheadMs, extraSnapPoints, ignoreCueId);
+  };
 
   const applyMagneticSnap = (
     rawMs: number,
@@ -791,6 +843,103 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
     });
   };
 
+  const executeSplitSubtitleCue = (
+    track: TimelineTrackDto_Serialize,
+    cue: SubtitleCueDto,
+    splitMs: number,
+  ): boolean => {
+    const existingIds = new Set(track.subtitleCues.map((item) => item.id));
+    const splitResult = splitSubtitleCueAtTime(cue, splitMs, {
+      minSegmentMs: MIN_SUBTITLE_CUE_DURATION_MS,
+      existingCueIds: existingIds,
+    });
+    if (!splitResult) return false;
+
+    void (async () => {
+      await studio.upsertSubtitleCue(splitResult.firstCue);
+      await studio.upsertSubtitleCue(splitResult.secondCue);
+      studio.setSelectedSubtitleCueId(splitResult.secondCue.id);
+    })();
+    return true;
+  };
+
+  const handleSubtitleBodyPointerDown = (
+    e: PointerEvent<HTMLButtonElement>,
+    track: TimelineTrackDto_Serialize,
+    cue: SubtitleCueDto,
+  ) => {
+    e.stopPropagation();
+
+    if (studio.timelineTool === "blade") {
+      const el = lanesRef.current;
+      if (el) {
+        const rect = el.getBoundingClientRect();
+        const offsetX = e.clientX - rect.left + el.scrollLeft;
+        const clickMs = Math.round((offsetX / pxPerSecond) * 1000);
+        if (executeSplitSubtitleCue(track, cue, clickMs)) {
+          return;
+        }
+      }
+    }
+
+    studio.setSelectedSubtitleCueId(cue.id);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDragState({
+      kind: "subtitle-move",
+      trackId: track.id,
+      cue,
+      origStartMs: cue.startMs,
+      origEndMs: cue.endMs,
+      startClientX: e.clientX,
+      currentStartMs: cue.startMs,
+      currentEndMs: cue.endMs,
+      snapGuideMs: null,
+      moved: false,
+    });
+  };
+
+  const handleSubtitleTrimLeftPointerDown = (
+    e: PointerEvent<HTMLButtonElement>,
+    track: TimelineTrackDto_Serialize,
+    cue: SubtitleCueDto,
+  ) => {
+    e.stopPropagation();
+    studio.setSelectedSubtitleCueId(cue.id);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDragState({
+      kind: "subtitle-trim-left",
+      trackId: track.id,
+      cue,
+      origStartMs: cue.startMs,
+      origEndMs: cue.endMs,
+      startClientX: e.clientX,
+      currentStartMs: cue.startMs,
+      currentEndMs: cue.endMs,
+      snapGuideMs: null,
+    });
+  };
+
+  const handleSubtitleTrimRightPointerDown = (
+    e: PointerEvent<HTMLButtonElement>,
+    track: TimelineTrackDto_Serialize,
+    cue: SubtitleCueDto,
+  ) => {
+    e.stopPropagation();
+    studio.setSelectedSubtitleCueId(cue.id);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDragState({
+      kind: "subtitle-trim-right",
+      trackId: track.id,
+      cue,
+      origStartMs: cue.startMs,
+      origEndMs: cue.endMs,
+      startClientX: e.clientX,
+      currentStartMs: cue.startMs,
+      currentEndMs: cue.endMs,
+      snapGuideMs: null,
+    });
+  };
+
   const handleClipPointerMove = (e: PointerEvent<HTMLButtonElement>) => {
     if (!dragState) return;
     const dx = e.clientX - dragState.startClientX;
@@ -908,6 +1057,64 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
         snapGuideMs: guideMs,
         moved,
       });
+      return;
+    }
+
+    if (dragState.kind === "subtitle-move") {
+      const moved = dragState.moved || Math.abs(dx) > 3;
+      const next = computeSubtitleCueMove({
+        origStartMs: dragState.origStartMs,
+        origEndMs: dragState.origEndMs,
+        deltaMs,
+        snapPointsMs: subtitleSnapPointsMs(dragState.cue.id),
+        snapEnabled: studio.snapEnabled,
+        snapThresholdMs: Math.max(120, pxToMs(10)),
+      });
+      setDragState({
+        ...dragState,
+        currentStartMs: next.startMs,
+        currentEndMs: next.endMs,
+        snapGuideMs: next.snapGuideMs,
+        moved,
+      });
+      return;
+    }
+
+    if (dragState.kind === "subtitle-trim-left") {
+      const next = computeSubtitleCueTrimLeft({
+        origStartMs: dragState.origStartMs,
+        origEndMs: dragState.origEndMs,
+        deltaMs,
+        minDurationMs: MIN_SUBTITLE_CUE_DURATION_MS,
+        snapPointsMs: subtitleSnapPointsMs(dragState.cue.id),
+        snapEnabled: studio.snapEnabled,
+        snapThresholdMs: Math.max(120, pxToMs(10)),
+      });
+      setDragState({
+        ...dragState,
+        currentStartMs: next.startMs,
+        currentEndMs: next.endMs,
+        snapGuideMs: next.snapGuideMs,
+      });
+      return;
+    }
+
+    if (dragState.kind === "subtitle-trim-right") {
+      const next = computeSubtitleCueTrimRight({
+        origStartMs: dragState.origStartMs,
+        origEndMs: dragState.origEndMs,
+        deltaMs,
+        minDurationMs: MIN_SUBTITLE_CUE_DURATION_MS,
+        snapPointsMs: subtitleSnapPointsMs(dragState.cue.id),
+        snapEnabled: studio.snapEnabled,
+        snapThresholdMs: Math.max(120, pxToMs(10)),
+      });
+      setDragState({
+        ...dragState,
+        currentStartMs: next.startMs,
+        currentEndMs: next.endMs,
+        snapGuideMs: next.snapGuideMs,
+      });
     }
   };
 
@@ -1011,6 +1218,44 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
       void studio.trimTimelineClip(active.trackId, active.clipId, {
         durationMs: active.currentDurationMs,
       });
+      return;
+    }
+
+    if (active.kind === "subtitle-move") {
+      if (!active.moved) {
+        studio.setPlayheadMs(active.origStartMs);
+        return;
+      }
+      if (
+        active.currentStartMs !== active.origStartMs ||
+        active.currentEndMs !== active.origEndMs
+      ) {
+        void studio.upsertSubtitleCue({
+          ...active.cue,
+          startMs: active.currentStartMs,
+          endMs: active.currentEndMs,
+        });
+      }
+      return;
+    }
+
+    if (active.kind === "subtitle-trim-left") {
+      if (active.currentStartMs !== active.origStartMs) {
+        void studio.upsertSubtitleCue({
+          ...active.cue,
+          startMs: active.currentStartMs,
+          endMs: active.currentEndMs,
+        });
+      }
+      return;
+    }
+
+    if (active.kind === "subtitle-trim-right" && active.currentEndMs !== active.origEndMs) {
+      void studio.upsertSubtitleCue({
+        ...active.cue,
+        startMs: active.currentStartMs,
+        endMs: active.currentEndMs,
+      });
     }
   };
 
@@ -1024,7 +1269,7 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
     proEdits.adjustmentClips.length > 0 ||
     timeline.tracks.some((track) => track.clips.length > 0 || track.subtitleCues.length > 0);
 
-  const canSplitAtPlayhead = timeline.tracks.some(
+  const canSplitClipAtPlayhead = timeline.tracks.some(
     (track) =>
       track.kind !== "subtitle" &&
       track.clips.some(
@@ -1032,6 +1277,59 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
           studio.playheadMs > clip.startMs && studio.playheadMs < clip.startMs + clip.durationMs,
       ),
   );
+
+  const splittableSubtitleAtPlayhead = (() => {
+    for (const track of timeline.tracks) {
+      if (track.kind !== "subtitle") continue;
+      if (studio.selectedSubtitleCueId) {
+        const selected = track.subtitleCues.find((cue) => cue.id === studio.selectedSubtitleCueId);
+        if (
+          selected &&
+          splitSubtitleCueAtTime(selected, studio.playheadMs, {
+            minSegmentMs: MIN_SUBTITLE_CUE_DURATION_MS,
+          }) !== null
+        ) {
+          return { track, cue: selected };
+        }
+      }
+    }
+    return null;
+  })();
+
+  const canSplitAtPlayhead = canSplitClipAtPlayhead || splittableSubtitleAtPlayhead !== null;
+
+  const handleSplitAtPlayheadClick = () => {
+    if (splittableSubtitleAtPlayhead && !studio.selectedClipId) {
+      executeSplitSubtitleCue(
+        splittableSubtitleAtPlayhead.track,
+        splittableSubtitleAtPlayhead.cue,
+        studio.playheadMs,
+      );
+      return;
+    }
+    if (canSplitClipAtPlayhead) {
+      void studio.splitClipAtPlayhead();
+      return;
+    }
+    if (splittableSubtitleAtPlayhead) {
+      executeSplitSubtitleCue(
+        splittableSubtitleAtPlayhead.track,
+        splittableSubtitleAtPlayhead.cue,
+        studio.playheadMs,
+      );
+    }
+  };
+
+  const activeDragSnapGuideMs =
+    dragState &&
+    (dragState.kind === "move" ||
+      dragState.kind === "batch-move" ||
+      dragState.kind === "adj-move" ||
+      dragState.kind === "subtitle-move" ||
+      dragState.kind === "subtitle-trim-left" ||
+      dragState.kind === "subtitle-trim-right")
+      ? dragState.snapGuideMs
+      : null;
 
   return (
     <section
@@ -1074,8 +1372,8 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
           <button
             type="button"
             disabled={!canSplitAtPlayhead}
-            onClick={() => void studio.splitClipAtPlayhead()}
-            title="プレイヘッド位置でクリップを分割 (B / Cmd+B)"
+            onClick={handleSplitAtPlayheadClick}
+            title="プレイヘッド位置でクリップ・字幕を分割 (B / Cmd+B)"
             aria-label="プレイヘッドで分割"
             className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-40"
           >
@@ -1835,6 +2133,9 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
                           (dragState !== null &&
                             dragState.kind !== "adj-move" &&
                             dragState.kind !== "batch-move" &&
+                            dragState.kind !== "subtitle-move" &&
+                            dragState.kind !== "subtitle-trim-left" &&
+                            dragState.kind !== "subtitle-trim-right" &&
                             dragState.clipId === clip.id);
                         const styledTransition = proEdits.styledTransitions[clip.id] ?? null;
                         const speedRamp = proEdits.speedRamps[clip.id] ?? null;
@@ -2281,40 +2582,124 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
                         );
                       })}
 
-                      {/* Subtitle Track Cues */}
+                      {/* Subtitle Track Cues (Direct Drag Move, Edge Trim & Blade Split) */}
                       {track.kind === "subtitle" &&
                         track.subtitleCues.map((cue) => {
                           const palette = getTrackPalette(track);
                           const isSelectedCue = studio.selectedSubtitleCueId === cue.id;
-                          const leftPx = msToPx(cue.startMs);
-                          const widthPx = Math.max(
-                            36,
-                            msToPx(Math.max(400, cue.endMs - cue.startMs)),
+                          const isDraggingCue =
+                            dragState !== null &&
+                            (dragState.kind === "subtitle-move" ||
+                              dragState.kind === "subtitle-trim-left" ||
+                              dragState.kind === "subtitle-trim-right") &&
+                            dragState.cue.id === cue.id;
+                          const displayStartMs = isDraggingCue
+                            ? dragState.currentStartMs
+                            : cue.startMs;
+                          const displayEndMs = isDraggingCue ? dragState.currentEndMs : cue.endMs;
+                          const displayDurationMs = Math.max(
+                            MIN_SUBTITLE_CUE_DURATION_MS,
+                            displayEndMs - displayStartMs,
                           );
+                          const leftPx = msToPx(displayStartMs);
+                          const widthPx = Math.max(24, msToPx(displayDurationMs));
+                          const durationSecLabel = `${(
+                            Math.max(0, displayEndMs - displayStartMs) / 1000
+                          ).toFixed(1)}s`;
+
                           return (
-                            <button
+                            <div
                               key={cue.id}
-                              type="button"
-                              onClick={() => {
-                                studio.setSelectedSubtitleCueId(cue.id);
-                                studio.setPlayheadMs(cue.startMs);
-                              }}
+                              data-testid={`subtitle-cue-${cue.id}`}
+                              data-subtitle-cue-id={cue.id}
+                              data-subtitle-start-ms={displayStartMs}
+                              data-subtitle-end-ms={displayEndMs}
                               style={{
                                 left: `${leftPx}px`,
                                 width: `${widthPx}px`,
                                 backgroundColor: palette.bg,
                                 borderColor: isSelectedCue ? palette.selected : palette.bar,
                               }}
-                              className="absolute bottom-[3px] top-[3px] overflow-hidden rounded-[2px] border px-1.5 text-left"
+                              className={`group absolute bottom-[3px] top-[3px] overflow-hidden rounded-[2px] border text-left select-none ${
+                                isDraggingCue
+                                  ? "z-30 shadow-lg ring-1 ring-[var(--accent-focus)]"
+                                  : isSelectedCue
+                                    ? "z-20"
+                                    : "z-10"
+                              }`}
                             >
+                              {/* Main Subtitle Body Interactive Button (Drag Move / Blade Split / Click Select) */}
+                              <button
+                                type="button"
+                                data-testid={`subtitle-cue-body-${cue.id}`}
+                                aria-label={`字幕「${cue.text}」 (${formatRulerLabel(displayStartMs)}–${formatRulerLabel(displayEndMs)})`}
+                                title={
+                                  studio.timelineTool === "blade"
+                                    ? `クリック位置で字幕を分割 · ${cue.text}`
+                                    : `ドラッグで字幕タイミングを移動 / クリックで選択 · ${formatRulerLabel(displayStartMs)}–${formatRulerLabel(displayEndMs)} (${durationSecLabel})`
+                                }
+                                onPointerDown={(e) => handleSubtitleBodyPointerDown(e, track, cue)}
+                                onPointerMove={handleClipPointerMove}
+                                onPointerUp={handleClipPointerUp}
+                                onClick={(e) => {
+                                  if (e.detail === 0) {
+                                    studio.setSelectedSubtitleCueId(cue.id);
+                                    studio.setPlayheadMs(cue.startMs);
+                                  }
+                                }}
+                                className={`absolute inset-0 block h-full w-full border-0 bg-transparent p-0 text-left ${
+                                  studio.timelineTool === "blade"
+                                    ? "cursor-crosshair"
+                                    : "cursor-grab active:cursor-grabbing"
+                                }`}
+                              />
+
+                              {/* Top 2px Subtitle Family Accent Bar */}
                               <span
-                                className="absolute inset-x-0 top-0 h-[2px]"
+                                className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
                                 style={{ backgroundColor: palette.bar }}
                               />
-                              <span className="block truncate text-[10px] font-medium text-[#f2e2c4]">
-                                {cue.text}
-                              </span>
-                            </button>
+
+                              {/* Left Edge Trim Handle */}
+                              <button
+                                type="button"
+                                data-testid={`subtitle-trim-left-${cue.id}`}
+                                aria-label={`字幕「${cue.text}」の左端をトリム`}
+                                onPointerDown={(e) =>
+                                  handleSubtitleTrimLeftPointerDown(e, track, cue)
+                                }
+                                onPointerMove={handleClipPointerMove}
+                                onPointerUp={handleClipPointerUp}
+                                title="左端ドラッグで字幕の開始時刻をトリム"
+                                className="absolute bottom-0 left-0 top-0 z-20 w-[7px] cursor-ew-resize border-0 bg-transparent p-0 hover:bg-white/25"
+                              />
+
+                              {/* Right Edge Trim Handle */}
+                              <button
+                                type="button"
+                                data-testid={`subtitle-trim-right-${cue.id}`}
+                                aria-label={`字幕「${cue.text}」の右端をトリム`}
+                                onPointerDown={(e) =>
+                                  handleSubtitleTrimRightPointerDown(e, track, cue)
+                                }
+                                onPointerMove={handleClipPointerMove}
+                                onPointerUp={handleClipPointerUp}
+                                title="右端ドラッグで字幕の終了時刻をトリム"
+                                className="absolute bottom-0 right-0 top-0 z-20 w-[7px] cursor-ew-resize border-0 bg-transparent p-0 hover:bg-white/25"
+                              />
+
+                              {/* Subtitle Text & Live Duration Label */}
+                              <div className="pointer-events-none relative z-10 flex h-full items-center justify-between gap-1 px-2 pt-[2px]">
+                                <span className="truncate text-[10px] font-medium text-[#f2e2c4]">
+                                  {cue.text}
+                                </span>
+                                {widthPx >= 72 && (
+                                  <span className="shrink-0 text-[8px] text-[#f2e2c4]/70 tabular-nums">
+                                    {durationSecLabel}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
                           );
                         })}
                     </div>
@@ -2331,22 +2716,10 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
                 )}
 
                 {/* Magnetic Snap Guide Line */}
-                {((dragState?.kind === "move" ||
-                  dragState?.kind === "batch-move" ||
-                  dragState?.kind === "adj-move") &&
-                  dragState.snapGuideMs !== null) ||
-                rulerSnapGuideMs !== null ? (
+                {activeDragSnapGuideMs !== null || rulerSnapGuideMs !== null ? (
                   <div
                     style={{
-                      left: `${msToPx(
-                        (dragState?.kind === "move" ||
-                        dragState?.kind === "batch-move" ||
-                        dragState?.kind === "adj-move"
-                          ? dragState.snapGuideMs
-                          : null) ??
-                          rulerSnapGuideMs ??
-                          0,
-                      )}px`,
+                      left: `${msToPx(activeDragSnapGuideMs ?? rulerSnapGuideMs ?? 0)}px`,
                     }}
                     className="pointer-events-none absolute bottom-0 top-0 z-20 w-[1px] bg-[var(--accent-focus)]"
                   />
