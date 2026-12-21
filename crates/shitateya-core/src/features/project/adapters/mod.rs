@@ -1,9 +1,13 @@
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::panic::{self, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::RwLock;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use image::{ImageFormat, RgbaImage};
+use psd::{ColorMode, Psd};
 
 use crate::features::project::application::ports::{
     ClockPort, IdGeneratorPort, ProjectRepositoryPort, PsdImporterPort,
@@ -14,12 +18,14 @@ use crate::features::project::domain::{
 
 pub struct InMemoryProjectRepository {
     store: RwLock<HashMap<String, ProjectHistory>>,
+    write_seq: AtomicU32,
 }
 
 impl Default for InMemoryProjectRepository {
     fn default() -> Self {
         Self {
             store: RwLock::new(HashMap::new()),
+            write_seq: AtomicU32::new(1),
         }
     }
 }
@@ -59,14 +65,33 @@ impl ProjectRepositoryPort for InMemoryProjectRepository {
         }
         let json = serde_json::to_string_pretty(document)
             .map_err(|err| ProjectError::Storage(format!("Serialize failed: {err}")))?;
-        fs::write(target, json).map_err(|err| ProjectError::Storage(format!("Write failed: {err}")))
+
+        let seq = self.write_seq.fetch_add(1, Ordering::Relaxed);
+        let file_name = target
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("project.json");
+        let tmp_path = target.with_file_name(format!(
+            ".{file_name}.shitateya-tmp-{}-{seq}",
+            std::process::id()
+        ));
+
+        fs::write(&tmp_path, json)
+            .map_err(|err| ProjectError::Storage(format!("Write temp file failed: {err}")))?;
+        if let Err(err) = fs::rename(&tmp_path, target) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(ProjectError::Storage(format!(
+                "Atomic save rename failed: {err}"
+            )));
+        }
+        Ok(())
     }
 
     fn load_document_from_path(&self, path: &str) -> Result<ProjectDocument, ProjectError> {
         let content = fs::read_to_string(path)
-            .map_err(|err| ProjectError::Storage(format!("Read failed: {err}")))?;
+            .map_err(|err| ProjectError::Storage(format!("Read '{path}' failed: {err}")))?;
         serde_json::from_str(&content)
-            .map_err(|err| ProjectError::Storage(format!("Deserialize failed: {err}")))
+            .map_err(|err| ProjectError::Storage(format!("Deserialize '{path}' failed: {err}")))
     }
 
     fn list_project_ids(&self) -> Result<Vec<String>, ProjectError> {
@@ -80,11 +105,17 @@ impl ProjectRepositoryPort for InMemoryProjectRepository {
     }
 }
 
-pub struct WalkingSkeletonPsdImporter {
+/// Real `.psd` importer powered by the `psd` and `image` crates.
+/// Extracts each PSD layer (name, visibility, opacity, blend mode, RGBA pixels)
+/// into persistent PNG assets alongside the PSD (or temp dir fallback).
+pub struct PsdFileImporter {
     counter: AtomicU32,
 }
 
-impl Default for WalkingSkeletonPsdImporter {
+/// Preserves the Composition Root symbol name without modifying `app/mod.rs`.
+pub use PsdFileImporter as WalkingSkeletonPsdImporter;
+
+impl Default for PsdFileImporter {
     fn default() -> Self {
         Self {
             counter: AtomicU32::new(1),
@@ -92,7 +123,7 @@ impl Default for WalkingSkeletonPsdImporter {
     }
 }
 
-impl PsdImporterPort for WalkingSkeletonPsdImporter {
+impl PsdImporterPort for PsdFileImporter {
     fn import_layers(&self, psd_path: &str) -> Result<Vec<Layer>, ProjectError> {
         let path = Path::new(psd_path);
         let is_psd = path
@@ -104,22 +135,202 @@ impl PsdImporterPort for WalkingSkeletonPsdImporter {
                 "Expected a .psd file path, got: {psd_path}"
             )));
         }
+
+        let bytes = fs::read(path).map_err(|err| {
+            ProjectError::PsdImport(format!("Failed to read PSD '{psd_path}': {err}"))
+        })?;
+
+        let psd = parse_psd_safely(&bytes, psd_path)?;
+        validate_psd_header(&psd, psd_path)?;
+
         let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
-            .unwrap_or("Imported PSD");
-        let seq = self.counter.fetch_add(1, Ordering::Relaxed);
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("imported_psd");
+        let import_seq = self.counter.fetch_add(1, Ordering::Relaxed);
+        let asset_dir = prepare_psd_asset_dir(path, stem, import_seq)?;
+
+        let width = psd.width();
+        let height = psd.height();
+        let mut extracted_layers = Vec::new();
+
+        // `psd::Psd::layers()` stores layers top-to-bottom; reverse into Shitateya's
+        // bottom-to-top painter's order so compositing matches Photoshop stacking.
+        for (idx, psd_layer) in psd.layers().iter().rev().enumerate() {
+            let rgba_result = panic::catch_unwind(AssertUnwindSafe(|| psd_layer.rgba()));
+            let Ok(rgba) = rgba_result else {
+                continue;
+            };
+            if rgba.len() != (width as usize) * (height as usize) * 4 {
+                continue;
+            }
+
+            let raw_name = psd_layer.name().trim();
+            let layer_name = if raw_name.is_empty() {
+                format!("{stem} Layer {}", idx + 1)
+            } else {
+                raw_name.to_string()
+            };
+
+            let file_name = format!(
+                "layer_{:03}_{}.png",
+                idx + 1,
+                sanitize_file_segment(&layer_name)
+            );
+            let out_path = asset_dir.join(file_name);
+            write_rgba_png(&out_path, width, height, rgba)?;
+
+            let opacity = (f64::from(psd_layer.opacity()) / 255.0).clamp(0.0, 1.0);
+            let blend_mode = map_psd_blend_mode(&format!("{:?}", psd_layer.blend_mode()));
+
+            extracted_layers.push(Layer {
+                id: format!("psd_{import_seq}_layer_{}", idx + 1),
+                name: layer_name,
+                kind: LayerKind::Image,
+                visible: psd_layer.visible(),
+                opacity,
+                blend_mode,
+                source_path: Some(out_path.to_string_lossy().into_owned()),
+                adjustment: ColorAdjustment::default(),
+                locked: false,
+            });
+        }
+
+        if !extracted_layers.is_empty() {
+            return Ok(extracted_layers);
+        }
+
+        // Flattened PSD fallback (when the PSD has no individual layer records or
+        // none of the individual layer channels could be extracted safely).
+        let flattened = panic::catch_unwind(AssertUnwindSafe(|| psd.rgba())).map_err(|_| {
+            ProjectError::PsdImport(format!(
+                "PSD '{psd_path}' contains unsupported or corrupted image channel data"
+            ))
+        })?;
+        if flattened.len() != (width as usize) * (height as usize) * 4 {
+            return Err(ProjectError::PsdImport(format!(
+                "PSD '{psd_path}' flattened image buffer size is invalid"
+            )));
+        }
+
+        let fallback_path =
+            asset_dir.join(format!("flattened_{}.png", sanitize_file_segment(stem)));
+        write_rgba_png(&fallback_path, width, height, flattened)?;
+
         Ok(vec![Layer {
-            id: format!("psd_layer_{seq}"),
-            name: format!("{stem} (PSD)"),
+            id: format!("psd_{import_seq}_flattened"),
+            name: format!("{stem} (Flattened PSD)"),
             kind: LayerKind::Image,
             visible: true,
             opacity: 1.0,
             blend_mode: BlendMode::Normal,
-            source_path: Some(psd_path.to_string()),
+            source_path: Some(fallback_path.to_string_lossy().into_owned()),
             adjustment: ColorAdjustment::default(),
             locked: false,
         }])
+    }
+}
+
+fn parse_psd_safely(bytes: &[u8], psd_path: &str) -> Result<Psd, ProjectError> {
+    let parsed =
+        panic::catch_unwind(AssertUnwindSafe(|| Psd::from_bytes(bytes))).map_err(|_| {
+            ProjectError::PsdImport(format!(
+                "PSD '{psd_path}' is corrupted or uses an unsupported compression/layout"
+            ))
+        })?;
+
+    parsed
+        .map_err(|err| ProjectError::PsdImport(format!("Failed to parse PSD '{psd_path}': {err}")))
+}
+
+fn validate_psd_header(psd: &Psd, psd_path: &str) -> Result<(), ProjectError> {
+    if psd.width() == 0 || psd.height() == 0 {
+        return Err(ProjectError::PsdImport(format!(
+            "PSD '{psd_path}' has invalid zero dimensions"
+        )));
+    }
+    match psd.color_mode() {
+        ColorMode::Rgb | ColorMode::Grayscale => Ok(()),
+        other => Err(ProjectError::PsdImport(format!(
+            "Unsupported PSD color mode '{other:?}' in '{psd_path}' (supported: RGB, Grayscale)"
+        ))),
+    }
+}
+
+fn prepare_psd_asset_dir(
+    psd_path: &Path,
+    stem: &str,
+    import_seq: u32,
+) -> Result<PathBuf, ProjectError> {
+    let folder_name = format!(
+        "{}_{}_{}",
+        sanitize_file_segment(stem),
+        std::process::id(),
+        import_seq
+    );
+
+    if let Some(parent) = psd_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let adjacent = parent.join(".shitateya-psd-assets").join(&folder_name);
+        if fs::create_dir_all(&adjacent).is_ok() {
+            return Ok(adjacent);
+        }
+    }
+
+    let fallback = std::env::temp_dir()
+        .join("shitateya-psd-assets")
+        .join(&folder_name);
+    fs::create_dir_all(&fallback).map_err(|err| {
+        ProjectError::PsdImport(format!(
+            "Failed to create PSD asset directory '{}': {err}",
+            fallback.display()
+        ))
+    })?;
+    Ok(fallback)
+}
+
+fn write_rgba_png(path: &Path, width: u32, height: u32, rgba: Vec<u8>) -> Result<(), ProjectError> {
+    let img = RgbaImage::from_raw(width, height, rgba).ok_or_else(|| {
+        ProjectError::PsdImport(format!(
+            "Extracted PSD layer buffer does not match {}x{} RGBA",
+            width, height
+        ))
+    })?;
+    img.save_with_format(path, ImageFormat::Png).map_err(|err| {
+        ProjectError::PsdImport(format!(
+            "Failed to write extracted PSD layer PNG '{}': {err}",
+            path.display()
+        ))
+    })
+}
+
+fn map_psd_blend_mode(debug_name: &str) -> BlendMode {
+    match debug_name {
+        "Multiply" => BlendMode::Multiply,
+        "Screen" => BlendMode::Screen,
+        "Overlay" => BlendMode::Overlay,
+        "Darken" => BlendMode::Darken,
+        "Lighten" => BlendMode::Lighten,
+        _ => BlendMode::Normal,
+    }
+}
+
+fn sanitize_file_segment(raw: &str) -> String {
+    let sanitized: String = raw
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .take(40)
+        .collect();
+    if sanitized.is_empty() {
+        "layer".to_string()
+    } else {
+        sanitized
     }
 }
 

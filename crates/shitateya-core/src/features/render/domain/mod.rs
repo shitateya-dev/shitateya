@@ -1,5 +1,11 @@
+pub mod color_space;
+pub mod compositor;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+pub use color_space::{linear_to_srgb, parse_hex_rgba, srgb_to_linear, LinearRgba};
+pub use compositor::{composite_scene, LinearCanvas};
 
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum RenderError {
@@ -15,6 +21,40 @@ pub enum ImageExportFormat {
     Png,
     Jpeg,
     Webp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenderBlendMode {
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+}
+
+impl RenderBlendMode {
+    pub fn from_key(key: &str) -> Result<Self, RenderError> {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "normal" => Ok(Self::Normal),
+            "multiply" => Ok(Self::Multiply),
+            "screen" => Ok(Self::Screen),
+            "overlay" => Ok(Self::Overlay),
+            "darken" => Ok(Self::Darken),
+            "lighten" => Ok(Self::Lighten),
+            other => Err(RenderError::InvalidRequest(format!(
+                "Unsupported blend mode key: {other}"
+            ))),
+        }
+    }
+}
+
+/// Pure sRGB RGBA8 pixel payload handed across the port boundary into the domain compositor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodedLayerImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba8: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43,6 +83,42 @@ impl Default for RenderAdjustment {
             sharpness: 0.0,
             vignette: 0.0,
         }
+    }
+}
+
+impl RenderAdjustment {
+    pub fn is_identity(&self) -> bool {
+        self.exposure.abs() <= 1e-6
+            && self.contrast.abs() <= 1e-6
+            && self.highlights.abs() <= 1e-6
+            && self.shadows.abs() <= 1e-6
+            && self.saturation.abs() <= 1e-6
+            && self.temperature.abs() <= 1e-6
+            && self.tint.abs() <= 1e-6
+            && self.sharpness.abs() <= 1e-6
+            && self.vignette.abs() <= 1e-6
+    }
+
+    pub fn validate(&self) -> Result<(), RenderError> {
+        let fields = [
+            ("exposure", self.exposure, -5.0, 5.0),
+            ("contrast", self.contrast, -1.0, 1.0),
+            ("highlights", self.highlights, -1.0, 1.0),
+            ("shadows", self.shadows, -1.0, 1.0),
+            ("saturation", self.saturation, -1.0, 1.0),
+            ("temperature", self.temperature, -1.0, 1.0),
+            ("tint", self.tint, -1.0, 1.0),
+            ("sharpness", self.sharpness, 0.0, 1.0),
+            ("vignette", self.vignette, -1.0, 1.0),
+        ];
+        for (name, val, min, max) in fields {
+            if !val.is_finite() || val < min || val > max {
+                return Err(RenderError::InvalidRequest(format!(
+                    "Adjustment '{name}' must be finite and within [{min}, {max}]"
+                )));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -83,12 +159,35 @@ impl RenderRequest {
                 "Render dimensions must be positive".to_string(),
             ));
         }
+        if self.width > 16_384 || self.height > 16_384 {
+            return Err(RenderError::InvalidRequest(
+                "Render dimensions exceed 16384px limit".to_string(),
+            ));
+        }
         if let Some(ref crop) = self.crop {
             if crop.width == 0 || crop.height == 0 {
                 return Err(RenderError::InvalidRequest(
                     "Crop dimensions must be positive".to_string(),
                 ));
             }
+            if crop.x.saturating_add(crop.width) > self.width
+                || crop.y.saturating_add(crop.height) > self.height
+            {
+                return Err(RenderError::InvalidRequest(
+                    "Crop bounds must stay within canvas dimensions".to_string(),
+                ));
+            }
+        }
+        self.master_adjustment.validate()?;
+        for layer in &self.layers {
+            if !layer.opacity.is_finite() || !(0.0..=1.0).contains(&layer.opacity) {
+                return Err(RenderError::InvalidRequest(format!(
+                    "Layer '{}' opacity must be between 0.0 and 1.0",
+                    layer.id
+                )));
+            }
+            RenderBlendMode::from_key(&layer.blend_mode_key)?;
+            layer.adjustment.validate()?;
         }
         Ok(())
     }

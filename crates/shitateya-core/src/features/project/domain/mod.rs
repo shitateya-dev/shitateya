@@ -235,6 +235,40 @@ impl ProjectDocument {
         self.updated_at = timestamp;
     }
 
+    pub fn validate(&self) -> Result<(), ProjectError> {
+        if self.id.trim().is_empty() {
+            return Err(ProjectError::InvalidSpec(
+                "Project id must not be empty".to_string(),
+            ));
+        }
+        if self.name.trim().is_empty() {
+            return Err(ProjectError::InvalidSpec(
+                "Project name must not be empty".to_string(),
+            ));
+        }
+        self.canvas.validate()?;
+        self.master_adjustment.validate()?;
+        if let Some(ref crop) = self.crop {
+            crop.validate_against(&self.canvas)?;
+        }
+        let mut seen_ids = std::collections::HashSet::with_capacity(self.layers.len());
+        for layer in &self.layers {
+            if layer.id.trim().is_empty() {
+                return Err(ProjectError::InvalidSpec(
+                    "Layer id must not be empty".to_string(),
+                ));
+            }
+            if !seen_ids.insert(layer.id.as_str()) {
+                return Err(ProjectError::InvalidSpec(format!(
+                    "Duplicate layer id in project document: {}",
+                    layer.id
+                )));
+            }
+            layer.validate()?;
+        }
+        Ok(())
+    }
+
     pub fn reorder_layers(&mut self, ordered_ids: &[String]) -> Result<(), ProjectError> {
         if ordered_ids.len() != self.layers.len() {
             return Err(ProjectError::InvalidSpec(

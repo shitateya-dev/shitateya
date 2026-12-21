@@ -1,6 +1,7 @@
 use crate::features::render::application::ports::ImageRendererPort;
 use crate::features::render::domain::{
-    ImageExportFormat, ImageExportResult, RenderError, RenderRequest, RenderedPreview,
+    composite_scene, DecodedLayerImage, ImageExportFormat, ImageExportResult, LinearCanvas,
+    RenderError, RenderRequest, RenderedPreview,
 };
 
 pub struct RenderFlows<'a> {
@@ -14,7 +15,23 @@ impl<'a> RenderFlows<'a> {
 
     pub fn render_preview(&self, request: &RenderRequest) -> Result<RenderedPreview, RenderError> {
         request.validate()?;
-        self.renderer.render_preview(request)
+        let canvas = self.evaluate_scene(request)?;
+        let rgba8 = canvas.to_rgba8();
+        let bytes = self.renderer.encode_image(
+            canvas.width(),
+            canvas.height(),
+            &rgba8,
+            ImageExportFormat::Png,
+        )?;
+
+        Ok(RenderedPreview {
+            project_id: request.project_id.clone(),
+            revision: request.revision,
+            width: canvas.width(),
+            height: canvas.height(),
+            mime_type: "image/png".to_string(),
+            bytes,
+        })
     }
 
     pub fn export_image(
@@ -29,6 +46,41 @@ impl<'a> RenderFlows<'a> {
                 "Export output path must not be empty".to_string(),
             ));
         }
-        self.renderer.export_image(request, output_path, format)
+
+        let canvas = self.evaluate_scene(request)?;
+        let rgba8 = canvas.to_rgba8();
+        let bytes = self
+            .renderer
+            .encode_image(canvas.width(), canvas.height(), &rgba8, format)?;
+        self.renderer.write_exported_bytes(output_path, &bytes)?;
+
+        let byte_size = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+        Ok(ImageExportResult {
+            output_path: output_path.to_string(),
+            format,
+            width: canvas.width(),
+            height: canvas.height(),
+            byte_size,
+        })
+    }
+
+    fn evaluate_scene(&self, request: &RenderRequest) -> Result<LinearCanvas, RenderError> {
+        let mut decoded_layers: Vec<Option<DecodedLayerImage>> =
+            Vec::with_capacity(request.layers.len());
+        for layer in &request.layers {
+            let decoded = if layer.visible && layer.opacity > 0.0 {
+                match layer.source_path.as_deref() {
+                    Some(path) if !path.trim().is_empty() => {
+                        self.renderer.load_layer_image(path)?
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            decoded_layers.push(decoded);
+        }
+
+        composite_scene(request, &decoded_layers)
     }
 }
