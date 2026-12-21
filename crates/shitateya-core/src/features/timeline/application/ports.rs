@@ -1,5 +1,5 @@
 use crate::features::timeline::domain::{
-    TimelineError, TimelineSequence, VideoExportOutcome, VideoExportSpec,
+    TimelineError, TimelineRenderPlan, TimelineSequence, VideoExportOutcome,
 };
 
 pub trait TimelineRepositoryPort: Send + Sync {
@@ -8,9 +8,5 @@ pub trait TimelineRepositoryPort: Send + Sync {
 }
 
 pub trait VideoExporterPort: Send + Sync {
-    fn export_video(
-        &self,
-        sequence: &TimelineSequence,
-        spec: &VideoExportSpec,
-    ) -> Result<VideoExportOutcome, TimelineError>;
+    fn export_video(&self, plan: &TimelineRenderPlan) -> Result<VideoExportOutcome, TimelineError>;
 }

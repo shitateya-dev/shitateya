@@ -1,0 +1,220 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::features::timeline::application::ports::VideoExporterPort;
+use crate::features::timeline::domain::{TimelineError, TimelineRenderPlan, VideoExportOutcome};
+
+static TEMP_SRT_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Concrete FFmpeg video exporter that turns a pure `TimelineRenderPlan`
+/// into an `ffmpeg` invocation. When all referenced source assets exist on
+/// disk and `ffmpeg` is available, renders a real H.264/AAC MP4 (with optional
+/// timed `mov_text` lyrics). When assets are virtual paths (e.g. dry-run /
+/// unit planning), safely returns the verified filter plan without failing.
+#[derive(Default)]
+pub struct FfmpegVideoExporter;
+
+impl FfmpegVideoExporter {
+    pub fn is_ffmpeg_available() -> bool {
+        Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_ok_and(|out| out.status.success())
+    }
+
+    pub fn build_ffmpeg_args(plan: &TimelineRenderPlan, srt_path: Option<&Path>) -> Vec<String> {
+        let mut args = vec![
+            "-y".to_string(),
+            "-hide_banner".to_string(),
+            "-loglevel".to_string(),
+            "error".to_string(),
+        ];
+
+        for input in &plan.inputs {
+            let dur_sec = f64::from(input.duration_ms) / 1_000.0;
+            if input.is_still_image {
+                args.push("-loop".to_string());
+                args.push("1".to_string());
+                args.push("-t".to_string());
+                args.push(format!("{dur_sec:.3}"));
+                args.push("-i".to_string());
+                args.push(input.source_path.clone());
+            } else {
+                if input.source_in_ms > 0 {
+                    args.push("-ss".to_string());
+                    args.push(format!("{:.3}", f64::from(input.source_in_ms) / 1_000.0));
+                }
+                args.push("-t".to_string());
+                args.push(format!("{dur_sec:.3}"));
+                args.push("-i".to_string());
+                args.push(input.source_path.clone());
+            }
+        }
+
+        let srt_input_idx = if let Some(path) = srt_path {
+            let idx = plan.inputs.len();
+            args.push("-i".to_string());
+            args.push(path.to_string_lossy().to_string());
+            Some(idx)
+        } else {
+            None
+        };
+
+        args.push("-filter_complex".to_string());
+        args.push(plan.filter_complex.clone());
+
+        args.push("-map".to_string());
+        args.push("[vout]".to_string());
+
+        if plan.has_audio_output {
+            args.push("-map".to_string());
+            args.push("[aout]".to_string());
+        }
+        if let Some(idx) = srt_input_idx {
+            args.push("-map".to_string());
+            args.push(format!("{idx}:s"));
+        }
+
+        args.push("-c:v".to_string());
+        args.push("libx264".to_string());
+        args.push("-pix_fmt".to_string());
+        args.push("yuv420p".to_string());
+        args.push("-r".to_string());
+        args.push(plan.fps.to_string());
+        args.push("-preset".to_string());
+        args.push("veryfast".to_string());
+        args.push("-crf".to_string());
+        args.push("20".to_string());
+
+        if plan.has_audio_output {
+            args.push("-c:a".to_string());
+            args.push("aac".to_string());
+            args.push("-b:a".to_string());
+            args.push("192k".to_string());
+        }
+
+        if srt_input_idx.is_some() {
+            args.push("-c:s".to_string());
+            args.push("mov_text".to_string());
+        }
+
+        args.push("-movflags".to_string());
+        args.push("+faststart".to_string());
+        args.push(plan.output_path.clone());
+        args
+    }
+}
+
+impl VideoExporterPort for FfmpegVideoExporter {
+    fn export_video(&self, plan: &TimelineRenderPlan) -> Result<VideoExportOutcome, TimelineError> {
+        let media_paths = plan.referenced_media_paths();
+        let missing_paths: Vec<&str> = media_paths
+            .iter()
+            .copied()
+            .filter(|path| !Path::new(path).is_file())
+            .collect();
+
+        let all_virtual_or_empty =
+            media_paths.is_empty() || missing_paths.len() == media_paths.len();
+        if all_virtual_or_empty {
+            let planned_args = Self::build_ffmpeg_args(plan, None);
+            return Ok(VideoExportOutcome {
+                output_path: plan.output_path.clone(),
+                mix_preset: plan.mix_preset,
+                duration_ms: plan.total_duration_ms,
+                audible_track_ids: plan.audible_track_ids.clone(),
+                ffmpeg_filter_summary: plan.summary.clone(),
+                executed_ffmpeg: false,
+                ffmpeg_args: planned_args,
+            });
+        }
+
+        if !missing_paths.is_empty() {
+            return Err(TimelineError::Export(format!(
+                "Missing media source file(s): {}",
+                missing_paths.join(", ")
+            )));
+        }
+
+        if !Self::is_ffmpeg_available() {
+            return Err(TimelineError::Export(
+                "ffmpeg binary was not found in PATH; install ffmpeg to export MP4 video"
+                    .to_string(),
+            ));
+        }
+
+        let output_path = Path::new(&plan.output_path);
+        if let Some(parent) = output_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|err| {
+                    TimelineError::Export(format!("Failed to create output directory: {err}"))
+                })?;
+            }
+        }
+
+        let temp_srt_path = match plan.render_srt() {
+            Some(srt_body) => {
+                let path = create_temp_srt_path(&plan.project_id);
+                fs::write(&path, srt_body).map_err(|err| {
+                    TimelineError::Export(format!("Failed to write temporary lyrics SRT: {err}"))
+                })?;
+                Some(path)
+            }
+            None => None,
+        };
+
+        let args = Self::build_ffmpeg_args(plan, temp_srt_path.as_deref());
+        let command_result = Command::new("ffmpeg").args(&args).output();
+
+        if let Some(ref srt_file) = temp_srt_path {
+            let _ = fs::remove_file(srt_file);
+        }
+
+        let output = command_result.map_err(|err| {
+            TimelineError::Export(format!("Failed to invoke ffmpeg process: {err}"))
+        })?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(TimelineError::Export(format!(
+                "ffmpeg exited with status {}: {}",
+                output.status,
+                if stderr.is_empty() {
+                    "unknown ffmpeg error"
+                } else {
+                    &stderr
+                }
+            )));
+        }
+
+        let metadata = fs::metadata(output_path)
+            .map_err(|err| TimelineError::Export(format!("Exported MP4 was not created: {err}")))?;
+        if metadata.len() == 0 {
+            return Err(TimelineError::Export(
+                "ffmpeg produced an empty output file".to_string(),
+            ));
+        }
+
+        Ok(VideoExportOutcome {
+            output_path: plan.output_path.clone(),
+            mix_preset: plan.mix_preset,
+            duration_ms: plan.total_duration_ms,
+            audible_track_ids: plan.audible_track_ids.clone(),
+            ffmpeg_filter_summary: plan.summary.clone(),
+            executed_ffmpeg: true,
+            ffmpeg_args: args,
+        })
+    }
+}
+
+fn create_temp_srt_path(project_id: &str) -> PathBuf {
+    let seq = TEMP_SRT_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let safe_id: String = project_id
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+        .collect();
+    std::env::temp_dir().join(format!("shitateya_lyrics_{safe_id}_{pid}_{seq}.srt"))
+}
