@@ -1,5 +1,6 @@
 import {
   Check,
+  Contrast,
   Copy,
   Eye,
   Grid2x2,
@@ -11,17 +12,30 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { ShapeKindDto, TextAlignDto } from "../../generated/bindings";
 import { getActiveDraftCrop, setActiveDraftCrop } from "./cropGeometry";
-import { executeAddShapeLayer, executeAddTextLayer } from "./photoLayerCommands";
+import {
+  executeAddShapeLayer,
+  executeAddTextLayer,
+  executeSetLayerTransform,
+} from "./photoLayerCommands";
 import {
   type ExtendedPhotoToolId,
   photoProActions,
+  resolveEffectiveLayerTransform,
+  resolveEffectiveProject,
   useEffectivePhotoTool,
   usePhotoProState,
 } from "./photoProStore";
+import {
+  createResetLayerTransform,
+  executeClearSelection,
+  executeInvertSelection,
+  isDefaultLayerTransform,
+  useSelectionInverted,
+} from "./photoTransformHandles";
 
 export interface PhotoOptionBarProps {
   studio: StudioStateController;
@@ -80,7 +94,23 @@ export function PhotoOptionBar({ studio }: PhotoOptionBarProps) {
   const { activeTool, selectTool } = useEffectivePhotoTool(studio);
   const [copiedHex, setCopiedHex] = useState(false);
 
-  const project = studio.project;
+  const project = useMemo(
+    () => resolveEffectiveProject(studio.project, proState),
+    [studio.project, proState],
+  );
+  const isSelectionInverted = useSelectionInverted(Boolean(proState.selection));
+  const selectedLayer = useMemo(() => {
+    if (!project || project.layers.length === 0) return null;
+    if (studio.selectedLayerId) {
+      const found = project.layers.find((layer) => layer.id === studio.selectedLayerId);
+      if (found) return found;
+    }
+    return project.layers[project.layers.length - 1] ?? null;
+  }, [project, studio.selectedLayerId]);
+  const selectedTransform = selectedLayer
+    ? resolveEffectiveLayerTransform(selectedLayer, proState)
+    : null;
+  const isTransformDefault = selectedTransform ? isDefaultLayerTransform(selectedTransform) : true;
 
   const applyRatioCrop = (ratio: number | null) => {
     if (!project) return;
@@ -274,15 +304,38 @@ export function PhotoOptionBar({ studio }: PhotoOptionBarProps) {
               <span className="text-[var(--text-muted)]">px</span>
             </label>
 
+            <button
+              type="button"
+              data-testid="invert-selection-button"
+              aria-label="選択範囲を反転"
+              aria-pressed={isSelectionInverted}
+              title="選択範囲を反転 (Cmd/Ctrl+Shift+I)"
+              onClick={() => {
+                if (!project) return;
+                void executeInvertSelection(studio, project.canvas.width, project.canvas.height);
+              }}
+              className={`flex h-[20px] items-center gap-1 rounded-[2px] border px-1.5 text-[10px] ${
+                isSelectionInverted
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <Contrast className="h-2.5 w-2.5" />
+              <span>{isSelectionInverted ? "反転中" : "選択反転"}</span>
+            </button>
+
             {proState.selection && (
               <>
                 <span className="text-[10px] text-[var(--text-secondary)] tabular-nums">
                   X:{proState.selection.x} Y:{proState.selection.y} · {proState.selection.width}×
                   {proState.selection.height}
+                  {isSelectionInverted ? " (反転)" : ""}
                 </span>
                 <button
                   type="button"
-                  onClick={() => photoProActions.clearSelection()}
+                  data-testid="clear-selection-button"
+                  title="選択解除 (Cmd/Ctrl+D / Esc)"
+                  onClick={() => void executeClearSelection(studio)}
                   className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                 >
                   <X className="h-2.5 w-2.5" />
@@ -352,6 +405,13 @@ export function PhotoOptionBar({ studio }: PhotoOptionBarProps) {
               <span className="w-8 text-right text-[var(--text-primary)]">
                 {proState.brushRadiusPx}px
               </span>
+              <span
+                data-testid="brush-size-shortcut-hint"
+                title="[ キーで縮小 / ] キーで拡大 (Shift 併用で大きく変更)"
+                className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 font-mono text-[9px] text-[var(--text-muted)]"
+              >
+                [ / ]
+              </span>
             </label>
 
             <label className="flex items-center gap-1 text-[10px] tabular-nums">
@@ -389,6 +449,35 @@ export function PhotoOptionBar({ studio }: PhotoOptionBarProps) {
                 {Math.round(proState.brushHardness * 100)}%
               </span>
             </label>
+
+            {proState.selection && project && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void executeInvertSelection(studio, project.canvas.width, project.canvas.height)
+                  }
+                  title="選択範囲を反転 (Cmd/Ctrl+Shift+I)"
+                  className={`flex h-[20px] items-center gap-0.5 rounded-[2px] border px-1.5 text-[10px] ${
+                    isSelectionInverted
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <Contrast className="h-2.5 w-2.5" />
+                  <span>{isSelectionInverted ? "選択反転中" : "選択反転"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void executeClearSelection(studio)}
+                  title="選択解除 (Cmd/Ctrl+D)"
+                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-2.5 w-2.5" />
+                  <span>解除</span>
+                </button>
+              </div>
+            )}
 
             {proState.strokes.length > 0 && (
               <div className="flex items-center gap-1">
@@ -531,12 +620,81 @@ export function PhotoOptionBar({ studio }: PhotoOptionBarProps) {
             </button>
           </div>
         ) : (
-          <div className="flex items-center gap-2">
-            <span className="truncate text-[var(--text-muted)]">
-              {project
-                ? `${project.canvas.width} × ${project.canvas.height} px · Linear f32 非破壊合成`
-                : "プロジェクト待機中"}
-            </span>
+          <div data-testid="transform-option-controls" className="flex items-center gap-2">
+            {selectedLayer && selectedTransform ? (
+              <>
+                <span className="text-[10px] text-[var(--text-secondary)] tabular-nums">
+                  X:{Math.round(selectedTransform.offsetX ?? 0)} Y:
+                  {Math.round(selectedTransform.offsetY ?? 0)} ·{" "}
+                  {Math.round((selectedTransform.scaleX ?? 1) * 100)}%×
+                  {Math.round((selectedTransform.scaleY ?? 1) * 100)}% ·{" "}
+                  {Math.round(selectedTransform.rotationDeg ?? 0)}°
+                </span>
+                <button
+                  type="button"
+                  data-testid="quick-reset-transform-button"
+                  aria-label="自由変形をリセット"
+                  disabled={selectedLayer.locked || isTransformDefault}
+                  title={
+                    selectedLayer.locked
+                      ? "ロック中のレイヤーは変形リセットできません"
+                      : "選択レイヤーの位置・拡大縮小・回転を初期化"
+                  }
+                  onClick={() =>
+                    void executeSetLayerTransform(
+                      studio,
+                      selectedLayer,
+                      createResetLayerTransform(),
+                    )
+                  }
+                  className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <RotateCcw className="h-2.5 w-2.5" />
+                  <span>変形リセット</span>
+                </button>
+                <span className="hidden text-[10px] text-[var(--text-muted)] xl:inline">
+                  Shift: 縦横比固定 / 15°回転
+                </span>
+              </>
+            ) : (
+              <span className="truncate text-[var(--text-muted)]">
+                {project
+                  ? `${project.canvas.width} × ${project.canvas.height} px · Linear f32 非破壊合成`
+                  : "プロジェクト待機中"}
+              </span>
+            )}
+            {proState.selection && project && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="invert-selection-button"
+                  aria-label="選択範囲を反転"
+                  aria-pressed={isSelectionInverted}
+                  title="選択範囲を反転 (Cmd/Ctrl+Shift+I)"
+                  onClick={() =>
+                    void executeInvertSelection(studio, project.canvas.width, project.canvas.height)
+                  }
+                  className={`flex h-[20px] items-center gap-0.5 rounded-[2px] border px-1.5 text-[10px] ${
+                    isSelectionInverted
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  }`}
+                >
+                  <Contrast className="h-2.5 w-2.5" />
+                  <span>{isSelectionInverted ? "反転中" : "選択反転"}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="clear-selection-button"
+                  title="選択解除 (Cmd/Ctrl+D)"
+                  onClick={() => void executeClearSelection(studio)}
+                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <X className="h-2.5 w-2.5" />
+                  <span>選択解除</span>
+                </button>
+              </div>
+            )}
             {proState.sampledColor && (
               <span className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0 text-[10px] text-[var(--text-secondary)] tabular-nums">
                 <span
