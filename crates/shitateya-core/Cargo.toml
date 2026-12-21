@@ -7,6 +7,9 @@ repository.workspace = true
 description = "Core non-destructive photo, timeline video, and AI bridge engine for Shitateya"
 
 [dependencies]
+ab_glyph = "0.2.33"
+ab_glyph_rasterizer = "0.1"
+fontdb = "0.24.0"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff"] }
 psd = "0.3"
 resvg = { version = "0.51.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }

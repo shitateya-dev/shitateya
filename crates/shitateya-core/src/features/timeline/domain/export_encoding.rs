@@ -1,0 +1,563 @@
+//! 書き出しの仕上げの指定（画質・書き出し速度・目標ビットレート・コマ数の扱い・音の大きさ）。
+//!
+//! 合成の内容（`TimelineRenderPlan`）とは別に、「どう符号化して投稿用の完成品にするか」を
+//! 1 回の書き出しごとに決める。作品ファイルには保存しない。
+//!
+//! - `VideoEncodingSettings`: 利用者（MCP / CLI）が渡す指定。名前の付いた画質と個別の上書きを持つ。
+//! - `ResolvedVideoEncoding`: 指定と素材のフレームレートから決めた、書き出し器が従う具体的な設定。
+//! - `AppliedVideoEncoding`: 実際に使った設定と音の測定結果。書き出し結果として利用者へ返す。
+
+use serde::{Deserialize, Serialize};
+
+use super::TimelineError;
+
+/// 目標ビットレートとして受け付ける範囲（kbps）。
+pub const MIN_VIDEO_BITRATE_KBPS: u32 = 100;
+pub const MAX_VIDEO_BITRATE_KBPS: u32 = 200_000;
+/// x264 の CRF の上限（0 が最も細かい）。
+pub const MAX_CRF: u8 = 51;
+/// 音の目標として受け付ける統合ラウドネス（LUFS）と真のピーク（dBTP）の範囲。
+pub const MIN_LOUDNESS_TARGET_LUFS: f64 = -70.0;
+pub const MAX_LOUDNESS_TARGET_LUFS: f64 = -5.0;
+pub const MIN_TRUE_PEAK_DBTP: f64 = -9.0;
+pub const MAX_TRUE_PEAK_DBTP: f64 = 0.0;
+/// SNS 向けの音の目標（主要な縦動画 SNS の再生時の正規化の目安）。
+pub const SOCIAL_LOUDNESS_LUFS: f64 = -14.0;
+pub const SOCIAL_TRUE_PEAK_DBTP: f64 = -1.0;
+/// 音をそろえるときのラウドネスレンジの目標（loudnorm の既定に合わせる）。
+pub const LOUDNESS_RANGE_TARGET_LU: f64 = 11.0;
+/// これより小さい音はほぼ無音とみなし、増幅しない（EBU R128 の絶対ゲート）。
+pub const SILENCE_GATE_LUFS: f64 = -70.0;
+/// 書き出し後の実測が目標から何 LU 以内なら「届いた」とするか。
+pub const LOUDNESS_TOLERANCE_LU: f64 = 1.0;
+/// 書き出す映像の符号化方式（SNS 各社がそのまま受け付ける H.264）。
+pub const OUTPUT_VIDEO_CODEC: &str = "h264";
+
+/// 名前の付いた画質。書き出し速度と圧縮の細かさの組を決める。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportQuality {
+    /// SNS 投稿向けの高画質（投稿先で再圧縮されても崩れにくい）。
+    #[default]
+    SocialHigh,
+    Balanced,
+    /// 急ぎの確認用。
+    Draft,
+}
+
+impl ExportQuality {
+    pub const KEYS: &'static [&'static str] = &["social_high", "balanced", "draft"];
+
+    pub fn parse_key(key: &str) -> Option<Self> {
+        match key {
+            "social_high" => Some(Self::SocialHigh),
+            "balanced" => Some(Self::Balanced),
+            "draft" => Some(Self::Draft),
+            _ => None,
+        }
+    }
+
+    fn encoder_speed(self) -> EncoderSpeed {
+        match self {
+            Self::SocialHigh => EncoderSpeed::Slow,
+            Self::Balanced => EncoderSpeed::Medium,
+            Self::Draft => EncoderSpeed::Veryfast,
+        }
+    }
+
+    fn crf(self) -> u8 {
+        match self {
+            Self::SocialHigh => 17,
+            Self::Balanced => 21,
+            Self::Draft => 26,
+        }
+    }
+}
+
+/// 書き出し速度（x264 の preset 名と同じ）。遅いほど同じ大きさで細かく残る。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EncoderSpeed {
+    Ultrafast,
+    Superfast,
+    Veryfast,
+    Faster,
+    Fast,
+    Medium,
+    Slow,
+    Slower,
+    Veryslow,
+}
+
+impl EncoderSpeed {
+    pub const KEYS: &'static [&'static str] = &[
+        "ultrafast",
+        "superfast",
+        "veryfast",
+        "faster",
+        "fast",
+        "medium",
+        "slow",
+        "slower",
+        "veryslow",
+    ];
+
+    pub fn parse_key(key: &str) -> Option<Self> {
+        match key {
+            "ultrafast" => Some(Self::Ultrafast),
+            "superfast" => Some(Self::Superfast),
+            "veryfast" => Some(Self::Veryfast),
+            "faster" => Some(Self::Faster),
+            "fast" => Some(Self::Fast),
+            "medium" => Some(Self::Medium),
+            "slow" => Some(Self::Slow),
+            "slower" => Some(Self::Slower),
+            "veryslow" => Some(Self::Veryslow),
+            _ => None,
+        }
+    }
+
+    pub fn as_key(self) -> &'static str {
+        match self {
+            Self::Ultrafast => "ultrafast",
+            Self::Superfast => "superfast",
+            Self::Veryfast => "veryfast",
+            Self::Faster => "faster",
+            Self::Fast => "fast",
+            Self::Medium => "medium",
+            Self::Slow => "slow",
+            Self::Slower => "slower",
+            Self::Veryslow => "veryslow",
+        }
+    }
+}
+
+/// 素材と作品のフレームレートが違うときの扱い。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameRateMode {
+    /// 作品の設定どおり（足りないコマは同じコマを繰り返す）。
+    #[default]
+    Project,
+    /// 素材のフレームレートで書き出す（コマを繰り返さない）。
+    MatchSource,
+    /// 素材のフレームレートで合成し、前後のコマを混ぜて作品のフレームレートにする。
+    Blend,
+}
+
+impl FrameRateMode {
+    pub const KEYS: &'static [&'static str] = &["project", "match_source", "blend"];
+
+    pub fn parse_key(key: &str) -> Option<Self> {
+        match key {
+            "project" => Some(Self::Project),
+            "match_source" => Some(Self::MatchSource),
+            "blend" => Some(Self::Blend),
+            _ => None,
+        }
+    }
+}
+
+/// 名前の付いた音の大きさの目標。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LoudnessPreset {
+    /// 作品のミックスどおり。
+    #[default]
+    Off,
+    /// SNS 向け（−14 LUFS・真のピーク −1 dBTP）。
+    Social,
+}
+
+impl LoudnessPreset {
+    pub const KEYS: &'static [&'static str] = &["off", "social"];
+
+    pub fn parse_key(key: &str) -> Option<Self> {
+        match key {
+            "off" => Some(Self::Off),
+            "social" => Some(Self::Social),
+            _ => None,
+        }
+    }
+
+    /// 名前の付いた目標。`Off` は目標なし。
+    pub fn target(self) -> Option<LoudnessTarget> {
+        match self {
+            Self::Off => None,
+            Self::Social => Some(LoudnessTarget {
+                integrated_lufs: SOCIAL_LOUDNESS_LUFS,
+                true_peak_dbtp: SOCIAL_TRUE_PEAK_DBTP,
+                loudness_range_lu: LOUDNESS_RANGE_TARGET_LU,
+            }),
+        }
+    }
+}
+
+/// 利用者が 1 回の書き出しに付ける仕上げの指定。既定は SNS 投稿向けの高画質。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct VideoEncodingSettings {
+    #[serde(default)]
+    pub quality: ExportQuality,
+    /// 画質の名前より優先する圧縮の細かさ（0〜51）。
+    #[serde(default)]
+    pub crf: Option<u8>,
+    /// 画質の名前より優先する書き出し速度。
+    #[serde(default)]
+    pub encoder_preset: Option<EncoderSpeed>,
+    /// 指定すると圧縮の細かさの代わりに使い、映像の平均がこの値を超えないように書き出す。
+    #[serde(default)]
+    pub video_bitrate_kbps: Option<u32>,
+    #[serde(default)]
+    pub frame_rate_mode: FrameRateMode,
+    #[serde(default)]
+    pub loudness: LoudnessPreset,
+    /// 指定すると `loudness` が `off` でも音をそろえる。
+    #[serde(default)]
+    pub loudness_target_lufs: Option<f64>,
+    #[serde(default)]
+    pub true_peak_dbtp: Option<f64>,
+}
+
+impl VideoEncodingSettings {
+    pub fn validate(&self) -> Result<(), TimelineError> {
+        if let Some(crf) = self.crf {
+            if crf > MAX_CRF {
+                return Err(TimelineError::InvalidSpec(format!(
+                    "crf must be an integer within 0..={MAX_CRF} (got {crf})"
+                )));
+            }
+        }
+        if let Some(kbps) = self.video_bitrate_kbps {
+            if !(MIN_VIDEO_BITRATE_KBPS..=MAX_VIDEO_BITRATE_KBPS).contains(&kbps) {
+                return Err(TimelineError::InvalidSpec(format!(
+                    "video_bitrate_kbps must be within {MIN_VIDEO_BITRATE_KBPS}..={MAX_VIDEO_BITRATE_KBPS} (got {kbps})"
+                )));
+            }
+        }
+        if let Some(lufs) = self.loudness_target_lufs {
+            if !lufs.is_finite()
+                || !(MIN_LOUDNESS_TARGET_LUFS..=MAX_LOUDNESS_TARGET_LUFS).contains(&lufs)
+            {
+                return Err(TimelineError::InvalidSpec(format!(
+                    "loudness_target_lufs must be within {MIN_LOUDNESS_TARGET_LUFS}..={MAX_LOUDNESS_TARGET_LUFS} (got {lufs})"
+                )));
+            }
+        }
+        if let Some(tp) = self.true_peak_dbtp {
+            if !tp.is_finite() || !(MIN_TRUE_PEAK_DBTP..=MAX_TRUE_PEAK_DBTP).contains(&tp) {
+                return Err(TimelineError::InvalidSpec(format!(
+                    "true_peak_dbtp must be within {MIN_TRUE_PEAK_DBTP}..={MAX_TRUE_PEAK_DBTP} (got {tp})"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// 指定と素材のフレームレートから、書き出し器が従う具体的な設定を決める。
+    ///
+    /// `requested_fps` は作品（または明示の `fps`）のフレームレート、`source_fps` は動画素材の
+    /// 平均フレームレートの最大値（動画素材がなければ `None`）。
+    pub fn resolve(&self, requested_fps: u32, source_fps: Option<f64>) -> ResolvedVideoEncoding {
+        let frame_rate = resolve_frame_rates(self.frame_rate_mode, requested_fps, source_fps);
+        let speed = self
+            .encoder_preset
+            .unwrap_or_else(|| self.quality.encoder_speed());
+        let rate_control = match self.video_bitrate_kbps {
+            Some(kbps) => VideoRateControl::AverageBitrateCap { speed, kbps },
+            None => VideoRateControl::ConstantQuality {
+                speed,
+                crf: self.crf.unwrap_or_else(|| self.quality.crf()),
+            },
+        };
+        ResolvedVideoEncoding {
+            quality: self.quality,
+            rate_control,
+            frame_rate,
+            loudness: self.loudness_target(),
+        }
+    }
+
+    /// 名前の付いた目標に、数値の指定を上書きする。数値だけを指定したときは SNS 向けを土台にする。
+    fn loudness_target(&self) -> Option<LoudnessTarget> {
+        let numeric_override = self.loudness_target_lufs.is_some() || self.true_peak_dbtp.is_some();
+        let base = match self.loudness.target() {
+            Some(target) => target,
+            None if numeric_override => LoudnessPreset::Social.target()?,
+            None => return None,
+        };
+        Some(LoudnessTarget {
+            integrated_lufs: self.loudness_target_lufs.unwrap_or(base.integrated_lufs),
+            true_peak_dbtp: self.true_peak_dbtp.unwrap_or(base.true_peak_dbtp),
+            ..base
+        })
+    }
+}
+
+/// 書き出し器が従う具体的な設定。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedVideoEncoding {
+    pub quality: ExportQuality,
+    pub rate_control: VideoRateControl,
+    pub frame_rate: FrameRatePlan,
+    pub loudness: Option<LoudnessTarget>,
+}
+
+impl ResolvedVideoEncoding {
+    /// 何も指定しない書き出し（既定の画質・作品のフレームレート・音はミックスどおり）。
+    pub fn defaults_for(fps: u32) -> Self {
+        VideoEncodingSettings::default().resolve(fps, None)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum VideoRateControl {
+    /// 画質を一定に保つ（場面の難しさに応じてビットレートが変わる）。
+    ConstantQuality { speed: EncoderSpeed, crf: u8 },
+    /// 平均ビットレートが `kbps` を超えないように抑える。
+    AverageBitrateCap { speed: EncoderSpeed, kbps: u32 },
+}
+
+impl VideoRateControl {
+    pub fn speed(&self) -> EncoderSpeed {
+        match self {
+            Self::ConstantQuality { speed, .. } | Self::AverageBitrateCap { speed, .. } => *speed,
+        }
+    }
+}
+
+/// 合成するフレームレートと、書き出すフレームレート。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FrameRatePlan {
+    pub mode: FrameRateMode,
+    /// 合成（`TimelineRenderPlan`）を組むフレームレート。
+    pub render_fps: u32,
+    /// 書き出すファイルのフレームレート。
+    pub output_fps: u32,
+    /// 合成と書き出しのフレームレートが違うとき、前後のコマを混ぜる。
+    pub blend_frames: bool,
+    pub source_fps: Option<f64>,
+    /// 指定どおりにしなかった理由など、利用者に伝える補足。
+    pub note: Option<String>,
+}
+
+fn resolve_frame_rates(
+    mode: FrameRateMode,
+    requested_fps: u32,
+    source_fps: Option<f64>,
+) -> FrameRatePlan {
+    let rounded_source = source_fps
+        .filter(|fps| fps.is_finite() && *fps > 0.0)
+        .map(|fps| (fps.round() as u32).max(1));
+    let unchanged = |note: Option<String>| FrameRatePlan {
+        mode,
+        render_fps: requested_fps,
+        output_fps: requested_fps,
+        blend_frames: false,
+        source_fps,
+        note,
+    };
+    match (mode, rounded_source) {
+        (FrameRateMode::Project, _) => unchanged(None),
+        (_, None) => unchanged(Some(format!(
+            "動画素材がない、または素材のフレームレートを調べられなかったため、作品のフレームレート {requested_fps}fps のまま書き出しました"
+        ))),
+        (FrameRateMode::MatchSource, Some(src)) => FrameRatePlan {
+            mode,
+            render_fps: src,
+            output_fps: src,
+            blend_frames: false,
+            source_fps,
+            note: (src != requested_fps).then(|| {
+                format!(
+                    "素材に合わせ、指定の {requested_fps}fps ではなく素材の {src}fps で書き出しました"
+                )
+            }),
+        },
+        (FrameRateMode::Blend, Some(src)) if src >= requested_fps => unchanged(Some(format!(
+            "素材（{src}fps）が書き出しの {requested_fps}fps 以上のため、コマを混ぜずに書き出しました"
+        ))),
+        (FrameRateMode::Blend, Some(src)) => FrameRatePlan {
+            mode,
+            render_fps: src,
+            output_fps: requested_fps,
+            blend_frames: true,
+            source_fps,
+            note: None,
+        },
+    }
+}
+
+/// 音の大きさの目標。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LoudnessTarget {
+    pub integrated_lufs: f64,
+    pub true_peak_dbtp: f64,
+    pub loudness_range_lu: f64,
+}
+
+/// そろえる前に測った完成ミックスの音の大きさ（loudnorm の 1 回目の測定値）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LoudnessMeasurement {
+    pub integrated_lufs: f64,
+    pub true_peak_dbtp: f64,
+    pub loudness_range_lu: f64,
+    pub threshold_lufs: f64,
+    pub target_offset_lu: f64,
+}
+
+impl LoudnessMeasurement {
+    /// ほぼ無音（測れない・絶対ゲート未満）なら、増幅しない。
+    pub fn is_effectively_silent(&self) -> bool {
+        !self.integrated_lufs.is_finite() || self.integrated_lufs < SILENCE_GATE_LUFS
+    }
+}
+
+/// 書き出したファイルから測った音の大きさ（ebur128）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct OutputLoudness {
+    pub integrated_lufs: f64,
+    pub true_peak_dbtp: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoudnessStatus {
+    /// 指定なし（ミックスどおり）。
+    Off,
+    Normalized,
+    /// 指定はあったが、音がない・ほぼ無音のためそろえなかった。
+    Skipped,
+}
+
+/// 音の大きさの処理の結果。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppliedLoudness {
+    pub status: LoudnessStatus,
+    pub target: Option<LoudnessTarget>,
+    pub measured_before: Option<LoudnessMeasurement>,
+    pub measured_output: Option<OutputLoudness>,
+    /// 書き出し後の実測が、統合ラウドネス ±1 LU かつ真のピーク以下に収まったか。
+    /// そろえなかったとき、または書き出し後に測れなかったときは `None`（理由は `note`）。
+    pub target_reached: Option<bool>,
+    pub note: Option<String>,
+}
+
+impl AppliedLoudness {
+    pub fn off() -> Self {
+        Self {
+            status: LoudnessStatus::Off,
+            target: None,
+            measured_before: None,
+            measured_output: None,
+            target_reached: None,
+            note: None,
+        }
+    }
+
+    pub fn skipped(
+        target: LoudnessTarget,
+        measured_before: Option<LoudnessMeasurement>,
+        note: &str,
+    ) -> Self {
+        Self {
+            status: LoudnessStatus::Skipped,
+            target: Some(target),
+            measured_before,
+            measured_output: None,
+            target_reached: None,
+            note: Some(note.to_string()),
+        }
+    }
+
+    /// 書き出したファイルの実測から、目標に届いたかを判定して結果をまとめる。
+    /// 測れなかったときは、その理由を `note` に残す。
+    pub fn normalized(
+        target: LoudnessTarget,
+        measured_before: LoudnessMeasurement,
+        output_measurement: Result<OutputLoudness, String>,
+    ) -> Self {
+        let (measured_output, unmeasured_reason) = match output_measurement {
+            Ok(out) => (Some(out), None),
+            Err(reason) => (None, Some(reason)),
+        };
+        let target_reached = measured_output.map(|out| {
+            (out.integrated_lufs - target.integrated_lufs).abs() <= LOUDNESS_TOLERANCE_LU
+                && out.true_peak_dbtp <= target.true_peak_dbtp
+        });
+        let note = match target_reached {
+            Some(false) => Some(
+                "真のピークを優先したため、統合ラウドネスが目標の ±1 LU に届きませんでした（measured_output を参照）"
+                    .to_string(),
+            ),
+            None => Some(format!(
+                "書き出したファイルの音の大きさを測れませんでした: {}",
+                unmeasured_reason.unwrap_or_default()
+            )),
+            Some(true) => None,
+        };
+        Self {
+            status: LoudnessStatus::Normalized,
+            target: Some(target),
+            measured_before: Some(measured_before),
+            measured_output,
+            target_reached,
+            note,
+        }
+    }
+}
+
+/// 書き出したファイルの色の記録（出力は常に SDR の BT.709・通常レンジ）。
+/// 書き出し器はこの値どおりに変換・記録し、同じ値を結果として返す。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppliedColor {
+    pub pix_fmt: String,
+    pub range: String,
+    pub primaries: String,
+    pub transfer: String,
+    pub matrix: String,
+}
+
+impl AppliedColor {
+    pub fn bt709_limited() -> Self {
+        Self {
+            pix_fmt: "yuv420p".to_string(),
+            range: "tv".to_string(),
+            primaries: "bt709".to_string(),
+            transfer: "bt709".to_string(),
+            matrix: "bt709".to_string(),
+        }
+    }
+}
+
+/// 実際に使った書き出しの設定。書き出し結果として利用者へ返す。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppliedVideoEncoding {
+    pub video_codec: String,
+    pub quality: ExportQuality,
+    pub encoder_preset: EncoderSpeed,
+    pub crf: Option<u8>,
+    pub video_bitrate_kbps: Option<u32>,
+    pub frame_rate: FrameRatePlan,
+    pub color: AppliedColor,
+    pub loudness: AppliedLoudness,
+}
+
+impl AppliedVideoEncoding {
+    pub fn from_resolved(encoding: &ResolvedVideoEncoding, loudness: AppliedLoudness) -> Self {
+        let (crf, video_bitrate_kbps) = match encoding.rate_control {
+            VideoRateControl::ConstantQuality { crf, .. } => (Some(crf), None),
+            VideoRateControl::AverageBitrateCap { kbps, .. } => (None, Some(kbps)),
+        };
+        Self {
+            video_codec: OUTPUT_VIDEO_CODEC.to_string(),
+            quality: encoding.quality,
+            encoder_preset: encoding.rate_control.speed(),
+            crf,
+            video_bitrate_kbps,
+            frame_rate: encoding.frame_rate.clone(),
+            color: AppliedColor::bt709_limited(),
+            loudness,
+        }
+    }
+}

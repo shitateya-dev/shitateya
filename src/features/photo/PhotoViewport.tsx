@@ -10,6 +10,8 @@ import {
   Plus,
   RotateCcw,
   RotateCw,
+  Scissors,
+  Trash2,
   Upload,
   X,
 } from "lucide-react";
@@ -44,10 +46,17 @@ import {
 } from "./photoLayerCommands";
 import { renderPhotoProToCanvas } from "./photoProRenderer";
 import {
+  type CloneStampSource,
+  type CloneStampStrokeRecord,
+  computePointsBoundingBox,
   getPhotoProState,
   photoProActions,
+  type RulerGuideAxis,
   resolveEffectiveLayerTransform,
   resolveEffectiveProject,
+  resolveProjectHslMixer,
+  resolveProjectLevels,
+  type SpotHealingPatchRecord,
   useEffectivePhotoTool,
   usePhotoProState,
   useSyncPendingLayerAttachment,
@@ -72,6 +81,7 @@ import {
   computeSelectionFromDrag,
   createSampledColor,
 } from "./selectionGeometry";
+import { flattenVectorPenPath, polygonToSvgD, vectorPenPathToSvgD } from "./vectorPathMath";
 import {
   clampSplitRatio,
   clampViewportZoom,
@@ -193,6 +203,138 @@ const TRANSFORM_HANDLES: readonly {
   },
 ];
 
+export const RULER_THICKNESS_PX = 18;
+
+const NICE_RULER_MAJOR_STEPS = [
+  5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000, 10000,
+] as const;
+
+export interface RulerTickMark {
+  docPx: number;
+  screenPx: number;
+  major: boolean;
+  label?: string;
+}
+
+export interface RulerMetricsInput {
+  rulerLengthPx: number;
+  originInRulerPx: number;
+  scalePxPerDoc: number;
+}
+
+export function computeRulerOriginPx(
+  containerLengthPx: number,
+  stageDisplayLengthPx: number,
+  panOffsetPx: number,
+  rulerThicknessPx = RULER_THICKNESS_PX,
+): number {
+  return (containerLengthPx - stageDisplayLengthPx) / 2 + panOffsetPx - rulerThicknessPx;
+}
+
+export function computeRulerTicks(input: RulerMetricsInput): RulerTickMark[] {
+  const { rulerLengthPx, originInRulerPx, scalePxPerDoc } = input;
+  if (
+    !Number.isFinite(rulerLengthPx) ||
+    !Number.isFinite(originInRulerPx) ||
+    !Number.isFinite(scalePxPerDoc) ||
+    rulerLengthPx <= 0 ||
+    scalePxPerDoc <= 0
+  ) {
+    return [];
+  }
+
+  let majorStep: number = NICE_RULER_MAJOR_STEPS[NICE_RULER_MAJOR_STEPS.length - 1];
+  for (const candidate of NICE_RULER_MAJOR_STEPS) {
+    if (candidate * scalePxPerDoc >= 64) {
+      majorStep = candidate;
+      break;
+    }
+  }
+
+  let subdivisions = majorStep % 4 === 0 && majorStep < 100 ? 4 : 5;
+  while (subdivisions > 1 && (majorStep / subdivisions) * scalePxPerDoc < 8) {
+    subdivisions = subdivisions === 5 ? 2 : 1;
+  }
+  const minorStep = majorStep / subdivisions;
+
+  const minDoc = (0 - originInRulerPx) / scalePxPerDoc;
+  const maxDoc = (rulerLengthPx - originInRulerPx) / scalePxPerDoc;
+  const startIndex = Math.floor(minDoc / minorStep);
+  const endIndex = Math.ceil(maxDoc / minorStep);
+  const ticks: RulerTickMark[] = [];
+  const maxCount = 500;
+
+  for (let idx = startIndex; idx <= endIndex && ticks.length < maxCount; idx += 1) {
+    const docPx = idx * minorStep;
+    const screenPx = originInRulerPx + docPx * scalePxPerDoc;
+    if (screenPx < -2 || screenPx > rulerLengthPx + 2) continue;
+    const roundedDoc = Math.round(docPx);
+    const major = ((idx % subdivisions) + subdivisions) % subdivisions === 0;
+    ticks.push({
+      docPx: roundedDoc,
+      screenPx,
+      major,
+      ...(major ? { label: String(roundedDoc) } : {}),
+    });
+  }
+
+  return ticks;
+}
+
+export function clientCoordToGuideDocPx(
+  clientCoord: number,
+  stageStartClient: number,
+  stageDisplayLength: number,
+  docLength: number,
+): number {
+  const safeDisplay = Math.max(1, stageDisplayLength);
+  const ratio = (clientCoord - stageStartClient) / safeDisplay;
+  return Math.round(ratio * docLength);
+}
+
+export function isPointerOverRulerTrack(
+  clientCoord: number,
+  containerStartClient: number,
+  rulerThicknessPx = RULER_THICKNESS_PX,
+): boolean {
+  return clientCoord <= containerStartClient + rulerThicknessPx;
+}
+
+export function isPointNearPathOrigin(
+  point: Point2D,
+  origin: Point2D,
+  effectiveScale: number,
+  snapScreenPx = 12,
+): boolean {
+  const thresholdDocPx = Math.max(8, snapScreenPx / Math.max(0.1, effectiveScale));
+  return Math.hypot(point.x - origin.x, point.y - origin.y) <= thresholdDocPx;
+}
+
+export function computeFloatingPathBarPosition(
+  bounds: { x: number; y: number; width: number; height: number },
+  canvasWidth: number,
+  canvasHeight: number,
+): { leftPct: number; topPct: number; placement: "below" | "above" } {
+  const safeW = Math.max(1, canvasWidth);
+  const safeH = Math.max(1, canvasHeight);
+  const centerXRatio = (bounds.x + bounds.width / 2) / safeW;
+  const bottomRatio = (bounds.y + bounds.height) / safeH;
+  const topRatio = bounds.y / safeH;
+  const leftPct = Math.max(12, Math.min(88, centerXRatio * 100));
+  if (bottomRatio <= 0.84) {
+    return {
+      leftPct,
+      topPct: Math.max(10, Math.min(92, bottomRatio * 100 + 2)),
+      placement: "below",
+    };
+  }
+  return {
+    leftPct,
+    topPct: Math.max(8, Math.min(88, topRatio * 100 - 2)),
+    placement: "above",
+  };
+}
+
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
@@ -227,11 +369,25 @@ export function PhotoViewport({
   const [containerSize, setContainerSize] = useState({ width: 960, height: 600 });
   const [draftCrop, setDraftCrop] = useState<CropBox | null>(null);
   const [activeStroke, setActiveStroke] = useState<BrushStrokeRecord | null>(null);
+  const [activeHealingPatch, setActiveHealingPatch] = useState<SpotHealingPatchRecord | null>(null);
+  const [activeCloneStroke, setActiveCloneStroke] = useState<CloneStampStrokeRecord | null>(null);
+  const [activeCloneSourcePreview, setActiveCloneSourcePreview] = useState<CloneStampSource | null>(
+    null,
+  );
+  const [cloneHintHud, setCloneHintHud] = useState<string | null>(null);
+  const cloneHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [draggingGuide, setDraggingGuide] = useState<{
+    id: string | null;
+    axis: RulerGuideAxis;
+    positionPx: number;
+    overRuler: boolean;
+  } | null>(null);
   const [tauriPreviewImage, setTauriPreviewImage] = useState<HTMLImageElement | null>(null);
   const [draftTransform, setDraftTransform] = useState<LayerTransformDto | null>(null);
   const [activeSmartGuides, setActiveSmartGuides] = useState<SmartGuideLine[]>([]);
   const [transformHudText, setTransformHudText] = useState<string | null>(null);
   const [brushCursorPos, setBrushCursorPos] = useState<Point2D | null>(null);
+  const [pathCursorDoc, setPathCursorDoc] = useState<Point2D | null>(null);
   const [brushRadiusHudPx, setBrushRadiusHudPx] = useState<number | null>(null);
   const brushHudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -272,6 +428,14 @@ export function PhotoViewport({
 
   const canvasWidth = project?.canvas.width ?? 1920;
   const canvasHeight = project?.canvas.height ?? 1080;
+  const activeLevels = useMemo(
+    () => resolveProjectLevels(proState, projectId),
+    [proState, projectId],
+  );
+  const activeHslMixer = useMemo(
+    () => resolveProjectHslMixer(proState, projectId),
+    [proState, projectId],
+  );
 
   const applyViewportZoom = useCallback(
     (nextZoom: number, nextPan?: Point2D) => {
@@ -481,12 +645,81 @@ export function PhotoViewport({
     };
   }, [studio, canvasWidth, canvasHeight]);
 
-  // Clear floating brush cursor when leaving brush/mask tool
+  // Clear floating brush cursor / path preview cursor when leaving relevant tools
   useEffect(() => {
-    if (activeTool !== "brush" && activeTool !== "mask") {
+    if (
+      activeTool !== "brush" &&
+      activeTool !== "mask" &&
+      activeTool !== "healing" &&
+      activeTool !== "clone"
+    ) {
       setBrushCursorPos(null);
     }
+    if (activeTool !== "pen" && activeTool !== "polygonal_lasso") {
+      setPathCursorDoc(null);
+    }
   }, [activeTool]);
+
+  // Enter / Escape / Backspace shortcuts for Pen & Lasso interactive drawing
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const isVectorOrLassoTool =
+      activeTool === "pen" || activeTool === "lasso" || activeTool === "polygonal_lasso";
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (studio.workspace !== "photo") return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isEditableElement(e.target)) return;
+      const current = getPhotoProState();
+
+      if (e.key === "Escape") {
+        if (current.draftPenPath || current.draftLasso) {
+          e.preventDefault();
+          photoProActions.cancelDraftPath();
+          return;
+        }
+        if (isVectorOrLassoTool && (current.committedPenPath || current.committedLasso)) {
+          e.preventDefault();
+          photoProActions.clearVectorPaths();
+          return;
+        }
+        return;
+      }
+
+      if (!isVectorOrLassoTool) return;
+
+      if (e.key === "Enter") {
+        if (current.draftPenPath) {
+          e.preventDefault();
+          photoProActions.commitPenPath();
+        } else if (current.draftLasso?.mode === "polygonal") {
+          e.preventDefault();
+          photoProActions.commitPolygonalLasso();
+        } else if (current.committedPenPath || current.committedLasso) {
+          e.preventDefault();
+          photoProActions.convertCommittedPathToSelectionMask(canvasWidth, canvasHeight);
+        }
+      } else if (e.key === "Backspace" || e.key === "Delete") {
+        if (activeTool === "pen" && current.draftPenPath) {
+          e.preventDefault();
+          photoProActions.removeLastPenAnchor();
+        } else if (activeTool === "polygonal_lasso" && current.draftLasso?.mode === "polygonal") {
+          e.preventDefault();
+          photoProActions.removeLastLassoVertex();
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeTool, canvasWidth, canvasHeight, studio.workspace]);
+
+  useEffect(() => {
+    return () => {
+      if (cloneHintTimerRef.current) {
+        clearTimeout(cloneHintTimerRef.current);
+      }
+    };
+  }, []);
 
   // Enter to confirm / Escape to cancel while Crop tool is active
   useEffect(() => {
@@ -555,8 +788,14 @@ export function PhotoViewport({
     const hist = renderPhotoProToCanvas(canvas, project, studio.loadedImages, {
       bypassAdjustment: false,
       toneCurve: proState.toneCurve,
+      levels: activeLevels,
+      hslMixer: activeHslMixer,
       strokes: proState.strokes,
       activeStroke,
+      healingPatches: proState.healingPatches,
+      activeHealingPatch,
+      cloneStrokes: proState.cloneStrokes,
+      activeCloneStroke,
       isTauriMode: isTauri,
       tauriPreviewImage: isTauri ? tauriPreviewImage : null,
     });
@@ -573,7 +812,11 @@ export function PhotoViewport({
       renderPhotoProToCanvas(beforeCanvas, project, studio.loadedImages, {
         bypassAdjustment: true,
         toneCurve: proState.toneCurve,
+        levels: null,
+        hslMixer: null,
         strokes: [],
+        healingPatches: [],
+        cloneStrokes: [],
         isTauriMode: isTauri,
         tauriPreviewImage: isTauri ? tauriPreviewImage : null,
       });
@@ -587,8 +830,14 @@ export function PhotoViewport({
     tauriPreviewImage,
     setHistogram,
     proState.toneCurve,
+    activeLevels,
+    activeHslMixer,
     proState.strokes,
     activeStroke,
+    proState.healingPatches,
+    activeHealingPatch,
+    proState.cloneStrokes,
+    activeCloneStroke,
   ]);
 
   // Fetch real 256-bin Rust RGB histogram once per (projectId, revision) in Tauri desktop app
@@ -761,6 +1010,138 @@ export function PhotoViewport({
     window.addEventListener("mouseup", onUp);
   };
 
+  const beginPenAnchorInteraction = (startClientX: number, startClientY: number) => {
+    const startPt = clientToDocumentPoint(startClientX, startClientY);
+    if (!startPt) return;
+
+    const currentDraft = getPhotoProState().draftPenPath;
+    if (currentDraft && currentDraft.anchors.length >= 2) {
+      const first = currentDraft.anchors[0];
+      const closable =
+        currentDraft.anchors.length >= 3 ||
+        currentDraft.anchors.some(
+          (anchor) => anchor.inHandle !== null || anchor.outHandle !== null,
+        );
+      if (closable && isPointNearPathOrigin(startPt, first, effectiveScale)) {
+        photoProActions.commitPenPath();
+        return;
+      }
+    }
+
+    const addedAnchor = photoProActions.addPenAnchor(startPt.x, startPt.y);
+    let draggingHandle = false;
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      const currPt = clientToDocumentPoint(ev.clientX, ev.clientY);
+      if (!currPt) return;
+      if (!draggingHandle && Math.hypot(currPt.x - startPt.x, currPt.y - startPt.y) < 3) {
+        return;
+      }
+      draggingHandle = true;
+      photoProActions.dragPenAnchorHandle(addedAnchor.id, currPt.x, currPt.y, {
+        symmetric: !ev.altKey,
+      });
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const beginPenAnchorMoveDrag = (
+    e: MouseEvent,
+    anchorId: string,
+    isOriginOfOpenDraft: boolean,
+  ) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const currentDraft = getPhotoProState().draftPenPath;
+    if (isOriginOfOpenDraft && currentDraft) {
+      const closable =
+        currentDraft.anchors.length >= 3 ||
+        currentDraft.anchors.some(
+          (anchor) => anchor.inHandle !== null || anchor.outHandle !== null,
+        );
+      if (closable) {
+        photoProActions.commitPenPath();
+        return;
+      }
+    }
+    let lastPt = clientToDocumentPoint(e.clientX, e.clientY);
+    if (!lastPt) return;
+    const onMove = (ev: globalThis.MouseEvent) => {
+      const currPt = clientToDocumentPoint(ev.clientX, ev.clientY);
+      if (!currPt || !lastPt) return;
+      const dx = currPt.x - lastPt.x;
+      const dy = currPt.y - lastPt.y;
+      if (dx === 0 && dy === 0) return;
+      photoProActions.movePenAnchor(anchorId, dx, dy);
+      lastPt = currPt;
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const beginPenHandleDrag = (e: MouseEvent, anchorId: string, handleKind: "in" | "out") => {
+    e.stopPropagation();
+    e.preventDefault();
+    const onMove = (ev: globalThis.MouseEvent) => {
+      const currPt = clientToDocumentPoint(ev.clientX, ev.clientY);
+      if (!currPt) return;
+      photoProActions.updatePenAnchorHandles(
+        anchorId,
+        handleKind === "in" ? { inHandle: currPt } : { outHandle: currPt },
+      );
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const beginFreehandLassoDrag = (startClientX: number, startClientY: number) => {
+    const startPt = clientToDocumentPoint(startClientX, startClientY);
+    if (!startPt) return;
+    photoProActions.startFreehandLasso(startPt);
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      const currPt = clientToDocumentPoint(ev.clientX, ev.clientY);
+      if (!currPt) return;
+      photoProActions.appendLassoPoint(currPt);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      photoProActions.commitFreehandLasso();
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const handlePolygonalLassoClick = (startClientX: number, startClientY: number) => {
+    const pt = clientToDocumentPoint(startClientX, startClientY);
+    if (!pt) return;
+    const currentLasso = getPhotoProState().draftLasso;
+    if (
+      currentLasso &&
+      currentLasso.mode === "polygonal" &&
+      currentLasso.points.length >= 3 &&
+      isPointNearPathOrigin(pt, currentLasso.points[0], effectiveScale)
+    ) {
+      photoProActions.commitPolygonalLasso();
+      return;
+    }
+    photoProActions.addPolygonalLassoVertex(pt);
+  };
+
   const beginBrushOrMaskDrag = (
     startClientX: number,
     startClientY: number,
@@ -800,6 +1181,172 @@ export function PhotoViewport({
       setActiveStroke(null);
       photoProActions.appendBrushStroke(latestStroke);
     };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const showTemporaryCloneHint = (message: string) => {
+    setCloneHintHud(message);
+    if (cloneHintTimerRef.current) {
+      clearTimeout(cloneHintTimerRef.current);
+    }
+    cloneHintTimerRef.current = setTimeout(() => {
+      setCloneHintHud(null);
+    }, 1800);
+  };
+
+  const beginHealingDrag = (startClientX: number, startClientY: number) => {
+    const startPt = clientToDocumentPoint(startClientX, startClientY);
+    if (!startPt) return;
+    const currentState = getPhotoProState();
+    const patch: SpotHealingPatchRecord = {
+      id: `heal_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      points: [startPt],
+      radiusPx: currentState.brushRadiusPx,
+      opacity: currentState.brushOpacity,
+      hardness: currentState.brushHardness,
+      clipSelection: currentState.selection ? { ...currentState.selection } : null,
+    };
+    let latestPatch = patch;
+    setActiveHealingPatch(patch);
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      const pt = clientToDocumentPoint(ev.clientX, ev.clientY);
+      if (!pt) return;
+      const last = latestPatch.points[latestPatch.points.length - 1];
+      if (last && Math.hypot(pt.x - last.x, pt.y - last.y) < 2) return;
+      latestPatch = {
+        ...latestPatch,
+        points: [...latestPatch.points, pt],
+      };
+      setActiveHealingPatch(latestPatch);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      setActiveHealingPatch(null);
+      photoProActions.appendHealingPatch(latestPatch);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const beginCloneStampDrag = (
+    startClientX: number,
+    startClientY: number,
+    source: CloneStampSource,
+  ) => {
+    const startPt = clientToDocumentPoint(startClientX, startClientY);
+    if (!startPt) return;
+    const currentState = getPhotoProState();
+    const stroke: CloneStampStrokeRecord = {
+      id: `clone_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      sourceOrigin: { x: source.x, y: source.y },
+      destOrigin: { x: startPt.x, y: startPt.y },
+      points: [startPt],
+      radiusPx: currentState.brushRadiusPx,
+      opacity: currentState.brushOpacity,
+      hardness: currentState.brushHardness,
+      clipSelection: currentState.selection ? { ...currentState.selection } : null,
+    };
+    let latestStroke = stroke;
+    setActiveCloneStroke(stroke);
+    setActiveCloneSourcePreview({ x: source.x, y: source.y });
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      const pt = clientToDocumentPoint(ev.clientX, ev.clientY);
+      if (!pt) return;
+      setActiveCloneSourcePreview({
+        x: Math.round(source.x + (pt.x - startPt.x)),
+        y: Math.round(source.y + (pt.y - startPt.y)),
+      });
+      const last = latestStroke.points[latestStroke.points.length - 1];
+      if (last && Math.hypot(pt.x - last.x, pt.y - last.y) < 2) return;
+      latestStroke = {
+        ...latestStroke,
+        points: [...latestStroke.points, pt],
+      };
+      setActiveCloneStroke(latestStroke);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      setActiveCloneStroke(null);
+      setActiveCloneSourcePreview(null);
+      photoProActions.appendCloneStroke(latestStroke);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const beginRulerGuideDrag = (
+    e: MouseEvent,
+    axis: RulerGuideAxis,
+    existingGuideId: string | null,
+  ) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const containerEl = containerRef.current;
+    if (!containerEl) return;
+
+    const computeGuideSample = (clientX: number, clientY: number) => {
+      const containerRect = containerEl.getBoundingClientRect();
+      const stageEl = stageRef.current;
+      const stageRect = stageEl?.getBoundingClientRect();
+      const stageLeft =
+        stageRect?.left ?? containerRect.left + (containerSize.width - displayW) / 2 + panOffset.x;
+      const stageTop =
+        stageRect?.top ?? containerRect.top + (containerSize.height - displayH) / 2 + panOffset.y;
+      const stageW = stageRect?.width ?? displayW;
+      const stageH = stageRect?.height ?? displayH;
+
+      const overRuler =
+        axis === "h"
+          ? isPointerOverRulerTrack(clientY, containerRect.top)
+          : isPointerOverRulerTrack(clientX, containerRect.left);
+      const positionPx =
+        axis === "h"
+          ? clientCoordToGuideDocPx(clientY, stageTop, stageH, project.canvas.height)
+          : clientCoordToGuideDocPx(clientX, stageLeft, stageW, project.canvas.width);
+      return { positionPx, overRuler };
+    };
+
+    let latest = computeGuideSample(e.clientX, e.clientY);
+    setDraggingGuide({
+      id: existingGuideId,
+      axis,
+      positionPx: latest.positionPx,
+      overRuler: latest.overRuler,
+    });
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      latest = computeGuideSample(ev.clientX, ev.clientY);
+      setDraggingGuide({
+        id: existingGuideId,
+        axis,
+        positionPx: latest.positionPx,
+        overRuler: latest.overRuler,
+      });
+      if (existingGuideId) {
+        photoProActions.moveGuide(existingGuideId, latest.positionPx);
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      setDraggingGuide(null);
+      if (existingGuideId) {
+        if (latest.overRuler) {
+          photoProActions.removeGuide(existingGuideId);
+        } else {
+          photoProActions.moveGuide(existingGuideId, latest.positionPx);
+        }
+      } else if (!latest.overRuler) {
+        photoProActions.addGuide(axis, latest.positionPx);
+      }
+    };
+
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
   };
@@ -1158,9 +1705,52 @@ export function PhotoViewport({
       return;
     }
 
+    if (activeTool === "pen") {
+      e.preventDefault();
+      beginPenAnchorInteraction(e.clientX, e.clientY);
+      return;
+    }
+
+    if (activeTool === "lasso") {
+      e.preventDefault();
+      beginFreehandLassoDrag(e.clientX, e.clientY);
+      return;
+    }
+
+    if (activeTool === "polygonal_lasso") {
+      e.preventDefault();
+      handlePolygonalLassoClick(e.clientX, e.clientY);
+      return;
+    }
+
     if (activeTool === "brush" || activeTool === "mask") {
       e.preventDefault();
       beginBrushOrMaskDrag(e.clientX, e.clientY, activeTool);
+      return;
+    }
+
+    if (activeTool === "healing") {
+      e.preventDefault();
+      beginHealingDrag(e.clientX, e.clientY);
+      return;
+    }
+
+    if (activeTool === "clone") {
+      e.preventDefault();
+      if (e.altKey) {
+        const docPt = clientToDocumentPoint(e.clientX, e.clientY);
+        if (docPt) {
+          photoProActions.setCloneSource(docPt);
+          showTemporaryCloneHint(`コピー元を設定: X:${docPt.x} Y:${docPt.y}`);
+        }
+        return;
+      }
+      const source = getPhotoProState().cloneSource;
+      if (!source) {
+        showTemporaryCloneHint("Alt+クリックで参照元を設定してください");
+        return;
+      }
+      beginCloneStampDrag(e.clientX, e.clientY, source);
       return;
     }
 
@@ -1208,11 +1798,23 @@ export function PhotoViewport({
   };
 
   const handleDoubleClick = (e: MouseEvent<HTMLDivElement>) => {
+    if (activeTool === "polygonal_lasso") {
+      const currentDraft = getPhotoProState().draftLasso;
+      if (currentDraft && currentDraft.mode === "polygonal" && currentDraft.points.length >= 3) {
+        e.preventDefault();
+        photoProActions.commitPolygonalLasso();
+      }
+      return;
+    }
     if (
       activeTool === "crop" ||
       activeTool === "brush" ||
       activeTool === "mask" ||
+      activeTool === "healing" ||
+      activeTool === "clone" ||
       activeTool === "marquee" ||
+      activeTool === "pen" ||
+      activeTool === "lasso" ||
       activeTool === "eyedropper"
     ) {
       return;
@@ -1225,7 +1827,12 @@ export function PhotoViewport({
   const handleMouseMove = (e: MouseEvent<HTMLDivElement>) => {
     if (isPanning || !hasLayers) return;
 
-    if (activeTool === "brush" || activeTool === "mask") {
+    if (
+      activeTool === "brush" ||
+      activeTool === "mask" ||
+      activeTool === "healing" ||
+      activeTool === "clone"
+    ) {
       const stageEl = stageRef.current;
       if (stageEl) {
         const stageRect = stageEl.getBoundingClientRect();
@@ -1243,6 +1850,10 @@ export function PhotoViewport({
           setBrushCursorPos(null);
         }
       }
+    }
+
+    if (activeTool === "pen" || activeTool === "polygonal_lasso") {
+      setPathCursorDoc(clientToDocumentPoint(e.clientX, e.clientY));
     }
 
     const canvas = canvasRef.current;
@@ -1375,19 +1986,27 @@ export function PhotoViewport({
     e.target.value = "";
   };
 
+  const isBrushLikeTool =
+    activeTool === "brush" ||
+    activeTool === "mask" ||
+    activeTool === "healing" ||
+    activeTool === "clone";
+
   const cursorStyle = isPanning
     ? "cursor-grabbing"
     : activeTool === "hand" || isSpacePanning
       ? "cursor-grab"
       : activeTool === "zoom"
         ? "cursor-zoom-in"
-        : (activeTool === "brush" || activeTool === "mask") && brushCursorPos
+        : isBrushLikeTool && brushCursorPos
           ? "cursor-none"
           : activeTool === "crop" ||
               activeTool === "marquee" ||
+              activeTool === "pen" ||
+              activeTool === "lasso" ||
+              activeTool === "polygonal_lasso" ||
               activeTool === "eyedropper" ||
-              activeTool === "brush" ||
-              activeTool === "mask" ||
+              isBrushLikeTool ||
               activeTool === "shape"
             ? "cursor-crosshair"
             : activeTool === "text"
@@ -1398,7 +2017,117 @@ export function PhotoViewport({
     (preset) => Math.abs(preset - effectiveZoom) < 0.005,
   );
 
+  const stageLeftInContainer = (containerSize.width - displayW) / 2 + panOffset.x;
+  const stageTopInContainer = (containerSize.height - displayH) / 2 + panOffset.y;
+  const pxPerDocX = displayW / Math.max(1, project.canvas.width);
+  const pxPerDocY = displayH / Math.max(1, project.canvas.height);
+  const horizontalRulerLengthPx = Math.max(1, containerSize.width - RULER_THICKNESS_PX);
+  const verticalRulerLengthPx = Math.max(1, containerSize.height - RULER_THICKNESS_PX);
+  const horizontalRulerOriginPx = computeRulerOriginPx(
+    containerSize.width,
+    displayW,
+    panOffset.x,
+    RULER_THICKNESS_PX,
+  );
+  const verticalRulerOriginPx = computeRulerOriginPx(
+    containerSize.height,
+    displayH,
+    panOffset.y,
+    RULER_THICKNESS_PX,
+  );
+  const horizontalRulerTicks = computeRulerTicks({
+    rulerLengthPx: horizontalRulerLengthPx,
+    originInRulerPx: horizontalRulerOriginPx,
+    scalePxPerDoc: pxPerDocX,
+  });
+  const verticalRulerTicks = computeRulerTicks({
+    rulerLengthPx: verticalRulerLengthPx,
+    originInRulerPx: verticalRulerOriginPx,
+    scalePxPerDoc: pxPerDocY,
+  });
+  const displayedCloneSource = activeCloneSourcePreview ?? proState.cloneSource;
+
   const selection = proState.selection;
+  const pathSelectionMask = proState.pathSelectionMask;
+  const activePenPath = proState.draftPenPath ?? proState.committedPenPath;
+  const activeDraftLasso = proState.draftLasso;
+  const activeCommittedLasso = proState.committedLasso;
+  const isVectorOrLassoTool =
+    activeTool === "pen" || activeTool === "lasso" || activeTool === "polygonal_lasso";
+  const pathStrokeWidth = Math.max(1.5, project.canvas.width / 540);
+  const anchorRadiusDoc = Math.max(3.5, project.canvas.width / 260);
+
+  const committedPathBarInfo = (() => {
+    if (proState.committedPenPath?.closed) {
+      const pts = flattenVectorPenPath(proState.committedPenPath, 0.5);
+      const bounds = computePointsBoundingBox(pts, project.canvas.width, project.canvas.height);
+      if (!bounds) return null;
+      return {
+        sourceLabel: `ベクターパス (${proState.committedPenPath.anchors.length}点)`,
+        position: computeFloatingPathBarPosition(
+          bounds,
+          project.canvas.width,
+          project.canvas.height,
+        ),
+      };
+    }
+    if (proState.committedLasso?.closed) {
+      const bounds = computePointsBoundingBox(
+        proState.committedLasso.points,
+        project.canvas.width,
+        project.canvas.height,
+      );
+      if (!bounds) return null;
+      const modeLabel =
+        proState.committedLasso.mode === "freehand" ? "自由なげなわ" : "多角形なげなわ";
+      return {
+        sourceLabel: `${modeLabel} (${proState.committedLasso.points.length}点)`,
+        position: computeFloatingPathBarPosition(
+          bounds,
+          project.canvas.width,
+          project.canvas.height,
+        ),
+      };
+    }
+    return null;
+  })();
+
+  const penRubberBandD = (() => {
+    if (
+      activeTool !== "pen" ||
+      !proState.draftPenPath ||
+      proState.draftPenPath.anchors.length === 0 ||
+      !pathCursorDoc
+    ) {
+      return null;
+    }
+    const last = proState.draftPenPath.anchors[proState.draftPenPath.anchors.length - 1];
+    if (last.outHandle) {
+      return `M ${last.x} ${last.y} C ${last.outHandle.x} ${last.outHandle.y} ${pathCursorDoc.x} ${pathCursorDoc.y} ${pathCursorDoc.x} ${pathCursorDoc.y}`;
+    }
+    return `M ${last.x} ${last.y} L ${pathCursorDoc.x} ${pathCursorDoc.y}`;
+  })();
+
+  const penOriginHoverClose = Boolean(
+    activeTool === "pen" &&
+      proState.draftPenPath &&
+      pathCursorDoc &&
+      (proState.draftPenPath.anchors.length >= 3 ||
+        (proState.draftPenPath.anchors.length === 2 &&
+          proState.draftPenPath.anchors.some(
+            (anchor) => anchor.inHandle !== null || anchor.outHandle !== null,
+          ))) &&
+      isPointNearPathOrigin(pathCursorDoc, proState.draftPenPath.anchors[0], effectiveScale),
+  );
+
+  const lassoOriginHoverClose = Boolean(
+    activeTool === "polygonal_lasso" &&
+      proState.draftLasso?.mode === "polygonal" &&
+      proState.draftLasso.points.length >= 3 &&
+      pathCursorDoc &&
+      isPointNearPathOrigin(pathCursorDoc, proState.draftLasso.points[0], effectiveScale),
+  );
+
   const brushCursorDiameterPx = computeBrushCursorDiameterPx(
     proState.brushRadiusPx,
     displayW,
@@ -1431,7 +2160,10 @@ export function PhotoViewport({
       aria-label="Photo 編集ビューポート"
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
-      onMouseLeave={() => setBrushCursorPos(null)}
+      onMouseLeave={() => {
+        setBrushCursorPos(null);
+        setPathCursorDoc(null);
+      }}
       onDoubleClick={handleDoubleClick}
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
@@ -1455,23 +2187,242 @@ export function PhotoViewport({
         onChange={handlePsdFilePicked}
       />
 
-      {/* Top & Left 18px Pixel Rulers */}
+      {/* Top & Left 18px Zoom/Pan-Synced Pixel Rulers (drag out to create guides) */}
       {studio.showRulers && (
         <>
-          <div className="pointer-events-none absolute left-[18px] right-0 top-0 z-10 flex h-[18px] items-end justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 text-[9px] text-[var(--text-muted)] tabular-nums">
-            <span>0</span>
-            <span>{Math.round(project.canvas.width * 0.25)}</span>
-            <span>{Math.round(project.canvas.width * 0.5)}</span>
-            <span>{Math.round(project.canvas.width * 0.75)}</span>
-            <span>{project.canvas.width}px</span>
+          <button
+            type="button"
+            data-testid="photo-ruler-horizontal"
+            data-viewport-control="true"
+            data-ruler-scale={pxPerDocX.toFixed(4)}
+            data-ruler-origin={horizontalRulerOriginPx.toFixed(1)}
+            aria-label="水平ルーラー（下へドラッグして水平ガイド線を追加）"
+            title="下へドラッグして水平ガイド線を追加"
+            onMouseDown={(e) => beginRulerGuideDrag(e, "h", null)}
+            className="absolute left-[18px] right-0 top-0 z-20 block h-[18px] cursor-ns-resize select-none overflow-hidden border-0 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] p-0 text-left"
+          >
+            <svg
+              aria-hidden="true"
+              width={horizontalRulerLengthPx}
+              height={RULER_THICKNESS_PX}
+              className="block h-full w-full"
+            >
+              {horizontalRulerTicks.map((tick) => {
+                const x = Number(tick.screenPx.toFixed(1));
+                const tickTop = tick.major ? 2 : 11;
+                return (
+                  <g key={`h-tick-${tick.docPx}`}>
+                    <line
+                      x1={x}
+                      y1={tickTop}
+                      x2={x}
+                      y2={RULER_THICKNESS_PX}
+                      stroke="currentColor"
+                      strokeOpacity={tick.major ? 0.55 : 0.3}
+                      strokeWidth={1}
+                    />
+                    {tick.major && tick.label !== undefined && (
+                      <text
+                        x={x + 2.5}
+                        y={9.5}
+                        fill="currentColor"
+                        fontSize={8.5}
+                        className="fill-[var(--text-muted)] tabular-nums"
+                      >
+                        {tick.label}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+            </svg>
+          </button>
+          <button
+            type="button"
+            data-testid="photo-ruler-vertical"
+            data-viewport-control="true"
+            data-ruler-scale={pxPerDocY.toFixed(4)}
+            data-ruler-origin={verticalRulerOriginPx.toFixed(1)}
+            aria-label="垂直ルーラー（右へドラッグして垂直ガイド線を追加）"
+            title="右へドラッグして垂直ガイド線を追加"
+            onMouseDown={(e) => beginRulerGuideDrag(e, "v", null)}
+            className="absolute bottom-0 left-0 top-[18px] z-20 block w-[18px] cursor-ew-resize select-none overflow-hidden border-0 border-r border-[var(--border-subtle)] bg-[var(--bg-panel)] p-0 text-left"
+          >
+            <svg
+              aria-hidden="true"
+              width={RULER_THICKNESS_PX}
+              height={verticalRulerLengthPx}
+              className="block h-full w-full"
+            >
+              {verticalRulerTicks.map((tick) => {
+                const y = Number(tick.screenPx.toFixed(1));
+                const tickLeft = tick.major ? 2 : 11;
+                return (
+                  <g key={`v-tick-${tick.docPx}`}>
+                    <line
+                      x1={tickLeft}
+                      y1={y}
+                      x2={RULER_THICKNESS_PX}
+                      y2={y}
+                      stroke="currentColor"
+                      strokeOpacity={tick.major ? 0.55 : 0.3}
+                      strokeWidth={1}
+                    />
+                    {tick.major && tick.label !== undefined && (
+                      <text
+                        x={9}
+                        y={y + 3}
+                        fill="currentColor"
+                        fontSize={8}
+                        transform={`rotate(-90 9 ${y + 3})`}
+                        className="fill-[var(--text-muted)] tabular-nums"
+                      >
+                        {tick.label}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+            </svg>
+          </button>
+          <div
+            data-viewport-control="true"
+            title="定規単位: px（定規からドラッグしてガイド線を追加・定規へ戻して削除）"
+            className="absolute left-0 top-0 z-30 flex h-[18px] w-[18px] items-center justify-center border-b border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[8px] font-medium text-[var(--text-muted)] select-none"
+          >
+            px
           </div>
-          <div className="pointer-events-none absolute bottom-0 left-0 top-[18px] z-10 flex w-[18px] flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-panel)] py-4 text-[9px] text-[var(--text-muted)] tabular-nums">
-            <span>0</span>
-            <span>{Math.round(project.canvas.height * 0.5)}</span>
-            <span>{project.canvas.height}</span>
-          </div>
-          <div className="pointer-events-none absolute left-0 top-0 z-20 h-[18px] w-[18px] border-b border-r border-[var(--border-subtle)] bg-[var(--bg-surface)]" />
         </>
+      )}
+
+      {/* Draggable User Guide Lines (Horizontal & Vertical, synced to Zoom/Pan) */}
+      {(proState.guides.length > 0 || draggingGuide) && (
+        <div
+          data-testid="photo-guides-overlay"
+          className="pointer-events-none absolute inset-0 z-20 overflow-hidden"
+        >
+          {proState.guides.map((guide) => {
+            const isHorizontal = guide.axis === "h";
+            const screenPos = isHorizontal
+              ? stageTopInContainer + guide.positionPx * pxPerDocY
+              : stageLeftInContainer + guide.positionPx * pxPerDocX;
+            const isBeingDragged = draggingGuide?.id === guide.id;
+            const overRuler = isBeingDragged && Boolean(draggingGuide?.overRuler);
+            return (
+              <button
+                key={guide.id}
+                type="button"
+                data-testid="photo-guide-line"
+                data-guide-id={guide.id}
+                data-guide-axis={guide.axis}
+                data-guide-position={guide.positionPx}
+                data-viewport-control="true"
+                aria-label={
+                  isHorizontal
+                    ? `水平ガイド ${guide.positionPx}px`
+                    : `垂直ガイド ${guide.positionPx}px`
+                }
+                title={
+                  isHorizontal
+                    ? `水平ガイド ${guide.positionPx}px（ドラッグで移動・上ルーラーへ戻すかダブルクリックで削除）`
+                    : `垂直ガイド ${guide.positionPx}px（ドラッグで移動・左ルーラーへ戻すかダブルクリックで削除）`
+                }
+                onMouseDown={(e) => beginRulerGuideDrag(e, guide.axis, guide.id)}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  photoProActions.removeGuide(guide.id);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Delete" || e.key === "Backspace") {
+                    e.preventDefault();
+                    photoProActions.removeGuide(guide.id);
+                  } else if (isHorizontal && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+                    e.preventDefault();
+                    const step = e.shiftKey ? 10 : 1;
+                    photoProActions.moveGuide(
+                      guide.id,
+                      guide.positionPx + (e.key === "ArrowDown" ? step : -step),
+                    );
+                  } else if (!isHorizontal && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+                    e.preventDefault();
+                    const step = e.shiftKey ? 10 : 1;
+                    photoProActions.moveGuide(
+                      guide.id,
+                      guide.positionPx + (e.key === "ArrowRight" ? step : -step),
+                    );
+                  }
+                }}
+                className={
+                  isHorizontal
+                    ? "pointer-events-auto absolute left-[18px] right-0 h-[9px] -translate-y-1/2 cursor-ns-resize border-0 bg-transparent p-0"
+                    : "pointer-events-auto absolute bottom-0 top-[18px] w-[9px] -translate-x-1/2 cursor-ew-resize border-0 bg-transparent p-0"
+                }
+                style={isHorizontal ? { top: `${screenPos}px` } : { left: `${screenPos}px` }}
+              >
+                <span
+                  className={
+                    isHorizontal
+                      ? `pointer-events-none absolute left-0 right-0 top-1/2 h-[1px] -translate-y-1/2 ${
+                          overRuler
+                            ? "bg-[#f87171] shadow-[0_0_4px_rgba(248,113,113,0.85)]"
+                            : "bg-[#22d3ee] shadow-[0_0_4px_rgba(34,211,238,0.75)]"
+                        }`
+                      : `pointer-events-none absolute bottom-0 left-1/2 top-0 w-[1px] -translate-x-1/2 ${
+                          overRuler
+                            ? "bg-[#f87171] shadow-[0_0_4px_rgba(248,113,113,0.85)]"
+                            : "bg-[#22d3ee] shadow-[0_0_4px_rgba(34,211,238,0.75)]"
+                        }`
+                  }
+                />
+                {isBeingDragged && (
+                  <span
+                    className={`pointer-events-none absolute whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[9px] font-semibold tabular-nums shadow ${
+                      overRuler ? "bg-[#ef4444] text-white" : "bg-[#06b6d4] text-[#0b1120]"
+                    } ${isHorizontal ? "left-2 -top-5" : "left-2 top-2"}`}
+                  >
+                    {overRuler
+                      ? "ルーラーへ戻して削除"
+                      : `${isHorizontal ? "Y" : "X"}: ${guide.positionPx}px`}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+
+          {draggingGuide && draggingGuide.id === null && (
+            <div
+              data-testid="photo-guide-draft"
+              className={
+                draggingGuide.axis === "h"
+                  ? "pointer-events-none absolute left-[18px] right-0 h-[1px] bg-[#22d3ee] shadow-[0_0_5px_rgba(34,211,238,0.9)]"
+                  : "pointer-events-none absolute bottom-0 top-[18px] w-[1px] bg-[#22d3ee] shadow-[0_0_5px_rgba(34,211,238,0.9)]"
+              }
+              style={
+                draggingGuide.axis === "h"
+                  ? {
+                      top: `${stageTopInContainer + draggingGuide.positionPx * pxPerDocY}px`,
+                      opacity: draggingGuide.overRuler ? 0.35 : 0.95,
+                    }
+                  : {
+                      left: `${stageLeftInContainer + draggingGuide.positionPx * pxPerDocX}px`,
+                      opacity: draggingGuide.overRuler ? 0.35 : 0.95,
+                    }
+              }
+            >
+              <span
+                className={`absolute whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[9px] font-semibold tabular-nums shadow ${
+                  draggingGuide.overRuler
+                    ? "bg-[#ef4444] text-white"
+                    : "bg-[#06b6d4] text-[#0b1120]"
+                } ${draggingGuide.axis === "h" ? "left-2 -top-5" : "left-2 top-2"}`}
+              >
+                {draggingGuide.overRuler
+                  ? "キャンセル"
+                  : `${draggingGuide.axis === "h" ? "Y" : "X"}: ${draggingGuide.positionPx}px`}
+              </span>
+            </div>
+          )}
+        </div>
       )}
 
       {/* Empty Canvas Guidance (0 Layers: no synthetic sample imagery) */}
@@ -1525,9 +2476,7 @@ export function PhotoViewport({
         /* Document Stage with Checkerboard Transparency */
         <div
           ref={stageRef}
-          data-brush-cursor-diameter={
-            activeTool === "brush" || activeTool === "mask" ? brushCursorDiameterPx : undefined
-          }
+          data-brush-cursor-diameter={isBrushLikeTool ? brushCursorDiameterPx : undefined}
           className="checkerboard-bg relative border border-[var(--border-default)] shadow-md"
           style={{
             width: `${displayW}px`,
@@ -1577,9 +2526,11 @@ export function PhotoViewport({
                     fillRule="evenodd"
                     fill="rgba(75, 141, 248, 0.14)"
                     d={
-                      selection.shape === "ellipse"
-                        ? `M 0 0 H ${project.canvas.width} V ${project.canvas.height} H 0 Z M ${selection.x + selection.width / 2} ${selection.y} a ${selection.width / 2} ${selection.height / 2} 0 1 0 0 ${selection.height} a ${selection.width / 2} ${selection.height / 2} 0 1 0 0 ${-selection.height} Z`
-                        : `M 0 0 H ${project.canvas.width} V ${project.canvas.height} H 0 Z M ${selection.x} ${selection.y} H ${selection.x + selection.width} V ${selection.y + selection.height} H ${selection.x} Z`
+                      pathSelectionMask
+                        ? `M 0 0 H ${project.canvas.width} V ${project.canvas.height} H 0 Z ${pathSelectionMask.svgPathD}`
+                        : selection.shape === "ellipse"
+                          ? `M 0 0 H ${project.canvas.width} V ${project.canvas.height} H 0 Z M ${selection.x + selection.width / 2} ${selection.y} a ${selection.width / 2} ${selection.height / 2} 0 1 0 0 ${selection.height} a ${selection.width / 2} ${selection.height / 2} 0 1 0 0 ${-selection.height} Z`
+                          : `M 0 0 H ${project.canvas.width} V ${project.canvas.height} H 0 Z M ${selection.x} ${selection.y} H ${selection.x + selection.width} V ${selection.y + selection.height} H ${selection.x} Z`
                     }
                   />
                   <rect
@@ -1611,7 +2562,34 @@ export function PhotoViewport({
                   </rect>
                 </>
               )}
-              {selection.shape === "ellipse" ? (
+              {pathSelectionMask ? (
+                <>
+                  <path
+                    data-testid="selection-path-marquee"
+                    data-selection-source={pathSelectionMask.source}
+                    d={pathSelectionMask.svgPathD}
+                    fillRule={pathSelectionMask.fillRule}
+                    fill={isSelectionInverted ? "none" : "rgba(75, 141, 248, 0.12)"}
+                    stroke="#000000"
+                    strokeWidth={Math.max(1.5, project.canvas.width / 420)}
+                  />
+                  <path
+                    d={pathSelectionMask.svgPathD}
+                    fill="none"
+                    stroke="#ffffff"
+                    strokeWidth={Math.max(1.5, project.canvas.width / 420)}
+                    strokeDasharray={`${Math.max(6, project.canvas.width / 120)} ${Math.max(6, project.canvas.width / 120)}`}
+                  >
+                    <animate
+                      attributeName="stroke-dashoffset"
+                      from="0"
+                      to={String(Math.max(12, project.canvas.width / 60))}
+                      dur="0.65s"
+                      repeatCount="indefinite"
+                    />
+                  </path>
+                </>
+              ) : selection.shape === "ellipse" ? (
                 <>
                   <ellipse
                     cx={selection.x + selection.width / 2}
@@ -1673,6 +2651,318 @@ export function PhotoViewport({
                 </>
               )}
             </svg>
+          )}
+
+          {/* Vector Pen & Freehand/Polygonal Lasso Interactive SVG Overlay */}
+          {!studio.compareBefore && (activePenPath || activeDraftLasso || activeCommittedLasso) && (
+            <svg
+              data-testid="vector-path-overlay"
+              viewBox={`0 0 ${project.canvas.width} ${project.canvas.height}`}
+              preserveAspectRatio="none"
+              aria-label="ベクターパス・なげなわオーバーレイ"
+              className="pointer-events-none absolute inset-0 z-20 h-full w-full"
+            >
+              {/* Active or Committed Vector Pen Bezier Path */}
+              {activePenPath && activePenPath.anchors.length > 0 && (
+                <g data-testid="vector-pen-group">
+                  <path
+                    data-testid="vector-pen-svg-path"
+                    data-path-closed={activePenPath.closed ? "true" : "false"}
+                    d={vectorPenPathToSvgD(activePenPath)}
+                    fillRule={activePenPath.fillRule}
+                    fill={activePenPath.closed ? "rgba(56, 189, 248, 0.12)" : "none"}
+                    stroke="#000000"
+                    strokeOpacity={0.55}
+                    strokeWidth={pathStrokeWidth * 1.9}
+                  />
+                  <path
+                    d={vectorPenPathToSvgD(activePenPath)}
+                    fill="none"
+                    stroke="#38bdf8"
+                    strokeWidth={pathStrokeWidth}
+                  />
+
+                  {penRubberBandD && (
+                    <path
+                      data-testid="vector-pen-preview-segment"
+                      d={penRubberBandD}
+                      fill="none"
+                      stroke="#38bdf8"
+                      strokeOpacity={0.75}
+                      strokeWidth={pathStrokeWidth * 0.9}
+                      strokeDasharray={`${pathStrokeWidth * 4} ${pathStrokeWidth * 3}`}
+                    />
+                  )}
+
+                  {activePenPath.anchors.map((anchor) => (
+                    <g key={anchor.id}>
+                      {anchor.inHandle && (
+                        <line
+                          x1={anchor.x}
+                          y1={anchor.y}
+                          x2={anchor.inHandle.x}
+                          y2={anchor.inHandle.y}
+                          stroke="#93c5fd"
+                          strokeWidth={pathStrokeWidth * 0.75}
+                        />
+                      )}
+                      {anchor.outHandle && (
+                        <line
+                          x1={anchor.x}
+                          y1={anchor.y}
+                          x2={anchor.outHandle.x}
+                          y2={anchor.outHandle.y}
+                          stroke="#93c5fd"
+                          strokeWidth={pathStrokeWidth * 0.75}
+                        />
+                      )}
+                    </g>
+                  ))}
+                </g>
+              )}
+
+              {/* Draft Freehand or Polygonal Lasso */}
+              {activeDraftLasso && activeDraftLasso.points.length > 0 && (
+                <g data-testid="lasso-draft-group">
+                  <path
+                    data-testid="lasso-draft-svg-path"
+                    data-lasso-mode={activeDraftLasso.mode}
+                    d={polygonToSvgD(activeDraftLasso.points, false)}
+                    fill="none"
+                    stroke="#000000"
+                    strokeOpacity={0.55}
+                    strokeWidth={pathStrokeWidth * 1.8}
+                  />
+                  <path
+                    d={polygonToSvgD(activeDraftLasso.points, false)}
+                    fill="none"
+                    stroke="#f59e0b"
+                    strokeWidth={pathStrokeWidth}
+                    strokeDasharray={`${pathStrokeWidth * 4} ${pathStrokeWidth * 2.5}`}
+                  />
+                  {activeDraftLasso.mode === "polygonal" && pathCursorDoc && (
+                    <line
+                      data-testid="polygonal-lasso-preview-line"
+                      x1={activeDraftLasso.points[activeDraftLasso.points.length - 1].x}
+                      y1={activeDraftLasso.points[activeDraftLasso.points.length - 1].y}
+                      x2={pathCursorDoc.x}
+                      y2={pathCursorDoc.y}
+                      stroke="#fbbf24"
+                      strokeOpacity={0.85}
+                      strokeWidth={pathStrokeWidth * 0.9}
+                      strokeDasharray={`${pathStrokeWidth * 3} ${pathStrokeWidth * 2.5}`}
+                    />
+                  )}
+                  {activeDraftLasso.mode === "polygonal" &&
+                    activeDraftLasso.points.map((pt, index) => (
+                      <circle
+                        key={`lasso-v-${pt.x}-${pt.y}`}
+                        data-lasso-vertex={index}
+                        cx={pt.x}
+                        cy={pt.y}
+                        r={
+                          index === 0 && lassoOriginHoverClose
+                            ? anchorRadiusDoc * 1.45
+                            : anchorRadiusDoc * 0.85
+                        }
+                        fill={index === 0 && lassoOriginHoverClose ? "#34d399" : "#fde68a"}
+                        stroke="#0b1120"
+                        strokeWidth={pathStrokeWidth * 0.75}
+                      />
+                    ))}
+                </g>
+              )}
+
+              {/* Committed Freehand or Polygonal Lasso */}
+              {activeCommittedLasso && activeCommittedLasso.points.length >= 3 && (
+                <g data-testid="lasso-committed-group">
+                  <path
+                    data-testid="lasso-committed-svg-path"
+                    data-lasso-mode={activeCommittedLasso.mode}
+                    d={polygonToSvgD(activeCommittedLasso.points, true)}
+                    fillRule={activeCommittedLasso.fillRule}
+                    fill="rgba(245, 158, 11, 0.12)"
+                    stroke="#000000"
+                    strokeOpacity={0.55}
+                    strokeWidth={pathStrokeWidth * 1.8}
+                  />
+                  <path
+                    d={polygonToSvgD(activeCommittedLasso.points, true)}
+                    fill="none"
+                    stroke="#fbbf24"
+                    strokeWidth={pathStrokeWidth}
+                    strokeDasharray={`${pathStrokeWidth * 4} ${pathStrokeWidth * 2.5}`}
+                  />
+                </g>
+              )}
+            </svg>
+          )}
+
+          {/* Interactive Vector Pen Anchor & Bezier Control Handle Buttons */}
+          {!studio.compareBefore && activePenPath && activePenPath.anchors.length > 0 && (
+            <div
+              data-testid="vector-pen-handles-layer"
+              className="pointer-events-none absolute inset-0 z-20"
+            >
+              {activePenPath.anchors.map((anchor, index) => {
+                const isOrigin = index === 0;
+                const isOpenDraft = !activePenPath.closed;
+                const anchorLeftPct = (anchor.x / Math.max(1, project.canvas.width)) * 100;
+                const anchorTopPct = (anchor.y / Math.max(1, project.canvas.height)) * 100;
+                return (
+                  <div key={anchor.id}>
+                    {anchor.inHandle && (
+                      <button
+                        type="button"
+                        aria-label="ベジェ入力制御ハンドル"
+                        data-pen-handle="in"
+                        data-anchor-id={anchor.id}
+                        data-viewport-control="true"
+                        onMouseDown={(ev) => beginPenHandleDrag(ev, anchor.id, "in")}
+                        className="pointer-events-auto absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 cursor-grab rounded-full border border-[#0b1120] bg-[#38bdf8] p-0 shadow hover:scale-125"
+                        style={{
+                          left: `${(anchor.inHandle.x / Math.max(1, project.canvas.width)) * 100}%`,
+                          top: `${(anchor.inHandle.y / Math.max(1, project.canvas.height)) * 100}%`,
+                        }}
+                      />
+                    )}
+                    {anchor.outHandle && (
+                      <button
+                        type="button"
+                        aria-label="ベジェ出力制御ハンドル"
+                        data-pen-handle="out"
+                        data-anchor-id={anchor.id}
+                        data-viewport-control="true"
+                        onMouseDown={(ev) => beginPenHandleDrag(ev, anchor.id, "out")}
+                        className="pointer-events-auto absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 cursor-grab rounded-full border border-[#0b1120] bg-[#38bdf8] p-0 shadow hover:scale-125"
+                        style={{
+                          left: `${(anchor.outHandle.x / Math.max(1, project.canvas.width)) * 100}%`,
+                          top: `${(anchor.outHandle.y / Math.max(1, project.canvas.height)) * 100}%`,
+                        }}
+                      />
+                    )}
+                    <button
+                      type="button"
+                      aria-label={
+                        isOrigin && isOpenDraft
+                          ? "ベクターパス始点アンカー（クリックで閉曲線確定）"
+                          : `ベクターパスアンカー ${index + 1}`
+                      }
+                      title={
+                        isOrigin && isOpenDraft
+                          ? "クリックで閉曲線確定 / ドラッグで移動"
+                          : "ドラッグでアンカー位置を移動"
+                      }
+                      data-pen-anchor={anchor.id}
+                      data-pen-anchor-origin={isOrigin ? "true" : undefined}
+                      data-viewport-control="true"
+                      onMouseDown={(ev) =>
+                        beginPenAnchorMoveDrag(ev, anchor.id, isOrigin && isOpenDraft)
+                      }
+                      className={`pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 cursor-pointer rounded-full border p-0 shadow ${
+                        isOrigin && penOriginHoverClose
+                          ? "h-3.5 w-3.5 border-[#059669] bg-[#34d399]"
+                          : isOrigin
+                            ? "h-2.5 w-2.5 border-[#0ea5e9] bg-white"
+                            : "h-2.5 w-2.5 border-[#0b1120] bg-white hover:bg-[#38bdf8]"
+                      }`}
+                      style={{
+                        left: `${anchorLeftPct}%`,
+                        top: `${anchorTopPct}%`,
+                      }}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Floating Mini-Bar on Committed Vector Pen / Lasso Path */}
+          {!studio.compareBefore && committedPathBarInfo && (
+            <div
+              role="toolbar"
+              aria-label="確定パス操作バー"
+              data-testid="vector-path-action-bar"
+              data-viewport-control="true"
+              className="absolute z-30 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2 py-1 text-[10px] text-[var(--text-primary)] shadow-md backdrop-blur-sm"
+              style={{
+                left: `${committedPathBarInfo.position.leftPct}%`,
+                top: `${committedPathBarInfo.position.topPct}%`,
+                transform:
+                  committedPathBarInfo.position.placement === "above"
+                    ? "translate(-50%, -100%)"
+                    : "translate(-50%, 0)",
+              }}
+            >
+              <span className="font-medium text-[var(--text-secondary)] tabular-nums">
+                {committedPathBarInfo.sourceLabel}
+              </span>
+              {pathSelectionMask && (
+                <span
+                  data-testid="vector-path-mask-active-badge"
+                  className="rounded-[2px] bg-[var(--accent-tint)] px-1 py-0 text-[9px] font-medium text-[var(--text-primary)]"
+                >
+                  マスク適用中
+                </span>
+              )}
+              <button
+                type="button"
+                data-testid="vector-path-to-selection-btn"
+                onClick={() => {
+                  setSelectionInverted(false);
+                  photoProActions.convertCommittedPathToSelectionMask(
+                    project.canvas.width,
+                    project.canvas.height,
+                  );
+                }}
+                className="flex h-[20px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2 font-medium text-[#111318] hover:opacity-90"
+              >
+                <Scissors className="h-2.5 w-2.5" />
+                <span>選択範囲へ変換</span>
+              </button>
+              <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                <span>フェザー調整</span>
+                <input
+                  type="number"
+                  data-testid="vector-path-feather-input"
+                  aria-label="フェザー調整 (px)"
+                  min={0}
+                  max={100}
+                  value={proState.pathFeatherPx}
+                  onChange={(ev) => {
+                    const parsed = Number.parseInt(ev.target.value, 10);
+                    if (!Number.isNaN(parsed)) {
+                      photoProActions.setPathFeatherPx(parsed);
+                    }
+                  }}
+                  className="h-[20px] w-11 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
+                />
+                <span className="text-[var(--text-muted)]">px</span>
+              </label>
+              <button
+                type="button"
+                data-testid="vector-path-clear-btn"
+                onClick={() => photoProActions.clearVectorPaths()}
+                className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)]"
+              >
+                <Trash2 className="h-2.5 w-2.5" />
+                <span>クリア</span>
+              </button>
+            </div>
+          )}
+
+          {/* Vector Pen / Lasso Bottom-Left Tool Guidance HUD */}
+          {isVectorOrLassoTool && !studio.compareBefore && (
+            <div
+              data-testid="vector-path-tool-hint"
+              className="pointer-events-none absolute bottom-2 left-2 z-30 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)]/90 px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] shadow"
+            >
+              {activeTool === "pen"
+                ? "クリック: アンカー追加 · ドラッグ: 曲線ハンドル · 始点クリック/Enter: 閉曲線確定 · Esc: 取消"
+                : activeTool === "lasso"
+                  ? "ドラッグで自由選択 · 離して確定 · Esc: 取消"
+                  : "クリック: 頂点追加 · 始点クリック/ダブルクリック/Enter: 確定 · Esc: 取消"}
+            </div>
           )}
 
           {/* Direct Layer Free Transform Bounding Box, 8-Way Resize Handles & Rotation Handle */}
@@ -1800,8 +3090,8 @@ export function PhotoViewport({
             </div>
           )}
 
-          {/* Real-Size Circular Brush / Mask Cursor Ring */}
-          {(activeTool === "brush" || activeTool === "mask") && brushCursorPos && (
+          {/* Real-Size Circular Brush / Mask / Healing / Clone Cursor Ring */}
+          {isBrushLikeTool && brushCursorPos && (
             <div
               data-testid="brush-cursor-ring"
               data-brush-radius-px={proState.brushRadiusPx}
@@ -1816,11 +3106,45 @@ export function PhotoViewport({
                     ? proState.maskMode === "mask_hide"
                       ? "1.5px solid rgba(239, 68, 68, 0.95)"
                       : "1.5px solid rgba(248, 250, 252, 0.95)"
-                    : "1.5px solid rgba(255, 255, 255, 0.95)",
+                    : activeTool === "healing"
+                      ? "1.5px solid rgba(52, 211, 153, 0.95)"
+                      : activeTool === "clone"
+                        ? "1.5px solid rgba(56, 189, 248, 0.95)"
+                        : "1.5px solid rgba(255, 255, 255, 0.95)",
                 boxShadow: "0 0 0 1px rgba(0, 0, 0, 0.8), inset 0 0 0 1px rgba(0, 0, 0, 0.65)",
               }}
             >
               <span className="absolute left-1/2 top-1/2 h-1 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_0_2px_rgba(0,0,0,0.9)]" />
+            </div>
+          )}
+
+          {/* Clone Stamp Source Crosshair Marker (Alt+Click reference point) */}
+          {activeTool === "clone" && displayedCloneSource && (
+            <div
+              role="img"
+              data-testid="clone-source-marker"
+              data-clone-source-x={displayedCloneSource.x}
+              data-clone-source-y={displayedCloneSource.y}
+              aria-label={`コピースタンプ参照元 X:${displayedCloneSource.x} Y:${displayedCloneSource.y}`}
+              className="pointer-events-none absolute z-30 h-5 w-5 -translate-x-1/2 -translate-y-1/2"
+              style={{
+                left: `${(displayedCloneSource.x / Math.max(1, project.canvas.width)) * 100}%`,
+                top: `${(displayedCloneSource.y / Math.max(1, project.canvas.height)) * 100}%`,
+              }}
+            >
+              <span className="absolute inset-0 rounded-full border border-[#38bdf8] shadow-[0_0_0_1px_rgba(0,0,0,0.8)]" />
+              <span className="absolute left-1/2 top-0 bottom-0 w-[1px] -translate-x-1/2 bg-[#38bdf8] shadow-[0_0_2px_rgba(0,0,0,0.9)]" />
+              <span className="absolute top-1/2 left-0 right-0 h-[1px] -translate-y-1/2 bg-[#38bdf8] shadow-[0_0_2px_rgba(0,0,0,0.9)]" />
+            </div>
+          )}
+
+          {/* Clone Stamp Source Status / Hint HUD */}
+          {activeTool === "clone" && (cloneHintHud || !proState.cloneSource) && (
+            <div
+              data-testid="clone-source-hint"
+              className="pointer-events-none absolute bottom-2 left-2 z-30 rounded-[2px] border border-[#38bdf8]/70 bg-[var(--bg-canvas)]/90 px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] tabular-nums shadow"
+            >
+              {cloneHintHud ?? "Alt+クリックで参照元を指定"}
             </div>
           )}
 

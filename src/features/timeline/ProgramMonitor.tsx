@@ -398,9 +398,9 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     return timeline.tracks
       .filter((track) => track.kind === "video" && track.visible && !track.muted)
       .flatMap((track) =>
+        // A muted clip only loses its sound; its picture is still shown.
         track.clips.filter(
           (clip) =>
-            !clip.muted &&
             studio.playheadMs >= clip.startMs &&
             studio.playheadMs <= clip.startMs + clip.durationMs,
         ),
@@ -715,10 +715,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
 
     for (const track of visibleTracks) {
       const clip = track.clips.find(
-        (c) =>
-          !c.muted &&
-          studio.playheadMs >= c.startMs &&
-          studio.playheadMs <= c.startMs + c.durationMs,
+        (c) => studio.playheadMs >= c.startMs && studio.playheadMs <= c.startMs + c.durationMs,
       );
       if (!clip) continue;
       const tr = clip.transform;

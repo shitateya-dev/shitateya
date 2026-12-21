@@ -3,14 +3,27 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::export_finishing::{
+    finishing_video_chain, prepare_loudness, video_encoding_args, PartialOutput, COMPOSED_AUDIO,
+    FINISHED_AUDIO, FINISHED_VIDEO,
+};
 use super::subtitle_renderer::render_subtitle_cues_to_pngs;
 use crate::features::timeline::application::ports::VideoExporterPort;
 use crate::features::timeline::domain::{
-    subtitle_overlay_duration_sec, TimelineError, TimelineRenderPlan, VideoExportOutcome,
+    subtitle_overlay_duration_sec, AppliedVideoEncoding, ResolvedVideoEncoding, TimelineError,
+    TimelineRenderPlan, VideoExportOutcome,
 };
 use crate::media_binaries::{is_media_binary_available, resolve_media_binary, MediaBinary};
 
 static TEMP_OVERLAY_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// 合成の出口の後ろの仕上げと、書き出す先（成功するまでは一時ファイル）。
+struct OutputFinish<'a> {
+    encoding: &'a ResolvedVideoEncoding,
+    /// 音の大きさをそろえる段（指定がなければ `None` で、ミックスどおり）。
+    audio_chain: Option<&'a str>,
+    output_path: &'a str,
+}
 
 /// Concrete FFmpeg video exporter that turns a pure `TimelineRenderPlan`
 /// into an `ffmpeg` invocation. When all referenced source assets exist on
@@ -21,7 +34,13 @@ static TEMP_OVERLAY_COUNTER: AtomicU64 = AtomicU64::new(1);
 /// default" (FFmpeg always enables the first subtitle track), so players
 /// would show every subtitle twice. Text subtitles are exported as SRT.
 /// When assets are virtual paths (e.g. dry-run / unit planning), safely returns
-/// the verified filter plan without failing.
+/// the verified filter plan (with the requested encoding) without failing.
+///
+/// 実際に書き出すときは次の順で進める。
+/// 1. 音の大きさの指定があれば、完成ミックスを 1 回測る（2 パスの 1 回目）。
+/// 2. 出力先と同じフォルダの一時ファイルへ、仕上げの段（色・コマ・音）を足して書き出す。
+/// 3. 一時ファイルの音を測り直し、成功したときだけ出力先へ置き換える。
+///    途中で失敗したら一時ファイルを消し、出力先の既存ファイルには触れない。
 #[derive(Default)]
 pub struct FfmpegVideoExporter;
 
@@ -32,7 +51,44 @@ impl FfmpegVideoExporter {
 
     /// FFmpeg arguments for `plan`. `subtitle_pngs` are the burned-in subtitle
     /// pictures, one per `plan.subtitle_cues` entry (empty for no burn-in).
-    pub fn build_ffmpeg_args(plan: &TimelineRenderPlan, subtitle_pngs: &[PathBuf]) -> Vec<String> {
+    pub fn build_ffmpeg_args(
+        plan: &TimelineRenderPlan,
+        subtitle_pngs: &[PathBuf],
+        encoding: &ResolvedVideoEncoding,
+    ) -> Vec<String> {
+        let finish = OutputFinish {
+            encoding,
+            audio_chain: None,
+            output_path: &plan.output_path,
+        };
+        Self::build_ffmpeg_args_with_finish(plan, subtitle_pngs, &finish)
+    }
+
+    /// 合成の計画が参照する素材の入力引数（書き出しと音の測定で同じものを使う）。
+    fn media_input_args(plan: &TimelineRenderPlan) -> Vec<String> {
+        let mut args = Vec::new();
+        for input in &plan.inputs {
+            let dur_sec = f64::from(input.duration_ms) / 1_000.0;
+            if input.is_still_image {
+                args.push("-loop".to_string());
+                args.push("1".to_string());
+            } else if input.source_in_ms > 0 {
+                args.push("-ss".to_string());
+                args.push(format!("{:.3}", f64::from(input.source_in_ms) / 1_000.0));
+            }
+            args.push("-t".to_string());
+            args.push(format!("{dur_sec:.3}"));
+            args.push("-i".to_string());
+            args.push(input.source_path.clone());
+        }
+        args
+    }
+
+    fn build_ffmpeg_args_with_finish(
+        plan: &TimelineRenderPlan,
+        subtitle_pngs: &[PathBuf],
+        finish: &OutputFinish<'_>,
+    ) -> Vec<String> {
         let mut args = vec![
             "-y".to_string(),
             "-hide_banner".to_string(),
@@ -40,26 +96,7 @@ impl FfmpegVideoExporter {
             "error".to_string(),
         ];
 
-        for input in &plan.inputs {
-            let dur_sec = f64::from(input.duration_ms) / 1_000.0;
-            if input.is_still_image {
-                args.push("-loop".to_string());
-                args.push("1".to_string());
-                args.push("-t".to_string());
-                args.push(format!("{dur_sec:.3}"));
-                args.push("-i".to_string());
-                args.push(input.source_path.clone());
-            } else {
-                if input.source_in_ms > 0 {
-                    args.push("-ss".to_string());
-                    args.push(format!("{:.3}", f64::from(input.source_in_ms) / 1_000.0));
-                }
-                args.push("-t".to_string());
-                args.push(format!("{dur_sec:.3}"));
-                args.push("-i".to_string());
-                args.push(input.source_path.clone());
-            }
-        }
+        args.extend(Self::media_input_args(plan));
 
         let mut overlay_input_indices = Vec::new();
         for (input_idx, (cue, png_path)) in
@@ -82,27 +119,29 @@ impl FfmpegVideoExporter {
             plan.build_filter_complex_with_subtitle_overlays(&overlay_input_indices)
         };
 
+        let mut finished_graph = active_filter_graph;
+        finished_graph.push(';');
+        finished_graph.push_str(&finishing_video_chain(finish.encoding));
+        if let Some(audio_chain) = &finish.audio_chain {
+            finished_graph.push(';');
+            finished_graph.push_str(audio_chain);
+        }
         args.push("-filter_complex".to_string());
-        args.push(active_filter_graph);
+        args.push(finished_graph);
 
         args.push("-map".to_string());
-        args.push("[vout]".to_string());
+        args.push(FINISHED_VIDEO.to_string());
 
         if plan.has_audio_output {
             args.push("-map".to_string());
-            args.push("[aout]".to_string());
+            args.push(if finish.audio_chain.is_some() {
+                FINISHED_AUDIO.to_string()
+            } else {
+                COMPOSED_AUDIO.to_string()
+            });
         }
 
-        args.push("-c:v".to_string());
-        args.push("libx264".to_string());
-        args.push("-pix_fmt".to_string());
-        args.push("yuv420p".to_string());
-        args.push("-r".to_string());
-        args.push(plan.fps.to_string());
-        args.push("-preset".to_string());
-        args.push("veryfast".to_string());
-        args.push("-crf".to_string());
-        args.push("20".to_string());
+        args.extend(video_encoding_args(finish.encoding));
 
         if plan.has_audio_output {
             args.push("-c:a".to_string());
@@ -113,13 +152,18 @@ impl FfmpegVideoExporter {
 
         args.push("-movflags".to_string());
         args.push("+faststart".to_string());
-        args.push(plan.output_path.clone());
+        args.push(finish.output_path.to_string());
         args
     }
 }
 
 impl VideoExporterPort for FfmpegVideoExporter {
-    fn export_video(&self, plan: &TimelineRenderPlan) -> Result<VideoExportOutcome, TimelineError> {
+    /// 計画と決めた設定で書き出す。手順は [`FfmpegVideoExporter`] の説明のとおり。
+    fn export_video_encoded(
+        &self,
+        plan: &TimelineRenderPlan,
+        encoding: &ResolvedVideoEncoding,
+    ) -> Result<VideoExportOutcome, TimelineError> {
         let media_paths = plan.referenced_media_paths();
         let missing_paths: Vec<&str> = media_paths
             .iter()
@@ -130,7 +174,7 @@ impl VideoExporterPort for FfmpegVideoExporter {
         let all_virtual_or_empty =
             media_paths.is_empty() || missing_paths.len() == media_paths.len();
         if all_virtual_or_empty {
-            let planned_args = Self::build_ffmpeg_args(plan, &[]);
+            let planned_args = Self::build_ffmpeg_args(plan, &[], encoding);
             return Ok(VideoExportOutcome {
                 output_path: plan.output_path.clone(),
                 mix_preset: plan.mix_preset,
@@ -140,6 +184,7 @@ impl VideoExporterPort for FfmpegVideoExporter {
                 executed_ffmpeg: false,
                 subtitles_burned_in: false,
                 ffmpeg_args: planned_args,
+                encoding: None,
             });
         }
 
@@ -153,7 +198,7 @@ impl VideoExporterPort for FfmpegVideoExporter {
         let ffmpeg = resolve_media_binary(MediaBinary::Ffmpeg)
             .map_err(|err| TimelineError::Export(err.to_string()))?;
 
-        let output_path = Path::new(&plan.output_path);
+        let output_path = resolve_output_destination(&plan.output_path)?;
         if let Some(parent) = output_path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent).map_err(|err| {
@@ -161,62 +206,50 @@ impl VideoExporterPort for FfmpegVideoExporter {
                 })?;
             }
         }
+        // 一時ファイルと字幕の作業ファイルは、以降のどの失敗経路でも片付く。
+        let partial = PartialOutput::reserve(&output_path)?;
+        let mut scratch = SubtitleScratch::default();
 
-        let mut temp_overlay_dir: Option<PathBuf> = None;
+        let loudness_step = prepare_loudness(
+            &ffmpeg.path,
+            &Self::media_input_args(plan),
+            &plan.filter_complex,
+            plan.has_audio_output,
+            encoding,
+        )?;
+
         let subtitle_pngs = if plan.include_subtitles && !plan.subtitle_cues.is_empty() {
             let overlay_dir = create_temp_overlay_dir(&plan.project_id);
-            let rendered = match render_subtitle_cues_to_pngs(
+            scratch.overlay_dir = Some(overlay_dir.clone());
+            render_subtitle_cues_to_pngs(
                 &plan.subtitle_cues,
                 plan.width,
                 plan.height,
                 &overlay_dir,
-            ) {
-                Ok(paths) => paths,
-                Err(err) => {
-                    let _ = fs::remove_dir_all(&overlay_dir);
-                    return Err(err);
-                }
-            };
-            temp_overlay_dir = Some(overlay_dir);
-            rendered
+            )?
         } else {
             Vec::new()
         };
 
         let subtitles_burned_in = !subtitle_pngs.is_empty();
-        let args = Self::build_ffmpeg_args(plan, &subtitle_pngs);
+        let partial_str = partial.path().to_string_lossy().to_string();
+        let finish = OutputFinish {
+            encoding,
+            audio_chain: loudness_step.audio_chain(),
+            output_path: &partial_str,
+        };
+        let args = Self::build_ffmpeg_args_with_finish(plan, &subtitle_pngs, &finish);
         let command_result = Command::new(&ffmpeg.path).args(&args).output();
+        drop(scratch);
 
-        if let Some(ref overlay_dir) = temp_overlay_dir {
-            let _ = fs::remove_dir_all(overlay_dir);
-        }
+        check_ffmpeg_finished(command_result, &ffmpeg.path, partial.path())?;
+        let loudness = loudness_step.into_applied(&ffmpeg.path, partial.path());
+        partial.publish(&output_path)?;
 
-        let output = command_result.map_err(|err| {
-            TimelineError::Export(format!(
-                "動画書き出し用 ffmpeg ({}) の起動に失敗しました: {err}",
-                ffmpeg.path.display()
-            ))
-        })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            return Err(TimelineError::Export(format!(
-                "ffmpeg exited with status {}: {}",
-                output.status,
-                if stderr.is_empty() {
-                    "unknown ffmpeg error"
-                } else {
-                    &stderr
-                }
-            )));
-        }
-
-        let metadata = fs::metadata(output_path)
-            .map_err(|err| TimelineError::Export(format!("Exported MP4 was not created: {err}")))?;
-        if metadata.len() == 0 {
-            return Err(TimelineError::Export(
-                "ffmpeg produced an empty output file".to_string(),
-            ));
+        // 利用者へ返す引数は、一時ファイルではなく実際の出力先で終わる形にする（引数の最後が出力先）。
+        let mut reported_args = args;
+        if let Some(last) = reported_args.last_mut() {
+            last.clone_from(&plan.output_path);
         }
 
         Ok(VideoExportOutcome {
@@ -227,11 +260,87 @@ impl VideoExporterPort for FfmpegVideoExporter {
             ffmpeg_filter_summary: plan.summary.clone(),
             executed_ffmpeg: true,
             subtitles_burned_in,
-            ffmpeg_args: args,
+            ffmpeg_args: reported_args,
+            encoding: Some(AppliedVideoEncoding::from_resolved(encoding, loudness)),
         })
     }
 }
 
+/// 書き出し先を、長い処理の前に確かめて決める。
+/// - フォルダの指定（末尾の区切り・既存のフォルダ）は断る。
+/// - シンボリックリンクはリンク先の実体へ書く（リンクそのものを通常のファイルに置き換えない）。
+/// - 読み取り専用の既存ファイルは置き換えない。
+fn resolve_output_destination(output_path: &str) -> Result<PathBuf, TimelineError> {
+    let refuse = |reason: &str| {
+        TimelineError::Export(format!("出力先（{output_path}）に書き出せません: {reason}"))
+    };
+    let path = Path::new(output_path);
+    if output_path.ends_with('/') || output_path.ends_with(std::path::MAIN_SEPARATOR) {
+        return Err(refuse("フォルダではなくファイル名を指定してください"));
+    }
+    let destination = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(path)
+            .map_err(|err| refuse(&format!("リンク先をたどれません ({err})")))?,
+        _ => path.to_path_buf(),
+    };
+    match fs::metadata(&destination) {
+        Ok(meta) if meta.is_dir() => Err(refuse(
+            "同じ名前のフォルダがあります。ファイル名を指定してください",
+        )),
+        Ok(meta) if meta.permissions().readonly() => {
+            Err(refuse("既存のファイルが読み取り専用のため置き換えません"))
+        }
+        _ => Ok(destination),
+    }
+}
+
+/// 字幕の焼き込みのために作る作業ファイル。成功・失敗にかかわらず、書き出しの後に消す。
+#[derive(Default)]
+struct SubtitleScratch {
+    overlay_dir: Option<PathBuf>,
+}
+
+impl Drop for SubtitleScratch {
+    fn drop(&mut self) {
+        if let Some(dir) = &self.overlay_dir {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// ffmpeg が成功し、空でないファイルを書いたかを確かめる。
+fn check_ffmpeg_finished(
+    command_result: std::io::Result<std::process::Output>,
+    ffmpeg: &Path,
+    written: &Path,
+) -> Result<(), TimelineError> {
+    let output = command_result.map_err(|err| {
+        TimelineError::Export(format!(
+            "動画書き出し用 ffmpeg ({}) の起動に失敗しました: {err}",
+            ffmpeg.display()
+        ))
+    })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(TimelineError::Export(format!(
+            "書き出しの ffmpeg が失敗しました（{}）: {}",
+            output.status,
+            if stderr.is_empty() {
+                "unknown ffmpeg error"
+            } else {
+                &stderr
+            }
+        )));
+    }
+    let metadata = fs::metadata(written)
+        .map_err(|err| TimelineError::Export(format!("Exported MP4 was not created: {err}")))?;
+    if metadata.len() == 0 {
+        return Err(TimelineError::Export(
+            "ffmpeg produced an empty output file".to_string(),
+        ));
+    }
+    Ok(())
+}
 fn create_temp_overlay_dir(project_id: &str) -> PathBuf {
     let seq = TEMP_OVERLAY_COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();

@@ -41,4 +41,4 @@
 
 - [timeline_subtitle_parity_scenarios.rs](../../../crates/shitateya-core/tests/timeline_subtitle_parity_scenarios.rs)
 - [timeline_subtitle_font_missing_scenarios.rs](../../../crates/shitateya-core/tests/timeline_subtitle_font_missing_scenarios.rs)（約束 5 の、描ける書体が 1 つも無い場合）
-- [monitor-media-playback.test.ts](../../../src/scenarios/monitor-media-playback.test.ts) の「シナリオ 5」
+- [monitor-media-playback.test.ts](../../../src/scenarios/monitor-media-playback.test.ts) の「シナリオ 6」

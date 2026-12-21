@@ -16,7 +16,7 @@ Shitateya の `.deb` パッケージ生成は Tauri v2 バンドラー（`pnpm t
 | Binary | `/usr/bin/shitateya` |
 | Desktop Entry | `/usr/share/applications/Shitateya.desktop` |
 | AppStream Metainfo | `/usr/share/metainfo/shitateya.metainfo.xml` |
-| Runtime Depends | `ffmpeg`, `fonts-noto-cjk`, `libwebkit2gtk-4.1-0`, `libgtk-3-0t64 \| libgtk-3-0`, `libssl3t64 \| libssl3`, `libasound2t64 \| libasound2` |
+| Runtime Depends | `ffmpeg`, `fonts-noto-cjk`（文字レイヤー・字幕の描画）, `libwebkit2gtk-4.1-0`, `libgtk-3-0t64 \| libgtk-3-0`, `libssl3t64 \| libssl3`, `libasound2t64 \| libasound2` |
 
 ## Ubuntu 24.04 ビルド依存パッケージ
 

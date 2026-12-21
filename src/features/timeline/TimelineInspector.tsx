@@ -13,6 +13,7 @@ import {
   Sparkles,
   Trash2,
   Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -264,25 +265,28 @@ export function TimelineInspector({ studio, initialTab = "clip" }: TimelineInspe
         </div>
       )}
 
-      {/* Compact 6-Tab Pro Inspector Navigation */}
+      {/* Scrollable 6-Tab Pro Inspector Navigation (no ellipsis clipping at 1440x900 or compact widths) */}
       <div
         role="tablist"
+        data-testid="timeline-inspector-tablist"
         aria-label="インスペクタセクション"
-        className="grid h-[30px] shrink-0 grid-cols-6 border-b border-[var(--border-default)] bg-[var(--bg-surface)] text-[10px]"
+        className="flex h-[32px] shrink-0 items-stretch overflow-x-auto border-b border-[var(--border-default)] bg-[var(--bg-surface)] text-[10px] [scrollbar-width:none]"
       >
         <button
           type="button"
           role="tab"
+          data-testid="inspector-tab-clip"
           aria-selected={activeTab === "clip"}
+          title="クリップ変形・クロップ・色調補正・BGM ダッキング"
           onClick={() => setActiveTab("clip")}
-          className={`flex items-center justify-center gap-0.5 font-medium ${
+          className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-1 whitespace-nowrap px-2 font-medium ${
             activeTab === "clip"
               ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
           <SlidersHorizontal className="h-3 w-3 shrink-0" />
-          <span className="truncate">クリップ</span>
+          <span>クリップ</span>
         </button>
 
         <button
@@ -290,60 +294,67 @@ export function TimelineInspector({ studio, initialTab = "clip" }: TimelineInspe
           role="tab"
           data-testid="inspector-tab-pro"
           aria-selected={activeTab === "pro"}
+          title="演出・トランジション・調整クリップ・スピードランプ"
           onClick={() => setActiveTab("pro")}
-          className={`flex items-center justify-center gap-0.5 font-medium ${
+          className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-1 whitespace-nowrap px-2 font-medium ${
             activeTab === "pro"
               ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
           <Layers className="h-3 w-3 shrink-0 text-[#a882ff]" />
-          <span className="truncate">演出</span>
+          <span>演出</span>
         </button>
 
         <button
           type="button"
           role="tab"
+          data-testid="inspector-tab-color"
           aria-selected={activeTab === "color"}
+          title="カラーホイール (Lift / Gamma / Gain)・色調コピー＆ペースト"
           onClick={() => setActiveTab("color")}
-          className={`flex items-center justify-center gap-0.5 font-medium ${
+          className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-1 whitespace-nowrap px-2 font-medium ${
             activeTab === "color"
               ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
           <Disc className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
-          <span className="truncate">カラー</span>
+          <span>カラー</span>
         </button>
 
         <button
           type="button"
           role="tab"
+          data-testid="inspector-tab-subtitle"
           aria-selected={activeTab === "subtitle"}
+          title={`字幕・テロップ編集${subtitleCount > 0 ? ` (${subtitleCount} 件)` : ""}`}
           onClick={() => setActiveTab("subtitle")}
-          className={`flex items-center justify-center gap-0.5 font-medium ${
+          className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-1 whitespace-nowrap px-2 font-medium ${
             activeTab === "subtitle"
               ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
           <MessageSquareText className="h-3 w-3 shrink-0 text-[#c78d36]" />
-          <span className="truncate">字幕{subtitleCount > 0 ? `(${subtitleCount})` : ""}</span>
+          <span>字幕{subtitleCount > 0 ? `(${subtitleCount})` : ""}</span>
         </button>
 
         <button
           type="button"
           role="tab"
+          data-testid="inspector-tab-keyframe"
           aria-selected={activeTab === "keyframe"}
+          title={`キーフレームアニメーション${selectedClip?.keyframes.length ? ` (${selectedClip.keyframes.length} 点)` : ""}`}
           onClick={() => setActiveTab("keyframe")}
-          className={`flex items-center justify-center gap-0.5 font-medium ${
+          className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-1 whitespace-nowrap px-2 font-medium ${
             activeTab === "keyframe"
               ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
           <Diamond className="h-3 w-3 shrink-0 text-[#f0c05a]" />
-          <span className="truncate">
+          <span>
             KF{selectedClip?.keyframes.length ? `(${selectedClip.keyframes.length})` : ""}
           </span>
         </button>
@@ -351,18 +362,18 @@ export function TimelineInspector({ studio, initialTab = "clip" }: TimelineInspe
         <button
           type="button"
           role="tab"
+          data-testid="inspector-tab-effects"
           aria-selected={activeTab === "effects"}
+          title={`ビデオエフェクト${selectedClip?.effects.length ? ` (${selectedClip.effects.length} 段)` : ""}`}
           onClick={() => setActiveTab("effects")}
-          className={`flex items-center justify-center gap-0.5 font-medium ${
+          className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-1 whitespace-nowrap px-2 font-medium ${
             activeTab === "effects"
               ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
           <Sparkles className="h-3 w-3 shrink-0 text-[#ab87e3]" />
-          <span className="truncate">
-            FX{selectedClip?.effects.length ? `(${selectedClip.effects.length})` : ""}
-          </span>
+          <span>FX{selectedClip?.effects.length ? `(${selectedClip.effects.length})` : ""}</span>
         </button>
       </div>
 
@@ -423,13 +434,19 @@ export function TimelineInspector({ studio, initialTab = "clip" }: TimelineInspe
                         key={`${ref.trackId}-${ref.clipId}`}
                         type="button"
                         onClick={() => studio.selectClip(ref.trackId, ref.clipId)}
-                        className={`max-w-[120px] truncate rounded-[2px] border px-1.5 py-0.5 text-[9px] ${
+                        className={`flex max-w-[132px] items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[9px] ${
                           isPrimary
                             ? "border-[#38bdf8] bg-[#38bdf8]/25 text-white"
                             : "border-white/15 bg-black/25 text-[#cbd5e1] hover:border-[#38bdf8]/60"
                         }`}
                       >
-                        {clip.name}
+                        {clip.muted && (
+                          <VolumeX
+                            aria-label="消音中"
+                            className="h-2.5 w-2.5 shrink-0 text-[#f87171]"
+                          />
+                        )}
+                        <span className="truncate">{clip.name}</span>
                       </button>
                     );
                   })}
@@ -537,6 +554,82 @@ export function TimelineInspector({ studio, initialTab = "clip" }: TimelineInspe
                 </div>
               )}
             </div>
+
+            {/* Selected Clip Audio Mute Toggle (Audio-Only Mute, Keeps Video Picture) */}
+            {selectedClip && selectedTrack && (
+              <div
+                data-testid="inspector-clip-audio-mute-section"
+                className={`space-y-1.5 border-b border-[var(--border-subtle)] px-2.5 py-2 text-[10px] ${
+                  selectedClip.muted ? "bg-[#2a1619]/75" : "bg-[var(--bg-panel)]"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[var(--text-secondary)]">クリップ音声</span>
+                  <span
+                    data-testid="inspector-clip-mute-status"
+                    data-clip-muted={selectedClip.muted ? "true" : "false"}
+                    className={`inline-flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[9px] font-semibold ${
+                      selectedClip.muted
+                        ? "border border-[#f87171]/70 bg-[#7f1d1d]/80 text-[#fee2e2]"
+                        : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                    }`}
+                  >
+                    {selectedClip.muted ? (
+                      <>
+                        <VolumeX className="h-2.5 w-2.5" />
+                        <span>音声のみ消音中</span>
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="h-2.5 w-2.5 text-[#34d399]" />
+                        <span>音声あり</span>
+                      </>
+                    )}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="inspector-clip-mute-toggle"
+                  aria-pressed={Boolean(selectedClip.muted)}
+                  aria-label={
+                    selectedClip.muted
+                      ? "クリップの消音を解除して音を戻す"
+                      : "クリップの音を消す（映像は維持）"
+                  }
+                  onClick={() =>
+                    void studio.setClipMuted?.(
+                      selectedTrack.id,
+                      selectedClip.id,
+                      !selectedClip.muted,
+                    )
+                  }
+                  className={`flex h-[26px] w-full items-center justify-center gap-1.5 rounded-[3px] border px-2 text-[10px] font-semibold transition-colors ${
+                    selectedClip.muted
+                      ? "border-[#f87171]/80 bg-[#991b1b]/85 text-[#fff1f2] hover:bg-[#b91c1c]"
+                      : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+                  }`}
+                >
+                  {selectedClip.muted ? (
+                    <>
+                      <Volume2 className="h-3.5 w-3.5" />
+                      <span>消音を解除して音を戻す</span>
+                    </>
+                  ) : (
+                    <>
+                      <VolumeX className="h-3.5 w-3.5 text-[#f87171]" />
+                      <span>クリップの音を消す（映像は維持）</span>
+                    </>
+                  )}
+                </button>
+
+                <p className="text-[9px] leading-snug text-[var(--text-muted)]">
+                  {selectedClip.muted
+                    ? "映像はそのまま映り、このクリップの音だけが無音になっています。"
+                    : "映像を残したまま、このクリップの音だけを消音できます。"}
+                </p>
+              </div>
+            )}
 
             {/* Transform & Crop & Transition */}
             <div className="border-b border-[var(--border-subtle)]">
