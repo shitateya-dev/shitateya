@@ -1764,6 +1764,13 @@ impl TimelineSequence {
             })
             .collect();
 
+        let active_adjustment_clips: Vec<AdjustmentClip> = self
+            .adjustment_clips
+            .iter()
+            .filter(|adj| adj.overlaps_time(time_ms) && !adj.is_neutral())
+            .cloned()
+            .collect();
+
         let mut active_subtitles: Vec<SubtitleCue> = self
             .tracks
             .iter()
@@ -1784,6 +1791,7 @@ impl TimelineSequence {
             preview_scale,
             background_hex,
             layers: active_layers,
+            adjustment_clips: active_adjustment_clips,
             subtitles: active_subtitles,
         }
     }
@@ -2011,6 +2019,8 @@ pub struct TimelineFrameSpec {
     pub preview_scale: f64,
     pub background_hex: String,
     pub layers: Vec<ActiveFrameLayer>,
+    #[serde(default)]
+    pub adjustment_clips: Vec<AdjustmentClip>,
     pub subtitles: Vec<SubtitleCue>,
 }
 
