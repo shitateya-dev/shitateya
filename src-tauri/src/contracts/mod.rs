@@ -1,0 +1,15 @@
+//! Single source of truth for Rust <-> TypeScript IPC contracts.
+//!
+//! All numeric sizes/timestamps use JS-safe `u32` / `i32` / `f64` or ISO-8601 `String`.
+//! Raw pixel images are transferred via custom protocol (`shitateya-media://`) rather
+//! than JSON IPC payloads.
+
+pub mod agent_bridge;
+pub mod error;
+pub mod photo;
+pub mod timeline;
+
+pub use agent_bridge::*;
+pub use error::AppError;
+pub use photo::*;
+pub use timeline::*;
