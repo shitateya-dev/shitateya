@@ -51,6 +51,59 @@ pub enum BlendModeDto {
     Overlay,
     Darken,
     Lighten,
+    SoftLight,
+    HardLight,
+    ColorDodge,
+    ColorBurn,
+    LinearDodge,
+    LinearBurn,
+    Difference,
+    Exclusion,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LevelsChannelDto {
+    pub in_black: f64,
+    pub gamma: f64,
+    pub in_white: f64,
+    pub out_black: f64,
+    pub out_white: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LevelsAdjustmentDto {
+    pub rgb: LevelsChannelDto,
+    pub r: LevelsChannelDto,
+    pub g: LevelsChannelDto,
+    pub b: LevelsChannelDto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HslBandAdjustmentDto {
+    pub hue: f64,
+    pub saturation: f64,
+    pub lightness: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HslAdjustmentDto {
+    pub master: HslBandAdjustmentDto,
+    pub red: HslBandAdjustmentDto,
+    pub orange: HslBandAdjustmentDto,
+    pub yellow: HslBandAdjustmentDto,
+    pub green: HslBandAdjustmentDto,
+    pub aqua: HslBandAdjustmentDto,
+    pub blue: HslBandAdjustmentDto,
+    pub purple: HslBandAdjustmentDto,
+    pub magenta: HslBandAdjustmentDto,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -65,6 +118,12 @@ pub struct ColorAdjustmentDto {
     pub tint: f64,
     pub sharpness: f64,
     pub vignette: f64,
+    #[serde(default)]
+    #[specta(optional)]
+    pub levels: Option<LevelsAdjustmentDto>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub hsl: Option<HslAdjustmentDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]

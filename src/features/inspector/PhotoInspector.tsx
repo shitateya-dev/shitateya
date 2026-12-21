@@ -664,7 +664,19 @@ export function PhotoInspector({
     onLayerStyleChange?.(selectedLayer.id, resetConfig);
   };
 
-  const updateField = (key: keyof ColorAdjustmentDto, value: number) => {
+  const updateField = (
+    key:
+      | "exposure"
+      | "contrast"
+      | "highlights"
+      | "shadows"
+      | "saturation"
+      | "temperature"
+      | "tint"
+      | "sharpness"
+      | "vignette",
+    value: number,
+  ) => {
     void studio.applyMasterAdjustment({
       ...adj,
       [key]: value,

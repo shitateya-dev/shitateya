@@ -749,6 +749,7 @@ impl ShitateyaMcpExecutor<'_> {
         };
         let adjustment = args
             .get("adjustment")
+            .or_else(|| args.get("color_adjust"))
             .and_then(Value::as_object)
             .map(|adj_obj| merge_color_adjustment(&existing_layer.adjustment, adj_obj));
 
@@ -3030,12 +3031,47 @@ fn optional_bool(map: &Map<String, Value>, key: &str) -> Option<bool> {
 
 fn parse_blend_mode(key: &str) -> Result<BlendMode, AgentBridgeError> {
     match key {
-        "normal" => Ok(BlendMode::Normal),
-        "multiply" => Ok(BlendMode::Multiply),
-        "screen" => Ok(BlendMode::Screen),
-        "overlay" => Ok(BlendMode::Overlay),
-        "darken" => Ok(BlendMode::Darken),
-        "lighten" => Ok(BlendMode::Lighten),
+        "norm" => return Ok(BlendMode::Normal),
+        "mul " => return Ok(BlendMode::Multiply),
+        "scrn" => return Ok(BlendMode::Screen),
+        "over" => return Ok(BlendMode::Overlay),
+        "dark" => return Ok(BlendMode::Darken),
+        "lite" => return Ok(BlendMode::Lighten),
+        "sLit" => return Ok(BlendMode::SoftLight),
+        "hLit" => return Ok(BlendMode::HardLight),
+        "div " => return Ok(BlendMode::ColorDodge),
+        "idiv" => return Ok(BlendMode::ColorBurn),
+        "lddg" => return Ok(BlendMode::LinearDodge),
+        "lbrn" => return Ok(BlendMode::LinearBurn),
+        "diff" => return Ok(BlendMode::Difference),
+        "smud" => return Ok(BlendMode::Exclusion),
+        "hue " => return Ok(BlendMode::Hue),
+        "sat " => return Ok(BlendMode::Saturation),
+        "colr" => return Ok(BlendMode::Color),
+        "lum " => return Ok(BlendMode::Luminosity),
+        _ => {}
+    }
+    match key.trim().to_ascii_lowercase().as_str() {
+        "normal" | "norm" => Ok(BlendMode::Normal),
+        "multiply" | "mul" => Ok(BlendMode::Multiply),
+        "screen" | "scrn" => Ok(BlendMode::Screen),
+        "overlay" | "over" => Ok(BlendMode::Overlay),
+        "darken" | "dark" => Ok(BlendMode::Darken),
+        "lighten" | "lite" => Ok(BlendMode::Lighten),
+        "soft_light" | "soft-light" | "softlight" | "slit" => Ok(BlendMode::SoftLight),
+        "hard_light" | "hard-light" | "hardlight" | "hlit" => Ok(BlendMode::HardLight),
+        "color_dodge" | "color-dodge" | "colordodge" | "div" => Ok(BlendMode::ColorDodge),
+        "color_burn" | "color-burn" | "colorburn" | "idiv" => Ok(BlendMode::ColorBurn),
+        "linear_dodge" | "linear-dodge" | "lineardodge" | "add" | "lighter" | "lddg" => {
+            Ok(BlendMode::LinearDodge)
+        }
+        "linear_burn" | "linear-burn" | "linearburn" | "lbrn" => Ok(BlendMode::LinearBurn),
+        "difference" | "diff" => Ok(BlendMode::Difference),
+        "exclusion" | "smud" => Ok(BlendMode::Exclusion),
+        "hue" => Ok(BlendMode::Hue),
+        "saturation" | "sat" => Ok(BlendMode::Saturation),
+        "color" | "colr" => Ok(BlendMode::Color),
+        "luminosity" | "lum" => Ok(BlendMode::Luminosity),
         other => Err(AgentBridgeError::InvalidRequest(format!(
             "Invalid blend_mode '{other}'"
         ))),
@@ -3315,6 +3351,16 @@ fn infer_image_format(output_path: &str) -> ImageExportFormat {
 }
 
 fn merge_color_adjustment(base: &ColorAdjustment, patch: &Map<String, Value>) -> ColorAdjustment {
+    let levels = match patch.get("levels") {
+        Some(Value::Null) => None,
+        Some(val) => serde_json::from_value(val.clone()).ok().or(base.levels),
+        None => base.levels,
+    };
+    let hsl = match patch.get("hsl") {
+        Some(Value::Null) => None,
+        Some(val) => serde_json::from_value(val.clone()).ok().or(base.hsl),
+        None => base.hsl,
+    };
     ColorAdjustment {
         exposure: optional_f64(patch, "exposure").unwrap_or(base.exposure),
         contrast: optional_f64(patch, "contrast").unwrap_or(base.contrast),
@@ -3325,6 +3371,8 @@ fn merge_color_adjustment(base: &ColorAdjustment, patch: &Map<String, Value>) ->
         tint: optional_f64(patch, "tint").unwrap_or(base.tint),
         sharpness: optional_f64(patch, "sharpness").unwrap_or(base.sharpness),
         vignette: optional_f64(patch, "vignette").unwrap_or(base.vignette),
+        levels,
+        hsl,
     }
 }
 

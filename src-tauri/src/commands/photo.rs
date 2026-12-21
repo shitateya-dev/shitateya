@@ -3,9 +3,10 @@ use std::sync::Arc;
 use shitateya_core::features::project::application::flows::{LayerPatch, ProjectSnapshot};
 use shitateya_core::features::project::domain::{
     BlendMode, BrushStrokeMode, CanvasSelection, CanvasSpec, ColorAdjustment, ColorWheelOffset,
-    ColorWheelsSpec, CropRect, CurveControlPoint, Layer, LayerBrushStroke, LayerEffectEntry,
-    LayerEffectKind, LayerKind, LayerTransform, MediaAsset, MediaAssetKind, ProjectToneCurve,
-    SelectionShape, ShapeKind, ShapeLayerSpec, TextAlign, TextLayerSpec, WorkspaceMode,
+    ColorWheelsSpec, CropRect, CurveControlPoint, HslAdjustment, HslBandAdjustment, Layer,
+    LayerBrushStroke, LayerEffectEntry, LayerEffectKind, LayerKind, LayerTransform,
+    LevelsAdjustment, LevelsChannel, MediaAsset, MediaAssetKind, ProjectToneCurve, SelectionShape,
+    ShapeKind, ShapeLayerSpec, TextAlign, TextLayerSpec, WorkspaceMode,
 };
 use shitateya_core::features::render::domain::{ImageExportFormat, RgbHistogram};
 use tauri::State;
@@ -18,8 +19,9 @@ use crate::contracts::{
     CanvasSelectionDto, CanvasSpecDto, ClearLayerBrushStrokesInput, ClearSelectionInput,
     ColorAdjustmentDto, ColorWheelOffsetDto, ColorWheelsSpecDto, CreateProjectInput, CropRectDto,
     CurveControlPointDto, DuplicateLayerInput, ExportImageInput, ExportImageResultDto,
-    ExportPsdInput, ExportPsdResultDto, ImageExportFormatDto, ImportPsdInput, LayerBrushStrokeDto,
-    LayerDto, LayerEffectEntryDto, LayerEffectKindDto, LayerKindDto, LayerTransformDto,
+    ExportPsdInput, ExportPsdResultDto, HslAdjustmentDto, HslBandAdjustmentDto,
+    ImageExportFormatDto, ImportPsdInput, LayerBrushStrokeDto, LayerDto, LayerEffectEntryDto,
+    LayerEffectKindDto, LayerKindDto, LayerTransformDto, LevelsAdjustmentDto, LevelsChannelDto,
     MediaAssetDto, MediaAssetKindDto, OpenProjectInput, PhotoHistogramDto, PreviewMetaDto,
     ProjectSnapshotDto, ProjectToneCurveDto, RemoveLayerEffectInput, RemoveLayerInput,
     RemoveMediaAssetInput, RenameLayerInput, ReorderLayersInput, SamplePhotoPixelInput,
@@ -626,6 +628,18 @@ fn from_blend_mode_dto(dto: BlendModeDto) -> BlendMode {
         BlendModeDto::Overlay => BlendMode::Overlay,
         BlendModeDto::Darken => BlendMode::Darken,
         BlendModeDto::Lighten => BlendMode::Lighten,
+        BlendModeDto::SoftLight => BlendMode::SoftLight,
+        BlendModeDto::HardLight => BlendMode::HardLight,
+        BlendModeDto::ColorDodge => BlendMode::ColorDodge,
+        BlendModeDto::ColorBurn => BlendMode::ColorBurn,
+        BlendModeDto::LinearDodge => BlendMode::LinearDodge,
+        BlendModeDto::LinearBurn => BlendMode::LinearBurn,
+        BlendModeDto::Difference => BlendMode::Difference,
+        BlendModeDto::Exclusion => BlendMode::Exclusion,
+        BlendModeDto::Hue => BlendMode::Hue,
+        BlendModeDto::Saturation => BlendMode::Saturation,
+        BlendModeDto::Color => BlendMode::Color,
+        BlendModeDto::Luminosity => BlendMode::Luminosity,
     }
 }
 
@@ -637,6 +651,100 @@ fn to_blend_mode_dto(mode: BlendMode) -> BlendModeDto {
         BlendMode::Overlay => BlendModeDto::Overlay,
         BlendMode::Darken => BlendModeDto::Darken,
         BlendMode::Lighten => BlendModeDto::Lighten,
+        BlendMode::SoftLight => BlendModeDto::SoftLight,
+        BlendMode::HardLight => BlendModeDto::HardLight,
+        BlendMode::ColorDodge => BlendModeDto::ColorDodge,
+        BlendMode::ColorBurn => BlendModeDto::ColorBurn,
+        BlendMode::LinearDodge => BlendModeDto::LinearDodge,
+        BlendMode::LinearBurn => BlendModeDto::LinearBurn,
+        BlendMode::Difference => BlendModeDto::Difference,
+        BlendMode::Exclusion => BlendModeDto::Exclusion,
+        BlendMode::Hue => BlendModeDto::Hue,
+        BlendMode::Saturation => BlendModeDto::Saturation,
+        BlendMode::Color => BlendModeDto::Color,
+        BlendMode::Luminosity => BlendModeDto::Luminosity,
+    }
+}
+
+fn from_levels_channel_dto(dto: LevelsChannelDto) -> LevelsChannel {
+    LevelsChannel {
+        in_black: dto.in_black,
+        gamma: dto.gamma,
+        in_white: dto.in_white,
+        out_black: dto.out_black,
+        out_white: dto.out_white,
+    }
+}
+
+fn to_levels_channel_dto(ch: LevelsChannel) -> LevelsChannelDto {
+    LevelsChannelDto {
+        in_black: ch.in_black,
+        gamma: ch.gamma,
+        in_white: ch.in_white,
+        out_black: ch.out_black,
+        out_white: ch.out_white,
+    }
+}
+
+fn from_levels_dto(dto: LevelsAdjustmentDto) -> LevelsAdjustment {
+    LevelsAdjustment {
+        rgb: from_levels_channel_dto(dto.rgb),
+        r: from_levels_channel_dto(dto.r),
+        g: from_levels_channel_dto(dto.g),
+        b: from_levels_channel_dto(dto.b),
+    }
+}
+
+fn to_levels_dto(levels: LevelsAdjustment) -> LevelsAdjustmentDto {
+    LevelsAdjustmentDto {
+        rgb: to_levels_channel_dto(levels.rgb),
+        r: to_levels_channel_dto(levels.r),
+        g: to_levels_channel_dto(levels.g),
+        b: to_levels_channel_dto(levels.b),
+    }
+}
+
+fn from_hsl_band_dto(dto: HslBandAdjustmentDto) -> HslBandAdjustment {
+    HslBandAdjustment {
+        hue: dto.hue,
+        saturation: dto.saturation,
+        lightness: dto.lightness,
+    }
+}
+
+fn to_hsl_band_dto(band: HslBandAdjustment) -> HslBandAdjustmentDto {
+    HslBandAdjustmentDto {
+        hue: band.hue,
+        saturation: band.saturation,
+        lightness: band.lightness,
+    }
+}
+
+fn from_hsl_dto(dto: HslAdjustmentDto) -> HslAdjustment {
+    HslAdjustment {
+        master: from_hsl_band_dto(dto.master),
+        red: from_hsl_band_dto(dto.red),
+        orange: from_hsl_band_dto(dto.orange),
+        yellow: from_hsl_band_dto(dto.yellow),
+        green: from_hsl_band_dto(dto.green),
+        aqua: from_hsl_band_dto(dto.aqua),
+        blue: from_hsl_band_dto(dto.blue),
+        purple: from_hsl_band_dto(dto.purple),
+        magenta: from_hsl_band_dto(dto.magenta),
+    }
+}
+
+fn to_hsl_dto(hsl: HslAdjustment) -> HslAdjustmentDto {
+    HslAdjustmentDto {
+        master: to_hsl_band_dto(hsl.master),
+        red: to_hsl_band_dto(hsl.red),
+        orange: to_hsl_band_dto(hsl.orange),
+        yellow: to_hsl_band_dto(hsl.yellow),
+        green: to_hsl_band_dto(hsl.green),
+        aqua: to_hsl_band_dto(hsl.aqua),
+        blue: to_hsl_band_dto(hsl.blue),
+        purple: to_hsl_band_dto(hsl.purple),
+        magenta: to_hsl_band_dto(hsl.magenta),
     }
 }
 
@@ -651,6 +759,8 @@ fn from_adjustment_dto(dto: ColorAdjustmentDto) -> ColorAdjustment {
         tint: dto.tint,
         sharpness: dto.sharpness,
         vignette: dto.vignette,
+        levels: dto.levels.map(from_levels_dto),
+        hsl: dto.hsl.map(from_hsl_dto),
     }
 }
 
@@ -665,6 +775,8 @@ fn to_adjustment_dto(adj: ColorAdjustment) -> ColorAdjustmentDto {
         tint: adj.tint,
         sharpness: adj.sharpness,
         vignette: adj.vignette,
+        levels: adj.levels.map(to_levels_dto),
+        hsl: adj.hsl.map(to_hsl_dto),
     }
 }
 

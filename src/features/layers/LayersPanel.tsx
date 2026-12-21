@@ -195,9 +195,21 @@ export const BACKEND_SUPPORTED_BLEND_MODES: readonly BlendModeDto[] = [
   "normal",
   "darken",
   "multiply",
+  "color_burn",
+  "linear_burn",
   "lighten",
   "screen",
+  "color_dodge",
+  "linear_dodge",
   "overlay",
+  "soft_light",
+  "hard_light",
+  "difference",
+  "exclusion",
+  "hue",
+  "saturation",
+  "color",
+  "luminosity",
 ];
 
 const BACKEND_SUPPORTED_BLEND_MODE_SET = new Set<string>(BACKEND_SUPPORTED_BLEND_MODES);
@@ -206,27 +218,26 @@ export function isBackendBlendMode(mode: string): mode is BlendModeDto {
   return BACKEND_SUPPORTED_BLEND_MODE_SET.has(mode);
 }
 
+function hasNativeBackendBlendMode(mode: ProBlendModeId | string): boolean {
+  return mode === "add" || isBackendBlendMode(mode);
+}
+
 /**
- * Maps any of the 17 ProBlendModeId entries (or PSD key/alias) to a backend-safe BlendModeDto.
- * Extended modes fall back to their closest visual counterpart so legacy IPC never crashes.
+ * Maps any of the 17 ProBlendModeId entries (or PSD key/alias) to its native BlendModeDto.
  */
 export function toBackendBlendModeDto(mode: ProBlendModeId | string): BlendModeDto {
+  const normalized = mode.trim().toLowerCase();
+  if (normalized === "linear_burn" || normalized === "linear-burn" || mode === "lbrn") {
+    return "linear_burn";
+  }
   const resolved = resolveBlendMode(mode).id;
+  if (resolved === "add") {
+    return "linear_dodge";
+  }
   if (isBackendBlendMode(resolved)) {
     return resolved;
   }
-  switch (resolved) {
-    case "color_burn":
-      return "multiply";
-    case "color_dodge":
-    case "add":
-      return "screen";
-    case "soft_light":
-    case "hard_light":
-      return "overlay";
-    default:
-      return "normal";
-  }
+  return "normal";
 }
 
 export interface LayerBlendModeOverride {
@@ -277,7 +288,7 @@ export async function executeLayerBlendModeChange(
   if (layer.locked) return null;
   const mode = resolveBlendMode(rawMode).id;
   const backendBlendMode = toBackendBlendModeDto(mode);
-  const usedFallback = !isBackendBlendMode(mode);
+  const usedFallback = !hasNativeBackendBlendMode(mode);
   const override: LayerBlendModeOverride = {
     mode,
     baseBackendMode: layer.blendMode,
@@ -516,7 +527,7 @@ export function LayersPanel({
   const selectedBlendMode = resolveLayerEffectiveBlendMode(selectedLayer, blendModeOverrides);
   const selectedBlendModeDef = resolveBlendMode(selectedBlendMode);
   const selectedBlendUsesFallback = Boolean(
-    selectedLayer && !isBackendBlendMode(selectedBlendMode),
+    selectedLayer && !hasNativeBackendBlendMode(selectedBlendMode),
   );
   const selectedBlendFallbackDef = selectedBlendUsesFallback
     ? resolveBlendMode(toBackendBlendModeDto(selectedBlendMode))

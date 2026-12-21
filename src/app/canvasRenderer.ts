@@ -1,3 +1,4 @@
+import { mapBlendModeToCanvasOperation } from "../features/inspector/blendModeCatalog";
 import type {
   BlendModeDto,
   ClipColorAdjustmentDto,
@@ -16,20 +17,10 @@ function clampByte(n: number): number {
 }
 
 function mapBlendMode(mode: BlendModeDto): GlobalCompositeOperation {
-  switch (mode) {
-    case "multiply":
-      return "multiply";
-    case "screen":
-      return "screen";
-    case "overlay":
-      return "overlay";
-    case "darken":
-      return "darken";
-    case "lighten":
-      return "lighten";
-    default:
-      return "source-over";
+  if (mode === "linear_burn") {
+    return "multiply";
   }
+  return mapBlendModeToCanvasOperation(mode);
 }
 
 function drawGoldenHourStreet(ctx: CanvasRenderingContext2D, w: number, h: number): void {

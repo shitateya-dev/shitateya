@@ -21,6 +21,7 @@ import {
 } from "../color/colorMatchEngine";
 import { clampLutIntensity, type LutGradingState } from "../color/LutBrowserPanel";
 import { applyLutToRgbaBuffer, type ParsedLut, resolveActiveLut } from "../color/lutCubeEngine";
+import { mapBlendModeToCanvasOperation } from "../inspector/blendModeCatalog";
 import {
   applyHslMixerToRgb,
   applyLevelsToRgb,
@@ -94,20 +95,10 @@ export interface PhotoProRenderOptions {
 }
 
 function mapBlendMode(mode: BlendModeDto): GlobalCompositeOperation {
-  switch (mode) {
-    case "multiply":
-      return "multiply";
-    case "screen":
-      return "screen";
-    case "overlay":
-      return "overlay";
-    case "darken":
-      return "darken";
-    case "lighten":
-      return "lighten";
-    default:
-      return "source-over";
+  if (mode === "linear_burn") {
+    return "multiply";
   }
+  return mapBlendModeToCanvasOperation(mode);
 }
 
 function drawRoundedRectPath(

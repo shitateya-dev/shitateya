@@ -1,9 +1,11 @@
+pub mod blend_modes;
 pub mod brush;
 pub mod color_space;
 pub mod compositor;
 pub mod curves;
 pub mod effects;
 pub mod histogram;
+pub mod levels_hsl;
 pub mod presets;
 pub mod psd_writer;
 pub mod selection;
@@ -13,6 +15,7 @@ pub mod vector_layer;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub use blend_modes::{blend_linear_rgb, blend_non_separable_srgb, blend_separable_channel};
 pub use brush::{
     apply_brush_stroke, apply_brush_strokes, apply_brush_strokes_in_selection, BrushPoint,
     BrushStrokeSpec, BrushTarget,
@@ -31,10 +34,15 @@ pub use effects::{
     apply_stroke_border, AlphaMaskSpec, LayerEffectSpec,
 };
 pub use histogram::{compute_rgb_histogram, compute_rgb_histogram_from_rgba8, RgbHistogram};
+pub use levels_hsl::{
+    apply_hsl_srgb, apply_hsl_to_canvas, apply_levels_srgb, apply_levels_to_canvas,
+    evaluate_levels_channel, hsl_to_rgb, rgb_to_hsl, RenderHslAdjustment, RenderHslBandAdjustment,
+    RenderLevelsAdjustment, RenderLevelsChannel,
+};
 pub use presets::ColorGradePreset;
 pub use psd_writer::{
     build_retouch_psd_document, build_retouch_psd_document_from_sources, export_psd_bytes,
-    PsdExportDocument, PsdExportLayer, PsdExportResult,
+    psd_blend_mode_key, PsdExportDocument, PsdExportLayer, PsdExportResult,
 };
 pub use selection::{
     apply_adjustment_in_selection, apply_tone_curve_in_selection, apply_with_selection,
@@ -72,17 +80,66 @@ pub enum RenderBlendMode {
     Overlay,
     Darken,
     Lighten,
+    SoftLight,
+    HardLight,
+    ColorDodge,
+    ColorBurn,
+    LinearDodge,
+    LinearBurn,
+    Difference,
+    Exclusion,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
 }
 
 impl RenderBlendMode {
     pub fn from_key(key: &str) -> Result<Self, RenderError> {
+        // Match exact 4-byte Adobe PSD blend keys first (case-sensitive for `sLit` / `hLit`).
+        match key {
+            "norm" => return Ok(Self::Normal),
+            "mul " => return Ok(Self::Multiply),
+            "scrn" => return Ok(Self::Screen),
+            "over" => return Ok(Self::Overlay),
+            "dark" => return Ok(Self::Darken),
+            "lite" => return Ok(Self::Lighten),
+            "sLit" => return Ok(Self::SoftLight),
+            "hLit" => return Ok(Self::HardLight),
+            "div " => return Ok(Self::ColorDodge),
+            "idiv" => return Ok(Self::ColorBurn),
+            "lddg" => return Ok(Self::LinearDodge),
+            "lbrn" => return Ok(Self::LinearBurn),
+            "diff" => return Ok(Self::Difference),
+            "smud" => return Ok(Self::Exclusion),
+            "hue " => return Ok(Self::Hue),
+            "sat " => return Ok(Self::Saturation),
+            "colr" => return Ok(Self::Color),
+            "lum " => return Ok(Self::Luminosity),
+            _ => {}
+        }
+
         match key.trim().to_ascii_lowercase().as_str() {
-            "normal" => Ok(Self::Normal),
-            "multiply" => Ok(Self::Multiply),
-            "screen" => Ok(Self::Screen),
-            "overlay" => Ok(Self::Overlay),
-            "darken" => Ok(Self::Darken),
-            "lighten" => Ok(Self::Lighten),
+            "normal" | "norm" => Ok(Self::Normal),
+            "multiply" | "mul" => Ok(Self::Multiply),
+            "screen" | "scrn" => Ok(Self::Screen),
+            "overlay" | "over" => Ok(Self::Overlay),
+            "darken" | "dark" => Ok(Self::Darken),
+            "lighten" | "lite" => Ok(Self::Lighten),
+            "soft_light" | "soft-light" | "softlight" | "slit" => Ok(Self::SoftLight),
+            "hard_light" | "hard-light" | "hardlight" | "hlit" => Ok(Self::HardLight),
+            "color_dodge" | "color-dodge" | "colordodge" | "div" => Ok(Self::ColorDodge),
+            "color_burn" | "color-burn" | "colorburn" | "idiv" => Ok(Self::ColorBurn),
+            "linear_dodge" | "linear-dodge" | "lineardodge" | "add" | "lighter" | "lddg" => {
+                Ok(Self::LinearDodge)
+            }
+            "linear_burn" | "linear-burn" | "linearburn" | "lbrn" => Ok(Self::LinearBurn),
+            "difference" | "diff" => Ok(Self::Difference),
+            "exclusion" | "smud" => Ok(Self::Exclusion),
+            "hue" => Ok(Self::Hue),
+            "saturation" | "sat" => Ok(Self::Saturation),
+            "color" | "colr" => Ok(Self::Color),
+            "luminosity" | "lum" => Ok(Self::Luminosity),
             other => Err(RenderError::InvalidRequest(format!(
                 "Unsupported blend mode key: {other}"
             ))),
@@ -109,6 +166,10 @@ pub struct RenderAdjustment {
     pub tint: f64,
     pub sharpness: f64,
     pub vignette: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub levels: Option<RenderLevelsAdjustment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hsl: Option<RenderHslAdjustment>,
 }
 
 impl Default for RenderAdjustment {
@@ -123,6 +184,8 @@ impl Default for RenderAdjustment {
             tint: 0.0,
             sharpness: 0.0,
             vignette: 0.0,
+            levels: None,
+            hsl: None,
         }
     }
 }
@@ -138,6 +201,14 @@ impl RenderAdjustment {
             && self.tint.abs() <= 1e-6
             && self.sharpness.abs() <= 1e-6
             && self.vignette.abs() <= 1e-6
+            && self
+                .levels
+                .as_ref()
+                .is_none_or(RenderLevelsAdjustment::is_identity)
+            && self
+                .hsl
+                .as_ref()
+                .is_none_or(RenderHslAdjustment::is_identity)
     }
 
     pub fn validate(&self) -> Result<(), RenderError> {
@@ -158,6 +229,12 @@ impl RenderAdjustment {
                     "Adjustment '{name}' must be finite and within [{min}, {max}]"
                 )));
             }
+        }
+        if let Some(ref levels) = self.levels {
+            levels.validate()?;
+        }
+        if let Some(ref hsl) = self.hsl {
+            hsl.validate()?;
         }
         Ok(())
     }
@@ -413,6 +490,7 @@ impl ProLayerSpec {
     pub fn into_retouch(self) -> RetouchLayerSpec {
         RetouchLayerSpec {
             base: self,
+            is_adjustment: false,
             tone_curve: None,
             brush_strokes: Vec::new(),
             selection: None,
@@ -451,6 +529,10 @@ impl ProRenderRequest {
 pub struct RetouchLayerSpec {
     #[serde(flatten)]
     pub base: ProLayerSpec,
+    /// When true, evaluates this layer as a non-destructive Adjustment layer over the
+    /// accumulated canvas below it (never drawing a placeholder color card).
+    #[serde(default)]
+    pub is_adjustment: bool,
     #[serde(default)]
     pub tone_curve: Option<ToneCurveSpec>,
     #[serde(default)]
@@ -466,6 +548,7 @@ impl From<&ProLayerSpec> for RetouchLayerSpec {
     fn from(spec: &ProLayerSpec) -> Self {
         Self {
             base: spec.clone(),
+            is_adjustment: false,
             tone_curve: None,
             brush_strokes: Vec::new(),
             selection: None,
@@ -487,6 +570,11 @@ impl From<&RenderLayerSpec> for RetouchLayerSpec {
 }
 
 impl RetouchLayerSpec {
+    pub fn as_adjustment(mut self) -> Self {
+        self.is_adjustment = true;
+        self
+    }
+
     pub fn with_tone_curve(mut self, tone_curve: ToneCurveSpec) -> Self {
         self.tone_curve = Some(tone_curve);
         self

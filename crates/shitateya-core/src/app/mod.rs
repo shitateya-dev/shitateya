@@ -38,8 +38,9 @@ use crate::features::project::application::flows::{LayerPatch, ProjectFlows, Pro
 use crate::features::project::application::ports::{ClockPort, IdGeneratorPort};
 use crate::features::project::domain::{
     BlendMode, BrushStrokeMode, CanvasSelection, CanvasSpec, ColorAdjustment, ColorWheelsSpec,
-    CropRect, LayerBrushStroke, LayerEffectEntry, LayerEffectKind, LayerKind, LayerTransform,
-    MediaAsset, MediaAssetKind, ProjectDocument, ProjectError, ProjectToneCurve,
+    CropRect, HslAdjustment, HslBandAdjustment, LayerBrushStroke, LayerEffectEntry,
+    LayerEffectKind, LayerKind, LayerTransform, LevelsAdjustment, LevelsChannel, MediaAsset,
+    MediaAssetKind, ProjectDocument, ProjectError, ProjectToneCurve,
     SelectionShape as ProjectSelectionShape, ShapeKind, ShapeLayerSpec, TextAlign, TextLayerSpec,
     WorkspaceMode,
 };
@@ -48,7 +49,8 @@ use crate::features::render::application::flows::RenderFlows;
 use crate::features::render::domain::{
     build_channel_lut, BrushPoint, BrushStrokeSpec, BrushTarget, CurvePoint, ImageExportFormat,
     ImageExportResult, LayerEffectSpec, LayerTransformSpec, ProLayerSpec, PsdExportResult,
-    RenderAdjustment, RenderCropBounds, RenderError, RenderedPreview, RetouchLayerSpec,
+    RenderAdjustment, RenderCropBounds, RenderError, RenderHslAdjustment, RenderHslBandAdjustment,
+    RenderLevelsAdjustment, RenderLevelsChannel, RenderedPreview, RetouchLayerSpec,
     RetouchRenderRequest, RgbHistogram, SelectionShape as RenderSelectionShape, SelectionSpec,
     ShapeKindSpec, ShapeRenderSpec, TextAlignSpec, TextRenderSpec, ToneCurveSpec,
     VectorContentSpec, VectorLayerSpec,
@@ -1739,6 +1741,7 @@ fn to_retouch_render_request(doc: &ProjectDocument) -> RetouchRenderRequest {
                         .map(|entry| to_render_effect(&entry.effect))
                         .collect(),
                 },
+                is_adjustment: layer.kind == LayerKind::Adjustment,
                 tone_curve: None,
                 brush_strokes: layer
                     .brush_strokes
@@ -1972,6 +1975,47 @@ fn to_render_effect(effect: &LayerEffectKind) -> LayerEffectSpec {
     }
 }
 
+fn to_render_levels_channel(ch: &LevelsChannel) -> RenderLevelsChannel {
+    RenderLevelsChannel {
+        in_black: ch.in_black,
+        gamma: ch.gamma,
+        in_white: ch.in_white,
+        out_black: ch.out_black,
+        out_white: ch.out_white,
+    }
+}
+
+fn to_render_levels(levels: &LevelsAdjustment) -> RenderLevelsAdjustment {
+    RenderLevelsAdjustment {
+        rgb: to_render_levels_channel(&levels.rgb),
+        r: to_render_levels_channel(&levels.r),
+        g: to_render_levels_channel(&levels.g),
+        b: to_render_levels_channel(&levels.b),
+    }
+}
+
+fn to_render_hsl_band(band: &HslBandAdjustment) -> RenderHslBandAdjustment {
+    RenderHslBandAdjustment {
+        hue: band.hue,
+        saturation: band.saturation,
+        lightness: band.lightness,
+    }
+}
+
+fn to_render_hsl(hsl: &HslAdjustment) -> RenderHslAdjustment {
+    RenderHslAdjustment {
+        master: to_render_hsl_band(&hsl.master),
+        red: to_render_hsl_band(&hsl.red),
+        orange: to_render_hsl_band(&hsl.orange),
+        yellow: to_render_hsl_band(&hsl.yellow),
+        green: to_render_hsl_band(&hsl.green),
+        aqua: to_render_hsl_band(&hsl.aqua),
+        blue: to_render_hsl_band(&hsl.blue),
+        purple: to_render_hsl_band(&hsl.purple),
+        magenta: to_render_hsl_band(&hsl.magenta),
+    }
+}
+
 fn to_render_adjustment(adj: &ColorAdjustment) -> RenderAdjustment {
     RenderAdjustment {
         exposure: adj.exposure,
@@ -1983,6 +2027,8 @@ fn to_render_adjustment(adj: &ColorAdjustment) -> RenderAdjustment {
         tint: adj.tint,
         sharpness: adj.sharpness,
         vignette: adj.vignette,
+        levels: adj.levels.as_ref().map(to_render_levels),
+        hsl: adj.hsl.as_ref().map(to_render_hsl),
     }
 }
 
@@ -1994,5 +2040,17 @@ fn blend_mode_key(mode: BlendMode) -> &'static str {
         BlendMode::Overlay => "overlay",
         BlendMode::Darken => "darken",
         BlendMode::Lighten => "lighten",
+        BlendMode::SoftLight => "soft_light",
+        BlendMode::HardLight => "hard_light",
+        BlendMode::ColorDodge => "color_dodge",
+        BlendMode::ColorBurn => "color_burn",
+        BlendMode::LinearDodge => "linear_dodge",
+        BlendMode::LinearBurn => "linear_burn",
+        BlendMode::Difference => "difference",
+        BlendMode::Exclusion => "exclusion",
+        BlendMode::Hue => "hue",
+        BlendMode::Saturation => "saturation",
+        BlendMode::Color => "color",
+        BlendMode::Luminosity => "luminosity",
     }
 }
