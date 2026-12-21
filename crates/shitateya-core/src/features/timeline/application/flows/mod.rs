@@ -1,15 +1,19 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
 use crate::features::timeline::application::ports::{
-    BeatDetectionPort, SourceFrameRateProbePort, TimelineFrameRendererPort, TimelineRepositoryPort,
-    VideoExporterPort,
+    AudioClipDecoderPort, BeatDetectionPort, SourceFrameRateProbePort, TimelineFrameRendererPort,
+    TimelineRepositoryPort, VideoExporterPort,
 };
 use crate::features::timeline::domain::{
-    export_cues_to_srt, import_cues_from_srt, AdjustmentClip, AudioMixPreset, AudioSplitEdit,
-    BeatDetectionOptions, ClipColorAdjustment, ClipFitMode, ClipPlacementMode, ClipPresetPatch,
-    ClipTransform, DetectedBeats, DuckingRule, EffectSpec, FrameRateMode, KeyframeSpec,
+    export_cues_to_srt, import_cues_from_srt, mix_audio_window, AdjustmentClip, AudioMixPlan,
+    AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipColorAdjustment, ClipFitMode,
+    ClipPlacementMode, ClipPresetPatch, ClipTransform, DecodedClipAudio, DetectedBeats,
+    DuckingRule, EffectSpec, FrameRateMode, KeyframeSpec, RenderedAudioChunk,
     RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue, TimelineClip,
     TimelineError, TimelineMarker, TimelineMarkerKind, TimelineRenderPlan, TimelineSequence,
     TimelineTrack, TrackKind, TransitionSpec, VideoEncodingSettings, VideoExportOutcome,
-    VideoExportSpec,
+    VideoExportSpec, MAX_PREVIEW_CHUNK_FRAMES,
 };
 
 #[derive(Debug, Clone)]
@@ -34,6 +38,7 @@ pub struct TimelineFlows<'a> {
     exporter: &'a dyn VideoExporterPort,
     frame_renderer: &'a dyn TimelineFrameRendererPort,
     frame_rate_probe: Option<&'a dyn SourceFrameRateProbePort>,
+    audio_decoder: Option<&'a dyn AudioClipDecoderPort>,
 }
 
 impl<'a> TimelineFlows<'a> {
@@ -47,6 +52,7 @@ impl<'a> TimelineFlows<'a> {
             exporter,
             frame_renderer,
             frame_rate_probe: None,
+            audio_decoder: None,
         }
     }
 
@@ -54,6 +60,12 @@ impl<'a> TimelineFlows<'a> {
     /// つながない場合、素材のフレームレートは不明として作品のフレームレートで書き出す。
     pub fn with_frame_rate_probe(mut self, probe: &'a dyn SourceFrameRateProbePort) -> Self {
         self.frame_rate_probe = Some(probe);
+        self
+    }
+
+    /// 確認再生・書き出し共通の音声デコーダをつなぐ。
+    pub fn with_audio_decoder(mut self, decoder: &'a dyn AudioClipDecoderPort) -> Self {
+        self.audio_decoder = Some(decoder);
         self
     }
 
@@ -681,6 +693,71 @@ impl<'a> TimelineFlows<'a> {
         let sequence = self.repository.load(project_id)?;
         let spec = sequence.build_frame_spec(time_ms, max_width, background_hex);
         self.frame_renderer.render_frame(&spec)
+    }
+
+    /// Builds the pure `AudioMixPlan` shared by preview playback and video export.
+    /// Defaults to `sequence.active_mix_preset` when `mix_preset` is `None`.
+    pub fn build_audio_mix_plan(
+        &self,
+        project_id: &str,
+        mix_preset: Option<AudioMixPreset>,
+    ) -> Result<AudioMixPlan, TimelineError> {
+        let sequence = self.repository.load(project_id)?;
+        let preset = mix_preset.unwrap_or(sequence.active_mix_preset);
+        Ok(AudioMixPlan::from_sequence(&sequence, preset))
+    }
+
+    /// Renders a 48 kHz stereo `f32` PCM chunk starting at `start_frame` through the
+    /// unified audio engine. Used by both preview chunk streaming (`strict = false`)
+    /// and pre-encode export verification (`strict = true`).
+    pub fn render_audio_chunk(
+        &self,
+        project_id: &str,
+        start_frame: u64,
+        frame_count: usize,
+        mix_preset: Option<AudioMixPreset>,
+        strict: bool,
+    ) -> Result<RenderedAudioChunk, TimelineError> {
+        let plan = self.build_audio_mix_plan(project_id, mix_preset)?;
+        let clamped_frames = frame_count.min(MAX_PREVIEW_CHUNK_FRAMES);
+        let mut decoded_clips: HashMap<String, Arc<DecodedClipAudio>> = HashMap::new();
+        if let Some(decoder) = self.audio_decoder {
+            for clip in plan.clips_overlapping_window(start_frame, clamped_frames) {
+                if decoded_clips.contains_key(&clip.clip_id) {
+                    continue;
+                }
+                let pcm = decoder.decode_clip_pcm(clip, strict)?;
+                decoded_clips.insert(clip.clip_id.clone(), pcm);
+            }
+        }
+        Ok(mix_audio_window(
+            &plan,
+            &decoded_clips,
+            start_frame,
+            clamped_frames,
+        ))
+    }
+
+    /// Renders the full pre-encode export audio stream (`[0, total_frames)`) through
+    /// the exact same unified Rust audio engine that feeds video export and preview.
+    pub fn render_export_audio_pcm(
+        &self,
+        project_id: &str,
+        mix_preset: AudioMixPreset,
+    ) -> Result<RenderedAudioChunk, TimelineError> {
+        let plan = self.build_audio_mix_plan(project_id, Some(mix_preset))?;
+        let total_frames = plan.total_frames() as usize;
+        let mut decoded_clips: HashMap<String, Arc<DecodedClipAudio>> = HashMap::new();
+        if let Some(decoder) = self.audio_decoder {
+            for clip in plan.clips_overlapping_window(0, total_frames) {
+                if decoded_clips.contains_key(&clip.clip_id) {
+                    continue;
+                }
+                let pcm = decoder.decode_clip_pcm(clip, true)?;
+                decoded_clips.insert(clip.clip_id.clone(), pcm);
+            }
+        }
+        Ok(mix_audio_window(&plan, &decoded_clips, 0, total_frames))
     }
 
     pub fn plan_video_export(

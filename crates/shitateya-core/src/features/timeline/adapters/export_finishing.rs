@@ -63,9 +63,13 @@ pub(super) fn finishing_video_chain(encoding: &ResolvedVideoEncoding) -> String 
 }
 
 /// 合成の出口の音を、測定値を使って目標の大きさにそろえる段（loudnorm の 2 回目）。
-fn finishing_audio_chain(target: &LoudnessTarget, measured: &LoudnessMeasurement) -> String {
+fn finishing_audio_chain_from(
+    input_label: &str,
+    target: &LoudnessTarget,
+    measured: &LoudnessMeasurement,
+) -> String {
     format!(
-        "{COMPOSED_AUDIO}loudnorm=I={:.1}:TP={:.1}:LRA={:.1}:measured_I={:.2}:measured_TP={:.2}:\
+        "{input_label}loudnorm=I={:.1}:TP={:.1}:LRA={:.1}:measured_I={:.2}:measured_TP={:.2}:\
          measured_LRA={:.2}:measured_thresh={:.2}:offset={:.2}:linear=true:print_format=none,\
          aresample=48000{FINISHED_AUDIO}",
         target.integrated_lufs,
@@ -176,29 +180,19 @@ impl LoudnessStep {
     }
 }
 
-/// 音の大きさの指定があれば完成ミックスを 1 回測り、2 回目の書き出しでそろえる段を決める。
-/// 音がない・ほぼ無音なら増幅せず、そろえなかった理由を残す。
-///
-/// `input_args` は書き出しと同じ素材の入力、`filter_complex` は字幕の焼き込みを含まない
-/// 合成のフィルタ（`[vout]` と `[aout]` を出す）。
-pub(super) fn prepare_loudness(
+/// Rust 統一音声エンジンが生成した 48kHz ステレオ f32le PCM ファイルから直接
+/// ラウドネスを 1 回測り、2 回目の書き出しで `input_label` につなぐ loudnorm の段を決める。
+/// 映像合成を 2 回回す必要がなく、書き出し前の音と 100% 一致する。
+pub(super) fn prepare_loudness_from_pcm(
     ffmpeg: &Path,
-    input_args: &[String],
-    filter_complex: &str,
-    has_audio_output: bool,
+    pcm_path: &Path,
+    input_label: &str,
     encoding: &ResolvedVideoEncoding,
 ) -> Result<LoudnessStep, TimelineError> {
     let Some(target) = encoding.loudness else {
         return Ok(LoudnessStep::Off);
     };
-    if !has_audio_output {
-        return Ok(LoudnessStep::Skipped(AppliedLoudness::skipped(
-            target,
-            None,
-            "作品に音がないため、音の大きさはそろえていません",
-        )));
-    }
-    let measured = measure_mix_loudness(ffmpeg, input_args, filter_complex, &target)?;
+    let measured = measure_pcm_loudness(ffmpeg, pcm_path, &target)?;
     if measured.is_effectively_silent() {
         return Ok(LoudnessStep::Skipped(AppliedLoudness::skipped(
             target,
@@ -207,41 +201,39 @@ pub(super) fn prepare_loudness(
         )));
     }
     Ok(LoudnessStep::Normalize {
-        chain: finishing_audio_chain(&target, &measured),
+        chain: finishing_audio_chain_from(input_label, &target, &measured),
         target,
         measured,
     })
 }
 
-/// 完成したミックスを loudnorm で 1 回測る。
-///
-/// 合成のフィルタは映像の出口 `[vout]` も出すため、`nullsink` で受けて捨てる
-/// （出口を使わないままにすると ffmpeg がグラフを受け付けない）。そのため測定でも
-/// 映像の合成を全長ぶん動かす。
-fn measure_mix_loudness(
+fn measure_pcm_loudness(
     ffmpeg: &Path,
-    input_args: &[String],
-    filter_complex: &str,
+    pcm_path: &Path,
     target: &LoudnessTarget,
 ) -> Result<LoudnessMeasurement, TimelineError> {
-    let graph = format!(
-        "{filter_complex};{COMPOSED_VIDEO}nullsink;{COMPOSED_AUDIO}loudnorm=I={:.1}:TP={:.1}:LRA={:.1}:print_format=json[ameasure]",
+    let filter = format!(
+        "loudnorm=I={:.1}:TP={:.1}:LRA={:.1}:print_format=json",
         target.integrated_lufs,
         encoder_true_peak(target),
         target.loudness_range_lu,
     );
     let output = Command::new(ffmpeg)
-        .args(["-hide_banner", "-nostats", "-loglevel", "info"])
-        .args(input_args)
         .args([
-            "-filter_complex",
-            &graph,
-            "-map",
-            "[ameasure]",
+            "-hide_banner",
+            "-nostats",
+            "-loglevel",
+            "info",
             "-f",
-            "null",
-            "-",
+            "f32le",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-i",
         ])
+        .arg(pcm_path)
+        .args(["-af", &filter, "-f", "null", "-"])
         .output()
         .map_err(|err| {
             TimelineError::Export(format!("音の大きさの測定を起動できませんでした: {err}"))
@@ -259,6 +251,18 @@ fn measure_mix_loudness(
             last_lines(&stderr, 3)
         ))
     })
+}
+
+/// 音がない場合のラウドネス指定をスキップ結果として返す。
+pub(super) fn prepare_loudness_without_audio(encoding: &ResolvedVideoEncoding) -> LoudnessStep {
+    match encoding.loudness {
+        None => LoudnessStep::Off,
+        Some(target) => LoudnessStep::Skipped(AppliedLoudness::skipped(
+            target,
+            None,
+            "作品に音がないため、音の大きさはそろえていません",
+        )),
+    }
 }
 
 /// loudnorm の測定結果（JSON）を読む。測定値の項目が欠けていたり数でなかったりしたら `None`。

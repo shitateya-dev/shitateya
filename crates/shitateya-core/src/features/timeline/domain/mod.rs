@@ -1,3 +1,4 @@
+pub mod audio_mix;
 pub mod export_encoding;
 pub mod markers;
 pub mod media_sources;
@@ -5,6 +6,15 @@ pub mod pro_edits;
 pub mod render_plan;
 pub mod smooth_zoom;
 pub mod subtitles;
+
+pub use audio_mix::{
+    db_to_linear_gain, decode_audio_chunk_binary, ducking_window_linear_gain,
+    encode_audio_chunk_binary, mix_audio_window, ms_to_frames, stereo_pan_gains, AudioMixPlan,
+    AudioTrackPeakTelemetry, DecodedBinaryAudioChunk, DecodedClipAudio, RenderedAudioChunk,
+    AUDIO_CHANNELS, AUDIO_CHUNK_FLAG_CLIPPING, AUDIO_CHUNK_FLAG_HAS_AUDIO,
+    AUDIO_CHUNK_HEADER_BYTES, AUDIO_CHUNK_MAGIC, AUDIO_SAMPLE_RATE, DEFAULT_PREVIEW_CHUNK_FRAMES,
+    MAX_PREVIEW_CHUNK_FRAMES,
+};
 
 pub use export_encoding::{
     AppliedColor, AppliedLoudness, AppliedVideoEncoding, EncoderSpeed, ExportQuality,
@@ -21,8 +31,9 @@ pub use pro_edits::{
     MAX_SPEED_MULTIPLIER, MAX_TRANSITION_DURATION_MS, MIN_ADJUSTMENT_ZOOM, MIN_SPEED_MULTIPLIER,
 };
 pub use render_plan::{
-    subtitle_overlay_duration_sec, AudioClipPlan, AudioTrackPlan, DuckingWindow, FfmpegInputSpec,
-    TimelineRenderPlan, VideoLayerPlan,
+    audio_clip_source_duration_ms, build_clip_audio_decode_filter, subtitle_overlay_duration_sec,
+    AudioClipPlan, AudioTrackPlan, DuckingWindow, FfmpegInputSpec, TimelineRenderPlan,
+    VideoLayerPlan,
 };
 pub use smooth_zoom::{
     evaluate_keyframes_at_ms_f64, is_smooth_zoom_eligible, resolve_smooth_zoom_transform,

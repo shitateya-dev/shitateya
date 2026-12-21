@@ -11,6 +11,8 @@ import {
   type TimelineTrackDto_Serialize,
 } from "../../generated/bindings";
 import {
+  clearClipAudioFadeOverride,
+  clearMixerTrackOverride,
   computeLiveAudioMeters,
   dbToFaderRatio,
   faderRatioToDb,
@@ -27,6 +29,7 @@ import {
   setMixerTrackVolumeDb,
   toggleMixerMasterMute,
   useAudioMixerState,
+  useLiveEngineAudioMeter,
 } from "./playbackEngine";
 
 export interface AudioMixerCommandsBackend {
@@ -274,6 +277,7 @@ function VerticalFader({ label, valueDb, disabled, onChange, onCommit }: Vertica
 
 export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProps) {
   const mixerState = useAudioMixerState();
+  const liveEngineMeter = useLiveEngineAudioMeter();
   const timeline = studio.timeline;
 
   const audioTracks = useMemo(() => {
@@ -294,8 +298,16 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
       playheadMs: studio.playheadMs,
       isPlaying: studio.isPlaying,
       mixerState,
+      liveEngineMeter,
     });
-  }, [mixerState, studio.isPlaying, studio.mediaAssets, studio.playheadMs, timeline]);
+  }, [
+    liveEngineMeter,
+    mixerState,
+    studio.isPlaying,
+    studio.mediaAssets,
+    studio.playheadMs,
+    timeline,
+  ]);
 
   // Identify selected audio clip (or currently active audio clip under playhead as fallback display)
   const targetAudioClip = useMemo(() => {
@@ -324,8 +336,17 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
 
   if (!timeline) return null;
 
-  const commitTrackAudioMix = (trackId: string, gainDb: number, pan: number) => {
-    void persistTrackAudioMix(studio, trackId, gainDb, pan);
+  const commitTrackAudioMix = (
+    track: TimelineTrackDto_Serialize,
+    targetEffectiveDb: number,
+    pan: number,
+  ) => {
+    const baseVolumeDb =
+      typeof track.volumeDb === "number" && Number.isFinite(track.volumeDb) ? track.volumeDb : 0;
+    const gainDbToPersist = Math.max(-60, Math.min(24, targetEffectiveDb - baseVolumeDb));
+    void persistTrackAudioMix(studio, track.id, gainDbToPersist, pan).finally(() => {
+      clearMixerTrackOverride(track.id);
+    });
   };
 
   const commitClipAudioFade = (
@@ -334,7 +355,9 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
     fadeInMs: number,
     fadeOutMs: number,
   ) => {
-    void persistClipAudioMix(studio, clipId, audioGainDb, fadeInMs, fadeOutMs);
+    void persistClipAudioMix(studio, clipId, audioGainDb, fadeInMs, fadeOutMs).finally(() => {
+      clearClipAudioFadeOverride(clipId);
+    });
   };
 
   const activeFade = targetAudioClip
@@ -376,17 +399,8 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
             const code = getShortTrackCode(track, idx);
             const displayName = formatTrackDisplayName(track, false);
             const shortName = displayName.replace(/^A\d+\s*/, "");
-            const volumeDb =
-              mixerState.tracks[track.id]?.volumeDb !== undefined
-                ? resolveEffectiveTrackVolumeDb(track, mixerState)
-                : resolveEffectiveTrackVolumeDb(
-                    { ...track, volumeDb: track.gainDb ?? track.volumeDb ?? 0 },
-                    mixerState,
-                  );
-            const pan =
-              mixerState.tracks[track.id]?.pan !== undefined
-                ? resolveEffectiveTrackPan(track.id, mixerState)
-                : (track.pan ?? 0);
+            const volumeDb = resolveEffectiveTrackVolumeDb(track, mixerState);
+            const pan = resolveEffectiveTrackPan(track.id, mixerState, track.pan);
             const reading = meterSnapshot.tracks[track.id];
             const excludedByPreset = isTrackExcludedByMixPreset(track, timeline.activeMixPreset);
             const isSilent = track.muted || excludedByPreset || (reading && !reading.audible);
@@ -439,11 +453,11 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
                     onChange={(e) => {
                       const nextPan = Number.parseFloat(e.target.value);
                       setMixerTrackPan(track.id, nextPan);
-                      commitTrackAudioMix(track.id, volumeDb, nextPan);
+                      commitTrackAudioMix(track, volumeDb, nextPan);
                     }}
                     onDoubleClick={() => {
                       setMixerTrackPan(track.id, 0);
-                      commitTrackAudioMix(track.id, volumeDb, 0);
+                      commitTrackAudioMix(track, volumeDb, 0);
                     }}
                     title={`${displayName} パン (${formatPanLabel(pan)}) · ダブルクリックで中央`}
                     className="st-range h-2.5 w-full"
@@ -486,7 +500,7 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
                     label={displayName}
                     valueDb={volumeDb}
                     onChange={(nextDb) => setMixerTrackVolumeDb(track.id, nextDb)}
-                    onCommit={(nextDb) => commitTrackAudioMix(track.id, nextDb, pan)}
+                    onCommit={(nextDb) => commitTrackAudioMix(track, nextDb, pan)}
                   />
                   <VerticalVuBars
                     left={reading?.left ?? 0}

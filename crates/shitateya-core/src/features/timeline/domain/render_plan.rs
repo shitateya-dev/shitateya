@@ -280,6 +280,32 @@ impl TimelineRenderPlan {
         self.build_filter_complex_with_overrides(&[], cue_input_indices)
     }
 
+    /// Video-only portion of `inputs` (the first `video_layers.len()` entries).
+    /// Used when audio is mixed in Rust and supplied as a single unified PCM input.
+    pub fn video_inputs(&self) -> &[FfmpegInputSpec] {
+        let count = self.video_layers.len().min(self.inputs.len());
+        &self.inputs[..count]
+    }
+
+    /// Video-only filter graph (ending in `[vout]`), optionally burning in subtitle
+    /// overlay inputs at `cue_input_indices`. Excludes the FFmpeg audio filter graph
+    /// so export can mux the unified Rust audio mixdown directly.
+    pub fn build_video_filter_complex(&self, cue_input_indices: &[usize]) -> String {
+        self.build_video_filter_complex_with_overrides(&[], cue_input_indices)
+    }
+
+    /// スムーズズーム供給レイヤーと字幕焼き込みを反映した映像のみの `filter_complex`（`[vout]` まで）。
+    /// 音は Rust 統一音声エンジンから PCM 入力で渡すため、音声フィルタは含めない。
+    pub fn build_video_filter_complex_with_overrides(
+        &self,
+        smooth_zoom_layers: &[usize],
+        cue_input_indices: &[usize],
+    ) -> String {
+        let (graph, _) =
+            self.build_video_filter_parts_with_overrides(smooth_zoom_layers, cue_input_indices);
+        graph.join(";")
+    }
+
     /// スムーズズーム供給レイヤー（rawvideo 入力差し替え）と字幕焼き込みを反映した
     /// `filter_complex` を構築する。`smooth_zoom_layers` が空なら既存グラフと同一になる。
     pub fn build_filter_complex_with_overrides(
@@ -287,10 +313,23 @@ impl TimelineRenderPlan {
         smooth_zoom_layers: &[usize],
         cue_input_indices: &[usize],
     ) -> String {
+        if smooth_zoom_layers.is_empty()
+            && (self.subtitle_cues.is_empty() || cue_input_indices.is_empty())
+        {
+            return self.filter_complex.clone();
+        }
+        let (mut graph, audio_filters) =
+            self.build_video_filter_parts_with_overrides(smooth_zoom_layers, cue_input_indices);
+        graph.extend(audio_filters);
+        graph.join(";")
+    }
+
+    fn build_video_filter_parts_with_overrides(
+        &self,
+        smooth_zoom_layers: &[usize],
+        cue_input_indices: &[usize],
+    ) -> (Vec<String>, Vec<String>) {
         let (mut graph, mut current_label, audio_filters) = if smooth_zoom_layers.is_empty() {
-            if self.subtitle_cues.is_empty() || cue_input_indices.is_empty() {
-                return self.filter_complex.clone();
-            }
             (
                 self.base_video_filters.clone(),
                 self.final_video_label.clone(),
@@ -307,9 +346,6 @@ impl TimelineRenderPlan {
                 &self.audio_tracks,
                 smooth_zoom_layers,
             );
-            if self.subtitle_cues.is_empty() || cue_input_indices.is_empty() {
-                return built.filter_complex;
-            }
             (
                 built.base_video_filters,
                 built.final_video_label,
@@ -317,35 +353,36 @@ impl TimelineRenderPlan {
             )
         };
 
-        for (idx, (cue, &input_idx)) in self
-            .subtitle_cues
-            .iter()
-            .zip(cue_input_indices.iter())
-            .enumerate()
-        {
-            let motion = SubtitleMotionPlan::for_cue(cue, self.width, self.height);
-            let start_sec = f64::from(cue.start_ms) / 1_000.0;
-            let end_sec = f64::from(cue.end_ms) / 1_000.0;
-            let sub_label = format!("sub_ov_{idx}");
-            let next_label = format!("v_sub_{idx}");
+        if !self.subtitle_cues.is_empty() && !cue_input_indices.is_empty() {
+            for (idx, (cue, &input_idx)) in self
+                .subtitle_cues
+                .iter()
+                .zip(cue_input_indices.iter())
+                .enumerate()
+            {
+                let motion = SubtitleMotionPlan::for_cue(cue, self.width, self.height);
+                let start_sec = f64::from(cue.start_ms) / 1_000.0;
+                let end_sec = f64::from(cue.end_ms) / 1_000.0;
+                let sub_label = format!("sub_ov_{idx}");
+                let next_label = format!("v_sub_{idx}");
 
-            let mut picture_chain = vec!["format=rgba".to_string()];
-            picture_chain.extend(motion.ffmpeg_alpha_filters());
-            picture_chain.push(format!("setpts=PTS+{start_sec:.3}/TB"));
-            graph.push(format!(
-                "[{input_idx}:v]{}[{sub_label}]",
-                picture_chain.join(",")
-            ));
-            graph.push(format!(
-                "[{current_label}][{sub_label}]overlay=x=0:y='{}':enable='gte(t,{start_sec:.3})*lt(t,{end_sec:.3})':eof_action=pass:shortest=0[{next_label}]",
-                motion.ffmpeg_offset_y_expr()
-            ));
-            current_label = next_label;
+                let mut picture_chain = vec!["format=rgba".to_string()];
+                picture_chain.extend(motion.ffmpeg_alpha_filters());
+                picture_chain.push(format!("setpts=PTS+{start_sec:.3}/TB"));
+                graph.push(format!(
+                    "[{input_idx}:v]{}[{sub_label}]",
+                    picture_chain.join(",")
+                ));
+                graph.push(format!(
+                    "[{current_label}][{sub_label}]overlay=x=0:y='{}':enable='gte(t,{start_sec:.3})*lt(t,{end_sec:.3})':eof_action=pass:shortest=0[{next_label}]",
+                    motion.ffmpeg_offset_y_expr()
+                ));
+                current_label = next_label;
+            }
         }
 
         graph.push(format!("[{current_label}]format=yuv420p[vout]"));
-        graph.extend(audio_filters);
-        graph.join(";")
+        (graph, audio_filters)
     }
 
     pub fn referenced_media_paths(&self) -> Vec<&str> {
@@ -432,7 +469,7 @@ pub(crate) fn collect_video_layers(
     layers
 }
 
-fn collect_audio_tracks(
+pub(crate) fn collect_audio_tracks(
     sequence: &TimelineSequence,
     audible_track_ids: &[String],
     active_rules: &[&super::DuckingRule],
@@ -1039,13 +1076,7 @@ fn build_filter_graph(
         let mut track_clip_labels = Vec::new();
         for clip in &track.clips {
             let input_idx = inputs.len();
-            let source_dur_ms = if let Some(ref ramp) = clip.speed_ramp {
-                ramp.total_source_duration_ms().max(100)
-            } else {
-                ((f64::from(clip.duration_ms) * clip.speed)
-                    .round()
-                    .max(100.0)) as u32
-            };
+            let source_dur_ms = audio_clip_source_duration_ms(clip);
             inputs.push(FfmpegInputSpec {
                 source_path: clip.source_path.clone(),
                 is_still_image: false,
@@ -1226,6 +1257,43 @@ fn build_keyframe_expr(keyframes: &[KeyframeSpec], time_var: &str) -> String {
 
     let t_first = f64::from(first.time_ms) / 1_000.0;
     format!("if(lte({time_var},{t_first:.3}),{:.4},{expr})", first.value)
+}
+
+/// Computes the source-media read window duration (ms) needed to decode one
+/// audio clip after accounting for constant speed or piecewise speed-ramp.
+pub fn audio_clip_source_duration_ms(clip: &AudioClipPlan) -> u32 {
+    if let Some(ref ramp) = clip.speed_ramp {
+        ramp.total_source_duration_ms().max(100)
+    } else {
+        ((f64::from(clip.duration_ms) * clip.speed)
+            .round()
+            .max(100.0)) as u32
+    }
+}
+
+/// Builds a standalone FFmpeg filter graph (input `[0:a]`, output `[clip_aout]`)
+/// that decodes one clip to 48 kHz stereo `fltp` and applies the exact same
+/// pitch-preserving `atempo` / speed-ramp retiming and `atrim` as export.
+pub fn build_clip_audio_decode_filter(clip: &AudioClipPlan) -> String {
+    let dur_sec = f64::from(clip.duration_ms) / 1_000.0;
+    let mut filters = Vec::new();
+    let mut chain = if let Some(ref ramp) = clip.speed_ramp {
+        build_audio_speed_ramp_prefix(0, 0, dur_sec, ramp, &mut filters)
+    } else {
+        let mut base = "[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=N/SR/TB".to_string();
+        if (clip.speed - 1.0).abs() > 1e-3 {
+            for factor in decompose_atempo(clip.speed) {
+                base.push_str(&format!(",atempo={factor:.4}"));
+            }
+        }
+        base.push_str(&format!(
+            ",atrim=duration={dur_sec:.3},asetpts=PTS-STARTPTS"
+        ));
+        base
+    };
+    chain.push_str("[clip_aout]");
+    filters.push(chain);
+    filters.join(";")
 }
 
 /// Decomposes an arbitrary speed multiplier into chained FFmpeg `atempo` factors in `[0.5, 2.0]`.

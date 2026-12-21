@@ -1,6 +1,9 @@
+use std::sync::Arc;
+
 use crate::features::timeline::domain::{
-    BeatDetectionOptions, DetectedBeats, RenderedTimelineFrame, ResolvedVideoEncoding,
-    TimelineError, TimelineFrameSpec, TimelineRenderPlan, TimelineSequence, VideoExportOutcome,
+    AudioClipPlan, BeatDetectionOptions, DecodedClipAudio, DetectedBeats, RenderedTimelineFrame,
+    ResolvedVideoEncoding, TimelineError, TimelineFrameSpec, TimelineRenderPlan, TimelineSequence,
+    VideoExportOutcome,
 };
 
 pub trait TimelineRepositoryPort: Send + Sync {
@@ -40,4 +43,18 @@ pub trait BeatDetectionPort: Send + Sync {
         audio_path: &str,
         options: &BeatDetectionOptions,
     ) -> Result<DetectedBeats, TimelineError>;
+}
+
+/// Decodes one `AudioClipPlan` into 48 kHz stereo interleaved `f32` PCM
+/// (applying source seek, duration trim, and pitch-preserving speed / speed-ramp retiming).
+///
+/// When `strict` is `false` (preview playback), missing or audio-less source files
+/// return empty PCM so remaining tracks continue playing cleanly. When `strict` is
+/// `true` (export), decode errors propagate to preserve existing export guarantees.
+pub trait AudioClipDecoderPort: Send + Sync {
+    fn decode_clip_pcm(
+        &self,
+        clip: &AudioClipPlan,
+        strict: bool,
+    ) -> Result<Arc<DecodedClipAudio>, TimelineError>;
 }

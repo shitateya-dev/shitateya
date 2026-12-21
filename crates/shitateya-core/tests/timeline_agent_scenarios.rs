@@ -596,7 +596,11 @@ fn scenario_timeline_photo_video_collage_keyframes_effects_ducking_and_music_onl
     assert!(full_outcome.ffmpeg_filter_summary.contains("keyframes=4"));
     assert!(full_outcome.ffmpeg_filter_summary.contains("effects=3"));
     let full_args_joined = full_outcome.ffmpeg_args.join(" ");
-    assert!(full_args_joined.contains("eval=frame"));
+    if full_outcome.executed_ffmpeg {
+        assert!(full_args_joined.contains("f32le"));
+    } else {
+        assert!(full_args_joined.contains("eval=frame"));
+    }
     assert!(full_args_joined.contains("colorbalance="));
     assert!(full_args_joined.contains("eq=brightness="));
     assert!(full_args_joined.contains("gblur=sigma="));

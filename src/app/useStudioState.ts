@@ -13,6 +13,7 @@ import {
   type PresetKeyframeTemplate,
 } from "../features/presets/presetCatalog";
 import { getRecoveryState } from "../features/recovery/recoveryStore";
+import { clearProjectMixerOverrides } from "../features/timeline/playbackEngine";
 import type {
   AgentBridgeStatusDto_Serialize,
   AgentSyncEventDto,
@@ -1311,6 +1312,7 @@ export function useStudioState(
           void Promise.all([client.getProject(targetId), client.getTimeline(targetId)])
             .then(([refreshedProject, refreshedTimeline]) => {
               if (!active) return;
+              clearProjectMixerOverrides();
               setProject(refreshedProject);
               setTimeline(refreshedTimeline);
             })
@@ -1421,6 +1423,7 @@ export function useStudioState(
       );
       if (!created) return;
       const tl = await client.getTimeline(created.id);
+      clearProjectMixerOverrides();
       setProject(created);
       setTimeline(tl);
       setMonitorAspectId(preset.id);
@@ -1451,6 +1454,7 @@ export function useStudioState(
       );
       if (!opened) return;
       const tl = await client.getTimeline(opened.id);
+      clearProjectMixerOverrides();
       setProject(opened);
       setTimeline(tl);
       setWorkspace(opened.activeWorkspace);
@@ -1904,7 +1908,12 @@ export function useStudioState(
       "直前の操作を元に戻しました (Undo)",
     );
     if (updated) {
+      clearProjectMixerOverrides();
       setProject(updated);
+      const refreshedTimeline = await client.getTimeline(updated.id).catch(() => null);
+      if (refreshedTimeline) {
+        setTimeline(refreshedTimeline);
+      }
       setIsDirty(true);
     }
   }, [client, project, runAction]);
@@ -1916,7 +1925,12 @@ export function useStudioState(
       "操作をやり直しました (Redo)",
     );
     if (updated) {
+      clearProjectMixerOverrides();
       setProject(updated);
+      const refreshedTimeline = await client.getTimeline(updated.id).catch(() => null);
+      if (refreshedTimeline) {
+        setTimeline(refreshedTimeline);
+      }
       setIsDirty(true);
     }
   }, [client, project, runAction]);

@@ -55,6 +55,7 @@ import {
   subscribeShuttleStop,
   type TimelineWebAudioEngine,
   useAudioMixerState,
+  useLiveEngineAudioMeter,
 } from "./playbackEngine";
 import { SafeZoneOverlay, SafeZoneToolbar } from "./SafeZoneOverlay";
 import type { SafeZoneGuideModeId } from "./safeZoneGuides";
@@ -217,6 +218,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const [shuttle, setShuttle] = useState<PlaybackShuttleState>(INITIAL_SHUTTLE_STATE);
 
   const mixerState = useAudioMixerState();
+  const liveEngineMeter = useLiveEngineAudioMeter();
   const safeZoneState = useMonitorSafeZoneState();
   const project = studio.project;
   const timeline = studio.timeline;
@@ -504,20 +506,43 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     });
   }, [mixerState, studio.playheadMs, timeline]);
 
-  // Real-time Web Audio API multi-track mixing sync (safe fallback when AudioContext unavailable)
+  // Real-time unified audio playback sync:
+  // In Tauri desktop runtime, streams exact 48 kHz stereo PCM chunks rendered by the
+  // unified Rust audio engine (identical to exported video, zero hidden limiter).
+  // In browser/Vitest mode, falls back to multi-clip Web Audio mixing.
   useEffect(() => {
-    if (!audioMixEvaluation) return;
+    if (!audioMixEvaluation || !timeline) return;
     if (!effectiveIsPlaying && !audioEngineRef.current) return;
     const engine = ensureAudioEngine();
     if (effectiveIsPlaying && effectiveRate > 0) {
       void engine.resume();
     }
+    const unifiedSource =
+      studio.clientMode === "tauri" && project
+        ? {
+            projectId: project.id,
+            revision: timeline.revision,
+            mixPreset: timeline.activeMixPreset,
+            totalDurationMs: timeline.totalDurationMs,
+            playheadMs: studio.playheadMs,
+          }
+        : null;
     engine.sync({
       evaluation: audioMixEvaluation,
       isPlaying: effectiveIsPlaying,
       rate: effectiveRate,
+      unifiedSource,
     });
-  }, [audioMixEvaluation, effectiveIsPlaying, effectiveRate, ensureAudioEngine]);
+  }, [
+    audioMixEvaluation,
+    effectiveIsPlaying,
+    effectiveRate,
+    ensureAudioEngine,
+    project,
+    studio.clientMode,
+    studio.playheadMs,
+    timeline,
+  ]);
 
   // The core frame already carries subtitles (same rendering as the export),
   // so a frame is needed whenever video or a subtitle is on screen.
@@ -864,13 +889,14 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     );
   }
 
-  // Real-time stereo L/R VU level from 64-point real waveform peaks × track gain × mute/solo × ducking × fade
+  // Real-time stereo L/R VU level (uses live mixed PCM peak from Rust engine when playing in Tauri)
   const liveMeters = computeLiveAudioMeters({
     timeline,
     mediaAssets: studio.mediaAssets,
     playheadMs: studio.playheadMs,
     isPlaying: effectiveIsPlaying,
     mixerState,
+    liveEngineMeter,
   });
 
   const meterLeftPct = mixerState.masterMuted ? 0 : Math.round(liveMeters.master.left * 100);
