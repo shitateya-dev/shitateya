@@ -3,7 +3,8 @@ use crate::features::project::application::ports::{
 };
 use crate::features::project::domain::{
     normalize_project_save_path, BlendMode, CanvasSpec, ColorAdjustment, CropRect, Layer,
-    LayerKind, MediaAsset, ProjectDocument, ProjectError, ProjectHistory, WorkspaceMode,
+    LayerEffectEntry, LayerKind, LayerTransform, MediaAsset, ProjectDocument, ProjectError,
+    ProjectHistory, ShapeLayerSpec, TextLayerSpec, WorkspaceMode,
 };
 
 #[derive(Debug, Clone)]
@@ -247,19 +248,115 @@ impl<'a> ProjectFlows<'a> {
         source_path: Option<String>,
     ) -> Result<ProjectSnapshot, ProjectError> {
         self.mutate_project(project_id, |doc| {
-            let layer = Layer {
-                id: self.next_unique_layer_id(doc, "layer"),
+            let layer = Layer::new_basic(
+                self.next_unique_layer_id(doc, "layer"),
                 name,
                 kind,
-                visible: true,
-                opacity: 1.0,
-                blend_mode: BlendMode::Normal,
                 source_path,
-                adjustment: ColorAdjustment::default(),
-                locked: false,
-            };
+            );
             layer.validate()?;
             doc.layers.push(layer);
+            Ok(())
+        })
+    }
+
+    pub fn add_text_layer(
+        &self,
+        project_id: &str,
+        name: String,
+        spec: TextLayerSpec,
+    ) -> Result<ProjectSnapshot, ProjectError> {
+        spec.validate()?;
+        self.mutate_project(project_id, |doc| {
+            let layer_id = self.next_unique_layer_id(doc, "text_layer");
+            doc.add_text_layer(layer_id, name, spec)
+        })
+    }
+
+    pub fn add_shape_layer(
+        &self,
+        project_id: &str,
+        name: String,
+        spec: ShapeLayerSpec,
+    ) -> Result<ProjectSnapshot, ProjectError> {
+        spec.validate()?;
+        self.mutate_project(project_id, |doc| {
+            let layer_id = self.next_unique_layer_id(doc, "shape_layer");
+            doc.add_shape_layer(layer_id, name, spec)
+        })
+    }
+
+    pub fn duplicate_layer(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+    ) -> Result<ProjectSnapshot, ProjectError> {
+        self.mutate_project(project_id, |doc| {
+            let new_layer_id = self.next_unique_layer_id(doc, "layer");
+            doc.duplicate_layer(layer_id, new_layer_id)?;
+            Ok(())
+        })
+    }
+
+    pub fn remove_layer(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+    ) -> Result<ProjectSnapshot, ProjectError> {
+        self.mutate_project(project_id, |doc| {
+            doc.remove_layer(layer_id)?;
+            Ok(())
+        })
+    }
+
+    pub fn rename_layer(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+        new_name: String,
+    ) -> Result<ProjectSnapshot, ProjectError> {
+        self.mutate_project(project_id, |doc| doc.rename_layer(layer_id, new_name))
+    }
+
+    pub fn set_layer_locked(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+        locked: bool,
+    ) -> Result<ProjectSnapshot, ProjectError> {
+        self.mutate_project(project_id, |doc| doc.set_layer_locked(layer_id, locked))
+    }
+
+    pub fn set_layer_transform(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+        transform: LayerTransform,
+    ) -> Result<ProjectSnapshot, ProjectError> {
+        transform.validate()?;
+        self.mutate_project(project_id, |doc| {
+            doc.set_layer_transform(layer_id, transform)
+        })
+    }
+
+    pub fn add_layer_effect(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+        effect: LayerEffectEntry,
+    ) -> Result<ProjectSnapshot, ProjectError> {
+        effect.validate()?;
+        self.mutate_project(project_id, |doc| doc.add_layer_effect(layer_id, effect))
+    }
+
+    pub fn remove_layer_effect(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+        effect_id: &str,
+    ) -> Result<ProjectSnapshot, ProjectError> {
+        self.mutate_project(project_id, |doc| {
+            doc.remove_layer_effect(layer_id, effect_id)?;
             Ok(())
         })
     }
