@@ -50,7 +50,7 @@ import {
   useProEditsState,
 } from "./proEditsStore";
 import { SpeedRampPanel } from "./SpeedRampPanel";
-import { SubtitleInspectorTab } from "./SubtitleInspectorTab";
+import { SubtitleInspectorTab, type SubtitleInspectorView } from "./SubtitleInspectorTab";
 import {
   computeRetimedDurationMs,
   formatDurationSeconds,
@@ -68,6 +68,7 @@ import {
 export interface TimelineInspectorProps {
   studio: StudioStateController;
   initialTab?: InspectorTabId;
+  initialSubtitleView?: SubtitleInspectorView;
   initialSpeedRampOpen?: boolean;
   onSpeedRampApply?: (clipId: string, config: SpeedRampConfig, retimedDurationMs: number) => void;
 }
@@ -79,6 +80,7 @@ const MIX_PRESETS: AudioMixPresetDto[] = ["full_mix", "music_only", "voice_only"
 export function TimelineInspector({
   studio,
   initialTab = "clip",
+  initialSubtitleView = "editor",
   initialSpeedRampOpen = true,
   onSpeedRampApply,
 }: TimelineInspectorProps) {
@@ -384,7 +386,7 @@ export function TimelineInspector({
           role="tab"
           data-testid="inspector-tab-subtitle"
           aria-selected={activeTab === "subtitle"}
-          title={`字幕・テロップ編集${subtitleCount > 0 ? ` (${subtitleCount} 件)` : ""}`}
+          title={`字幕・テロップ・タイトルテンプレート${subtitleCount > 0 ? ` (${subtitleCount} 件)` : ""}`}
           onClick={() => setActiveTab("subtitle")}
           className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-1 whitespace-nowrap px-2 font-medium ${
             activeTab === "subtitle"
@@ -448,7 +450,9 @@ export function TimelineInspector({
           />
         )}
 
-        {activeTab === "subtitle" && <SubtitleInspectorTab studio={studio} />}
+        {activeTab === "subtitle" && (
+          <SubtitleInspectorTab studio={studio} initialView={initialSubtitleView} />
+        )}
 
         {activeTab === "keyframe" && (
           <KeyframeInspectorTab studio={studio} selectedClip={selectedClip} />
