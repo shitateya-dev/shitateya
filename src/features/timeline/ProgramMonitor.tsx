@@ -27,6 +27,7 @@ import { audioMixPresetLabel, formatTimecode } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { SubtitleCueDto, TimelineClipDto_Serialize } from "../../generated/bindings";
 import { recoveryStoreActions } from "../recovery/recoveryStore";
+import { applyHslQualifierToRgba, type HslQualifierConfig } from "./hslQualifierEngine";
 import {
   type MulticamAssignableAsset,
   MulticamSwitcherPanel,
@@ -319,6 +320,40 @@ export function applyPowerWindowPostProcessToCanvas(
   try {
     const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
     applyPowerWindowGradeToRgba(imgData.data, canvas.width, canvas.height, config);
+    ctx.putImageData(imgData, 0, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveActiveHslQualifierForFrame(
+  activeClips: readonly Pick<TimelineClipDto_Serialize, "id">[],
+  selectedClipId: string | null,
+  hslQualifiers: Record<string, HslQualifierConfig>,
+): HslQualifierConfig | null {
+  if (activeClips.length === 0) return null;
+  if (selectedClipId && activeClips.some((clip) => clip.id === selectedClipId)) {
+    const selectedCfg = hslQualifiers[selectedClipId];
+    if (selectedCfg?.enabled) return selectedCfg;
+  }
+  for (let i = activeClips.length - 1; i >= 0; i -= 1) {
+    const cfg = hslQualifiers[activeClips[i].id];
+    if (cfg?.enabled) return cfg;
+  }
+  return null;
+}
+
+export function applyHslQualifierPostProcessToCanvas(
+  canvas: HTMLCanvasElement,
+  config: HslQualifierConfig | null | undefined,
+): boolean {
+  if (!config?.enabled || canvas.width <= 0 || canvas.height <= 0) return false;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return false;
+  try {
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    applyHslQualifierToRgba(imgData.data, canvas.width, canvas.height, config);
     ctx.putImageData(imgData, 0, 0);
     return true;
   } catch {
@@ -824,6 +859,20 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     [activeVideoClips, proEditsState.powerWindows, studio.selectedClipId],
   );
 
+  const activeHslQualifier = useMemo(
+    () =>
+      resolveActiveHslQualifierForFrame(
+        activeVideoClips,
+        studio.selectedClipId,
+        proEditsState.hslQualifiers,
+      ),
+    [activeVideoClips, proEditsState.hslQualifiers, studio.selectedClipId],
+  );
+
+  const hasActiveSecondaryGradePostProcess = Boolean(
+    activePowerWindow?.enabled || activeHslQualifier?.enabled,
+  );
+
   const activeSubtitleCues = useMemo(() => {
     if (!timeline) return [];
     return timeline.tracks
@@ -1154,6 +1203,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
         studio.selectedClipId,
       );
       applyPowerWindowPostProcessToCanvas(canvas, activePowerWindow);
+      applyHslQualifierPostProcessToCanvas(canvas, activeHslQualifier);
       return;
     }
 
@@ -1198,7 +1248,9 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     }
 
     applyPowerWindowPostProcessToCanvas(canvas, activePowerWindow);
+    applyHslQualifierPostProcessToCanvas(canvas, activeHslQualifier);
   }, [
+    activeHslQualifier,
     activePowerWindow,
     activePreset.height,
     activePreset.width,
@@ -1214,9 +1266,9 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     visibleVisualClips,
   ]);
 
-  // Live Power Window post-processing overlay on top of Tauri native frame image when enabled
+  // Live secondary color post-processing overlay (Power Window + HSL Qualifier) on top of Tauri native frame image
   useEffect(() => {
-    if (isMulticamMode || !useTauriFrameImage || !activePowerWindow?.enabled) return;
+    if (isMulticamMode || !useTauriFrameImage || !hasActiveSecondaryGradePostProcess) return;
     const overlayCanvas = powerWindowOverlayCanvasRef.current;
     if (!overlayCanvas || !currentFrameKey || !displayedFrameUri) return;
     const entry = frameCacheRef.current.peek(currentFrameKey);
@@ -1240,12 +1292,15 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     const dh = img.naturalHeight * scale;
     ctx.drawImage(img, (renderW - dw) / 2, (renderH - dh) / 2, dw, dh);
     applyPowerWindowPostProcessToCanvas(overlayCanvas, activePowerWindow);
+    applyHslQualifierPostProcessToCanvas(overlayCanvas, activeHslQualifier);
   }, [
+    activeHslQualifier,
     activePowerWindow,
     activePreset.height,
     activePreset.width,
     currentFrameKey,
     displayedFrameUri,
+    hasActiveSecondaryGradePostProcess,
     isMulticamMode,
     proxyMode,
     useTauriFrameImage,
@@ -1609,6 +1664,10 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             data-power-window-mask-overlay={
               activePowerWindow?.enabled && activePowerWindow.showMaskOverlay ? "true" : "false"
             }
+            data-hsl-qualifier-active={activeHslQualifier?.enabled ? "true" : "false"}
+            data-hsl-qualifier-matte-overlay={
+              activeHslQualifier?.enabled && activeHslQualifier.showMatteOverlay ? "true" : "false"
+            }
             className="relative flex max-h-full max-w-full items-center justify-center overflow-hidden border border-[var(--border-default)] bg-[#0c0d10] shadow-md"
             style={{
               aspectRatio: `${activePreset.width} / ${activePreset.height}`,
@@ -1628,12 +1687,12 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
                   }}
                   className="block h-full w-full object-contain"
                 />
-                {activePowerWindow?.enabled && (
+                {hasActiveSecondaryGradePostProcess && (
                   <canvas
                     ref={powerWindowOverlayCanvasRef}
                     data-testid="monitor-power-window-canvas"
                     className="pointer-events-none absolute inset-0 block h-full w-full object-contain"
-                    aria-label="部分色補正プレビュー"
+                    aria-label="部分色補正・特定色キープレビュー"
                   />
                 )}
               </>
