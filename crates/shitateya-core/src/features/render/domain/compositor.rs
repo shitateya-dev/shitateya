@@ -1,18 +1,26 @@
 //! Pure linear `f32` non-destructive canvas compositing, color grading, blending, and cropping.
 
+use crate::features::render::domain::brush::{
+    apply_brush_stroke, apply_brush_strokes, apply_brush_strokes_in_selection, BrushStrokeSpec,
+};
 use crate::features::render::domain::color_space::{
     linear_luminance, linear_to_srgb, parse_hex_rgba, LinearRgba,
 };
+use crate::features::render::domain::curves::{apply_tone_curve, ToneCurveSpec};
 use crate::features::render::domain::effects::{
     apply_alpha_mask, apply_drop_shadow, apply_gaussian_blur, apply_rounded_mask_in_transform,
     apply_stroke_border, AlphaMaskSpec, LayerEffectSpec,
 };
 use crate::features::render::domain::histogram::{compute_rgb_histogram, RgbHistogram};
 use crate::features::render::domain::presets::ColorGradePreset;
+use crate::features::render::domain::selection::{
+    apply_adjustment_in_selection, apply_tone_curve_in_selection, apply_with_selection,
+    SelectionSpec,
+};
 use crate::features::render::domain::transform::{transform_layer_to_canvas, LayerTransformSpec};
 use crate::features::render::domain::{
     DecodedLayerImage, ProRenderRequest, RenderAdjustment, RenderBlendMode, RenderCropBounds,
-    RenderError, RenderRequest,
+    RenderError, RenderRequest, RetouchRenderRequest,
 };
 
 /// Linear-light `f32` RGBA pixel buffer owned purely by the render domain.
@@ -195,6 +203,51 @@ impl LinearCanvas {
     /// Applies a non-destructive color grading preset in linear light.
     pub fn apply_preset(&mut self, preset: ColorGradePreset) {
         self.apply_adjustment(&preset.to_adjustment());
+    }
+
+    /// Applies master RGB and per-channel monotone cubic spline tone curves in sRGB space.
+    pub fn apply_tone_curve(&mut self, curve: &ToneCurveSpec) -> Result<(), RenderError> {
+        apply_tone_curve(self, curve)
+    }
+
+    /// Applies an ordered stack of brush/mask strokes (`Paint`, `MaskHide`, `MaskReveal`).
+    pub fn apply_brush_strokes(&mut self, strokes: &[BrushStrokeSpec]) -> Result<(), RenderError> {
+        apply_brush_strokes(self, strokes)
+    }
+
+    /// Applies brush/mask strokes optionally clipped by a feathered selection mask.
+    pub fn apply_brush_strokes_in_selection(
+        &mut self,
+        strokes: &[BrushStrokeSpec],
+        selection: Option<&SelectionSpec>,
+    ) -> Result<(), RenderError> {
+        apply_brush_strokes_in_selection(self, strokes, selection)
+    }
+
+    /// Applies color adjustments exclusively inside a feathered selection region.
+    pub fn apply_adjustment_in_selection(
+        &mut self,
+        adjustment: &RenderAdjustment,
+        selection: &SelectionSpec,
+    ) -> Result<(), RenderError> {
+        apply_adjustment_in_selection(self, adjustment, selection)
+    }
+
+    /// Applies a tone curve exclusively inside a feathered selection region.
+    pub fn apply_tone_curve_in_selection(
+        &mut self,
+        curve: &ToneCurveSpec,
+        selection: &SelectionSpec,
+    ) -> Result<(), RenderError> {
+        apply_tone_curve_in_selection(self, curve, selection)
+    }
+
+    /// Samples a single sRGB RGBA8 pixel at `(x, y)` (for eyedropper color picking).
+    pub fn sample_srgb_pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        Some(self.pixel_at(x, y).to_srgb_u8())
     }
 
     /// Computes the 256-bin real RGB + Rec.709 luminance histogram for this canvas.
@@ -542,9 +595,19 @@ pub fn composite_pro_scene(
     request: &ProRenderRequest,
     decoded_layers: &[Option<DecodedLayerImage>],
 ) -> Result<LinearCanvas, RenderError> {
+    let retouch_request = RetouchRenderRequest::from(request);
+    composite_retouch_scene(&retouch_request, decoded_layers)
+}
+
+/// Evaluates the full retouching scene graph in linear `f32` space, unifying tone curves,
+/// soft brush/mask strokes, feathered selections, free transforms, ordered effects, and crop.
+pub fn composite_retouch_scene(
+    request: &RetouchRenderRequest,
+    decoded_layers: &[Option<DecodedLayerImage>],
+) -> Result<LinearCanvas, RenderError> {
     if decoded_layers.len() != request.layers.len() {
         return Err(RenderError::InvalidRequest(
-            "Decoded layer count does not match pro render request layer count".to_string(),
+            "Decoded layer count does not match retouch render request layer count".to_string(),
         ));
     }
 
@@ -552,25 +615,50 @@ pub fn composite_pro_scene(
     let mut canvas = LinearCanvas::solid(request.width, request.height, background)?;
 
     for (index, (spec, decoded)) in request.layers.iter().zip(decoded_layers.iter()).enumerate() {
-        if !spec.visible || spec.opacity <= 0.0 {
+        let base = &spec.base;
+        if !base.visible || base.opacity <= 0.0 {
             continue;
         }
 
         let mut source_canvas = match decoded {
             Some(img) => LinearCanvas::from_decoded(img)?,
-            None => LinearCanvas::color_card(request.width, request.height, &spec.id, index)?,
+            None => LinearCanvas::color_card(request.width, request.height, &base.id, index)?,
         };
         let (src_w, src_h) = (source_canvas.width(), source_canvas.height());
 
-        if let Some(preset) = spec.color_preset {
-            source_canvas.apply_preset(preset);
+        let mut layer_canvas = if let Some(ref layer_selection) = spec.selection {
+            // Selection coordinates live in canvas pixel space, so transform first then apply
+            // selection-scoped color grading and tone curves cleanly on the canvas grid.
+            let mut transformed = source_canvas.transform_to_canvas(
+                request.width,
+                request.height,
+                &base.transform,
+            )?;
+            apply_grade_and_curve(
+                &mut transformed,
+                base.color_preset,
+                &base.adjustment,
+                spec.tone_curve.as_ref(),
+                Some(layer_selection),
+            )?;
+            transformed
+        } else {
+            apply_grade_and_curve(
+                &mut source_canvas,
+                base.color_preset,
+                &base.adjustment,
+                spec.tone_curve.as_ref(),
+                None,
+            )?;
+            source_canvas.transform_to_canvas(request.width, request.height, &base.transform)?
+        };
+
+        if !spec.brush_strokes.is_empty() {
+            layer_canvas
+                .apply_brush_strokes_in_selection(&spec.brush_strokes, spec.selection.as_ref())?;
         }
-        source_canvas.apply_adjustment(&spec.adjustment);
 
-        let mut layer_canvas =
-            source_canvas.transform_to_canvas(request.width, request.height, &spec.transform)?;
-
-        for effect in &spec.effects {
+        for effect in &base.effects {
             match effect {
                 LayerEffectSpec::GaussianBlur { radius } => {
                     layer_canvas.apply_gaussian_blur(*radius)?;
@@ -602,30 +690,71 @@ pub fn composite_pro_scene(
                         &mut layer_canvas,
                         src_w,
                         src_h,
-                        &spec.transform,
+                        &base.transform,
                         *radius_px,
                     )?;
                 }
                 LayerEffectSpec::AlphaMask(mask) => {
                     layer_canvas.apply_alpha_mask(mask)?;
                 }
+                LayerEffectSpec::ToneCurve(curve) => {
+                    layer_canvas.apply_tone_curve(curve)?;
+                }
+                LayerEffectSpec::BrushStroke(stroke) => {
+                    apply_brush_stroke(&mut layer_canvas, stroke)?;
+                }
             }
         }
 
-        let blend_mode = RenderBlendMode::from_key(&spec.blend_mode_key)?;
-        canvas.blend_over(&layer_canvas, spec.opacity as f32, blend_mode);
+        let blend_mode = RenderBlendMode::from_key(&base.blend_mode_key)?;
+        canvas.blend_over(&layer_canvas, base.opacity as f32, blend_mode);
     }
 
-    if let Some(master_preset) = request.master_preset {
-        canvas.apply_preset(master_preset);
-    }
-    canvas.apply_adjustment(&request.master_adjustment);
+    apply_grade_and_curve(
+        &mut canvas,
+        request.master_preset,
+        &request.master_adjustment,
+        request.tone_curve.as_ref(),
+        request.selection.as_ref(),
+    )?;
 
     if let Some(ref crop_bounds) = request.crop {
         canvas = canvas.crop(crop_bounds)?;
     }
 
     Ok(canvas)
+}
+
+fn apply_grade_and_curve(
+    canvas: &mut LinearCanvas,
+    preset: Option<ColorGradePreset>,
+    adjustment: &RenderAdjustment,
+    tone_curve: Option<&ToneCurveSpec>,
+    selection: Option<&SelectionSpec>,
+) -> Result<(), RenderError> {
+    let has_preset = preset.is_some();
+    let has_adj = !adjustment.is_identity();
+    let has_curve = tone_curve.is_some_and(|c| !c.is_identity());
+    if !has_preset && !has_adj && !has_curve {
+        return Ok(());
+    }
+
+    let apply_ops = |target: &mut LinearCanvas| -> Result<(), RenderError> {
+        if let Some(p) = preset {
+            target.apply_preset(p);
+        }
+        target.apply_adjustment(adjustment);
+        if let Some(curve) = tone_curve {
+            target.apply_tone_curve(curve)?;
+        }
+        Ok(())
+    };
+
+    if let Some(sel) = selection {
+        apply_with_selection(canvas, sel, apply_ops)
+    } else {
+        apply_ops(canvas)
+    }
 }
 
 #[inline]

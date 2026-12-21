@@ -72,12 +72,7 @@ impl<'a> TimelineFlows<'a> {
             ));
         }
         for track in &sequence.tracks {
-            for clip in &track.clips {
-                clip.validate()?;
-            }
-            for cue in &track.subtitle_cues {
-                cue.validate()?;
-            }
+            track.validate()?;
         }
         for rule in &sequence.ducking_rules {
             rule.validate()?;
@@ -112,6 +107,8 @@ impl<'a> TimelineFlows<'a> {
                 solo: false,
                 visible: true,
                 volume_db: 0.0,
+                gain_db: 0.0,
+                pan: 0.0,
                 clips: Vec::new(),
                 subtitle_cues: Vec::new(),
                 default_fit_mode: None,
@@ -153,6 +150,39 @@ impl<'a> TimelineFlows<'a> {
             }
             Ok(())
         })
+    }
+
+    /// Updates track-level audio mixer gain (dB) and stereo pan (`-1.0..=1.0`),
+    /// enforcing domain invariants and persisting the bumped timeline revision.
+    pub fn set_track_audio_mix(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        gain_db: f64,
+        pan: f64,
+    ) -> Result<TimelineSequence, TimelineError> {
+        let mut sequence = self.repository.load(project_id)?;
+        sequence.set_track_audio_mix(track_id, gain_db, pan)?;
+        sequence.touch();
+        self.repository.save(sequence.clone())?;
+        Ok(sequence)
+    }
+
+    /// Updates clip-level audio gain (dB) and fade-in / fade-out durations (ms),
+    /// validating gain range and fade window bounds before persisting the new revision.
+    pub fn set_clip_audio_mix(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        audio_gain_db: f64,
+        fade_in_ms: u32,
+        fade_out_ms: u32,
+    ) -> Result<TimelineSequence, TimelineError> {
+        let mut sequence = self.repository.load(project_id)?;
+        sequence.set_clip_audio_mix(clip_id, audio_gain_db, fade_in_ms, fade_out_ms)?;
+        sequence.touch();
+        self.repository.save(sequence.clone())?;
+        Ok(sequence)
     }
 
     pub fn add_clip(
@@ -215,6 +245,9 @@ impl<'a> TimelineFlows<'a> {
                     keyframes: Vec::new(),
                     effects: Vec::new(),
                     volume_db: 0.0,
+                    audio_gain_db: 0.0,
+                    fade_in_ms: 0,
+                    fade_out_ms: 0,
                     muted: false,
                 };
                 sequence.place_clip(track_id, clip, placement_mode)?;

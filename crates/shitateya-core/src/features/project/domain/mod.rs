@@ -1,4 +1,5 @@
 pub mod layer_specs;
+pub mod retouch;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -6,6 +7,10 @@ use thiserror::Error;
 pub use layer_specs::{
     validate_hex_color, LayerEffectEntry, LayerEffectKind, LayerTransform, ShapeKind,
     ShapeLayerSpec, TextAlign, TextLayerSpec,
+};
+pub use retouch::{
+    BrushStrokeMode, CanvasSelection, ColorWheelOffset, ColorWheelsSpec, CurveControlPoint,
+    LayerBrushStroke, ProjectToneCurve, SelectionShape, MAX_CURVE_CONTROL_POINTS,
 };
 
 pub const PROJECT_FILE_EXTENSION: &str = "sht";
@@ -279,6 +284,8 @@ pub struct Layer {
     pub text_spec: Option<TextLayerSpec>,
     #[serde(default)]
     pub shape_spec: Option<ShapeLayerSpec>,
+    #[serde(default)]
+    pub brush_strokes: Vec<LayerBrushStroke>,
 }
 
 impl Layer {
@@ -302,6 +309,7 @@ impl Layer {
             effects: Vec::new(),
             text_spec: None,
             shape_spec: None,
+            brush_strokes: Vec::new(),
         }
     }
 
@@ -348,6 +356,17 @@ impl Layer {
                 )));
             }
         }
+        let mut seen_stroke_ids =
+            std::collections::HashSet::with_capacity(self.brush_strokes.len());
+        for stroke in &self.brush_strokes {
+            stroke.validate()?;
+            if !seen_stroke_ids.insert(stroke.id.as_str()) {
+                return Err(ProjectError::InvalidSpec(format!(
+                    "Duplicate brush stroke id '{}' on layer '{}'",
+                    stroke.id, self.id
+                )));
+            }
+        }
         Ok(())
     }
 }
@@ -362,6 +381,12 @@ pub struct ProjectDocument {
     pub canvas: CanvasSpec,
     pub crop: Option<CropRect>,
     pub master_adjustment: ColorAdjustment,
+    #[serde(default)]
+    pub tone_curve: ProjectToneCurve,
+    #[serde(default)]
+    pub color_wheels: ColorWheelsSpec,
+    #[serde(default)]
+    pub selection: Option<CanvasSelection>,
     pub layers: Vec<Layer>,
     #[serde(default)]
     pub media_pool: Vec<MediaAsset>,
@@ -390,6 +415,9 @@ impl ProjectDocument {
             canvas,
             crop: None,
             master_adjustment: ColorAdjustment::default(),
+            tone_curve: ProjectToneCurve::default(),
+            color_wheels: ColorWheelsSpec::default(),
+            selection: None,
             layers: Vec::new(),
             media_pool: Vec::new(),
             active_workspace: WorkspaceMode::Photo,
@@ -414,8 +442,13 @@ impl ProjectDocument {
         }
         self.canvas.validate()?;
         self.master_adjustment.validate()?;
+        self.tone_curve.validate()?;
+        self.color_wheels.validate()?;
         if let Some(ref crop) = self.crop {
             crop.validate_against(&self.canvas)?;
+        }
+        if let Some(ref selection) = self.selection {
+            selection.validate_against(&self.canvas)?;
         }
         let mut seen_layer_ids = std::collections::HashSet::with_capacity(self.layers.len());
         for layer in &self.layers {
@@ -603,6 +636,55 @@ impl ProjectDocument {
                 ))
             })?;
         Ok(layer.effects.remove(idx))
+    }
+
+    pub fn set_tone_curve(&mut self, tone_curve: ProjectToneCurve) -> Result<(), ProjectError> {
+        tone_curve.validate()?;
+        self.tone_curve = tone_curve;
+        Ok(())
+    }
+
+    pub fn set_color_wheels(&mut self, color_wheels: ColorWheelsSpec) -> Result<(), ProjectError> {
+        color_wheels.validate()?;
+        self.color_wheels = color_wheels;
+        Ok(())
+    }
+
+    pub fn set_selection(&mut self, selection: CanvasSelection) -> Result<(), ProjectError> {
+        selection.validate_against(&self.canvas)?;
+        self.selection = Some(selection);
+        Ok(())
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selection = None;
+    }
+
+    pub fn append_layer_brush_stroke(
+        &mut self,
+        layer_id: &str,
+        stroke: LayerBrushStroke,
+    ) -> Result<(), ProjectError> {
+        stroke.validate()?;
+        let layer = self.find_unlocked_layer_mut(layer_id, "painted or masked")?;
+        if layer
+            .brush_strokes
+            .iter()
+            .any(|existing| existing.id == stroke.id)
+        {
+            return Err(ProjectError::InvalidSpec(format!(
+                "Duplicate brush stroke id '{}' on layer '{}'",
+                stroke.id, layer_id
+            )));
+        }
+        layer.brush_strokes.push(stroke);
+        Ok(())
+    }
+
+    pub fn clear_layer_brush_strokes(&mut self, layer_id: &str) -> Result<(), ProjectError> {
+        let layer = self.find_unlocked_layer_mut(layer_id, "cleared of brush strokes")?;
+        layer.brush_strokes.clear();
+        Ok(())
     }
 
     fn ensure_unique_layer_id(&self, id: &str) -> Result<(), ProjectError> {

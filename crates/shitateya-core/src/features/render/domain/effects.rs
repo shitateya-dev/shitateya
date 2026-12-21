@@ -7,7 +7,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::features::render::domain::brush::BrushStrokeSpec;
 use crate::features::render::domain::color_space::{parse_hex_rgba, LinearRgba};
+use crate::features::render::domain::curves::ToneCurveSpec;
 use crate::features::render::domain::transform::LayerTransformSpec;
 use crate::features::render::domain::{
     DecodedLayerImage, LinearCanvas, RenderBlendMode, RenderError,
@@ -223,6 +225,8 @@ pub enum LayerEffectSpec {
         radius_px: f64,
     },
     AlphaMask(AlphaMaskSpec),
+    ToneCurve(ToneCurveSpec),
+    BrushStroke(BrushStrokeSpec),
 }
 
 impl LayerEffectSpec {
@@ -300,6 +304,8 @@ impl LayerEffectSpec {
                 Ok(())
             }
             Self::AlphaMask(mask) => mask.validate(),
+            Self::ToneCurve(curve) => curve.validate(),
+            Self::BrushStroke(stroke) => stroke.validate(),
         }
     }
 }

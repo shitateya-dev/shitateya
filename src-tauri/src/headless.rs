@@ -845,6 +845,9 @@ impl ShitateyaMcpExecutor<'_> {
             keyframes: Vec::new(),
             effects: Vec::new(),
             volume_db: optional_f64(clip_map, "volume_db").unwrap_or(0.0),
+            audio_gain_db: optional_f64(clip_map, "audio_gain_db").unwrap_or(0.0),
+            fade_in_ms: optional_u32(clip_map, "fade_in_ms").unwrap_or(0),
+            fade_out_ms: optional_u32(clip_map, "fade_out_ms").unwrap_or(0),
             muted: optional_bool(clip_map, "muted").unwrap_or(false),
         };
 

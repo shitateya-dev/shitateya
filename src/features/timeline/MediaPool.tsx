@@ -32,12 +32,12 @@ export interface MediaPoolProps {
   studio: StudioStateController;
 }
 
-const CATEGORIES: { id: "all" | MediaAssetKind; label: string }[] = [
+const CATEGORIES: { id: "all" | MediaAssetKind; label: string; title?: string }[] = [
   { id: "all", label: "すべて" },
   { id: "photo", label: "写真" },
   { id: "video", label: "動画" },
   { id: "audio", label: "音声" },
-  { id: "transition", label: "Tr" },
+  { id: "transition", label: "切替効果", title: "トランジション（切替効果）" },
 ];
 
 function AssetIcon({ kind }: { kind: MediaAssetKind }) {
@@ -244,6 +244,7 @@ export function MediaPool({ studio }: MediaPoolProps) {
           <button
             key={cat.id}
             type="button"
+            title={cat.title ?? cat.label}
             onClick={() => setCategory(cat.id)}
             className={`rounded-[2px] py-1 font-medium transition-colors ${
               category === cat.id

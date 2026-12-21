@@ -1,4 +1,13 @@
+pub mod batch_plan;
+pub mod editing_recipes;
 pub mod mcp_protocol;
+pub use batch_plan::{
+    validate_batch_plan, BatchOperationPlan, BatchStepSpec, ValidatedBatchPlan, ValidatedBatchStep,
+    MAX_BATCH_STEPS,
+};
+pub use editing_recipes::{
+    build_editing_recipes, EditingRecipe, EditingRecipeCategory, RecipeCanvasPreset, RecipeStep,
+};
 pub use mcp_protocol::{
     build_initialize_response, build_tool_call_error, build_tool_call_success,
     build_tools_list_response, jsonrpc_error, jsonrpc_result, parse_mcp_message, FileFingerprint,
@@ -732,6 +741,62 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "fps": { "type": "integer" },
                     "mix_preset": { "type": "string", "enum": ["full_mix", "music_only", "voice_only"] },
                     "include_subtitles": { "type": "boolean", "default": true }
+                }
+            }),
+        ),
+        tool(
+            "batch_edit",
+            "Validate and execute multiple Shitateya MCP edit commands sequentially in a single call (supports dry_run pre-validation and shared project_path inheritance)",
+            json!({
+                "type": "object",
+                "required": ["steps"],
+                "properties": {
+                    "project_path": {
+                        "type": "string",
+                        "description": "Optional default .sht project path inherited by steps that omit project_path"
+                    },
+                    "dry_run": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, validate all steps and return the resolved plan without mutating the project"
+                    },
+                    "stop_on_error": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "When true, abort immediately when any step fails during execution"
+                    },
+                    "steps": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": MAX_BATCH_STEPS,
+                        "items": {
+                            "type": "object",
+                            "required": ["tool"],
+                            "properties": {
+                                "label": { "type": "string" },
+                                "tool": { "type": "string" },
+                                "arguments": { "type": "object" }
+                            }
+                        }
+                    }
+                }
+            }),
+        ),
+        tool(
+            "get_editing_recipes",
+            "Return structured step-by-step Shitateya editing recipes (Photo & PSD, 9:16 short video & PiP, photo collage & Ken Burns, multi-track audio ducking & MusicOnly variants, styled Japanese subtitles)",
+            json!({
+                "type": "object",
+                "properties": {
+                    "recipe_id": {
+                        "type": "string",
+                        "description": "Optional recipe ID filter (photo_composite_and_psd, vertical_short_video_and_pip, photo_collage_ken_burns, multitrack_audio_ducking_and_variants, styled_japanese_subtitles)"
+                    },
+                    "category": {
+                        "type": "string",
+                        "enum": ["photo", "timeline", "audio", "subtitle"],
+                        "description": "Optional category filter"
+                    }
                 }
             }),
         ),
