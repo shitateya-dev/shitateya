@@ -1,11 +1,18 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createBrowserStudioClient } from "../app/studioClient";
 import { DEFAULT_CLIP_TRANSFORM, ZERO_CLIP_ADJUSTMENT } from "../app/studioTypes";
 import type { StudioStateController } from "../app/useStudioState";
 import {
+  recoveryStoreActions,
+  resetRecoveryStore,
+  STUDIO_SHORTCUT_GROUPS,
+} from "../features/recovery/recoveryStore";
+import { StudioOverlays } from "../features/recovery/StudioOverlays";
+import {
   applyProTrimPlanWithDispatcher,
+  handleMultiTrackTimelineKeyDown,
   MultiTrackTimeline,
 } from "../features/timeline/MultiTrackTimeline";
 import { resetProEditsState } from "../features/timeline/proEditsStore";
@@ -278,6 +285,7 @@ async function createThreeClipTimelineFixture() {
 describe("Issue #249: DaVinci Resolve Pro Trim Edit Modes（ロール・スリップ・スライド・リップルトリム＆デルタ HUD）利用者シナリオ", () => {
   afterEach(() => {
     resetProEditsState();
+    resetRecoveryStore(null);
     timelineEditingStoreActions.resetTimelineEditingSession();
     timelineMarkersStoreActions.reset({ clearStorage: true });
   });
@@ -595,7 +603,8 @@ describe("Issue #249: DaVinci Resolve Pro Trim Edit Modes（ロール・スリ�
     expect(htmlRollActive).toContain(">ロール<");
     expect(htmlRollActive).toContain(">スリップ<");
     expect(htmlRollActive).toContain(">スライド<");
-    expect(htmlRollActive).toContain(">リップル<");
+    expect(htmlRollActive).toContain(">リップルトリム<");
+    expect(htmlRollActive).toContain(">詰めて削除<");
 
     // ロール編集モード時は Pro Trim 操作ストリップ・ライブデルタ HUD・フレーム単位微調整ボタンを表示する
     expect(htmlRollActive).toContain('data-testid="pro-trim-control-strip"');
@@ -605,5 +614,227 @@ describe("Issue #249: DaVinci Resolve Pro Trim Edit Modes（ロール・スリ�
     expect(htmlRollActive).toContain('data-testid="trim-nudge-minus-1f"');
     expect(htmlRollActive).toContain('data-testid="trim-nudge-plus-1f"');
     expect(htmlRollActive).toContain('data-testid="trim-nudge-plus-10f"');
+  });
+
+  it("シナリオ 4 (Issue #259 UX 修正): 1280×720・1920×1080 で同名ボタン重複ゼロ・1段収まりを維持し、モーダル表示中のトリム誤作動を完全遮断してショートカット一覧へ R/Y/U/T を明記する", async () => {
+    const { project, timeline } = await createThreeClipTimelineFixture();
+
+    const extractToolbarMarkup = (html: string): string => {
+      const start = html.indexOf('data-testid="timeline-toolbar"');
+      const end = html.indexOf('data-testid="toggle-audio-mixer"');
+      expect(start).toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
+      const closingButtonIdx = html.indexOf("</button>", end);
+      return html.slice(start, closingButtonIdx + "</button>".length);
+    };
+
+    const collectVisibleButtonLabels = (markup: string): string[] => {
+      const labels: string[] = [];
+      for (const match of markup.matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/g)) {
+        const text = match[1].replace(/<[^>]+>/g, "").trim();
+        if (text.length > 0) {
+          labels.push(text);
+        }
+      }
+      return labels;
+    };
+
+    // 1. 1280×720 (laptop) および 1920×1080 (desktop) でツールバー内の同名ボタン重複ゼロ＆初期アイドル時は Pro Trim 帯非表示
+    for (const [density, viewportWidth] of [
+      ["laptop", 1280],
+      ["desktop", 1920],
+    ] as const) {
+      const studio = buildMockStudio(project, timeline, {
+        density,
+        viewportWidth,
+        timelineTool: "select",
+        selectedTrackId: "v1",
+        selectedClipId: "clip_a",
+      });
+      const idleHtml = renderToStaticMarkup(createElement(MultiTrackTimeline, { studio }));
+
+      const toolbarTag = idleHtml.match(/<div[^>]*data-testid="timeline-toolbar"[^>]*>/)?.[0] ?? "";
+      expect(toolbarTag).toContain("xl:h-[28px]");
+      expect(toolbarTag).toContain("xl:flex-nowrap");
+
+      const toolbarMarkup = extractToolbarMarkup(idleHtml);
+      const visibleLabels = collectVisibleButtonLabels(toolbarMarkup);
+      const labelCounts = new Map<string, number>();
+      for (const label of visibleLabels) {
+        labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+      }
+      const duplicateLabels = [...labelCounts.entries()].filter(([, count]) => count > 1);
+      expect(duplicateLabels).toEqual([]);
+
+      // 「選択」は 1 つのみ、「リップルトリム」と「詰めて削除」で明確に分離されている
+      expect(labelCounts.get("選択")).toBe(1);
+      expect(labelCounts.get("リップル")).toBeUndefined();
+      expect(labelCounts.get("リップルトリム")).toBe(1);
+      expect(labelCounts.get("詰めて削除")).toBe(1);
+
+      // ツールバー内で aria-pressed="true" な「選択」系ボタンは trim-mode-select のみ（二重アクティブなし）
+      const pressedSelectButtons = toolbarMarkup.match(
+        /<button\b[^>]*aria-pressed="true"[^>]*>[\s\S]*?選択[\s\S]*?<\/button>/g,
+      );
+      expect(pressedSelectButtons).toHaveLength(1);
+
+      // 通常選択（アイドル）時は Pro Trim 操作ストリップを表示せず縦幅を圧迫しない
+      expect(idleHtml).not.toContain('data-testid="pro-trim-control-strip"');
+    }
+
+    // 2. モーダル表示中および入力欄フォーカス中は R/Y/U/T/V・M/I/O・Alt+X・Shift+Delete が裏側へ突き抜けない
+    const baseStudio = buildMockStudio(project, timeline, {
+      workspace: "timeline",
+      activeStudioMode: "timeline",
+      exportModalOpen: false,
+    });
+    const makeKeyEvent = (overrides: {
+      key: string;
+      code?: string;
+      altKey?: boolean;
+      shiftKey?: boolean;
+      target?: EventTarget | null;
+    }) => ({
+      key: overrides.key,
+      code: overrides.code ?? `Key${overrides.key.toUpperCase()}`,
+      metaKey: false,
+      ctrlKey: false,
+      shiftKey: overrides.shiftKey ?? false,
+      altKey: overrides.altKey ?? false,
+      defaultPrevented: false,
+      target: overrides.target ?? null,
+      preventDefault: vi.fn(),
+    });
+
+    const selectTrimMode = vi.fn();
+    const quickAddMarker = vi.fn();
+    const setInPoint = vi.fn();
+    const setOutPoint = vi.fn();
+    const clearInOutRange = vi.fn();
+    const rippleDelete = vi.fn();
+    const handlers = {
+      playheadMs: 3000,
+      rippleDelete,
+      quickAddMarker,
+      selectTrimMode,
+      setInPoint,
+      setOutPoint,
+      clearInOutRange,
+    };
+
+    const blockedEvents = [
+      makeKeyEvent({ key: "t" }),
+      makeKeyEvent({ key: "y" }),
+      makeKeyEvent({ key: "u" }),
+      makeKeyEvent({ key: "r" }),
+      makeKeyEvent({ key: "v" }),
+      makeKeyEvent({ key: "m" }),
+      makeKeyEvent({ key: "i" }),
+      makeKeyEvent({ key: "o" }),
+      makeKeyEvent({ key: "x", code: "KeyX", altKey: true }),
+      makeKeyEvent({ key: "Delete", code: "Delete", shiftKey: true }),
+    ];
+
+    // 2a. 書き出しモーダル表示中 (exportModalOpen: true)
+    const exportOpenStudio = { ...baseStudio, exportModalOpen: true };
+    for (const ev of blockedEvents) {
+      expect(handleMultiTrackTimelineKeyDown(ev, exportOpenStudio, handlers)).toBe(false);
+    }
+
+    // 2b. ショートカット一覧モーダル表示中 (shortcutsModalOpen: true)
+    recoveryStoreActions.setShortcutsModalOpen(true);
+    for (const ev of blockedEvents) {
+      expect(handleMultiTrackTimelineKeyDown(ev, baseStudio, handlers)).toBe(false);
+    }
+    recoveryStoreActions.setShortcutsModalOpen(false);
+
+    // 2c. 未保存変更確認ダイアログ表示中 (pendingGuard active)
+    recoveryStoreActions.requestUnsavedGuard({
+      kind: "open_project",
+      title: "未保存の変更があります",
+      description: "保存しますか？",
+      confirmDiscardLabel: "破棄して開く",
+      onSaveAndContinue: () => {},
+      onDiscardAndContinue: () => {},
+    });
+    for (const ev of blockedEvents) {
+      expect(handleMultiTrackTimelineKeyDown(ev, baseStudio, handlers)).toBe(false);
+    }
+    recoveryStoreActions.cancelUnsavedGuard();
+
+    // 2d. プロジェクト設定モーダル表示中 (modalOpen: true)
+    for (const ev of blockedEvents) {
+      expect(handleMultiTrackTimelineKeyDown(ev, baseStudio, handlers, { modalOpen: true })).toBe(
+        false,
+      );
+    }
+
+    // 2e. テキスト入力欄 (<input> / <textarea> / <select>) フォーカス中
+    for (const tagName of ["INPUT", "TEXTAREA", "SELECT"]) {
+      const target = { tagName, isContentEditable: false } as unknown as EventTarget;
+      expect(
+        handleMultiTrackTimelineKeyDown(makeKeyEvent({ key: "t", target }), baseStudio, handlers),
+      ).toBe(false);
+    }
+
+    expect(selectTrimMode).not.toHaveBeenCalled();
+    expect(quickAddMarker).not.toHaveBeenCalled();
+    expect(setInPoint).not.toHaveBeenCalled();
+    expect(setOutPoint).not.toHaveBeenCalled();
+    expect(clearInOutRange).not.toHaveBeenCalled();
+    expect(rippleDelete).not.toHaveBeenCalled();
+
+    // 2f. モーダルを閉じた通常状態では R / Y / U / T / V が正しくトリムモードを切り替える
+    for (const [key, expectedMode] of [
+      ["r", "roll"],
+      ["y", "slip"],
+      ["u", "slide"],
+      ["t", "ripple"],
+      ["v", "select"],
+    ] as const) {
+      const ev = makeKeyEvent({ key });
+      expect(handleMultiTrackTimelineKeyDown(ev, baseStudio, handlers)).toBe(true);
+      expect(selectTrimMode).toHaveBeenLastCalledWith(expectedMode);
+    }
+
+    // 3. STUDIO_SHORTCUT_GROUPS の Timeline 分類に R / Y / U / T が競合なく掲載され、? モーダルにも描画される
+    const generalEntries = STUDIO_SHORTCUT_GROUPS.find((g) => g.id === "general")?.entries ?? [];
+    const timelineEntries = STUDIO_SHORTCUT_GROUPS.find((g) => g.id === "timeline")?.entries ?? [];
+    const generalKeySet = new Set(generalEntries.map((e) => e.keys.join("+")));
+    const timelineSeen = new Set<string>();
+    for (const entry of timelineEntries) {
+      const combo = entry.keys.join("+");
+      expect(timelineSeen.has(combo)).toBe(false);
+      expect(generalKeySet.has(combo)).toBe(false);
+      timelineSeen.add(combo);
+    }
+
+    expect(
+      timelineEntries.some((e) => e.keys.join("+") === "R" && e.description.includes("ロール編集")),
+    ).toBe(true);
+    expect(
+      timelineEntries.some(
+        (e) => e.keys.join("+") === "Y" && e.description.includes("スリップ編集"),
+      ),
+    ).toBe(true);
+    expect(
+      timelineEntries.some(
+        (e) => e.keys.join("+") === "U" && e.description.includes("スライド編集"),
+      ),
+    ).toBe(true);
+    expect(
+      timelineEntries.some(
+        (e) => e.keys.join("+") === "T" && e.description.includes("リップルトリム"),
+      ),
+    ).toBe(true);
+
+    recoveryStoreActions.setShortcutsModalOpen(true);
+    const overlaysHtml = renderToStaticMarkup(
+      createElement(StudioOverlays, { studio: baseStudio }),
+    );
+    expect(overlaysHtml).toContain("ロール編集");
+    expect(overlaysHtml).toContain("スリップ編集");
+    expect(overlaysHtml).toContain("スライド編集");
+    expect(overlaysHtml).toContain("リップルトリム");
   });
 });
