@@ -43,11 +43,17 @@ import {
   type LayerStyleConfig,
 } from "./layerStylesEngine";
 import {
+  applyLensPerspectiveToRgbaBuffer,
+  hasActiveLensPerspective,
+  type LensPerspectiveConfig,
+} from "./lensPerspectiveEngine";
+import {
   type CloneStampStrokeRecord,
   getPhotoProState,
   type RetouchPoint,
   resolveProjectColorMatchWipe,
   resolveProjectCropStraighten,
+  resolveProjectLensPerspective,
   resolveProjectLutGrading,
   resolveProjectSmartFilters,
   type SpotHealingPatchRecord,
@@ -80,6 +86,7 @@ export interface PhotoProRenderOptions {
   customLuts?: readonly ParsedLut[];
   colorMatchWipe?: ColorMatchWipeState | null;
   layerStyles?: Readonly<Record<string, LayerStyleConfig>> | null;
+  lensPerspective?: LensPerspectiveConfig | null;
   cropStraighten?: CropStraightenConfig | null;
   activeLayerId?: string | null;
   strokes: readonly BrushStrokeRecord[];
@@ -1089,6 +1096,22 @@ export function applyLayerStylesToImageData(
   return computeHistogramFromRgba(imageData.data, imageData.width, imageData.height);
 }
 
+export function applyLensPerspectiveToImageData(
+  imageData: PixelBufferLike,
+  config?: LensPerspectiveConfig | null,
+): HistogramBuckets {
+  if (config && hasActiveLensPerspective(config)) {
+    const warped = applyLensPerspectiveToRgbaBuffer(
+      imageData.data,
+      imageData.width,
+      imageData.height,
+      config,
+    );
+    imageData.data.set(warped);
+  }
+  return computeHistogramFromRgba(imageData.data, imageData.width, imageData.height);
+}
+
 export interface CropStraightenRenderOutput {
   width: number;
   height: number;
@@ -1254,6 +1277,15 @@ export function renderPhotoProToCanvas(
       : null;
   const effectiveLayerStyles: Readonly<Record<string, LayerStyleConfig>> =
     options.layerStyles !== undefined ? (options.layerStyles ?? {}) : proState.layerStyles;
+  const effectiveLensPerspective: LensPerspectiveConfig | null =
+    options.lensPerspective !== undefined
+      ? options.lensPerspective
+      : resolveProjectLensPerspective(proState, project.id);
+  const hasLensPerspective = Boolean(
+    !options.bypassAdjustment &&
+      effectiveLensPerspective &&
+      hasActiveLensPerspective(effectiveLensPerspective),
+  );
   const effectiveCropStraighten: CropStraightenConfig | null =
     options.cropStraighten !== undefined
       ? options.cropStraighten
@@ -1359,6 +1391,9 @@ export function renderPhotoProToCanvas(
             beforeWipeSnapshot,
             effectiveColorMatchWipe,
           );
+        }
+        if (hasLensPerspective && effectiveLensPerspective) {
+          hist = applyLensPerspectiveToImageData(imageData, effectiveLensPerspective);
         }
         if (hasCropStraighten && effectiveCropStraighten) {
           const cropped = applyCropStraightenToRgbaBuffer(
@@ -1481,6 +1516,9 @@ export function renderPhotoProToCanvas(
       beforeWipeSnapshot,
       effectiveColorMatchWipe,
     );
+  }
+  if (hasLensPerspective && effectiveLensPerspective) {
+    finalHist = applyLensPerspectiveToImageData(imageData, effectiveLensPerspective);
   }
   if (hasCropStraighten && effectiveCropStraighten) {
     const cropped = applyCropStraightenToRgbaBuffer(

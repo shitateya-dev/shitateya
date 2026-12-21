@@ -33,6 +33,7 @@ import {
   resetCropStraightenConfig,
 } from "../photo/cropStraightenEngine";
 import { LayerStylesPanel } from "../photo/LayerStylesPanel";
+import { LensPerspectivePanel } from "../photo/LensPerspectivePanel";
 import {
   countEnabledLayerStyles,
   createDefaultLayerStyleConfig,
@@ -41,12 +42,19 @@ import {
   type LayerStyleConfig,
 } from "../photo/layerStylesEngine";
 import {
+  hasActiveLensPerspective,
+  isIdentityLensPerspectiveConfig,
+  type LensPerspectiveConfig,
+  resetLensPerspectiveConfig,
+} from "../photo/lensPerspectiveEngine";
+import {
   photoProActions,
   resolveEffectiveProject,
   resolveLayerStyle,
   resolveProjectColorMatchWipe,
   resolveProjectCropStraighten,
   resolveProjectHslMixer,
+  resolveProjectLensPerspective,
   resolveProjectLevels,
   resolveProjectLutGrading,
   resolveProjectSmartFilters,
@@ -108,7 +116,7 @@ export type PhotoInspectorSectionId =
   "grade" | "transform" | "curve" | "wheels" | "levelsHsl" | "scopes" | "cropStraighten";
 
 export type PhotoInspectorExtendedSectionId =
-  PhotoInspectorSectionId | "filters" | "lut" | "colorMatch" | "layerStyles";
+  PhotoInspectorSectionId | "filters" | "lut" | "colorMatch" | "layerStyles" | "lensPerspective";
 
 export interface PhotoInspectorCategoryMeta {
   readonly id: PhotoInspectorCategoryId;
@@ -120,7 +128,11 @@ export const PHOTO_INSPECTOR_CATEGORIES: readonly PhotoInspectorCategoryMeta[] =
   { id: "color", label: "色調", sections: ["grade", "lut", "colorMatch"] },
   { id: "detailColor", label: "詳細色", sections: ["curve", "wheels", "levelsHsl"] },
   { id: "effects", label: "効果・変形", sections: ["layerStyles", "filters", "transform"] },
-  { id: "frameScopes", label: "切り抜き・計器", sections: ["cropStraighten", "scopes"] },
+  {
+    id: "frameScopes",
+    label: "切り抜き・計器",
+    sections: ["cropStraighten", "lensPerspective", "scopes"],
+  },
 ];
 
 export function resolvePhotoInspectorCategory(
@@ -158,12 +170,14 @@ export interface PhotoInspectorProps {
   layerStyle?: LayerStyleConfig;
   copiedLayerStyle?: LayerStyleConfig | null;
   cropStraighten?: CropStraightenConfig;
+  lensPerspective?: LensPerspectiveConfig;
   initialOpenSection?: PhotoInspectorExtendedSectionId | "crop" | "all";
   initialFiltersOpen?: boolean;
   initialLutOpen?: boolean;
   initialColorMatchOpen?: boolean;
   initialLayerStylesOpen?: boolean;
   initialCropStraightenOpen?: boolean;
+  initialLensPerspectiveOpen?: boolean;
   initialLevelsHslOpen?: boolean;
   initialScopesOpen?: boolean;
   initialScopeMode?: VideoScopeMode;
@@ -176,6 +190,7 @@ export interface PhotoInspectorProps {
   onLayerStyleChange?: (layerId: string, next: LayerStyleConfig) => void;
   onCropStraightenChange?: (next: CropStraightenConfig) => void;
   onApplyCropStraighten?: (config: CropStraightenConfig) => void;
+  onLensPerspectiveChange?: (next: LensPerspectiveConfig) => void;
 }
 
 const INSPECTOR_SECTION_PILLS: ReadonlyArray<{
@@ -193,6 +208,7 @@ const INSPECTOR_SECTION_PILLS: ReadonlyArray<{
   { id: "filters", category: "effects", shortLabel: "フィルター" },
   { id: "transform", category: "effects", shortLabel: "変形/FX" },
   { id: "cropStraighten", category: "frameScopes", shortLabel: "切り抜き" },
+  { id: "lensPerspective", category: "frameScopes", shortLabel: "レンズ・遠近" },
   { id: "scopes", category: "frameScopes", shortLabel: "映像計器" },
 ];
 
@@ -212,12 +228,14 @@ export function PhotoInspector({
   layerStyle: controlledLayerStyle,
   copiedLayerStyle: controlledCopiedLayerStyle,
   cropStraighten: controlledCropStraighten,
+  lensPerspective: controlledLensPerspective,
   initialOpenSection = "grade",
   initialFiltersOpen,
   initialLutOpen,
   initialColorMatchOpen,
   initialLayerStylesOpen,
   initialCropStraightenOpen,
+  initialLensPerspectiveOpen,
   initialLevelsHslOpen,
   initialScopesOpen,
   initialScopeMode = "quad",
@@ -230,6 +248,7 @@ export function PhotoInspector({
   onLayerStyleChange,
   onCropStraightenChange,
   onApplyCropStraighten,
+  onLensPerspectiveChange,
 }: PhotoInspectorProps) {
   const proState = usePhotoProState();
   const isAllOpenInitial = initialOpenSection === "all";
@@ -271,6 +290,10 @@ export function PhotoInspector({
     initialCropStraightenOpen ??
       (isAllOpenInitial || normalizedInitialSection === "cropStraighten"),
   );
+  const [lensPerspectiveOpen, setLensPerspectiveOpen] = useState(
+    initialLensPerspectiveOpen ??
+      (isAllOpenInitial || normalizedInitialSection === "lensPerspective"),
+  );
   const [transformOpen, setTransformOpen] = useState(
     isAllOpenInitial || normalizedInitialSection === "transform",
   );
@@ -296,6 +319,9 @@ export function PhotoInspector({
   const [cropStraightenMounted, setCropStraightenMounted] = useState(
     initialCropStraightenOpen !== false,
   );
+  const [lensPerspectiveMounted, setLensPerspectiveMounted] = useState(
+    initialLensPerspectiveOpen !== false,
+  );
   const [filtersMounted, setFiltersMounted] = useState(initialFiltersOpen !== false);
   const [levelsHslMounted, setLevelsHslMounted] = useState(initialLevelsHslOpen !== false);
   const [scopesMounted, setScopesMounted] = useState(initialScopesOpen !== false);
@@ -306,6 +332,7 @@ export function PhotoInspector({
     colorMatch: colorMatchOpen,
     layerStyles: layerStylesOpen,
     cropStraighten: cropStraightenOpen,
+    lensPerspective: lensPerspectiveOpen,
     transform: transformOpen,
     filters: filtersOpen,
     curve: curveOpen,
@@ -320,6 +347,7 @@ export function PhotoInspector({
     colorMatchOpen &&
     layerStylesOpen &&
     cropStraightenOpen &&
+    lensPerspectiveOpen &&
     transformOpen &&
     filtersOpen &&
     curveOpen &&
@@ -371,6 +399,10 @@ export function PhotoInspector({
       setCropStraightenOpen(true);
       setCropStraightenMounted(true);
     }
+    if (sectionId === "lensPerspective") {
+      setLensPerspectiveOpen(true);
+      setLensPerspectiveMounted(true);
+    }
     if (sectionId === "transform") setTransformOpen(true);
     if (sectionId === "filters") {
       setFiltersOpen(true);
@@ -399,6 +431,7 @@ export function PhotoInspector({
     setColorMatchOpen(sectionId === "colorMatch");
     setLayerStylesOpen(sectionId === "layerStyles");
     setCropStraightenOpen(sectionId === "cropStraighten");
+    setLensPerspectiveOpen(sectionId === "lensPerspective");
     setTransformOpen(sectionId === "transform");
     setFiltersOpen(sectionId === "filters");
     setCurveOpen(sectionId === "curve");
@@ -416,6 +449,9 @@ export function PhotoInspector({
     }
     if (sectionId === "cropStraighten") {
       setCropStraightenMounted(true);
+    }
+    if (sectionId === "lensPerspective") {
+      setLensPerspectiveMounted(true);
     }
     if (sectionId === "filters") {
       setFiltersMounted(true);
@@ -468,6 +504,7 @@ export function PhotoInspector({
     setColorMatchOpen(true);
     setLayerStylesOpen(true);
     setCropStraightenOpen(true);
+    setLensPerspectiveOpen(true);
     setTransformOpen(true);
     setFiltersOpen(true);
     setCurveOpen(true);
@@ -478,6 +515,7 @@ export function PhotoInspector({
     setColorMatchMounted(true);
     setLayerStylesMounted(true);
     setCropStraightenMounted(true);
+    setLensPerspectiveMounted(true);
     setFiltersMounted(true);
     setLevelsHslMounted(true);
     setScopesMounted(true);
@@ -741,12 +779,35 @@ export function PhotoInspector({
     onCropStraightenChange?.(resetConfig);
   };
 
+  const activeLensPerspective = useMemo(
+    () => controlledLensPerspective ?? resolveProjectLensPerspective(proState, project?.id ?? null),
+    [controlledLensPerspective, proState, project?.id],
+  );
+  const lensPerspectiveModified = hasActiveLensPerspective(activeLensPerspective);
+  const lensPerspectiveHasNonDefault = !isIdentityLensPerspectiveConfig(activeLensPerspective);
+
+  const handleLensPerspectiveChange = (next: LensPerspectiveConfig) => {
+    if (!controlledLensPerspective) {
+      photoProActions.setLensPerspective(next, project?.id ?? null);
+    }
+    onLensPerspectiveChange?.(next);
+  };
+
+  const handleResetLensPerspective = () => {
+    if (!project) return;
+    const resetConfig = controlledLensPerspective
+      ? resetLensPerspectiveConfig()
+      : photoProActions.resetLensPerspective(project.id);
+    onLensPerspectiveChange?.(resetConfig);
+  };
+
   const modifiedIndicators: Record<PhotoInspectorExtendedSectionId, boolean> = {
     grade: scopeGradeModified,
     lut: lutModified,
     colorMatch: colorMatchModified,
     layerStyles: layerStylesModified,
     cropStraighten: cropStraightenModified || Boolean(project?.crop),
+    lensPerspective: lensPerspectiveModified,
     transform: Boolean(selectedLayer?.effects?.some((fx) => fx.enabled)),
     filters: smartFiltersModified,
     curve: false,
@@ -760,6 +821,7 @@ export function PhotoInspector({
   const colorMatchVisible = isSectionVisible("colorMatch");
   const layerStylesVisible = isSectionVisible("layerStyles");
   const cropStraightenVisible = isSectionVisible("cropStraighten");
+  const lensPerspectiveVisible = isSectionVisible("lensPerspective");
   const transformVisible = isSectionVisible("transform");
   const filtersVisible = isSectionVisible("filters");
   const curveVisible = isSectionVisible("curve");
@@ -1375,6 +1437,88 @@ export function PhotoInspector({
               onChange={handleCropStraightenChange}
               onApply={handleApplyCropStraighten}
               onReset={handleResetCropStraighten}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Lens Distortion, Chromatic Aberration, Keystone & 4-Corner Perspective Section */}
+      <div
+        ref={(el) => {
+          sectionRefs.current.lensPerspective = el;
+        }}
+        hidden={!lensPerspectiveVisible}
+        data-testid="photo-inspector-lens-perspective-section"
+        data-inspector-section-visible={lensPerspectiveVisible ? "true" : "false"}
+        className={
+          lensPerspectiveVisible
+            ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]"
+            : "hidden"
+        }
+      >
+        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+          <button
+            type="button"
+            data-testid="photo-lens-perspective-toggle"
+            aria-expanded={lensPerspectiveOpen}
+            onClick={() => {
+              setLensPerspectiveOpen((o) => {
+                const next = !o;
+                if (next) setLensPerspectiveMounted(true);
+                return next;
+              });
+            }}
+            className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            {lensPerspectiveOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="truncate">レンズ・遠近補正</span>
+            {(!activeLensPerspective.enabled || lensPerspectiveModified) && (
+              <span
+                data-testid="photo-lens-perspective-badge"
+                className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+              >
+                {!activeLensPerspective.enabled
+                  ? "バイパス"
+                  : activeLensPerspective.cornerPinEnabled
+                    ? "4隅ピン"
+                    : "補正中"}
+              </span>
+            )}
+            {lensPerspectiveModified && (
+              <span
+                aria-hidden="true"
+                data-testid="photo-lens-perspective-modified-dot"
+                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={!project || (!lensPerspectiveHasNonDefault && activeLensPerspective.enabled)}
+            data-testid="photo-lens-perspective-reset-btn"
+            onClick={handleResetLensPerspective}
+            title="レンズ歪み・色収差・パース・四隅遠近変形をすべて初期化"
+            aria-label="レンズ・遠近補正を初期化"
+            className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+          >
+            <RotateCcw className="h-2.5 w-2.5" />
+            <span>初期化</span>
+          </button>
+        </div>
+        {(lensPerspectiveMounted || lensPerspectiveOpen) && (
+          <div hidden={!lensPerspectiveOpen} className={lensPerspectiveOpen ? undefined : "hidden"}>
+            <LensPerspectivePanel
+              canvasWidth={canvasW}
+              canvasHeight={canvasH}
+              config={activeLensPerspective}
+              disabled={!project}
+              onChange={handleLensPerspectiveChange}
+              onReset={handleResetLensPerspective}
             />
           </div>
         )}

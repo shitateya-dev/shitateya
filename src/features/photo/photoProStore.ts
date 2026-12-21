@@ -82,6 +82,14 @@ import {
   toggleLayerStyleMaster,
   updateLayerStyleEffect,
 } from "./layerStylesEngine";
+import {
+  cloneLensPerspectiveConfig,
+  createDefaultLensPerspectiveConfig,
+  hasActiveLensPerspective,
+  type LensPerspectiveConfig,
+  normalizeLensPerspectiveConfig,
+  resetLensPerspectiveConfig,
+} from "./lensPerspectiveEngine";
 import type { PhotoErrorDiagnostic } from "./photoErrorDiagnostics";
 import {
   type BrushStrokeRecord,
@@ -273,6 +281,8 @@ export interface PhotoProState {
   lutImportError: string | null;
   cropStraighten: CropStraightenConfig;
   cropStraightenByProject: Record<string, CropStraightenConfig>;
+  lensPerspective: LensPerspectiveConfig;
+  lensPerspectiveByProject: Record<string, LensPerspectiveConfig>;
   colorMatchWipe: ColorMatchWipeState;
   colorMatchWipeByProject: Record<string, ColorMatchWipeState>;
   layerTransforms: Record<string, LayerTransformDto>;
@@ -294,6 +304,7 @@ export interface PhotoProState {
 const PHOTO_LUT_STORAGE_KEY = "shitateya.photo.lutGrading.v1";
 const PHOTO_LAYER_STYLES_STORAGE_KEY = "shitateya.photo.layerStyles.v1";
 const PHOTO_CROP_STRAIGHTEN_STORAGE_KEY = "shitateya.photo.cropStraighten.v1";
+const PHOTO_LENS_PERSPECTIVE_STORAGE_KEY = "shitateya.photo.lensPerspective.v1";
 const PHOTO_COLOR_MATCH_WIPE_STORAGE_KEY = "shitateya.photo.colorMatchWipe.v1";
 const PHOTO_LEVELS_HSL_STORAGE_KEY = "shitateya.photo.levelsHsl.v1";
 
@@ -674,6 +685,73 @@ function clearPersistedPhotoCropStraightenState(): void {
   }
 }
 
+interface PersistedPhotoLensPerspectivePayload {
+  lensPerspective?: unknown;
+  lensPerspectiveByProject?: Record<string, unknown>;
+}
+
+function readPersistedPhotoLensPerspectiveState(): {
+  lensPerspective: LensPerspectiveConfig;
+  lensPerspectiveByProject: Record<string, LensPerspectiveConfig>;
+} {
+  const storage = resolveLutStorage();
+  if (!storage) {
+    return {
+      lensPerspective: createDefaultLensPerspectiveConfig(),
+      lensPerspectiveByProject: {},
+    };
+  }
+  try {
+    const raw = storage.getItem(PHOTO_LENS_PERSPECTIVE_STORAGE_KEY);
+    if (!raw) {
+      return {
+        lensPerspective: createDefaultLensPerspectiveConfig(),
+        lensPerspectiveByProject: {},
+      };
+    }
+    const parsed = JSON.parse(raw) as PersistedPhotoLensPerspectivePayload;
+    const lensPerspective = normalizeLensPerspectiveConfig(parsed?.lensPerspective);
+    const lensPerspectiveByProject: Record<string, LensPerspectiveConfig> = {};
+    if (parsed?.lensPerspectiveByProject && typeof parsed.lensPerspectiveByProject === "object") {
+      for (const [projectId, entry] of Object.entries(parsed.lensPerspectiveByProject)) {
+        if (projectId) {
+          lensPerspectiveByProject[projectId] = normalizeLensPerspectiveConfig(entry);
+        }
+      }
+    }
+    return { lensPerspective, lensPerspectiveByProject };
+  } catch {
+    return {
+      lensPerspective: createDefaultLensPerspectiveConfig(),
+      lensPerspectiveByProject: {},
+    };
+  }
+}
+
+function writePersistedPhotoLensPerspectiveState(current: PhotoProState): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    const payload = {
+      lensPerspective: current.lensPerspective,
+      lensPerspectiveByProject: current.lensPerspectiveByProject,
+    };
+    storage.setItem(PHOTO_LENS_PERSPECTIVE_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota / private mode failures
+  }
+}
+
+function clearPersistedPhotoLensPerspectiveState(): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(PHOTO_LENS_PERSPECTIVE_STORAGE_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
 interface PersistedPhotoColorMatchWipePayload {
   colorMatchWipe?: unknown;
   colorMatchWipeByProject?: Record<string, unknown>;
@@ -892,6 +970,12 @@ function createInitialState(hydrateStorage = true): PhotoProState {
         cropStraighten: createDefaultCropStraightenConfig(),
         cropStraightenByProject: {},
       };
+  const persistedLensPerspective = hydrateStorage
+    ? readPersistedPhotoLensPerspectiveState()
+    : {
+        lensPerspective: createDefaultLensPerspectiveConfig(),
+        lensPerspectiveByProject: {},
+      };
   const persistedColorMatchWipe = hydrateStorage
     ? readPersistedPhotoColorMatchWipeState()
     : {
@@ -937,6 +1021,8 @@ function createInitialState(hydrateStorage = true): PhotoProState {
     lutImportError: null,
     cropStraighten: persistedCropStraighten.cropStraighten,
     cropStraightenByProject: persistedCropStraighten.cropStraightenByProject,
+    lensPerspective: persistedLensPerspective.lensPerspective,
+    lensPerspectiveByProject: persistedLensPerspective.lensPerspectiveByProject,
     colorMatchWipe: persistedColorMatchWipe.colorMatchWipe,
     colorMatchWipeByProject: persistedColorMatchWipe.colorMatchWipeByProject,
     layerTransforms: {},
@@ -1282,6 +1368,23 @@ export function hasActiveCropStraightenForProject(
   return hasActiveCropStraighten(resolveProjectCropStraighten(proState, projectId));
 }
 
+export function resolveProjectLensPerspective(
+  proState: PhotoProState,
+  projectId?: string | null,
+): LensPerspectiveConfig {
+  if (projectId && proState.lensPerspectiveByProject[projectId]) {
+    return proState.lensPerspectiveByProject[projectId];
+  }
+  return proState.lensPerspective;
+}
+
+export function hasActiveLensPerspectiveForProject(
+  proState: PhotoProState,
+  projectId?: string | null,
+): boolean {
+  return hasActiveLensPerspective(resolveProjectLensPerspective(proState, projectId));
+}
+
 export function resolveProjectColorMatchWipe(
   proState: PhotoProState,
   projectId?: string | null,
@@ -1372,6 +1475,44 @@ function updateProjectCropStraighten(
   });
   writePersistedPhotoCropStraightenState(state);
   return cloneCropStraightenConfig(nextConfig);
+}
+
+function updateProjectLensPerspective(
+  projectId: string | null | undefined,
+  updater: (current: LensPerspectiveConfig) => LensPerspectiveConfig,
+): LensPerspectiveConfig {
+  let nextConfig: LensPerspectiveConfig = createDefaultLensPerspectiveConfig();
+  setState((prev) => {
+    if (projectId) {
+      const current =
+        prev.lensPerspectiveByProject[projectId] ?? createDefaultLensPerspectiveConfig();
+      nextConfig = normalizeLensPerspectiveConfig(updater(current));
+      return {
+        ...prev,
+        lensPerspectiveByProject: { ...prev.lensPerspectiveByProject, [projectId]: nextConfig },
+      };
+    }
+    const syncedProjectId = retouchSyncContext.projectId;
+    const current =
+      syncedProjectId && prev.lensPerspectiveByProject[syncedProjectId]
+        ? prev.lensPerspectiveByProject[syncedProjectId]
+        : prev.lensPerspective;
+    nextConfig = normalizeLensPerspectiveConfig(updater(current));
+    return {
+      ...prev,
+      lensPerspective: nextConfig,
+      ...(syncedProjectId
+        ? {
+            lensPerspectiveByProject: {
+              ...prev.lensPerspectiveByProject,
+              [syncedProjectId]: nextConfig,
+            },
+          }
+        : {}),
+    };
+  });
+  writePersistedPhotoLensPerspectiveState(state);
+  return cloneLensPerspectiveConfig(nextConfig);
 }
 
 export function resolveProjectActiveLut(
@@ -2494,6 +2635,38 @@ export const photoProActions = {
       cropStraightenByProject: persisted.cropStraightenByProject,
     }));
   },
+  getLensPerspective(projectId?: string | null): LensPerspectiveConfig {
+    return cloneLensPerspectiveConfig(resolveProjectLensPerspective(state, projectId));
+  },
+  setLensPerspective(
+    config: LensPerspectiveConfig,
+    projectId?: string | null,
+  ): LensPerspectiveConfig {
+    return updateProjectLensPerspective(projectId, () => cloneLensPerspectiveConfig(config));
+  },
+  setLensPerspectiveBypass(bypassed: boolean, projectId?: string | null): LensPerspectiveConfig {
+    return updateProjectLensPerspective(projectId, (current) => ({
+      ...cloneLensPerspectiveConfig(current),
+      enabled: !bypassed,
+    }));
+  },
+  toggleLensPerspectiveBypass(projectId?: string | null): LensPerspectiveConfig {
+    return updateProjectLensPerspective(projectId, (current) => ({
+      ...cloneLensPerspectiveConfig(current),
+      enabled: !current.enabled,
+    }));
+  },
+  resetLensPerspective(projectId?: string | null): LensPerspectiveConfig {
+    return updateProjectLensPerspective(projectId, () => resetLensPerspectiveConfig());
+  },
+  hydrateLensPerspectiveFromStorage(): void {
+    const persisted = readPersistedPhotoLensPerspectiveState();
+    setState((prev) => ({
+      ...prev,
+      lensPerspective: persisted.lensPerspective,
+      lensPerspectiveByProject: persisted.lensPerspectiveByProject,
+    }));
+  },
   getColorMatchWipe(projectId?: string | null): ColorMatchWipeState {
     return cloneColorMatchWipeState(resolveProjectColorMatchWipe(state, projectId));
   },
@@ -2835,6 +3008,7 @@ export const photoProActions = {
       clearPersistedPhotoLutState();
       clearPersistedPhotoLayerStylesState();
       clearPersistedPhotoCropStraightenState();
+      clearPersistedPhotoLensPerspectiveState();
       clearPersistedPhotoColorMatchWipeState();
       clearPersistedPhotoLevelsHslState();
     }
