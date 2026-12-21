@@ -377,7 +377,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "set_track_state",
-            "Toggle mute, solo, visible, or volume_db on a timeline track",
+            "Toggle mute, solo, visible, or volume_db on a timeline track. Muting a video track hides its picture as well; to silence only a clip's sound, use set_clip_audio_mix with muted: true",
             json!({
                 "type": "object",
                 "required": ["project_path", "track_id"],
