@@ -615,6 +615,8 @@ pub struct TimelineTrack {
     pub id: String,
     pub name: String,
     pub kind: TrackKind,
+    /// On an audio track this silences the track. On a video track it hides every
+    /// clip's picture as well (unlike `TimelineClip::muted`, which only drops sound).
     pub muted: bool,
     pub solo: bool,
     #[serde(default = "default_true")]

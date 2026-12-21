@@ -1973,11 +1973,20 @@ impl ShitateyaMcpExecutor<'_> {
             optional_f64(args, "audio_gain_db").unwrap_or(existing_clip.audio_gain_db);
         let fade_in_ms = optional_u32(args, "fade_in_ms").unwrap_or(existing_clip.fade_in_ms);
         let fade_out_ms = optional_u32(args, "fade_out_ms").unwrap_or(existing_clip.fade_out_ms);
-        let muted = optional_bool(args, "muted");
+        let muted = match args.get("muted") {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(flag)) => Some(*flag),
+            Some(other) => {
+                return Err(AgentBridgeError::InvalidRequest(format!(
+                    "'muted' must be true or false, got {other}"
+                )));
+            }
+        };
         let changes_mix = ["audio_gain_db", "fade_in_ms", "fade_out_ms"]
             .iter()
             .any(|key| args.contains_key(*key));
 
+        // A call that only flips `muted` must not record an unchanged gain/fade revision.
         if changes_mix || muted.is_none() {
             self.app
                 .set_clip_audio_mix(

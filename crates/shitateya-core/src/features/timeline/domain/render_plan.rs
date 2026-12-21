@@ -519,6 +519,9 @@ fn collect_audio_tracks(
             if track.kind != TrackKind::Video {
                 continue;
             }
+            // Clip mute silences all of that clip's sound, detached split audio included.
+            // Detached audio has left the video track, so only an attached split follows
+            // the video track's mute.
             if clip.muted || (!edit.detached && track.muted) {
                 continue;
             }

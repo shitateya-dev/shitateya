@@ -333,6 +333,20 @@ fn agent_mutes_only_the_sound_of_a_video_clip_and_keeps_its_picture() {
     assert_eq!(a["muted"], true);
     assert_eq!(a["audio_gain_db"], -3.0);
 
+    // 消音の指定を文字列で渡してしまうと、成功に見せずに誤りとして返し、状態は変えない
+    let typo = agent.request(
+        "tools/call",
+        json!({ "name": "set_clip_audio_mix", "arguments": {
+            "project_path": project, "clip_id": "clip_a", "muted": "false"
+        }}),
+    );
+    assert_eq!(
+        typo["result"]["isError"], true,
+        "string muted is rejected: {typo}"
+    );
+    let unchanged = agent.call("inspect_project", json!({ "project_path": project }));
+    assert_eq!(clip_in(&unchanged, "clip_a")["muted"], true);
+
     // 5. 確認用静止画に動画 A が写る
     let still = frame_path("muted_1s.png");
     let frame = agent.call(
