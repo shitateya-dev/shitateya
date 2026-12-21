@@ -1,14 +1,18 @@
 import {
+  AlertTriangle,
   ChevronLeft,
   ChevronRight,
   Film,
   Grid2x2,
+  Loader2,
   Pause,
   Play,
+  RefreshCw,
   Repeat,
   SkipBack,
   SkipForward,
   Volume2,
+  VolumeX,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { renderTimelineFrameToCanvas } from "../../app/canvasRenderer";
@@ -17,25 +21,47 @@ import {
   type PreviewScaleOption,
   type ProjectAspectPresetId,
 } from "../../app/studioTypes";
-import { formatTimecode } from "../../app/timecode";
+import { audioMixPresetLabel, formatTimecode } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { SubtitleCueDto } from "../../generated/bindings";
 import {
   advancePlayheadMs,
   applyShuttleKey,
+  buildTimelineFrameCacheKey,
+  buildTimelineFrameUri,
   computeLiveAudioMeters,
   computePreviewFrameThrottleMs,
+  createTimelineWebAudioEngine,
+  DEFAULT_FRAME_CACHE_CAPACITY,
+  DEFAULT_LOOKAHEAD_FRAME_COUNT,
+  evaluateTimelineAudioMixAtMs,
+  FrameLruCache,
   formatMixerDb,
   formatShuttleRateLabel,
   INITIAL_SHUTTLE_STATE,
   type PlaybackShuttleState,
+  planLookaheadFrameTimesMs,
   quantizePreviewFrameTimeMs,
   SHUTTLE_SPEED_PRESETS,
   type ShuttleSpeedPreset,
   setShuttleSpeedPreset,
   subscribeShuttleStop,
+  type TimelineWebAudioEngine,
   useAudioMixerState,
 } from "./playbackEngine";
+
+interface PreloadedFrameEntry {
+  key: string;
+  uri: string;
+  timeMs: number;
+  revision: number;
+  status: "loading" | "ready" | "error";
+  image: HTMLImageElement | null;
+}
+
+type FrameLoadState = "idle" | "loading" | "ready" | "error";
+
+const MAX_CONCURRENT_FRAME_PRELOADS = 3;
 
 export interface ProgramMonitorProps {
   studio: StudioStateController;
@@ -160,10 +186,25 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
 export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const frameCacheRef = useRef<FrameLruCache<PreloadedFrameEntry>>(
+    new FrameLruCache<PreloadedFrameEntry>(DEFAULT_FRAME_CACHE_CAPACITY),
+  );
+  const inFlightKeysRef = useRef<Set<string>>(new Set());
+  const activeFrameKeyRef = useRef<string | null>(null);
+  const droppedFramesRef = useRef(0);
+  const audioEngineRef = useRef<TimelineWebAudioEngine | null>(null);
+
   const [stageHeight, setStageHeight] = useState(320);
   const [debouncedTimeMs, setDebouncedTimeMs] = useState(0);
   const [displayedFrameUri, setDisplayedFrameUri] = useState<string | null>(null);
   const [frameImgError, setFrameImgError] = useState(false);
+  const [frameLoadState, setFrameLoadState] = useState<FrameLoadState>("idle");
+  const [frameCacheBadge, setFrameCacheBadge] = useState({
+    size: 0,
+    capacity: DEFAULT_FRAME_CACHE_CAPACITY,
+    dropped: 0,
+  });
+  const [frameRetryNonce, setFrameRetryNonce] = useState(0);
   const [shuttle, setShuttle] = useState<PlaybackShuttleState>(INITIAL_SHUTTLE_STATE);
 
   const mixerState = useAudioMixerState();
@@ -179,8 +220,25 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const effectiveIsPlaying = studio.isPlaying || (shuttle.isPlaying && shuttle.rate !== 0);
   const effectiveRate = studio.isPlaying && shuttle.rate === 0 ? 1 : shuttle.rate;
 
+  const ensureAudioEngine = useCallback((): TimelineWebAudioEngine => {
+    if (!audioEngineRef.current) {
+      audioEngineRef.current = createTimelineWebAudioEngine();
+    }
+    return audioEngineRef.current;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      audioEngineRef.current?.dispose();
+      audioEngineRef.current = null;
+    };
+  }, []);
+
   const commitShuttleState = useCallback(
     (next: PlaybackShuttleState) => {
+      if (next.isPlaying && next.rate > 0) {
+        void ensureAudioEngine().resume();
+      }
       setShuttle(next);
       if (next.isPlaying && next.rate === 1) {
         studio.setIsPlaying(true);
@@ -188,7 +246,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
         studio.setIsPlaying(false);
       }
     },
-    [studio],
+    [ensureAudioEngine, studio],
   );
 
   // Sync external play/pause state transitions (e.g. end-of-timeline stop or ruler scrub)
@@ -363,39 +421,229 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const maxFrameWidth =
     studio.previewScale === "full" ? 1280 : studio.previewScale === "half" ? 720 : 420;
 
-  const tauriFrameUri =
+  const audioMixEvaluation = useMemo(() => {
+    if (!timeline) return null;
+    return evaluateTimelineAudioMixAtMs({
+      timeline,
+      playheadMs: studio.playheadMs,
+      mixerState,
+    });
+  }, [mixerState, studio.playheadMs, timeline]);
+
+  // Real-time Web Audio API multi-track mixing sync (safe fallback when AudioContext unavailable)
+  useEffect(() => {
+    if (!audioMixEvaluation) return;
+    if (!effectiveIsPlaying && !audioEngineRef.current) return;
+    const engine = ensureAudioEngine();
+    if (effectiveIsPlaying && effectiveRate > 0) {
+      void engine.resume();
+    }
+    engine.sync({
+      evaluation: audioMixEvaluation,
+      isPlaying: effectiveIsPlaying,
+      rate: effectiveRate,
+    });
+  }, [audioMixEvaluation, effectiveIsPlaying, effectiveRate, ensureAudioEngine]);
+
+  const currentFrameKey =
     studio.clientMode === "tauri" && project && timeline && activeVideoClips.length > 0
-      ? `shitateya-media://localhost/timeline-frame/${project.id}?timeMs=${debouncedTimeMs}&rev=${timeline.revision}&maxWidth=${maxFrameWidth}`
+      ? buildTimelineFrameCacheKey({
+          projectId: project.id,
+          revision: timeline.revision,
+          timeMs: debouncedTimeMs,
+          maxWidth: maxFrameWidth,
+        })
       : null;
 
-  // Flicker-free double-buffered image preload: only swap visible frame once decoded
+  const tauriFrameUri =
+    studio.clientMode === "tauri" && project && timeline && activeVideoClips.length > 0
+      ? `${buildTimelineFrameUri({
+          projectId: project.id,
+          revision: timeline.revision,
+          timeMs: debouncedTimeMs,
+          maxWidth: maxFrameWidth,
+        })}${frameRetryNonce > 0 ? `&retry=${frameRetryNonce}` : ""}`
+      : null;
+
+  // Prune stale revision frames whenever project/revision changes
   useEffect(() => {
-    if (!tauriFrameUri) {
-      setDisplayedFrameUri(null);
-      setFrameImgError(false);
+    if (!project || !timeline) {
+      frameCacheRef.current.clear();
+      inFlightKeysRef.current.clear();
       return;
     }
+    frameCacheRef.current.invalidateStaleRevisions(project.id, timeline.revision);
+  }, [project, timeline]);
+
+  // Lookahead ring/LRU frame preloader with double-buffered zero-flicker swap & crossOrigin="anonymous"
+  useEffect(() => {
+    if (!tauriFrameUri || !currentFrameKey || !project || !timeline) {
+      activeFrameKeyRef.current = null;
+      setDisplayedFrameUri(null);
+      setFrameImgError(false);
+      setFrameLoadState("idle");
+      return;
+    }
+
     if (typeof Image === "undefined") {
       setDisplayedFrameUri(tauriFrameUri);
       setFrameImgError(false);
+      setFrameLoadState("ready");
       return;
     }
-    let cancelled = false;
-    const preloader = new Image();
-    preloader.onload = () => {
-      if (cancelled) return;
-      setFrameImgError(false);
-      setDisplayedFrameUri(tauriFrameUri);
+
+    const cache = frameCacheRef.current;
+    const prevKey = activeFrameKeyRef.current;
+    if (prevKey && prevKey !== currentFrameKey && inFlightKeysRef.current.has(prevKey)) {
+      droppedFramesRef.current += 1;
+    }
+    activeFrameKeyRef.current = currentFrameKey;
+
+    const syncCacheBadge = () => {
+      const stats = cache.getStats();
+      setFrameCacheBadge((prev) =>
+        prev.size === stats.size &&
+        prev.capacity === stats.capacity &&
+        prev.dropped === droppedFramesRef.current
+          ? prev
+          : {
+              size: stats.size,
+              capacity: stats.capacity,
+              dropped: droppedFramesRef.current,
+            },
+      );
     };
-    preloader.onerror = () => {
-      if (cancelled) return;
-      setFrameImgError(true);
+
+    const requestPreload = (
+      key: string,
+      uri: string,
+      timeMs: number,
+      revision: number,
+      isCurrentTarget: boolean,
+    ) => {
+      const existing = cache.peek(key);
+      if (existing) {
+        if (isCurrentTarget) {
+          cache.get(key);
+          if (existing.status === "ready") {
+            setFrameImgError(false);
+            setFrameLoadState("ready");
+            setDisplayedFrameUri(existing.uri);
+          } else if (existing.status === "error") {
+            setFrameImgError(true);
+            setFrameLoadState("error");
+          } else {
+            setFrameLoadState("loading");
+          }
+          syncCacheBadge();
+        }
+        return;
+      }
+
+      if (!isCurrentTarget && inFlightKeysRef.current.size >= MAX_CONCURRENT_FRAME_PRELOADS) {
+        return;
+      }
+
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+
+      const entry: PreloadedFrameEntry = {
+        key,
+        uri,
+        timeMs,
+        revision,
+        status: "loading",
+        image: img,
+      };
+      cache.set(key, entry);
+      inFlightKeysRef.current.add(key);
+
+      if (isCurrentTarget) {
+        setFrameLoadState("loading");
+      }
+
+      img.onload = () => {
+        inFlightKeysRef.current.delete(key);
+        const latest = cache.peek(key);
+        if (latest) {
+          latest.status = "ready";
+        }
+        if (activeFrameKeyRef.current === key) {
+          setFrameImgError(false);
+          setFrameLoadState("ready");
+          setDisplayedFrameUri(uri);
+        }
+        syncCacheBadge();
+      };
+
+      img.onerror = () => {
+        inFlightKeysRef.current.delete(key);
+        const latest = cache.peek(key);
+        if (latest) {
+          latest.status = "error";
+        }
+        if (activeFrameKeyRef.current === key) {
+          setFrameImgError(true);
+          setFrameLoadState("error");
+        }
+        syncCacheBadge();
+      };
+
+      img.src = uri;
+      syncCacheBadge();
     };
-    preloader.src = tauriFrameUri;
-    return () => {
-      cancelled = true;
-    };
-  }, [tauriFrameUri]);
+
+    // 1. Ensure current frame is resolved immediately (hit or load)
+    requestPreload(currentFrameKey, tauriFrameUri, debouncedTimeMs, timeline.revision, true);
+
+    // 2. Preload lookahead ring frames in playback direction
+    const plannedTimes = planLookaheadFrameTimesMs({
+      currentTimeMs: debouncedTimeMs,
+      fps: timeline.fps,
+      totalDurationMs: timeline.totalDurationMs,
+      isPlaying: effectiveIsPlaying,
+      rate: effectiveRate,
+      loopPlayback: studio.loopPlayback,
+      lookaheadCount: DEFAULT_LOOKAHEAD_FRAME_COUNT,
+    });
+
+    for (let i = 1; i < plannedTimes.length; i += 1) {
+      const lookTimeMs = plannedTimes[i];
+      const lookKey = buildTimelineFrameCacheKey({
+        projectId: project.id,
+        revision: timeline.revision,
+        timeMs: lookTimeMs,
+        maxWidth: maxFrameWidth,
+      });
+      const lookUri = buildTimelineFrameUri({
+        projectId: project.id,
+        revision: timeline.revision,
+        timeMs: lookTimeMs,
+        maxWidth: maxFrameWidth,
+      });
+      requestPreload(lookKey, lookUri, lookTimeMs, timeline.revision, false);
+    }
+  }, [
+    currentFrameKey,
+    debouncedTimeMs,
+    effectiveIsPlaying,
+    effectiveRate,
+    maxFrameWidth,
+    project,
+    studio.loopPlayback,
+    tauriFrameUri,
+    timeline,
+  ]);
+
+  const handleRetryFrameLoad = useCallback(() => {
+    if (currentFrameKey) {
+      frameCacheRef.current.delete(currentFrameKey);
+      inFlightKeysRef.current.delete(currentFrameKey);
+    }
+    setFrameImgError(false);
+    setFrameLoadState("loading");
+    setFrameRetryNonce((prev) => prev + 1);
+  }, [currentFrameKey]);
 
   const visibleFrameUri = displayedFrameUri ?? tauriFrameUri;
   const useTauriFrameImage = Boolean(tauriFrameUri && visibleFrameUri) && !frameImgError;
@@ -518,9 +766,26 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
 
   if (!timeline) {
     return (
-      <div className="flex flex-1 items-center justify-center bg-[var(--bg-canvas)] text-[12px] text-[var(--text-muted)]">
-        タイムラインを読み込んでいます...
-      </div>
+      <section
+        aria-label="プログラムモニター"
+        data-monitor-state="loading"
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]"
+      >
+        <div className="flex h-[28px] shrink-0 items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px] text-[var(--text-muted)]">
+          <span>プログラムモニター</span>
+          <span className="font-timecode text-[10px]">INITIALIZING</span>
+        </div>
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-4 text-center">
+          <Loader2 className="h-5 w-5 animate-spin text-[var(--accent-focus)]" />
+          <span className="text-[12px] font-medium text-[var(--text-secondary)]">
+            タイムラインを読み込んでいます...
+          </span>
+        </div>
+        <div className="flex h-[36px] shrink-0 items-center justify-between border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-3 font-timecode text-[11px] text-[var(--text-muted)]">
+          <span>00:00:00:00 / 00:00:00:00</span>
+          <span>待機中</span>
+        </div>
+      </section>
     );
   }
 
@@ -533,27 +798,57 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     mixerState,
   });
 
-  const meterLeftPct = Math.round(liveMeters.master.left * 100);
-  const meterRightPct = Math.round(liveMeters.master.right * 100);
+  const meterLeftPct = mixerState.masterMuted ? 0 : Math.round(liveMeters.master.left * 100);
+  const meterRightPct = mixerState.masterMuted ? 0 : Math.round(liveMeters.master.right * 100);
+  const activeDuckingCount = audioMixEvaluation?.activeDuckingCount ?? 0;
+  const maxDuckingAttenuationDb = audioMixEvaluation?.maxDuckingAttenuationDb ?? 0;
+  const isDuckingActive = activeDuckingCount > 0;
+  const isInitialFrameLoading =
+    studio.clientMode === "tauri" &&
+    activeVideoClips.length > 0 &&
+    frameLoadState === "loading" &&
+    !displayedFrameUri &&
+    !frameImgError;
 
   const isVertical = activePreset.height > activePreset.width;
   const hasAnyClips = timeline.tracks.some(
     (track) => track.clips.length > 0 || track.subtitleCues.length > 0,
   );
+  const monitorStageState = frameImgError
+    ? "error"
+    : !hasAnyClips
+      ? "empty"
+      : activeVideoClips.length === 0 && activeSubtitleCues.length === 0
+        ? "gap"
+        : isInitialFrameLoading
+          ? "loading"
+          : "ready";
+
+  const mixPresetBadgeText =
+    timeline.activeMixPreset !== "full_mix" ? audioMixPresetLabel(timeline.activeMixPreset) : null;
+
+  const audioMeterTooltip = [
+    `ステレオマスターレベル (L/R) · ${mixerState.masterMuted ? "MUTE" : formatMixerDb(liveMeters.master.peakDb)}`,
+    `ミックス: ${audioMixPresetLabel(timeline.activeMixPreset)}`,
+    isDuckingActive ? `ダッキング減衰中: ${formatMixerDb(maxDuckingAttenuationDb)}` : null,
+  ]
+    .filter(Boolean)
+    .join(" / ");
 
   return (
     <section
       aria-label="プログラムモニター"
+      data-monitor-state={monitorStageState}
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]"
     >
       {/* Top Monitor Controls (28px) */}
       <div className="flex h-[28px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px]">
-        <div className="flex items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
           <select
             aria-label="モニター比率プリセット"
             value={studio.monitorAspectId}
             onChange={(e) => studio.setMonitorAspectId(e.target.value as ProjectAspectPresetId)}
-            className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+            className="h-[22px] max-w-[148px] truncate rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] sm:max-w-none"
           >
             {PROJECT_ASPECT_PRESETS.map((preset) => (
               <option key={preset.id} value={preset.id}>
@@ -574,10 +869,36 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           </select>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
+          {isDuckingActive && (
+            <span
+              data-testid="monitor-ducking-badge"
+              title="音声ダッキング減衰中"
+              className="rounded-[2px] border border-[var(--status-warn)]/40 bg-[#d9a441]/15 px-1.5 py-0.5 font-timecode text-[9px] font-semibold text-[var(--status-warn)]"
+            >
+              DUCK {formatMixerDb(maxDuckingAttenuationDb)}
+            </span>
+          )}
+          {mixPresetBadgeText && (
+            <span
+              data-testid="monitor-mix-preset-badge"
+              className="hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] sm:inline"
+            >
+              {mixPresetBadgeText}
+            </span>
+          )}
           {useTauriFrameImage && (
-            <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--status-ok)]">
+            <span
+              data-testid="monitor-live-frame-badge"
+              title={`先読みフレームキャッシュ: ${frameCacheBadge.size}/${frameCacheBadge.capacity} (スキップ ${frameCacheBadge.dropped})`}
+              className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-timecode text-[9px] text-[var(--status-ok)]"
+            >
               LIVE FRAME
+              {frameCacheBadge.size > 0 && (
+                <span className="ml-1 hidden text-[var(--text-muted)] md:inline">
+                  {frameCacheBadge.size}/{frameCacheBadge.capacity}
+                </span>
+              )}
             </span>
           )}
           <button
@@ -592,7 +913,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             }`}
           >
             <Grid2x2 className="h-3 w-3" />
-            <span>安全枠</span>
+            <span className="hidden sm:inline">安全枠</span>
           </button>
         </div>
       </div>
@@ -611,8 +932,12 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           {useTauriFrameImage && visibleFrameUri ? (
             <img
               src={visibleFrameUri}
+              crossOrigin="anonymous"
               alt="タイムライン実フレームプレビュー"
-              onError={() => setFrameImgError(true)}
+              onError={() => {
+                setFrameImgError(true);
+                setFrameLoadState("error");
+              }}
               className="block h-full w-full object-contain"
             />
           ) : (
@@ -623,13 +948,54 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             />
           )}
 
-          {/* Clean Empty Stage Indicator */}
+          {/* Initial Tauri Frame Loading Overlay */}
+          {isInitialFrameLoading && (
+            <div
+              data-testid="monitor-frame-loading"
+              className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[#0c0d10]/70 px-4 text-center"
+            >
+              <Loader2 className="h-5 w-5 animate-spin text-[var(--accent-focus)]" />
+              <span className="text-[11px] text-[var(--text-secondary)]">
+                実フレームを読み込んでいます...
+              </span>
+            </div>
+          )}
+
+          {/* Non-Blocking Tauri Frame Error Banner (Canvas Fallback Underneath) */}
+          {studio.clientMode === "tauri" && frameImgError && activeVideoClips.length > 0 && (
+            <div
+              data-testid="monitor-frame-error"
+              role="status"
+              className="absolute left-2 top-2 z-10 flex items-center gap-1.5 rounded-[2px] border border-[var(--status-danger)]/50 bg-[#141518]/90 px-2 py-1 text-[10px] text-[var(--text-primary)] shadow"
+            >
+              <AlertTriangle className="h-3 w-3 shrink-0 text-[var(--status-danger)]" />
+              <span>フレーム読込エラー（代替プレビュー表示中）</span>
+              <button
+                type="button"
+                onClick={handleRetryFrameLoad}
+                className="ml-1 inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <RefreshCw className="h-2.5 w-2.5" />
+                <span>再試行</span>
+              </button>
+            </div>
+          )}
+
+          {/* Clean Empty / Gap Stage Indicator */}
           {activeVideoClips.length === 0 && activeSubtitleCues.length === 0 && (
-            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-4 text-center">
+            <div
+              data-testid="monitor-empty-state"
+              className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-4 text-center"
+            >
               <Film className="h-6 w-6 text-[var(--text-muted)]/60" strokeWidth={1.4} />
-              <span className="text-[11px] text-[var(--text-muted)]">
+              <span className="text-[11px] font-medium text-[var(--text-secondary)]">
                 {hasAnyClips
                   ? "現在のプレイヘッド位置に映像クリップはありません"
+                  : "タイムラインが空です"}
+              </span>
+              <span className="text-[10px] text-[var(--text-muted)]">
+                {hasAnyClips
+                  ? `${formatTimecode(studio.playheadMs, timeline.fps)} · クリップのある位置へ移動して再生`
                   : "メディアを追加してタイムラインへ配置するとここに表示されます"}
               </span>
             </div>
@@ -659,20 +1025,30 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       </div>
 
       {/* Bottom Transport Bar (36px) */}
-      <div className="flex h-[36px] shrink-0 items-center justify-between gap-2 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-3">
-        {/* Timecode */}
-        <div className="font-timecode flex items-center gap-1 text-[12px]">
+      <div className="flex h-[36px] shrink-0 items-center justify-between gap-1.5 overflow-x-auto border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2 sm:gap-2 sm:px-3">
+        {/* Timecode + Playback Status Dot */}
+        <div className="font-timecode flex shrink-0 items-center gap-1 text-[11px] sm:gap-1.5 sm:text-[12px]">
+          <span
+            aria-hidden="true"
+            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+              effectiveIsPlaying
+                ? effectiveRate < 0
+                  ? "bg-[var(--status-warn)]"
+                  : "bg-[var(--status-ok)]"
+                : "bg-[var(--text-muted)]/50"
+            }`}
+          />
           <span className="font-semibold text-[var(--text-primary)]">
             {formatTimecode(studio.playheadMs, timeline.fps)}
           </span>
-          <span className="text-[var(--text-muted)]">/</span>
-          <span className="text-[var(--text-secondary)]">
+          <span className="hidden text-[var(--text-muted)] sm:inline">/</span>
+          <span className="hidden text-[var(--text-secondary)] sm:inline">
             {formatTimecode(timeline.totalDurationMs, timeline.fps)}
           </span>
         </div>
 
         {/* Transport Controls + J/K/L Shuttle Speed Selector */}
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
             onClick={() => {
@@ -681,7 +1057,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             }}
             title="先頭へ (Home)"
             aria-label="先頭へ"
-            className="flex h-6 w-6 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="hidden h-6 w-6 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:flex"
           >
             <SkipBack className="h-3.5 w-3.5" />
           </button>
@@ -693,7 +1069,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             }}
             title="1 フレーム戻る (,)"
             aria-label="1フレーム戻る"
-            className="flex h-6 w-6 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="hidden h-6 w-6 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:flex"
           >
             <ChevronLeft className="h-3.5 w-3.5" />
           </button>
@@ -702,7 +1078,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             onClick={handleTogglePlay}
             title="再生 / 一時停止 (Space · J 逆再生 / K 停止 / L 再生・倍速)"
             aria-label={effectiveIsPlaying ? "一時停止" : "再生"}
-            className={`flex h-7 w-8 items-center justify-center rounded-[3px] border ${
+            className={`flex h-7 w-8 shrink-0 items-center justify-center rounded-[3px] border ${
               effectiveIsPlaying
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
@@ -722,7 +1098,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             }}
             title="1 フレーム進む (.)"
             aria-label="1フレーム進む"
-            className="flex h-6 w-6 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="hidden h-6 w-6 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:flex"
           >
             <ChevronRight className="h-3.5 w-3.5" />
           </button>
@@ -734,7 +1110,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             }}
             title="末尾へ (End)"
             aria-label="末尾へ"
-            className="flex h-6 w-6 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="hidden h-6 w-6 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:flex"
           >
             <SkipForward className="h-3.5 w-3.5" />
           </button>
@@ -744,7 +1120,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             aria-pressed={studio.loopPlayback}
             title="ループ再生切替"
             aria-label="ループ再生"
-            className={`flex h-6 w-6 items-center justify-center rounded-[2px] ${
+            className={`hidden h-6 w-6 items-center justify-center rounded-[2px] sm:flex ${
               studio.loopPlayback
                 ? "text-[var(--accent-focus)]"
                 : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -753,13 +1129,13 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             <Repeat className="h-3.5 w-3.5" />
           </button>
 
-          <span className="mx-0.5 h-3.5 w-[1px] bg-[var(--border-default)]" />
+          <span className="mx-0.5 hidden h-3.5 w-[1px] bg-[var(--border-default)] sm:inline-block" />
 
           {/* Shuttle Speed Selector (0.5x / 1x / 2x) + J/K/L Reverse Indicator */}
           <fieldset
             aria-label="シャトル再生速度"
             title="シャトル速度 (J: 逆再生/減速, K: 停止, L: 再生/倍速)"
-            className="m-0 flex items-center overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0"
+            className="m-0 hidden items-center overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0 sm:flex"
           >
             {SHUTTLE_SPEED_PRESETS.map((speed) => {
               const active = effectiveIsPlaying
@@ -790,21 +1166,31 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           )}
         </div>
 
-        {/* Stereo L/R Level Meter */}
+        {/* Stereo L/R Level Meter (Ducking + Fade + Track/Master Gain Linked) */}
         <div
+          data-testid="monitor-audio-meter"
+          data-ducking-active={isDuckingActive ? "true" : "false"}
+          data-master-muted={mixerState.masterMuted ? "true" : "false"}
           className="hidden items-center gap-1.5 sm:flex"
-          title={`ステレオマスターレベル (L/R) · ${formatMixerDb(liveMeters.master.peakDb)}`}
+          title={audioMeterTooltip}
         >
-          <Volume2
-            className={`h-3.5 w-3.5 ${
-              liveMeters.master.clipping
-                ? "text-[var(--status-danger)]"
-                : "text-[var(--text-secondary)]"
-            }`}
-          />
+          {mixerState.masterMuted ? (
+            <VolumeX className="h-3.5 w-3.5 text-[var(--status-danger)]" />
+          ) : (
+            <Volume2
+              className={`h-3.5 w-3.5 ${
+                liveMeters.master.clipping
+                  ? "text-[var(--status-danger)]"
+                  : isDuckingActive
+                    ? "text-[var(--status-warn)]"
+                    : "text-[var(--text-secondary)]"
+              }`}
+            />
+          )}
           <div className="flex w-16 flex-col gap-0.5">
             <div className="h-[4px] w-full overflow-hidden rounded-[1px] bg-[var(--bg-canvas)]">
               <div
+                data-meter-channel="left"
                 className="h-full transition-[width] duration-75"
                 style={{
                   width: `${meterLeftPct}%`,
@@ -819,6 +1205,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             </div>
             <div className="h-[4px] w-full overflow-hidden rounded-[1px] bg-[var(--bg-canvas)]">
               <div
+                data-meter-channel="right"
                 className="h-full transition-[width] duration-75"
                 style={{
                   width: `${meterRightPct}%`,
@@ -833,7 +1220,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             </div>
           </div>
           <span className="hidden w-[46px] text-right font-timecode text-[9px] text-[var(--text-muted)] lg:inline">
-            {formatMixerDb(liveMeters.master.peakDb)}
+            {mixerState.masterMuted ? "MUTE" : formatMixerDb(liveMeters.master.peakDb)}
           </span>
         </div>
       </div>
