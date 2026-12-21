@@ -59,6 +59,9 @@ export interface LutBrowserPanelProps {
   } | null;
   readonly disabled?: boolean;
   readonly className?: string;
+  /** Optional externally-managed import diagnostic banner (e.g. store-level validation error) */
+  readonly importError?: string | null;
+  readonly onDismissImportError?: () => void;
 }
 
 export const LUT_CATEGORY_FILTERS: readonly {
@@ -171,10 +174,13 @@ export function LutBrowserPanel({
   sourceImage = null,
   disabled = false,
   className = "",
+  importError: externalImportError = null,
+  onDismissImportError,
 }: LutBrowserPanelProps) {
   const [categoryFilter, setCategoryFilter] = useState<LutCategoryFilter>("all");
-  const [importError, setImportError] = useState<string | null>(null);
+  const [localImportError, setLocalImportError] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const importError = localImportError ?? externalImportError ?? null;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -243,7 +249,8 @@ export function LutBrowserPanel({
 
   const handleSelectLut = (lutId: string | null) => {
     if (disabled) return;
-    setImportError(null);
+    setLocalImportError(null);
+    onDismissImportError?.();
     setExportNotice(null);
     if (lutId === null) {
       onClear?.();
@@ -255,7 +262,8 @@ export function LutBrowserPanel({
 
   const handleReset = () => {
     if (disabled) return;
-    setImportError(null);
+    setLocalImportError(null);
+    onDismissImportError?.();
     setExportNotice(null);
     onClear?.();
     onChange(createDefaultLutGradingState());
@@ -291,16 +299,17 @@ export function LutBrowserPanel({
       );
 
       if (!outcome.ok || !outcome.importedLut) {
-        setImportError(outcome.errorMessage ?? ".cube ファイルの読み込みに失敗しました。");
+        setLocalImportError(outcome.errorMessage ?? ".cube ファイルの読み込みに失敗しました。");
         return;
       }
 
-      setImportError(null);
+      setLocalImportError(null);
+      onDismissImportError?.();
       setExportNotice(null);
       onImportLut?.(outcome.importedLut);
       onChange(outcome.nextState);
     } catch {
-      setImportError(
+      setLocalImportError(
         ".cube ファイルの読み取り中にエラーが発生しました。ファイルのアクセス権限と形式を確認してください。",
       );
     }
@@ -502,7 +511,10 @@ export function LutBrowserPanel({
           <button
             type="button"
             aria-label="エラー表示を閉じる"
-            onClick={() => setImportError(null)}
+            onClick={() => {
+              setLocalImportError(null);
+              onDismissImportError?.();
+            }}
             className="shrink-0 rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <X className="h-3 w-3" strokeWidth={1.75} />

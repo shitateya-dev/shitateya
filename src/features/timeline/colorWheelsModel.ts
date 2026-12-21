@@ -1,5 +1,6 @@
 import { ZERO_CLIP_ADJUSTMENT } from "../../app/studioTypes";
 import type { ClipColorAdjustmentDto } from "../../generated/bindings";
+import type { LutGradingState } from "../color/LutBrowserPanel";
 
 export type ColorWheelId = "lift" | "gamma" | "gain";
 
@@ -23,6 +24,7 @@ export interface ColorGradeClipboard {
   sourceClipName: string;
   adjustment: ClipColorAdjustmentDto;
   wheels: ThreeWayColorWheels;
+  lutGrading?: LutGradingState;
   copiedAtMs: number;
 }
 
@@ -127,6 +129,7 @@ export function createColorGradeClipboard(
   sourceClipName: string,
   adjustment: ClipColorAdjustmentDto,
   wheels?: ThreeWayColorWheels,
+  lutGrading?: LutGradingState,
 ): ColorGradeClipboard {
   const clonedAdjustment: ClipColorAdjustmentDto = {
     exposure: adjustment.exposure ?? 0,
@@ -147,6 +150,7 @@ export function createColorGradeClipboard(
       gamma: { ...resolvedWheels.gamma },
       gain: { ...resolvedWheels.gain },
     },
+    ...(lutGrading ? { lutGrading: { ...lutGrading } } : {}),
     copiedAtMs: Date.now(),
   };
 }
