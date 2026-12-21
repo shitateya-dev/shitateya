@@ -24,6 +24,10 @@ use crate::commands::agent_bridge::{
     get_agent_bridge_status, get_app_info, get_launch_project_path, list_mcp_tools,
     list_recent_sync_events,
 };
+use crate::commands::audio_dsp::{
+    evaluate_audio_dsp_curve, list_audio_dsp_presets, measure_audio_dsp_spectrum,
+    process_audio_dsp_file,
+};
 use crate::commands::photo::{
     add_layer, add_layer_effect, add_media_assets, add_shape_layer, add_text_layer,
     append_layer_brush_stroke, apply_crop, apply_master_adjustment, clear_layer_brush_strokes,
@@ -37,6 +41,9 @@ use crate::commands::photo::{
 use crate::commands::presets::{
     delete_preset, duplicate_preset, export_preset_json, import_preset_json, list_presets,
     save_custom_macro, search_presets, tune_preset,
+};
+use crate::commands::scene3d::{
+    export_scene3d_animation_video, inspect_scene3d_mesh_file, render_scene3d_frame_png,
 };
 use crate::commands::timeline::{
     add_clip_effect, add_timeline_clip, add_timeline_marker, add_timeline_track,
@@ -311,6 +318,13 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             remove_timeline_marker,
             snap_to_nearest_marker,
             detect_audio_beats_to_markers,
+            list_audio_dsp_presets,
+            evaluate_audio_dsp_curve,
+            process_audio_dsp_file,
+            measure_audio_dsp_spectrum,
+            inspect_scene3d_mesh_file,
+            render_scene3d_frame_png,
+            export_scene3d_animation_video,
         ])
 }
 
