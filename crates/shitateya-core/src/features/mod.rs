@@ -7,4 +7,5 @@ pub mod audio_dsp;
 pub mod presets;
 pub mod project;
 pub mod render;
+pub mod scene3d;
 pub mod timeline;
