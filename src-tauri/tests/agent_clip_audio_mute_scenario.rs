@@ -42,7 +42,10 @@ impl AgentSession {
 
     fn call(&self, name: &str, args: Value) -> Value {
         let resp = self.request("tools/call", json!({ "name": name, "arguments": args }));
-        assert_eq!(resp["result"]["isError"], false, "tool {name} failed: {resp}");
+        assert_eq!(
+            resp["result"]["isError"], false,
+            "tool {name} failed: {resp}"
+        );
         resp["result"]["structuredContent"].clone()
     }
 
@@ -137,7 +140,10 @@ fn center_pixel(media: &str, time_sec: Option<f64>) -> [u8; 3] {
         ])
         .output()
         .expect("ffmpeg runs");
-    assert!(out.status.success() && out.stdout.len() >= 3, "pixel read failed for {media}");
+    assert!(
+        out.status.success() && out.stdout.len() >= 3,
+        "pixel read failed for {media}"
+    );
     [out.stdout[0], out.stdout[1], out.stdout[2]]
 }
 
@@ -171,12 +177,18 @@ fn tone_level_db(media: &str, start: f64, dur: f64, hz: u32) -> f64 {
 
 fn assert_audible(media: &str, start: f64, hz: u32, what: &str) {
     let level = tone_level_db(media, start, 2.0, hz);
-    assert!(level > -35.0, "{what}: {hz}Hz should be audible, got {level:.1} dB");
+    assert!(
+        level > -35.0,
+        "{what}: {hz}Hz should be audible, got {level:.1} dB"
+    );
 }
 
 fn assert_silent(media: &str, start: f64, hz: u32, what: &str) {
     let level = tone_level_db(media, start, 2.0, hz);
-    assert!(level < -55.0, "{what}: {hz}Hz should be silent, got {level:.1} dB");
+    assert!(
+        level < -55.0,
+        "{what}: {hz}Hz should be silent, got {level:.1} dB"
+    );
 }
 
 fn clip_in(bundle: &Value, clip_id: &str) -> Value {
@@ -233,7 +245,10 @@ fn agent_mutes_only_the_sound_of_a_video_clip_and_keeps_its_picture() {
                 "id": id, "name": id, "source_path": path, "start_ms": start, "duration_ms": 3000
             }),
         );
-        agent.call("set_audio_split_edit", json!({ "project_path": project, "clip_id": id }));
+        agent.call(
+            "set_audio_split_edit",
+            json!({ "project_path": project, "clip_id": id }),
+        );
     }
     agent.call(
         "add_timeline_clip",
@@ -252,12 +267,23 @@ fn agent_mutes_only_the_sound_of_a_video_clip_and_keeps_its_picture() {
     assert_audible(&before, 0.5, TONE_A_HZ, "before mute, clip A sound");
     assert_audible(&before, 3.8, TONE_B_HZ, "before mute, clip B sound");
     assert_audible(&before, 0.5, TONE_BGM_HZ, "before mute, BGM");
-    assert_color(center_pixel(&before, Some(1.0)), RED, "before mute, export @1s");
-    assert_color(center_pixel(&before, Some(4.0)), BLUE, "before mute, export @4s");
+    assert_color(
+        center_pixel(&before, Some(1.0)),
+        RED,
+        "before mute, export @1s",
+    );
+    assert_color(
+        center_pixel(&before, Some(4.0)),
+        BLUE,
+        "before mute, export @4s",
+    );
 
     // 4. 道具の説明を確かめ、取り違えて動画 B を消音してしまう
     let mix_tool = agent.tool_description("set_clip_audio_mix");
-    let description = mix_tool["description"].as_str().unwrap_or_default().to_lowercase();
+    let description = mix_tool["description"]
+        .as_str()
+        .unwrap_or_default()
+        .to_lowercase();
     assert!(
         mix_tool["inputSchema"]["properties"]["muted"].is_object()
             && description.contains("mute")
@@ -271,8 +297,17 @@ fn agent_mutes_only_the_sound_of_a_video_clip_and_keeps_its_picture() {
     assert_eq!(clip_in(&wrong, "clip_b")["muted"], true);
     let wrong_export = export(&agent, "wrong.mp4");
     assert_silent(&wrong_export, 3.8, TONE_B_HZ, "wrongly muted clip B sound");
-    assert_audible(&wrong_export, 0.5, TONE_A_HZ, "clip A sound while B is wrongly muted");
-    assert_color(center_pixel(&wrong_export, Some(4.0)), BLUE, "wrongly muted export @4s");
+    assert_audible(
+        &wrong_export,
+        0.5,
+        TONE_A_HZ,
+        "clip A sound while B is wrongly muted",
+    );
+    assert_color(
+        center_pixel(&wrong_export, Some(4.0)),
+        BLUE,
+        "wrongly muted export @4s",
+    );
 
     // やり直し: 動画 B の消音を外し、動画 A を消音する。B の音量・フェードは保たれる
     let undone = agent.call(
@@ -331,7 +366,11 @@ fn agent_mutes_only_the_sound_of_a_video_clip_and_keeps_its_picture() {
         "render_timeline_frame",
         json!({ "project_path": project, "time_ms": 1000, "output_path": reopened_still }),
     );
-    assert_color(center_pixel(&reopened_still, None), RED, "reopened still @1s");
+    assert_color(
+        center_pixel(&reopened_still, None),
+        RED,
+        "reopened still @1s",
+    );
 
     // 独立した配置の分離音も、動画 A の消音で鳴らない
     reopened.call(
@@ -342,7 +381,21 @@ fn agent_mutes_only_the_sound_of_a_video_clip_and_keeps_its_picture() {
         }),
     );
     let detached = export(&reopened, "detached.mp4");
-    assert_silent(&detached, 3.8, TONE_A_HZ, "detached split audio of muted clip A");
-    assert_audible(&detached, 3.8, TONE_B_HZ, "clip B sound next to detached audio");
-    assert_color(center_pixel(&detached, Some(1.0)), RED, "detached export @1s");
+    assert_silent(
+        &detached,
+        3.8,
+        TONE_A_HZ,
+        "detached split audio of muted clip A",
+    );
+    assert_audible(
+        &detached,
+        3.8,
+        TONE_B_HZ,
+        "clip B sound next to detached audio",
+    );
+    assert_color(
+        center_pixel(&detached, Some(1.0)),
+        RED,
+        "detached export @1s",
+    );
 }
