@@ -1,6 +1,9 @@
+pub mod asset_links;
+
 use crate::features::project::application::ports::{
     ClockPort, IdGeneratorPort, MediaProbePort, ProjectRepositoryPort, PsdImporterPort,
 };
+use crate::features::project::domain::asset_links::AssetRemap;
 use crate::features::project::domain::{
     normalize_project_save_path, BlendMode, CanvasSelection, CanvasSpec, ColorAdjustment,
     ColorWheelsSpec, CropRect, Layer, LayerBrushStroke, LayerEffectEntry, LayerKind,
@@ -220,6 +223,18 @@ impl<'a> ProjectFlows<'a> {
                 return Err(ProjectError::MediaAssetNotFound(asset_id.to_string()));
             }
             Ok(())
+        })
+    }
+
+    /// 素材の参照先（レイヤー・素材プール）を付け替える。取り消し履歴に残る。
+    pub fn remap_asset_paths(
+        &self,
+        project_id: &str,
+        remap: &AssetRemap,
+    ) -> Result<ProjectSnapshot, ProjectError> {
+        self.mutate_project(project_id, |doc| {
+            doc.remap_asset_paths(remap);
+            doc.validate()
         })
     }
 

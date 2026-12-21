@@ -1,3 +1,4 @@
+mod asset_files;
 mod media_probe;
 
 use std::collections::HashMap;
@@ -11,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use image::{ImageFormat, RgbaImage};
 use psd::{ColorMode, Psd};
 
+pub use asset_files::LocalAssetFileStore;
 pub use media_probe::HostMediaProbeAdapter;
 
 use crate::features::project::application::ports::{

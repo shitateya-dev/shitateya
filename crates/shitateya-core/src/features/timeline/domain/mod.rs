@@ -1,4 +1,5 @@
 pub mod markers;
+pub mod media_sources;
 pub mod pro_edits;
 pub mod render_plan;
 pub mod subtitles;
