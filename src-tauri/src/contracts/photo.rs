@@ -173,6 +173,97 @@ pub struct LayerEffectEntryDto {
     pub effect: LayerEffectKindDto,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CurveControlPointDto {
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectToneCurveDto {
+    pub rgb: Vec<CurveControlPointDto>,
+    pub red: Vec<CurveControlPointDto>,
+    pub green: Vec<CurveControlPointDto>,
+    pub blue: Vec<CurveControlPointDto>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ColorWheelOffsetDto {
+    pub r: f64,
+    pub g: f64,
+    pub b: f64,
+    pub luma: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ColorWheelsSpecDto {
+    pub lift: ColorWheelOffsetDto,
+    pub gamma: ColorWheelOffsetDto,
+    pub gain: ColorWheelOffsetDto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum BrushStrokeModeDto {
+    Paint,
+    MaskHide,
+    MaskReveal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BrushPointDto {
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LayerBrushStrokeDto {
+    pub id: String,
+    pub mode: BrushStrokeModeDto,
+    pub color_hex: String,
+    pub radius_px: f64,
+    pub hardness: f64,
+    pub opacity: f64,
+    pub points: Vec<BrushPointDto>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectionShapeDto {
+    Rectangle,
+    Ellipse,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CanvasSelectionDto {
+    pub shape: SelectionShapeDto,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub feather_px: f64,
+    pub inverted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SampledPixelDto {
+    pub x: u32,
+    pub y: u32,
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+    pub hex: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LayerDto {
@@ -197,6 +288,9 @@ pub struct LayerDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub shape_spec: Option<ShapeLayerSpecDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub brush_strokes: Option<Vec<LayerBrushStrokeDto>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -211,6 +305,15 @@ pub struct ProjectSnapshotDto {
     pub canvas: CanvasSpecDto,
     pub crop: Option<CropRectDto>,
     pub master_adjustment: ColorAdjustmentDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub tone_curve: Option<ProjectToneCurveDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub color_wheels: Option<ColorWheelsSpecDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub selection: Option<CanvasSelectionDto>,
     pub layers: Vec<LayerDto>,
     pub media_pool: Vec<MediaAssetDto>,
     pub active_workspace: WorkspaceModeDto,
@@ -396,6 +499,56 @@ pub struct ApplyAdjustmentInput {
 pub struct ApplyCropInput {
     pub project_id: String,
     pub crop: Option<CropRectDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetToneCurveInput {
+    pub project_id: String,
+    pub tone_curve: ProjectToneCurveDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetColorWheelsInput {
+    pub project_id: String,
+    pub color_wheels: ColorWheelsSpecDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetSelectionInput {
+    pub project_id: String,
+    pub selection: CanvasSelectionDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearSelectionInput {
+    pub project_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AppendLayerBrushStrokeInput {
+    pub project_id: String,
+    pub layer_id: String,
+    pub stroke: LayerBrushStrokeDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearLayerBrushStrokesInput {
+    pub project_id: String,
+    pub layer_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SamplePhotoPixelInput {
+    pub project_id: String,
+    pub x: u32,
+    pub y: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]

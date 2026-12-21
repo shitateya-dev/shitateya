@@ -800,6 +800,265 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                 }
             }),
         ),
+        tool(
+            "list_presets",
+            "List and optionally filter the unified catalog of 35+ built-in presets and persisted custom user macros by category, tag, or text",
+            json!({
+                "type": "object",
+                "properties": {
+                    "category": {
+                        "type": "string",
+                        "enum": ["transition", "animation", "effect", "color_grade", "crop_mask", "subtitle_style", "audio_mix", "macro"]
+                    },
+                    "tag": { "type": "string" },
+                    "text": { "type": "string" },
+                    "builtin_only": { "type": "boolean", "default": false },
+                    "custom_only": { "type": "boolean", "default": false }
+                }
+            }),
+        ),
+        tool(
+            "tune_preset",
+            "Non-destructively tune any built-in or custom preset's duration, cubic Bezier curve, decomposed parameters, keyframes, effects, or color grade",
+            json!({
+                "type": "object",
+                "required": ["base_preset_id"],
+                "properties": {
+                    "base_preset_id": { "type": "string" },
+                    "overrides": { "type": "object" },
+                    "new_id": { "type": "string" },
+                    "new_name": { "type": "string" },
+                    "new_description": { "type": "string" },
+                    "new_category": {
+                        "type": "string",
+                        "enum": ["transition", "animation", "effect", "color_grade", "crop_mask", "subtitle_style", "audio_mix", "macro"]
+                    },
+                    "extra_tags": { "type": "array", "items": { "type": "string" } },
+                    "duration_ms": { "type": "integer" },
+                    "curve": { "type": "object" },
+                    "parameter_overrides": { "type": "object" },
+                    "keyframes_override": { "type": "array" },
+                    "effects_override": { "type": "array" },
+                    "append_effects": { "type": "array" },
+                    "color_grade_override": { "type": "object" },
+                    "crop_mask_override": { "type": "object" },
+                    "subtitle_style_override": { "type": "object" },
+                    "save": { "type": "boolean", "default": false }
+                }
+            }),
+        ),
+        tool(
+            "save_custom_macro",
+            "Compose zero or more base presets with custom parameters, Bezier curve, keyframes, and effects into a persisted custom user macro",
+            json!({
+                "type": "object",
+                "required": ["id", "name"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "name": { "type": "string" },
+                    "description": { "type": "string" },
+                    "category": {
+                        "type": "string",
+                        "enum": ["transition", "animation", "effect", "color_grade", "crop_mask", "subtitle_style", "audio_mix", "macro"]
+                    },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "base_preset_ids": { "type": "array", "items": { "type": "string" } },
+                    "duration_ms": { "type": "integer" },
+                    "curve": { "type": "object" },
+                    "parameters": { "type": "object" },
+                    "keyframes": { "type": "array" },
+                    "effects": { "type": "array" },
+                    "color_grade": { "type": "object" },
+                    "crop_mask": { "type": "object" },
+                    "subtitle_style": { "type": "object" }
+                }
+            }),
+        ),
+        tool(
+            "duplicate_preset",
+            "Clone any built-in or user preset into a brand-new user-owned preset id",
+            json!({
+                "type": "object",
+                "required": ["source_id", "new_id"],
+                "properties": {
+                    "source_id": { "type": "string" },
+                    "new_id": { "type": "string" },
+                    "new_name": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
+            "delete_preset",
+            "Delete a custom user preset or macro by id (built-in presets are protected)",
+            json!({
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
+            "export_preset_json",
+            "Export any built-in or user preset as portable JSON",
+            json!({
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
+            "import_preset_json",
+            "Import a portable preset or custom macro from JSON into the user preset store",
+            json!({
+                "type": "object",
+                "required": ["raw_json"],
+                "properties": {
+                    "raw_json": { "type": "string" },
+                    "override_id": { "type": "string" },
+                    "overwrite": { "type": "boolean", "default": false }
+                }
+            }),
+        ),
+        tool(
+            "set_tone_curve",
+            "Set non-destructive RGB and per-channel Red/Green/Blue monotone spline tone curves on the Photo project",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "reset": { "type": "boolean", "default": false },
+                    "tone_curve": { "type": "object" },
+                    "rgb": { "type": "array" },
+                    "red": { "type": "array" },
+                    "green": { "type": "array" },
+                    "blue": { "type": "array" }
+                }
+            }),
+        ),
+        tool(
+            "set_color_wheels",
+            "Configure 3-way Lift / Gamma / Gain color wheels on the Photo project non-destructively",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "reset": { "type": "boolean", "default": false },
+                    "color_wheels": { "type": "object" },
+                    "lift": { "type": "object" },
+                    "gamma": { "type": "object" },
+                    "gain": { "type": "object" }
+                }
+            }),
+        ),
+        tool(
+            "set_selection",
+            "Set or clear a feathered rectangular or elliptical canvas selection for scoped retouching",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "clear": { "type": "boolean", "default": false },
+                    "selection": { "type": "object" },
+                    "shape": { "type": "string", "enum": ["rectangle", "ellipse"], "default": "rectangle" },
+                    "x": { "type": "number" },
+                    "y": { "type": "number" },
+                    "width": { "type": "number" },
+                    "height": { "type": "number" },
+                    "feather_px": { "type": "number", "default": 0.0 },
+                    "inverted": { "type": "boolean", "default": false }
+                }
+            }),
+        ),
+        tool(
+            "clear_selection",
+            "Clear the active Photo canvas selection non-destructively",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
+            "append_layer_brush_stroke",
+            "Append a non-destructive soft brush stroke (paint, mask_hide, or mask_reveal) to an unlocked Photo layer",
+            json!({
+                "type": "object",
+                "required": ["project_path", "layer_id", "points"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "layer_id": { "type": "string" },
+                    "id": { "type": "string" },
+                    "mode": { "type": "string", "enum": ["paint", "mask_hide", "mask_reveal"], "default": "paint" },
+                    "color_hex": { "type": "string", "default": "#ffffff" },
+                    "radius_px": { "type": "number", "default": 16.0 },
+                    "hardness": { "type": "number", "default": 0.8 },
+                    "opacity": { "type": "number", "default": 1.0 },
+                    "points": { "type": "array" }
+                }
+            }),
+        ),
+        tool(
+            "clear_layer_brush_strokes",
+            "Clear all non-destructive brush and mask strokes from an unlocked Photo layer",
+            json!({
+                "type": "object",
+                "required": ["project_path", "layer_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "layer_id": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
+            "sample_photo_pixel",
+            "Sample the exact rendered sRGB RGBA8 color at pixel coordinate (x, y) on the composited Photo canvas (eyedropper)",
+            json!({
+                "type": "object",
+                "required": ["project_path", "x", "y"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "x": { "type": "integer" },
+                    "y": { "type": "integer" }
+                }
+            }),
+        ),
+        tool(
+            "set_track_audio_mix",
+            "Set track-level audio mixer gain_db ([-60.0, 24.0]) and stereo pan ([-1.0, 1.0]) on a timeline track",
+            json!({
+                "type": "object",
+                "required": ["project_path", "track_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "track_id": { "type": "string" },
+                    "gain_db": { "type": "number" },
+                    "pan": { "type": "number" }
+                }
+            }),
+        ),
+        tool(
+            "set_clip_audio_mix",
+            "Set clip-level audio_gain_db ([-60.0, 24.0]) and fade_in_ms / fade_out_ms on a timeline clip",
+            json!({
+                "type": "object",
+                "required": ["project_path", "clip_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "clip_id": { "type": "string" },
+                    "audio_gain_db": { "type": "number" },
+                    "fade_in_ms": { "type": "integer" },
+                    "fade_out_ms": { "type": "integer" }
+                }
+            }),
+        ),
     ]
 }
 

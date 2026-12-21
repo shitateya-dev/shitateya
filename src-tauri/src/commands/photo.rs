@@ -1,8 +1,9 @@
 use shitateya_core::features::project::application::flows::{LayerPatch, ProjectSnapshot};
 use shitateya_core::features::project::domain::{
-    BlendMode, CanvasSpec, ColorAdjustment, CropRect, Layer, LayerEffectEntry, LayerEffectKind,
-    LayerKind, LayerTransform, MediaAsset, MediaAssetKind, ShapeKind, ShapeLayerSpec, TextAlign,
-    TextLayerSpec, WorkspaceMode,
+    BlendMode, BrushStrokeMode, CanvasSelection, CanvasSpec, ColorAdjustment, ColorWheelOffset,
+    ColorWheelsSpec, CropRect, CurveControlPoint, Layer, LayerBrushStroke, LayerEffectEntry,
+    LayerEffectKind, LayerKind, LayerTransform, MediaAsset, MediaAssetKind, ProjectToneCurve,
+    SelectionShape, ShapeKind, ShapeLayerSpec, TextAlign, TextLayerSpec, WorkspaceMode,
 };
 use shitateya_core::features::render::domain::{ImageExportFormat, RgbHistogram};
 use tauri::State;
@@ -10,15 +11,19 @@ use tauri::State;
 use crate::commands::AppState;
 use crate::contracts::{
     AddLayerEffectInput, AddLayerInput, AddMediaAssetsInput, AddMediaAssetsResultDto,
-    AddShapeLayerInput, AddTextLayerInput, AppError, ApplyAdjustmentInput, ApplyCropInput,
-    BlendModeDto, CanvasSpecDto, ColorAdjustmentDto, CreateProjectInput, CropRectDto,
-    DuplicateLayerInput, ExportImageInput, ExportImageResultDto, ImageExportFormatDto,
-    ImportPsdInput, LayerDto, LayerEffectEntryDto, LayerEffectKindDto, LayerKindDto,
-    LayerTransformDto, MediaAssetDto, MediaAssetKindDto, OpenProjectInput, PhotoHistogramDto,
-    PreviewMetaDto, ProjectSnapshotDto, RemoveLayerEffectInput, RemoveLayerInput,
-    RemoveMediaAssetInput, RenameLayerInput, ReorderLayersInput, SaveProjectInput,
-    SetLayerLockedInput, SetLayerTransformInput, SetWorkspaceInput, ShapeKindDto,
-    ShapeLayerSpecDto, TextAlignDto, TextLayerSpecDto, UpdateLayerInput, WorkspaceModeDto,
+    AddShapeLayerInput, AddTextLayerInput, AppError, AppendLayerBrushStrokeInput,
+    ApplyAdjustmentInput, ApplyCropInput, BlendModeDto, BrushPointDto, BrushStrokeModeDto,
+    CanvasSelectionDto, CanvasSpecDto, ClearLayerBrushStrokesInput, ClearSelectionInput,
+    ColorAdjustmentDto, ColorWheelOffsetDto, ColorWheelsSpecDto, CreateProjectInput, CropRectDto,
+    CurveControlPointDto, DuplicateLayerInput, ExportImageInput, ExportImageResultDto,
+    ImageExportFormatDto, ImportPsdInput, LayerBrushStrokeDto, LayerDto, LayerEffectEntryDto,
+    LayerEffectKindDto, LayerKindDto, LayerTransformDto, MediaAssetDto, MediaAssetKindDto,
+    OpenProjectInput, PhotoHistogramDto, PreviewMetaDto, ProjectSnapshotDto, ProjectToneCurveDto,
+    RemoveLayerEffectInput, RemoveLayerInput, RemoveMediaAssetInput, RenameLayerInput,
+    ReorderLayersInput, SamplePhotoPixelInput, SampledPixelDto, SaveProjectInput,
+    SelectionShapeDto, SetColorWheelsInput, SetLayerLockedInput, SetLayerTransformInput,
+    SetSelectionInput, SetToneCurveInput, SetWorkspaceInput, ShapeKindDto, ShapeLayerSpecDto,
+    TextAlignDto, TextLayerSpecDto, UpdateLayerInput, WorkspaceModeDto,
 };
 
 pub const MEDIA_PROTOCOL_SCHEME: &str = "shitateya-media";
@@ -332,6 +337,106 @@ pub fn apply_crop(
             .core
             .apply_crop(&input.project_id, input.crop.map(from_crop_dto), "gui")?;
     Ok(to_project_snapshot_dto(snapshot))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_tone_curve(
+    state: State<'_, AppState>,
+    input: SetToneCurveInput,
+) -> Result<ProjectSnapshotDto, AppError> {
+    let snapshot = state.core.set_tone_curve(
+        &input.project_id,
+        from_tone_curve_dto(input.tone_curve),
+        "gui",
+    )?;
+    Ok(to_project_snapshot_dto(snapshot))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_color_wheels(
+    state: State<'_, AppState>,
+    input: SetColorWheelsInput,
+) -> Result<ProjectSnapshotDto, AppError> {
+    let snapshot = state.core.set_color_wheels(
+        &input.project_id,
+        from_color_wheels_dto(input.color_wheels),
+        "gui",
+    )?;
+    Ok(to_project_snapshot_dto(snapshot))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_selection(
+    state: State<'_, AppState>,
+    input: SetSelectionInput,
+) -> Result<ProjectSnapshotDto, AppError> {
+    let snapshot = state.core.set_selection(
+        &input.project_id,
+        from_selection_dto(input.selection),
+        "gui",
+    )?;
+    Ok(to_project_snapshot_dto(snapshot))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn clear_selection(
+    state: State<'_, AppState>,
+    input: ClearSelectionInput,
+) -> Result<ProjectSnapshotDto, AppError> {
+    let snapshot = state.core.clear_selection(&input.project_id, "gui")?;
+    Ok(to_project_snapshot_dto(snapshot))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn append_layer_brush_stroke(
+    state: State<'_, AppState>,
+    input: AppendLayerBrushStrokeInput,
+) -> Result<ProjectSnapshotDto, AppError> {
+    let snapshot = state.core.append_layer_brush_stroke(
+        &input.project_id,
+        &input.layer_id,
+        from_brush_stroke_dto(input.stroke),
+        "gui",
+    )?;
+    Ok(to_project_snapshot_dto(snapshot))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn clear_layer_brush_strokes(
+    state: State<'_, AppState>,
+    input: ClearLayerBrushStrokesInput,
+) -> Result<ProjectSnapshotDto, AppError> {
+    let snapshot =
+        state
+            .core
+            .clear_layer_brush_strokes(&input.project_id, &input.layer_id, "gui")?;
+    Ok(to_project_snapshot_dto(snapshot))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn sample_photo_pixel(
+    state: State<'_, AppState>,
+    input: SamplePhotoPixelInput,
+) -> Result<SampledPixelDto, AppError> {
+    let [r, g, b, a] = state
+        .core
+        .sample_photo_pixel(&input.project_id, input.x, input.y)?;
+    Ok(SampledPixelDto {
+        x: input.x,
+        y: input.y,
+        r,
+        g,
+        b,
+        a,
+        hex: format!("#{r:02x}{g:02x}{b:02x}"),
+    })
 }
 
 #[tauri::command]
@@ -721,6 +826,134 @@ fn to_layer_effect_entry_dto(entry: LayerEffectEntry) -> LayerEffectEntryDto {
     }
 }
 
+fn from_tone_curve_dto(dto: ProjectToneCurveDto) -> ProjectToneCurve {
+    let map_pts = |pts: Vec<CurveControlPointDto>| {
+        pts.into_iter()
+            .map(|pt| CurveControlPoint { x: pt.x, y: pt.y })
+            .collect()
+    };
+    ProjectToneCurve {
+        rgb: map_pts(dto.rgb),
+        red: map_pts(dto.red),
+        green: map_pts(dto.green),
+        blue: map_pts(dto.blue),
+    }
+}
+
+fn to_tone_curve_dto(curve: ProjectToneCurve) -> ProjectToneCurveDto {
+    let map_pts = |pts: Vec<CurveControlPoint>| {
+        pts.into_iter()
+            .map(|pt| CurveControlPointDto { x: pt.x, y: pt.y })
+            .collect()
+    };
+    ProjectToneCurveDto {
+        rgb: map_pts(curve.rgb),
+        red: map_pts(curve.red),
+        green: map_pts(curve.green),
+        blue: map_pts(curve.blue),
+    }
+}
+
+fn from_color_wheel_offset_dto(dto: ColorWheelOffsetDto) -> ColorWheelOffset {
+    ColorWheelOffset {
+        r: dto.r,
+        g: dto.g,
+        b: dto.b,
+        luma: dto.luma,
+    }
+}
+
+fn to_color_wheel_offset_dto(offset: ColorWheelOffset) -> ColorWheelOffsetDto {
+    ColorWheelOffsetDto {
+        r: offset.r,
+        g: offset.g,
+        b: offset.b,
+        luma: offset.luma,
+    }
+}
+
+fn from_color_wheels_dto(dto: ColorWheelsSpecDto) -> ColorWheelsSpec {
+    ColorWheelsSpec {
+        lift: from_color_wheel_offset_dto(dto.lift),
+        gamma: from_color_wheel_offset_dto(dto.gamma),
+        gain: from_color_wheel_offset_dto(dto.gain),
+    }
+}
+
+fn to_color_wheels_dto(wheels: ColorWheelsSpec) -> ColorWheelsSpecDto {
+    ColorWheelsSpecDto {
+        lift: to_color_wheel_offset_dto(wheels.lift),
+        gamma: to_color_wheel_offset_dto(wheels.gamma),
+        gain: to_color_wheel_offset_dto(wheels.gain),
+    }
+}
+
+fn from_selection_dto(dto: CanvasSelectionDto) -> CanvasSelection {
+    CanvasSelection {
+        shape: match dto.shape {
+            SelectionShapeDto::Rectangle => SelectionShape::Rectangle,
+            SelectionShapeDto::Ellipse => SelectionShape::Ellipse,
+        },
+        x: dto.x,
+        y: dto.y,
+        width: dto.width,
+        height: dto.height,
+        feather_px: dto.feather_px,
+        inverted: dto.inverted,
+    }
+}
+
+fn to_selection_dto(selection: CanvasSelection) -> CanvasSelectionDto {
+    CanvasSelectionDto {
+        shape: match selection.shape {
+            SelectionShape::Rectangle => SelectionShapeDto::Rectangle,
+            SelectionShape::Ellipse => SelectionShapeDto::Ellipse,
+        },
+        x: selection.x,
+        y: selection.y,
+        width: selection.width,
+        height: selection.height,
+        feather_px: selection.feather_px,
+        inverted: selection.inverted,
+    }
+}
+
+fn from_brush_stroke_dto(dto: LayerBrushStrokeDto) -> LayerBrushStroke {
+    LayerBrushStroke {
+        id: dto.id,
+        mode: match dto.mode {
+            BrushStrokeModeDto::Paint => BrushStrokeMode::Paint,
+            BrushStrokeModeDto::MaskHide => BrushStrokeMode::MaskHide,
+            BrushStrokeModeDto::MaskReveal => BrushStrokeMode::MaskReveal,
+        },
+        color_hex: dto.color_hex,
+        radius_px: dto.radius_px,
+        hardness: dto.hardness,
+        opacity: dto.opacity,
+        points: dto.points.into_iter().map(|pt| (pt.x, pt.y)).collect(),
+    }
+}
+
+fn to_brush_stroke_dto(stroke: LayerBrushStroke) -> LayerBrushStrokeDto {
+    LayerBrushStrokeDto {
+        id: stroke.id,
+        mode: match stroke.mode {
+            BrushStrokeMode::Paint => BrushStrokeModeDto::Paint,
+            BrushStrokeMode::MaskHide => BrushStrokeModeDto::MaskHide,
+            BrushStrokeMode::MaskReveal => BrushStrokeModeDto::MaskReveal,
+        },
+        color_hex: stroke.color_hex,
+        radius_px: stroke.radius_px,
+        hardness: stroke.hardness,
+        opacity: stroke.opacity,
+        points: stroke
+            .points
+            .into_iter()
+            .map(|(x, y)| BrushPointDto { x, y })
+            .collect(),
+    }
+}
+
 fn to_histogram_dto(histogram: RgbHistogram) -> PhotoHistogramDto {
     PhotoHistogramDto {
         r: histogram.r.to_vec(),
@@ -753,6 +986,13 @@ fn to_layer_dto(layer: Layer) -> LayerDto {
         ),
         text_spec: layer.text_spec.map(to_text_spec_dto),
         shape_spec: layer.shape_spec.map(to_shape_spec_dto),
+        brush_strokes: Some(
+            layer
+                .brush_strokes
+                .into_iter()
+                .map(to_brush_stroke_dto)
+                .collect(),
+        ),
     }
 }
 
@@ -778,6 +1018,9 @@ pub fn to_project_snapshot_dto(snapshot: ProjectSnapshot) -> ProjectSnapshotDto 
         },
         crop: doc.crop.map(to_crop_dto),
         master_adjustment: to_adjustment_dto(doc.master_adjustment),
+        tone_curve: Some(to_tone_curve_dto(doc.tone_curve)),
+        color_wheels: Some(to_color_wheels_dto(doc.color_wheels)),
+        selection: doc.selection.map(to_selection_dto),
         layers: doc.layers.into_iter().map(to_layer_dto).collect(),
         media_pool: doc
             .media_pool

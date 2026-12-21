@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use shitateya_core::app::CoreError;
 use shitateya_core::features::agent_bridge::domain::AgentBridgeError;
+use shitateya_core::features::presets::domain::PresetError;
 use shitateya_core::features::project::domain::ProjectError;
 use shitateya_core::features::render::domain::RenderError;
 use shitateya_core::features::timeline::domain::TimelineError;
@@ -53,6 +54,13 @@ impl From<CoreError> for AppError {
                 TimelineError::Storage(msg) => Self::IoError(msg),
                 TimelineError::Export(msg) => Self::ExportError(msg),
                 TimelineError::Preview(msg) => Self::RenderError(msg),
+            },
+            CoreError::Preset(e) => match e {
+                PresetError::NotFound(msg) => Self::NotFound(msg),
+                PresetError::AlreadyExists(msg)
+                | PresetError::BuiltinProtected(msg)
+                | PresetError::InvalidSpec(msg) => Self::InvalidInput(msg),
+                PresetError::Storage(msg) => Self::IoError(msg),
             },
             CoreError::AgentBridge(e) => match e {
                 AgentBridgeError::InvalidRequest(msg) => Self::InvalidInput(msg),

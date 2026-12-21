@@ -1,5 +1,6 @@
 pub mod agent_bridge;
 pub mod photo;
+pub mod presets;
 pub mod timeline;
 
 use std::sync::Mutex;

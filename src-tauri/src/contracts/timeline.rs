@@ -185,6 +185,15 @@ pub struct TimelineClipDto {
     #[serde(default)]
     pub effects: Vec<EffectSpecDto>,
     pub volume_db: f64,
+    #[serde(default)]
+    #[specta(optional)]
+    pub audio_gain_db: Option<f64>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub fade_in_ms: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub fade_out_ms: Option<u32>,
     pub muted: bool,
 }
 
@@ -210,6 +219,12 @@ pub struct TimelineTrackDto {
     pub solo: bool,
     pub visible: bool,
     pub volume_db: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub gain_db: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub pan: Option<f64>,
     pub clips: Vec<TimelineClipDto>,
     pub subtitle_cues: Vec<SubtitleCueDto>,
 }
@@ -247,6 +262,25 @@ pub struct SetTrackStateInput {
     pub solo: Option<bool>,
     pub visible: Option<bool>,
     pub volume_db: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetTrackAudioMixInput {
+    pub project_id: String,
+    pub track_id: String,
+    pub gain_db: f64,
+    pub pan: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetClipAudioMixInput {
+    pub project_id: String,
+    pub clip_id: String,
+    pub audio_gain_db: f64,
+    pub fade_in_ms: u32,
+    pub fade_out_ms: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
