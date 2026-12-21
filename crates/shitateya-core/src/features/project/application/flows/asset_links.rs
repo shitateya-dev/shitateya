@@ -42,8 +42,12 @@ impl<'a> AssetLinkFlows<'a> {
         for path in asset_paths {
             let absolute = self.files.absolute_path(path)?;
             let recorded = portable_reference(&absolute, &folder.dir);
-            if recorded != *path {
-                remap.insert(path.clone(), recorded);
+            if recorded != absolute {
+                if recorded != *path {
+                    remap.insert(path.clone(), recorded);
+                }
+            } else if is_relative_reference(path) {
+                remap.insert(path.clone(), absolute);
             }
         }
         Ok(remap)

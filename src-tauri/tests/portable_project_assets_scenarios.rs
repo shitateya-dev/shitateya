@@ -28,6 +28,7 @@ impl Workspace {
         ));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("workspace root");
+        let root = fs::canonicalize(&root).unwrap_or(root);
         Self { root }
     }
 
