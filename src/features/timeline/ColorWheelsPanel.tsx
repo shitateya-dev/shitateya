@@ -40,6 +40,7 @@ import {
   ZERO_THREE_WAY_WHEELS,
 } from "./colorWheelsModel";
 import { PowerGradesGalleryPanel } from "./PowerGradesGalleryPanel";
+import { PowerWindowPanel } from "./PowerWindowPanel";
 import {
   applyGradeRecipeToClip,
   applyGradeRecipeToTimelineTrack,
@@ -55,6 +56,13 @@ import {
   powerGradesStoreActions,
   usePowerGradesStore,
 } from "./powerGradesEngine";
+import {
+  getPowerWindowShapeLabel,
+  isPowerWindowDefault,
+  type PowerWindowConfig,
+  type PowerWindowPresetId,
+} from "./powerWindowEngine";
+import { proEditsStoreActions, resolveClipPowerWindow, useProEditsState } from "./proEditsStore";
 
 export function buildClipScopeColorGrade(
   adjustment: ClipColorAdjustmentDto | null | undefined,
@@ -78,6 +86,7 @@ export interface ColorWheelsPanelProps {
   initialLutOpen?: boolean;
   initialColorMatchOpen?: boolean;
   initialPowerGradesOpen?: boolean;
+  initialPowerWindowOpen?: boolean;
   clipLutGrading?: LutGradingState;
   customLuts?: readonly ParsedLut[];
   clipColorMatch?: ColorMatchWipeState;
@@ -350,6 +359,7 @@ export function ColorWheelsPanel({
   initialLutOpen,
   initialColorMatchOpen,
   initialPowerGradesOpen,
+  initialPowerWindowOpen,
   clipLutGrading: controlledClipLutGrading,
   customLuts: controlledCustomLuts,
   clipColorMatch: controlledClipColorMatch,
@@ -369,11 +379,15 @@ export function ColorWheelsPanel({
   const [powerGradesOpen, setPowerGradesOpen] = useState(
     initialPowerGradesOpen ?? defaultSecondaryOpen,
   );
+  const [powerWindowOpen, setPowerWindowOpen] = useState(
+    initialPowerWindowOpen ?? defaultSecondaryOpen,
+  );
   const [powerGradesFeedback, setPowerGradesFeedback] = useState<string | null>(null);
   const [powerGradesImportError, setPowerGradesImportError] = useState<string | null>(null);
   const clipLutStore = useClipLutStore();
   const clipColorMatchStore = useClipColorMatchStore();
   const powerGradesStore = usePowerGradesStore();
+  const proEditsState = useProEditsState();
   const pasteMaskHasAny = hasAnyGradePasteMaskSelected(powerGradesStore.pasteMask);
   const pasteMaskSummary = formatUnifiedMaskSummary(powerGradesStore.pasteMask);
 
@@ -417,6 +431,17 @@ export function ColorWheelsPanel({
   );
   const clipColorMatchBadgeLabel = selectedClip
     ? formatColorMatchBadgeLabel(activeClipColorMatch)
+    : null;
+  const activeClipPowerWindow: PowerWindowConfig = useMemo(
+    () => resolveClipPowerWindow(proEditsState, selectedClip?.id),
+    [proEditsState, selectedClip?.id],
+  );
+  const clipPowerWindowActive = Boolean(selectedClip && activeClipPowerWindow.enabled);
+  const clipPowerWindowModified = Boolean(
+    selectedClip && !isPowerWindowDefault(activeClipPowerWindow),
+  );
+  const clipPowerWindowBadgeLabel = clipPowerWindowActive
+    ? `${getPowerWindowShapeLabel(activeClipPowerWindow.shape)}${activeClipPowerWindow.invert ? "・反転" : ""}`
     : null;
   const scopeTargetLabel = selectedClip
     ? selectedClip.name.length > 20
@@ -512,6 +537,21 @@ export function ColorWheelsPanel({
     onClipColorMatchChange?.(selectedClip.id, defaults);
   };
 
+  const handlePowerWindowChange = (nextConfig: PowerWindowConfig) => {
+    if (!selectedClip) return;
+    proEditsStoreActions.setPowerWindow(selectedClip.id, nextConfig);
+  };
+
+  const handleApplyPowerWindowPreset = (presetId: PowerWindowPresetId) => {
+    if (!selectedClip) return;
+    proEditsStoreActions.applyPowerWindowPreset(selectedClip.id, presetId);
+  };
+
+  const handleResetPowerWindow = () => {
+    if (!selectedClip) return;
+    proEditsStoreActions.resetPowerWindow(selectedClip.id);
+  };
+
   const handleResetAll = () => {
     if (!selectedClip) return;
     setWheelsByClip((prev) => ({
@@ -520,6 +560,7 @@ export function ColorWheelsPanel({
     }));
     handleResetClipLut();
     handleResetClipColorMatch();
+    handleResetPowerWindow();
     void studio.updateSelectedClipAdjustment({ ...ZERO_CLIP_ADJUSTMENT });
     setStatusNote({ clipId: selectedClip.id, text: "色調をリセットしました" });
   };
@@ -766,7 +807,13 @@ export function ColorWheelsPanel({
           </div>
           <button
             type="button"
-            disabled={!selectedClip || (!isModified && !clipLutModified && !clipColorMatchModified)}
+            disabled={
+              !selectedClip ||
+              (!isModified &&
+                !clipLutModified &&
+                !clipColorMatchModified &&
+                !clipPowerWindowModified)
+            }
             onClick={handleResetAll}
             title="全ホイールと色調をリセット"
             className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
@@ -941,6 +988,56 @@ export function ColorWheelsPanel({
           }
         />
       </div>
+
+      {/* Collapsible Per-Clip Selective Power Window Section (DaVinci-style <details> Accordion) */}
+      <details
+        data-testid="timeline-power-window-section"
+        open={powerWindowOpen}
+        onToggle={(e) => setPowerWindowOpen(e.currentTarget.open)}
+        className="overflow-hidden rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50"
+      >
+        <summary
+          data-testid="timeline-power-window-summary"
+          className="flex h-[28px] cursor-pointer list-none items-center justify-between gap-1 bg-[var(--bg-surface)] px-2 select-none [&::-webkit-details-marker]:hidden"
+        >
+          <span className="flex min-w-0 items-center gap-1 text-[10px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+            {powerWindowOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="whitespace-nowrap">部分色補正ウィンドウ</span>
+            {clipPowerWindowBadgeLabel && (
+              <span
+                data-testid="timeline-power-window-badge"
+                className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 text-[9px] text-[var(--text-muted)]"
+              >
+                {clipPowerWindowBadgeLabel}
+              </span>
+            )}
+            {clipPowerWindowActive && (
+              <span
+                aria-hidden="true"
+                data-testid="timeline-power-window-active-dot"
+                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
+          </span>
+          <span className="shrink-0 whitespace-nowrap text-[9px] text-[var(--text-muted)]">
+            {clipPowerWindowActive ? "有効" : "無効"}
+          </span>
+        </summary>
+
+        <div className="border-t border-[var(--border-subtle)] p-1.5">
+          <PowerWindowPanel
+            config={activeClipPowerWindow}
+            disabled={!selectedClip}
+            onChange={handlePowerWindowChange}
+            onApplyPreset={handleApplyPowerWindowPreset}
+            onReset={handleResetPowerWindow}
+          />
+        </div>
+      </details>
 
       {/* Collapsible Per-Clip 3D LUT (.cube) Color Grading Section */}
       <div
