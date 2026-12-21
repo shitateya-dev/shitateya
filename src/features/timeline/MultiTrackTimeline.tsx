@@ -2,6 +2,8 @@ import {
   Activity,
   ArrowLeftToLine,
   Bookmark,
+  ChevronLeft,
+  ChevronRight,
   ChevronsLeft,
   Eye,
   EyeOff,
@@ -11,6 +13,7 @@ import {
   Maximize2,
   Minus,
   MousePointer2,
+  Music,
   Plus,
   Scissors,
   SlidersVertical,
@@ -60,6 +63,7 @@ import {
   updateSequenceTracks,
   useCompoundSequenceState,
 } from "./compoundSequenceStore";
+import { MarkersBeatPanel } from "./MarkersBeatPanel";
 import {
   notifyShuttleStop,
   resolveClipAudioFade,
@@ -73,7 +77,6 @@ import {
   findTransitionStyleMeta,
   proEditsStoreActions,
   resolveAudioSplitWindow,
-  snapPlayheadToMarkersAndPoints,
   summarizeAdjustmentEffects,
   useProEditsState,
 } from "./proEditsStore";
@@ -103,10 +106,88 @@ import {
   useTimelineEditingSession,
   WAVEFORM_SAMPLE_COUNT,
 } from "./timelineEditingMath";
+import {
+  type BeatGridConfig,
+  computeBeatGridTicks,
+  findNextMarker,
+  findPrevMarker,
+  formatMarkerTimecode,
+  getMarkerColorMeta,
+  type TimelineMarker,
+  type TimelineMarkerDraft,
+} from "./timelineMarkersBeat";
+import {
+  getTimelineMarkersState,
+  resolveTimelineClipDragSnap,
+  resolveTimelineMarkersForProject,
+  resolveTimelineScrubSnap,
+  timelineMarkersStoreActions,
+  useTimelineMarkersState,
+} from "./timelineMarkersStore";
 
 export interface MultiTrackTimelineProps {
   studio: StudioStateController;
   initialMixerOpen?: boolean;
+  initialMarkersPanelOpen?: boolean;
+}
+
+export function createMultiTrackMarkersToolbarActions(params: {
+  readonly projectId: string;
+  readonly playheadMs: number;
+  readonly totalDurationMs: number;
+  readonly onSeekMs: (timeMs: number) => void;
+}) {
+  const { projectId, playheadMs, totalDurationMs, onSeekMs } = params;
+  const ensureProject = () => {
+    if (getTimelineMarkersState().projectId !== projectId) {
+      timelineMarkersStoreActions.activateProject(projectId);
+    }
+  };
+  const currentMarkers = () =>
+    resolveTimelineMarkersForProject(getTimelineMarkersState(), projectId).markers;
+
+  return {
+    addMarkerAtPlayhead(
+      options?: Partial<
+        Pick<TimelineMarkerDraft, "color" | "name" | "note" | "isChapter" | "durationMs">
+      >,
+    ): TimelineMarker {
+      ensureProject();
+      const { added } = timelineMarkersStoreActions.addMarker(
+        {
+          timeMs: playheadMs,
+          ...options,
+        },
+        totalDurationMs,
+      );
+      return added;
+    },
+    jumpToPrevMarker(): TimelineMarker | null {
+      const target = findPrevMarker(currentMarkers(), playheadMs);
+      if (target) {
+        onSeekMs(target.timeMs);
+      }
+      return target;
+    },
+    jumpToNextMarker(): TimelineMarker | null {
+      const target = findNextMarker(currentMarkers(), playheadMs);
+      if (target) {
+        onSeekMs(target.timeMs);
+      }
+      return target;
+    },
+    clickMarkerPin(markerId: string): TimelineMarker | null {
+      const target = currentMarkers().find((marker) => marker.id === markerId) ?? null;
+      if (target) {
+        onSeekMs(target.timeMs);
+      }
+      return target;
+    },
+    toggleMarkersPanel(): boolean {
+      ensureProject();
+      return timelineMarkersStoreActions.togglePanelOpen().panelOpen;
+    },
+  };
 }
 
 interface TrackPalette {
@@ -421,12 +502,17 @@ function getTrackPalette(
   };
 }
 
-export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTrackTimelineProps) {
+export function MultiTrackTimeline({
+  studio,
+  initialMixerOpen = false,
+  initialMarkersPanelOpen = false,
+}: MultiTrackTimelineProps) {
   const lanesRef = useRef<HTMLDivElement>(null);
   const scrubbingRef = useRef(false);
   const [dragState, setDragState] = useState<ClipDragInteraction | null>(null);
   const [rulerSnapGuideMs, setRulerSnapGuideMs] = useState<number | null>(null);
   const [mixerOpen, setMixerOpen] = useState(initialMixerOpen);
+  const [initialMarkersOverride, setInitialMarkersOverride] = useState(initialMarkersPanelOpen);
   const [clipContextMenu, setClipContextMenu] = useState<{
     trackId: string;
     clipId: string;
@@ -438,10 +524,26 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
   } | null>(null);
   const mixerState = useAudioMixerState();
   const proEdits = useProEditsState();
+  const markersStoreState = useTimelineMarkersState();
   const editingSession = useTimelineEditingSession();
   const compoundState = useCompoundSequenceState();
   const lastSyncedTimelineRef = useRef<TimelineSnapshotDto_Serialize | null>(null);
   const studioTimeline = studio.timeline;
+  const resolvedMarkersProjectId = studio.project?.id ?? studioTimeline?.projectId ?? "default";
+
+  useEffect(() => {
+    if (getTimelineMarkersState().projectId !== resolvedMarkersProjectId) {
+      timelineMarkersStoreActions.activateProject(resolvedMarkersProjectId);
+    }
+  }, [resolvedMarkersProjectId]);
+
+  const resolvedMarkersSnapshot = useMemo(
+    () => resolveTimelineMarkersForProject(markersStoreState, resolvedMarkersProjectId),
+    [markersStoreState, resolvedMarkersProjectId],
+  );
+  const activeMarkers = resolvedMarkersSnapshot.markers;
+  const activeBeatConfig = resolvedMarkersSnapshot.beatConfig;
+  const markersPanelOpen = markersStoreState.panelOpen || initialMarkersOverride;
 
   useEffect(() => {
     if (!studioTimeline) return;
@@ -921,18 +1023,87 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
     };
   }, [clipContextMenu]);
 
+  const pxPerSecond = 38 * studio.timelineZoom;
+  const minVisibleMs = Math.ceil((Math.max(1200, studio.viewportWidth - 180) / pxPerSecond) * 1000);
+  const totalMs = Math.max(20000, minVisibleMs, (timeline?.totalDurationMs ?? 0) + 4000);
+
+  const prevTimelineMarker = useMemo(
+    () => findPrevMarker(activeMarkers, studio.playheadMs),
+    [activeMarkers, studio.playheadMs],
+  );
+  const nextTimelineMarker = useMemo(
+    () => findNextMarker(activeMarkers, studio.playheadMs),
+    [activeMarkers, studio.playheadMs],
+  );
+
+  const allBeatGridTicks = useMemo(
+    () => computeBeatGridTicks(activeBeatConfig, totalMs),
+    [activeBeatConfig, totalMs],
+  );
+  const visibleBeatGridTicks = useMemo(
+    () =>
+      allBeatGridTicks.length > 1500
+        ? allBeatGridTicks.filter((tick) => tick.isDownbeat)
+        : allBeatGridTicks,
+    [allBeatGridTicks],
+  );
+
+  const seekPlayheadClamped = (timeMs: number) => {
+    notifyShuttleStop();
+    studio.setIsPlaying(false);
+    studio.setPlayheadMs(Math.max(0, Math.min(totalMs, Math.round(timeMs))));
+  };
+
+  const markersToolbarActions = createMultiTrackMarkersToolbarActions({
+    projectId: resolvedMarkersProjectId,
+    playheadMs: studio.playheadMs,
+    totalDurationMs: totalMs,
+    onSeekMs: seekPlayheadClamped,
+  });
+
+  const handleChangeMarkers = (next: TimelineMarker[]) => {
+    if (getTimelineMarkersState().projectId !== resolvedMarkersProjectId) {
+      timelineMarkersStoreActions.activateProject(resolvedMarkersProjectId);
+    }
+    timelineMarkersStoreActions.setMarkers(next);
+  };
+
+  const handleChangeBeatConfig = (next: BeatGridConfig) => {
+    if (getTimelineMarkersState().projectId !== resolvedMarkersProjectId) {
+      timelineMarkersStoreActions.activateProject(resolvedMarkersProjectId);
+    }
+    timelineMarkersStoreActions.setBeatConfig(next);
+  };
+
+  const handleToggleMarkersPanel = () => {
+    const nextOpen = !markersPanelOpen;
+    setInitialMarkersOverride(false);
+    if (getTimelineMarkersState().projectId !== resolvedMarkersProjectId) {
+      timelineMarkersStoreActions.activateProject(resolvedMarkersProjectId);
+    }
+    timelineMarkersStoreActions.setPanelOpen(nextOpen);
+    if (nextOpen && studio.density === "compact") {
+      setMixerOpen(false);
+    }
+  };
+
   const shortcutHandlersRef = useRef({
     playheadMs: studio.playheadMs,
     rippleDelete: executeRippleDelete,
+    quickAddMarker: () => markersToolbarActions.addMarkerAtPlayhead(),
   });
   shortcutHandlersRef.current = {
     playheadMs: studio.playheadMs,
     rippleDelete: executeRippleDelete,
+    quickAddMarker: () => markersToolbarActions.addMarkerAtPlayhead(),
   };
 
-  // Bind M (manual marker), I (In point), O (Out point), Alt+X (clear I/O), Shift+Delete (ripple delete)
+  // Bind M (color marker at playhead), I (In point), O (Out point), Alt+X (clear I/O), Shift+Delete (ripple delete)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) {
+        return;
+      }
       const target = event.target;
       if (
         target instanceof HTMLElement &&
@@ -973,7 +1144,7 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
 
       if (key === "m") {
         event.preventDefault();
-        proEditsStoreActions.addManualMarker(shortcutHandlersRef.current.playheadMs);
+        shortcutHandlersRef.current.quickAddMarker();
       } else if (key === "i") {
         event.preventDefault();
         timelineEditingStoreActions.setInPoint(shortcutHandlersRef.current.playheadMs);
@@ -1009,9 +1180,6 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
     return null;
   }
 
-  const pxPerSecond = 38 * studio.timelineZoom;
-  const minVisibleMs = Math.ceil((Math.max(1200, studio.viewportWidth - 180) / pxPerSecond) * 1000);
-  const totalMs = Math.max(20000, minVisibleMs, timeline.totalDurationMs + 4000);
   const timelineWidthPx = Math.max(780, Math.round((totalMs / 1000) * pxPerSecond) + 80);
   const msToPx = (ms: number) => (ms / 1000) * pxPerSecond;
   const pxToMs = (px: number) => Math.round((px / pxPerSecond) * 1000);
@@ -1042,6 +1210,14 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
     for (const marker of proEdits.markers) {
       extraSnapPoints.push(marker.timeMs);
     }
+    for (const marker of activeMarkers) {
+      extraSnapPoints.push(marker.timeMs);
+    }
+    if (activeBeatConfig.enabled && activeBeatConfig.snapToBeat) {
+      for (const tick of visibleBeatGridTicks) {
+        extraSnapPoints.push(Math.round(tick.timeMs));
+      }
+    }
     for (const adj of proEdits.adjustmentClips) {
       extraSnapPoints.push(adj.startMs, adj.startMs + adj.durationMs);
     }
@@ -1053,32 +1229,17 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
     clipDurationMs: number,
     ignoreClipId: string,
   ): { snappedMs: number; guideMs: number | null } => {
-    const clamped = Math.max(0, Math.round(rawMs));
-    if (!studio.snapEnabled) {
-      return { snappedMs: clamped, guideMs: null };
-    }
-    const thresholdMs = Math.max(120, pxToMs(10));
-    const candidates = snapPointsMs(ignoreClipId);
-
-    let bestDist = thresholdMs + 1;
-    let snappedMs = clamped;
-    let guideMs: number | null = null;
-
-    for (const pt of candidates) {
-      const startDist = Math.abs(clamped - pt);
-      if (startDist < bestDist) {
-        bestDist = startDist;
-        snappedMs = pt;
-        guideMs = pt;
-      }
-      const endDist = Math.abs(clamped + clipDurationMs - pt);
-      if (endDist < bestDist && pt >= clipDurationMs) {
-        bestDist = endDist;
-        snappedMs = pt - clipDurationMs;
-        guideMs = pt;
-      }
-    }
-    return { snappedMs: Math.max(0, snappedMs), guideMs };
+    const outcome = resolveTimelineClipDragSnap({
+      rawStartMs: rawMs,
+      clipDurationMs,
+      totalDurationMs: totalMs,
+      snapEnabled: studio.snapEnabled,
+      baseSnapPoints: snapPointsMs(ignoreClipId),
+      baseThresholdMs: Math.max(120, pxToMs(10)),
+      markers: activeMarkers,
+      beatConfig: activeBeatConfig,
+    });
+    return { snappedMs: outcome.snappedMs, guideMs: outcome.guideMs };
   };
 
   const updatePlayheadFromClientX = (clientX: number) => {
@@ -1093,12 +1254,15 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
       proEdits.markers,
       proEdits.adjustmentClips,
     );
-    const { snappedMs, guideMs } = snapPlayheadToMarkersAndPoints(
+    const { snappedMs, guideMs } = resolveTimelineScrubSnap({
       rawMs,
-      markerAndClipPoints,
-      Math.max(90, pxToMs(7)),
-      studio.snapEnabled,
-    );
+      totalDurationMs: totalMs,
+      snapEnabled: studio.snapEnabled,
+      baseSnapPoints: markerAndClipPoints,
+      baseThresholdMs: Math.max(90, pxToMs(7)),
+      markers: activeMarkers,
+      beatConfig: activeBeatConfig,
+    });
     setRulerSnapGuideMs(guideMs);
     studio.setPlayheadMs(Math.max(0, Math.min(totalMs, snappedMs)));
   };
@@ -2102,12 +2266,45 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
           <button
             type="button"
             data-testid="add-marker-btn"
-            onClick={() => proEditsStoreActions.addManualMarker(studio.playheadMs)}
+            onClick={() => markersToolbarActions.addMarkerAtPlayhead()}
             title="現在位置にマーカーを追加 (M)"
+            aria-label="現在位置にマーカーを追加 (+M)"
             className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
           >
             <Bookmark className="h-3 w-3 text-[var(--accent-focus)]" />
             <span>+ マーカー (M)</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="timeline-marker-jump-prev"
+            disabled={prevTimelineMarker === null}
+            onClick={() => markersToolbarActions.jumpToPrevMarker()}
+            title={
+              prevTimelineMarker
+                ? `前のマーカーへ移動: ${prevTimelineMarker.name || formatMarkerTimecode(prevTimelineMarker.timeMs)}`
+                : "前のマーカーなし"
+            }
+            aria-label="前のマーカーへ移動"
+            className="flex h-[22px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <ChevronLeft className="h-3 w-3" />
+          </button>
+
+          <button
+            type="button"
+            data-testid="timeline-marker-jump-next"
+            disabled={nextTimelineMarker === null}
+            onClick={() => markersToolbarActions.jumpToNextMarker()}
+            title={
+              nextTimelineMarker
+                ? `次のマーカーへ移動: ${nextTimelineMarker.name || formatMarkerTimecode(nextTimelineMarker.timeMs)}`
+                : "次のマーカーなし"
+            }
+            aria-label="次のマーカーへ移動"
+            className="flex h-[22px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <ChevronRight className="h-3 w-3" />
           </button>
 
           <button
@@ -2186,9 +2383,48 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
 
           <button
             type="button"
+            data-testid="toggle-markers-beat-panel"
+            aria-pressed={markersPanelOpen}
+            onClick={handleToggleMarkersPanel}
+            title="マーカー・BPM ビートグリッド・YouTube チャプターパネルを開閉"
+            className={`flex h-[22px] items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
+              markersPanelOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : activeBeatConfig.enabled
+                  ? "border-[var(--status-ok)]/60 bg-[var(--status-ok)]/10 text-[var(--text-primary)] hover:border-[var(--status-ok)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Music
+              className={`h-3 w-3 ${
+                activeBeatConfig.enabled ? "text-[var(--status-ok)]" : "text-[var(--accent-focus)]"
+              }`}
+            />
+            <span>マーカー・拍</span>
+            {(activeMarkers.length > 0 || activeBeatConfig.enabled) && (
+              <span
+                data-testid="markers-beat-toolbar-badge"
+                className="rounded-[2px] bg-[var(--bg-surface)] px-1 font-mono text-[9px] tabular-nums text-[var(--text-secondary)]"
+              >
+                {activeBeatConfig.enabled ? `${activeBeatConfig.bpm}` : activeMarkers.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
             data-testid="toggle-audio-mixer"
             aria-pressed={mixerOpen}
-            onClick={() => setMixerOpen((open) => !open)}
+            onClick={() => {
+              setMixerOpen((open) => {
+                const nextOpen = !open;
+                if (nextOpen && studio.density === "compact") {
+                  setInitialMarkersOverride(false);
+                  timelineMarkersStoreActions.setPanelOpen(false);
+                }
+                return nextOpen;
+              });
+            }}
             title="Fairlight オーディオミキサーを開閉"
             className={`flex h-[22px] items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
               mixerOpen
@@ -2202,9 +2438,9 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
         </div>
       </div>
 
-      {/* Track Headers + Scrollable Lanes + Optional Fairlight Audio Mixer */}
+      {/* Track Headers + Scrollable Lanes + Optional Markers & Beat Drawer / Fairlight Audio Mixer */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {!(mixerOpen && studio.density === "compact") && (
+        {!((mixerOpen || markersPanelOpen) && studio.density === "compact") && (
           <div className="flex min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
             {/* Left Track Headers Column */}
             <div
@@ -2391,6 +2627,19 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
                     />
                   )}
 
+                  {/* BPM Beat Grid Downbeat Ticks on Ruler */}
+                  {activeBeatConfig.enabled &&
+                    visibleBeatGridTicks
+                      .filter((tick) => tick.isDownbeat)
+                      .map((tick) => (
+                        <span
+                          key={`ruler-downbeat-${tick.barIndex}`}
+                          data-testid={`ruler-beat-downbeat-${tick.barIndex}`}
+                          style={{ left: `${msToPx(tick.timeMs)}px` }}
+                          className="pointer-events-none absolute bottom-0 z-10 h-[5px] w-[1px] bg-[var(--status-ok)]/60"
+                        />
+                      ))}
+
                   {/* Ruler Marker Pins (Manual Blue + BGM Auto Beat Amber/Cyan) */}
                   {proEdits.markers.map((marker) => (
                     <button
@@ -2419,6 +2668,73 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
                       />
                     </button>
                   ))}
+
+                  {/* Color-Coded Timeline Marker Pins (DaVinci Resolve 8-Color Diamond/Flag Pins) */}
+                  {activeMarkers.map((marker) => {
+                    const colorMeta = getMarkerColorMeta(marker.color);
+                    const tooltipParts = [
+                      marker.name || "(無題マーカー)",
+                      formatMarkerTimecode(marker.timeMs),
+                    ];
+                    if (marker.note.trim()) {
+                      tooltipParts.push(marker.note.trim());
+                    }
+                    if (marker.isChapter) {
+                      tooltipParts.push("YouTube チャプター");
+                    }
+                    const tooltipText = tooltipParts.join(" · ");
+
+                    return (
+                      <div key={marker.id} className="contents">
+                        {marker.durationMs !== undefined && marker.durationMs > 0 && (
+                          <span
+                            aria-hidden="true"
+                            style={{
+                              left: `${msToPx(marker.timeMs)}px`,
+                              width: `${Math.max(4, msToPx(marker.durationMs))}px`,
+                              backgroundColor: colorMeta.hex,
+                            }}
+                            className="pointer-events-none absolute top-0 z-20 h-[3px] opacity-75"
+                          />
+                        )}
+                        <button
+                          type="button"
+                          data-testid={`ruler-marker-pin-${marker.id}`}
+                          data-ruler-marker-id={marker.id}
+                          data-ruler-marker-color={marker.color}
+                          data-ruler-marker-chapter={marker.isChapter ? "true" : "false"}
+                          aria-label={`マーカー「${marker.name || "無題マーカー"}」へ移動 (${formatMarkerTimecode(marker.timeMs)})`}
+                          title={tooltipText}
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            markersToolbarActions.clickMarkerPin(marker.id);
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            markersToolbarActions.clickMarkerPin(marker.id);
+                          }}
+                          style={{ left: `${msToPx(marker.timeMs)}px` }}
+                          className="group absolute bottom-0 top-0 z-30 flex -translate-x-1/2 cursor-pointer flex-col items-center justify-end border-0 bg-transparent px-1 pb-[1px] pt-0 focus-visible:outline-none"
+                        >
+                          <span
+                            data-testid={`ruler-marker-pin-head-${marker.id}`}
+                            style={{
+                              backgroundColor: colorMeta.hex,
+                              boxShadow: "0 0 0 1px rgba(10, 12, 16, 0.75)",
+                            }}
+                            className="block h-[9px] w-[9px] rotate-45 rounded-[1px] transition-transform group-hover:scale-125 group-focus-visible:ring-1 group-focus-visible:ring-white"
+                          />
+                          {marker.isChapter && (
+                            <span
+                              aria-hidden="true"
+                              style={{ backgroundColor: colorMeta.hex }}
+                              className="mt-[1px] block h-[2px] w-[10px] rounded-[1px] opacity-90"
+                            />
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
 
                 {/* Adjustment Clip Overlay Band Lane (Top of Video Tracks) */}
@@ -2517,6 +2833,58 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
                       className="pointer-events-none absolute bottom-0 top-[22px] z-[3] border-x border-[#38bdf8]/40 bg-[#38bdf8]/8"
                     />
                   )}
+
+                {/* BPM Beat-Grid Vertical Guide Lines Across Track Lanes */}
+                {activeBeatConfig.enabled && visibleBeatGridTicks.length > 0 && (
+                  <div
+                    data-testid="timeline-beat-grid-overlay"
+                    data-bpm={activeBeatConfig.bpm}
+                    data-time-signature={
+                      activeBeatConfig.timeSignatureNumerator === 6
+                        ? "6/8"
+                        : `${activeBeatConfig.timeSignatureNumerator}/4`
+                    }
+                    className="pointer-events-none absolute inset-x-0 bottom-0 top-[22px] z-[2]"
+                  >
+                    {visibleBeatGridTicks.map((tick) => (
+                      <div
+                        key={`beat-${tick.barIndex}-${tick.beatIndex}`}
+                        data-testid={
+                          tick.isDownbeat
+                            ? `beat-grid-downbeat-${tick.barIndex}`
+                            : `beat-grid-beat-${tick.barIndex}-${tick.beatIndex}`
+                        }
+                        data-beat-tick={tick.isDownbeat ? "downbeat" : "beat"}
+                        data-beat-time-ms={Math.round(tick.timeMs)}
+                        style={{
+                          left: `${msToPx(tick.timeMs)}px`,
+                          backgroundColor: tick.isDownbeat
+                            ? "rgba(255, 255, 255, 0.18)"
+                            : "rgba(255, 255, 255, 0.07)",
+                        }}
+                        className="pointer-events-none absolute bottom-0 top-0 w-[1px]"
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {/* Color-Coded Timeline Marker Vertical Alignment Lines */}
+                {activeMarkers.map((marker) => {
+                  const colorMeta = getMarkerColorMeta(marker.color);
+                  return (
+                    <div
+                      key={`${marker.id}-marker-line`}
+                      data-testid={`timeline-marker-line-${marker.id}`}
+                      data-marker-line-color={marker.color}
+                      style={{
+                        left: `${msToPx(marker.timeMs)}px`,
+                        backgroundColor: colorMeta.hex,
+                        opacity: 0.32,
+                      }}
+                      className="pointer-events-none absolute bottom-0 top-[22px] z-[6] w-[1px]"
+                    />
+                  );
+                })}
 
                 {/* Marker & Beat Vertical Snap Guidelines */}
                 {proEdits.markers.map((marker) => (
@@ -3301,6 +3669,28 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
               </div>
             </div>
           </div>
+        )}
+
+        {markersPanelOpen && (
+          <aside
+            aria-label="マーカー・拍パネルドロワー"
+            data-testid="markers-beat-drawer"
+            className={`flex min-h-0 flex-col overflow-y-auto bg-[var(--bg-panel)] ${
+              studio.density === "compact"
+                ? "flex-1 p-1.5"
+                : "w-[336px] shrink-0 border-l border-[var(--border-default)] p-1.5 xl:w-[364px]"
+            }`}
+          >
+            <MarkersBeatPanel
+              markers={activeMarkers}
+              beatConfig={activeBeatConfig}
+              playheadMs={studio.playheadMs}
+              totalDurationMs={totalMs}
+              onChangeMarkers={handleChangeMarkers}
+              onChangeBeatConfig={handleChangeBeatConfig}
+              onSeekMs={seekPlayheadClamped}
+            />
+          </aside>
         )}
 
         {mixerOpen && <AudioMixerPanel studio={studio} compact={studio.density === "compact"} />}
