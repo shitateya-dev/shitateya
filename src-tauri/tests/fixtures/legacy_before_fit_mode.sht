@@ -1,0 +1,267 @@
+{
+  "format": "shitateya-project",
+  "format_version": 2,
+  "id": "proj_0001",
+  "name": "legacy",
+  "revision": 1,
+  "created_at": "2026-12-21T12:48:48Z",
+  "updated_at": "2026-12-21T12:48:48Z",
+  "canvas": {
+    "width": 1080,
+    "height": 1920,
+    "fps": 30,
+    "background_hex": "#18191c"
+  },
+  "crop": null,
+  "master_adjustment": {
+    "exposure": 0.0,
+    "contrast": 0.0,
+    "highlights": 0.0,
+    "shadows": 0.0,
+    "saturation": 0.0,
+    "temperature": 0.0,
+    "tint": 0.0,
+    "sharpness": 0.0,
+    "vignette": 0.0
+  },
+  "tone_curve": {
+    "rgb": [
+      {
+        "x": 0.0,
+        "y": 0.0
+      },
+      {
+        "x": 1.0,
+        "y": 1.0
+      }
+    ],
+    "red": [
+      {
+        "x": 0.0,
+        "y": 0.0
+      },
+      {
+        "x": 1.0,
+        "y": 1.0
+      }
+    ],
+    "green": [
+      {
+        "x": 0.0,
+        "y": 0.0
+      },
+      {
+        "x": 1.0,
+        "y": 1.0
+      }
+    ],
+    "blue": [
+      {
+        "x": 0.0,
+        "y": 0.0
+      },
+      {
+        "x": 1.0,
+        "y": 1.0
+      }
+    ]
+  },
+  "color_wheels": {
+    "lift": {
+      "r": 0.0,
+      "g": 0.0,
+      "b": 0.0,
+      "luma": 0.0
+    },
+    "gamma": {
+      "r": 0.0,
+      "g": 0.0,
+      "b": 0.0,
+      "luma": 0.0
+    },
+    "gain": {
+      "r": 0.0,
+      "g": 0.0,
+      "b": 0.0,
+      "luma": 0.0
+    }
+  },
+  "selection": null,
+  "layers": [],
+  "media_pool": [],
+  "active_workspace": "photo",
+  "timeline": {
+    "project_id": "proj_0001",
+    "width": 1080,
+    "height": 1920,
+    "fps": 30,
+    "active_mix_preset": "full_mix",
+    "tracks": [
+      {
+        "id": "v1",
+        "name": "Video 1 (Main)",
+        "kind": "video",
+        "muted": false,
+        "solo": false,
+        "visible": true,
+        "volume_db": 0.0,
+        "gain_db": 0.0,
+        "pan": 0.0,
+        "clips": [
+          {
+            "id": "clip_a",
+            "name": "clip_a",
+            "source_path": "__VIDEO_A__",
+            "start_ms": 0,
+            "duration_ms": 2000,
+            "source_in_ms": 0,
+            "transform": {
+              "crop_x": 0.0,
+              "crop_y": 0.0,
+              "crop_width": 1.0,
+              "crop_height": 1.0,
+              "zoom": 1.0,
+              "pan_x": 0.0,
+              "pan_y": 0.0,
+              "rotation_deg": 0.0,
+              "opacity": 1.0
+            },
+            "adjustment": {
+              "exposure": 0.0,
+              "contrast": 0.0,
+              "highlights": 0.0,
+              "shadows": 0.0,
+              "saturation": 0.0,
+              "temperature": 0.0,
+              "tint": 0.0
+            },
+            "transition_in": null,
+            "keyframes": [],
+            "effects": [],
+            "volume_db": 0.0,
+            "audio_gain_db": 0.0,
+            "fade_in_ms": 0,
+            "fade_out_ms": 0,
+            "muted": false
+          }
+        ],
+        "subtitle_cues": [],
+        "default_fit_mode": null
+      },
+      {
+        "id": "v2",
+        "name": "Video 2 (Overlay / PiP)",
+        "kind": "video",
+        "muted": false,
+        "solo": false,
+        "visible": true,
+        "volume_db": 0.0,
+        "gain_db": 0.0,
+        "pan": 0.0,
+        "clips": [
+          {
+            "id": "photo_b",
+            "name": "photo_b",
+            "source_path": "__PHOTO_B__",
+            "start_ms": 0,
+            "duration_ms": 2000,
+            "source_in_ms": 0,
+            "transform": {
+              "crop_x": 0.0,
+              "crop_y": 0.0,
+              "crop_width": 1.0,
+              "crop_height": 1.0,
+              "zoom": 1.0,
+              "pan_x": 0.0,
+              "pan_y": 0.0,
+              "rotation_deg": 0.0,
+              "opacity": 1.0
+            },
+            "adjustment": {
+              "exposure": 0.0,
+              "contrast": 0.0,
+              "highlights": 0.0,
+              "shadows": 0.0,
+              "saturation": 0.0,
+              "temperature": 0.0,
+              "tint": 0.0
+            },
+            "transition_in": null,
+            "keyframes": [],
+            "effects": [],
+            "volume_db": 0.0,
+            "audio_gain_db": 0.0,
+            "fade_in_ms": 0,
+            "fade_out_ms": 0,
+            "muted": false
+          }
+        ],
+        "subtitle_cues": [],
+        "default_fit_mode": null
+      },
+      {
+        "id": "sub_1",
+        "name": "Subtitle 1",
+        "kind": "subtitle",
+        "muted": false,
+        "solo": false,
+        "visible": true,
+        "volume_db": 0.0,
+        "gain_db": 0.0,
+        "pan": 0.0,
+        "clips": [],
+        "subtitle_cues": [],
+        "default_fit_mode": null
+      },
+      {
+        "id": "a_bgm",
+        "name": "BGM (Music)",
+        "kind": "audio_bgm",
+        "muted": false,
+        "solo": false,
+        "visible": true,
+        "volume_db": 0.0,
+        "gain_db": 0.0,
+        "pan": 0.0,
+        "clips": [],
+        "subtitle_cues": [],
+        "default_fit_mode": null
+      },
+      {
+        "id": "a_ambient",
+        "name": "Ambient / Voice",
+        "kind": "audio_ambient",
+        "muted": false,
+        "solo": false,
+        "visible": true,
+        "volume_db": 0.0,
+        "gain_db": 0.0,
+        "pan": 0.0,
+        "clips": [],
+        "subtitle_cues": [],
+        "default_fit_mode": null
+      },
+      {
+        "id": "a_sfx",
+        "name": "SFX",
+        "kind": "audio_sfx",
+        "muted": false,
+        "solo": false,
+        "visible": true,
+        "volume_db": 0.0,
+        "gain_db": 0.0,
+        "pan": 0.0,
+        "clips": [],
+        "subtitle_cues": [],
+        "default_fit_mode": null
+      }
+    ],
+    "ducking_rules": [],
+    "adjustment_clips": [],
+    "audio_split_edits": [],
+    "speed_ramps": [],
+    "styled_transitions": [],
+    "markers": [],
+    "revision": 3
+  }
+}
