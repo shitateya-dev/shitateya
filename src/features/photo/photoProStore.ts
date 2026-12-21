@@ -11,12 +11,27 @@ import type {
   TextLayerSpecDto_Serialize,
 } from "../../generated/bindings";
 import {
+  deserializeCustomLutsFromStorage,
+  normalizeLutGradingState,
+  resolveLutStorage,
+  serializeCustomLutsForStorage,
+} from "../color/clipLutStore";
+import {
+  applyImportedCubeText,
+  clampLutIntensity,
+  createDefaultLutGradingState,
+  type LutGradingState,
+  type LutImportOutcome,
+} from "../color/LutBrowserPanel";
+import { type ParsedLut, resolveActiveLut } from "../color/lutCubeEngine";
+import {
   createDefaultHslMixerState,
   createDefaultLevelsState,
   type HslMixerState,
   type LevelsState,
 } from "../inspector/PhotoLevelsHslPanel";
 import { createDefaultToneCurve, type ToneCurveState } from "../inspector/toneCurveMath";
+import type { PhotoErrorDiagnostic } from "./photoErrorDiagnostics";
 import {
   type BrushStrokeRecord,
   clampBrushSettings,
@@ -201,6 +216,10 @@ export interface PhotoProState {
   hslMixerByProject: Record<string, HslMixerState>;
   smartFilters: SmartFilterStack;
   smartFiltersByProject: Record<string, SmartFilterStack>;
+  lutGrading: LutGradingState;
+  lutGradingByProject: Record<string, LutGradingState>;
+  customLuts: ParsedLut[];
+  lutImportError: string | null;
   layerTransforms: Record<string, LayerTransformDto>;
   layerEffects: Record<string, LayerEffectEntryDto[]>;
   layerTextSpecs: Record<string, TextLayerSpecDto_Serialize>;
@@ -208,9 +227,97 @@ export interface PhotoProState {
   removedLayerIds: Record<string, true>;
   tauriSnapshotOverride: ProjectSnapshotDto_Serialize | null;
   pendingAttachment: PendingLayerAttachment | null;
+  previewDiagnostic: PhotoErrorDiagnostic | null;
+  histogramDiagnostic: PhotoErrorDiagnostic | null;
+  eyedropperDiagnostic: PhotoErrorDiagnostic | null;
+  exportDiagnostic: PhotoErrorDiagnostic | null;
+  previewReloadNonce: number;
 }
 
-function createInitialState(): PhotoProState {
+const PHOTO_LUT_STORAGE_KEY = "shitateya.photo.lutGrading.v1";
+
+interface PersistedPhotoLutPayload {
+  lutGrading?: unknown;
+  lutGradingByProject?: Record<string, unknown>;
+  customLuts?: unknown;
+}
+
+function readPersistedPhotoLutState(): {
+  lutGrading: LutGradingState;
+  lutGradingByProject: Record<string, LutGradingState>;
+  customLuts: ParsedLut[];
+} {
+  const storage = resolveLutStorage();
+  if (!storage) {
+    return {
+      lutGrading: createDefaultLutGradingState(),
+      lutGradingByProject: {},
+      customLuts: [],
+    };
+  }
+  try {
+    const raw = storage.getItem(PHOTO_LUT_STORAGE_KEY);
+    if (!raw) {
+      return {
+        lutGrading: createDefaultLutGradingState(),
+        lutGradingByProject: {},
+        customLuts: [],
+      };
+    }
+    const parsed = JSON.parse(raw) as PersistedPhotoLutPayload;
+    const lutGrading = normalizeLutGradingState(parsed?.lutGrading);
+    const lutGradingByProject: Record<string, LutGradingState> = {};
+    if (parsed?.lutGradingByProject && typeof parsed.lutGradingByProject === "object") {
+      for (const [projectId, entry] of Object.entries(parsed.lutGradingByProject)) {
+        if (projectId) {
+          lutGradingByProject[projectId] = normalizeLutGradingState(entry);
+        }
+      }
+    }
+    const customLuts = deserializeCustomLutsFromStorage(parsed?.customLuts);
+    return { lutGrading, lutGradingByProject, customLuts };
+  } catch {
+    return {
+      lutGrading: createDefaultLutGradingState(),
+      lutGradingByProject: {},
+      customLuts: [],
+    };
+  }
+}
+
+function writePersistedPhotoLutState(current: PhotoProState): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    const payload = {
+      lutGrading: current.lutGrading,
+      lutGradingByProject: current.lutGradingByProject,
+      customLuts: serializeCustomLutsForStorage(current.customLuts),
+    };
+    storage.setItem(PHOTO_LUT_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota / private mode failures
+  }
+}
+
+function clearPersistedPhotoLutState(): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(PHOTO_LUT_STORAGE_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
+function createInitialState(hydrateStorage = true): PhotoProState {
+  const persistedLut = hydrateStorage
+    ? readPersistedPhotoLutState()
+    : {
+        lutGrading: createDefaultLutGradingState(),
+        lutGradingByProject: {},
+        customLuts: [],
+      };
   return {
     extendedTool: null,
     marqueeShape: "rect",
@@ -244,6 +351,10 @@ function createInitialState(): PhotoProState {
     hslMixerByProject: {},
     smartFilters: createEmptySmartFilterStack(),
     smartFiltersByProject: {},
+    lutGrading: persistedLut.lutGrading,
+    lutGradingByProject: persistedLut.lutGradingByProject,
+    customLuts: persistedLut.customLuts,
+    lutImportError: null,
     layerTransforms: {},
     layerEffects: {},
     layerTextSpecs: {},
@@ -251,6 +362,11 @@ function createInitialState(): PhotoProState {
     removedLayerIds: {},
     tauriSnapshotOverride: null,
     pendingAttachment: null,
+    previewDiagnostic: null,
+    histogramDiagnostic: null,
+    eyedropperDiagnostic: null,
+    exportDiagnostic: null,
+    previewReloadNonce: 0,
   };
 }
 
@@ -551,6 +667,65 @@ export function resolveProjectSmartFilters(
     return proState.smartFiltersByProject[projectId];
   }
   return proState.smartFilters;
+}
+
+export function resolveProjectLutGrading(
+  proState: PhotoProState,
+  projectId?: string | null,
+): LutGradingState {
+  if (projectId && proState.lutGradingByProject[projectId]) {
+    return proState.lutGradingByProject[projectId];
+  }
+  return proState.lutGrading;
+}
+
+export function resolveProjectActiveLut(
+  proState: PhotoProState,
+  projectId?: string | null,
+): { readonly lut: ParsedLut; readonly intensity: number } | null {
+  const grading = resolveProjectLutGrading(proState, projectId);
+  if (grading.bypassed || !grading.selectedLutId) return null;
+  const intensity = clampLutIntensity(grading.intensity);
+  if (intensity <= 0) return null;
+  const lut = resolveActiveLut(grading.selectedLutId, proState.customLuts);
+  if (!lut) return null;
+  return { lut, intensity };
+}
+
+function updateProjectLutGrading(
+  projectId: string | null | undefined,
+  updater: (current: LutGradingState) => LutGradingState,
+): LutGradingState {
+  let nextGrading: LutGradingState = createDefaultLutGradingState();
+  setState((prev) => {
+    if (projectId) {
+      const current = prev.lutGradingByProject[projectId] ?? createDefaultLutGradingState();
+      nextGrading = normalizeLutGradingState(updater(current));
+      return {
+        ...prev,
+        lutImportError: null,
+        lutGradingByProject: { ...prev.lutGradingByProject, [projectId]: nextGrading },
+      };
+    }
+    const syncedProjectId = retouchSyncContext.projectId;
+    const current =
+      syncedProjectId && prev.lutGradingByProject[syncedProjectId]
+        ? prev.lutGradingByProject[syncedProjectId]
+        : prev.lutGrading;
+    nextGrading = normalizeLutGradingState(updater(current));
+    return {
+      ...prev,
+      lutImportError: null,
+      lutGrading: nextGrading,
+      ...(syncedProjectId
+        ? {
+            lutGradingByProject: { ...prev.lutGradingByProject, [syncedProjectId]: nextGrading },
+          }
+        : {}),
+    };
+  });
+  writePersistedPhotoLutState(state);
+  return nextGrading;
 }
 
 function updateProjectSmartFilterStack(
@@ -1436,6 +1611,123 @@ export const photoProActions = {
   clearSmartFilters(projectId?: string | null): SmartFilterStack {
     return updateProjectSmartFilterStack(projectId, () => createEmptySmartFilterStack());
   },
+  setLutGrading(grading: LutGradingState, projectId?: string | null): LutGradingState {
+    return updateProjectLutGrading(projectId, () => grading);
+  },
+  selectLut(lutId: string | null, projectId?: string | null): LutGradingState {
+    return updateProjectLutGrading(projectId, (current) => ({
+      selectedLutId: lutId,
+      intensity: current.intensity,
+      bypassed: false,
+    }));
+  },
+  setLutIntensity(intensity: number, projectId?: string | null): LutGradingState {
+    return updateProjectLutGrading(projectId, (current) => ({
+      ...current,
+      intensity: clampLutIntensity(intensity),
+    }));
+  },
+  setLutBypass(bypassed: boolean, projectId?: string | null): LutGradingState {
+    return updateProjectLutGrading(projectId, (current) => ({
+      ...current,
+      bypassed: Boolean(bypassed),
+    }));
+  },
+  addCustomLut(lut: ParsedLut): ParsedLut {
+    setState((prev) => {
+      const deduped = prev.customLuts.filter((item) => item.id !== lut.id);
+      return {
+        ...prev,
+        customLuts: [lut, ...deduped],
+        lutImportError: null,
+      };
+    });
+    writePersistedPhotoLutState(state);
+    return lut;
+  },
+  importCustomLutText(
+    rawText: string,
+    fileName: string,
+    projectId?: string | null,
+  ): LutImportOutcome {
+    const current = resolveProjectLutGrading(state, projectId);
+    const outcome = applyImportedCubeText(rawText, fileName, current, state.customLuts);
+    if (!outcome.ok || !outcome.importedLut) {
+      setState((prev) => ({
+        ...prev,
+        lutImportError: outcome.errorMessage ?? ".cube ファイルの読み込みに失敗しました。",
+      }));
+      return outcome;
+    }
+
+    setState((prev) => {
+      if (projectId) {
+        return {
+          ...prev,
+          customLuts: [...outcome.nextCustomLuts],
+          lutImportError: null,
+          lutGradingByProject: {
+            ...prev.lutGradingByProject,
+            [projectId]: outcome.nextState,
+          },
+        };
+      }
+      const syncedProjectId = retouchSyncContext.projectId;
+      return {
+        ...prev,
+        customLuts: [...outcome.nextCustomLuts],
+        lutImportError: null,
+        lutGrading: outcome.nextState,
+        ...(syncedProjectId
+          ? {
+              lutGradingByProject: {
+                ...prev.lutGradingByProject,
+                [syncedProjectId]: outcome.nextState,
+              },
+            }
+          : {}),
+      };
+    });
+    writePersistedPhotoLutState(state);
+    return outcome;
+  },
+  removeCustomLut(lutId: string): void {
+    setState((prev) => {
+      const nextCustomLuts = prev.customLuts.filter((item) => item.id !== lutId);
+      const nextLutGrading =
+        prev.lutGrading.selectedLutId === lutId
+          ? { ...prev.lutGrading, selectedLutId: null }
+          : prev.lutGrading;
+      const nextByProject: Record<string, LutGradingState> = {};
+      for (const [pid, entry] of Object.entries(prev.lutGradingByProject)) {
+        nextByProject[pid] =
+          entry.selectedLutId === lutId ? { ...entry, selectedLutId: null } : entry;
+      }
+      return {
+        ...prev,
+        customLuts: nextCustomLuts,
+        lutGrading: nextLutGrading,
+        lutGradingByProject: nextByProject,
+      };
+    });
+    writePersistedPhotoLutState(state);
+  },
+  clearLutImportError(): void {
+    setState((prev) => ({ ...prev, lutImportError: null }));
+  },
+  resetLutGrading(projectId?: string | null): LutGradingState {
+    return updateProjectLutGrading(projectId, () => createDefaultLutGradingState());
+  },
+  hydrateLutFromStorage(): void {
+    const persisted = readPersistedPhotoLutState();
+    setState((prev) => ({
+      ...prev,
+      lutGrading: persisted.lutGrading,
+      lutGradingByProject: persisted.lutGradingByProject,
+      customLuts: persisted.customLuts,
+      lutImportError: null,
+    }));
+  },
   setTextDraft(patch: Partial<TextLayerSpecDto_Serialize>): void {
     setState((prev) => ({ ...prev, textDraft: { ...prev.textDraft, ...patch } }));
   },
@@ -1520,10 +1812,60 @@ export const photoProActions = {
       tauriSnapshotOverride: snapshot,
     }));
   },
-  resetPhotoProState(): void {
+  setPreviewDiagnostic(previewDiagnostic: PhotoErrorDiagnostic | null): void {
+    setState((prev) => ({
+      ...prev,
+      previewDiagnostic,
+    }));
+  },
+  setHistogramDiagnostic(histogramDiagnostic: PhotoErrorDiagnostic | null): void {
+    setState((prev) => ({
+      ...prev,
+      histogramDiagnostic,
+    }));
+  },
+  setEyedropperDiagnostic(eyedropperDiagnostic: PhotoErrorDiagnostic | null): void {
+    setState((prev) => ({
+      ...prev,
+      eyedropperDiagnostic,
+    }));
+  },
+  setExportDiagnostic(exportDiagnostic: PhotoErrorDiagnostic | null): void {
+    setState((prev) => ({
+      ...prev,
+      exportDiagnostic,
+    }));
+  },
+  clearPhotoDiagnostics(): void {
+    setState((prev) => ({
+      ...prev,
+      previewDiagnostic: null,
+      histogramDiagnostic: null,
+      eyedropperDiagnostic: null,
+      exportDiagnostic: null,
+    }));
+  },
+  requestPreviewReload(): number {
+    let nextNonce = state.previewReloadNonce + 1;
+    setState((prev) => {
+      nextNonce = prev.previewReloadNonce + 1;
+      return {
+        ...prev,
+        previewDiagnostic: null,
+        histogramDiagnostic: null,
+        eyedropperDiagnostic: null,
+        previewReloadNonce: nextNonce,
+      };
+    });
+    return nextNonce;
+  },
+  resetPhotoProState(options?: { clearStorage?: boolean }): void {
+    if (options?.clearStorage !== false) {
+      clearPersistedPhotoLutState();
+    }
     retouchSyncContext = { ...DEFAULT_RETOUCH_SYNC_CONTEXT };
     retouchIpcBridge = null;
-    state = createInitialState();
+    state = createInitialState(false);
     emit();
   },
 };

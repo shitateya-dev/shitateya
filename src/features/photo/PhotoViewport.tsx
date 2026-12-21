@@ -1,13 +1,18 @@
 import {
+  AlertTriangle,
   Check,
   ChevronsLeftRight,
+  Eye,
+  EyeOff,
   FilePlus2,
   FolderInput,
+  Grid2x2,
   ImagePlus,
   Layers,
   Maximize2,
   Minus,
   Plus,
+  RefreshCw,
   RotateCcw,
   RotateCw,
   Scissors,
@@ -30,6 +35,8 @@ import { type PhotoToolId, PROJECT_ASPECT_PRESETS } from "../../app/studioTypes"
 import type { StudioStateController } from "../../app/useStudioState";
 import type { LayerTransformDto } from "../../generated/bindings";
 import { convertPhotoHistogramDto } from "../inspector/RgbHistogram";
+import { SafeZoneOverlay, SafeZoneToolbar } from "../timeline/SafeZoneOverlay";
+import type { SafeZoneGuideModeId } from "../timeline/safeZoneGuides";
 import {
   type CropBox,
   type CropHandle,
@@ -38,11 +45,15 @@ import {
   setActiveDraftCrop,
   subscribeActiveDraftCrop,
 } from "./cropGeometry";
+import { type PhotoErrorDiagnostic, photoErrorCategoryLabel } from "./photoErrorDiagnostics";
 import {
   executeAddShapeLayer,
   executeAddTextLayer,
   executeSetLayerTransform,
-  fetchTauriPhotoHistogram,
+  fetchTauriPhotoHistogramWithDiagnostic,
+  type PhotoDiagnosticsBackend,
+  probeTauriPhotoPreview,
+  retryTauriPhotoPreview,
 } from "./photoLayerCommands";
 import { renderPhotoProToCanvas } from "./photoProRenderer";
 import {
@@ -61,6 +72,11 @@ import {
   usePhotoProState,
   useSyncPendingLayerAttachment,
 } from "./photoProStore";
+import {
+  photoSafeZoneActions,
+  resolveEffectivePhotoSafeGuides,
+  usePhotoSafeZoneState,
+} from "./photoSafeZoneStore";
 import {
   computeBrushCursorDiameterPx,
   computeLayerBoundingBox,
@@ -99,6 +115,9 @@ export interface PhotoViewportProps {
   onDropImageFiles?: (files: File[]) => void | Promise<void>;
   onImportPsdFile?: (file: File) => void | Promise<void>;
   onRequestNewProject?: () => void;
+  previewDiagnostic?: PhotoErrorDiagnostic | null;
+  onRetryPreview?: () => void | Promise<void>;
+  previewBackend?: Pick<PhotoDiagnosticsBackend, "getPreviewMeta" | "getPhotoHistogram">;
 }
 
 const CROP_HANDLES: readonly {
@@ -346,8 +365,12 @@ export function PhotoViewport({
   onDropImageFiles,
   onImportPsdFile,
   onRequestNewProject,
+  previewDiagnostic,
+  onRetryPreview,
+  previewBackend,
 }: PhotoViewportProps) {
   const proState = usePhotoProState();
+  const safeZoneState = usePhotoSafeZoneState();
   const { activeTool, selectTool } = useEffectivePhotoTool(studio);
   useSyncPendingLayerAttachment(studio.project);
 
@@ -383,6 +406,7 @@ export function PhotoViewport({
     overRuler: boolean;
   } | null>(null);
   const [tauriPreviewImage, setTauriPreviewImage] = useState<HTMLImageElement | null>(null);
+  const [retryingPreview, setRetryingPreview] = useState(false);
   const [draftTransform, setDraftTransform] = useState<LayerTransformDto | null>(null);
   const [activeSmartGuides, setActiveSmartGuides] = useState<SmartGuideLine[]>([]);
   const [transformHudText, setTransformHudText] = useState<string | null>(null);
@@ -412,10 +436,90 @@ export function PhotoViewport({
   const projectId = project?.id ?? null;
   const projectRevision = project?.revision ?? 0;
   const projectPreviewUri = project?.previewUri ?? null;
+  const effectivePreviewUri = useMemo(() => {
+    if (!projectPreviewUri) return null;
+    if (proState.previewReloadNonce <= 0) return projectPreviewUri;
+    const separator = projectPreviewUri.includes("?") ? "&" : "?";
+    return `${projectPreviewUri}${separator}reload=${proState.previewReloadNonce}`;
+  }, [projectPreviewUri, proState.previewReloadNonce]);
+  const activePreviewDiagnostic =
+    previewDiagnostic !== undefined ? previewDiagnostic : proState.previewDiagnostic;
   const hasProject = Boolean(project);
   const hasLayers = (project?.layers.length ?? 0) > 0;
   const setHistogram = studio.setHistogram;
   const isSelectionInverted = useSelectionInverted(Boolean(proState.selection));
+
+  const effectiveActiveSafeGuides = useMemo(
+    () => resolveEffectivePhotoSafeGuides(safeZoneState, studio.showSafeGuides),
+    [safeZoneState, studio.showSafeGuides],
+  );
+  const hasActiveSafeGuides = effectiveActiveSafeGuides.length > 0;
+  const isSafeZoneVisible =
+    hasActiveSafeGuides && (safeZoneState.activeGuides.length > 0 ? safeZoneState.visible : true);
+
+  const prevShowSafeGuidesRef = useRef<boolean>(studio.showSafeGuides);
+  useEffect(() => {
+    const prev = prevShowSafeGuidesRef.current;
+    prevShowSafeGuidesRef.current = studio.showSafeGuides;
+    if (prev === studio.showSafeGuides) return;
+    if (safeZoneState.activeGuides.length === 0) return;
+    if (!studio.showSafeGuides && safeZoneState.visible) {
+      photoSafeZoneActions.setVisible(false);
+    } else if (studio.showSafeGuides && !safeZoneState.visible) {
+      photoSafeZoneActions.setVisible(true);
+    }
+  }, [safeZoneState.activeGuides.length, safeZoneState.visible, studio.showSafeGuides]);
+
+  const handleToggleSafeZoneToolbar = useCallback(() => {
+    photoSafeZoneActions.toggleToolbar();
+  }, []);
+
+  const handleToggleSafeZoneVisibility = useCallback(() => {
+    if (safeZoneState.activeGuides.length === 0 && studio.showSafeGuides) {
+      studio.setShowSafeGuides(false);
+      return;
+    }
+    const next = photoSafeZoneActions.toggleVisible();
+    studio.setShowSafeGuides(next.visible && next.activeGuides.length > 0);
+  }, [safeZoneState.activeGuides.length, studio]);
+
+  const handleToggleSafeZoneGuide = useCallback(
+    (guideId: SafeZoneGuideModeId) => {
+      const next = photoSafeZoneActions.toggleGuide(guideId, effectiveActiveSafeGuides);
+      studio.setShowSafeGuides(next.visible && next.activeGuides.length > 0);
+    },
+    [effectiveActiveSafeGuides, studio],
+  );
+
+  const handleSafeZoneOpacityChange = useCallback((nextOpacity: number) => {
+    photoSafeZoneActions.setOpacity(nextOpacity);
+  }, []);
+
+  const handleClearSafeZoneGuides = useCallback(() => {
+    photoSafeZoneActions.clearAllGuides();
+    studio.setShowSafeGuides(false);
+  }, [studio]);
+
+  const handleRetryPreview = useCallback(async () => {
+    if (retryingPreview) return;
+    setRetryingPreview(true);
+    try {
+      if (onRetryPreview) {
+        await onRetryPreview();
+        return;
+      }
+      if (studio.clientMode === "tauri" && projectId) {
+        const result = await retryTauriPhotoPreview(projectId, previewBackend);
+        if (result.ok) {
+          lastHistogramKeyRef.current = null;
+        }
+        return;
+      }
+      photoProActions.requestPreviewReload();
+    } finally {
+      setRetryingPreview(false);
+    }
+  }, [onRetryPreview, previewBackend, projectId, retryingPreview, studio.clientMode]);
 
   const selectedLayer = useMemo(() => {
     if (!project || project.layers.length === 0) return null;
@@ -738,9 +842,19 @@ export function PhotoViewport({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [cancelCrop, confirmCrop, activeTool]);
 
-  // Preload Rust-rendered preview image in Tauri mode only when previewUri changes
+  // Preload Rust-rendered preview image in Tauri mode only when previewUri or reload nonce changes
   useEffect(() => {
-    if (studio.clientMode !== "tauri" || !hasLayers || !projectPreviewUri) {
+    if (!hasLayers) {
+      setTauriPreviewImage(null);
+      if (
+        getPhotoProState().previewDiagnostic !== null ||
+        getPhotoProState().histogramDiagnostic !== null
+      ) {
+        photoProActions.clearPhotoDiagnostics();
+      }
+      return;
+    }
+    if (studio.clientMode !== "tauri" || !effectivePreviewUri) {
       setTauriPreviewImage(null);
       return;
     }
@@ -753,18 +867,24 @@ export function PhotoViewport({
     img.onload = () => {
       if (active) {
         setTauriPreviewImage(img);
+        if (getPhotoProState().previewDiagnostic !== null) {
+          photoProActions.setPreviewDiagnostic(null);
+        }
       }
     };
     img.onerror = () => {
       if (active) {
         setTauriPreviewImage(null);
+        if (projectId) {
+          void probeTauriPhotoPreview(projectId, previewBackend);
+        }
       }
     };
-    img.src = projectPreviewUri;
+    img.src = effectivePreviewUri;
     return () => {
       active = false;
     };
-  }, [studio.clientMode, hasLayers, projectPreviewUri]);
+  }, [studio.clientMode, hasLayers, projectId, effectivePreviewUri, previewBackend]);
 
   // Render live composite canvas (After) + optional Before canvas for split comparison
   useEffect(() => {
@@ -840,23 +960,36 @@ export function PhotoViewport({
     activeCloneStroke,
   ]);
 
-  // Fetch real 256-bin Rust RGB histogram once per (projectId, revision) in Tauri desktop app
+  // Fetch real 256-bin Rust RGB histogram once per (projectId, revision, reloadNonce) in Tauri desktop app
   useEffect(() => {
     if (studio.clientMode !== "tauri" || !projectId || !hasLayers) return;
-    const key = `${projectId}:${projectRevision}`;
+    const key = `${projectId}:${projectRevision}:${proState.previewReloadNonce}`;
     if (lastHistogramKeyRef.current === key) return;
     lastHistogramKeyRef.current = key;
 
     let active = true;
-    void fetchTauriPhotoHistogram(projectId).then((dto) => {
-      if (active && dto) {
-        setHistogram(convertPhotoHistogramDto(dto));
+    void fetchTauriPhotoHistogramWithDiagnostic(projectId, previewBackend, {
+      notifyToast: true,
+    }).then((result) => {
+      if (!active) return;
+      if (result.ok) {
+        setHistogram(convertPhotoHistogramDto(result.histogram));
+      } else {
+        setHistogram(null);
       }
     });
     return () => {
       active = false;
     };
-  }, [studio.clientMode, projectId, projectRevision, hasLayers, setHistogram]);
+  }, [
+    studio.clientMode,
+    projectId,
+    projectRevision,
+    proState.previewReloadNonce,
+    hasLayers,
+    previewBackend,
+    setHistogram,
+  ]);
 
   if (!project) {
     return (
@@ -2476,6 +2609,8 @@ export function PhotoViewport({
         /* Document Stage with Checkerboard Transparency */
         <div
           ref={stageRef}
+          data-testid="photo-canvas-stage"
+          data-frame-size={`${project.canvas.width}x${project.canvas.height}`}
           data-brush-cursor-diameter={isBrushLikeTool ? brushCursorDiameterPx : undefined}
           className="checkerboard-bg relative border border-[var(--border-default)] shadow-md"
           style={{
@@ -2487,8 +2622,8 @@ export function PhotoViewport({
           {studio.clientMode === "tauri" ? (
             <>
               <img
-                key={project.previewUri}
-                src={project.previewUri}
+                key={effectivePreviewUri ?? project.previewUri}
+                src={effectivePreviewUri ?? project.previewUri}
                 crossOrigin="anonymous"
                 alt={project.name}
                 className="pointer-events-none absolute inset-0 h-full w-full object-contain"
@@ -2509,6 +2644,102 @@ export function PhotoViewport({
               aria-label="Photo プレビューキャンバス"
             />
           )}
+
+          {/* In-Place Preview Error Diagnostic Overlay Card */}
+          {activePreviewDiagnostic && (
+            <div
+              role="alert"
+              aria-live="assertive"
+              data-testid="photo-preview-error-diagnostic"
+              data-diagnostic-category={activePreviewDiagnostic.category}
+              data-viewport-control="true"
+              className="absolute inset-0 z-30 flex items-center justify-center bg-[#141518]/92 p-4 backdrop-blur-[2px]"
+            >
+              <div className="w-full max-w-[460px] rounded-[4px] border border-[var(--status-danger)]/80 bg-[#23191b] p-4 text-left text-[12px] text-[var(--text-primary)] shadow-2xl">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle
+                    className="mt-0.5 h-5 w-5 shrink-0 text-[var(--status-danger)]"
+                    strokeWidth={1.8}
+                  />
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="rounded-[2px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#fecaca]">
+                        {photoErrorCategoryLabel(activePreviewDiagnostic.category)}
+                      </span>
+                      <h3 className="m-0 text-[13px] font-semibold leading-snug text-[var(--text-primary)]">
+                        {activePreviewDiagnostic.title}
+                      </h3>
+                    </div>
+
+                    <div className="space-y-1 rounded-[3px] border border-white/10 bg-black/25 px-2.5 py-2 text-[11px] leading-relaxed">
+                      <div className="font-semibold text-[#fecaca]">原因</div>
+                      <p className="m-0 whitespace-pre-wrap break-words text-[var(--text-primary)]/95">
+                        {activePreviewDiagnostic.reason}
+                      </p>
+                    </div>
+
+                    <div className="space-y-1 rounded-[3px] border border-[var(--accent-focus)]/35 bg-[#172130]/80 px-2.5 py-2 text-[11px] leading-relaxed">
+                      <div className="font-semibold text-[var(--accent-focus)]">直し方</div>
+                      <p className="m-0 whitespace-pre-wrap break-words text-[var(--text-primary)]/95">
+                        {activePreviewDiagnostic.remediation}
+                      </p>
+                    </div>
+
+                    {activePreviewDiagnostic.canRetry && (
+                      <div className="flex items-center justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          data-testid="photo-preview-retry-btn"
+                          data-viewport-control="true"
+                          disabled={retryingPreview}
+                          onClick={() => void handleRetryPreview()}
+                          className="flex h-[28px] items-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[#111318] hover:brightness-110 disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 ${retryingPreview ? "animate-spin" : ""}`}
+                          />
+                          <span>{retryingPreview ? "再読み込み中..." : "再読み込み"}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Inline Eyedropper Error Diagnostic Banner */}
+          {!activePreviewDiagnostic &&
+            activeTool === "eyedropper" &&
+            proState.eyedropperDiagnostic && (
+              <div
+                role="alert"
+                data-testid="photo-eyedropper-error-diagnostic"
+                data-diagnostic-category={proState.eyedropperDiagnostic.category}
+                data-viewport-control="true"
+                className="absolute bottom-2 left-2 right-2 z-30 flex items-start gap-2 rounded-[4px] border border-[var(--status-danger)]/80 bg-[#23191b]/95 px-3 py-2 text-[11px] text-[var(--text-primary)] shadow-xl"
+              >
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-danger)]" />
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="font-semibold text-[#fecaca]">
+                    {proState.eyedropperDiagnostic.title}
+                  </div>
+                  <p className="m-0 break-words text-[10px] leading-relaxed text-[var(--text-primary)]/90">
+                    {proState.eyedropperDiagnostic.reason}{" "}
+                    {proState.eyedropperDiagnostic.remediation}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-viewport-control="true"
+                  aria-label="スポイトエラー通知を閉じる"
+                  onClick={() => photoProActions.setEyedropperDiagnostic(null)}
+                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-white/10 hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            )}
 
           {/* Selection Marquee Marching-Ants SVG Overlay (supports normal & inverted modes) */}
           {selection && (
@@ -3221,17 +3452,16 @@ export function PhotoViewport({
             </div>
           )}
 
-          {/* Safe Guides Overlay */}
-          {studio.showSafeGuides && (
-            <div className="pointer-events-none absolute inset-0 z-10">
-              <div className="absolute inset-[5%] border border-dashed border-[#4b8df8]/60" />
-              <div className="absolute inset-[10%] border border-dashed border-[#d9a441]/60" />
-              <div className="absolute inset-y-0 left-1/3 w-[1px] bg-white/20" />
-              <div className="absolute inset-y-0 left-2/3 w-[1px] bg-white/20" />
-              <div className="absolute inset-x-0 top-1/3 h-[1px] bg-white/20" />
-              <div className="absolute inset-x-0 top-2/3 h-[1px] bg-white/20" />
-            </div>
-          )}
+          {/* Non-Destructive Composition & Safe-Zone SVG Overlay (matches zoom/pan, never baked into exports) */}
+          <SafeZoneOverlay
+            width={project.canvas.width}
+            height={project.canvas.height}
+            activeGuides={effectiveActiveSafeGuides}
+            opacity={safeZoneState.opacity}
+            visible={isSafeZoneVisible}
+            showLabels={safeZoneState.showLabels}
+            className="z-[15]"
+          />
 
           {/* Interactive / Passive Crop Frame Overlay */}
           {cropOverlayStyle && activeCropBox && (
@@ -3345,64 +3575,144 @@ export function PhotoViewport({
         </div>
       )}
 
-      {/* Bottom-Right Compact Zoom Control (10% - 800%) */}
+      {/* Bottom-Right Status Controls: Collapsible Safe-Zone Toolbar Popover + Compact Zoom Control */}
       <div
         data-viewport-control="true"
-        className="absolute bottom-2.5 right-2.5 z-20 flex h-[24px] items-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[11px] tabular-nums"
+        data-testid="photo-viewport-status-controls"
+        className="absolute bottom-2.5 right-2.5 z-20 flex flex-col items-end gap-1.5"
       >
-        <button
-          type="button"
-          onClick={() => applyViewportZoom(stepViewportZoom(effectiveZoom, "out"))}
-          title="縮小 (-)"
-          aria-label="ズーム縮小"
-          className="flex h-full w-6 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <Minus className="h-3 w-3" />
-        </button>
-        <select
-          aria-label="ズーム倍率"
-          value={studio.fitMode ? "fit" : String(effectiveZoom)}
-          onChange={(e) => {
-            if (e.target.value === "fit") {
-              resetToFit();
-            } else {
-              applyViewportZoom(Number(e.target.value));
-            }
-          }}
-          className="h-full border-x border-[var(--border-subtle)] bg-transparent px-1.5 text-[11px] text-[var(--text-primary)] outline-none"
-        >
-          <option value="fit" className="bg-[var(--bg-surface)]">
-            Fit ({Math.round(effectiveScale * 100)}%)
-          </option>
-          {!studio.fitMode && !hasExactZoomPreset && (
-            <option value={String(effectiveZoom)} className="bg-[var(--bg-surface)]">
-              {Math.round(effectiveZoom * 100)}%
-            </option>
-          )}
-          {VIEWPORT_ZOOM_PRESETS.map((z) => (
-            <option key={z} value={String(z)} className="bg-[var(--bg-surface)]">
-              {Math.round(z * 100)}%
-            </option>
-          ))}
-        </select>
-        <button
-          type="button"
-          onClick={() => applyViewportZoom(stepViewportZoom(effectiveZoom, "in"))}
-          title="拡大 (+)"
-          aria-label="ズーム拡大"
-          className="flex h-full w-6 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <Plus className="h-3 w-3" />
-        </button>
-        <button
-          type="button"
-          onClick={resetToFit}
-          title="画面にフィット (Cmd/Ctrl+0 / ダブルクリック)"
-          className="flex h-full items-center gap-1 border-l border-[var(--border-subtle)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <Maximize2 className="h-3 w-3" />
-          <span>Fit</span>
-        </button>
+        {safeZoneState.toolbarOpen && (
+          <div
+            data-testid="photo-safe-zone-popover"
+            data-viewport-control="true"
+            className="max-w-[min(calc(100vw-3rem),640px)]"
+          >
+            <SafeZoneToolbar
+              activeGuides={effectiveActiveSafeGuides}
+              opacity={safeZoneState.opacity}
+              onToggleGuide={handleToggleSafeZoneGuide}
+              onOpacityChange={handleSafeZoneOpacityChange}
+              onClearAll={handleClearSafeZoneGuides}
+              className="shadow-lg"
+            />
+          </div>
+        )}
+
+        <div className="flex items-center gap-1.5">
+          {/* Compact Composition & Safe-Zone Guide Toggle */}
+          <div
+            data-viewport-control="true"
+            className="flex h-[24px] items-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[11px]"
+          >
+            {hasActiveSafeGuides && (
+              <button
+                type="button"
+                data-testid="photo-safe-zone-visibility-toggle"
+                data-viewport-control="true"
+                onClick={handleToggleSafeZoneVisibility}
+                aria-pressed={isSafeZoneVisible}
+                aria-label={
+                  isSafeZoneVisible
+                    ? "構図・安全域ガイドを一時非表示"
+                    : "構図・安全域ガイドを再表示"
+                }
+                title={isSafeZoneVisible ? "ガイドを一時非表示" : "ガイドを再表示"}
+                className={`flex h-full w-6 items-center justify-center border-r border-[var(--border-subtle)] transition-colors ${
+                  isSafeZoneVisible
+                    ? "text-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+                    : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {isSafeZoneVisible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="photo-safe-zone-toggle"
+              data-viewport-control="true"
+              onClick={handleToggleSafeZoneToolbar}
+              aria-expanded={safeZoneState.toolbarOpen}
+              aria-pressed={safeZoneState.toolbarOpen || isSafeZoneVisible}
+              title="構図ガイド・放送安全域・SNS UI 被り禁止領域ツールバーを開閉"
+              className={`flex h-full items-center gap-1 px-2 text-[10px] transition-colors ${
+                safeZoneState.toolbarOpen || isSafeZoneVisible
+                  ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Grid2x2 className="h-3 w-3" />
+              <span className="hidden sm:inline">構図・安全枠</span>
+              {hasActiveSafeGuides && (
+                <span
+                  data-testid="photo-safe-zone-count"
+                  className="rounded-[2px] bg-[var(--accent-tint)] px-1 font-timecode text-[9px] font-semibold text-[var(--accent-focus)]"
+                >
+                  {effectiveActiveSafeGuides.length}
+                </span>
+              )}
+            </button>
+          </div>
+
+          {/* Bottom-Right Compact Zoom Control (10% - 800%) */}
+          <div
+            data-viewport-control="true"
+            className="flex h-[24px] items-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[11px] tabular-nums"
+          >
+            <button
+              type="button"
+              onClick={() => applyViewportZoom(stepViewportZoom(effectiveZoom, "out"))}
+              title="縮小 (-)"
+              aria-label="ズーム縮小"
+              className="flex h-full w-6 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <Minus className="h-3 w-3" />
+            </button>
+            <select
+              aria-label="ズーム倍率"
+              value={studio.fitMode ? "fit" : String(effectiveZoom)}
+              onChange={(e) => {
+                if (e.target.value === "fit") {
+                  resetToFit();
+                } else {
+                  applyViewportZoom(Number(e.target.value));
+                }
+              }}
+              className="h-full border-x border-[var(--border-subtle)] bg-transparent px-1.5 text-[11px] text-[var(--text-primary)] outline-none"
+            >
+              <option value="fit" className="bg-[var(--bg-surface)]">
+                Fit ({Math.round(effectiveScale * 100)}%)
+              </option>
+              {!studio.fitMode && !hasExactZoomPreset && (
+                <option value={String(effectiveZoom)} className="bg-[var(--bg-surface)]">
+                  {Math.round(effectiveZoom * 100)}%
+                </option>
+              )}
+              {VIEWPORT_ZOOM_PRESETS.map((z) => (
+                <option key={z} value={String(z)} className="bg-[var(--bg-surface)]">
+                  {Math.round(z * 100)}%
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => applyViewportZoom(stepViewportZoom(effectiveZoom, "in"))}
+              title="拡大 (+)"
+              aria-label="ズーム拡大"
+              className="flex h-full w-6 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <Plus className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={resetToFit}
+              title="画面にフィット (Cmd/Ctrl+0 / ダブルクリック)"
+              className="flex h-full items-center gap-1 border-l border-[var(--border-subtle)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <Maximize2 className="h-3 w-3" />
+              <span>Fit</span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );

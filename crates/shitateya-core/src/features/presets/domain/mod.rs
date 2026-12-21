@@ -1,8 +1,13 @@
 pub mod bezier;
 pub mod catalog;
+pub mod clip_plan;
 
 pub use bezier::CubicBezierCurve;
 pub use catalog::{builtin_presets, find_builtin_preset, is_builtin_preset_id};
+pub use clip_plan::{
+    ClipPresetPlan, DecomposedClipCrop, DecomposedClipKeyframe, DecomposedClipTransition,
+    PresetEasingHint, PresetTransitionStyleKey, SkippedPresetPart,
+};
 
 use std::collections::BTreeMap;
 
