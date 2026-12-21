@@ -13,6 +13,7 @@ import {
   type PresetKeyframeTemplate,
 } from "../features/presets/presetCatalog";
 import { getRecoveryState } from "../features/recovery/recoveryStore";
+import type { CompiledMulticamTimelineClip } from "../features/timeline/multicamEngine";
 import { clearProjectMixerOverrides } from "../features/timeline/playbackEngine";
 import type {
   AgentBridgeStatusDto_Serialize,
@@ -731,6 +732,103 @@ export async function applyCreativePresetToStudio(
   };
 }
 
+export interface CommitMulticamClipsResult {
+  readonly timeline: TimelineSnapshotDto_Serialize;
+  readonly trackId: string;
+  readonly trackName: string;
+  readonly placedClipIds: readonly string[];
+}
+
+/**
+ * コンパイル済みマルチカムカット列を、正確な startMs / durationMs / sourceInMs / muted で
+ * 対象ビデオトラックへ順番に確定配置する純粋ワークフローヘルパー。
+ */
+export async function commitCompiledMulticamClipsToClient(params: {
+  readonly client: StudioClient;
+  readonly project: ProjectSnapshotDto_Serialize;
+  readonly timeline: TimelineSnapshotDto_Serialize;
+  readonly clips: readonly CompiledMulticamTimelineClip[];
+  readonly targetTrackId?: string | null;
+}): Promise<CommitMulticamClipsResult | null> {
+  const { client, project, timeline, clips, targetTrackId } = params;
+  if (clips.length === 0) return null;
+
+  const preferredTrackId = targetTrackId?.trim() || clips[0].trackId;
+  const resolvedTrack =
+    timeline.tracks.find((track) => track.id === preferredTrackId && track.kind === "video") ??
+    timeline.tracks.find((track) => track.kind === "video");
+  if (!resolvedTrack) return null;
+
+  const minStartMs = Math.min(...clips.map((clip) => Math.max(0, Math.round(clip.startMs))));
+  const maxEndMs = Math.max(...clips.map((clip) => Math.max(0, Math.round(clip.endMs))));
+  const hasOverlap = resolvedTrack.clips.some(
+    (existing) =>
+      existing.startMs < maxEndMs && existing.startMs + existing.durationMs > minStartMs,
+  );
+  const baseOffsetMs = hasOverlap
+    ? resolvedTrack.clips.reduce(
+        (tail, existing) => Math.max(tail, existing.startMs + existing.durationMs),
+        0,
+      )
+    : 0;
+
+  const usedIds = new Set<string>();
+  for (const track of timeline.tracks) {
+    for (const existing of track.clips) {
+      usedIds.add(existing.id);
+    }
+  }
+  const assetMap = new Map(project.mediaPool.map((asset) => [asset.id, asset]));
+
+  let latestTimeline = timeline;
+  const placedClipIds: string[] = [];
+
+  for (const compiled of clips) {
+    const asset = assetMap.get(compiled.assetId);
+    const sourcePath = asset?.path ?? compiled.assetName;
+    let clipId = compiled.id;
+    let suffix = 2;
+    while (usedIds.has(clipId)) {
+      clipId = `${compiled.id}_${suffix}`;
+      suffix += 1;
+    }
+    usedIds.add(clipId);
+
+    const startMs = Math.max(0, Math.round(compiled.startMs + baseOffsetMs));
+    const durationMs = Math.max(1, Math.round(compiled.durationMs));
+    const sourceInMs = Math.max(0, Math.round(compiled.sourceInMs));
+
+    latestTimeline = await client.addTimelineClip({
+      projectId: project.id,
+      trackId: resolvedTrack.id,
+      placementMode: "exact",
+      clip: {
+        id: clipId,
+        name: compiled.name,
+        sourcePath,
+        startMs,
+        durationMs,
+        sourceInMs,
+        transform: { ...DEFAULT_CLIP_TRANSFORM },
+        adjustment: { ...ZERO_CLIP_ADJUSTMENT },
+        transitionIn: null,
+        keyframes: [],
+        effects: [],
+        volumeDb: 0,
+        muted: compiled.audioMuted,
+      },
+    });
+    placedClipIds.push(clipId);
+  }
+
+  return {
+    timeline: latestTimeline,
+    trackId: resolvedTrack.id,
+    trackName: resolvedTrack.name,
+    placedClipIds,
+  };
+}
+
 export async function executePhotoPsdExport(
   client: StudioClient,
   projectId: string,
@@ -1082,6 +1180,10 @@ export interface StudioStateController {
     placementMode: ClipPlacementModeDto,
     options?: { trackId?: string | null; startMs?: number | null },
   ) => Promise<void>;
+  commitMulticamClips?: (
+    clips: readonly CompiledMulticamTimelineClip[],
+    options?: { readonly trackId?: string | null },
+  ) => Promise<number>;
   addTrack: (kind: TrackKindDto) => Promise<void>;
   toggleTrackMute: (trackId: string) => void;
   toggleTrackSolo: (trackId: string) => void;
@@ -2291,6 +2393,36 @@ export function useStudioState(
     ],
   );
 
+  const commitMulticamClips = useCallback(
+    async (
+      clips: readonly CompiledMulticamTimelineClip[],
+      options?: { readonly trackId?: string | null },
+    ): Promise<number> => {
+      if (!project || !timeline || clips.length === 0) return 0;
+      const result = await runAction(
+        () =>
+          commitCompiledMulticamClipsToClient({
+            client,
+            project,
+            timeline,
+            clips,
+            targetTrackId: options?.trackId ?? selectedTrackId,
+          }),
+        `マルチカム ${clips.length} クリップをタイムラインへ確定配置しました`,
+      );
+      if (!result) return 0;
+      setTimeline(result.timeline);
+      setIsDirty(true);
+      const lastClipId = result.placedClipIds[result.placedClipIds.length - 1] ?? null;
+      if (lastClipId) {
+        setSelectedTrackId(result.trackId);
+        setSelectedClipId(lastClipId);
+      }
+      return result.placedClipIds.length;
+    },
+    [client, project, runAction, selectedTrackId, timeline],
+  );
+
   const addTrack = useCallback(
     async (kind: TrackKindDto) => {
       if (!project || !timeline) return;
@@ -3142,6 +3274,7 @@ export function useStudioState(
     exportPhotoPsd,
     addMediaItemToTimeline,
     appendMediaClipsToTimeline,
+    commitMulticamClips,
     addTrack,
     toggleTrackMute,
     toggleTrackSolo,
