@@ -47,12 +47,12 @@ impl ImageRendererPort for LinearF32ImageRenderer {
         }))
         .map_err(|_| {
             RenderError::Backend(format!(
-                "Image decoder panicked while reading '{source_path}'"
+                "画像ファイル（{source_path}）の読み込み中に予期しないエラーが発生しました"
             ))
         })?
         .map_err(|err| {
             RenderError::Backend(format!(
-                "Failed to decode layer image '{source_path}': {err}"
+                "画像ファイル（{source_path}）を読み込めませんでした: {err}"
             ))
         })?;
 

@@ -1742,6 +1742,7 @@ fn to_retouch_render_request(doc: &ProjectDocument) -> RetouchRenderRequest {
                         .map(|entry| to_render_effect(&entry.effect))
                         .collect(),
                 },
+                name: Some(layer.name.clone()),
                 is_adjustment: layer.kind == LayerKind::Adjustment,
                 tone_curve: None,
                 brush_strokes: layer

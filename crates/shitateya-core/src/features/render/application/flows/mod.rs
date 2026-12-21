@@ -1,11 +1,11 @@
 use crate::features::render::application::ports::{ImageRendererPort, TextRasterizerPort};
 use crate::features::render::domain::{
     build_retouch_psd_document_from_sources, composite_pro_scene, composite_retouch_layers,
-    composite_scene, compute_rgb_histogram, export_psd_bytes, DecodedLayerImage, ImageExportFormat,
-    ImageExportResult, LinearCanvas, ProImageExportResult, ProRenderRequest, ProRenderedBuffer,
-    ProRenderedPreview, PsdExportResult, RenderError, RenderRequest, RenderedPreview,
-    RetouchLayerSource, RetouchRenderRequest, RgbHistogram, TextCoverageMask, VectorContentSpec,
-    VectorPlacement,
+    composite_scene, compute_rgb_histogram, export_psd_bytes, format_missing_layer_images_error,
+    DecodedLayerImage, ImageExportFormat, ImageExportResult, LinearCanvas, ProImageExportResult,
+    ProRenderRequest, ProRenderedBuffer, ProRenderedPreview, PsdExportResult, RenderError,
+    RenderRequest, RenderedPreview, RetouchLayerSource, RetouchRenderRequest, RgbHistogram,
+    TextCoverageMask, VectorContentSpec, VectorPlacement,
 };
 
 pub struct RenderFlows<'a> {
@@ -26,7 +26,7 @@ impl<'a> RenderFlows<'a> {
 
     pub fn render_preview(&self, request: &RenderRequest) -> Result<RenderedPreview, RenderError> {
         request.validate()?;
-        let canvas = self.evaluate_scene(request)?;
+        let canvas = self.evaluate_scene(request, false)?;
         let rgba8 = canvas.to_rgba8();
         let bytes = self.renderer.encode_image(
             canvas.width(),
@@ -58,7 +58,7 @@ impl<'a> RenderFlows<'a> {
             ));
         }
 
-        let canvas = self.evaluate_scene(request)?;
+        let canvas = self.evaluate_scene(request, true)?;
         let rgba8 = canvas.to_rgba8();
         let bytes = self
             .renderer
@@ -82,7 +82,7 @@ impl<'a> RenderFlows<'a> {
         request: &ProRenderRequest,
     ) -> Result<ProRenderedPreview, RenderError> {
         request.validate()?;
-        let canvas = self.evaluate_pro_scene(request)?;
+        let canvas = self.evaluate_pro_scene(request, false)?;
         let histogram = compute_rgb_histogram(&canvas);
         let rgba8 = canvas.to_rgba8();
         let bytes = self.renderer.encode_image(
@@ -120,7 +120,7 @@ impl<'a> RenderFlows<'a> {
             ));
         }
 
-        let canvas = self.evaluate_pro_scene(request)?;
+        let canvas = self.evaluate_pro_scene(request, true)?;
         let histogram = compute_rgb_histogram(&canvas);
         let rgba8 = canvas.to_rgba8();
         let bytes = self
@@ -147,7 +147,7 @@ impl<'a> RenderFlows<'a> {
         request: &ProRenderRequest,
     ) -> Result<RgbHistogram, RenderError> {
         request.validate()?;
-        let canvas = self.evaluate_pro_scene(request)?;
+        let canvas = self.evaluate_pro_scene(request, false)?;
         Ok(compute_rgb_histogram(&canvas))
     }
 
@@ -304,7 +304,7 @@ impl<'a> RenderFlows<'a> {
             ));
         }
 
-        let canvas = self.evaluate_retouch_scene(request)?;
+        let canvas = self.evaluate_retouch_scene_for_export(request)?;
         let histogram = compute_rgb_histogram(&canvas);
         let rgba8 = canvas.to_rgba8();
         let bytes = self
@@ -351,7 +351,8 @@ impl<'a> RenderFlows<'a> {
         }
 
         // Hidden layers keep their pixels so visibility toggles stay intact in Photoshop.
-        let rasters = self.load_raster_layers(request, None, true)?;
+        // Visible image layers with missing source files must fail instead of baking placeholders.
+        let rasters = self.load_raster_layers(request, None, true, true, layer_names)?;
         let texts = self.lay_out_text_layers(request, true)?;
         let document = build_retouch_psd_document_from_sources(
             request,
@@ -508,14 +509,23 @@ impl<'a> RenderFlows<'a> {
         })
     }
 
-    fn evaluate_scene(&self, request: &RenderRequest) -> Result<LinearCanvas, RenderError> {
+    fn evaluate_scene(
+        &self,
+        request: &RenderRequest,
+        require_existing_visible_sources: bool,
+    ) -> Result<LinearCanvas, RenderError> {
         let mut decoded_layers: Vec<Option<DecodedLayerImage>> =
             Vec::with_capacity(request.layers.len());
+        let mut missing_sources: Vec<(&str, &str)> = Vec::new();
         for layer in &request.layers {
             let decoded = if layer.visible && layer.opacity > 0.0 {
                 match layer.source_path.as_deref() {
                     Some(path) if !path.trim().is_empty() => {
-                        self.renderer.load_layer_image(path)?
+                        let loaded = self.renderer.load_layer_image(path)?;
+                        if require_existing_visible_sources && loaded.is_none() {
+                            missing_sources.push((layer.id.as_str(), path));
+                        }
+                        loaded
                     }
                     _ => None,
                 }
@@ -524,18 +534,32 @@ impl<'a> RenderFlows<'a> {
             };
             decoded_layers.push(decoded);
         }
+        if !missing_sources.is_empty() {
+            return Err(RenderError::Backend(format_missing_layer_images_error(
+                &missing_sources,
+            )));
+        }
 
         composite_scene(request, &decoded_layers)
     }
 
-    fn evaluate_pro_scene(&self, request: &ProRenderRequest) -> Result<LinearCanvas, RenderError> {
+    fn evaluate_pro_scene(
+        &self,
+        request: &ProRenderRequest,
+        require_existing_visible_sources: bool,
+    ) -> Result<LinearCanvas, RenderError> {
         let mut decoded_layers: Vec<Option<DecodedLayerImage>> =
             Vec::with_capacity(request.layers.len());
+        let mut missing_sources: Vec<(&str, &str)> = Vec::new();
         for layer in &request.layers {
             let decoded = if layer.visible && layer.opacity > 0.0 {
                 match layer.source_path.as_deref() {
                     Some(path) if !path.trim().is_empty() => {
-                        self.renderer.load_layer_image(path)?
+                        let loaded = self.renderer.load_layer_image(path)?;
+                        if require_existing_visible_sources && loaded.is_none() {
+                            missing_sources.push((layer.id.as_str(), path));
+                        }
+                        loaded
                     }
                     _ => None,
                 }
@@ -543,6 +567,11 @@ impl<'a> RenderFlows<'a> {
                 None
             };
             decoded_layers.push(decoded);
+        }
+        if !missing_sources.is_empty() {
+            return Err(RenderError::Backend(format_missing_layer_images_error(
+                &missing_sources,
+            )));
         }
 
         composite_pro_scene(request, &decoded_layers)
@@ -555,36 +584,69 @@ impl<'a> RenderFlows<'a> {
         self.evaluate_retouch_scene_with_cap(request, None)
     }
 
+    fn evaluate_retouch_scene_for_export(
+        &self,
+        request: &RetouchRenderRequest,
+    ) -> Result<LinearCanvas, RenderError> {
+        let rasters = self.load_raster_layers(request, None, false, true, None)?;
+        let texts = self.lay_out_text_layers(request, false)?;
+        composite_retouch_layers(request, &layer_sources(&rasters, &texts)?)
+    }
+
     fn evaluate_retouch_scene_with_cap(
         &self,
         request: &RetouchRenderRequest,
         max_layer_edge: Option<u32>,
     ) -> Result<LinearCanvas, RenderError> {
-        let rasters = self.load_raster_layers(request, max_layer_edge, false)?;
+        let rasters = self.load_raster_layers(request, max_layer_edge, false, false, None)?;
         let texts = self.lay_out_text_layers(request, false)?;
         composite_retouch_layers(request, &layer_sources(&rasters, &texts)?)
     }
 
     /// Decodes the raster source of each layer (skipping hidden layers unless `include_hidden`).
+    /// When `require_existing_visible_sources` is `true` (export), any visible raster layer
+    /// referencing a missing source file fails loudly instead of falling back to a placeholder card.
     fn load_raster_layers(
         &self,
         request: &RetouchRenderRequest,
         max_layer_edge: Option<u32>,
         include_hidden: bool,
+        require_existing_visible_sources: bool,
+        layer_names: Option<&[String]>,
     ) -> Result<Vec<Option<DecodedLayerImage>>, RenderError> {
-        request
-            .layers
-            .iter()
-            .map(|layer| {
-                let shown = layer.base.visible && layer.base.opacity > 0.0;
-                match layer.base.source_path.as_deref() {
-                    Some(path) if (shown || include_hidden) && !path.trim().is_empty() => {
-                        self.renderer.load_layer_image_bounded(path, max_layer_edge)
+        let mut decoded = Vec::with_capacity(request.layers.len());
+        let mut missing_sources: Vec<(&str, &str)> = Vec::new();
+        for (idx, layer) in request.layers.iter().enumerate() {
+            let shown = layer.base.visible && layer.base.opacity > 0.0;
+            let is_raster_source = !layer.is_adjustment && layer.vector.is_none();
+            let loaded = match layer.base.source_path.as_deref() {
+                Some(path)
+                    if is_raster_source && (shown || include_hidden) && !path.trim().is_empty() =>
+                {
+                    let img = self
+                        .renderer
+                        .load_layer_image_bounded(path, max_layer_edge)?;
+                    if require_existing_visible_sources && shown && img.is_none() {
+                        let label = layer_names
+                            .and_then(|names| names.get(idx))
+                            .map(String::as_str)
+                            .map(str::trim)
+                            .filter(|name| !name.is_empty())
+                            .unwrap_or_else(|| layer.display_name());
+                        missing_sources.push((label, path));
                     }
-                    _ => Ok(None),
+                    img
                 }
-            })
-            .collect()
+                _ => None,
+            };
+            decoded.push(loaded);
+        }
+        if !missing_sources.is_empty() {
+            return Err(RenderError::Backend(format_missing_layer_images_error(
+                &missing_sources,
+            )));
+        }
+        Ok(decoded)
     }
 
     /// Lays out the glyphs of each text layer at its transformed position on the canvas.

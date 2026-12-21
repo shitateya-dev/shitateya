@@ -17,6 +17,8 @@ pub struct VideoLayerPlan {
     pub track_id: String,
     pub track_order: usize,
     pub clip_id: String,
+    #[serde(default)]
+    pub clip_name: String,
     pub source_path: String,
     pub is_still_image: bool,
     pub start_ms: u32,
@@ -55,6 +57,8 @@ impl VideoLayerPlan {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AudioClipPlan {
     pub clip_id: String,
+    #[serde(default)]
+    pub clip_name: String,
     pub source_path: String,
     pub start_ms: u32,
     pub duration_ms: u32,
@@ -124,6 +128,50 @@ impl AudioTrackPlan {
     pub fn effective_gain_db(&self) -> f64 {
         self.volume_db + self.gain_db
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReferencedMediaAsset<'a> {
+    pub clip_id: &'a str,
+    pub clip_name: &'a str,
+    pub source_path: &'a str,
+}
+
+impl<'a> ReferencedMediaAsset<'a> {
+    pub fn display_label(&self) -> String {
+        let name = if !self.clip_name.trim().is_empty() {
+            self.clip_name.trim()
+        } else {
+            self.clip_id.trim()
+        };
+        if name.is_empty() {
+            self.source_path.to_string()
+        } else {
+            format!("「{name}」({})", self.source_path)
+        }
+    }
+}
+
+pub fn format_missing_media_error(missing: &[ReferencedMediaAsset<'_>]) -> String {
+    let items: Vec<String> = missing
+        .iter()
+        .map(ReferencedMediaAsset::display_label)
+        .collect();
+    format!(
+        "見つからない素材ファイルがあるため動画を書き出せません（動画ファイルは作成されていません）: {}。素材の場所を確認するか、欠損素材をつなぎ直してから再度書き出してください。",
+        items.join("、")
+    )
+}
+
+pub fn format_unreadable_media_error(unreadable: &[(&ReferencedMediaAsset<'_>, String)]) -> String {
+    let items: Vec<String> = unreadable
+        .iter()
+        .map(|(asset, reason)| format!("{}（{}）", asset.display_label(), reason))
+        .collect();
+    format!(
+        "素材ファイルを読み込めないため動画を書き出せません（動画ファイルは作成されていません）: {}。ファイルの読み取り権限や状態を確認してから再度書き出してください。",
+        items.join("、")
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -404,6 +452,37 @@ impl TimelineRenderPlan {
         }
         paths
     }
+
+    /// 書き出しに実際に使われる素材ファイル一覧を、クリップ名・場所付きで重複なく返す。
+    pub fn referenced_media_assets<'a>(&'a self) -> Vec<ReferencedMediaAsset<'a>> {
+        let mut assets: Vec<ReferencedMediaAsset<'a>> = Vec::new();
+        let mut push_unique = |clip_id: &'a str, clip_name: &'a str, source_path: &'a str| {
+            if let Some(existing) = assets.iter_mut().find(|a| a.source_path == source_path) {
+                if existing.clip_name.trim().is_empty() && !clip_name.trim().is_empty() {
+                    existing.clip_name = clip_name;
+                }
+            } else {
+                assets.push(ReferencedMediaAsset {
+                    clip_id,
+                    clip_name,
+                    source_path,
+                });
+            }
+        };
+
+        for layer in &self.video_layers {
+            push_unique(&layer.clip_id, &layer.clip_name, &layer.source_path);
+        }
+        for track in &self.audio_tracks {
+            for clip in &track.clips {
+                push_unique(&clip.clip_id, &clip.clip_name, &clip.source_path);
+            }
+        }
+        for input in &self.inputs {
+            push_unique("", "", &input.source_path);
+        }
+        assets
+    }
 }
 
 pub(crate) fn collect_video_layers(
@@ -455,6 +534,7 @@ pub(crate) fn collect_video_layers(
                 track_id: track.id.clone(),
                 track_order,
                 clip_id: clip.id.clone(),
+                clip_name: clip.name.clone(),
                 source_path: clip.source_path.clone(),
                 is_still_image: is_still_image_path(&clip.source_path),
                 start_ms: clip.start_ms,
@@ -501,6 +581,7 @@ pub(crate) fn collect_audio_tracks(
                 let clip_gain_db = clip.effective_audio_gain_db();
                 AudioClipPlan {
                     clip_id: clip.id.clone(),
+                    clip_name: clip.name.clone(),
                     source_path: clip.source_path.clone(),
                     start_ms: clip.start_ms,
                     duration_ms: clip.duration_ms,
@@ -582,6 +663,7 @@ pub(crate) fn collect_audio_tracks(
                     let clip_gain_db = clip.effective_audio_gain_db();
                     AudioClipPlan {
                         clip_id: clip.id.clone(),
+                        clip_name: clip.name.clone(),
                         source_path: clip.source_path.clone(),
                         start_ms: clip.start_ms,
                         duration_ms: clip.duration_ms,
@@ -642,6 +724,7 @@ pub(crate) fn collect_audio_tracks(
             let combined_gain_db = clip.effective_audio_gain_db() + edit.audio_gain_db;
             split_clips.push(AudioClipPlan {
                 clip_id: format!("{}_split_audio", clip.id),
+                clip_name: clip.name.clone(),
                 source_path: source_path.to_string(),
                 start_ms: window.start_ms,
                 duration_ms: window.duration_ms,
