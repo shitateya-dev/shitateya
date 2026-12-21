@@ -19,6 +19,8 @@ import {
   commands,
   type ExportImageInput,
   type ExportImageResultDto,
+  type ExportPsdInput,
+  type ExportPsdResultDto,
   type ExportSubtitlesSrtInput_Deserialize,
   type ExportVideoInput,
   type ExportVideoResultDto,
@@ -828,6 +830,20 @@ export function createBrowserStudioClient(options?: {
       };
     },
 
+    async exportPsd(input: ExportPsdInput): Promise<ExportPsdResultDto> {
+      const record = requireRecord(input.projectId);
+      const width = record.snapshot.crop?.width ?? record.snapshot.canvas.width;
+      const height = record.snapshot.crop?.height ?? record.snapshot.canvas.height;
+      const layerCount = record.snapshot.layers.length;
+      return {
+        outputPath: input.outputPath,
+        width,
+        height,
+        layerCount,
+        byteSize: Math.round(width * height * 4 * (layerCount + 1)),
+      };
+    },
+
     async getTimeline(projectId: string): Promise<TimelineSnapshotDto_Serialize> {
       return deepClone(requireRecord(projectId).timeline);
     },
@@ -1441,6 +1457,7 @@ export function createTauriStudioClient(): ExtendedStudioClient {
     undoProject: (projectId) => commands.undoProject(projectId),
     redoProject: (projectId) => commands.redoProject(projectId),
     exportImage: (input) => commands.exportImage(input),
+    exportPsd: (input) => commands.exportPsd(input),
     getTimeline: (projectId) => commands.getTimeline(projectId),
     addTimelineTrack: (input) => commands.addTimelineTrack(input),
     setTrackState: (input) => commands.setTrackState(input),

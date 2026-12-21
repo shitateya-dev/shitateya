@@ -2,8 +2,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { createBrowserStudioClient } from "../app/studioClient";
-import { ZERO_COLOR_ADJUSTMENT } from "../app/studioTypes";
-import type { StudioStateController } from "../app/useStudioState";
+import { ensurePsdExtension, type StudioClient, ZERO_COLOR_ADJUSTMENT } from "../app/studioTypes";
+import { executePhotoPsdExport, type StudioStateController } from "../app/useStudioState";
 import {
   COLOR_GRADE_PRESETS,
   detectActiveColorPreset,
@@ -26,6 +26,7 @@ import {
   MAX_VIEWPORT_ZOOM,
   MIN_VIEWPORT_ZOOM,
 } from "../features/photo/viewportNavigation";
+import { ExportModal, executePhotoExportAction } from "../features/topbar/ExportModal";
 import type { ProjectSnapshotDto_Serialize } from "../generated/bindings";
 
 function buildMockStudioController(
@@ -430,5 +431,144 @@ describe("Photo ワークスペース プロ向けインタラクティブ GUI �
     expect(splitHtml).toContain('aria-label="前後比較スプリット位置"');
     expect(splitHtml).toContain("800%");
     expect(splitHtml).toContain("10%");
+  });
+
+  it("シナリオ 5: ExportModal で PSD (レイヤー保持) 選択・Tauri 保存ダイアログ／Browser 両モード書き出し (Issue #2)", async () => {
+    const browserClient = createBrowserStudioClient();
+    const project = await browserClient.createProject({
+      name: "Autumn_Poster",
+      canvas: { width: 1200, height: 800, fps: 30, backgroundHex: "#141518" },
+    });
+    await browserClient.addLayer({
+      projectId: project.id,
+      name: "背景写真",
+      kind: "image",
+      sourcePath: "/samples/autumn_bg.png",
+    });
+    await browserClient.addLayer({
+      projectId: project.id,
+      name: "乗算シャドウ",
+      kind: "image",
+      sourcePath: "/samples/shadow.png",
+    });
+    const withCrop = await browserClient.applyCrop({
+      projectId: project.id,
+      crop: { x: 100, y: 50, width: 1000, height: 700, rotationDeg: 0 },
+    });
+
+    // 1. ExportModal に PNG / JPEG / WEBP と並び「PSD (レイヤー保持)」が表示され、レイヤー数と注意文が出る
+    const modalHtml = renderToStaticMarkup(
+      createElement(ExportModal, {
+        studio: buildMockStudioController(withCrop, { exportModalOpen: true }),
+        initialPhotoFormat: "psd",
+      }),
+    );
+    expect(modalHtml).toContain('data-export-format="png"');
+    expect(modalHtml).toContain('data-export-format="jpeg"');
+    expect(modalHtml).toContain('data-export-format="webp"');
+    expect(modalHtml).toContain('data-export-format="psd"');
+    expect(modalHtml).toContain("PSD (レイヤー保持)");
+    expect(modalHtml).toContain("2 レイヤー");
+    expect(modalHtml).toContain("PSD を書き出す");
+    expect(modalHtml).toContain("1000 × 700 px");
+
+    // 2. 拡張子正規化
+    expect(ensurePsdExtension("Autumn_Poster")).toBe("Autumn_Poster.psd");
+    expect(ensurePsdExtension("Autumn_Poster.png")).toBe("Autumn_Poster.psd");
+    expect(ensurePsdExtension("/exports/final.psd")).toBe("/exports/final.psd");
+
+    // 3. Browser モードでの PSD 書き出し (ExportModal アクション経由)
+    let browserExportedPath = "";
+    let browserLayerCount = 0;
+    const browserActionOk = await executePhotoExportAction(
+      {
+        exportPhotoImage: async () => null,
+        exportPhotoPsd: async (outputName) => {
+          const res = await executePhotoPsdExport(browserClient, withCrop.id, outputName);
+          if (res) {
+            browserExportedPath = res.outputPath;
+            browserLayerCount = res.layerCount;
+          }
+          return res;
+        },
+      },
+      "psd",
+      "Autumn_Poster",
+    );
+    expect(browserActionOk).toBe(true);
+    expect(browserExportedPath).toBe("Autumn_Poster.psd");
+    expect(browserLayerCount).toBe(2);
+
+    // 4. Tauri モードでの .psd 保存ダイアログ指定とキャンセル処理
+    const dialogCalls: {
+      title: string;
+      filters?: { name: string; extensions: string[] }[];
+      defaultName?: string;
+      save?: boolean;
+    }[] = [];
+    const exportedPayloads: { projectId: string; outputPath: string }[] = [];
+
+    const mockTauriClient: StudioClient = {
+      ...browserClient,
+      mode: "tauri",
+      async pickFilePath(options) {
+        dialogCalls.push(options);
+        return "/Users/creator/Desktop/Autumn_Poster_final";
+      },
+      async exportPsd(input) {
+        exportedPayloads.push(input);
+        return browserClient.exportPsd(input);
+      },
+    };
+
+    const tauriResult = await executePhotoPsdExport(mockTauriClient, withCrop.id, "Autumn_Poster");
+    expect(dialogCalls).toHaveLength(1);
+    expect(dialogCalls[0].save).toBe(true);
+    expect(dialogCalls[0].defaultName).toBe("Autumn_Poster.psd");
+    expect(dialogCalls[0].filters).toEqual([{ name: "Photoshop Document", extensions: ["psd"] }]);
+    expect(exportedPayloads).toEqual([
+      {
+        projectId: withCrop.id,
+        outputPath: "/Users/creator/Desktop/Autumn_Poster_final.psd",
+      },
+    ]);
+    expect(tauriResult?.width).toBe(1000);
+    expect(tauriResult?.height).toBe(700);
+    expect(tauriResult?.layerCount).toBe(2);
+
+    // 保存ダイアログでキャンセル時は exportPsd を呼ばず false を返す
+    const cancelledTauriClient: StudioClient = {
+      ...mockTauriClient,
+      async pickFilePath() {
+        return null;
+      },
+    };
+    const cancelledOk = await executePhotoExportAction(
+      {
+        exportPhotoImage: async () => null,
+        exportPhotoPsd: (outputName) =>
+          executePhotoPsdExport(cancelledTauriClient, withCrop.id, outputName),
+      },
+      "psd",
+      "Autumn_Poster",
+    );
+    expect(cancelledOk).toBe(false);
+    expect(exportedPayloads).toHaveLength(1);
+
+    // 5. 既存の PNG 書き出し経路が壊れていないこと
+    const pngOk = await executePhotoExportAction(
+      {
+        exportPhotoImage: (format, outputName) =>
+          browserClient.exportImage({
+            projectId: withCrop.id,
+            outputPath: `${outputName}.${format}`,
+            format,
+          }),
+        exportPhotoPsd: async () => null,
+      },
+      "png",
+      "Autumn_Poster",
+    );
+    expect(pngOk).toBe(true);
   });
 });

@@ -21,9 +21,12 @@ import type {
   EffectKindDto,
   ExportImageInput,
   ExportImageResultDto,
+  ExportPsdInput,
+  ExportPsdResultDto,
   ExportSubtitlesSrtInput_Deserialize,
   ExportVideoInput,
   ExportVideoResultDto,
+  ImageExportFormatDto,
   ImportPsdInput,
   ImportSubtitlesSrtInput,
   KeyframePropertyDto,
@@ -64,6 +67,8 @@ import type {
 } from "../generated/bindings";
 
 export type PhotoToolId = "select" | "move" | "crop" | "zoom" | "hand" | "text" | "eyedropper";
+
+export type PhotoExportFormatOption = ImageExportFormatDto | "psd";
 
 export type TimelineToolId = "select" | "blade";
 
@@ -361,6 +366,7 @@ export interface StudioClient {
   undoProject(projectId: string): Promise<ProjectSnapshotDto_Serialize>;
   redoProject(projectId: string): Promise<ProjectSnapshotDto_Serialize>;
   exportImage(input: ExportImageInput): Promise<ExportImageResultDto>;
+  exportPsd(input: ExportPsdInput): Promise<ExportPsdResultDto>;
   getTimeline(projectId: string): Promise<TimelineSnapshotDto_Serialize>;
   addTimelineTrack(input: AddTrackInput): Promise<TimelineSnapshotDto_Serialize>;
   setTrackState(input: SetTrackStateInput_Deserialize): Promise<TimelineSnapshotDto_Serialize>;
@@ -465,6 +471,13 @@ export function ensureShtExtension(rawPath: string): string {
   if (!trimmed) return "Untitled.sht";
   if (trimmed.toLowerCase().endsWith(".sht")) return trimmed;
   return `${trimmed.replace(/\.shitateya(\.json)?$/i, "").replace(/\.json$/i, "")}.sht`;
+}
+
+export function ensurePsdExtension(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return "shitateya_export.psd";
+  if (trimmed.toLowerCase().endsWith(".psd")) return trimmed;
+  return `${trimmed.replace(/\.(png|jpe?g|webp)$/i, "")}.psd`;
 }
 
 export function inferAspectPresetFromCanvas(width: number, height: number): ProjectAspectPresetId {

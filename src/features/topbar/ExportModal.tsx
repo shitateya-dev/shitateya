@@ -1,19 +1,37 @@
-import { Download, Film, Image as ImageIcon, X } from "lucide-react";
+import { Download, Film, Image as ImageIcon, Layers, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { PROJECT_ASPECT_PRESETS, type ProjectAspectPresetId } from "../../app/studioTypes";
+import {
+  type PhotoExportFormatOption,
+  PROJECT_ASPECT_PRESETS,
+  type ProjectAspectPresetId,
+} from "../../app/studioTypes";
 import { audioMixPresetLabel } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { AudioMixPresetDto, ImageExportFormatDto } from "../../generated/bindings";
 
 export interface ExportModalProps {
   studio: StudioStateController;
+  initialPhotoFormat?: PhotoExportFormatOption;
 }
 
-export function ExportModal({ studio }: ExportModalProps) {
+export async function executePhotoExportAction(
+  studio: Pick<StudioStateController, "exportPhotoImage" | "exportPhotoPsd">,
+  format: PhotoExportFormatOption,
+  safeName: string,
+): Promise<boolean> {
+  if (format === "psd") {
+    const exported = await studio.exportPhotoPsd?.(safeName);
+    return Boolean(exported);
+  }
+  const exported = await studio.exportPhotoImage(format, safeName);
+  return Boolean(exported);
+}
+
+export function ExportModal({ studio, initialPhotoFormat = "png" }: ExportModalProps) {
   const [target, setTarget] = useState<"photo" | "video">(
     studio.workspace === "timeline" ? "video" : "photo",
   );
-  const [imageFormat, setImageFormat] = useState<ImageExportFormatDto>("png");
+  const [photoFormat, setPhotoFormat] = useState<PhotoExportFormatOption>(initialPhotoFormat);
   const [videoPresetId, setVideoPresetId] = useState<ProjectAspectPresetId>(studio.monitorAspectId);
   const [videoFps, setVideoFps] = useState<number>(studio.timeline?.fps ?? 30);
   const [mixPreset, setMixPreset] = useState<AudioMixPresetDto>(
@@ -48,7 +66,8 @@ export function ExportModal({ studio }: ExportModalProps) {
     try {
       const safeName = fileName.trim() || studio.project?.name || "shitateya_export";
       if (target === "photo") {
-        await studio.exportPhotoImage(imageFormat, safeName);
+        const succeeded = await executePhotoExportAction(studio, photoFormat, safeName);
+        if (!succeeded) return;
       } else {
         await studio.exportTimelineVideo({
           outputName:
@@ -140,16 +159,17 @@ export function ExportModal({ studio }: ExportModalProps) {
                   {studio.project.crop?.height ?? studio.project.canvas.height} px
                 </span>
               </div>
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <span className="text-[11px] text-[var(--text-secondary)]">画像フォーマット</span>
                 <div className="grid grid-cols-3 gap-1">
                   {(["png", "jpeg", "webp"] as ImageExportFormatDto[]).map((fmt) => (
                     <button
                       key={fmt}
                       type="button"
-                      onClick={() => setImageFormat(fmt)}
+                      data-export-format={fmt}
+                      onClick={() => setPhotoFormat(fmt)}
                       className={`rounded-[3px] border py-1 text-[11px] font-medium uppercase ${
-                        imageFormat === fmt
+                        photoFormat === fmt
                           ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                           : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                       }`}
@@ -158,6 +178,30 @@ export function ExportModal({ studio }: ExportModalProps) {
                     </button>
                   ))}
                 </div>
+                <button
+                  type="button"
+                  data-export-format="psd"
+                  onClick={() => setPhotoFormat("psd")}
+                  className={`flex w-full items-center justify-between rounded-[3px] border px-2.5 py-1.5 text-[11px] font-medium ${
+                    photoFormat === "psd"
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                  }`}
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Layers className="h-3.5 w-3.5" />
+                    PSD (レイヤー保持)
+                  </span>
+                  <span className="tabular-nums text-[10px] opacity-80">
+                    {studio.project.layers.length} レイヤー
+                  </span>
+                </button>
+                {photoFormat === "psd" && (
+                  <p className="text-[10px] leading-relaxed text-[var(--text-secondary)]">
+                    非表示レイヤー・不透明度・描画モード・統合プレビューを Photoshop 互換の .psd
+                    として保持します。
+                  </p>
+                )}
               </div>
             </div>
           ) : (
@@ -249,7 +293,13 @@ export function ExportModal({ studio }: ExportModalProps) {
             onClick={() => void handleRunExport()}
             className="rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[#111318] hover:brightness-110 disabled:opacity-50"
           >
-            {busy ? "書き出し中..." : target === "photo" ? "静止画を書き出す" : "MP4 を書き出す"}
+            {busy
+              ? "書き出し中..."
+              : target === "photo"
+                ? photoFormat === "psd"
+                  ? "PSD を書き出す"
+                  : "静止画を書き出す"
+                : "MP4 を書き出す"}
           </button>
         </div>
       </div>
