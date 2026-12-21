@@ -135,6 +135,7 @@ pub fn summarize_step_result(
         if let Some(layers) = obj.get("layer_count").and_then(Value::as_u64).or_else(|| {
             obj.get("layers")
                 .or_else(|| obj.get("document").and_then(|d| d.get("layers")))
+                .or_else(|| obj.get("project").and_then(|p| p.get("layers")))
                 .and_then(Value::as_array)
                 .map(|arr| arr.len() as u64)
         }) {

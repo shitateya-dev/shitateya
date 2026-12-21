@@ -7,11 +7,12 @@ use crate::features::agent_bridge::application::ports::{
 };
 use crate::features::agent_bridge::domain::{
     build_editing_recipes, build_initialize_response, build_tool_call_error,
-    build_tool_call_success, build_tools_list_response, default_mcp_tools, format_batch_step_entry,
-    format_missing_id_hint, jsonrpc_error, jsonrpc_result, parse_mcp_message, run_preflight,
-    suggest_candidates, validate_batch_plan, AgentBridgeError, AgentBridgeStatus, AgentSyncEvent,
-    BatchOperationPlan, BatchResponseMode, EditingRecipeCategory, FileFingerprint, McpRequestKind,
-    McpToolDescriptor, PreflightProject, PreflightReport,
+    build_tool_call_error_with_structured, build_tool_call_success, build_tools_list_response,
+    default_mcp_tools, format_batch_step_entry, format_missing_id_hint, jsonrpc_error,
+    jsonrpc_result, parse_mcp_message, run_preflight, suggest_candidates, validate_batch_plan,
+    AgentBridgeError, AgentBridgeStatus, AgentSyncEvent, BatchOperationPlan, BatchResponseMode,
+    EditingRecipeCategory, FileFingerprint, McpRequestKind, McpToolDescriptor, PreflightProject,
+    PreflightReport,
 };
 
 pub struct AgentBridgeFlows<'a> {
@@ -114,11 +115,33 @@ impl<'a> McpDispatchFlow<'a> {
                 }
                 let outcome = match name.as_str() {
                     "get_editing_recipes" => self.execute_get_editing_recipes(&arguments),
-                    "batch_edit" => self.execute_batch_edit(&arguments),
+                    "batch_edit" => self
+                        .executor
+                        .execute_batch_edit(&arguments)
+                        .unwrap_or_else(|| self.execute_batch_edit(&arguments)),
                     _ => self.executor.execute_tool(&name, &arguments),
                 };
                 match outcome {
                     Ok(payload) => Some(build_tool_call_success(id, &payload)),
+                    Err(
+                        ref err @ AgentBridgeError::BatchRolledBack {
+                            failed_step_index,
+                            ref failed_tool,
+                            rolled_back_steps,
+                            ref error,
+                        },
+                    ) => Some(build_tool_call_error_with_structured(
+                        id,
+                        &err.to_string(),
+                        &json!({
+                            "committed": false,
+                            "rolled_back": true,
+                            "failed_step_index": failed_step_index,
+                            "failed_tool": failed_tool,
+                            "rolled_back_steps": rolled_back_steps,
+                            "error": error,
+                        }),
+                    )),
                     Err(err) => Some(build_tool_call_error(id, &err.to_string())),
                 }
             }

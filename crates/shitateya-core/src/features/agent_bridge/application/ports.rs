@@ -9,6 +9,16 @@ pub trait SyncEventBusPort: Send + Sync {
 
 pub trait McpToolExecutorPort: Send + Sync {
     fn execute_tool(&self, tool_name: &str, arguments: &Value) -> Result<Value, AgentBridgeError>;
+
+    /// Optional transactional batch execution hook.
+    ///
+    /// Executors backed by persisted projects override this to snapshot and roll
+    /// back project files and in-memory state atomically if any step fails.
+    /// Returns `None` by default so simple executors fall back to
+    /// `McpDispatchFlow`'s sequential runner.
+    fn execute_batch_edit(&self, _arguments: &Value) -> Option<Result<Value, AgentBridgeError>> {
+        None
+    }
 }
 
 pub trait FileMetadataReaderPort: Send + Sync {

@@ -65,6 +65,9 @@ impl From<CoreError> for AppError {
             CoreError::AgentBridge(e) => match e {
                 AgentBridgeError::InvalidRequest(msg) => Self::InvalidInput(msg),
                 AgentBridgeError::SyncFailure(msg) => Self::IoError(msg),
+                err @ AgentBridgeError::BatchRolledBack { .. } => {
+                    Self::InvalidInput(err.to_string())
+                }
             },
         }
     }

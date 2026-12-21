@@ -5,6 +5,7 @@
 //! `presets`, and `agent_bridge`.
 
 mod edit_history;
+mod preflight;
 mod preset_application;
 mod project_assets;
 

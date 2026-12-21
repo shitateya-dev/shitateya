@@ -190,3 +190,23 @@ pub fn build_tool_call_error(id: Value, message: &str) -> Value {
         }),
     )
 }
+
+pub fn build_tool_call_error_with_structured(
+    id: Value,
+    message: &str,
+    structured: &Value,
+) -> Value {
+    jsonrpc_result(
+        id,
+        json!({
+            "content": [
+                {
+                    "type": "text",
+                    "text": message
+                }
+            ],
+            "structuredContent": structured,
+            "isError": true
+        }),
+    )
+}
