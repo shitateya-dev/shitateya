@@ -7,7 +7,7 @@ import {
   Sparkles,
   Wand2,
 } from "lucide-react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { DEFAULT_AUDIO_SAMPLE_RATE_HZ, type FairlightAudioChain } from "./audioDspTypes";
 import { dbToMeterRatio, formatSignedDb } from "./audioEqMath";
 import {
@@ -52,7 +52,19 @@ const METER_MIN_LUFS = -48;
 const METER_MAX_LUFS = 0;
 const METER_SEGMENT_COUNT = 28;
 const METER_SEGMENT_INDICES = Array.from({ length: METER_SEGMENT_COUNT }, (_, idx) => idx);
-const METER_SCALE_TICKS = [-48, -36, -24, -18, -14, -9, -6, -1, 0] as const;
+export const LOUDNESS_METER_SCALE_TICKS = [-48, -36, -24, -14, -6, 0] as const;
+export const STOPPED_NORMALIZE_PROBE_INPUT_DB = -18;
+
+export interface LoudnessScaleTickPosition {
+  tick: number;
+  leftPct: number;
+  align: "left" | "center" | "right";
+}
+
+export interface ResolvedAutoNormalizeMeasurement {
+  measurement: LoudnessAnalysisResult;
+  usedProbeFallback: boolean;
+}
 
 function resolveSegmentColor(
   segmentIndex: number,
@@ -68,6 +80,49 @@ function resolveSegmentColor(
 function lufsToMeterRatio(lufs: number): number {
   if (!Number.isFinite(lufs) || lufs <= METER_MIN_LUFS) return 0;
   return dbToMeterRatio(lufs, METER_MIN_LUFS, METER_MAX_LUFS);
+}
+
+/**
+ * Computes collision-free horizontal positions for the loudness meter scale ticks
+ * (`-48, -36, -24, -14, -6, 0` LUFS) with edge-aligned endpoints so no two ticks
+ * ever overlap at 1280×720 or 1920×1080.
+ */
+export function computeLoudnessScaleTickPositions(): readonly LoudnessScaleTickPosition[] {
+  return LOUDNESS_METER_SCALE_TICKS.map((tick) => {
+    const leftPct = Number((lufsToMeterRatio(tick) * 100).toFixed(1));
+    const align: "left" | "center" | "right" =
+      tick === METER_MIN_LUFS ? "left" : tick === METER_MAX_LUFS ? "right" : "center";
+    return { tick, leftPct, align };
+  });
+}
+
+const METER_SCALE_TICK_POSITIONS = computeLoudnessScaleTickPositions();
+
+/**
+ * Resolves the measurement passed to `onAutoNormalize`. When live playback or an
+ * explicit buffer is active, uses it directly; when stopped/silent, synthesizes a
+ * deterministic reference probe through the active DSP chain so Auto Normalize
+ * remains actionable with clear feedback.
+ */
+export function resolveAutoNormalizeMeasurement(
+  effectiveAnalysis: LoudnessAnalysisResult,
+  chain: FairlightAudioChain,
+  sampleRate: number,
+  maxTruePeakDbtp: number,
+): ResolvedAutoNormalizeMeasurement {
+  if (!effectiveAnalysis.isSilent && Number.isFinite(effectiveAnalysis.integratedLufs)) {
+    return { measurement: effectiveAnalysis, usedProbeFallback: false };
+  }
+  const probe = synthesizeDeterministicProbeBuffer(
+    STOPPED_NORMALIZE_PROBE_INPUT_DB,
+    chain,
+    sampleRate,
+    0.8,
+  );
+  return {
+    measurement: analyzeLoudness(probe, sampleRate, maxTruePeakDbtp),
+    usedProbeFallback: true,
+  };
 }
 
 export function LoudnessMasteringPanel({
@@ -86,11 +141,19 @@ export function LoudnessMasteringPanel({
   analysisSamples = null,
   inputLevelDb,
   sampleRate = DEFAULT_AUDIO_SAMPLE_RATE_HZ,
-  targetLabel = "Master",
+  targetLabel = "マスター",
   compact = false,
   className = "",
 }: LoudnessMasteringPanelProps) {
+  const [usedProbeFallbackNotice, setUsedProbeFallbackNotice] = useState(false);
   const standard = useMemo(() => getLoudnessStandard(standardId), [standardId]);
+  const displayTargetLabel = useMemo(() => {
+    const trimmed = targetLabel.trim();
+    if (!trimmed || trimmed === "Master" || trimmed === "Master Audio Bus") {
+      return "マスター";
+    }
+    return trimmed.replace(/\s*\(Master Bus\)$/i, "");
+  }, [targetLabel]);
 
   const effectiveAnalysis: LoudnessAnalysisResult = useMemo(() => {
     if (liveAnalysis) {
@@ -165,6 +228,17 @@ export function LoudnessMasteringPanel({
 
   const isOriginalMode = abCompareMode === "original";
 
+  const handleClickAutoNormalize = () => {
+    const resolved = resolveAutoNormalizeMeasurement(
+      effectiveAnalysis,
+      chain,
+      sampleRate,
+      standard.maxTruePeakDbtp,
+    );
+    setUsedProbeFallbackNotice(resolved.usedProbeFallback);
+    onAutoNormalize(resolved.measurement);
+  };
+
   return (
     <section
       aria-label="Fairlight ラウドネス計器・マスタリング"
@@ -174,17 +248,17 @@ export function LoudnessMasteringPanel({
       data-ab-mode={abCompareMode}
       data-meter-active={isMeterActive ? "true" : "false"}
       data-clipping={effectiveAnalysis.isClipping ? "true" : "false"}
-      className={`overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#17191d] text-[var(--text-primary)] ${className}`}
+      className={`shrink-0 overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#17191d] text-[var(--text-primary)] ${className}`}
     >
       {/* Top Strip: Title + Delivery Standard Selector + Action Controls */}
       <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1">
         <div className="flex min-w-0 items-center gap-1.5">
           <Activity className="h-3 w-3 shrink-0 text-[#3fb97a]" />
           <span className="text-[10px] font-semibold tracking-[0.04em] text-[var(--text-primary)]">
-            LOUDNESS &amp; MASTERING
+            ラウドネス計器・マスタリング
           </span>
           <span className="hidden rounded-[2px] border border-[var(--border-subtle)] bg-[#121418] px-1.5 py-[1px] font-timecode text-[9px] text-[var(--text-muted)] sm:inline">
-            ITU-R BS.1770-4 · {targetLabel}
+            放送規格 BS.1770-4 · {displayTargetLabel}
           </span>
           {effectiveAnalysis.isClipping && (
             <span
@@ -333,18 +407,22 @@ export function LoudnessMasteringPanel({
             {/* Scale Labels */}
             <div
               aria-hidden="true"
+              data-testid="loudness-scale-ticks"
               className="relative mt-1 h-[10px] select-none font-timecode text-[8px] text-[var(--text-muted)]"
             >
-              {METER_SCALE_TICKS.map((tick) => {
-                const leftPct = lufsToMeterRatio(tick) * 100;
+              {METER_SCALE_TICK_POSITIONS.map(({ tick, leftPct, align }) => {
                 const isTargetTick = Math.abs(tick - standard.targetLufs) < 0.6;
+                const positionClass =
+                  align === "left" ? "left-0" : align === "right" ? "right-0" : "-translate-x-1/2";
                 return (
                   <span
                     key={tick}
-                    className={`absolute -translate-x-1/2 leading-none ${
+                    data-scale-tick={tick}
+                    data-scale-pct={leftPct}
+                    className={`absolute whitespace-nowrap leading-none ${positionClass} ${
                       isTargetTick ? "font-bold text-[var(--accent-focus)]" : ""
                     }`}
-                    style={{ left: `${Math.min(98, Math.max(2, leftPct)).toFixed(1)}%` }}
+                    style={align === "center" ? { left: `${leftPct}%` } : undefined}
                   >
                     {tick}
                   </span>
@@ -403,7 +481,7 @@ export function LoudnessMasteringPanel({
             </div>
 
             <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[#121418] px-1.5 py-1 text-center">
-              <div className="text-[8px] font-semibold text-[var(--text-muted)]">LRA</div>
+              <div className="text-[8px] font-semibold text-[var(--text-muted)]">音量幅 (LRA)</div>
               <div
                 data-testid="loudness-readout-lra"
                 className={`font-timecode text-[11px] font-bold ${
@@ -484,56 +562,69 @@ export function LoudnessMasteringPanel({
           </div>
 
           {/* A/B Compare + Auto Loudness Normalize Action Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[#121418] px-2 py-1.5">
-            <button
-              type="button"
-              data-testid="mastering-ab-compare-toggle"
-              aria-label="A/B 比較 (原音 / 適用後)"
-              aria-pressed={isOriginalMode}
-              onClick={onToggleAbCompare}
-              className={`flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-semibold transition-colors ${
-                isOriginalMode
-                  ? "border-[#d9a441] bg-[#d9a441] text-[#141518]"
-                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-              }`}
-            >
-              <ArrowLeftRight className="h-3 w-3 shrink-0" />
-              <span>
-                {isOriginalMode ? "A/B 比較: 原音 (B) 表示中" : "A/B 比較 (原音 / 適用後)"}
-              </span>
-            </button>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              {lastNormalizeDeltaDb !== null && (
-                <span
-                  data-testid="loudness-normalize-delta"
-                  className="flex items-center gap-1 rounded-[2px] border border-[#2a4a3b] bg-[#14231c] px-1.5 py-0.5 font-timecode text-[9.5px] font-semibold text-[#7ed9ac]"
-                >
-                  <Sliders className="h-2.5 w-2.5" />
-                  <span>
-                    {lastNormalizeDeltaDb >= 0 ? "+" : ""}
-                    {lastNormalizeDeltaDb.toFixed(1)} dB 適用
-                    {lastNormalizeCeilingLimited ? "（天井保護）" : ""}
-                  </span>
-                </span>
-              )}
-
+          <div className="flex flex-col gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[#121418] px-2 py-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
               <button
                 type="button"
-                data-testid="loudness-auto-normalize-btn"
-                disabled={!isMeterActive}
-                title={
-                  normalizePreview
-                    ? `目標 ${standard.targetLufs.toFixed(1)} LUFS へ ${formatSignedDb(normalizePreview.gainDb)} 自動補正${normalizePreview.ceilingLimited ? "（ピーク天井保護あり）" : ""}`
-                    : "音声再生またはレベル入力中に目標音圧へ自動正規化します"
-                }
-                onClick={() => onAutoNormalize(effectiveAnalysis)}
-                className="flex h-[24px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[#0d0f14] transition-all hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+                data-testid="mastering-ab-compare-toggle"
+                aria-label="A/B 比較 (原音 / 適用後)"
+                aria-pressed={isOriginalMode}
+                onClick={onToggleAbCompare}
+                className={`flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-semibold transition-colors ${
+                  isOriginalMode
+                    ? "border-[#d9a441] bg-[#d9a441] text-[#141518]"
+                    : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                }`}
               >
-                <Wand2 className="h-3 w-3 shrink-0" />
-                <span>目標音圧へ自動正規化</span>
+                <ArrowLeftRight className="h-3 w-3 shrink-0" />
+                <span>
+                  {isOriginalMode ? "A/B 比較: 原音 (B) 表示中" : "A/B 比較 (原音 / 適用後)"}
+                </span>
               </button>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {lastNormalizeDeltaDb !== null && (
+                  <span
+                    data-testid="loudness-normalize-delta"
+                    className="flex items-center gap-1 rounded-[2px] border border-[#2a4a3b] bg-[#14231c] px-1.5 py-0.5 font-timecode text-[9.5px] font-semibold text-[#7ed9ac]"
+                  >
+                    <Sliders className="h-2.5 w-2.5" />
+                    <span>
+                      {lastNormalizeDeltaDb >= 0 ? "+" : ""}
+                      {lastNormalizeDeltaDb.toFixed(1)} dB 適用
+                      {lastNormalizeCeilingLimited ? "（天井保護）" : ""}
+                    </span>
+                  </span>
+                )}
+
+                <button
+                  type="button"
+                  data-testid="loudness-auto-normalize-btn"
+                  data-probe-fallback={!isMeterActive ? "true" : "false"}
+                  title={
+                    normalizePreview
+                      ? `目標 ${standard.targetLufs.toFixed(1)} LUFS へ ${formatSignedDb(normalizePreview.gainDb)} 自動補正${normalizePreview.ceilingLimited ? "（ピーク天井保護あり）" : ""}`
+                      : `停止中のため基準テスト音で目標 ${standard.targetLufs.toFixed(1)} LUFS へ仮正規化します（実素材の精密調整は「試聴再生」または再生中に実行）`
+                  }
+                  onClick={handleClickAutoNormalize}
+                  className="flex h-[24px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[#0d0f14] transition-all hover:brightness-110"
+                >
+                  <Wand2 className="h-3 w-3 shrink-0" />
+                  <span>目標音圧へ自動正規化</span>
+                </button>
+              </div>
             </div>
+
+            {!isMeterActive && (
+              <p
+                data-testid="loudness-normalize-hint"
+                className="m-0 text-[9px] leading-snug text-[var(--text-muted)]"
+              >
+                {usedProbeFallbackNotice
+                  ? "停止中のため基準テスト音 (-18 dBFS) で仮正規化を適用しました。実素材の精密計測は「試聴再生」またはタイムライン再生中に実行してください。"
+                  : "停止中でも基準テスト音で仮正規化できます（実素材の精密計測は「試聴再生」または再生中に実行）"}
+              </p>
+            )}
           </div>
         </div>
       </div>

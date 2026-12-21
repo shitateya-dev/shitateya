@@ -563,8 +563,8 @@ function TrackStripCard({
       {/* Output Bus selector + DSP Bypass */}
       <div className="flex flex-col gap-1 border-b border-[var(--border-subtle)] px-1.5 py-1.5">
         <label className="flex flex-col gap-0.5">
-          <span className="text-[8px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
-            BUS OUT
+          <span className="text-[8px] font-semibold tracking-[0.04em] text-[var(--text-muted)]">
+            出力先
           </span>
           <select
             aria-label={`${track.name} 出力バス`}
@@ -1110,7 +1110,7 @@ function SidechainDuckingStrip({
       {/* Live Attenuation Meter Bar */}
       <div className="mt-auto border-t border-[var(--border-subtle)] bg-[#14161a] px-2 py-1.5">
         <div className="mb-1 flex items-center justify-between text-[8px] text-[var(--text-muted)]">
-          <span>GR METER</span>
+          <span>減衰メーター</span>
           <span className="font-timecode">
             {ducking.attackMs}/{ducking.releaseMs}ms
           </span>
@@ -1184,14 +1184,14 @@ export function FairlightMixerConsole({
       data-ducking-enabled={mixerState.ducking.enabled ? "true" : "false"}
       data-ducking-active={evaluation.ducking.active ? "true" : "false"}
       aria-label="Fairlight マルチトラック・ミキサーコンソール"
-      className="flex flex-col overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[#16181c] text-[var(--text-primary)]"
+      className="flex shrink-0 flex-col overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[#16181c] text-[var(--text-primary)]"
     >
       {/* Top Studio Console Header */}
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1.5">
         <div className="flex items-center gap-2">
           <SlidersVertical className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
-          <span className="text-[11px] font-bold tracking-[0.06em] text-[var(--text-primary)]">
-            FAIRLIGHT MIXER
+          <span className="text-[11px] font-bold tracking-[0.04em] text-[var(--text-primary)]">
+            ミキサーコンソール
           </span>
           <span
             data-testid="fairlight-mixer-transport-badge"
@@ -1285,8 +1285,8 @@ export function FairlightMixerConsole({
       <div className="flex items-stretch gap-3 overflow-x-auto p-2.5">
         {/* Section 1: Audio Track Channel Strips */}
         <div data-testid="fairlight-mixer-tracks-section" className="flex flex-col gap-1.5">
-          <div className="flex items-center justify-between px-0.5 text-[9px] font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
-            <span>AUDIO TRACKS</span>
+          <div className="flex items-center justify-between px-0.5 text-[9px] font-semibold tracking-[0.04em] text-[var(--text-muted)]">
+            <span>音声トラック</span>
             <span className="font-timecode">
               FX REV {formatMeterDb(evaluation.fxSends.reverbDb)} / DLY{" "}
               {formatMeterDb(evaluation.fxSends.delayDb)}
@@ -1382,8 +1382,8 @@ export function FairlightMixerConsole({
 
         {/* Section 2: Sub-Bus Strips (Dialogue / BGM / SFX) + Inline Sidechain Ducking Strip */}
         <div data-testid="fairlight-mixer-subbuses-section" className="flex flex-col gap-1.5">
-          <div className="px-0.5 text-[9px] font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
-            SUB BUSES (DIALOGUE / BGM / SFX) &amp; AUTO DUCKING
+          <div className="px-0.5 text-[9px] font-semibold tracking-[0.04em] text-[var(--text-muted)]">
+            サブバス（声・BGM・効果音）＆自動ダッキング
           </div>
           <div className="flex items-stretch gap-1.5">
             {MIXER_SUB_BUS_IDS.map((busId) => {
@@ -1454,8 +1454,8 @@ export function FairlightMixerConsole({
 
         {/* Section 3: Master Bus Strip */}
         <div data-testid="fairlight-mixer-master-section" className="flex flex-col gap-1.5">
-          <div className="px-0.5 text-[9px] font-semibold uppercase tracking-[0.08em] text-[#3fb97a]">
-            MASTER BUS
+          <div className="px-0.5 text-[9px] font-semibold tracking-[0.04em] text-[#3fb97a]">
+            マスターバス
           </div>
           <BusStripCard
             bus={mixerState.buses.master}
