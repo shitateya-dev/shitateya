@@ -3,6 +3,7 @@ mod export_finishing;
 mod ffmpeg_exporter;
 mod frame_rate_probe;
 mod frame_renderer;
+mod smooth_zoom_renderer;
 mod subtitle_renderer;
 
 use std::collections::HashMap;
