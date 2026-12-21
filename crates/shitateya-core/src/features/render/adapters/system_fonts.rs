@@ -28,13 +28,17 @@ impl TextRasterizerPort for SystemFontTextRasterizer {
     ) -> Result<TextCoverageMask, RenderError> {
         let catalog = FontCatalog::shared().map_err(map_catalog_error)?;
         let resolution = catalog
-            .resolve(&spec.font_family, Some(&spec.text))
+            .resolve(&spec.font_family, None)
             .map_err(map_catalog_error)?;
         let faces = catalog
             .load_ab_glyph_faces(resolution.face_ids())
             .map_err(map_catalog_error)?;
         let layout = layout_text(spec, placement, &faces);
         Ok(rasterize_glyphs(&layout, spec, placement, &faces))
+    }
+
+    fn font_environment_fingerprint(&self) -> u64 {
+        FontCatalog::shared_fingerprint()
     }
 }
 
@@ -236,20 +240,37 @@ fn flatten(control: &[Point], segments: &mut Vec<(Point, Point)>) {
     }
 }
 
+#[inline]
+fn lerp_point(a: Point, b: Point, t: f32) -> Point {
+    point(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+}
+
 fn bezier_point(control: &[Point], t: f32) -> Point {
-    let mut points = control.to_vec();
-    while points.len() > 1 {
-        points = points
-            .windows(2)
-            .map(|pair| {
-                point(
-                    pair[0].x + (pair[1].x - pair[0].x) * t,
-                    pair[0].y + (pair[1].y - pair[0].y) * t,
-                )
-            })
-            .collect();
+    match control {
+        [a, b, c] => {
+            let ab = lerp_point(*a, *b, t);
+            let bc = lerp_point(*b, *c, t);
+            lerp_point(ab, bc, t)
+        }
+        [a, b, c, d] => {
+            let ab = lerp_point(*a, *b, t);
+            let bc = lerp_point(*b, *c, t);
+            let cd = lerp_point(*c, *d, t);
+            let abc = lerp_point(ab, bc, t);
+            let bcd = lerp_point(bc, cd, t);
+            lerp_point(abc, bcd, t)
+        }
+        _ => {
+            let mut points = control.to_vec();
+            while points.len() > 1 {
+                points = points
+                    .windows(2)
+                    .map(|pair| lerp_point(pair[0], pair[1], t))
+                    .collect();
+            }
+            points[0]
+        }
     }
-    points[0]
 }
 
 /// Canvas pixel bounds `(x0, y0, x1, y1)` of the segments, clamped to the canvas.
@@ -279,19 +300,21 @@ fn segment_bounds(
 /// Splits a segment where it crosses `lo` / `hi` and pins outside parts onto those edges, which
 /// keeps the winding of off-region contours intact for the accumulation rasterizer.
 fn clip_segment_x(p0: Point, p1: Point, lo: f32, hi: f32, out: &mut Vec<(Point, Point)>) {
-    let mut cuts = vec![0.0_f32, 1.0];
+    let mut cuts = [0.0_f32, 1.0, 0.0, 0.0];
+    let mut len = 2_usize;
     let dx = p1.x - p0.x;
     if dx.abs() > f32::EPSILON {
         for edge in [lo, hi] {
             let t = (edge - p0.x) / dx;
             if t > 0.0 && t < 1.0 {
-                cuts.push(t);
+                cuts[len] = t;
+                len += 1;
             }
         }
     }
-    cuts.sort_by(f32::total_cmp);
+    cuts[..len].sort_by(f32::total_cmp);
     let at = |t: f32| point((p0.x + dx * t).clamp(lo, hi), p0.y + (p1.y - p0.y) * t);
-    for pair in cuts.windows(2) {
+    for pair in cuts[..len].windows(2) {
         out.push((at(pair[0]), at(pair[1])));
     }
 }

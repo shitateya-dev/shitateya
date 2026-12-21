@@ -6,11 +6,13 @@ use std::path::Path;
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat, ImageReader, RgbaImage};
 
+mod composite_cache;
 mod system_fonts;
 
 use crate::features::render::application::ports::{ImageRendererPort, LoadedPreviewLayer};
 
 use crate::features::render::domain::{DecodedLayerImage, ImageExportFormat, RenderError};
+pub use composite_cache::InMemoryCompositeFrameCache;
 pub use system_fonts::{resolve_photo_text_font, SystemFontTextRasterizer};
 
 /// Real raster I/O and encoding adapter backed by the `image` crate (PNG / JPEG / WebP / GIF / BMP / TIFF).

@@ -46,8 +46,8 @@ use crate::features::project::domain::{
     WorkspaceMode,
 };
 use crate::features::render::adapters::{
-    resolve_photo_text_font as resolve_photo_text_font_adapter, SystemFontTextRasterizer,
-    WalkingSkeletonRenderer,
+    resolve_photo_text_font as resolve_photo_text_font_adapter, InMemoryCompositeFrameCache,
+    SystemFontTextRasterizer, WalkingSkeletonRenderer,
 };
 use crate::features::render::application::flows::RenderFlows;
 use crate::features::render::domain::{
@@ -174,6 +174,7 @@ pub struct ShitateyaApp {
     id_gen: SequentialIdGenerator,
     renderer: WalkingSkeletonRenderer,
     text_rasterizer: SystemFontTextRasterizer,
+    composite_cache: InMemoryCompositeFrameCache,
     timeline_repo: InMemoryTimelineRepository,
     video_exporter: WalkingSkeletonVideoExporter,
     frame_renderer: RealTimelineFrameRenderer,
@@ -215,6 +216,7 @@ impl ShitateyaApp {
             id_gen: SequentialIdGenerator::default(),
             renderer: WalkingSkeletonRenderer,
             text_rasterizer: SystemFontTextRasterizer,
+            composite_cache: InMemoryCompositeFrameCache::default(),
             timeline_repo: InMemoryTimelineRepository::default(),
             video_exporter: WalkingSkeletonVideoExporter::with_audio_decoder(Arc::clone(
                 &audio_decoder,
@@ -241,6 +243,7 @@ impl ShitateyaApp {
 
     pub fn render_flows(&self) -> RenderFlows<'_> {
         RenderFlows::new(&self.renderer, &self.text_rasterizer)
+            .with_composite_cache(&self.composite_cache)
     }
 
     pub fn timeline_flows(&self) -> TimelineFlows<'_> {

@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ab_glyph::{Font, FontVec};
@@ -215,7 +216,18 @@ struct CachedSharedCatalog {
     catalog: Arc<FontCatalog>,
 }
 
+#[derive(Clone)]
+struct CachedFamilyResolution {
+    resolved_family: String,
+    resolved_path: Option<PathBuf>,
+    resolved_face_index: u32,
+    resolved_weight: u16,
+    fell_back: bool,
+    face_ids: Vec<ID>,
+}
+
 static SHARED_CATALOG: Mutex<Option<CachedSharedCatalog>> = Mutex::new(None);
+static NEXT_CATALOG_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Single process-wide font database and deterministic resolver shared across features.
 ///
@@ -223,12 +235,28 @@ static SHARED_CATALOG: Mutex<Option<CachedSharedCatalog>> = Mutex::new(None);
 /// `SHITATEYA_FONT_DIRS` value it was built with, so installing fonts after a failed attempt takes
 /// effect immediately without restarting the app.
 pub struct FontCatalog {
+    id: u64,
     db: Database,
+    resolved_families: Mutex<HashMap<String, CachedFamilyResolution>>,
     ab_glyph_faces: Mutex<HashMap<ID, Arc<FontVec>>>,
     raw_faces: Mutex<HashMap<ID, SharedFontBytes>>,
 }
 
 impl FontCatalog {
+    /// Returns a lightweight non-zero fingerprint for the currently cached shared catalog if
+    /// it matches the current `SHITATEYA_FONT_DIRS` environment, or `0` if not yet loaded or
+    /// invalidated by an environment change.
+    pub fn shared_fingerprint() -> u64 {
+        let current_env = std::env::var_os(FONT_DIRS_ENV);
+        let Ok(slot) = SHARED_CATALOG.lock() else {
+            return 0;
+        };
+        match slot.as_ref() {
+            Some(cached) if cached.env_dirs == current_env => cached.catalog.id,
+            _ => 0,
+        }
+    }
+
     /// Returns the process-wide shared [`FontCatalog`], loading it on first use (or reloading if
     /// `SHITATEYA_FONT_DIRS` changed or a previous load found zero fonts).
     pub fn shared() -> Result<Arc<Self>, FontCatalogError> {
@@ -314,7 +342,9 @@ impl FontCatalog {
             db.set_monospace_family(family);
         }
         Self {
+            id: NEXT_CATALOG_ID.fetch_add(1, Ordering::Relaxed),
             db,
+            resolved_families: Mutex::new(HashMap::new()),
             ab_glyph_faces: Mutex::new(HashMap::new()),
             raw_faces: Mutex::new(HashMap::new()),
         }
@@ -329,6 +359,37 @@ impl FontCatalog {
         sample_text: Option<&str>,
     ) -> Result<FontResolution, FontCatalogError> {
         let requested = requested_family.trim();
+        let cached = self.resolve_family_cached(requested)?;
+        let missing_glyphs = match sample_text {
+            Some(text) => self.collect_missing_glyphs(text, &cached.face_ids),
+            None => Vec::new(),
+        };
+
+        Ok(FontResolution {
+            requested_family: requested.to_string(),
+            resolved_family: cached.resolved_family,
+            resolved_path: cached.resolved_path,
+            resolved_face_index: cached.resolved_face_index,
+            resolved_weight: cached.resolved_weight,
+            fell_back: cached.fell_back,
+            missing_glyphs,
+            face_ids: cached.face_ids,
+        })
+    }
+
+    fn resolve_family_cached(
+        &self,
+        requested: &str,
+    ) -> Result<CachedFamilyResolution, FontCatalogError> {
+        {
+            let cache = self
+                .resolved_families
+                .lock()
+                .map_err(|_| FontCatalogError::LockPoisoned("resolved family cache"))?;
+            if let Some(hit) = cache.get(requested) {
+                return Ok(hit.clone());
+            }
+        }
 
         // Try exact family match first so families whose own name ends with a weight word
         // (such as "STHeiti Light") are matched verbatim before stripping suffixes.
@@ -406,21 +467,20 @@ impl FontCatalog {
             .face(primary_id)
             .ok_or(FontCatalogError::FaceDataUnavailable)?;
 
-        let missing_glyphs = match sample_text {
-            Some(text) => self.collect_missing_glyphs(text, &face_ids),
-            None => Vec::new(),
-        };
-
-        Ok(FontResolution {
-            requested_family: requested.to_string(),
+        let resolved = CachedFamilyResolution {
             resolved_family: primary_family_name(primary_face),
             resolved_path: face_path(&primary_face.source),
             resolved_face_index: primary_face.index,
             resolved_weight: primary_face.weight.0,
             fell_back,
-            missing_glyphs,
             face_ids,
-        })
+        };
+        let mut cache = self
+            .resolved_families
+            .lock()
+            .map_err(|_| FontCatalogError::LockPoisoned("resolved family cache"))?;
+        cache.insert(requested.to_string(), resolved.clone());
+        Ok(resolved)
     }
 
     /// Loads and caches `ab_glyph::FontVec` instances for every face in `face_ids`.
