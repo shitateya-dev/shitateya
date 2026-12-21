@@ -1,8 +1,14 @@
+pub mod export_encoding;
 pub mod markers;
 pub mod pro_edits;
 pub mod render_plan;
 pub mod subtitles;
 
+pub use export_encoding::{
+    AppliedColor, AppliedLoudness, AppliedVideoEncoding, EncoderSpeed, ExportQuality,
+    FrameRateMode, FrameRatePlan, LoudnessMeasurement, LoudnessPreset, LoudnessStatus,
+    LoudnessTarget, OutputLoudness, ResolvedVideoEncoding, VideoEncodingSettings, VideoRateControl,
+};
 pub use markers::{
     estimate_beats_from_mono_pcm, BeatDetectionOptions, DetectedBeats, TimelineMarker,
     TimelineMarkerKind,
@@ -1681,7 +1687,7 @@ impl VideoExportSpec {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VideoExportOutcome {
     pub output_path: String,
     pub mix_preset: AudioMixPreset,
@@ -1694,4 +1700,7 @@ pub struct VideoExportOutcome {
     pub subtitles_burned_in: bool,
     #[serde(default)]
     pub ffmpeg_args: Vec<String>,
+    /// 実際に使った画質・フレームレート・色の記録・音の処理（計画だけで実行しなかった場合は `None`）。
+    #[serde(default)]
+    pub encoding: Option<AppliedVideoEncoding>,
 }

@@ -42,8 +42,8 @@ use crate::features::render::domain::{
     ToneCurveSpec,
 };
 use crate::features::timeline::adapters::{
-    BeatDetectionAdapter, InMemoryTimelineRepository, RealTimelineFrameRenderer,
-    WalkingSkeletonVideoExporter,
+    BeatDetectionAdapter, FfprobeFrameRateProbe, InMemoryTimelineRepository,
+    RealTimelineFrameRenderer, WalkingSkeletonVideoExporter,
 };
 use crate::features::timeline::application::flows::{
     BatchClipDraft, TimelineFlows, TrackStatePatch,
@@ -52,8 +52,8 @@ use crate::features::timeline::domain::{
     AdjustmentClip, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipColorAdjustment,
     ClipPlacementMode, ClipTransform, DetectedBeats, DuckingRule, EffectSpec, KeyframeSpec,
     RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue, TimelineClip,
-    TimelineError, TimelineMarker, TimelineSequence, TrackKind, TransitionSpec, VideoExportOutcome,
-    VideoExportSpec,
+    TimelineError, TimelineMarker, TimelineSequence, TrackKind, TransitionSpec,
+    VideoEncodingSettings, VideoExportOutcome, VideoExportSpec,
 };
 
 const SHT_FORMAT_MAGIC: &str = "shitateya-project";
@@ -155,6 +155,7 @@ pub struct ShitateyaApp {
     timeline_repo: InMemoryTimelineRepository,
     video_exporter: WalkingSkeletonVideoExporter,
     frame_renderer: RealTimelineFrameRenderer,
+    frame_rate_probe: FfprobeFrameRateProbe,
     beat_detector: BeatDetectionAdapter,
     preset_store: Box<dyn PresetStorePort>,
     sync_bus: InMemorySyncEventBus,
@@ -190,6 +191,7 @@ impl ShitateyaApp {
             timeline_repo: InMemoryTimelineRepository::default(),
             video_exporter: WalkingSkeletonVideoExporter,
             frame_renderer: RealTimelineFrameRenderer,
+            frame_rate_probe: FfprobeFrameRateProbe,
             beat_detector: BeatDetectionAdapter,
             preset_store,
             sync_bus: InMemorySyncEventBus::default(),
@@ -216,6 +218,7 @@ impl ShitateyaApp {
             &self.video_exporter,
             &self.frame_renderer,
         )
+        .with_frame_rate_probe(&self.frame_rate_probe)
     }
 
     pub fn preset_flows(&self) -> PresetLibraryFlows<'_> {
@@ -1309,6 +1312,18 @@ impl ShitateyaApp {
         spec: &VideoExportSpec,
     ) -> Result<VideoExportOutcome, CoreError> {
         Ok(self.timeline_flows().export_video(project_id, spec)?)
+    }
+
+    /// 画質・コマ数の扱い・音の大きさなど、書き出しの仕上げの指定を付けて書き出す（MCP / CLI の入口）。
+    pub fn export_video_with_encoding(
+        &self,
+        project_id: &str,
+        spec: &VideoExportSpec,
+        settings: &VideoEncodingSettings,
+    ) -> Result<VideoExportOutcome, CoreError> {
+        Ok(self
+            .timeline_flows()
+            .export_video_with_encoding(project_id, spec, settings)?)
     }
 
     pub fn upsert_adjustment_clip(
