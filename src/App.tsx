@@ -52,6 +52,7 @@ import {
 import { PhotoInspector } from "./features/inspector/PhotoInspector";
 import { RgbHistogram } from "./features/inspector/RgbHistogram";
 import { LayersPanel } from "./features/layers/LayersPanel";
+import type { LayerStylePresetId } from "./features/photo/layerStylesEngine";
 import { PhotoOptionBar } from "./features/photo/PhotoOptionBar";
 import { PhotoToolBar } from "./features/photo/PhotoToolBar";
 import { PhotoViewport } from "./features/photo/PhotoViewport";
@@ -64,7 +65,10 @@ import {
   usePhotoProSelector,
 } from "./features/photo/photoProStore";
 import { formatPhotoStatusBarToolLabel } from "./features/photo/photoToolLabels";
+import type { SmartFilterKind } from "./features/photo/smartFilterMath";
+import type { MacroActionStep } from "./features/presets/actionsMacroEngine";
 import { PresetsStudioPanel } from "./features/presets/PresetsStudioPanel";
+import { findBuiltinPreset } from "./features/presets/presetCatalog";
 import { presetStoreActions } from "./features/presets/presetStore";
 import { createTauriPresetIpcBridge } from "./features/presets/tauriPresetBridge";
 import {
@@ -1653,6 +1657,205 @@ export function App({
     studio.project?.id,
   ]);
 
+  const handleExecuteActionMacroStep = useCallback(
+    async (step: MacroActionStep) => {
+      const readNum = (key: string, fallback: number): number => {
+        const val = step.params[key];
+        return typeof val === "number" && Number.isFinite(val) ? val : fallback;
+      };
+
+      switch (step.kind) {
+        case "photo_color_grade": {
+          if (!studio.project) {
+            return { status: "skipped" as const, messageJa: "写真プロジェクトが未選択です" };
+          }
+          const current = studio.project.masterAdjustment;
+          await studio.applyMasterAdjustment({
+            ...current,
+            exposure: readNum("exposure", current.exposure ?? 0),
+            contrast: readNum("contrast", current.contrast ?? 0),
+            saturation: readNum("saturation", current.saturation ?? 0),
+            temperature: readNum("temperature", current.temperature ?? 0),
+          });
+          return { status: "applied" as const };
+        }
+
+        case "photo_smart_filter": {
+          const projectId = studio.project?.id ?? null;
+          const rawFilter = typeof step.params.filter === "string" ? step.params.filter : "sharpen";
+          const filterKind: SmartFilterKind =
+            rawFilter === "denoise"
+              ? "denoise"
+              : rawFilter === "film_grain"
+                ? "film_grain"
+                : rawFilter === "vignette"
+                  ? "vignette"
+                  : "unsharp_mask";
+          const stack = photoProActions.addSmartFilter(filterKind, projectId);
+          const added = stack.filters[stack.filters.length - 1];
+          if (added) {
+            if (added.kind === "unsharp_mask") {
+              photoProActions.updateSmartFilter(
+                {
+                  ...added,
+                  params: {
+                    ...added.params,
+                    amount: readNum("amount", added.params.amount),
+                    radius: readNum("radius", added.params.radius),
+                    threshold: readNum("threshold", added.params.threshold),
+                  },
+                },
+                projectId,
+              );
+            } else if (added.kind === "denoise") {
+              photoProActions.updateSmartFilter(
+                {
+                  ...added,
+                  params: {
+                    ...added.params,
+                    strength: readNum("strength", added.params.strength),
+                    spatialRadius: readNum("spatialRadius", added.params.spatialRadius),
+                  },
+                },
+                projectId,
+              );
+            } else if (added.kind === "film_grain") {
+              photoProActions.updateSmartFilter(
+                {
+                  ...added,
+                  params: {
+                    ...added.params,
+                    amount: readNum("amount", added.params.amount),
+                    size: readNum("size", added.params.size),
+                    monochrome:
+                      typeof step.params.monochrome === "boolean"
+                        ? step.params.monochrome
+                        : added.params.monochrome,
+                  },
+                },
+                projectId,
+              );
+            } else if (added.kind === "vignette") {
+              photoProActions.updateSmartFilter(
+                {
+                  ...added,
+                  params: {
+                    ...added.params,
+                    amount: readNum("amount", added.params.amount),
+                    midpoint: readNum("midpoint", added.params.midpoint),
+                    feather: readNum("feather", added.params.feather),
+                  },
+                },
+                projectId,
+              );
+            }
+          }
+          return { status: "applied" as const };
+        }
+
+        case "photo_layer_style": {
+          if (!fallbackLayerId) {
+            return { status: "skipped" as const, messageJa: "対象レイヤーが見つかりません" };
+          }
+          const presetParam = typeof step.params.preset === "string" ? step.params.preset : null;
+          const knownPresets = new Set<LayerStylePresetId>([
+            "youtube-punch-title",
+            "neon-cyber-glow",
+            "gold-metallic-emboss",
+            "sticker-cutout",
+            "editorial-soft-shadow",
+          ]);
+          if (presetParam && knownPresets.has(presetParam as LayerStylePresetId)) {
+            photoProActions.applyLayerStylePresetToLayer(
+              fallbackLayerId,
+              presetParam as LayerStylePresetId,
+            );
+          } else {
+            const styleKind =
+              typeof step.params.style === "string" ? step.params.style : "drop_shadow";
+            if (styleKind === "stroke") {
+              photoProActions.updateLayerStyleEffectForLayer(fallbackLayerId, "stroke", {
+                enabled: true,
+                sizePx: readNum("strokeSizePx", 6),
+                colorHex:
+                  typeof step.params.strokeColor === "string" ? step.params.strokeColor : "#ffffff",
+              });
+            } else if (styleKind === "outer_glow") {
+              photoProActions.updateLayerStyleEffectForLayer(fallbackLayerId, "outerGlow", {
+                enabled: true,
+                blurPx: readNum("glowBlurPx", 18),
+                colorHex:
+                  typeof step.params.glowColor === "string" ? step.params.glowColor : "#ffe08a",
+              });
+            } else {
+              photoProActions.updateLayerStyleEffectForLayer(fallbackLayerId, "dropShadow", {
+                enabled: true,
+                opacity: readNum("shadowOpacity", 0.78),
+              });
+            }
+          }
+          return { status: "applied" as const };
+        }
+
+        case "timeline_preset": {
+          const presetId = typeof step.params.presetId === "string" ? step.params.presetId : null;
+          if (!presetId) {
+            return { status: "skipped" as const, messageJa: "適用するプリセットが未指定です" };
+          }
+          const preset = presetStoreActions.getPreset(presetId) ?? findBuiltinPreset(presetId);
+          if (!preset) {
+            return { status: "skipped" as const, messageJa: "該当プリセットが見つかりません" };
+          }
+          await studio.applyCreativePreset?.(preset);
+          return { status: "applied" as const };
+        }
+
+        case "timeline_color_look": {
+          const adjustment = {
+            exposure: readNum("exposure", 0),
+            contrast: readNum("contrast", 0),
+            highlights: 0,
+            shadows: 0,
+            saturation: readNum("saturation", 0),
+            temperature: readNum("temperature", 0),
+            tint: 0,
+          };
+          if (activeStudioMode === "timeline" && studio.selectedClipId) {
+            await studio.updateSelectedClipAdjustment(adjustment);
+            return { status: "applied" as const };
+          }
+          if (studio.project) {
+            await studio.applyMasterAdjustment({
+              ...studio.project.masterAdjustment,
+              ...adjustment,
+            });
+            return { status: "applied" as const };
+          }
+          return { status: "skipped" as const, messageJa: "色調の適用対象がありません" };
+        }
+
+        case "subtitle_style": {
+          const styleKey = typeof step.params.style === "string" ? step.params.style : "punch";
+          const presetId =
+            typeof step.params.presetId === "string"
+              ? step.params.presetId
+              : styleKey === "cinema"
+                ? "builtin_subtitle_cinematic_thin"
+                : styleKey === "vlog"
+                  ? "builtin_subtitle_standard_bottom"
+                  : "builtin_subtitle_emphasis_box";
+          const preset = presetStoreActions.getPreset(presetId) ?? findBuiltinPreset(presetId);
+          if (!preset) {
+            return { status: "skipped" as const, messageJa: "字幕スタイルが見つかりません" };
+          }
+          await studio.applyCreativePreset?.(preset);
+          return { status: "applied" as const };
+        }
+      }
+    },
+    [activeStudioMode, fallbackLayerId, studio],
+  );
+
   const activePresetTargetLabel =
     activeStudioMode === "photo"
       ? "適用先: Photo 色調・切り抜き・エフェクト"
@@ -2123,6 +2326,7 @@ export function App({
             <PresetsStudioPanel
               activeStudioMode={activeStudioMode}
               onApplyPreset={(preset) => void studio.applyCreativePreset?.(preset)}
+              onExecuteActionStep={handleExecuteActionMacroStep}
               className="min-h-0 flex-1 rounded-none border-0"
             />
           </aside>

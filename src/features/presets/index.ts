@@ -1,3 +1,45 @@
+export { ActionsMacroPanel, type ActionsMacroPanelProps } from "./ActionsMacroPanel";
+export {
+  ACTION_MACROS_JSON_SCHEMA,
+  ACTION_MACROS_STORAGE_KEY,
+  type ActionMacroExecutionSummary,
+  type ActionMacroStepExecutor,
+  type ActionMacroStepExecutorResult,
+  type ActionMacrosJsonParseResult,
+  ActionRecorderSession,
+  type ActionRecorderSessionState,
+  BUILT_IN_ACTION_MACROS,
+  clearActionMacrosStorage,
+  cloneActionMacro,
+  cloneMacroActionStep,
+  createIdleRecorderState,
+  deleteCustomActionMacro,
+  duplicateActionMacro,
+  formatMacroCategoryLabelJa,
+  formatMacroStepKindLabelJa,
+  getBuiltInActionMacros,
+  isBuiltInActionMacroId,
+  loadActionMacros,
+  loadCustomActionMacros,
+  type MacroActionCategory,
+  type MacroActionParamValue,
+  type MacroActionStep,
+  type MacroActionStepKind,
+  type MacroStepExecutionResult,
+  type MacroStepExecutionStatus,
+  moveMacroStep,
+  parseActionMacrosJson,
+  QUICK_MACRO_STEP_TEMPLATES,
+  type QuickMacroStepTemplate,
+  type RecordableMacroStepInput,
+  type RecordedActionMacro,
+  removeMacroStep,
+  runActionMacroSequential,
+  saveActionMacros,
+  serializeActionMacrosJson,
+  toggleMacroStep,
+  upsertCustomActionMacro,
+} from "./actionsMacroEngine";
 export { BezierCurveEditor, type BezierCurveEditorProps } from "./BezierCurveEditor";
 export {
   BEZIER_EASE_IN,
@@ -26,7 +68,11 @@ export {
   validateCubicBezier,
 } from "./bezierMath";
 export { PresetsBrowserPanel, type PresetsBrowserPanelProps } from "./PresetsBrowserPanel";
-export { PresetsStudioPanel, type PresetsStudioPanelProps } from "./PresetsStudioPanel";
+export {
+  PresetsStudioPanel,
+  type PresetsStudioPanelProps,
+  type PresetsStudioViewTab,
+} from "./PresetsStudioPanel";
 export { PresetTunerPanel, type PresetTunerPanelProps } from "./PresetTunerPanel";
 export {
   AVAILABLE_EFFECT_KINDS,
