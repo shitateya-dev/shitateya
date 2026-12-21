@@ -10,6 +10,12 @@ import type {
   ShapeLayerSpecDto_Serialize,
   TextLayerSpecDto_Serialize,
 } from "../../generated/bindings";
+import {
+  createDefaultHslMixerState,
+  createDefaultLevelsState,
+  type HslMixerState,
+  type LevelsState,
+} from "../inspector/PhotoLevelsHslPanel";
 import { createDefaultToneCurve, type ToneCurveState } from "../inspector/toneCurveMath";
 import {
   type BrushStrokeRecord,
@@ -20,7 +26,47 @@ import {
   type SelectionShape,
 } from "./selectionGeometry";
 
-export type ExtendedPhotoToolId = PhotoToolId | "brush" | "mask" | "marquee" | "shape";
+export type ExtendedPhotoToolId =
+  PhotoToolId | "brush" | "mask" | "marquee" | "shape" | "healing" | "clone";
+
+export interface RetouchPoint {
+  x: number;
+  y: number;
+}
+
+export interface SpotHealingPatchRecord {
+  id: string;
+  points: RetouchPoint[];
+  radiusPx: number;
+  opacity: number;
+  hardness: number;
+  sampleRingMultiplier?: number;
+  clipSelection: SelectionRegion | null;
+}
+
+export interface CloneStampSource {
+  x: number;
+  y: number;
+}
+
+export interface CloneStampStrokeRecord {
+  id: string;
+  sourceOrigin: CloneStampSource;
+  destOrigin: RetouchPoint;
+  points: RetouchPoint[];
+  radiusPx: number;
+  opacity: number;
+  hardness: number;
+  clipSelection: SelectionRegion | null;
+}
+
+export type RulerGuideAxis = "h" | "v";
+
+export interface RulerGuideLine {
+  id: string;
+  axis: RulerGuideAxis;
+  positionPx: number;
+}
 
 export const DEFAULT_LAYER_TRANSFORM: LayerTransformDto = {
   offsetX: 0,
@@ -72,9 +118,17 @@ export interface PhotoProState {
   brushHardness: number;
   maskMode: "mask_hide" | "mask_reveal";
   strokes: BrushStrokeRecord[];
+  healingPatches: SpotHealingPatchRecord[];
+  cloneStrokes: CloneStampStrokeRecord[];
+  cloneSource: CloneStampSource | null;
+  guides: RulerGuideLine[];
   textDraft: TextLayerSpecDto_Serialize;
   shapeDraft: ShapeLayerSpecDto_Serialize;
   toneCurve: ToneCurveState;
+  levels: LevelsState;
+  hslMixer: HslMixerState;
+  levelsByProject: Record<string, LevelsState>;
+  hslMixerByProject: Record<string, HslMixerState>;
   layerTransforms: Record<string, LayerTransformDto>;
   layerEffects: Record<string, LayerEffectEntryDto[]>;
   layerTextSpecs: Record<string, TextLayerSpecDto_Serialize>;
@@ -98,9 +152,17 @@ function createInitialState(): PhotoProState {
     brushHardness: 0.65,
     maskMode: "mask_hide",
     strokes: [],
+    healingPatches: [],
+    cloneStrokes: [],
+    cloneSource: null,
+    guides: [],
     textDraft: { ...DEFAULT_TEXT_SPEC },
     shapeDraft: { ...DEFAULT_SHAPE_SPEC },
     toneCurve: createDefaultToneCurve(),
+    levels: createDefaultLevelsState(),
+    hslMixer: createDefaultHslMixerState(),
+    levelsByProject: {},
+    hslMixerByProject: {},
     layerTransforms: {},
     layerEffects: {},
     layerTextSpecs: {},
@@ -259,7 +321,34 @@ export function useSyncPendingLayerAttachment(project: ProjectSnapshotDto_Serial
 export function isExtendedOnlyTool(
   tool: ExtendedPhotoToolId,
 ): tool is Exclude<ExtendedPhotoToolId, PhotoToolId> {
-  return tool === "brush" || tool === "mask" || tool === "marquee" || tool === "shape";
+  return (
+    tool === "brush" ||
+    tool === "mask" ||
+    tool === "marquee" ||
+    tool === "shape" ||
+    tool === "healing" ||
+    tool === "clone"
+  );
+}
+
+export function resolveProjectLevels(
+  proState: PhotoProState,
+  projectId?: string | null,
+): LevelsState {
+  if (projectId && proState.levelsByProject[projectId]) {
+    return proState.levelsByProject[projectId];
+  }
+  return proState.levels;
+}
+
+export function resolveProjectHslMixer(
+  proState: PhotoProState,
+  projectId?: string | null,
+): HslMixerState {
+  if (projectId && proState.hslMixerByProject[projectId]) {
+    return proState.hslMixerByProject[projectId];
+  }
+  return proState.hslMixer;
 }
 
 export function useEffectivePhotoTool(studio: StudioStateController): {
@@ -509,6 +598,158 @@ export const photoProActions = {
   clearBrushStrokes(): void {
     setState((prev) => ({ ...prev, strokes: [] }));
     syncClearBrushStrokesToBackend();
+  },
+  appendHealingPatch(patch: SpotHealingPatchRecord): void {
+    setState((prev) => ({ ...prev, healingPatches: [...prev.healingPatches, patch] }));
+  },
+  undoHealingPatch(): void {
+    setState((prev) => ({ ...prev, healingPatches: prev.healingPatches.slice(0, -1) }));
+  },
+  clearHealingPatches(): void {
+    setState((prev) => ({ ...prev, healingPatches: [] }));
+  },
+  setCloneSource(source: CloneStampSource | null): void {
+    setState((prev) => ({
+      ...prev,
+      cloneSource: source ? { x: Math.round(source.x), y: Math.round(source.y) } : null,
+    }));
+  },
+  appendCloneStroke(stroke: CloneStampStrokeRecord): void {
+    setState((prev) => ({ ...prev, cloneStrokes: [...prev.cloneStrokes, stroke] }));
+  },
+  undoCloneStroke(): void {
+    setState((prev) => ({ ...prev, cloneStrokes: prev.cloneStrokes.slice(0, -1) }));
+  },
+  clearCloneStrokes(): void {
+    setState((prev) => ({ ...prev, cloneStrokes: [] }));
+  },
+  addGuide(axis: RulerGuideAxis, positionPx: number, id?: string): RulerGuideLine {
+    const safePos = Number.isFinite(positionPx) ? Math.round(positionPx) : 0;
+    const guide: RulerGuideLine = {
+      id:
+        id ?? `guide_${axis}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      axis,
+      positionPx: safePos,
+    };
+    setState((prev) => ({ ...prev, guides: [...prev.guides, guide] }));
+    return guide;
+  },
+  moveGuide(id: string, positionPx: number): void {
+    const safePos = Number.isFinite(positionPx) ? Math.round(positionPx) : 0;
+    setState((prev) => ({
+      ...prev,
+      guides: prev.guides.map((guide) =>
+        guide.id === id ? { ...guide, positionPx: safePos } : guide,
+      ),
+    }));
+  },
+  removeGuide(id: string): void {
+    setState((prev) => ({
+      ...prev,
+      guides: prev.guides.filter((guide) => guide.id !== id),
+    }));
+  },
+  clearGuides(): void {
+    setState((prev) => ({ ...prev, guides: [] }));
+  },
+  setLevels(levels: LevelsState, projectId?: string | null): void {
+    setState((prev) => {
+      if (projectId) {
+        return {
+          ...prev,
+          levelsByProject: { ...prev.levelsByProject, [projectId]: levels },
+        };
+      }
+      const syncedProjectId = retouchSyncContext.projectId;
+      return {
+        ...prev,
+        levels,
+        ...(syncedProjectId
+          ? { levelsByProject: { ...prev.levelsByProject, [syncedProjectId]: levels } }
+          : {}),
+      };
+    });
+  },
+  resetLevels(projectId?: string | null): void {
+    const next = createDefaultLevelsState();
+    setState((prev) => {
+      if (projectId) {
+        return {
+          ...prev,
+          levelsByProject: { ...prev.levelsByProject, [projectId]: next },
+        };
+      }
+      const syncedProjectId = retouchSyncContext.projectId;
+      return {
+        ...prev,
+        levels: next,
+        ...(syncedProjectId
+          ? { levelsByProject: { ...prev.levelsByProject, [syncedProjectId]: next } }
+          : {}),
+      };
+    });
+  },
+  setHslMixer(hslMixer: HslMixerState, projectId?: string | null): void {
+    setState((prev) => {
+      if (projectId) {
+        return {
+          ...prev,
+          hslMixerByProject: { ...prev.hslMixerByProject, [projectId]: hslMixer },
+        };
+      }
+      const syncedProjectId = retouchSyncContext.projectId;
+      return {
+        ...prev,
+        hslMixer,
+        ...(syncedProjectId
+          ? { hslMixerByProject: { ...prev.hslMixerByProject, [syncedProjectId]: hslMixer } }
+          : {}),
+      };
+    });
+  },
+  resetHslMixer(projectId?: string | null): void {
+    const next = createDefaultHslMixerState();
+    setState((prev) => {
+      if (projectId) {
+        return {
+          ...prev,
+          hslMixerByProject: { ...prev.hslMixerByProject, [projectId]: next },
+        };
+      }
+      const syncedProjectId = retouchSyncContext.projectId;
+      return {
+        ...prev,
+        hslMixer: next,
+        ...(syncedProjectId
+          ? { hslMixerByProject: { ...prev.hslMixerByProject, [syncedProjectId]: next } }
+          : {}),
+      };
+    });
+  },
+  resetLevelsAndHsl(projectId?: string | null): void {
+    const nextLevels = createDefaultLevelsState();
+    const nextHsl = createDefaultHslMixerState();
+    setState((prev) => {
+      if (projectId) {
+        return {
+          ...prev,
+          levelsByProject: { ...prev.levelsByProject, [projectId]: nextLevels },
+          hslMixerByProject: { ...prev.hslMixerByProject, [projectId]: nextHsl },
+        };
+      }
+      const syncedProjectId = retouchSyncContext.projectId;
+      return {
+        ...prev,
+        levels: nextLevels,
+        hslMixer: nextHsl,
+        ...(syncedProjectId
+          ? {
+              levelsByProject: { ...prev.levelsByProject, [syncedProjectId]: nextLevels },
+              hslMixerByProject: { ...prev.hslMixerByProject, [syncedProjectId]: nextHsl },
+            }
+          : {}),
+      };
+    });
   },
   setTextDraft(patch: Partial<TextLayerSpecDto_Serialize>): void {
     setState((prev) => ({ ...prev, textDraft: { ...prev.textDraft, ...patch } }));
