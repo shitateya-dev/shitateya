@@ -20,6 +20,11 @@ import {
 } from "../inspector/PhotoLevelsHslPanel";
 import { buildCompositeToneCurveLuts, type ToneCurveState } from "../inspector/toneCurveMath";
 import {
+  applyLayerStylesToRgbaBuffer,
+  hasActiveLayerStyles,
+  type LayerStyleConfig,
+} from "./layerStylesEngine";
+import {
   type CloneStampStrokeRecord,
   getPhotoProState,
   type RetouchPoint,
@@ -53,6 +58,8 @@ export interface PhotoProRenderOptions {
   smartFilters?: SmartFilterStack | null;
   lutGrading?: LutGradingState | null;
   customLuts?: readonly ParsedLut[];
+  layerStyles?: Readonly<Record<string, LayerStyleConfig>> | null;
+  activeLayerId?: string | null;
   strokes: readonly BrushStrokeRecord[];
   activeStroke?: BrushStrokeRecord | null;
   healingPatches?: readonly SpotHealingPatchRecord[];
@@ -958,6 +965,63 @@ export function applySmartFiltersToImageData(
   return computeHistogramFromRgba(imageData.data, imageData.width, imageData.height);
 }
 
+export function applyLayerStylesToImageData(
+  imageData: PixelBufferLike,
+  config?: LayerStyleConfig | null,
+): HistogramBuckets {
+  if (config && hasActiveLayerStyles(config)) {
+    const styled = applyLayerStylesToRgbaBuffer(
+      imageData.data,
+      imageData.width,
+      imageData.height,
+      config,
+    );
+    imageData.data.set(styled);
+  }
+  return computeHistogramFromRgba(imageData.data, imageData.width, imageData.height);
+}
+
+function createOffscreenStyleCanvas(
+  width: number,
+  height: number,
+): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null {
+  if (typeof document === "undefined" || typeof document.createElement !== "function") {
+    return null;
+  }
+  try {
+    const offCanvas = document.createElement("canvas");
+    offCanvas.width = width;
+    offCanvas.height = height;
+    const offCtx = offCanvas.getContext("2d", { willReadFrequently: true });
+    if (!offCtx) return null;
+    return { canvas: offCanvas, ctx: offCtx };
+  } catch {
+    return null;
+  }
+}
+
+function resolveFallbackLayerStylesToApply(
+  project: ProjectSnapshotDto_Serialize,
+  layerStyles: Readonly<Record<string, LayerStyleConfig>>,
+  activeLayerId?: string | null,
+): LayerStyleConfig[] {
+  if (activeLayerId) {
+    const target = project.layers.find((layer) => layer.id === activeLayerId);
+    if (!target?.visible) return [];
+    const style = layerStyles[target.id];
+    return style && hasActiveLayerStyles(style) ? [style] : [];
+  }
+  const active: LayerStyleConfig[] = [];
+  for (const layer of project.layers) {
+    if (!layer.visible) continue;
+    const style = layerStyles[layer.id];
+    if (style && hasActiveLayerStyles(style)) {
+      active.push(style);
+    }
+  }
+  return active;
+}
+
 export function renderPhotoProToCanvas(
   canvas: HTMLCanvasElement,
   project: ProjectSnapshotDto_Serialize,
@@ -1009,6 +1073,8 @@ export function renderPhotoProToCanvas(
     effectiveLutGrading && effectiveLutIntensity > 0
       ? resolveActiveLut(effectiveLutGrading.selectedLutId, effectiveCustomLuts)
       : null;
+  const effectiveLayerStyles: Readonly<Record<string, LayerStyleConfig>> =
+    options.layerStyles !== undefined ? (options.layerStyles ?? {}) : proState.layerStyles;
 
   const hasLocalBrowserImage = project.layers.some((layer) =>
     Boolean(layer.sourcePath && loadedImages.has(layer.sourcePath)),
@@ -1058,6 +1124,14 @@ export function renderPhotoProToCanvas(
     if (!options.bypassAdjustment) {
       try {
         const imageData = ctx.getImageData(0, 0, w, h);
+        const fallbackLayerStyles = resolveFallbackLayerStylesToApply(
+          project,
+          effectiveLayerStyles,
+          options.activeLayerId,
+        );
+        for (const styleConfig of fallbackLayerStyles) {
+          applyLayerStylesToImageData(imageData, styleConfig);
+        }
         let hist = applyToneCurveToImageData(imageData, options.toneCurve);
         if (hasLevelsOrHsl) {
           hist = applyLevelsAndHslToImageData(imageData, options.levels, options.hslMixer);
@@ -1081,8 +1155,39 @@ export function renderPhotoProToCanvas(
   ctx.fillStyle = project.canvas.backgroundHex || "#141518";
   ctx.fillRect(0, 0, w, h);
 
+  let appliedPerLayerStylesOffscreen = false;
   for (const layer of project.layers) {
     if (!layer.visible) continue;
+    const styleConfig = !options.bypassAdjustment ? effectiveLayerStyles[layer.id] : undefined;
+    if (styleConfig && hasActiveLayerStyles(styleConfig)) {
+      const offscreen = createOffscreenStyleCanvas(w, h);
+      if (offscreen) {
+        renderLayerWithEffects(
+          offscreen.ctx,
+          { ...layer, opacity: 1, blendMode: "normal" },
+          w,
+          h,
+          docW,
+          docH,
+          loadedImages,
+        );
+        try {
+          const layerImageData = offscreen.ctx.getImageData(0, 0, w, h);
+          const styled = applyLayerStylesToRgbaBuffer(layerImageData.data, w, h, styleConfig);
+          layerImageData.data.set(styled);
+          offscreen.ctx.putImageData(layerImageData, 0, 0);
+          ctx.save();
+          ctx.globalAlpha = Math.max(0, Math.min(1, layer.opacity ?? 1));
+          ctx.globalCompositeOperation = mapBlendMode(layer.blendMode);
+          ctx.drawImage(offscreen.canvas, 0, 0);
+          ctx.restore();
+          appliedPerLayerStylesOffscreen = true;
+          continue;
+        } catch {
+          // Fallback to direct layer draw if offscreen pixel read is restricted.
+        }
+      }
+    }
     renderLayerWithEffects(ctx, layer, w, h, docW, docH, loadedImages);
   }
 
@@ -1101,6 +1206,16 @@ export function renderPhotoProToCanvas(
   }
 
   const imageData = ctx.getImageData(0, 0, w, h);
+  if (!options.bypassAdjustment && !appliedPerLayerStylesOffscreen) {
+    const fallbackLayerStyles = resolveFallbackLayerStylesToApply(
+      project,
+      effectiveLayerStyles,
+      options.activeLayerId,
+    );
+    for (const styleConfig of fallbackLayerStyles) {
+      applyLayerStylesToImageData(imageData, styleConfig);
+    }
+  }
   const activeAdj = options.bypassAdjustment
     ? {
         exposure: 0,
