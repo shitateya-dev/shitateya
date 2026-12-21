@@ -349,6 +349,6 @@ shitateya cli export-image ./poster.sht ./poster.png --format png
 ## 7. トラブルシューティング・実践ヒント
 
 - **9:16 動画に横長素材を置いたとき黒帯が出ないか？**: `v1` ベース映像は書き出し時に自動でカバーフィット（`force_original_aspect_ratio=increase` + 中央クロップ）されるため、黒帯は出ません。顔の位置を微調整したい場合は `update_clip_transform` の `pan_x` / `pan_y` を使います。
-- **日本語字幕が環境依存で消えないか？**: Shitateya は FFmpeg に `drawtext` が無いビルドでも日本語字幕を映像ピクセルへ焼き込みできる経路を備えています。必ず `render_timeline_frame` または書き出し後フレームで目視確認してください。
+- **確認用静止画と書き出しで字幕は同じか？**: 字幕はアプリに組み込んだ描画で 1 通りに画素化され、`render_timeline_frame` の静止画と書き出した MP4 のコマに同じ書体・大きさ・位置・折り返しで入ります（`rsvg-convert` や FFmpeg の `drawtext` には頼りません）。大きさは画面の短い辺 1080px を基準にするため、縦長と横長で同じ見た目になります。焼き込みのみで、文字だけの字幕トラックは MP4 に入れません（必要なら `export_subtitles_srt`）。指定した書体が無い端末では日本語を持つ標準の書体で描き、描けないときはエラーになります。
 - **同じトラック上でクリップが重なって壊れないか？**: `append_media_clips` や `add_timeline_clip` で `placement_mode: "append"`（直列連結）または `"overlay"`（空き上位トラックへ自動割り当て）を使えば、重複のないタイムラインを安全に構築できます。
 - **GUI で開きながら MCP / CLI で編集できるか？**: `.sht` ファイルは原子的書き込み＋更新検知に対応しているため、エージェントが `shitateya mcp` / `shitateya cli` で保存した内容は開いている GUI へ自動で反映されます。

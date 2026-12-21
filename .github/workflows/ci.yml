@@ -28,7 +28,10 @@ jobs:
             libasound2-dev \
             patchelf \
             pkg-config \
-            libssl-dev
+            libssl-dev \
+            fonts-noto-cjk \
+            fonts-dejavu-core \
+            ffmpeg
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4

@@ -5,11 +5,11 @@ use std::process::Command;
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 
-use super::subtitle_renderer::render_subtitle_cue_rgba;
+use super::subtitle_renderer::{composite_subtitle, render_subtitle_cue_rgba};
 use crate::features::timeline::application::ports::TimelineFrameRendererPort;
 use crate::features::timeline::domain::{
     ActiveFrameLayer, ClipColorAdjustment, ClipFitMode, EffectKind, RenderedTimelineFrame,
-    TimelineError, TimelineFrameSpec,
+    SubtitleMotionPlan, TimelineError, TimelineFrameSpec,
 };
 use crate::media_binaries::{resolve_media_binary, MediaBinary};
 
@@ -41,9 +41,9 @@ impl TimelineFrameRendererPort for RealTimelineFrameRenderer {
         }
 
         for cue in &spec.subtitles {
-            if let Some(sub_img) = render_subtitle_cue_rgba(cue, spec.width, spec.height) {
-                imageops::overlay(&mut canvas, &sub_img, 0, 0);
-            }
+            let subtitle = render_subtitle_cue_rgba(cue, spec.width, spec.height)?;
+            let motion = SubtitleMotionPlan::for_cue(cue, spec.width, spec.height).at(spec.time_ms);
+            composite_subtitle(&mut canvas, &subtitle, motion);
         }
 
         let mut cursor = Cursor::new(Vec::new());

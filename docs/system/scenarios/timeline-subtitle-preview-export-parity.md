@@ -35,9 +35,10 @@
    - 字幕を画素にする処理はアプリに組み込まれており、端末に `rsvg-convert`・Python・pango などの道具が無くても、確認用静止画と書き出しの両方に同じ字幕が入る。
    - 指定した書体が端末に無いときは、日本語を持つ標準の書体（Noto Sans CJK JP など）で描く（確認用静止画と書き出しで同じ代替になる）。字幕を画素にできなかったときは、字幕の無い動画を成功として返さず、エラーを返す。
 6. **動画プレーヤーで見ても字幕は 1 つ**
-   - 焼き込んだ字幕に加えて、文字だけの字幕データも動画に入れる（後で取り出せるように）。ただし既定では表示しない設定にし、動画プレーヤーで開いたときに焼き込み字幕と二重にならない。
+   - 字幕は映像に焼き込むだけにし、文字だけの字幕データは動画に入れない。MP4 では文字だけの字幕データを「既定では表示しない」と指定できず（書き出しに使う FFmpeg が先頭の字幕データを必ず有効にする）、それを表示するプレーヤーでは焼き込み字幕と二重になるため。文字だけの字幕が必要なときは、字幕の SRT 書き出しで取り出す。
 
 ## 対応する自動検証シナリオ
 
 - [timeline_subtitle_parity_scenarios.rs](../../../crates/shitateya-core/tests/timeline_subtitle_parity_scenarios.rs)
+- [timeline_subtitle_font_missing_scenarios.rs](../../../crates/shitateya-core/tests/timeline_subtitle_font_missing_scenarios.rs)（約束 5 の、描ける書体が 1 つも無い場合）
 - [monitor-media-playback.test.ts](../../../src/scenarios/monitor-media-playback.test.ts) の「シナリオ 5」

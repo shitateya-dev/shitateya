@@ -1,9 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::subtitles::{
-    build_drawtext_filter, build_drawtext_filter_with_font, export_cues_to_srt, SubtitleAnimation,
-    SubtitleCue,
-};
+use super::subtitles::{SubtitleCue, SubtitleMotionPlan};
 use super::{
     resolve_clip_fit_mode, AdjustmentClip, AudioMixPreset, ClipColorAdjustment, ClipFitMode,
     ClipTransform, EasingKind, EffectKind, EffectSpec, KeyframeProperty, KeyframeSpec,
@@ -133,10 +130,8 @@ pub struct TimelineRenderPlan {
     #[serde(default)]
     pub adjustment_clips: Vec<AdjustmentClip>,
     pub subtitle_cues: Vec<SubtitleCue>,
-    pub subtitle_drawtext_filters: Vec<String>,
     pub inputs: Vec<FfmpegInputSpec>,
     pub filter_complex: String,
-    pub filter_complex_with_drawtext: String,
     #[serde(default)]
     pub(crate) base_video_filters: Vec<String>,
     #[serde(default)]
@@ -173,10 +168,6 @@ impl TimelineRenderPlan {
         } else {
             Vec::new()
         };
-        let subtitle_drawtext_filters: Vec<String> = subtitle_cues
-            .iter()
-            .map(|cue| build_drawtext_filter(cue, spec.height))
-            .collect();
 
         let total_duration_ms = sequence.total_duration_ms();
         let built = build_filter_graph(
@@ -187,7 +178,6 @@ impl TimelineRenderPlan {
             &video_layers,
             &adjustment_clips,
             &audio_tracks,
-            &subtitle_drawtext_filters,
         );
 
         let audio_clip_count: usize = audio_tracks.iter().map(|t| t.clips.len()).sum();
@@ -241,10 +231,8 @@ impl TimelineRenderPlan {
             audio_tracks,
             adjustment_clips,
             subtitle_cues,
-            subtitle_drawtext_filters,
             inputs: built.inputs,
             filter_complex: built.filter_complex,
-            filter_complex_with_drawtext: built.filter_complex_with_drawtext,
             base_video_filters: built.base_video_filters,
             final_video_label: built.final_video_label,
             audio_filters: built.audio_filters,
@@ -253,25 +241,13 @@ impl TimelineRenderPlan {
         })
     }
 
-    pub fn build_filter_complex_with_drawtext_font(&self, fontfile: Option<&str>) -> String {
-        if self.subtitle_cues.is_empty() {
-            return self.filter_complex.clone();
-        }
-        let filters: Vec<String> = self
-            .subtitle_cues
-            .iter()
-            .map(|cue| build_drawtext_filter_with_font(cue, self.height, fontfile))
-            .collect();
-        let mut graph = self.base_video_filters.clone();
-        graph.push(format!(
-            "[{}]{},format=yuv420p[vout]",
-            self.final_video_label,
-            filters.join(",")
-        ));
-        graph.extend(self.audio_filters.clone());
-        graph.join(";")
-    }
-
+    /// Filter graph that burns in subtitles from one transparent full-frame
+    /// picture per cue (rendered from [`super::build_subtitle_overlay_svg`]),
+    /// in `subtitle_cues` order. Each picture input must be a looped still of
+    /// exactly the cue's duration (see [`subtitle_overlay_duration_sec`]) so
+    /// its timestamps start at 0 when the cue starts. Motion comes from the
+    /// same [`SubtitleMotionPlan`] the preview frame uses, and a cue is shown
+    /// on `[start, end)` like the preview.
     pub fn build_filter_complex_with_subtitle_overlays(
         &self,
         cue_input_indices: &[usize],
@@ -288,54 +264,23 @@ impl TimelineRenderPlan {
             .zip(cue_input_indices.iter())
             .enumerate()
         {
+            let motion = SubtitleMotionPlan::for_cue(cue, self.width, self.height);
             let start_sec = f64::from(cue.start_ms) / 1_000.0;
             let end_sec = f64::from(cue.end_ms) / 1_000.0;
-            let dur_sec = (end_sec - start_sec).max(0.04);
             let sub_label = format!("sub_ov_{idx}");
             let next_label = format!("v_sub_{idx}");
 
-            match cue.style.animation {
-                SubtitleAnimation::None => {
-                    graph.push(format!(
-                        "[{input_idx}:v]scale={}:{},format=rgba[{sub_label}]",
-                        self.width, self.height
-                    ));
-                    graph.push(format!(
-                        "[{current_label}][{sub_label}]overlay=x=0:y=0:enable='between(t,{start_sec:.3},{end_sec:.3})':eof_action=repeat:shortest=0[{next_label}]"
-                    ));
-                }
-                SubtitleAnimation::Fade => {
-                    let fade_d = 0.25_f64.min(dur_sec * 0.45);
-                    let fade_out_st = (dur_sec - fade_d).max(0.0);
-                    graph.push(format!(
-                        "[{input_idx}:v]scale={}:{},format=rgba,loop=loop=-1:size=1:start=0,fps={},trim=duration={dur_sec:.3},setpts=PTS-STARTPTS,fade=t=in:st=0:d={fade_d:.3}:alpha=1,fade=t=out:st={fade_out_st:.3}:d={fade_d:.3}:alpha=1,setpts=PTS+{start_sec:.3}/TB[{sub_label}]",
-                        self.width, self.height, self.fps
-                    ));
-                    graph.push(format!(
-                        "[{current_label}][{sub_label}]overlay=x=0:y=0:enable='between(t,{start_sec:.3},{end_sec:.3})':eof_action=pass:shortest=0[{next_label}]"
-                    ));
-                }
-                SubtitleAnimation::SlideUp => {
-                    let fade_d = 0.20_f64.min(dur_sec * 0.45);
-                    graph.push(format!(
-                        "[{input_idx}:v]scale={}:{},format=rgba,loop=loop=-1:size=1:start=0,fps={},trim=duration={dur_sec:.3},setpts=PTS-STARTPTS,fade=t=in:st=0:d={fade_d:.3}:alpha=1,setpts=PTS+{start_sec:.3}/TB[{sub_label}]",
-                        self.width, self.height, self.fps
-                    ));
-                    graph.push(format!(
-                        "[{current_label}][{sub_label}]overlay=x=0:y='max(0,(1-(t-{start_sec:.3})/0.30))*24':enable='between(t,{start_sec:.3},{end_sec:.3})':eof_action=pass:shortest=0[{next_label}]"
-                    ));
-                }
-                SubtitleAnimation::Pop => {
-                    let fade_d = 0.15_f64.min(dur_sec * 0.45);
-                    graph.push(format!(
-                        "[{input_idx}:v]scale={}:{},format=rgba,loop=loop=-1:size=1:start=0,fps={},trim=duration={dur_sec:.3},setpts=PTS-STARTPTS,fade=t=in:st=0:d={fade_d:.3}:alpha=1,setpts=PTS+{start_sec:.3}/TB[{sub_label}]",
-                        self.width, self.height, self.fps
-                    ));
-                    graph.push(format!(
-                        "[{current_label}][{sub_label}]overlay=x=0:y='-sin(min(1,max(0,(t-{start_sec:.3})/0.22))*3.14159)*8':enable='between(t,{start_sec:.3},{end_sec:.3})':eof_action=pass:shortest=0[{next_label}]"
-                    ));
-                }
-            }
+            let mut picture_chain = vec!["format=rgba".to_string()];
+            picture_chain.extend(motion.ffmpeg_alpha_filters());
+            picture_chain.push(format!("setpts=PTS+{start_sec:.3}/TB"));
+            graph.push(format!(
+                "[{input_idx}:v]{}[{sub_label}]",
+                picture_chain.join(",")
+            ));
+            graph.push(format!(
+                "[{current_label}][{sub_label}]overlay=x=0:y='{}':enable='gte(t,{start_sec:.3})*lt(t,{end_sec:.3})':eof_action=pass:shortest=0[{next_label}]",
+                motion.ffmpeg_offset_y_expr()
+            ));
             current_label = next_label;
         }
 
@@ -352,13 +297,6 @@ impl TimelineRenderPlan {
             }
         }
         paths
-    }
-
-    pub fn render_srt(&self) -> Option<String> {
-        if !self.include_subtitles || self.subtitle_cues.is_empty() {
-            return None;
-        }
-        Some(export_cues_to_srt(&self.subtitle_cues))
     }
 }
 
@@ -569,6 +507,12 @@ fn collect_audio_tracks(
     plans
 }
 
+/// Length of the looped still picture that carries one cue's subtitle into
+/// the export, so its timestamps line up with the cue.
+pub fn subtitle_overlay_duration_sec(cue: &SubtitleCue) -> f64 {
+    f64::from(cue.end_ms.saturating_sub(cue.start_ms)).max(1.0) / 1_000.0
+}
+
 fn collect_subtitle_cues(sequence: &TimelineSequence) -> Vec<SubtitleCue> {
     let mut cues: Vec<SubtitleCue> = sequence
         .tracks
@@ -583,7 +527,6 @@ fn collect_subtitle_cues(sequence: &TimelineSequence) -> Vec<SubtitleCue> {
 struct BuiltFilterGraph {
     inputs: Vec<FfmpegInputSpec>,
     filter_complex: String,
-    filter_complex_with_drawtext: String,
     base_video_filters: Vec<String>,
     final_video_label: String,
     audio_filters: Vec<String>,
@@ -599,7 +542,6 @@ fn build_filter_graph(
     video_layers: &[VideoLayerPlan],
     adjustment_clips: &[AdjustmentClip],
     audio_tracks: &[AudioTrackPlan],
-    subtitle_drawtext_filters: &[String],
 ) -> BuiltFilterGraph {
     let total_sec = f64::from(total_duration_ms.max(1_000)) / 1_000.0;
     let mut inputs = Vec::new();
@@ -1138,27 +1080,13 @@ fn build_filter_graph(
         ));
     }
 
-    // Plain video output (compatible with all FFmpeg builds including without libfreetype)
     let mut plain_graph = video_filters.clone();
     plain_graph.push(format!("[{current_video_label}]format=yuv420p[vout]"));
     plain_graph.extend(audio_filters.clone());
 
-    // Burn-in subtitle drawtext variant (used when host FFmpeg supports drawtext)
-    let mut drawtext_graph = video_filters.clone();
-    if subtitle_drawtext_filters.is_empty() {
-        drawtext_graph.push(format!("[{current_video_label}]format=yuv420p[vout]"));
-    } else {
-        let chain = subtitle_drawtext_filters.join(",");
-        drawtext_graph.push(format!(
-            "[{current_video_label}]{chain},format=yuv420p[vout]"
-        ));
-    }
-    drawtext_graph.extend(audio_filters.clone());
-
     BuiltFilterGraph {
         inputs,
         filter_complex: plain_graph.join(";"),
-        filter_complex_with_drawtext: drawtext_graph.join(";"),
         base_video_filters: video_filters,
         final_video_label: current_video_label,
         audio_filters,

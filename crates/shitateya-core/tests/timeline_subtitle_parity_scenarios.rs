@@ -60,7 +60,8 @@ fn scenario_subtitles_look_the_same_in_preview_and_export_on_portrait_and_landsc
     let preview_fade_start = render_preview(&app, &portrait, 100);
     let preview_fade_end = render_preview(&app, &portrait, 3_900);
     let preview_switch = render_preview(&app, &portrait, 4_000);
-    let preview_sliding = render_preview(&app, &portrait, 4_100);
+    // 0.2 秒で現れきった後、0.3 秒の上昇がまだ続いている 30fps のコマ（4 秒 + 7 コマ）
+    let preview_sliding = render_preview(&app, &portrait, 4_233);
     assert!(
         text_mask(&preview_two_line).bbox.1 < text_mask(&first_look).bbox.1,
         "上へずらした字幕が確認用静止画で上へ動いていない"
@@ -73,7 +74,7 @@ fn scenario_subtitles_look_the_same_in_preview_and_export_on_portrait_and_landsc
     let export_fade_start = extract_frame(&ffmpeg, &portrait_mp4, 0.1, 1080, 1920);
     let export_fade_end = extract_frame(&ffmpeg, &portrait_mp4, 3.9, 1080, 1920);
     let export_switch = extract_frame(&ffmpeg, &portrait_mp4, 4.0, 1080, 1920);
-    let export_sliding = extract_frame(&ffmpeg, &portrait_mp4, 4.1, 1080, 1920);
+    let export_sliding = extract_frame(&ffmpeg, &portrait_mp4, 4.233, 1080, 1920);
 
     assert_same_subtitle(
         &preview_two_line,
@@ -102,8 +103,8 @@ fn scenario_subtitles_look_the_same_in_preview_and_export_on_portrait_and_landsc
     }
     assert_eq!(
         subtitle_track_default_flags(&portrait_mp4),
-        vec!["0".to_string()],
-        "文字だけの字幕データは入れるが、既定では表示しないこと（プレーヤーで二重にならない）"
+        Vec::<String>::new(),
+        "焼き込み字幕と二重に表示されうる文字だけの字幕データを入れないこと"
     );
 
     let two_line_rows = white_text_row_bands(&export_two_line);
@@ -133,6 +134,18 @@ fn scenario_subtitles_look_the_same_in_preview_and_export_on_portrait_and_landsc
     assert!(
         serif_vs_sans < 0.75,
         "明朝体とゴシック体が同じ字形で描かれている（書体の指定が効いていない）: IoU={serif_vs_sans:.3}"
+    );
+    // 端末に無い書体を指定しても、字幕は消えずに日本語のゴシック体で描かれる
+    upsert_cue(&app, &portrait, {
+        let mut cue = two_line_serif_cue(SubtitleAnimation::Fade, -0.05);
+        cue.style.font_family = "この端末に無い書体".to_string();
+        cue
+    });
+    let preview_missing_font = render_preview(&app, &portrait, 2_000);
+    let missing_vs_sans = mask_iou(&text_mask(&preview_missing_font), &text_mask(&preview_sans));
+    assert!(
+        missing_vs_sans > 0.9,
+        "端末に無い書体の字幕が日本語のゴシック体で描かれていない: IoU={missing_vs_sans:.3}"
     );
     upsert_cue(
         &app,
