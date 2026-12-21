@@ -11,6 +11,7 @@ use image::{ColorType, ImageEncoder, ImageFormat, Rgba, RgbaImage};
 
 use super::adjustment_clip_renderer::apply_adjustment_clip;
 use super::smooth_zoom_renderer::{render_smooth_zoom_frame, render_smooth_zoom_opaque_frame};
+use super::styled_transition_renderer::apply_styled_transition;
 use super::subtitle_renderer::{composite_subtitle, render_subtitle_cue_rgba};
 use crate::features::timeline::application::ports::TimelineFrameRendererPort;
 use crate::features::timeline::domain::{
@@ -87,7 +88,14 @@ impl TimelineFrameRendererPort for RealTimelineFrameRenderer {
                 let outgoing = &spec.layers[idx];
                 let incoming = &spec.layers[idx + 1];
                 match mode {
-                    PreviewTransitionMode::SlideInFromRight | PreviewTransitionMode::AngledWipe => {
+                    PreviewTransitionMode::SlideInFromRight
+                    | PreviewTransitionMode::AngledWipe
+                    | PreviewTransitionMode::WhipZoomIn
+                    | PreviewTransitionMode::WhipZoomOut
+                    | PreviewTransitionMode::Spin
+                    | PreviewTransitionMode::LightLeak
+                    | PreviewTransitionMode::GlitchRgb
+                    | PreviewTransitionMode::FilmBurn => {
                         if render_standalone_layer_onto_canvas(
                             &mut canvas,
                             outgoing,
@@ -206,7 +214,7 @@ fn render_standalone_layer_onto_canvas(
     preview_scale: f64,
 ) -> bool {
     let scale = normalize_preview_scale(preview_scale);
-    let (opacity_mult, extra_blur_sigma, dip_color, slide_progress, angled_wipe) =
+    let (opacity_mult, extra_blur_sigma, dip_color, slide_progress, angled_wipe, styled_effect) =
         match layer.transition.as_ref() {
             Some(tr) => match tr.mode {
                 PreviewTransitionMode::DipToColor => {
@@ -215,10 +223,17 @@ fn render_standalone_layer_onto_canvas(
                         .as_deref()
                         .and_then(parse_hex_rgba)
                         .unwrap_or(Rgba([0, 0, 0, 255]));
-                    (1.0, tr.blur_sigma, Some((rgba, tr.progress)), None, None)
+                    (
+                        1.0,
+                        tr.blur_sigma,
+                        Some((rgba, tr.progress)),
+                        None,
+                        None,
+                        None,
+                    )
                 }
                 PreviewTransitionMode::SlideInFromRight => {
-                    (1.0, tr.blur_sigma, None, Some(tr.progress), None)
+                    (1.0, tr.blur_sigma, None, Some(tr.progress), None, None)
                 }
                 PreviewTransitionMode::AngledWipe => (
                     1.0,
@@ -226,14 +241,48 @@ fn render_standalone_layer_onto_canvas(
                     None,
                     None,
                     Some((tr.wipe_angle_deg, tr.progress)),
+                    None,
                 ),
-                PreviewTransitionMode::CrossDissolve => {
-                    (tr.progress.clamp(0.0, 1.0), tr.blur_sigma, None, None, None)
+                PreviewTransitionMode::WhipZoomIn
+                | PreviewTransitionMode::WhipZoomOut
+                | PreviewTransitionMode::Spin
+                | PreviewTransitionMode::LightLeak
+                | PreviewTransitionMode::GlitchRgb
+                | PreviewTransitionMode::FilmBurn => {
+                    let alpha = tr
+                        .styled_effect
+                        .as_ref()
+                        .map_or_else(|| tr.progress.clamp(0.0, 1.0), |fx| fx.fade_alpha());
+                    (
+                        alpha,
+                        tr.blur_sigma,
+                        None,
+                        None,
+                        None,
+                        tr.styled_effect.as_ref(),
+                    )
                 }
+                PreviewTransitionMode::CrossDissolve => (
+                    tr.progress.clamp(0.0, 1.0),
+                    tr.blur_sigma,
+                    None,
+                    None,
+                    None,
+                    None,
+                ),
             },
-            None => (1.0, 0.0, None, None, None),
+            None => (1.0, 0.0, None, None, None, None),
         };
     let scaled_extra_blur = extra_blur_sigma * scale;
+    let (target_box_w_f, target_box_h_f) = fit_target_box(
+        layer.fit_mode,
+        canvas_w,
+        canvas_h,
+        layer.transform.zoom,
+        layer.transform.rotation_deg,
+    );
+    let styled_box_w = (target_box_w_f.round() as u32).min(canvas_w).max(2);
+    let styled_box_h = (target_box_h_f.round() as u32).min(canvas_h).max(2);
 
     if layer.smooth_zoom {
         let Some((raw_img, is_opaque)) = load_layer_frame_shared(layer) else {
@@ -254,6 +303,9 @@ fn render_standalone_layer_onto_canvas(
         };
         apply_color_adjustment(&mut processed, &layer.adjustment);
         processed = apply_visual_effects(processed, layer, scale);
+        if let Some(effect) = styled_effect {
+            processed = apply_styled_transition(processed, effect, canvas_w, canvas_h, scale);
+        }
         if scaled_extra_blur > 0.05 {
             processed = imageops::blur(&processed, (scaled_extra_blur as f32).clamp(0.1, 30.0));
         }
@@ -271,6 +323,10 @@ fn render_standalone_layer_onto_canvas(
         let mut processed = apply_crop_and_scale(raw_img, layer, canvas_w, canvas_h);
         apply_color_adjustment(&mut processed, &layer.adjustment);
         processed = apply_visual_effects(processed, layer, scale);
+        if let Some(effect) = styled_effect {
+            processed =
+                apply_styled_transition(processed, effect, styled_box_w, styled_box_h, scale);
+        }
         if scaled_extra_blur > 0.05 {
             processed = imageops::blur(&processed, (scaled_extra_blur as f32).clamp(0.1, 30.0));
         }
