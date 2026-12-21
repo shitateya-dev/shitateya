@@ -1,6 +1,17 @@
 use serde::{Deserialize, Serialize};
 
+use super::subtitle_wrap::{estimate_line_width_px, wrap_subtitle_lines};
 use super::TimelineError;
+
+pub const DEFAULT_SUBTITLE_FONT_WEIGHT: u16 = 700;
+pub const MIN_SUBTITLE_FONT_WEIGHT: u16 = 100;
+pub const MAX_SUBTITLE_FONT_WEIGHT: u16 = 900;
+pub const MIN_SUBTITLE_LETTER_SPACING: f64 = -10.0;
+pub const MAX_SUBTITLE_LETTER_SPACING: f64 = 50.0;
+
+fn default_subtitle_font_weight() -> u16 {
+    DEFAULT_SUBTITLE_FONT_WEIGHT
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -25,6 +36,8 @@ pub enum SubtitleAnimation {
 pub struct SubtitleStyle {
     pub font_family: String,
     pub font_size: u32,
+    #[serde(default = "default_subtitle_font_weight")]
+    pub font_weight: u16,
     pub color_hex: String,
     pub outline_color_hex: String,
     pub outline_width: f64,
@@ -33,6 +46,8 @@ pub struct SubtitleStyle {
     pub position: SubtitlePosition,
     pub offset_x: f64,
     pub offset_y: f64,
+    #[serde(default)]
+    pub letter_spacing: f64,
     pub animation: SubtitleAnimation,
 }
 
@@ -41,6 +56,7 @@ impl Default for SubtitleStyle {
         Self {
             font_family: "Sans".to_string(),
             font_size: 42,
+            font_weight: DEFAULT_SUBTITLE_FONT_WEIGHT,
             color_hex: "#ffffff".to_string(),
             outline_color_hex: "#000000".to_string(),
             outline_width: 2.0,
@@ -49,6 +65,7 @@ impl Default for SubtitleStyle {
             position: SubtitlePosition::Bottom,
             offset_x: 0.0,
             offset_y: 0.0,
+            letter_spacing: 0.0,
             animation: SubtitleAnimation::None,
         }
     }
@@ -65,6 +82,11 @@ impl SubtitleStyle {
             return Err(TimelineError::InvalidSpec(
                 "Subtitle font_size must be between 8 and 240".to_string(),
             ));
+        }
+        if !(MIN_SUBTITLE_FONT_WEIGHT..=MAX_SUBTITLE_FONT_WEIGHT).contains(&self.font_weight) {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Subtitle font_weight must be between {MIN_SUBTITLE_FONT_WEIGHT} and {MAX_SUBTITLE_FONT_WEIGHT}"
+            )));
         }
         if !self.outline_width.is_finite() || !(0.0..=24.0).contains(&self.outline_width) {
             return Err(TimelineError::InvalidSpec(
@@ -84,6 +106,14 @@ impl SubtitleStyle {
             return Err(TimelineError::InvalidSpec(
                 "Subtitle offset_x and offset_y must be within [-1.0, 1.0]".to_string(),
             ));
+        }
+        if !self.letter_spacing.is_finite()
+            || !(MIN_SUBTITLE_LETTER_SPACING..=MAX_SUBTITLE_LETTER_SPACING)
+                .contains(&self.letter_spacing)
+        {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Subtitle letter_spacing must be between {MIN_SUBTITLE_LETTER_SPACING} and {MAX_SUBTITLE_LETTER_SPACING}"
+            )));
         }
         Ok(())
     }
@@ -375,7 +405,13 @@ impl SubtitleMotionPlan {
 /// [`SubtitleMotionPlan`].
 pub fn build_subtitle_overlay_svg(cue: &SubtitleCue, out_width: u32, out_height: u32) -> String {
     let font_stack = build_svg_font_stack(&cue.style.font_family);
-    build_subtitle_overlay_svg_with_font(cue, out_width, out_height, &font_stack, 400)
+    build_subtitle_overlay_svg_with_font(
+        cue,
+        out_width,
+        out_height,
+        &font_stack,
+        cue.style.font_weight,
+    )
 }
 
 /// Renders a pure transparent-background SVG document for `cue` at `(out_width, out_height)`
@@ -394,13 +430,21 @@ pub fn build_subtitle_overlay_svg_with_font(
     let scale = subtitle_scale(w, h);
 
     let font_size_f = f64::from(style.font_size) * scale;
+    let letter_spacing_px = if style.letter_spacing.is_finite() {
+        style
+            .letter_spacing
+            .clamp(MIN_SUBTITLE_LETTER_SPACING, MAX_SUBTITLE_LETTER_SPACING)
+            * scale
+    } else {
+        0.0
+    };
     let line_height = font_size_f * 1.32;
     let max_text_width = (f64::from(w) * 0.86).max(font_size_f * 2.0);
-    let lines = wrap_subtitle_lines(&cue.text, font_size_f, max_text_width);
+    let lines = wrap_subtitle_lines(&cue.text, font_size_f, letter_spacing_px, max_text_width);
 
     let max_line_px = lines
         .iter()
-        .map(|line| estimate_line_width_px(line, font_size_f))
+        .map(|line| estimate_line_width_px(line, font_size_f, letter_spacing_px))
         .fold(font_size_f, f64::max)
         .min(f64::from(w) * 0.92);
 
@@ -426,7 +470,24 @@ pub fn build_subtitle_overlay_svg_with_font(
     let bg_color = normalize_svg_hex(&style.background_hex, "#000000");
     let stroke_width = (style.outline_width * 2.0 * scale).clamp(0.0, 48.0);
     let corner_r = (font_size_f * 0.24).clamp(4.0 * scale, 24.0 * scale);
-    let weight = resolved_font_weight.clamp(100, 900);
+    let resolved_w = resolved_font_weight.clamp(MIN_SUBTITLE_FONT_WEIGHT, MAX_SUBTITLE_FONT_WEIGHT);
+    let target_w = style
+        .font_weight
+        .clamp(MIN_SUBTITLE_FONT_WEIGHT, MAX_SUBTITLE_FONT_WEIGHT);
+    // When the installed font family lacks a sufficiently heavy face for the requested weight
+    // (e.g. a single-weight Regular 400 font asked to render 800), apply a subtle synthetic bold
+    // fill stroke so weight changes remain clearly visible across every OS and font family.
+    let faux_bold_px = if target_w >= 600 && target_w > resolved_w.saturating_add(100) {
+        let gap = f64::from(target_w - resolved_w);
+        (font_size_f * 0.028 * (gap / 300.0).clamp(0.0, 1.5)).min(font_size_f * 0.045)
+    } else {
+        0.0
+    };
+    let letter_spacing_attr = if letter_spacing_px.abs() > 0.01 {
+        format!(r#" letter-spacing="{letter_spacing_px:.2}""#)
+    } else {
+        String::new()
+    };
 
     let mut svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">"#
@@ -446,13 +507,20 @@ pub fn build_subtitle_overlay_svg_with_font(
         let escaped_line = escape_xml(line);
         // Stroke first, then fill, so the outline never eats into the glyphs.
         if stroke_width > 0.1 {
+            let total_outline = (stroke_width + faux_bold_px).clamp(0.0, 56.0);
             svg.push_str(&format!(
-                r#"<text x="{center_x:.1}" y="{baseline_y:.1}" text-anchor="middle" font-family="{escaped_family}" font-size="{font_size_f:.2}" font-weight="{weight}" fill="none" stroke="{outline_color}" stroke-width="{stroke_width:.2}" stroke-linejoin="round" stroke-linecap="round">{escaped_line}</text>"#
+                r#"<text x="{center_x:.1}" y="{baseline_y:.1}" text-anchor="middle" font-family="{escaped_family}" font-size="{font_size_f:.2}" font-weight="{resolved_w}"{letter_spacing_attr} fill="none" stroke="{outline_color}" stroke-width="{total_outline:.2}" stroke-linejoin="round" stroke-linecap="round">{escaped_line}</text>"#
             ));
         }
-        svg.push_str(&format!(
-            r#"<text x="{center_x:.1}" y="{baseline_y:.1}" text-anchor="middle" font-family="{escaped_family}" font-size="{font_size_f:.2}" font-weight="{weight}" fill="{text_color}">{escaped_line}</text>"#
-        ));
+        if faux_bold_px > 0.05 {
+            svg.push_str(&format!(
+                r#"<text x="{center_x:.1}" y="{baseline_y:.1}" text-anchor="middle" font-family="{escaped_family}" font-size="{font_size_f:.2}" font-weight="{resolved_w}"{letter_spacing_attr} fill="{text_color}" stroke="{text_color}" stroke-width="{faux_bold_px:.2}" stroke-linejoin="round" stroke-linecap="round">{escaped_line}</text>"#
+            ));
+        } else {
+            svg.push_str(&format!(
+                r#"<text x="{center_x:.1}" y="{baseline_y:.1}" text-anchor="middle" font-family="{escaped_family}" font-size="{font_size_f:.2}" font-weight="{resolved_w}"{letter_spacing_attr} fill="{text_color}">{escaped_line}</text>"#
+            ));
+        }
     }
 
     svg.push_str("</svg>");
@@ -562,60 +630,4 @@ fn escape_xml(raw: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
         .replace('\'', "&apos;")
-}
-
-fn char_width_factor(ch: char) -> f64 {
-    if ch.is_ascii() {
-        if ch.is_ascii_whitespace() {
-            0.34
-        } else if ch.is_ascii_uppercase() || ch == 'W' || ch == 'M' {
-            0.66
-        } else {
-            0.56
-        }
-    } else {
-        1.02
-    }
-}
-
-fn estimate_line_width_px(line: &str, font_size: f64) -> f64 {
-    line.chars()
-        .map(|ch| char_width_factor(ch) * font_size)
-        .sum::<f64>()
-}
-
-fn wrap_subtitle_lines(text: &str, font_size: f64, max_width: f64) -> Vec<String> {
-    let mut result = Vec::new();
-    for raw_line in text.trim().lines() {
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if estimate_line_width_px(trimmed, font_size) <= max_width {
-            result.push(trimmed.to_string());
-            continue;
-        }
-        let mut current = String::new();
-        let mut current_w = 0.0_f64;
-        for ch in trimmed.chars() {
-            let cw = char_width_factor(ch) * font_size;
-            if !current.is_empty() && current_w + cw > max_width {
-                result.push(current.trim_end().to_string());
-                current.clear();
-                current_w = 0.0;
-                if ch.is_ascii_whitespace() {
-                    continue;
-                }
-            }
-            current.push(ch);
-            current_w += cw;
-        }
-        if !current.trim().is_empty() {
-            result.push(current.trim().to_string());
-        }
-    }
-    if result.is_empty() {
-        result.push(text.trim().to_string());
-    }
-    result
 }

@@ -103,6 +103,7 @@ function createPopulatedMainProjectState() {
               style: {
                 fontFamily: "Sans",
                 fontSize: 48,
+                fontWeight: 700,
                 colorHex: "#ffffff",
                 outlineColorHex: "#000000",
                 outlineWidth: 2,
@@ -111,6 +112,7 @@ function createPopulatedMainProjectState() {
                 position: "bottom",
                 offsetX: 0,
                 offsetY: 0,
+                letterSpacing: 0,
                 animation: "none",
               },
             },

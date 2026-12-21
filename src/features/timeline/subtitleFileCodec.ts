@@ -59,6 +59,7 @@ export function cloneSubtitleStyle(style: SubtitleStyleDto): SubtitleStyleDto {
   return {
     fontFamily: style.fontFamily,
     fontSize: style.fontSize,
+    fontWeight: style.fontWeight ?? DEFAULT_SUBTITLE_STYLE.fontWeight,
     colorHex: style.colorHex,
     outlineColorHex: style.outlineColorHex,
     outlineWidth: style.outlineWidth,
@@ -67,6 +68,7 @@ export function cloneSubtitleStyle(style: SubtitleStyleDto): SubtitleStyleDto {
     position: style.position,
     offsetX: style.offsetX,
     offsetY: style.offsetY,
+    letterSpacing: style.letterSpacing ?? DEFAULT_SUBTITLE_STYLE.letterSpacing,
     animation: style.animation,
   };
 }
@@ -648,6 +650,8 @@ export function exportSubtitlesToAss(
   const backAlpha = Math.round((1 - (refStyle.backgroundOpacity ?? 0.45)) * 255);
   const backColor = hexColorToAssBgr(refStyle.backgroundHex || "#000000", backAlpha);
   const outlineWidth = Math.max(0, refStyle.outlineWidth ?? 2);
+  const boldFlag = (refStyle.fontWeight ?? DEFAULT_SUBTITLE_STYLE.fontWeight) >= 600 ? -1 : 0;
+  const spacing = Number((refStyle.letterSpacing ?? 0).toFixed(2));
 
   const header = [
     "[Script Info]",
@@ -659,7 +663,7 @@ export function exportSubtitlesToAss(
     "",
     "[V4+ Styles]",
     "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-    `Style: Default,${refStyle.fontFamily || "Sans"},${Math.round(refStyle.fontSize)},${primaryColor},${primaryColor},${outlineColor},${backColor},0,0,0,0,100,100,0,0,1,${outlineWidth},0,${alignment},40,40,48,1`,
+    `Style: Default,${refStyle.fontFamily || "Sans"},${Math.round(refStyle.fontSize)},${primaryColor},${primaryColor},${outlineColor},${backColor},${boldFlag},0,0,0,100,100,${spacing},0,1,${outlineWidth},0,${alignment},40,40,48,1`,
     "",
     "[Events]",
     "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",

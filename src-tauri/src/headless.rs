@@ -1976,9 +1976,11 @@ impl ShitateyaMcpExecutor<'_> {
             style,
         };
         let project_id = self.ensure_loaded(project_path)?;
-        let font_resolution = self
-            .app
-            .resolve_subtitle_font(&cue.style.font_family, Some(&cue.text));
+        let font_resolution = self.app.resolve_subtitle_font_with_weight(
+            &cue.style.font_family,
+            Some(cue.style.font_weight),
+            Some(&cue.text),
+        );
 
         self.app
             .upsert_subtitle_cue(&project_id, track_id, cue, &self.source)
@@ -4992,6 +4994,8 @@ fn merge_subtitle_style(
             "color_hex",
             "font_family",
             "font_size",
+            "font_weight",
+            "letter_spacing",
             "offset_x",
             "offset_y",
             "outline_color_hex",
@@ -5022,11 +5026,18 @@ fn merge_subtitle_style(
         }
         None => base.animation,
     };
+    let font_weight = match opt_u32(patch, "font_weight")? {
+        Some(raw) => u16::try_from(raw).map_err(|_| {
+            AgentBridgeError::InvalidRequest(format!("Invalid subtitle font_weight '{raw}'"))
+        })?,
+        None => base.font_weight,
+    };
     Ok(SubtitleStyle {
         font_family: opt_str(patch, "font_family")?
             .unwrap_or(&base.font_family)
             .to_string(),
         font_size: opt_u32(patch, "font_size")?.unwrap_or(base.font_size),
+        font_weight,
         color_hex: opt_str(patch, "color_hex")?
             .unwrap_or(&base.color_hex)
             .to_string(),
@@ -5042,6 +5053,7 @@ fn merge_subtitle_style(
         position,
         offset_x: opt_f64(patch, "offset_x")?.unwrap_or(base.offset_x),
         offset_y: opt_f64(patch, "offset_y")?.unwrap_or(base.offset_y),
+        letter_spacing: opt_f64(patch, "letter_spacing")?.unwrap_or(base.letter_spacing),
         animation,
     })
 }

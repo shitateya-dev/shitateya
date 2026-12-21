@@ -1962,6 +1962,7 @@ export type SubtitlePositionDto = "top" | "center" | "bottom";
 export type SubtitleStyleDto = {
 	fontFamily: string,
 	fontSize: number,
+	fontWeight: number,
 	colorHex: string,
 	outlineColorHex: string,
 	outlineWidth: number | null,
@@ -1970,6 +1971,7 @@ export type SubtitleStyleDto = {
 	position: SubtitlePositionDto,
 	offsetX: number | null,
 	offsetY: number | null,
+	letterSpacing: number | null,
 	animation: SubtitleAnimationDto,
 };
 

@@ -289,7 +289,7 @@ static NEXT_CATALOG_ID: AtomicU64 = AtomicU64::new(1);
 pub struct FontCatalog {
     id: u64,
     db: Database,
-    resolved_families: Mutex<HashMap<String, CachedFamilyResolution>>,
+    resolved_families: Mutex<HashMap<(String, Option<u16>), CachedFamilyResolution>>,
     ab_glyph_faces: Mutex<HashMap<ID, Arc<FontVec>>>,
     raw_faces: Mutex<HashMap<ID, SharedFontBytes>>,
 }
@@ -410,8 +410,22 @@ impl FontCatalog {
         requested_family: &str,
         sample_text: Option<&str>,
     ) -> Result<FontResolution, FontCatalogError> {
+        self.resolve_with_weight(requested_family, None, sample_text)
+    }
+
+    /// Resolves `requested_family` with an optional target numeric CSS `preferred_weight`
+    /// (`100..=900`). When `requested_family` itself carries an explicit weight suffix (such as
+    /// `"Hiragino Sans Bold"`), that suffix takes precedence; otherwise `preferred_weight` drives
+    /// weight selection across direct, alias, generic, and fallback queries.
+    pub fn resolve_with_weight(
+        &self,
+        requested_family: &str,
+        preferred_weight: Option<u16>,
+        sample_text: Option<&str>,
+    ) -> Result<FontResolution, FontCatalogError> {
         let requested = requested_family.trim();
-        let cached = self.resolve_family_cached(requested)?;
+        let normalized_weight = preferred_weight.map(|w| w.clamp(100, 900));
+        let cached = self.resolve_family_cached(requested, normalized_weight)?;
         let missing_glyphs = match sample_text {
             Some(text) => self.collect_missing_glyphs(text, &cached.face_ids),
             None => Vec::new(),
@@ -432,16 +446,20 @@ impl FontCatalog {
     fn resolve_family_cached(
         &self,
         requested: &str,
+        preferred_weight: Option<u16>,
     ) -> Result<CachedFamilyResolution, FontCatalogError> {
+        let cache_key = (requested.to_string(), preferred_weight);
         {
             let cache = self
                 .resolved_families
                 .lock()
                 .map_err(|_| FontCatalogError::LockPoisoned("resolved family cache"))?;
-            if let Some(hit) = cache.get(requested) {
+            if let Some(hit) = cache.get(&cache_key) {
                 return Ok(hit.clone());
             }
         }
+
+        let fallback_weight = preferred_weight.unwrap_or(DEFAULT_FONT_WEIGHT);
 
         // Try exact family match first so families whose own name ends with a weight word
         // (such as "STHeiti Light") are matched verbatim before stripping suffixes.
@@ -449,14 +467,14 @@ impl FontCatalog {
             if requested.is_empty() || generic_family_chain(&requested.to_lowercase()).is_some() {
                 None
             } else {
-                self.query_family(requested, DEFAULT_FONT_WEIGHT)
+                self.query_family(requested, fallback_weight)
             };
 
         let (base_family, requested_weight) = if exact_non_generic.is_some() {
-            (requested, DEFAULT_FONT_WEIGHT)
+            (requested, fallback_weight)
         } else {
             let (stem, suffix_weight) = split_weight_suffix(requested);
-            (stem, suffix_weight.unwrap_or(DEFAULT_FONT_WEIGHT))
+            (stem, suffix_weight.unwrap_or(fallback_weight))
         };
 
         let base_lowered = base_family.to_lowercase();
@@ -531,7 +549,7 @@ impl FontCatalog {
             .resolved_families
             .lock()
             .map_err(|_| FontCatalogError::LockPoisoned("resolved family cache"))?;
-        cache.insert(requested.to_string(), resolved.clone());
+        cache.insert(cache_key, resolved.clone());
         Ok(resolved)
     }
 
