@@ -19,6 +19,7 @@ export const commands = {
 	removeMediaAsset: (input: RemoveMediaAssetInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("remove_media_asset", { input }, options),
 	addLayer: (input: AddLayerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("add_layer", { input }, options),
 	addTextLayer: (input: AddTextLayerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("add_text_layer", { input }, options),
+	checkFontResolution: (input: CheckFontResolutionInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<FontResolutionDiagnosticDto>("check_font_resolution", { input }, options),
 	addShapeLayer: (input: AddShapeLayerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("add_shape_layer", { input }, options),
 	duplicateLayer: (input: DuplicateLayerInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("duplicate_layer", { input }, options),
 	removeLayer: (input: RemoveLayerInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("remove_layer", { input }, options),
@@ -474,6 +475,20 @@ export type CanvasSpecDto = {
 	backgroundHex: string,
 };
 
+export type CheckFontResolutionInput = CheckFontResolutionInput_Serialize | CheckFontResolutionInput_Deserialize;
+
+export type CheckFontResolutionInput_Deserialize = {
+	fontFamily: string,
+	text: string,
+	target?: FontTargetKindDto | null,
+};
+
+export type CheckFontResolutionInput_Serialize = {
+	fontFamily: string,
+	text: string,
+	target?: FontTargetKindDto | null,
+};
+
 export type ClearLayerBrushStrokesInput = {
 	projectId: string,
 	layerId: string,
@@ -869,6 +884,16 @@ export type ExportVideoResultDto = {
 	audibleTrackIds: string[],
 	ffmpegFilterSummary: string,
 };
+
+export type FontResolutionDiagnosticDto = {
+	requestedFamily: string,
+	resolvedFamily: string,
+	fellBack: boolean,
+	missingGlyphs: string[],
+	warnings: string[],
+};
+
+export type FontTargetKindDto = "photo_text" | "subtitle";
 
 export type FrequencyResponsePointDto = {
 	frequencyHz: number | null,

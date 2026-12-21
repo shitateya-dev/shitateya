@@ -29,6 +29,17 @@ pub enum PreflightIssueCode {
     OverlappingSubtitles,
     NoAudibleAudio,
     InvisibleClip,
+    FontFallback,
+    MissingGlyphs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreflightFontCheck {
+    pub requested_family: String,
+    pub resolved_family: String,
+    pub fell_back: bool,
+    #[serde(default)]
+    pub missing_glyphs: Vec<char>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +49,8 @@ pub struct PreflightIssue {
     pub target_id: String,
     pub message_ja: String,
     pub suggestion_ja: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_resolution: Option<PreflightFontCheck>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +124,8 @@ pub struct PreflightLayer {
     pub opacity: f64,
     #[serde(default)]
     pub source_path: Option<String>,
+    #[serde(default)]
+    pub font_check: Option<PreflightFontCheck>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -184,6 +199,8 @@ pub struct PreflightSubtitleCue {
     pub start_ms: u32,
     pub end_ms: u32,
     pub text: String,
+    #[serde(default)]
+    pub font_check: Option<PreflightFontCheck>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -237,6 +254,7 @@ where
     check_missing_assets(project, &mut asset_exists, &mut emitted_keys, &mut issues);
     check_clip_ranges_and_visibility(project, &source_durations, &mut emitted_keys, &mut issues);
     check_subtitle_tracks(project, &mut emitted_keys, &mut issues);
+    check_text_and_subtitle_fonts(project, &mut emitted_keys, &mut issues);
     check_audible_audio(project, &mut emitted_keys, &mut issues);
 
     PreflightReport::from_issues(issues)
@@ -277,6 +295,7 @@ fn check_missing_assets<F>(
                     suggestion_ja:
                         "素材ファイルのパスを実在するファイルへ差し替えるか、不要であればメディアプールから削除してください。"
                             .to_string(),
+                    font_resolution: None,
                 },
             );
         }
@@ -302,6 +321,7 @@ fn check_missing_assets<F>(
                     suggestion_ja:
                         "レイヤーの参照先ファイルパスを実在する画像へ更新するか、レイヤーを削除してください。"
                             .to_string(),
+                    font_resolution: None,
                 },
             );
         }
@@ -325,6 +345,7 @@ fn check_missing_assets<F>(
                         suggestion_ja:
                             "欠損した素材ファイルを元の場所へ戻すか、クリップの参照先を実在する素材へ差し替えてください。"
                                 .to_string(),
+                        font_resolution: None,
                     },
                 );
             }
@@ -359,6 +380,7 @@ fn check_clip_ranges_and_visibility(
                         suggestion_ja:
                             "duration_ms を 1ms 以上にし、開始時刻＋尺が上限を超えない正の再生速度へ修正してください。"
                                 .to_string(),
+                        font_resolution: None,
                     },
                 );
             } else if let Some(source_duration_ms) = clip
@@ -392,6 +414,7 @@ fn check_clip_ranges_and_visibility(
                                 "source_in_ms を下げるか、duration_ms を {}ms 以下へ短縮してください。",
                                 available_ms
                             ),
+                            font_resolution: None,
                         },
                     );
                 }
@@ -426,6 +449,7 @@ fn check_video_clip_visibility(
                     "トラック '{}' の visible を true に戻すか、不要なクリップを削除してください。",
                     track.id
                 ),
+                font_resolution: None,
             },
         );
         return;
@@ -446,6 +470,7 @@ fn check_video_clip_visibility(
                 suggestion_ja:
                     "意図的な非表示でなければ opacity を 0.01〜1.0 の範囲（例: 1.0）へ引き上げてください。"
                         .to_string(),
+                font_resolution: None,
             },
         );
         return;
@@ -465,6 +490,7 @@ fn check_video_clip_visibility(
                 ),
                 suggestion_ja: "zoom を 0.1〜10.0（既定 1.0）の範囲へ設定してください。"
                     .to_string(),
+                font_resolution: None,
             },
         );
         return;
@@ -490,6 +516,7 @@ fn check_video_clip_visibility(
                 suggestion_ja:
                     "pan_x / pan_y を画面内（中央は 0.0, 0.0）へ戻すか、zoom を調整してください。"
                         .to_string(),
+                font_resolution: None,
             },
         );
     }
@@ -522,6 +549,7 @@ fn check_subtitle_tracks(
                         ),
                         suggestion_ja:
                             "end_ms を start_ms より大きい値へ修正してください。".to_string(),
+                        font_resolution: None,
                     },
                 );
             } else {
@@ -561,6 +589,7 @@ fn check_subtitle_tracks(
                                 "字幕 '{}' の開始時刻を {}ms 以降へずらすか、'{}' の終了時刻を短縮してください。",
                                 cue.id, prev.end_ms, prev.id
                             ),
+                            font_resolution: None,
                         },
                     );
                 }
@@ -657,7 +686,154 @@ fn check_audible_audio(
                 target_id: project.id.clone(),
                 message_ja,
                 suggestion_ja,
+                font_resolution: None,
             },
         );
+    }
+}
+
+fn format_preflight_missing_glyphs(missing_glyphs: &[char]) -> String {
+    const MAX_DISPLAY: usize = 16;
+    let shown: Vec<String> = missing_glyphs
+        .iter()
+        .take(MAX_DISPLAY)
+        .map(|&ch| format!("{ch} (U+{:04X})", u32::from(ch)))
+        .collect();
+    if missing_glyphs.len() > MAX_DISPLAY {
+        format!(
+            "{} ほか {} 文字",
+            shown.join(", "),
+            missing_glyphs.len() - MAX_DISPLAY
+        )
+    } else {
+        shown.join(", ")
+    }
+}
+
+fn check_text_and_subtitle_fonts(
+    project: &PreflightProject,
+    emitted: &mut HashSet<(PreflightIssueCode, String)>,
+    issues: &mut Vec<PreflightIssue>,
+) {
+    for layer in &project.layers {
+        if !layer.visible || !layer.opacity.is_finite() || layer.opacity <= MIN_VISIBLE_OPACITY {
+            continue;
+        }
+        let Some(ref font_check) = layer.font_check else {
+            continue;
+        };
+        if font_check.fell_back {
+            let message_ja = if font_check.requested_family.trim().is_empty() {
+                format!(
+                    "テキストレイヤー '{}' ({}) は書体が未指定のため「{}」で代替描画されます。",
+                    layer.name, layer.id, font_check.resolved_family
+                )
+            } else {
+                format!(
+                    "テキストレイヤー '{}' ({}) の指定書体「{}」が見つからないため「{}」で代替描画されます。",
+                    layer.name,
+                    layer.id,
+                    font_check.requested_family,
+                    font_check.resolved_family
+                )
+            };
+            push_unique_issue(
+                issues,
+                emitted,
+                PreflightIssue {
+                    severity: PreflightSeverity::Warning,
+                    code: PreflightIssueCode::FontFallback,
+                    target_id: layer.id.clone(),
+                    message_ja,
+                    suggestion_ja: format!(
+                        "書体名の綴りを確認するか、この端末に導入されている書体（例: 「{}」や「sans-serif」）へ変更してください。",
+                        font_check.resolved_family
+                    ),
+                    font_resolution: Some(font_check.clone()),
+                },
+            );
+        }
+        if !font_check.missing_glyphs.is_empty() {
+            let glyphs = format_preflight_missing_glyphs(&font_check.missing_glyphs);
+            push_unique_issue(
+                issues,
+                emitted,
+                PreflightIssue {
+                    severity: PreflightSeverity::Warning,
+                    code: PreflightIssueCode::MissingGlyphs,
+                    target_id: layer.id.clone(),
+                    message_ja: format!(
+                        "テキストレイヤー '{}' ({}) に描画できない文字が含まれています: {}。そのまま書き出すと空の四角等で表示されます。",
+                        layer.name, layer.id, glyphs
+                    ),
+                    suggestion_ja:
+                        "該当文字を含む書体へ変更するか、描画可能な文字へ置き換えてください。"
+                            .to_string(),
+                    font_resolution: Some(font_check.clone()),
+                },
+            );
+        }
+    }
+
+    for track in &project.tracks {
+        if track.kind != PreflightTrackKind::Subtitle || !track.visible {
+            continue;
+        }
+        for cue in &track.subtitle_cues {
+            let Some(ref font_check) = cue.font_check else {
+                continue;
+            };
+            if font_check.fell_back {
+                let message_ja = if font_check.requested_family.trim().is_empty() {
+                    format!(
+                        "トラック '{}' の字幕 '{}' は書体が未指定のため「{}」で代替描画されます。",
+                        track.id, cue.id, font_check.resolved_family
+                    )
+                } else {
+                    format!(
+                        "トラック '{}' の字幕 '{}' の指定書体「{}」が見つからないため「{}」で代替描画されます。",
+                        track.id,
+                        cue.id,
+                        font_check.requested_family,
+                        font_check.resolved_family
+                    )
+                };
+                push_unique_issue(
+                    issues,
+                    emitted,
+                    PreflightIssue {
+                        severity: PreflightSeverity::Warning,
+                        code: PreflightIssueCode::FontFallback,
+                        target_id: cue.id.clone(),
+                        message_ja,
+                        suggestion_ja: format!(
+                            "字幕スタイルの書体名を確認するか、この端末に導入されている書体（例: 「{}」や「Sans」）へ変更してください。",
+                            font_check.resolved_family
+                        ),
+                        font_resolution: Some(font_check.clone()),
+                    },
+                );
+            }
+            if !font_check.missing_glyphs.is_empty() {
+                let glyphs = format_preflight_missing_glyphs(&font_check.missing_glyphs);
+                push_unique_issue(
+                    issues,
+                    emitted,
+                    PreflightIssue {
+                        severity: PreflightSeverity::Warning,
+                        code: PreflightIssueCode::MissingGlyphs,
+                        target_id: cue.id.clone(),
+                        message_ja: format!(
+                            "トラック '{}' の字幕 '{}' に描画できない文字が含まれています: {}。そのまま書き出すと空の四角等で表示されます。",
+                            track.id, cue.id, glyphs
+                        ),
+                        suggestion_ja:
+                            "該当文字を含む書体へ変更するか、字幕テキスト内の文字を置き換えてください。"
+                                .to_string(),
+                        font_resolution: Some(font_check.clone()),
+                    },
+                );
+            }
+        }
     }
 }

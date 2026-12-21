@@ -16,18 +16,19 @@ use crate::contracts::{
     AddLayerEffectInput, AddLayerInput, AddMediaAssetsInput, AddMediaAssetsResultDto,
     AddShapeLayerInput, AddTextLayerInput, AppError, AppendLayerBrushStrokeInput,
     ApplyAdjustmentInput, ApplyCropInput, BlendModeDto, BrushPointDto, BrushStrokeModeDto,
-    CanvasSelectionDto, CanvasSpecDto, ClearLayerBrushStrokesInput, ClearSelectionInput,
-    ColorAdjustmentDto, ColorWheelOffsetDto, ColorWheelsSpecDto, CreateProjectInput, CropRectDto,
-    CurveControlPointDto, DuplicateLayerInput, ExportImageInput, ExportImageResultDto,
-    ExportPsdInput, ExportPsdResultDto, HslAdjustmentDto, HslBandAdjustmentDto,
-    ImageExportFormatDto, ImportPsdInput, LayerBrushStrokeDto, LayerDto, LayerEffectEntryDto,
-    LayerEffectKindDto, LayerKindDto, LayerTransformDto, LevelsAdjustmentDto, LevelsChannelDto,
-    MediaAssetDto, MediaAssetKindDto, OpenProjectInput, PhotoHistogramDto, PreviewMetaDto,
-    ProjectSnapshotDto, ProjectToneCurveDto, RemoveLayerEffectInput, RemoveLayerInput,
-    RemoveMediaAssetInput, RenameLayerInput, ReorderLayersInput, SamplePhotoPixelInput,
-    SampledPixelDto, SaveProjectInput, SelectionShapeDto, SetColorWheelsInput, SetLayerLockedInput,
-    SetLayerTransformInput, SetSelectionInput, SetToneCurveInput, SetWorkspaceInput, ShapeKindDto,
-    ShapeLayerSpecDto, TextAlignDto, TextLayerSpecDto, UpdateLayerInput, WorkspaceModeDto,
+    CanvasSelectionDto, CanvasSpecDto, CheckFontResolutionInput, ClearLayerBrushStrokesInput,
+    ClearSelectionInput, ColorAdjustmentDto, ColorWheelOffsetDto, ColorWheelsSpecDto,
+    CreateProjectInput, CropRectDto, CurveControlPointDto, DuplicateLayerInput, ExportImageInput,
+    ExportImageResultDto, ExportPsdInput, ExportPsdResultDto, FontResolutionDiagnosticDto,
+    FontTargetKindDto, HslAdjustmentDto, HslBandAdjustmentDto, ImageExportFormatDto,
+    ImportPsdInput, LayerBrushStrokeDto, LayerDto, LayerEffectEntryDto, LayerEffectKindDto,
+    LayerKindDto, LayerTransformDto, LevelsAdjustmentDto, LevelsChannelDto, MediaAssetDto,
+    MediaAssetKindDto, OpenProjectInput, PhotoHistogramDto, PreviewMetaDto, ProjectSnapshotDto,
+    ProjectToneCurveDto, RemoveLayerEffectInput, RemoveLayerInput, RemoveMediaAssetInput,
+    RenameLayerInput, ReorderLayersInput, SamplePhotoPixelInput, SampledPixelDto, SaveProjectInput,
+    SelectionShapeDto, SetColorWheelsInput, SetLayerLockedInput, SetLayerTransformInput,
+    SetSelectionInput, SetToneCurveInput, SetWorkspaceInput, ShapeKindDto, ShapeLayerSpecDto,
+    TextAlignDto, TextLayerSpecDto, UpdateLayerInput, WorkspaceModeDto,
 };
 
 pub const MEDIA_PROTOCOL_SCHEME: &str = "shitateya-media";
@@ -172,6 +173,35 @@ pub fn add_layer(
         )?,
     };
     Ok(to_project_snapshot_dto(snapshot))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn check_font_resolution(
+    state: State<'_, AppState>,
+    input: CheckFontResolutionInput,
+) -> Result<FontResolutionDiagnosticDto, AppError> {
+    let resolution = match input.target.unwrap_or(FontTargetKindDto::PhotoText) {
+        FontTargetKindDto::PhotoText => state
+            .core
+            .resolve_photo_text_font(&input.font_family, Some(&input.text))?,
+        FontTargetKindDto::Subtitle => state
+            .core
+            .resolve_subtitle_font(&input.font_family, Some(&input.text))?,
+    };
+    let warnings = resolution.warning_messages_ja();
+    let missing_glyphs = resolution
+        .missing_glyphs
+        .iter()
+        .map(|ch| ch.to_string())
+        .collect();
+    Ok(FontResolutionDiagnosticDto {
+        requested_family: resolution.requested_family,
+        resolved_family: resolution.resolved_family,
+        fell_back: resolution.fell_back,
+        missing_glyphs,
+        warnings,
+    })
 }
 
 #[tauri::command]

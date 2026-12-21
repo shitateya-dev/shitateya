@@ -77,6 +77,12 @@ import {
   detectActiveColorPreset,
   resolveColorPresetAdjustment,
 } from "./colorPresets";
+import { FontWarningBanner } from "./FontWarningBanner";
+import {
+  type FontResolutionDiagnostic,
+  hasFontDiagnosticWarnings,
+  useFontResolutionDiagnostic,
+} from "./fontDiagnostics";
 import { InspectorSlider } from "./InspectorSlider";
 import { LayerTransformEffectsPanel } from "./LayerTransformEffectsPanel";
 import {
@@ -95,6 +101,7 @@ import {
 } from "./PhotoLevelsHslPanel";
 import { SmartFiltersPanel } from "./SmartFiltersPanel";
 import { ToneCurveEditor } from "./ToneCurveEditor";
+import { isEditableTextLayer, resolveTextEditorStateFromLayer } from "./textShapeEditorModel";
 
 export function buildPhotoScopeColorGrade(
   adjustment: ColorAdjustmentDto | null | undefined,
@@ -213,6 +220,7 @@ export interface PhotoInspectorProps {
   onCropStraightenChange?: (next: CropStraightenConfig) => void;
   onApplyCropStraighten?: (config: CropStraightenConfig) => void;
   onLensPerspectiveChange?: (next: LensPerspectiveConfig) => void;
+  fontDiagnosticOverride?: FontResolutionDiagnostic | null;
 }
 
 const INSPECTOR_SECTION_PILLS: ReadonlyArray<{
@@ -276,6 +284,7 @@ export function PhotoInspector({
   onCropStraightenChange,
   onApplyCropStraighten,
   onLensPerspectiveChange,
+  fontDiagnosticOverride,
 }: PhotoInspectorProps) {
   const proState = usePhotoProState();
   const isAllOpenInitial = initialOpenSection === "all";
@@ -707,6 +716,25 @@ export function PhotoInspector({
   const selectedLayer =
     layers.find((item) => item.id === studio.selectedLayerId) ?? layers[layers.length - 1] ?? null;
 
+  const selectedTextSpecOverride = selectedLayer
+    ? proState.layerTextSpecs[selectedLayer.id]
+    : undefined;
+  const selectedLayerIsText = isEditableTextLayer(selectedLayer, selectedTextSpecOverride);
+  const selectedTextSummary =
+    selectedLayer && selectedLayerIsText
+      ? resolveTextEditorStateFromLayer(selectedLayer, {
+          textSpecOverride: selectedTextSpecOverride,
+        })
+      : null;
+  const selectedTextFontDiagnostic = useFontResolutionDiagnostic(
+    selectedTextSummary?.fontFamily ?? null,
+    selectedTextSummary?.text ?? null,
+    "photo_text",
+    selectedLayerIsText ? fontDiagnosticOverride : undefined,
+  );
+  const showCollapsedTextFontBanner =
+    selectedLayerIsText && !transformOpen && hasFontDiagnosticWarnings(selectedTextFontDiagnostic);
+
   const activeLayerStyle = useMemo(
     () => controlledLayerStyle ?? resolveLayerStyle(proState, selectedLayer?.id ?? null),
     [controlledLayerStyle, proState, selectedLayer?.id],
@@ -1034,6 +1062,17 @@ export function PhotoInspector({
           })}
         </div>
       </div>
+
+      {showCollapsedTextFontBanner && (
+        <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1.5">
+          <FontWarningBanner
+            diagnostic={selectedTextFontDiagnostic}
+            scope="photo"
+            actionLabel="テキスト編集を開く"
+            onAction={() => focusSingleSection("transform")}
+          />
+        </div>
+      )}
 
       {/* Color Grading Section (Default Open) */}
       <div
@@ -1722,6 +1761,7 @@ export function PhotoInspector({
             onSetLayerTransform={onSetLayerTransform}
             onAddLayerEffect={onAddLayerEffect}
             onRemoveLayerEffect={onRemoveLayerEffect}
+            fontDiagnosticOverride={fontDiagnosticOverride}
           />
         </div>
       </div>
