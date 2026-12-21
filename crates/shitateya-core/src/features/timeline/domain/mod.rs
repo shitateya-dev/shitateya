@@ -1,3 +1,4 @@
+pub mod audio_dsp;
 pub mod audio_mix;
 pub mod export_encoding;
 pub mod markers;
@@ -9,6 +10,19 @@ pub mod subtitles;
 pub mod transitions;
 pub mod visibility;
 
+pub use audio_dsp::{
+    clamp_brickwall_stereo, equal_power_fade_in, equal_power_fade_out,
+    evaluate_volume_keyframes_db, evaluate_volume_keyframes_gain, AudioCompressorSpec, AudioEqSpec,
+    AudioNoiseReductionSpec, AudioVolumeInterpolation, AudioVolumeKeyframe, ClipAudioDspProcessor,
+    ClipAudioDspSpec, BRICKWALL_LIMITER_CEILING_DB, EQ_HIGH_SHELF_HZ, EQ_LOW_SHELF_HZ,
+    EQ_MID_PEAK_HZ, EQ_MID_PEAK_Q, EQ_SHELF_SLOPE, MAX_COMPRESSOR_ATTACK_MS,
+    MAX_COMPRESSOR_MAKEUP_DB, MAX_COMPRESSOR_RATIO, MAX_COMPRESSOR_RELEASE_MS,
+    MAX_COMPRESSOR_THRESHOLD_DB, MAX_EQ_BAND_GAIN_DB, MAX_EQ_LOW_CUT_HZ,
+    MAX_NOISE_REDUCTION_FLOOR_DB, MAX_VOLUME_KEYFRAME_DB, MIN_COMPRESSOR_ATTACK_MS,
+    MIN_COMPRESSOR_MAKEUP_DB, MIN_COMPRESSOR_RATIO, MIN_COMPRESSOR_RELEASE_MS,
+    MIN_COMPRESSOR_THRESHOLD_DB, MIN_EQ_BAND_GAIN_DB, MIN_EQ_LOW_CUT_HZ,
+    MIN_NOISE_REDUCTION_FLOOR_DB, MIN_VOLUME_KEYFRAME_DB,
+};
 pub use audio_mix::{
     db_to_linear_gain, decode_audio_chunk_binary, ducking_window_linear_gain,
     encode_audio_chunk_binary, mix_audio_window, ms_to_frames, stereo_pan_gains, AudioMixPlan,
@@ -1030,6 +1044,8 @@ pub struct TimelineSequence {
     pub markers: Vec<TimelineMarker>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub clip_blend_modes: BTreeMap<String, TimelineBlendMode>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clip_audio_dsp: BTreeMap<String, ClipAudioDspSpec>,
     pub revision: u32,
 }
 
@@ -1057,6 +1073,7 @@ impl TimelineSequence {
             styled_transitions: Vec::new(),
             markers: Vec::new(),
             clip_blend_modes: BTreeMap::new(),
+            clip_audio_dsp: BTreeMap::new(),
             revision: 1,
         }
     }
@@ -1578,6 +1595,35 @@ impl TimelineSequence {
         Ok(())
     }
 
+    /// Returns the per-clip audio DSP & volume automation specification for `clip_id`
+    /// (defaulting to a neutral pass-through [`ClipAudioDspSpec`]).
+    pub fn clip_audio_dsp(&self, clip_id: &str) -> ClipAudioDspSpec {
+        self.clip_audio_dsp
+            .get(clip_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Sets per-clip audio DSP & volume automation (`volume_keyframes`, 3-band EQ + HPF,
+    /// compressor + brickwall limiter, noise reduction, and equal-power crossfades).
+    pub fn set_clip_audio_dsp(
+        &mut self,
+        clip_id: &str,
+        mut dsp: ClipAudioDspSpec,
+    ) -> Result<(), TimelineError> {
+        let clip_duration_ms = self
+            .find_clip(clip_id)
+            .map(|(_, clip)| clip.duration_ms)
+            .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+        dsp.normalize_and_validate(clip_duration_ms)?;
+        if dsp.is_default() {
+            self.clip_audio_dsp.remove(clip_id);
+        } else {
+            self.clip_audio_dsp.insert(clip_id.to_string(), dsp);
+        }
+        Ok(())
+    }
+
     /// Silences (or restores) the sound of a clip without touching its picture,
     /// gain, or fades.
     pub fn set_clip_muted(&mut self, clip_id: &str, muted: bool) -> Result<(), TimelineError> {
@@ -1959,6 +2005,18 @@ impl TimelineSequence {
                     .insert(candidate_right_id.clone(), blend_mode);
             }
         }
+        if let Some(dsp) = self.clip_audio_dsp.get(clip_id).cloned() {
+            let (left_dsp, right_dsp) = dsp.split_at(left_duration, right_duration);
+            if left_dsp.is_default() {
+                self.clip_audio_dsp.remove(clip_id);
+            } else {
+                self.clip_audio_dsp.insert(clip_id.to_string(), left_dsp);
+            }
+            if !right_dsp.is_default() {
+                self.clip_audio_dsp
+                    .insert(candidate_right_id.clone(), right_dsp);
+            }
+        }
         Ok(candidate_right_id)
     }
 
@@ -1979,6 +2037,7 @@ impl TimelineSequence {
         self.styled_transitions
             .retain(|item| item.clip_id != clip_id);
         self.clip_blend_modes.remove(clip_id);
+        self.clip_audio_dsp.remove(clip_id);
         Ok(())
     }
 

@@ -1269,6 +1269,57 @@ export function createBrowserStudioClient(options?: {
       }
       targetClip.fadeInMs = Math.max(0, Math.round(input.fadeInMs));
       targetClip.fadeOutMs = Math.max(0, Math.round(input.fadeOutMs));
+      const hasDspPatch =
+        input.volumeKeyframes !== undefined ||
+        input.eq !== undefined ||
+        input.compressor !== undefined ||
+        input.noiseReduction !== undefined ||
+        input.crossfadeInMs !== undefined ||
+        input.crossfadeOutMs !== undefined;
+      if (hasDspPatch) {
+        const prev = targetClip.audioDsp ?? {
+          volumeKeyframes: [],
+          eq: { enabled: false, lowGainDb: 0, midGainDb: 0, highGainDb: 0 },
+          compressor: {
+            enabled: false,
+            thresholdDb: -18,
+            ratio: 4,
+            attackMs: 10,
+            releaseMs: 120,
+            makeupGainDb: 0,
+          },
+          noiseReduction: { enabled: false, strength: 0.5, floorDb: -40 },
+          crossfadeInMs: 0,
+          crossfadeOutMs: 0,
+        };
+        targetClip.audioDsp = {
+          volumeKeyframes:
+            input.volumeKeyframes != null
+              ? input.volumeKeyframes.map((kf) => ({
+                  timeMs: Math.max(0, Math.round(kf.timeMs)),
+                  gainDb: kf.gainDb ?? 0,
+                  interpolation: kf.interpolation ?? "linear",
+                }))
+              : prev.volumeKeyframes,
+          eq: input.eq != null ? { ...prev.eq, ...input.eq } : prev.eq,
+          compressor:
+            input.compressor != null
+              ? { ...prev.compressor, ...input.compressor }
+              : prev.compressor,
+          noiseReduction:
+            input.noiseReduction != null
+              ? { ...prev.noiseReduction, ...input.noiseReduction }
+              : prev.noiseReduction,
+          crossfadeInMs:
+            input.crossfadeInMs != null
+              ? Math.max(0, Math.round(input.crossfadeInMs))
+              : prev.crossfadeInMs,
+          crossfadeOutMs:
+            input.crossfadeOutMs != null
+              ? Math.max(0, Math.round(input.crossfadeOutMs))
+              : prev.crossfadeOutMs,
+        };
+      }
       tl.revision += 1;
       return deepClone(tl);
     },
@@ -1294,6 +1345,12 @@ export function createBrowserStudioClient(options?: {
       const clip: TimelineClipDto_Serialize = {
         ...input.clip,
         blendMode: input.clip.blendMode ?? undefined,
+        audioDsp: input.clip.audioDsp
+          ? {
+              ...input.clip.audioDsp,
+              volumeKeyframes: input.clip.audioDsp.volumeKeyframes ?? [],
+            }
+          : undefined,
         transform: {
           ...DEFAULT_CLIP_TRANSFORM,
           ...input.clip.transform,

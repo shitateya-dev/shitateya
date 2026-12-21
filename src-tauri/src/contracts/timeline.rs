@@ -328,6 +328,67 @@ pub struct ClipColorAdjustmentDto {
     pub tint: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioVolumeInterpolationDto {
+    #[default]
+    Linear,
+    Smooth,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioVolumeKeyframeDto {
+    pub time_ms: u32,
+    pub gain_db: f64,
+    #[serde(default)]
+    #[specta(optional)]
+    pub interpolation: Option<AudioVolumeInterpolationDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioEqSpecDto {
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub low_cut_hz: Option<f64>,
+    pub low_gain_db: f64,
+    pub mid_gain_db: f64,
+    pub high_gain_db: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioCompressorSpecDto {
+    pub enabled: bool,
+    pub threshold_db: f64,
+    pub ratio: f64,
+    pub attack_ms: f64,
+    pub release_ms: f64,
+    pub makeup_gain_db: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioNoiseReductionSpecDto {
+    pub enabled: bool,
+    pub strength: f64,
+    pub floor_db: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipAudioDspSpecDto {
+    #[serde(default)]
+    pub volume_keyframes: Vec<AudioVolumeKeyframeDto>,
+    pub eq: AudioEqSpecDto,
+    pub compressor: AudioCompressorSpecDto,
+    pub noise_reduction: AudioNoiseReductionSpecDto,
+    pub crossfade_in_ms: u32,
+    pub crossfade_out_ms: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TimelineClipDto {
@@ -358,6 +419,9 @@ pub struct TimelineClipDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub blend_mode: Option<TimelineBlendModeDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub audio_dsp: Option<ClipAudioDspSpecDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -459,6 +523,24 @@ pub struct SetClipAudioMixInput {
     pub audio_gain_db: f64,
     pub fade_in_ms: u32,
     pub fade_out_ms: u32,
+    #[serde(default)]
+    #[specta(optional)]
+    pub volume_keyframes: Option<Vec<AudioVolumeKeyframeDto>>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub eq: Option<AudioEqSpecDto>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub compressor: Option<AudioCompressorSpecDto>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub noise_reduction: Option<AudioNoiseReductionSpecDto>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub crossfade_in_ms: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub crossfade_out_ms: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

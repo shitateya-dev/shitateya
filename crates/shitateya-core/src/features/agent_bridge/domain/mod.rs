@@ -1206,7 +1206,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "set_clip_audio_mix",
-            "Set clip-level audio_gain_db ([-60.0, 24.0]), fade_in_ms / fade_out_ms, and/or muted on a timeline clip. muted: true silences only the clip's sound (including J/L and detached split audio); the picture stays visible. Omitted fields keep their current values",
+            "Set clip-level audio_gain_db ([-60.0, 24.0]), fade_in_ms / fade_out_ms, muted, time-varying volume_keyframes, 3-band EQ (+ optional low_cut_hz HPF), dynamic range compressor (with -0.5 dBFS brickwall limiter), noise_reduction gate/expander, and equal-power crossfade_in_ms / crossfade_out_ms / crossfade_ms on a timeline clip. muted: true silences only the clip's sound (including J/L and detached split audio); the picture stays visible. Omitted fields keep their current values",
             json!({
                 "type": "object",
                 "required": ["project_path", "clip_id"],
@@ -1216,7 +1216,55 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "audio_gain_db": { "type": "number" },
                     "fade_in_ms": { "type": "integer" },
                     "fade_out_ms": { "type": "integer" },
-                    "muted": { "type": "boolean", "description": "Silence only this clip's sound; the picture stays visible" }
+                    "muted": { "type": "boolean", "description": "Silence only this clip's sound; the picture stays visible" },
+                    "volume_keyframes": {
+                        "type": "array",
+                        "description": "Clip-local time-varying volume automation keyframes ([{ time_ms, gain_db, interpolation?: 'linear'|'smooth' }])",
+                        "items": {
+                            "type": "object",
+                            "required": ["time_ms", "gain_db"],
+                            "properties": {
+                                "time_ms": { "type": "integer" },
+                                "gain_db": { "type": "number" },
+                                "interpolation": { "type": "string", "enum": ["linear", "smooth"] }
+                            }
+                        }
+                    },
+                    "eq": {
+                        "type": "object",
+                        "description": "3-band shelf/peaking EQ (120Hz low-shelf, 1.2kHz peaking mid, 6.5kHz high-shelf) + optional Butterworth HPF (low_cut_hz)",
+                        "properties": {
+                            "enabled": { "type": "boolean" },
+                            "low_cut_hz": { "type": ["number", "null"] },
+                            "low_gain_db": { "type": "number" },
+                            "mid_gain_db": { "type": "number" },
+                            "high_gain_db": { "type": "number" }
+                        }
+                    },
+                    "compressor": {
+                        "type": "object",
+                        "description": "Dynamic range compressor with integrated -0.5 dBFS brickwall peak limiter",
+                        "properties": {
+                            "enabled": { "type": "boolean" },
+                            "threshold_db": { "type": "number" },
+                            "ratio": { "type": "number" },
+                            "attack_ms": { "type": "number" },
+                            "release_ms": { "type": "number" },
+                            "makeup_gain_db": { "type": "number" }
+                        }
+                    },
+                    "noise_reduction": {
+                        "type": "object",
+                        "description": "Smooth noise gate / downward expander with hysteresis (strength 0..1, floor_db -80..-10)",
+                        "properties": {
+                            "enabled": { "type": "boolean" },
+                            "strength": { "type": "number" },
+                            "floor_db": { "type": "number" }
+                        }
+                    },
+                    "crossfade_in_ms": { "type": "integer", "description": "Equal-power sine crossfade-in duration in ms" },
+                    "crossfade_out_ms": { "type": "integer", "description": "Equal-power cosine crossfade-out duration in ms" },
+                    "crossfade_ms": { "type": "integer", "description": "Shorthand equal-power overlap crossfade duration in ms (sets crossfade_in_ms when omitted)" }
                 }
             }),
         ),

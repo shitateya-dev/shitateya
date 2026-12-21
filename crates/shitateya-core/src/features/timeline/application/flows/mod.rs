@@ -8,12 +8,12 @@ use crate::features::timeline::application::ports::{
 use crate::features::timeline::domain::{
     export_cues_to_srt, import_cues_from_srt, is_subtitle_track_renderable, mix_audio_window,
     AdjustmentClip, AudioMixPlan, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions,
-    ClipColorAdjustment, ClipFitMode, ClipPlacementMode, ClipPresetPatch, ClipTransform,
-    DecodedClipAudio, DetectedBeats, DuckingRule, EffectSpec, FrameRateMode, KeyframePatch,
-    KeyframeSpec, RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec,
-    SubtitleCue, TimelineBlendMode, TimelineClip, TimelineError, TimelineMarker,
-    TimelineMarkerKind, TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind,
-    TransitionSpec, VideoEncodingSettings, VideoExportOutcome, VideoExportProgress,
+    ClipAudioDspSpec, ClipColorAdjustment, ClipFitMode, ClipPlacementMode, ClipPresetPatch,
+    ClipTransform, DecodedClipAudio, DetectedBeats, DuckingRule, EffectSpec, FrameRateMode,
+    KeyframePatch, KeyframeSpec, RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec,
+    StyledTransitionSpec, SubtitleCue, TimelineBlendMode, TimelineClip, TimelineError,
+    TimelineMarker, TimelineMarkerKind, TimelineRenderPlan, TimelineSequence, TimelineTrack,
+    TrackKind, TransitionSpec, VideoEncodingSettings, VideoExportOutcome, VideoExportProgress,
     VideoExportSpec, MAX_PREVIEW_CHUNK_FRAMES,
 };
 
@@ -131,6 +131,13 @@ impl<'a> TimelineFlows<'a> {
         for marker in &sequence.markers {
             marker.validate()?;
         }
+        for (clip_id, dsp) in &sequence.clip_audio_dsp {
+            if let Some((_, clip)) = sequence.find_clip(clip_id) {
+                dsp.validate(clip.duration_ms)?;
+            } else {
+                dsp.validate(u32::MAX)?;
+            }
+        }
         self.repository.save(sequence.clone())?;
         Ok(sequence)
     }
@@ -234,6 +241,41 @@ impl<'a> TimelineFlows<'a> {
     ) -> Result<TimelineSequence, TimelineError> {
         let mut sequence = self.repository.load(project_id)?;
         sequence.set_clip_audio_mix(clip_id, audio_gain_db, fade_in_ms, fade_out_ms)?;
+        sequence.touch();
+        self.repository.save(sequence.clone())?;
+        Ok(sequence)
+    }
+
+    /// Updates clip-level audio DSP & volume automation (`volume_keyframes`, 3-band EQ + HPF,
+    /// compressor + brickwall limiter, noise reduction, and equal-power crossfades).
+    pub fn set_clip_audio_dsp(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        dsp: ClipAudioDspSpec,
+    ) -> Result<TimelineSequence, TimelineError> {
+        let mut sequence = self.repository.load(project_id)?;
+        sequence.set_clip_audio_dsp(clip_id, dsp)?;
+        sequence.touch();
+        self.repository.save(sequence.clone())?;
+        Ok(sequence)
+    }
+
+    /// Atomically updates clip-level audio gain/fades and optional DSP specification in one revision.
+    pub fn set_clip_audio_mix_with_dsp(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        audio_gain_db: f64,
+        fade_in_ms: u32,
+        fade_out_ms: u32,
+        dsp: Option<ClipAudioDspSpec>,
+    ) -> Result<TimelineSequence, TimelineError> {
+        let mut sequence = self.repository.load(project_id)?;
+        sequence.set_clip_audio_mix(clip_id, audio_gain_db, fade_in_ms, fade_out_ms)?;
+        if let Some(dsp) = dsp {
+            sequence.set_clip_audio_dsp(clip_id, dsp)?;
+        }
         sequence.touch();
         self.repository.save(sequence.clone())?;
         Ok(sequence)

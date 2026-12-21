@@ -68,12 +68,12 @@ use crate::features::timeline::application::flows::{
     BatchClipDraft, TimelineFlows, TrackStatePatch,
 };
 use crate::features::timeline::domain::{
-    AdjustmentClip, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipColorAdjustment,
-    ClipFitMode, ClipPlacementMode, ClipTransform, DetectedBeats, DuckingRule, EffectSpec,
-    KeyframeSpec, RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec,
-    SubtitleCue, TimelineClip, TimelineError, TimelineMarker, TimelineSequence, TrackKind,
-    TransitionSpec, VideoEncodingSettings, VideoExportOutcome, VideoExportProgress,
-    VideoExportSpec,
+    AdjustmentClip, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipAudioDspSpec,
+    ClipColorAdjustment, ClipFitMode, ClipPlacementMode, ClipTransform, DetectedBeats, DuckingRule,
+    EffectSpec, KeyframeSpec, RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec,
+    StyledTransitionSpec, SubtitleCue, TimelineClip, TimelineError, TimelineMarker,
+    TimelineSequence, TrackKind, TransitionSpec, VideoEncodingSettings, VideoExportOutcome,
+    VideoExportProgress, VideoExportSpec,
 };
 use crate::shared::font_catalog::FontResolution;
 
@@ -1026,6 +1026,43 @@ impl ShitateyaApp {
                 audio_gain_db,
                 fade_in_ms,
                 fade_out_ms,
+            )?)
+        })
+    }
+
+    pub fn set_clip_audio_dsp(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        dsp: ClipAudioDspSpec,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Clip audio DSP updated", || {
+            Ok(self
+                .timeline_flows()
+                .set_clip_audio_dsp(project_id, clip_id, dsp)?)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_clip_audio_mix_with_dsp(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        audio_gain_db: f64,
+        fade_in_ms: u32,
+        fade_out_ms: u32,
+        dsp: Option<ClipAudioDspSpec>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Clip audio mix updated", || {
+            Ok(self.timeline_flows().set_clip_audio_mix_with_dsp(
+                project_id,
+                clip_id,
+                audio_gain_db,
+                fade_in_ms,
+                fade_out_ms,
+                dsp,
             )?)
         })
     }

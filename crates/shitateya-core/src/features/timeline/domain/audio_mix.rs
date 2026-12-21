@@ -3,6 +3,10 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use super::audio_dsp::{
+    clamp_brickwall_stereo, equal_power_fade_in, equal_power_fade_out,
+    evaluate_volume_keyframes_gain, ClipAudioDspProcessor,
+};
 use super::render_plan::{collect_audio_tracks, AudioClipPlan, AudioTrackPlan, DuckingWindow};
 use super::{AudioMixPreset, TimelineRenderPlan, TimelineSequence};
 
@@ -205,17 +209,67 @@ pub fn ducking_window_linear_gain(window: &DuckingWindow, time_sec: f64) -> f64 
     1.0
 }
 
+/// Resolves per-clip equal-power crossfade-in and crossfade-out frame durations on a single track.
+///
+/// Honors each clip's explicit `crossfade_in_ms` / `crossfade_out_ms`, and when two clips overlap
+/// on the same track with a crossfade configured on either side of the seam, automatically pairs
+/// the matching opposite equal-power curve across the overlap window so transitions stay smooth
+/// with constant power (`sin^2 + cos^2 = 1`) and zero click/pop discontinuities.
+fn resolve_track_crossfade_frames(clips: &[AudioClipPlan]) -> Vec<(u64, u64)> {
+    let mut resolved: Vec<(u64, u64)> = clips
+        .iter()
+        .map(|clip| {
+            let dur_frames = ms_to_frames(clip.duration_ms);
+            let xfade_in = ms_to_frames(clip.audio_dsp.crossfade_in_ms).min(dur_frames);
+            let xfade_out = ms_to_frames(clip.audio_dsp.crossfade_out_ms).min(dur_frames);
+            (xfade_in, xfade_out)
+        })
+        .collect();
+
+    for (i, clip_a) in clips.iter().enumerate() {
+        let a_start = ms_to_frames(clip_a.start_ms);
+        let a_dur = ms_to_frames(clip_a.duration_ms);
+        let a_end = a_start.saturating_add(a_dur);
+        for (j, clip_b) in clips.iter().enumerate().skip(i + 1) {
+            let b_start = ms_to_frames(clip_b.start_ms);
+            let b_dur = ms_to_frames(clip_b.duration_ms);
+            let b_end = b_start.saturating_add(b_dur);
+            if b_start >= a_end || a_start >= b_end {
+                continue;
+            }
+            let overlap_frames = a_end.min(b_end).saturating_sub(a_start.max(b_start));
+            if overlap_frames == 0 {
+                continue;
+            }
+            let (out_idx, in_idx) = if a_start <= b_start { (i, j) } else { (j, i) };
+            let out_req = resolved[out_idx].1;
+            let in_req = resolved[in_idx].0;
+            if out_req == 0 && in_req > 0 {
+                let paired = in_req.min(overlap_frames);
+                resolved[out_idx].1 = resolved[out_idx].1.max(paired);
+            } else if in_req == 0 && out_req > 0 {
+                let paired = out_req.min(overlap_frames);
+                resolved[in_idx].0 = resolved[in_idx].0.max(paired);
+            }
+        }
+    }
+
+    resolved
+}
+
 /// Mixes `frame_count` stereo frames starting at `start_frame` (48 kHz) from
 /// `plan` and `decoded_clips` (keyed by `AudioClipPlan::clip_id`).
 ///
 /// Signal path (exact match for preview and export):
 /// 1. For each audible track, sum ALL clips overlapping the window (supports unlimited
-///    overlapping clips on the same track with `normalize=0`), applying per-clip linear
-///    fade-in / fade-out and `clip_gain_db`.
+///    overlapping clips on the same track with `normalize=0`), applying per-clip DSP
+///    (noise reduction -> 3-band EQ + HPF -> compressor + `-0.5 dBFS` brickwall limiter),
+///    `clip_gain_db`, time-varying `volume_keyframes`, linear fades, and equal-power
+///    (`sin`/`cos`) crossfades.
 /// 2. Apply track gain (`volume_db + gain_db`), linear stereo pan, and active ducking
 ///    windows to the summed track bus.
 /// 3. Sum all track buses into the master stereo buffer with `normalize=0` and NO
-///    limiter, recording real per-track and master peak & clipping (`> 1.0`) telemetry.
+///    master limiter, recording real per-track and master peak & clipping (`> 1.0`) telemetry.
 pub fn mix_audio_window(
     plan: &AudioMixPlan,
     decoded_clips: &HashMap<String, Arc<DecodedClipAudio>>,
@@ -251,8 +305,9 @@ pub fn mix_audio_window(
 
     for track in &plan.tracks {
         track_buf.fill(0.0);
+        let track_crossfades = resolve_track_crossfade_frames(&track.clips);
 
-        for clip in &track.clips {
+        for (clip_idx, clip) in track.clips.iter().enumerate() {
             let clip_start = ms_to_frames(clip.start_ms);
             let clip_dur_frames = ms_to_frames(clip.duration_ms);
             let clip_end = clip_start.saturating_add(clip_dur_frames);
@@ -303,12 +358,47 @@ pub fn mix_audio_window(
                 (u64::MAX, 0)
             };
 
+            let (xfade_in_frames, xfade_out_frames) = track_crossfades[clip_idx];
+            let xfade_out_start_frame = if xfade_out_frames > 0 {
+                clip_dur_frames.saturating_sub(xfade_out_frames)
+            } else {
+                u64::MAX
+            };
+
             let has_fades = fade_in_frames > 0 || fade_out_frames > 0;
+            let has_xfades = xfade_in_frames > 0 || xfade_out_frames > 0;
+            let has_volume_kfs = !clip.audio_dsp.volume_keyframes.is_empty();
             let src_samples = &decoded.samples;
+
+            // Advance stateful DSP (noise reduction, 3-band EQ + HPF, compressor + limiter)
+            // from local frame 0 through `mix_start - clip_start` in registers so windowed
+            // preview chunks are bit-identical to full-clip export rendering.
+            let mut dsp_processor = if clip.audio_dsp.has_stateful_dsp() {
+                let mut proc = ClipAudioDspProcessor::new(&clip.audio_dsp, AUDIO_SAMPLE_RATE);
+                let warmup_end = mix_start - clip_start;
+                for local_frame in 0..warmup_end {
+                    let src_idx = (local_frame as usize) * AUDIO_CHANNELS;
+                    let _ = proc.process_stereo_frame(
+                        f64::from(src_samples[src_idx]),
+                        f64::from(src_samples[src_idx + 1]),
+                    );
+                }
+                Some(proc)
+            } else {
+                None
+            };
+            let enforce_post_fader_limiter = dsp_processor
+                .as_ref()
+                .is_some_and(ClipAudioDspProcessor::has_brickwall_limiter);
 
             for global_frame in mix_start..mix_end {
                 let local_frame = global_frame - clip_start;
                 let mut gain = clip_gain;
+                if has_volume_kfs {
+                    let local_sec = local_frame as f64 / f64::from(AUDIO_SAMPLE_RATE);
+                    gain *=
+                        evaluate_volume_keyframes_gain(&clip.audio_dsp.volume_keyframes, local_sec);
+                }
                 if has_fades {
                     if fade_in_frames > 0 && local_frame < fade_in_frames {
                         gain *= local_frame as f64 / fade_in_frames as f64;
@@ -322,11 +412,38 @@ pub fn mix_audio_window(
                         }
                     }
                 }
+                if has_xfades {
+                    if xfade_in_frames > 0 && local_frame < xfade_in_frames {
+                        gain *= equal_power_fade_in(local_frame as f64 / xfade_in_frames as f64);
+                    }
+                    if xfade_out_frames > 0 && local_frame >= xfade_out_start_frame {
+                        let into_out = local_frame - xfade_out_start_frame;
+                        if into_out >= xfade_out_frames {
+                            gain = 0.0;
+                        } else {
+                            gain *= equal_power_fade_out(into_out as f64 / xfade_out_frames as f64);
+                        }
+                    }
+                }
                 let src_idx = (local_frame as usize) * AUDIO_CHANNELS;
                 let out_idx = ((global_frame - start_frame) as usize) * AUDIO_CHANNELS;
-                let gain_f32 = gain as f32;
-                track_buf[out_idx] += src_samples[src_idx] * gain_f32;
-                track_buf[out_idx + 1] += src_samples[src_idx + 1] * gain_f32;
+                if let Some(ref mut proc) = dsp_processor {
+                    let (pl, pr) = proc.process_stereo_frame(
+                        f64::from(src_samples[src_idx]),
+                        f64::from(src_samples[src_idx + 1]),
+                    );
+                    let mut sl = pl * gain;
+                    let mut sr = pr * gain;
+                    if enforce_post_fader_limiter {
+                        (sl, sr) = clamp_brickwall_stereo(sl, sr);
+                    }
+                    track_buf[out_idx] += sl as f32;
+                    track_buf[out_idx + 1] += sr as f32;
+                } else {
+                    let gain_f32 = gain as f32;
+                    track_buf[out_idx] += src_samples[src_idx] * gain_f32;
+                    track_buf[out_idx + 1] += src_samples[src_idx + 1] * gain_f32;
+                }
             }
         }
 
