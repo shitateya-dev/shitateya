@@ -1,17 +1,32 @@
+use std::fs;
 use std::io::Cursor;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
+use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
 use image::imageops::{self, FilterType};
-use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+use image::{ColorType, ImageEncoder, ImageFormat, Rgba, RgbaImage};
 
+use super::smooth_zoom_renderer::{render_smooth_zoom_frame, render_smooth_zoom_opaque_frame};
 use super::subtitle_renderer::{composite_subtitle, render_subtitle_cue_rgba};
 use crate::features::timeline::application::ports::TimelineFrameRendererPort;
 use crate::features::timeline::domain::{
     fit_target_box, ActiveFrameLayer, ClipColorAdjustment, ClipFitMode, EffectKind,
-    RenderedTimelineFrame, SubtitleMotionPlan, TimelineError, TimelineFrameSpec,
+    RenderedTimelineFrame, SmoothZoomMapping, SubtitleMotionPlan, TimelineError, TimelineFrameSpec,
 };
 use crate::media_binaries::{resolve_media_binary, MediaBinary};
+
+struct CachedStillImage {
+    path: PathBuf,
+    file_len: u64,
+    modified: Option<SystemTime>,
+    image: Arc<RgbaImage>,
+    is_opaque: bool,
+}
+
+static STILL_IMAGE_CACHE: Mutex<Option<CachedStillImage>> = Mutex::new(None);
 
 /// Real timeline frame compositor backed by `image` and `ffmpeg` (for video
 /// frame extraction). Composites all active visible photo/video layers at
@@ -19,6 +34,34 @@ use crate::media_binaries::{resolve_media_binary, MediaBinary};
 /// visual effects into a PNG binary.
 #[derive(Default)]
 pub struct RealTimelineFrameRenderer;
+
+fn load_still_cached(path: &Path) -> Option<(Arc<RgbaImage>, bool)> {
+    let meta = fs::metadata(path).ok()?;
+    let file_len = meta.len();
+    let modified = meta.modified().ok();
+
+    if let Ok(guard) = STILL_IMAGE_CACHE.lock() {
+        if let Some(ref cached) = *guard {
+            if cached.path == path && cached.file_len == file_len && cached.modified == modified {
+                return Some((Arc::clone(&cached.image), cached.is_opaque));
+            }
+        }
+    }
+
+    let img = image::open(path).ok()?.to_rgba8();
+    let is_opaque = img.pixels().all(|px| px[3] == 255);
+    let arc_img = Arc::new(img);
+    if let Ok(mut guard) = STILL_IMAGE_CACHE.lock() {
+        *guard = Some(CachedStillImage {
+            path: path.to_path_buf(),
+            file_len,
+            modified,
+            image: Arc::clone(&arc_img),
+            is_opaque,
+        });
+    }
+    Some((arc_img, is_opaque))
+}
 
 impl TimelineFrameRendererPort for RealTimelineFrameRenderer {
     fn render_frame(
@@ -30,13 +73,35 @@ impl TimelineFrameRendererPort for RealTimelineFrameRenderer {
         let mut active_clip_ids = Vec::new();
 
         for layer in &spec.layers {
-            let Some(raw_img) = load_layer_frame(layer) else {
-                continue;
-            };
-            let mut processed = apply_crop_and_scale(raw_img, layer, spec.width, spec.height);
-            apply_color_adjustment(&mut processed, &layer.adjustment);
-            processed = apply_visual_effects(processed, layer);
-            composite_layer(&mut canvas, &processed, layer);
+            if layer.smooth_zoom {
+                let Some((raw_img, is_opaque)) = load_layer_frame_shared(layer) else {
+                    continue;
+                };
+                let mapping = SmoothZoomMapping::compute(
+                    raw_img.width(),
+                    raw_img.height(),
+                    spec.width,
+                    spec.height,
+                    layer.fit_mode,
+                    &layer.transform,
+                );
+                let mut processed = if is_opaque {
+                    render_smooth_zoom_opaque_frame(&raw_img, &mapping)
+                } else {
+                    render_smooth_zoom_frame(&raw_img, &mapping)
+                };
+                apply_color_adjustment(&mut processed, &layer.adjustment);
+                processed = apply_visual_effects(processed, layer);
+                composite_full_canvas(&mut canvas, &processed, layer.transform.opacity);
+            } else {
+                let Some(raw_img) = load_layer_frame(layer) else {
+                    continue;
+                };
+                let mut processed = apply_crop_and_scale(raw_img, layer, spec.width, spec.height);
+                apply_color_adjustment(&mut processed, &layer.adjustment);
+                processed = apply_visual_effects(processed, layer);
+                composite_layer(&mut canvas, &processed, layer);
+            }
             active_clip_ids.push(layer.clip_id.clone());
         }
 
@@ -47,8 +112,18 @@ impl TimelineFrameRendererPort for RealTimelineFrameRenderer {
         }
 
         let mut cursor = Cursor::new(Vec::new());
-        DynamicImage::ImageRgba8(canvas)
-            .write_to(&mut cursor, ImageFormat::Png)
+        let encoder = PngEncoder::new_with_quality(
+            &mut cursor,
+            CompressionType::Fast,
+            PngFilterType::NoFilter,
+        );
+        encoder
+            .write_image(
+                canvas.as_raw(),
+                spec.width,
+                spec.height,
+                ColorType::Rgba8.into(),
+            )
             .map_err(|err| TimelineError::Preview(format!("Failed to encode frame PNG: {err}")))?;
 
         Ok(RenderedTimelineFrame {
@@ -62,6 +137,17 @@ impl TimelineFrameRendererPort for RealTimelineFrameRenderer {
             active_clip_ids,
         })
     }
+}
+
+fn load_layer_frame_shared(layer: &ActiveFrameLayer) -> Option<(Arc<RgbaImage>, bool)> {
+    let path = Path::new(&layer.source_path);
+    if !path.is_file() {
+        return None;
+    }
+    if layer.is_still_image {
+        return load_still_cached(path);
+    }
+    load_layer_frame(layer).map(|img| (Arc::new(img), true))
 }
 
 fn load_layer_frame(layer: &ActiveFrameLayer) -> Option<RgbaImage> {
@@ -338,6 +424,51 @@ fn apply_visual_effects(mut img: RgbaImage, layer: &ActiveFrameLayer) -> RgbaIma
         }
     }
     img
+}
+
+fn composite_full_canvas(canvas: &mut RgbaImage, src: &RgbaImage, opacity: f64) {
+    let opacity = opacity.clamp(0.0, 1.0);
+    if opacity <= 0.001 {
+        return;
+    }
+    let w = canvas.width().min(src.width()) as usize;
+    let h = canvas.height().min(src.height()) as usize;
+    let cw = canvas.width() as usize;
+    let sw = src.width() as usize;
+    let dst_raw = canvas.as_mut();
+    let src_raw = src.as_raw();
+    let opaque_layer = opacity >= 0.999;
+
+    for y in 0..h {
+        let mut d_off = y * cw * 4;
+        let mut s_off = y * sw * 4;
+        for _ in 0..w {
+            let sa = src_raw[s_off + 3];
+            if sa == 0 {
+                // 透明画素はスキップ
+            } else if opaque_layer && sa == 255 {
+                dst_raw[d_off] = src_raw[s_off];
+                dst_raw[d_off + 1] = src_raw[s_off + 1];
+                dst_raw[d_off + 2] = src_raw[s_off + 2];
+                dst_raw[d_off + 3] = 255;
+            } else {
+                let mut dst_px = Rgba([
+                    dst_raw[d_off],
+                    dst_raw[d_off + 1],
+                    dst_raw[d_off + 2],
+                    dst_raw[d_off + 3],
+                ]);
+                let src_px = Rgba([src_raw[s_off], src_raw[s_off + 1], src_raw[s_off + 2], sa]);
+                blend_pixel(&mut dst_px, src_px, opacity);
+                dst_raw[d_off] = dst_px[0];
+                dst_raw[d_off + 1] = dst_px[1];
+                dst_raw[d_off + 2] = dst_px[2];
+                dst_raw[d_off + 3] = dst_px[3];
+            }
+            d_off += 4;
+            s_off += 4;
+        }
+    }
 }
 
 fn composite_layer(canvas: &mut RgbaImage, src: &RgbaImage, layer: &ActiveFrameLayer) {

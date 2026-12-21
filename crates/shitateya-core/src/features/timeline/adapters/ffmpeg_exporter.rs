@@ -1,7 +1,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::audio_decoder::FfmpegAudioClipDecoder;
@@ -9,6 +9,8 @@ use super::export_finishing::{
     finishing_video_chain, prepare_loudness_from_pcm, prepare_loudness_without_audio,
     video_encoding_args, PartialOutput, COMPOSED_AUDIO, FINISHED_AUDIO, FINISHED_VIDEO,
 };
+#[cfg(unix)]
+use super::smooth_zoom_renderer::SmoothZoomExportSession;
 use super::subtitle_renderer::render_subtitle_cues_to_pngs;
 use crate::features::timeline::application::ports::VideoExporterPort;
 use crate::features::timeline::domain::{
@@ -142,13 +144,13 @@ impl FfmpegVideoExporter {
             audio_chain: loudness_step.audio_chain(),
             output_path: &partial_str,
         };
-        let args = Self::build_unified_export_args(
+        let (args, command_result) = run_export_ffmpeg(
+            &ffmpeg.path,
             plan,
             &subtitle_pngs,
             mixed_audio_scratch.pcm_path.as_deref(),
             &finish,
-        );
-        let command_result = Command::new(&ffmpeg.path).args(&args).output();
+        )?;
         drop(mixed_audio_scratch);
         drop(scratch);
 
@@ -190,9 +192,33 @@ impl FfmpegVideoExporter {
         Self::build_ffmpeg_args_with_finish(plan, subtitle_pngs, &finish)
     }
 
-    fn format_media_inputs(inputs: &[FfmpegInputSpec]) -> Vec<String> {
+    fn format_media_inputs_with_overrides(
+        inputs: &[FfmpegInputSpec],
+        width: u32,
+        height: u32,
+        fps: u32,
+        smooth_zoom_fifos: &[(usize, PathBuf)],
+    ) -> Vec<String> {
         let mut args = Vec::new();
-        for input in inputs {
+        for (input_idx, input) in inputs.iter().enumerate() {
+            if let Some((_, fifo_path)) = smooth_zoom_fifos
+                .iter()
+                .find(|(layer_idx, _)| *layer_idx == input_idx)
+            {
+                args.extend([
+                    "-f".to_string(),
+                    "rawvideo".to_string(),
+                    "-pixel_format".to_string(),
+                    "rgba".to_string(),
+                    "-video_size".to_string(),
+                    format!("{width}x{height}"),
+                    "-framerate".to_string(),
+                    fps.to_string(),
+                    "-i".to_string(),
+                    fifo_path.to_string_lossy().to_string(),
+                ]);
+                continue;
+            }
             let dur_sec = f64::from(input.duration_ms) / 1_000.0;
             if input.is_still_image {
                 args.push("-loop".to_string());
@@ -209,17 +235,26 @@ impl FfmpegVideoExporter {
         args
     }
 
-    /// 合成の計画が参照する素材の入力引数（dry-run 用）。
-    fn media_input_args(plan: &TimelineRenderPlan) -> Vec<String> {
-        Self::format_media_inputs(&plan.inputs)
+    fn media_input_args_with_overrides(
+        plan: &TimelineRenderPlan,
+        smooth_zoom_fifos: &[(usize, PathBuf)],
+    ) -> Vec<String> {
+        Self::format_media_inputs_with_overrides(
+            &plan.inputs,
+            plan.width,
+            plan.height,
+            plan.fps,
+            smooth_zoom_fifos,
+        )
     }
 
-    /// 実書き出し用の FFmpeg 引数を組む。
+    /// 実書き出し用の FFmpeg 引数を組む（スムーズズーム FIFO 差し替えにも対応）。
     /// 映像・字幕は FFmpeg で合成し、音は Rust 統一エンジンで混ぜた 48kHz ステレオ
     /// `f32le` PCM（`mixed_audio_pcm`）を 1 本の入力としてそのまま受け取る。
-    fn build_unified_export_args(
+    fn build_unified_export_args_with_overrides(
         plan: &TimelineRenderPlan,
         subtitle_pngs: &[PathBuf],
+        smooth_zoom_fifos: &[(usize, PathBuf)],
         mixed_audio_pcm: Option<&Path>,
         finish: &OutputFinish<'_>,
     ) -> Vec<String> {
@@ -231,7 +266,13 @@ impl FfmpegVideoExporter {
         ];
 
         let video_inputs = plan.video_inputs();
-        args.extend(Self::format_media_inputs(video_inputs));
+        args.extend(Self::format_media_inputs_with_overrides(
+            video_inputs,
+            plan.width,
+            plan.height,
+            plan.fps,
+            smooth_zoom_fifos,
+        ));
 
         let mut overlay_input_indices = Vec::new();
         for (input_idx, (cue, png_path)) in
@@ -265,7 +306,12 @@ impl FfmpegVideoExporter {
             None
         };
 
-        let mut finished_graph = plan.build_video_filter_complex(&overlay_input_indices);
+        let smooth_zoom_indices: Vec<usize> =
+            smooth_zoom_fifos.iter().map(|(idx, _)| *idx).collect();
+        let mut finished_graph = plan.build_video_filter_complex_with_overrides(
+            &smooth_zoom_indices,
+            &overlay_input_indices,
+        );
         finished_graph.push(';');
         finished_graph.push_str(&finishing_video_chain(finish.encoding));
         if let Some(audio_chain) = &finish.audio_chain {
@@ -307,6 +353,15 @@ impl FfmpegVideoExporter {
         subtitle_pngs: &[PathBuf],
         finish: &OutputFinish<'_>,
     ) -> Vec<String> {
+        Self::build_ffmpeg_args_with_finish_and_smooth_zoom(plan, subtitle_pngs, finish, &[])
+    }
+
+    fn build_ffmpeg_args_with_finish_and_smooth_zoom(
+        plan: &TimelineRenderPlan,
+        subtitle_pngs: &[PathBuf],
+        finish: &OutputFinish<'_>,
+        smooth_zoom_fifos: &[(usize, PathBuf)],
+    ) -> Vec<String> {
         let mut args = vec![
             "-y".to_string(),
             "-hide_banner".to_string(),
@@ -314,7 +369,10 @@ impl FfmpegVideoExporter {
             "error".to_string(),
         ];
 
-        args.extend(Self::media_input_args(plan));
+        args.extend(Self::media_input_args_with_overrides(
+            plan,
+            smooth_zoom_fifos,
+        ));
 
         let mut overlay_input_indices = Vec::new();
         for (input_idx, (cue, png_path)) in
@@ -331,11 +389,10 @@ impl FfmpegVideoExporter {
             overlay_input_indices.push(input_idx);
         }
 
-        let active_filter_graph = if overlay_input_indices.is_empty() {
-            plan.filter_complex.clone()
-        } else {
-            plan.build_filter_complex_with_subtitle_overlays(&overlay_input_indices)
-        };
+        let smooth_zoom_indices: Vec<usize> =
+            smooth_zoom_fifos.iter().map(|(idx, _)| *idx).collect();
+        let active_filter_graph =
+            plan.build_filter_complex_with_overrides(&smooth_zoom_indices, &overlay_input_indices);
 
         let mut finished_graph = active_filter_graph;
         finished_graph.push(';');
@@ -385,6 +442,63 @@ impl VideoExporterPort for FfmpegVideoExporter {
         let decoder = FfmpegAudioClipDecoder::new();
         self.export_video_encoded_with_decoder(plan, encoding, &decoder)
     }
+}
+
+fn run_export_ffmpeg(
+    ffmpeg_path: &Path,
+    plan: &TimelineRenderPlan,
+    subtitle_pngs: &[PathBuf],
+    mixed_audio_pcm: Option<&Path>,
+    finish: &OutputFinish<'_>,
+) -> Result<(Vec<String>, std::io::Result<std::process::Output>), TimelineError> {
+    #[cfg(unix)]
+    {
+        let smooth_zoom_layers = plan.smooth_zoom_layer_indices();
+        if !smooth_zoom_layers.is_empty() {
+            let mut session =
+                SmoothZoomExportSession::prepare(ffmpeg_path, plan, &smooth_zoom_layers)?;
+            let fifos: Vec<(usize, PathBuf)> = smooth_zoom_layers
+                .iter()
+                .filter_map(|&idx| {
+                    session
+                        .fifo_path_for_layer(idx)
+                        .map(|path| (idx, path.to_path_buf()))
+                })
+                .collect();
+            let args = FfmpegVideoExporter::build_unified_export_args_with_overrides(
+                plan,
+                subtitle_pngs,
+                &fifos,
+                mixed_audio_pcm,
+                finish,
+            );
+            let child = Command::new(ffmpeg_path)
+                .args(&args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn();
+            let child = match child {
+                Ok(child) => child,
+                Err(err) => return Ok((args, Err(err))),
+            };
+            session.start_feeders();
+            let output_res = child.wait_with_output();
+            let ffmpeg_ok = output_res.as_ref().is_ok_and(|out| out.status.success());
+            session.finish(ffmpeg_ok)?;
+            return Ok((args, output_res));
+        }
+    }
+
+    let args = FfmpegVideoExporter::build_unified_export_args_with_overrides(
+        plan,
+        subtitle_pngs,
+        &[],
+        mixed_audio_pcm,
+        finish,
+    );
+    let output_res = Command::new(ffmpeg_path).args(&args).output();
+    Ok((args, output_res))
 }
 
 /// 書き出し先を、長い処理の前に確かめて決める。

@@ -763,14 +763,29 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
 
+const MODEL_3D_EXTENSION_RE = /\.(?:glb|gltf|obj|fbx|stl|usdz|dae|ply|3ds)$/i;
+
 function mediaAssetToPoolItem(
   asset: MediaAssetDto_Serialize,
   localThumbUrl?: string,
 ): MediaPoolItem {
-  const kind = asset.kind === "video" ? "video" : asset.kind === "audio" ? "audio" : "photo";
+  const isModel3D =
+    MODEL_3D_EXTENSION_RE.test(asset.path) || MODEL_3D_EXTENSION_RE.test(asset.name);
+  const kind = isModel3D
+    ? "model3d"
+    : asset.kind === "video"
+      ? "video"
+      : asset.kind === "audio"
+        ? "audio"
+        : "photo";
   const suggestedTrackKind: TrackKindDto = asset.kind === "audio" ? "audio_bgm" : "video";
-  const accentHex =
-    asset.kind === "video" ? "#3b82c4" : asset.kind === "audio" ? "#3da072" : "#8a63c6";
+  const accentHex = isModel3D
+    ? "#f59e0b"
+    : asset.kind === "video"
+      ? "#3b82c4"
+      : asset.kind === "audio"
+        ? "#3da072"
+        : "#8a63c6";
   const resolutionParts: string[] = [];
   if (asset.width && asset.height) {
     resolutionParts.push(`${asset.width}×${asset.height}`);

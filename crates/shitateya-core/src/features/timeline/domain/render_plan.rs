@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use super::smooth_zoom::is_smooth_zoom_eligible;
 use super::subtitles::{SubtitleCue, SubtitleMotionPlan};
 use super::{
     fit_target_box, resolve_clip_fit_mode, AdjustmentClip, AudioMixPreset, ClipColorAdjustment,
@@ -34,6 +35,20 @@ pub struct VideoLayerPlan {
     pub scaled_height: u32,
     #[serde(default)]
     pub fit_mode: ClipFitMode,
+}
+
+impl VideoLayerPlan {
+    /// このレイヤーが単一パス・サブピクセル Lanczos3 ズームの対象かを返す。
+    pub fn uses_smooth_zoom(&self) -> bool {
+        is_smooth_zoom_eligible(
+            &self.keyframes,
+            &self.transform,
+            &self.effects,
+            self.transition_in.as_ref(),
+            self.styled_transition_in.as_ref(),
+            self.speed_ramp.as_ref(),
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -178,6 +193,7 @@ impl TimelineRenderPlan {
             &video_layers,
             &adjustment_clips,
             &audio_tracks,
+            &[],
         );
 
         let audio_clip_count: usize = audio_tracks.iter().map(|t| t.clips.len()).sum();
@@ -241,6 +257,15 @@ impl TimelineRenderPlan {
         })
     }
 
+    /// 単一パス・サブピクセルズームで供給する `video_layers` のインデックス一覧。
+    pub fn smooth_zoom_layer_indices(&self) -> Vec<usize> {
+        self.video_layers
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, layer)| layer.uses_smooth_zoom().then_some(idx))
+            .collect()
+    }
+
     /// Filter graph that burns in subtitles from one transparent full-frame
     /// picture per cue (rendered from [`super::build_subtitle_overlay_svg`]),
     /// in `subtitle_cues` order. Each picture input must be a looped still of
@@ -252,12 +277,7 @@ impl TimelineRenderPlan {
         &self,
         cue_input_indices: &[usize],
     ) -> String {
-        if self.subtitle_cues.is_empty() || cue_input_indices.is_empty() {
-            return self.filter_complex.clone();
-        }
-        let mut graph = self.build_video_filter_parts(cue_input_indices);
-        graph.extend(self.audio_filters.clone());
-        graph.join(";")
+        self.build_filter_complex_with_overrides(&[], cue_input_indices)
     }
 
     /// Video-only portion of `inputs` (the first `video_layers.len()` entries).
@@ -271,12 +291,67 @@ impl TimelineRenderPlan {
     /// overlay inputs at `cue_input_indices`. Excludes the FFmpeg audio filter graph
     /// so export can mux the unified Rust audio mixdown directly.
     pub fn build_video_filter_complex(&self, cue_input_indices: &[usize]) -> String {
-        self.build_video_filter_parts(cue_input_indices).join(";")
+        self.build_video_filter_complex_with_overrides(&[], cue_input_indices)
     }
 
-    fn build_video_filter_parts(&self, cue_input_indices: &[usize]) -> Vec<String> {
-        let mut graph = self.base_video_filters.clone();
-        let mut current_label = self.final_video_label.clone();
+    /// スムーズズーム供給レイヤーと字幕焼き込みを反映した映像のみの `filter_complex`（`[vout]` まで）。
+    /// 音は Rust 統一音声エンジンから PCM 入力で渡すため、音声フィルタは含めない。
+    pub fn build_video_filter_complex_with_overrides(
+        &self,
+        smooth_zoom_layers: &[usize],
+        cue_input_indices: &[usize],
+    ) -> String {
+        let (graph, _) =
+            self.build_video_filter_parts_with_overrides(smooth_zoom_layers, cue_input_indices);
+        graph.join(";")
+    }
+
+    /// スムーズズーム供給レイヤー（rawvideo 入力差し替え）と字幕焼き込みを反映した
+    /// `filter_complex` を構築する。`smooth_zoom_layers` が空なら既存グラフと同一になる。
+    pub fn build_filter_complex_with_overrides(
+        &self,
+        smooth_zoom_layers: &[usize],
+        cue_input_indices: &[usize],
+    ) -> String {
+        if smooth_zoom_layers.is_empty()
+            && (self.subtitle_cues.is_empty() || cue_input_indices.is_empty())
+        {
+            return self.filter_complex.clone();
+        }
+        let (mut graph, audio_filters) =
+            self.build_video_filter_parts_with_overrides(smooth_zoom_layers, cue_input_indices);
+        graph.extend(audio_filters);
+        graph.join(";")
+    }
+
+    fn build_video_filter_parts_with_overrides(
+        &self,
+        smooth_zoom_layers: &[usize],
+        cue_input_indices: &[usize],
+    ) -> (Vec<String>, Vec<String>) {
+        let (mut graph, mut current_label, audio_filters) = if smooth_zoom_layers.is_empty() {
+            (
+                self.base_video_filters.clone(),
+                self.final_video_label.clone(),
+                self.audio_filters.clone(),
+            )
+        } else {
+            let built = build_filter_graph(
+                self.width,
+                self.height,
+                self.fps,
+                self.total_duration_ms,
+                &self.video_layers,
+                &self.adjustment_clips,
+                &self.audio_tracks,
+                smooth_zoom_layers,
+            );
+            (
+                built.base_video_filters,
+                built.final_video_label,
+                built.audio_filters,
+            )
+        };
 
         if !self.subtitle_cues.is_empty() && !cue_input_indices.is_empty() {
             for (idx, (cue, &input_idx)) in self
@@ -307,7 +382,7 @@ impl TimelineRenderPlan {
         }
 
         graph.push(format!("[{current_label}]format=yuv420p[vout]"));
-        graph
+        (graph, audio_filters)
     }
 
     pub fn referenced_media_paths(&self) -> Vec<&str> {
@@ -569,6 +644,7 @@ fn build_filter_graph(
     video_layers: &[VideoLayerPlan],
     adjustment_clips: &[AdjustmentClip],
     audio_tracks: &[AudioTrackPlan],
+    smooth_zoom_layers: &[usize],
 ) -> BuiltFilterGraph {
     let total_sec = f64::from(total_duration_ms.max(1_000)) / 1_000.0;
     let mut inputs = Vec::new();
@@ -601,28 +677,7 @@ fn build_filter_graph(
         let start_sec = f64::from(layer.start_ms) / 1_000.0;
         let dur_sec = f64::from(layer.duration_ms) / 1_000.0;
         let end_sec = f64::from(layer.start_ms.saturating_add(layer.duration_ms)) / 1_000.0;
-
-        let mut chain = if !layer.is_still_image {
-            if let Some(ref ramp) = layer.speed_ramp {
-                build_video_speed_ramp_prefix(
-                    idx,
-                    input_idx,
-                    fps,
-                    dur_sec,
-                    ramp,
-                    &mut video_filters,
-                )
-            } else {
-                let mut base = format!("[{input_idx}:v]fps={fps},setpts=(PTS-STARTPTS)");
-                if (layer.speed - 1.0).abs() > 1e-3 {
-                    base.push_str(&format!("/{:.4}", layer.speed));
-                }
-                base.push_str(&format!(",trim=duration={dur_sec:.3}"));
-                base
-            }
-        } else {
-            format!("[{input_idx}:v]fps={fps},setpts=(PTS-STARTPTS),trim=duration={dur_sec:.3}")
-        };
+        let is_smooth_zoom_stream = smooth_zoom_layers.contains(&idx);
 
         // Crop bounds: static, dynamic-position native crop, or dynamic-size/edge alpha crop mask
         let crop_x_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::CropX);
@@ -645,86 +700,116 @@ fn build_filter_graph(
 
         let crop_size_animated = crop_w_kfs.len() >= 2 || crop_h_kfs.len() >= 2;
         let crop_pos_animated = crop_x_kfs.len() >= 2 || crop_y_kfs.len() >= 2;
-        let needs_alpha_crop_mask = crop_size_animated
-            || (crop_x_kfs.len() >= 2 && crop_w >= 0.999_9)
-            || (crop_y_kfs.len() >= 2 && crop_h >= 0.999_9);
+        let needs_alpha_crop_mask = !is_smooth_zoom_stream
+            && (crop_size_animated
+                || (crop_x_kfs.len() >= 2 && crop_w >= 0.999_9)
+                || (crop_y_kfs.len() >= 2 && crop_h >= 0.999_9));
 
-        if !needs_alpha_crop_mask {
-            if crop_pos_animated {
-                let x_expr = if crop_x_kfs.len() >= 2 {
-                    let expr = build_keyframe_expr(&crop_x_kfs, "t");
-                    format!("min(iw-ow,max(0,trunc(iw*({expr}))))")
-                } else {
-                    format!("min(iw-ow,max(0,trunc(iw*{crop_x:.6})))")
-                };
-                let y_expr = if crop_y_kfs.len() >= 2 {
-                    let expr = build_keyframe_expr(&crop_y_kfs, "t");
-                    format!("min(ih-oh,max(0,trunc(ih*({expr}))))")
-                } else {
-                    format!("min(ih-oh,max(0,trunc(ih*{crop_y:.6})))")
-                };
-                chain.push_str(&format!(
-                    ",crop=w=max(2\\,trunc(iw*{crop_w:.6}/2)*2):h=max(2\\,trunc(ih*{crop_h:.6}/2)*2):x='{x_expr}':y='{y_expr}'"
-                ));
-            } else if crop_x > 1e-4 || crop_y > 1e-4 || crop_w < 0.999_9 || crop_h < 0.999_9 {
-                chain.push_str(&format!(
-                    ",crop=w=max(2\\,trunc(iw*{crop_w:.6}/2)*2):h=max(2\\,trunc(ih*{crop_h:.6}/2)*2):x=trunc(iw*{crop_x:.6}):y=trunc(ih*{crop_y:.6})"
-                ));
-            }
-        }
-
-        // Animated zoom via zoompan (keeps output frame size constant for downstream filters)
-        let zoom_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::Zoom);
-        if zoom_kfs.len() >= 2 {
-            let min_zoom = zoom_kfs
-                .iter()
-                .map(|k| k.value)
-                .fold(f64::INFINITY, f64::min)
-                .max(0.1);
-            let zp_w =
-                round_even_px((f64::from(width) * min_zoom).clamp(16.0, f64::from(width * 2)));
-            let zp_h =
-                round_even_px((f64::from(height) * min_zoom).clamp(16.0, f64::from(height * 2)));
-            let scaled_kfs: Vec<KeyframeSpec> = zoom_kfs
-                .iter()
-                .map(|kf| KeyframeSpec {
-                    id: kf.id.clone(),
-                    property: kf.property,
-                    time_ms: kf.time_ms,
-                    value: (kf.value / min_zoom).clamp(1.0, 10.0),
-                    easing: kf.easing,
-                })
-                .collect();
-            let zoom_expr = build_keyframe_expr(&scaled_kfs, &format!("(on/{fps})"));
-            let pre_scale = match layer.fit_mode {
-                ClipFitMode::Cover => format!(
-                    "scale={zp_w}:{zp_h}:force_original_aspect_ratio=increase,crop=min(iw\\,{zp_w}):min(ih\\,{zp_h})"
-                ),
-                ClipFitMode::Contain => {
-                    format!("scale={zp_w}:{zp_h}:force_original_aspect_ratio=decrease")
-                }
-            };
-            chain.push_str(&format!(
-                ",{pre_scale},zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={zp_w}x{zp_h}:fps={fps}"
-            ));
+        let mut chain = if is_smooth_zoom_stream {
+            // サブピクセル Lanczos3 供給器が既に fps・クロップ・ズーム・固定パンをフルキャンバス RGBA へ焼き込み済み
+            format!("[{input_idx}:v]null")
         } else {
-            match layer.fit_mode {
-                ClipFitMode::Cover => {
-                    chain.push_str(&format!(
-                        ",scale={w}:{h}:force_original_aspect_ratio=increase,crop=min(iw\\,{w}):min(ih\\,{h})",
-                        w = layer.scaled_width,
-                        h = layer.scaled_height
-                    ));
+            let mut prefix = if !layer.is_still_image {
+                if let Some(ref ramp) = layer.speed_ramp {
+                    build_video_speed_ramp_prefix(
+                        idx,
+                        input_idx,
+                        fps,
+                        dur_sec,
+                        ramp,
+                        &mut video_filters,
+                    )
+                } else {
+                    let mut base = format!("[{input_idx}:v]fps={fps},setpts=(PTS-STARTPTS)");
+                    if (layer.speed - 1.0).abs() > 1e-3 {
+                        base.push_str(&format!("/{:.4}", layer.speed));
+                    }
+                    base.push_str(&format!(",trim=duration={dur_sec:.3}"));
+                    base
                 }
-                ClipFitMode::Contain => {
-                    chain.push_str(&format!(
-                        ",scale={w}:{h}:force_original_aspect_ratio=decrease",
-                        w = layer.scaled_width,
-                        h = layer.scaled_height
+            } else {
+                format!("[{input_idx}:v]fps={fps},setpts=(PTS-STARTPTS),trim=duration={dur_sec:.3}")
+            };
+
+            if !needs_alpha_crop_mask {
+                if crop_pos_animated {
+                    let x_expr = if crop_x_kfs.len() >= 2 {
+                        let expr = build_keyframe_expr(&crop_x_kfs, "t");
+                        format!("min(iw-ow,max(0,trunc(iw*({expr}))))")
+                    } else {
+                        format!("min(iw-ow,max(0,trunc(iw*{crop_x:.6})))")
+                    };
+                    let y_expr = if crop_y_kfs.len() >= 2 {
+                        let expr = build_keyframe_expr(&crop_y_kfs, "t");
+                        format!("min(ih-oh,max(0,trunc(ih*({expr}))))")
+                    } else {
+                        format!("min(ih-oh,max(0,trunc(ih*{crop_y:.6})))")
+                    };
+                    prefix.push_str(&format!(
+                        ",crop=w=max(2\\,trunc(iw*{crop_w:.6}/2)*2):h=max(2\\,trunc(ih*{crop_h:.6}/2)*2):x='{x_expr}':y='{y_expr}'"
+                    ));
+                } else if crop_x > 1e-4 || crop_y > 1e-4 || crop_w < 0.999_9 || crop_h < 0.999_9 {
+                    prefix.push_str(&format!(
+                        ",crop=w=max(2\\,trunc(iw*{crop_w:.6}/2)*2):h=max(2\\,trunc(ih*{crop_h:.6}/2)*2):x=trunc(iw*{crop_x:.6}):y=trunc(ih*{crop_y:.6})"
                     ));
                 }
             }
-        }
+
+            // Animated zoom via zoompan (keeps output frame size constant for downstream filters)
+            let zoom_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::Zoom);
+            if zoom_kfs.len() >= 2 {
+                let min_zoom = zoom_kfs
+                    .iter()
+                    .map(|k| k.value)
+                    .fold(f64::INFINITY, f64::min)
+                    .max(0.1);
+                let zp_w =
+                    round_even_px((f64::from(width) * min_zoom).clamp(16.0, f64::from(width * 2)));
+                let zp_h = round_even_px(
+                    (f64::from(height) * min_zoom).clamp(16.0, f64::from(height * 2)),
+                );
+                let scaled_kfs: Vec<KeyframeSpec> = zoom_kfs
+                    .iter()
+                    .map(|kf| KeyframeSpec {
+                        id: kf.id.clone(),
+                        property: kf.property,
+                        time_ms: kf.time_ms,
+                        value: (kf.value / min_zoom).clamp(1.0, 10.0),
+                        easing: kf.easing,
+                    })
+                    .collect();
+                let zoom_expr = build_keyframe_expr(&scaled_kfs, &format!("(on/{fps})"));
+                let pre_scale = match layer.fit_mode {
+                    ClipFitMode::Cover => format!(
+                        "scale={zp_w}:{zp_h}:force_original_aspect_ratio=increase,crop=min(iw\\,{zp_w}):min(ih\\,{zp_h})"
+                    ),
+                    ClipFitMode::Contain => {
+                        format!("scale={zp_w}:{zp_h}:force_original_aspect_ratio=decrease")
+                    }
+                };
+                prefix.push_str(&format!(
+                    ",{pre_scale},zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={zp_w}x{zp_h}:fps={fps}"
+                ));
+            } else {
+                match layer.fit_mode {
+                    ClipFitMode::Cover => {
+                        prefix.push_str(&format!(
+                            ",scale={w}:{h}:force_original_aspect_ratio=increase,crop=min(iw\\,{w}):min(ih\\,{h})",
+                            w = layer.scaled_width,
+                            h = layer.scaled_height
+                        ));
+                    }
+                    ClipFitMode::Contain => {
+                        prefix.push_str(&format!(
+                            ",scale={w}:{h}:force_original_aspect_ratio=decrease",
+                            w = layer.scaled_width,
+                            h = layer.scaled_height
+                        ));
+                    }
+                }
+            }
+            prefix
+        };
 
         if let Some(eq_filter) = build_eq_filter(&layer.adjustment) {
             chain.push(',');
@@ -922,36 +1007,41 @@ fn build_filter_graph(
         video_filters.push(chain);
 
         // Pan X / Pan Y (keyframed or static)
-        let pan_x_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::PanX);
-        let pan_y_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::PanY);
-        let local_t = format!("(t-{start_sec:.3})");
-
-        let base_x = if pan_x_kfs.len() >= 2 {
-            let expr = build_keyframe_expr(&pan_x_kfs, &local_t);
-            format!("(W-w)/2+(({expr})*W)")
+        let (x_expr, y_expr) = if is_smooth_zoom_stream {
+            ("0".to_string(), "0".to_string())
         } else {
-            let px = pan_x_kfs.first().map_or(layer.transform.pan_x, |k| k.value);
-            format!("(W-w)/2+({px:.4}*W)")
-        };
-        let y_expr = if pan_y_kfs.len() >= 2 {
-            let expr = build_keyframe_expr(&pan_y_kfs, &local_t);
-            format!("(H-h)/2+(({expr})*H)")
-        } else {
-            let py = pan_y_kfs.first().map_or(layer.transform.pan_y, |k| k.value);
-            format!("(H-h)/2+({py:.4}*H)")
-        };
+            let pan_x_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::PanX);
+            let pan_y_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::PanY);
+            let local_t = format!("(t-{start_sec:.3})");
 
-        let x_expr = match layer.transition_in {
-            Some(TransitionSpec {
-                kind: TransitionKind::Slide,
-                duration_ms,
-            }) => {
-                let tr_sec = f64::from(duration_ms) / 1_000.0;
-                format!(
-                    "if(lt(t-{start_sec:.3},{tr_sec:.3}),W-(W-({base_x}))*(t-{start_sec:.3})/{tr_sec:.3},{base_x})"
-                )
-            }
-            _ => base_x,
+            let base_x = if pan_x_kfs.len() >= 2 {
+                let expr = build_keyframe_expr(&pan_x_kfs, &local_t);
+                format!("(W-w)/2+(({expr})*W)")
+            } else {
+                let px = pan_x_kfs.first().map_or(layer.transform.pan_x, |k| k.value);
+                format!("(W-w)/2+({px:.4}*W)")
+            };
+            let y_expr = if pan_y_kfs.len() >= 2 {
+                let expr = build_keyframe_expr(&pan_y_kfs, &local_t);
+                format!("(H-h)/2+(({expr})*H)")
+            } else {
+                let py = pan_y_kfs.first().map_or(layer.transform.pan_y, |k| k.value);
+                format!("(H-h)/2+({py:.4}*H)")
+            };
+
+            let x_expr = match layer.transition_in {
+                Some(TransitionSpec {
+                    kind: TransitionKind::Slide,
+                    duration_ms,
+                }) => {
+                    let tr_sec = f64::from(duration_ms) / 1_000.0;
+                    format!(
+                        "if(lt(t-{start_sec:.3},{tr_sec:.3}),W-(W-({base_x}))*(t-{start_sec:.3})/{tr_sec:.3},{base_x})"
+                    )
+                }
+                _ => base_x,
+            };
+            (x_expr, y_expr)
         };
 
         let next_label = format!("v_stage_{idx}");
