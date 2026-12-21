@@ -2,12 +2,13 @@ import {
   Check,
   Contrast,
   Copy,
+  Crosshair,
   Eye,
-  Grid2x2,
   Paintbrush,
   Plus,
   RotateCcw,
   Ruler,
+  Scissors,
   Trash2,
   Undo2,
   X,
@@ -62,18 +63,28 @@ const TEXT_ALIGN_OPTIONS: readonly { id: TextAlignDto; label: string }[] = [
   { id: "right", label: "右" },
 ];
 
-function formatToolTitle(tool: ExtendedPhotoToolId): string {
+export function formatPhotoOptionBarToolTitle(tool: ExtendedPhotoToolId): string {
   switch (tool) {
     case "crop":
       return "クロップ (C)";
     case "marquee":
-      return "選択範囲 (S)";
+      return "選択範囲 (R)";
+    case "lasso":
+      return "自由なげなわ (L)";
+    case "polygonal_lasso":
+      return "多角形なげなわ (Shift+L)";
+    case "healing":
+      return "スポット修復ブラシ (J)";
+    case "clone":
+      return "コピースタンプ (S)";
     case "brush":
       return "ブラシ (B)";
     case "mask":
       return "マスク塗り (M)";
     case "eyedropper":
       return "スポイト (I)";
+    case "pen":
+      return "ペンツール (P)";
     case "text":
       return "テキスト (T)";
     case "shape":
@@ -162,8 +173,12 @@ export function PhotoOptionBar({ studio }: PhotoOptionBarProps) {
       className="flex h-[30px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 text-[11px] text-[var(--text-secondary)]"
     >
       <div className="flex min-w-0 items-center gap-2 overflow-x-auto whitespace-nowrap">
-        <span className="shrink-0 font-semibold text-[var(--text-primary)]">
-          {formatToolTitle(activeTool)}
+        <span
+          data-testid="photo-option-bar-tool-title"
+          data-active-tool={activeTool}
+          className="shrink-0 font-semibold text-[var(--text-primary)]"
+        >
+          {formatPhotoOptionBarToolTitle(activeTool)}
         </span>
 
         <span className="h-3.5 w-[1px] shrink-0 bg-[var(--border-default)]" />
@@ -342,6 +357,423 @@ export function PhotoOptionBar({ studio }: PhotoOptionBarProps) {
                   <span>選択解除</span>
                 </button>
               </>
+            )}
+          </div>
+        ) : activeTool === "lasso" || activeTool === "polygonal_lasso" ? (
+          <div data-testid="lasso-option-controls" className="flex items-center gap-2">
+            <div className="flex items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
+              {(
+                [
+                  { id: "lasso", label: "自由" },
+                  { id: "polygonal_lasso", label: "多角形" },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={activeTool === item.id}
+                  onClick={() => selectTool(item.id)}
+                  className={`rounded-[2px] px-1.5 py-0 text-[10px] font-medium ${
+                    activeTool === item.id
+                      ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+
+            <label className="flex items-center gap-1 text-[10px]">
+              <span className="text-[var(--text-muted)]">フェザー</span>
+              <input
+                type="number"
+                aria-label="なげなわフェザー (px)"
+                min={0}
+                max={100}
+                value={proState.pathFeatherPx}
+                onChange={(e) => {
+                  const v = Number.parseInt(e.target.value, 10);
+                  if (!Number.isNaN(v)) photoProActions.setPathFeatherPx(v);
+                }}
+                className="h-[20px] w-11 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
+              />
+              <span className="text-[var(--text-muted)]">px</span>
+            </label>
+
+            <div className="flex items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
+              {(
+                [
+                  { id: "nonzero", label: "標準" },
+                  { id: "evenodd", label: "中抜き" },
+                ] as const
+              ).map((rule) => (
+                <button
+                  key={rule.id}
+                  type="button"
+                  aria-pressed={proState.pathFillRule === rule.id}
+                  onClick={() => photoProActions.setPathFillRule(rule.id)}
+                  className={`rounded-[2px] px-1.5 py-0 text-[10px] ${
+                    proState.pathFillRule === rule.id
+                      ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {rule.label}
+                </button>
+              ))}
+            </div>
+
+            {proState.draftLasso && (
+              <div className="flex items-center gap-1">
+                <span className="text-[10px] text-[var(--text-secondary)] tabular-nums">
+                  頂点 {proState.draftLasso.points.length}点
+                </span>
+                {proState.draftLasso.mode === "polygonal" &&
+                  proState.draftLasso.points.length >= 3 && (
+                    <button
+                      type="button"
+                      onClick={() => photoProActions.commitPolygonalLasso()}
+                      className="flex h-[20px] items-center gap-0.5 rounded-[2px] bg-[var(--accent-focus)] px-1.5 text-[10px] font-medium text-[#111318]"
+                    >
+                      <Check className="h-2.5 w-2.5" />
+                      <span>確定</span>
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  onClick={() => photoProActions.cancelDraftPath()}
+                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-2.5 w-2.5" />
+                  <span>取消</span>
+                </button>
+              </div>
+            )}
+
+            {proState.committedLasso && project && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    photoProActions.convertCommittedPathToSelectionMask(
+                      project.canvas.width,
+                      project.canvas.height,
+                    )
+                  }
+                  className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] text-[var(--text-primary)]"
+                >
+                  <Scissors className="h-2.5 w-2.5" />
+                  <span>選択範囲へ変換</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => photoProActions.clearVectorPaths()}
+                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-2.5 w-2.5" />
+                  <span>クリア</span>
+                </button>
+              </div>
+            )}
+
+            {!proState.draftLasso && !proState.committedLasso && (
+              <span className="hidden text-[10px] text-[var(--text-muted)] lg:inline">
+                {activeTool === "lasso"
+                  ? "ドラッグで自由な輪郭を描画して選択"
+                  : "頂点クリックで直線選択・Enter / 始点クリックで確定"}
+              </span>
+            )}
+          </div>
+        ) : activeTool === "healing" ? (
+          <div data-testid="healing-option-controls" className="flex items-center gap-2.5">
+            <label className="flex items-center gap-1 text-[10px] tabular-nums">
+              <span className="text-[var(--text-muted)]">半径</span>
+              <input
+                type="range"
+                aria-label="スポット修復半径"
+                min={2}
+                max={120}
+                value={proState.brushRadiusPx}
+                onChange={(e) =>
+                  photoProActions.setBrushSettings({ radiusPx: Number(e.target.value) })
+                }
+                className="st-range w-14"
+              />
+              <span className="w-8 text-right text-[var(--text-primary)]">
+                {proState.brushRadiusPx}px
+              </span>
+              <span
+                title="[ キーで縮小 / ] キーで拡大 (Shift 併用で大きく変更)"
+                className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 font-mono text-[9px] text-[var(--text-muted)]"
+              >
+                [ / ]
+              </span>
+            </label>
+
+            <label className="flex items-center gap-1 text-[10px] tabular-nums">
+              <span className="text-[var(--text-muted)]">不透明度</span>
+              <input
+                type="range"
+                aria-label="スポット修復不透明度"
+                min={5}
+                max={100}
+                value={Math.round(proState.brushOpacity * 100)}
+                onChange={(e) =>
+                  photoProActions.setBrushSettings({ opacity: Number(e.target.value) / 100 })
+                }
+                className="st-range w-14"
+              />
+              <span className="w-7 text-right text-[var(--text-primary)]">
+                {Math.round(proState.brushOpacity * 100)}%
+              </span>
+            </label>
+
+            <label className="flex items-center gap-1 text-[10px] tabular-nums">
+              <span className="text-[var(--text-muted)]">硬さ</span>
+              <input
+                type="range"
+                aria-label="スポット修復ハードネス"
+                min={0}
+                max={100}
+                value={Math.round(proState.brushHardness * 100)}
+                onChange={(e) =>
+                  photoProActions.setBrushSettings({ hardness: Number(e.target.value) / 100 })
+                }
+                className="st-range w-12"
+              />
+              <span className="w-7 text-right text-[var(--text-primary)]">
+                {Math.round(proState.brushHardness * 100)}%
+              </span>
+            </label>
+
+            {proState.healingPatches.length > 0 ? (
+              <div className="flex items-center gap-1">
+                <span className="text-[10px] text-[var(--text-secondary)] tabular-nums">
+                  修復 {proState.healingPatches.length}件
+                </span>
+                <button
+                  type="button"
+                  onClick={() => photoProActions.undoHealingPatch()}
+                  title="直前のスポット修復を取り消す"
+                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <Undo2 className="h-2.5 w-2.5" />
+                  <span>戻す</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => photoProActions.clearHealingPatches()}
+                  title="全スポット修復を消去"
+                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--status-danger)]"
+                >
+                  <Trash2 className="h-2.5 w-2.5" />
+                  <span>消去</span>
+                </button>
+              </div>
+            ) : (
+              <span className="hidden text-[10px] text-[var(--text-muted)] lg:inline">
+                ドラッグでゴミ・シミを周囲質感へなじませて非破壊消去
+              </span>
+            )}
+          </div>
+        ) : activeTool === "clone" ? (
+          <div data-testid="clone-option-controls" className="flex items-center gap-2.5">
+            <span
+              data-testid="clone-source-status"
+              className={`flex h-[20px] items-center gap-1 rounded-[2px] border px-1.5 text-[10px] tabular-nums ${
+                proState.cloneSource
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+              }`}
+            >
+              <Crosshair className="h-2.5 w-2.5" />
+              <span>
+                {proState.cloneSource
+                  ? `参照元 X:${Math.round(proState.cloneSource.x)} Y:${Math.round(proState.cloneSource.y)}`
+                  : "Alt+クリックで参照元を指定"}
+              </span>
+            </span>
+
+            <label className="flex items-center gap-1 text-[10px] tabular-nums">
+              <span className="text-[var(--text-muted)]">半径</span>
+              <input
+                type="range"
+                aria-label="コピースタンプ半径"
+                min={2}
+                max={120}
+                value={proState.brushRadiusPx}
+                onChange={(e) =>
+                  photoProActions.setBrushSettings({ radiusPx: Number(e.target.value) })
+                }
+                className="st-range w-14"
+              />
+              <span className="w-8 text-right text-[var(--text-primary)]">
+                {proState.brushRadiusPx}px
+              </span>
+              <span
+                title="[ キーで縮小 / ] キーで拡大 (Shift 併用で大きく変更)"
+                className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 font-mono text-[9px] text-[var(--text-muted)]"
+              >
+                [ / ]
+              </span>
+            </label>
+
+            <label className="flex items-center gap-1 text-[10px] tabular-nums">
+              <span className="text-[var(--text-muted)]">不透明度</span>
+              <input
+                type="range"
+                aria-label="コピースタンプ不透明度"
+                min={5}
+                max={100}
+                value={Math.round(proState.brushOpacity * 100)}
+                onChange={(e) =>
+                  photoProActions.setBrushSettings({ opacity: Number(e.target.value) / 100 })
+                }
+                className="st-range w-14"
+              />
+              <span className="w-7 text-right text-[var(--text-primary)]">
+                {Math.round(proState.brushOpacity * 100)}%
+              </span>
+            </label>
+
+            <label className="flex items-center gap-1 text-[10px] tabular-nums">
+              <span className="text-[var(--text-muted)]">硬さ</span>
+              <input
+                type="range"
+                aria-label="コピースタンプハードネス"
+                min={0}
+                max={100}
+                value={Math.round(proState.brushHardness * 100)}
+                onChange={(e) =>
+                  photoProActions.setBrushSettings({ hardness: Number(e.target.value) / 100 })
+                }
+                className="st-range w-12"
+              />
+              <span className="w-7 text-right text-[var(--text-primary)]">
+                {Math.round(proState.brushHardness * 100)}%
+              </span>
+            </label>
+
+            {proState.cloneStrokes.length > 0 && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => photoProActions.undoCloneStroke()}
+                  title="直前のスタンプ転写を取り消す"
+                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <Undo2 className="h-2.5 w-2.5" />
+                  <span>戻す</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => photoProActions.clearCloneStrokes()}
+                  title="全スタンプ転写を消去"
+                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--status-danger)]"
+                >
+                  <Trash2 className="h-2.5 w-2.5" />
+                  <span>消去</span>
+                </button>
+              </div>
+            )}
+          </div>
+        ) : activeTool === "pen" ? (
+          <div data-testid="pen-option-controls" className="flex items-center gap-2">
+            <label className="flex items-center gap-1 text-[10px]">
+              <span className="text-[var(--text-muted)]">フェザー</span>
+              <input
+                type="number"
+                aria-label="ペンパスフェザー (px)"
+                min={0}
+                max={100}
+                value={proState.pathFeatherPx}
+                onChange={(e) => {
+                  const v = Number.parseInt(e.target.value, 10);
+                  if (!Number.isNaN(v)) photoProActions.setPathFeatherPx(v);
+                }}
+                className="h-[20px] w-11 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
+              />
+              <span className="text-[var(--text-muted)]">px</span>
+            </label>
+
+            <div className="flex items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
+              {(
+                [
+                  { id: "nonzero", label: "標準" },
+                  { id: "evenodd", label: "中抜き" },
+                ] as const
+              ).map((rule) => (
+                <button
+                  key={rule.id}
+                  type="button"
+                  aria-pressed={proState.pathFillRule === rule.id}
+                  onClick={() => photoProActions.setPathFillRule(rule.id)}
+                  className={`rounded-[2px] px-1.5 py-0 text-[10px] ${
+                    proState.pathFillRule === rule.id
+                      ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {rule.label}
+                </button>
+              ))}
+            </div>
+
+            {proState.draftPenPath ? (
+              <div className="flex items-center gap-1">
+                <span className="text-[10px] text-[var(--text-secondary)] tabular-nums">
+                  アンカー {proState.draftPenPath.anchors.length}点
+                </span>
+                <button
+                  type="button"
+                  disabled={proState.draftPenPath.anchors.length < 3}
+                  onClick={() => photoProActions.commitPenPath()}
+                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] bg-[var(--accent-focus)] px-1.5 text-[10px] font-medium text-[#111318] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <Check className="h-2.5 w-2.5" />
+                  <span>パス確定</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => photoProActions.cancelDraftPath()}
+                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-2.5 w-2.5" />
+                  <span>取消</span>
+                </button>
+              </div>
+            ) : proState.committedPenPath && project ? (
+              <div className="flex items-center gap-1">
+                <span className="text-[10px] text-[var(--text-secondary)] tabular-nums">
+                  確定パス {proState.committedPenPath.anchors.length}点
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    photoProActions.convertCommittedPathToSelectionMask(
+                      project.canvas.width,
+                      project.canvas.height,
+                    )
+                  }
+                  className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] text-[var(--text-primary)]"
+                >
+                  <Scissors className="h-2.5 w-2.5" />
+                  <span>選択範囲へ変換</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => photoProActions.clearVectorPaths()}
+                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-2.5 w-2.5" />
+                  <span>クリア</span>
+                </button>
+              </div>
+            ) : (
+              <span className="hidden text-[10px] text-[var(--text-muted)] lg:inline">
+                クリックでアンカー追加・ドラッグで曲線・Enter / 始点クリックで確定
+              </span>
             )}
           </div>
         ) : activeTool === "brush" || activeTool === "mask" ? (
@@ -722,21 +1154,6 @@ export function PhotoOptionBar({ studio }: PhotoOptionBarProps) {
         >
           <Ruler className="h-3 w-3" strokeWidth={1.6} />
           <span className="hidden sm:inline">ルーラー</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => studio.setShowSafeGuides(!studio.showSafeGuides)}
-          aria-pressed={studio.showSafeGuides}
-          title="安全枠・3分割ガイド表示"
-          className={`flex h-[22px] items-center gap-1 rounded-[2px] px-1.5 text-[11px] ${
-            studio.showSafeGuides
-              ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-          }`}
-        >
-          <Grid2x2 className="h-3 w-3" strokeWidth={1.6} />
-          <span className="hidden sm:inline">安全枠</span>
         </button>
 
         <button

@@ -213,7 +213,7 @@ describe("Issue #118 / #119: 映像計器 (VideoScopesPanel) ＆ クロマキー
     expect(expandedHtml).toContain("カラーホイール (Lift / Gamma / Gain)");
     expect(expandedHtml).toContain("レベル補正 ＆ HSL ミキサー");
     expect(expandedHtml).toContain("色調補正 (マスター)");
-    expect(expandedHtml).toContain("クロップ (X / Y / W / H)");
+    expect(expandedHtml).toContain("切り抜き・傾き補正");
 
     // 折りたたみ状態: ヘッダトグルは残りつつ計器本体が格納される
     const collapsedHtml = renderToStaticMarkup(

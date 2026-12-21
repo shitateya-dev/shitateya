@@ -244,7 +244,7 @@ describe("Issue #92: PhotoInspector レベル補正・8色 HSL ミキサー統�
     expect(neutralHtml).toContain("カラーホイール (Lift / Gamma / Gain)");
     expect(neutralHtml).toContain("色調補正 (マスター)");
     expect(neutralHtml).toContain("レイヤー変形・エフェクト");
-    expect(neutralHtml).toContain("クロップ (X / Y / W / H)");
+    expect(neutralHtml).toContain("切り抜き・傾き補正");
 
     // レベル補正（自動レベル＋出力レンジ調整）と 8 色 HSL（赤・青）を編集した状態を渡すと変更インジケータが点灯する
     const autoLevels = applyAutoLevelsToState(createDefaultLevelsState(), histogram, "rgb");

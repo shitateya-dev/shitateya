@@ -46,8 +46,11 @@ import { type ParsedLut, resolveActiveLut } from "../color/lutCubeEngine";
 import {
   createDefaultHslMixerState,
   createDefaultLevelsState,
+  HSL_COLOR_BANDS,
   type HslMixerState,
   type LevelsState,
+  normalizeHslAdjustment,
+  normalizeLevelsChannel,
 } from "../inspector/PhotoLevelsHslPanel";
 import { createDefaultToneCurve, type ToneCurveState } from "../inspector/toneCurveMath";
 import {
@@ -292,6 +295,7 @@ const PHOTO_LUT_STORAGE_KEY = "shitateya.photo.lutGrading.v1";
 const PHOTO_LAYER_STYLES_STORAGE_KEY = "shitateya.photo.layerStyles.v1";
 const PHOTO_CROP_STRAIGHTEN_STORAGE_KEY = "shitateya.photo.cropStraighten.v1";
 const PHOTO_COLOR_MATCH_WIPE_STORAGE_KEY = "shitateya.photo.colorMatchWipe.v1";
+const PHOTO_LEVELS_HSL_STORAGE_KEY = "shitateya.photo.levelsHsl.v1";
 
 const VALID_CROP_ASPECT_PRESETS = new Set<CropAspectPresetId>(
   CROP_ASPECT_PRESETS.map((preset) => preset.id),
@@ -741,7 +745,134 @@ function clearPersistedPhotoColorMatchWipeState(): void {
   }
 }
 
+interface PersistedPhotoLevelsHslPayload {
+  levels?: unknown;
+  hslMixer?: unknown;
+  levelsByProject?: Record<string, unknown>;
+  hslMixerByProject?: Record<string, unknown>;
+}
+
+export function normalizeLevelsState(raw: unknown): LevelsState {
+  const defaults = createDefaultLevelsState();
+  if (!raw || typeof raw !== "object") {
+    return defaults;
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    rgb: normalizeLevelsChannel(
+      obj.rgb && typeof obj.rgb === "object" ? (obj.rgb as Partial<LevelsState["rgb"]>) : undefined,
+    ),
+    r: normalizeLevelsChannel(
+      obj.r && typeof obj.r === "object" ? (obj.r as Partial<LevelsState["r"]>) : undefined,
+    ),
+    g: normalizeLevelsChannel(
+      obj.g && typeof obj.g === "object" ? (obj.g as Partial<LevelsState["g"]>) : undefined,
+    ),
+    b: normalizeLevelsChannel(
+      obj.b && typeof obj.b === "object" ? (obj.b as Partial<LevelsState["b"]>) : undefined,
+    ),
+  };
+}
+
+export function normalizeHslMixerState(raw: unknown): HslMixerState {
+  const defaults = createDefaultHslMixerState();
+  if (!raw || typeof raw !== "object") {
+    return defaults;
+  }
+  const obj = raw as Record<string, unknown>;
+  const normalized: HslMixerState = { ...defaults };
+  for (const band of HSL_COLOR_BANDS) {
+    const entry = obj[band.id];
+    normalized[band.id] = normalizeHslAdjustment(
+      entry && typeof entry === "object"
+        ? (entry as Partial<HslMixerState[typeof band.id]>)
+        : undefined,
+    );
+  }
+  return normalized;
+}
+
+function readPersistedPhotoLevelsHslState(): {
+  levels: LevelsState;
+  hslMixer: HslMixerState;
+  levelsByProject: Record<string, LevelsState>;
+  hslMixerByProject: Record<string, HslMixerState>;
+} {
+  const fallback = {
+    levels: createDefaultLevelsState(),
+    hslMixer: createDefaultHslMixerState(),
+    levelsByProject: {},
+    hslMixerByProject: {},
+  };
+  const storage = resolveLutStorage();
+  if (!storage) {
+    return fallback;
+  }
+  try {
+    const raw = storage.getItem(PHOTO_LEVELS_HSL_STORAGE_KEY);
+    if (!raw) {
+      return fallback;
+    }
+    const parsed = JSON.parse(raw) as PersistedPhotoLevelsHslPayload;
+    const levels = normalizeLevelsState(parsed?.levels);
+    const hslMixer = normalizeHslMixerState(parsed?.hslMixer);
+    const levelsByProject: Record<string, LevelsState> = {};
+    if (parsed?.levelsByProject && typeof parsed.levelsByProject === "object") {
+      for (const [projectId, entry] of Object.entries(parsed.levelsByProject)) {
+        if (projectId) {
+          levelsByProject[projectId] = normalizeLevelsState(entry);
+        }
+      }
+    }
+    const hslMixerByProject: Record<string, HslMixerState> = {};
+    if (parsed?.hslMixerByProject && typeof parsed.hslMixerByProject === "object") {
+      for (const [projectId, entry] of Object.entries(parsed.hslMixerByProject)) {
+        if (projectId) {
+          hslMixerByProject[projectId] = normalizeHslMixerState(entry);
+        }
+      }
+    }
+    return { levels, hslMixer, levelsByProject, hslMixerByProject };
+  } catch {
+    return fallback;
+  }
+}
+
+function writePersistedPhotoLevelsHslState(current: PhotoProState): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    const payload = {
+      levels: current.levels,
+      hslMixer: current.hslMixer,
+      levelsByProject: current.levelsByProject,
+      hslMixerByProject: current.hslMixerByProject,
+    };
+    storage.setItem(PHOTO_LEVELS_HSL_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota / private mode failures
+  }
+}
+
+function clearPersistedPhotoLevelsHslState(): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(PHOTO_LEVELS_HSL_STORAGE_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
 function createInitialState(hydrateStorage = true): PhotoProState {
+  const persistedLevelsHsl = hydrateStorage
+    ? readPersistedPhotoLevelsHslState()
+    : {
+        levels: createDefaultLevelsState(),
+        hslMixer: createDefaultHslMixerState(),
+        levelsByProject: {},
+        hslMixerByProject: {},
+      };
   const persistedLut = hydrateStorage
     ? readPersistedPhotoLutState()
     : {
@@ -794,10 +925,10 @@ function createInitialState(hydrateStorage = true): PhotoProState {
     textDraft: { ...DEFAULT_TEXT_SPEC },
     shapeDraft: { ...DEFAULT_SHAPE_SPEC },
     toneCurve: createDefaultToneCurve(),
-    levels: createDefaultLevelsState(),
-    hslMixer: createDefaultHslMixerState(),
-    levelsByProject: {},
-    hslMixerByProject: {},
+    levels: persistedLevelsHsl.levels,
+    hslMixer: persistedLevelsHsl.hslMixer,
+    levelsByProject: persistedLevelsHsl.levelsByProject,
+    hslMixerByProject: persistedLevelsHsl.hslMixerByProject,
     smartFilters: createEmptySmartFilterStack(),
     smartFiltersByProject: {},
     lutGrading: persistedLut.lutGrading,
@@ -2053,6 +2184,7 @@ export const photoProActions = {
           : {}),
       };
     });
+    writePersistedPhotoLevelsHslState(state);
   },
   resetLevels(projectId?: string | null): void {
     const next = createDefaultLevelsState();
@@ -2072,6 +2204,7 @@ export const photoProActions = {
           : {}),
       };
     });
+    writePersistedPhotoLevelsHslState(state);
   },
   setHslMixer(hslMixer: HslMixerState, projectId?: string | null): void {
     setState((prev) => {
@@ -2090,6 +2223,7 @@ export const photoProActions = {
           : {}),
       };
     });
+    writePersistedPhotoLevelsHslState(state);
   },
   resetHslMixer(projectId?: string | null): void {
     const next = createDefaultHslMixerState();
@@ -2109,6 +2243,7 @@ export const photoProActions = {
           : {}),
       };
     });
+    writePersistedPhotoLevelsHslState(state);
   },
   resetLevelsAndHsl(projectId?: string | null): void {
     const nextLevels = createDefaultLevelsState();
@@ -2134,6 +2269,17 @@ export const photoProActions = {
           : {}),
       };
     });
+    writePersistedPhotoLevelsHslState(state);
+  },
+  hydrateLevelsHslFromStorage(): void {
+    const persisted = readPersistedPhotoLevelsHslState();
+    setState((prev) => ({
+      ...prev,
+      levels: persisted.levels,
+      hslMixer: persisted.hslMixer,
+      levelsByProject: persisted.levelsByProject,
+      hslMixerByProject: persisted.hslMixerByProject,
+    }));
   },
   setSmartFilterStack(stack: SmartFilterStack, projectId?: string | null): SmartFilterStack {
     return updateProjectSmartFilterStack(projectId, () => stack);
@@ -2690,6 +2836,7 @@ export const photoProActions = {
       clearPersistedPhotoLayerStylesState();
       clearPersistedPhotoCropStraightenState();
       clearPersistedPhotoColorMatchWipeState();
+      clearPersistedPhotoLevelsHslState();
     }
     retouchSyncContext = { ...DEFAULT_RETOUCH_SYNC_CONTEXT };
     retouchIpcBridge = null;

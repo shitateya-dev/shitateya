@@ -396,7 +396,7 @@ describe("Issue #125 利用者シナリオ: 日本語 3D 立体文字・初期�
       "wheels",
       "levelsHsl",
       "scopes",
-      "crop",
+      "cropStraighten",
     ];
     for (const id of allSectionIds) {
       expect(initialHtml).toContain(`data-inspector-pill="${id}"`);
@@ -408,7 +408,7 @@ describe("Issue #125 利用者シナリオ: 日本語 3D 立体文字・初期�
     assertToggleExpandedState(initialHtml, "photo-wheels-toggle", false);
     assertToggleExpandedState(initialHtml, "photo-levels-hsl-toggle", false);
     assertToggleExpandedState(initialHtml, "photo-scopes-toggle", false);
-    assertToggleExpandedState(initialHtml, "photo-crop-toggle", false);
+    assertToggleExpandedState(initialHtml, "photo-crop-straighten-toggle", false);
 
     // 各セクションへワンクリックで切り替えた状態を検証（指定セクションのみ展開し、他は折りたたみ）
     const sectionToggleMap: Record<PhotoInspectorSectionId, string> = {
@@ -418,7 +418,7 @@ describe("Issue #125 利用者シナリオ: 日本語 3D 立体文字・初期�
       wheels: "photo-wheels-toggle",
       levelsHsl: "photo-levels-hsl-toggle",
       scopes: "photo-scopes-toggle",
-      crop: "photo-crop-toggle",
+      cropStraighten: "photo-crop-straighten-toggle",
     };
 
     for (const targetSection of allSectionIds) {

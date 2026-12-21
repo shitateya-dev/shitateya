@@ -371,7 +371,7 @@ describe("Photo 右ドック強化：3-way カラーホイール IPC ＆ Photosh
     expect(inspectorHtml).toContain("カラーホイール (Lift / Gamma / Gain)");
     expect(inspectorHtml).toContain("色調補正 (マスター)");
     expect(inspectorHtml).toContain("レイヤー変形・エフェクト");
-    expect(inspectorHtml).toContain("クロップ (X / Y / W / H)");
+    expect(inspectorHtml).toContain("切り抜き・傾き補正");
     expect(inspectorHtml).toContain('data-testid="photo-color-wheels-panel"');
   });
 
