@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use shitateya_core::app::{AppendMediaClipRequest, AppendMediaClipsOptions, ClipTrimPatch};
 use shitateya_core::features::timeline::application::flows::TrackStatePatch;
 use shitateya_core::features::timeline::domain::{
@@ -9,7 +11,7 @@ use shitateya_core::features::timeline::domain::{
 use tauri::State;
 
 use crate::commands::photo::MEDIA_PROTOCOL_SCHEME;
-use crate::commands::AppState;
+use crate::commands::{run_blocking, AppState};
 use crate::contracts::{
     AddClipEffectInput, AddClipInput, AddTrackInput, AppError, AppendMediaClipsInput,
     AudioMixPresetDto, ClipColorAdjustmentDto, ClipPlacementModeDto, ClipTransformDto,
@@ -424,54 +426,62 @@ pub fn export_subtitles_srt(
 
 #[tauri::command]
 #[specta::specta]
-pub fn render_timeline_frame(
+pub async fn render_timeline_frame(
     state: State<'_, AppState>,
     input: RenderTimelineFrameInput,
 ) -> Result<TimelineFrameMetaDto, AppError> {
-    let frame = state.core.render_timeline_frame(
-        &input.project_id,
-        input.time_ms,
-        input.max_width.or(Some(960)),
-    )?;
-    let byte_size = u32::try_from(frame.bytes.len()).unwrap_or(u32::MAX);
-    Ok(TimelineFrameMetaDto {
-        media_uri: format!(
-            "{MEDIA_PROTOCOL_SCHEME}://localhost/timeline-frame/{}?timeMs={}&rev={}",
-            frame.project_id, frame.time_ms, frame.revision
-        ),
-        project_id: frame.project_id,
-        revision: frame.revision,
-        time_ms: frame.time_ms,
-        width: frame.width,
-        height: frame.height,
-        mime_type: frame.mime_type,
-        byte_size,
-        active_clip_ids: frame.active_clip_ids,
+    let core = Arc::clone(&state.core);
+    run_blocking(move || {
+        let frame = core.render_timeline_frame(
+            &input.project_id,
+            input.time_ms,
+            input.max_width.or(Some(960)),
+        )?;
+        let byte_size = u32::try_from(frame.bytes.len()).unwrap_or(u32::MAX);
+        Ok(TimelineFrameMetaDto {
+            media_uri: format!(
+                "{MEDIA_PROTOCOL_SCHEME}://localhost/timeline-frame/{}?timeMs={}&rev={}",
+                frame.project_id, frame.time_ms, frame.revision
+            ),
+            project_id: frame.project_id,
+            revision: frame.revision,
+            time_ms: frame.time_ms,
+            width: frame.width,
+            height: frame.height,
+            mime_type: frame.mime_type,
+            byte_size,
+            active_clip_ids: frame.active_clip_ids,
+        })
     })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn export_video(
+pub async fn export_video(
     state: State<'_, AppState>,
     input: ExportVideoInput,
 ) -> Result<ExportVideoResultDto, AppError> {
-    let spec = VideoExportSpec {
-        output_path: input.output_path,
-        width: input.width,
-        height: input.height,
-        fps: input.fps,
-        mix_preset: from_mix_preset_dto(input.mix_preset),
-        include_subtitles: input.include_subtitles,
-    };
-    let outcome = state.core.export_video(&input.project_id, &spec)?;
-    Ok(ExportVideoResultDto {
-        output_path: outcome.output_path,
-        mix_preset: to_mix_preset_dto(outcome.mix_preset),
-        duration_ms: outcome.duration_ms,
-        audible_track_ids: outcome.audible_track_ids,
-        ffmpeg_filter_summary: outcome.ffmpeg_filter_summary,
+    let core = Arc::clone(&state.core);
+    run_blocking(move || {
+        let spec = VideoExportSpec {
+            output_path: input.output_path,
+            width: input.width,
+            height: input.height,
+            fps: input.fps,
+            mix_preset: from_mix_preset_dto(input.mix_preset),
+            include_subtitles: input.include_subtitles,
+        };
+        let outcome = core.export_video(&input.project_id, &spec)?;
+        Ok(ExportVideoResultDto {
+            output_path: outcome.output_path,
+            mix_preset: to_mix_preset_dto(outcome.mix_preset),
+            duration_ms: outcome.duration_ms,
+            audible_track_ids: outcome.audible_track_ids,
+            ffmpeg_filter_summary: outcome.ffmpeg_filter_summary,
+        })
     })
+    .await
 }
 
 fn from_track_kind_dto(dto: TrackKindDto) -> TrackKind {

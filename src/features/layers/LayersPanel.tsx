@@ -16,7 +16,7 @@ import {
   Type,
   Unlock,
 } from "lucide-react";
-import { type ChangeEvent, type DragEvent, useEffect, useRef, useState } from "react";
+import { type ChangeEvent, type DragEvent, useEffect, useMemo, useRef, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
@@ -101,7 +101,10 @@ export function LayersPanel({
   } | null>(null);
   const lastStepRevisionRef = useRef<number | null>(null);
 
-  const project = resolveEffectiveProject(studio.project, proState);
+  const project = useMemo(
+    () => resolveEffectiveProject(studio.project, proState),
+    [studio.project, proState],
+  );
   const layers = project?.layers ?? [];
   // Display top-most layer first (Photoshop convention: last in array = top)
   const displayLayers = layers.slice().reverse();

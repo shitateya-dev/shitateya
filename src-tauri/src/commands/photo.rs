@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use shitateya_core::features::project::application::flows::{LayerPatch, ProjectSnapshot};
 use shitateya_core::features::project::domain::{
     BlendMode, BrushStrokeMode, CanvasSelection, CanvasSpec, ColorAdjustment, ColorWheelOffset,
@@ -8,7 +10,7 @@ use shitateya_core::features::project::domain::{
 use shitateya_core::features::render::domain::{ImageExportFormat, RgbHistogram};
 use tauri::State;
 
-use crate::commands::AppState;
+use crate::commands::{run_blocking, AppState};
 use crate::contracts::{
     AddLayerEffectInput, AddLayerInput, AddMediaAssetsInput, AddMediaAssetsResultDto,
     AddShapeLayerInput, AddTextLayerInput, AppError, AppendLayerBrushStrokeInput,
@@ -52,24 +54,30 @@ pub fn get_project(
 
 #[tauri::command]
 #[specta::specta]
-pub fn open_project(
+pub async fn open_project(
     state: State<'_, AppState>,
     input: OpenProjectInput,
 ) -> Result<ProjectSnapshotDto, AppError> {
-    let snapshot = state.core.open_project_from_path(&input.path, "gui")?;
-    Ok(to_project_snapshot_dto(snapshot))
+    let core = Arc::clone(&state.core);
+    run_blocking(move || {
+        let snapshot = core.open_project_from_path(&input.path, "gui")?;
+        Ok(to_project_snapshot_dto(snapshot))
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn save_project(
+pub async fn save_project(
     state: State<'_, AppState>,
     input: SaveProjectInput,
 ) -> Result<ProjectSnapshotDto, AppError> {
-    let snapshot = state
-        .core
-        .save_project_to_path(&input.project_id, &input.path)?;
-    Ok(to_project_snapshot_dto(snapshot))
+    let core = Arc::clone(&state.core);
+    run_blocking(move || {
+        let snapshot = core.save_project_to_path(&input.project_id, &input.path)?;
+        Ok(to_project_snapshot_dto(snapshot))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -88,21 +96,23 @@ pub fn set_workspace(
 
 #[tauri::command]
 #[specta::specta]
-pub fn add_media_assets(
+pub async fn add_media_assets(
     state: State<'_, AppState>,
     input: AddMediaAssetsInput,
 ) -> Result<AddMediaAssetsResultDto, AppError> {
-    let (snapshot, added) = state
-        .core
-        .add_media_assets(&input.project_id, &input.paths, "gui")?;
-    let project_id = snapshot.document.id.clone();
-    Ok(AddMediaAssetsResultDto {
-        project: to_project_snapshot_dto(snapshot),
-        added_assets: added
-            .into_iter()
-            .map(|asset| to_media_asset_dto(&project_id, asset))
-            .collect(),
+    let core = Arc::clone(&state.core);
+    run_blocking(move || {
+        let (snapshot, added) = core.add_media_assets(&input.project_id, &input.paths, "gui")?;
+        let project_id = snapshot.document.id.clone();
+        Ok(AddMediaAssetsResultDto {
+            project: to_project_snapshot_dto(snapshot),
+            added_assets: added
+                .into_iter()
+                .map(|asset| to_media_asset_dto(&project_id, asset))
+                .collect(),
+        })
     })
+    .await
 }
 
 #[tauri::command]
@@ -260,24 +270,30 @@ pub fn remove_layer_effect(
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_photo_histogram(
+pub async fn get_photo_histogram(
     state: State<'_, AppState>,
     project_id: String,
 ) -> Result<PhotoHistogramDto, AppError> {
-    let histogram = state.core.get_photo_histogram(&project_id)?;
-    Ok(to_histogram_dto(histogram))
+    let core = Arc::clone(&state.core);
+    run_blocking(move || {
+        let histogram = core.get_photo_histogram(&project_id)?;
+        Ok(to_histogram_dto(histogram))
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn import_psd(
+pub async fn import_psd(
     state: State<'_, AppState>,
     input: ImportPsdInput,
 ) -> Result<ProjectSnapshotDto, AppError> {
-    let snapshot = state
-        .core
-        .import_psd(&input.project_id, &input.psd_path, "gui")?;
-    Ok(to_project_snapshot_dto(snapshot))
+    let core = Arc::clone(&state.core);
+    run_blocking(move || {
+        let snapshot = core.import_psd(&input.project_id, &input.psd_path, "gui")?;
+        Ok(to_project_snapshot_dto(snapshot))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -421,22 +437,24 @@ pub fn clear_layer_brush_strokes(
 
 #[tauri::command]
 #[specta::specta]
-pub fn sample_photo_pixel(
+pub async fn sample_photo_pixel(
     state: State<'_, AppState>,
     input: SamplePhotoPixelInput,
 ) -> Result<SampledPixelDto, AppError> {
-    let [r, g, b, a] = state
-        .core
-        .sample_photo_pixel(&input.project_id, input.x, input.y)?;
-    Ok(SampledPixelDto {
-        x: input.x,
-        y: input.y,
-        r,
-        g,
-        b,
-        a,
-        hex: format!("#{r:02x}{g:02x}{b:02x}"),
+    let core = Arc::clone(&state.core);
+    run_blocking(move || {
+        let [r, g, b, a] = core.sample_photo_pixel(&input.project_id, input.x, input.y)?;
+        Ok(SampledPixelDto {
+            x: input.x,
+            y: input.y,
+            r,
+            g,
+            b,
+            a,
+            hex: format!("#{r:02x}{g:02x}{b:02x}"),
+        })
     })
+    .await
 }
 
 #[tauri::command]
@@ -461,47 +479,53 @@ pub fn redo_project(
 
 #[tauri::command]
 #[specta::specta]
-pub fn get_preview_meta(
+pub async fn get_preview_meta(
     state: State<'_, AppState>,
     project_id: String,
 ) -> Result<PreviewMetaDto, AppError> {
-    let rendered = state.core.render_project_preview(&project_id)?;
-    let byte_size = u32::try_from(rendered.bytes.len()).unwrap_or(u32::MAX);
-    Ok(PreviewMetaDto {
-        media_uri: format!(
-            "{MEDIA_PROTOCOL_SCHEME}://localhost/preview/{}/{}",
-            rendered.project_id, rendered.revision
-        ),
-        project_id: rendered.project_id,
-        revision: rendered.revision,
-        width: rendered.width,
-        height: rendered.height,
-        mime_type: rendered.mime_type,
-        byte_size,
+    let core = Arc::clone(&state.core);
+    run_blocking(move || {
+        let rendered = core.render_project_preview_bounded(&project_id, 1600)?;
+        let byte_size = u32::try_from(rendered.bytes.len()).unwrap_or(u32::MAX);
+        Ok(PreviewMetaDto {
+            media_uri: format!(
+                "{MEDIA_PROTOCOL_SCHEME}://localhost/preview/{}/{}",
+                rendered.project_id, rendered.revision
+            ),
+            project_id: rendered.project_id,
+            revision: rendered.revision,
+            width: rendered.width,
+            height: rendered.height,
+            mime_type: rendered.mime_type,
+            byte_size,
+        })
     })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn export_image(
+pub async fn export_image(
     state: State<'_, AppState>,
     input: ExportImageInput,
 ) -> Result<ExportImageResultDto, AppError> {
-    let format = match input.format {
-        ImageExportFormatDto::Png => ImageExportFormat::Png,
-        ImageExportFormatDto::Jpeg => ImageExportFormat::Jpeg,
-        ImageExportFormatDto::Webp => ImageExportFormat::Webp,
-    };
-    let result = state
-        .core
-        .export_project_image(&input.project_id, &input.output_path, format)?;
-    Ok(ExportImageResultDto {
-        output_path: result.output_path,
-        format: input.format,
-        width: result.width,
-        height: result.height,
-        byte_size: result.byte_size,
+    let core = Arc::clone(&state.core);
+    run_blocking(move || {
+        let format = match input.format {
+            ImageExportFormatDto::Png => ImageExportFormat::Png,
+            ImageExportFormatDto::Jpeg => ImageExportFormat::Jpeg,
+            ImageExportFormatDto::Webp => ImageExportFormat::Webp,
+        };
+        let result = core.export_project_image(&input.project_id, &input.output_path, format)?;
+        Ok(ExportImageResultDto {
+            output_path: result.output_path,
+            format: input.format,
+            width: result.width,
+            height: result.height,
+            byte_size: result.byte_size,
+        })
     })
+    .await
 }
 
 fn from_canvas_dto(dto: CanvasSpecDto) -> CanvasSpec {

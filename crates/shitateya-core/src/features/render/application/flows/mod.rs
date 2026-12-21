@@ -242,8 +242,22 @@ impl<'a> RenderFlows<'a> {
         &self,
         request: &RetouchRenderRequest,
     ) -> Result<ProRenderedPreview, RenderError> {
+        self.render_retouch_preview_bounded(request, None)
+    }
+
+    /// Evaluates a full retouch scene scaled to fit within `max_edge` (when specified) so GUI
+    /// previews of high-resolution photos stay responsive and memory-bounded without affecting
+    /// full-resolution exports.
+    pub fn render_retouch_preview_bounded(
+        &self,
+        request: &RetouchRenderRequest,
+        max_edge: Option<u32>,
+    ) -> Result<ProRenderedPreview, RenderError> {
         request.validate()?;
-        let canvas = self.evaluate_retouch_scene(request)?;
+        let scaled = scale_retouch_request_to_max_edge(request, max_edge);
+        let effective = scaled.as_ref().unwrap_or(request);
+        let layer_cap = max_edge.map(|limit| limit.max(effective.width.max(effective.height)));
+        let canvas = self.evaluate_retouch_scene_with_cap(effective, layer_cap)?;
         let histogram = compute_rgb_histogram(&canvas);
         let rgba8 = canvas.to_rgba8();
         let bytes = self.renderer.encode_image(
@@ -307,8 +321,20 @@ impl<'a> RenderFlows<'a> {
         &self,
         request: &RetouchRenderRequest,
     ) -> Result<RgbHistogram, RenderError> {
+        self.analyze_retouch_histogram_bounded(request, None)
+    }
+
+    /// Evaluates a full retouch scene bounded to `max_edge` for interactive histogram updates.
+    pub fn analyze_retouch_histogram_bounded(
+        &self,
+        request: &RetouchRenderRequest,
+        max_edge: Option<u32>,
+    ) -> Result<RgbHistogram, RenderError> {
         request.validate()?;
-        let canvas = self.evaluate_retouch_scene(request)?;
+        let scaled = scale_retouch_request_to_max_edge(request, max_edge);
+        let effective = scaled.as_ref().unwrap_or(request);
+        let layer_cap = max_edge.map(|limit| limit.max(effective.width.max(effective.height)));
+        let canvas = self.evaluate_retouch_scene_with_cap(effective, layer_cap)?;
         Ok(compute_rgb_histogram(&canvas))
     }
 
@@ -469,14 +495,22 @@ impl<'a> RenderFlows<'a> {
         &self,
         request: &RetouchRenderRequest,
     ) -> Result<LinearCanvas, RenderError> {
+        self.evaluate_retouch_scene_with_cap(request, None)
+    }
+
+    fn evaluate_retouch_scene_with_cap(
+        &self,
+        request: &RetouchRenderRequest,
+        max_layer_edge: Option<u32>,
+    ) -> Result<LinearCanvas, RenderError> {
         let mut decoded_layers: Vec<Option<DecodedLayerImage>> =
             Vec::with_capacity(request.layers.len());
         for layer in &request.layers {
             let decoded = if layer.base.visible && layer.base.opacity > 0.0 {
                 match layer.base.source_path.as_deref() {
-                    Some(path) if !path.trim().is_empty() => {
-                        self.renderer.load_layer_image(path)?
-                    }
+                    Some(path) if !path.trim().is_empty() => self
+                        .renderer
+                        .load_layer_image_bounded(path, max_layer_edge)?,
                     _ => None,
                 }
             } else {
@@ -487,6 +521,67 @@ impl<'a> RenderFlows<'a> {
 
         composite_retouch_scene(request, &decoded_layers)
     }
+}
+
+fn scale_retouch_request_to_max_edge(
+    request: &RetouchRenderRequest,
+    max_edge: Option<u32>,
+) -> Option<RetouchRenderRequest> {
+    let limit = max_edge.filter(|&edge| edge > 0)?;
+    let longest = request.width.max(request.height);
+    if longest <= limit {
+        return None;
+    }
+    let ratio = f64::from(limit) / f64::from(longest);
+    let scaled_w = ((f64::from(request.width) * ratio).round() as u32).max(1);
+    let scaled_h = ((f64::from(request.height) * ratio).round() as u32).max(1);
+    let scale_x = f64::from(scaled_w) / f64::from(request.width);
+    let scale_y = f64::from(scaled_h) / f64::from(request.height);
+    let scale_avg = (scale_x + scale_y) * 0.5;
+
+    let mut cloned = request.clone();
+    cloned.width = scaled_w;
+    cloned.height = scaled_h;
+    for layer in &mut cloned.layers {
+        layer.base.transform.offset_x *= scale_x;
+        layer.base.transform.offset_y *= scale_y;
+        for stroke in &mut layer.brush_strokes {
+            stroke.radius_px = (stroke.radius_px as f64 * scale_avg).max(0.5) as f32;
+            for pt in &mut stroke.points {
+                pt.x = (pt.x as f64 * scale_x) as f32;
+                pt.y = (pt.y as f64 * scale_y) as f32;
+            }
+        }
+        if let Some(ref mut sel) = layer.selection {
+            sel.x = (sel.x as f64 * scale_x) as f32;
+            sel.y = (sel.y as f64 * scale_y) as f32;
+            sel.width = ((sel.width as f64 * scale_x).max(1.0)) as f32;
+            sel.height = ((sel.height as f64 * scale_y).max(1.0)) as f32;
+            sel.feather_px = (sel.feather_px as f64 * scale_avg) as f32;
+        }
+    }
+    if let Some(ref mut sel) = cloned.selection {
+        sel.x = (sel.x as f64 * scale_x) as f32;
+        sel.y = (sel.y as f64 * scale_y) as f32;
+        sel.width = ((sel.width as f64 * scale_x).max(1.0)) as f32;
+        sel.height = ((sel.height as f64 * scale_y).max(1.0)) as f32;
+        sel.feather_px = (sel.feather_px as f64 * scale_avg) as f32;
+    }
+    if let Some(ref mut crop) = cloned.crop {
+        let next_x = ((f64::from(crop.x) * scale_x).floor() as u32).min(scaled_w.saturating_sub(1));
+        let next_y = ((f64::from(crop.y) * scale_y).floor() as u32).min(scaled_h.saturating_sub(1));
+        let next_w = ((f64::from(crop.width) * scale_x).round() as u32)
+            .max(1)
+            .min(scaled_w - next_x);
+        let next_h = ((f64::from(crop.height) * scale_y).round() as u32)
+            .max(1)
+            .min(scaled_h - next_y);
+        crop.x = next_x;
+        crop.y = next_y;
+        crop.width = next_w;
+        crop.height = next_h;
+    }
+    Some(cloned)
 }
 
 fn mime_type_for(format: ImageExportFormat) -> &'static str {

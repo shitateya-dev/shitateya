@@ -3,19 +3,22 @@ pub mod photo;
 pub mod presets;
 pub mod timeline;
 
-use std::sync::Mutex;
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::{Arc, Mutex};
 
 use shitateya_core::app::ShitateyaApp;
 
+use crate::contracts::AppError;
+
 pub struct AppState {
-    pub core: ShitateyaApp,
+    pub core: Arc<ShitateyaApp>,
     pub launch_project_path: Mutex<Option<String>>,
 }
 
 impl AppState {
     pub fn with_launch_path(launch_project_path: Option<String>) -> Self {
         Self {
-            core: ShitateyaApp::new(),
+            core: Arc::new(ShitateyaApp::new()),
             launch_project_path: Mutex::new(launch_project_path),
         }
     }
@@ -25,4 +28,24 @@ impl Default for AppState {
     fn default() -> Self {
         Self::with_launch_path(None)
     }
+}
+
+/// Executes blocking I/O, image decoding, rendering, or FFmpeg work on Tauri's
+/// blocking thread pool (off the GTK/WebKit main thread) with panic isolation so
+/// malformed files or heavy media never freeze or abort the desktop GUI.
+pub async fn run_blocking<T, F>(task: F) -> Result<T, AppError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, AppError> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(move || {
+        match panic::catch_unwind(AssertUnwindSafe(task)) {
+            Ok(result) => result,
+            Err(_) => Err(AppError::IoError(
+                "Internal panic while processing media operation".to_string(),
+            )),
+        }
+    })
+    .await
+    .map_err(|err| AppError::IoError(format!("Background media task failed: {err}")))?
 }

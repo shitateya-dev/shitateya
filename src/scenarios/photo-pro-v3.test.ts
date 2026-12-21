@@ -567,4 +567,55 @@ describe("Photo ワークスペース Photoshop 級プロ UI v3 利用者シナ�
     const layersHtml = renderToStaticMarkup(createElement(LayersPanel, { studio }));
     expect(layersHtml).toContain(">fx<");
   });
+
+  it("デスクトップ (Tauri) で画像レイヤーを追加しても仮風景画で隠さず実プレビューを表示し安全に描画できる", async () => {
+    const client = createBrowserStudioClient();
+    const project = await client.createProject({
+      name: "Tauri Image Add Regression",
+      canvas: { width: 1920, height: 1080, fps: 30, backgroundHex: "#141518" },
+    });
+    const withImage = await client.addLayer({
+      projectId: project.id,
+      name: "実写真",
+      kind: "image",
+      sourcePath: "/home/user/Pictures/photo.jpg",
+    });
+
+    const tauriStudio = buildMockStudioController(withImage, {
+      clientMode: "tauri",
+      selectedLayerId: withImage.layers[0]?.id ?? null,
+    });
+    const viewportHtml = renderToStaticMarkup(
+      createElement(PhotoViewport, { studio: tauriStudio }),
+    );
+    expect(viewportHtml).toContain(`src="${withImage.previewUri}"`);
+    expect(viewportHtml).toContain('crossorigin="anonymous"');
+    expect(viewportHtml).not.toContain("レイヤーがありません");
+
+    // プレビュー画像ロード前は不透明なダミー風景画で下層 <img> を覆い隠さないこと
+    const { renderPhotoProToCanvas } = await import("../features/photo/photoProRenderer");
+    const clearRect = vi.fn();
+    const fillRect = vi.fn();
+    const fakeCanvas = {
+      width: 640,
+      height: 360,
+      getContext: () => ({
+        clearRect,
+        fillRect,
+        save: vi.fn(),
+        restore: vi.fn(),
+      }),
+    } as unknown as HTMLCanvasElement;
+
+    const histBeforeLoad = renderPhotoProToCanvas(fakeCanvas, withImage, new Map(), {
+      bypassAdjustment: false,
+      toneCurve: createDefaultToneCurve(),
+      strokes: [],
+      isTauriMode: true,
+      tauriPreviewImage: null,
+    });
+    expect(clearRect).toHaveBeenCalledWith(0, 0, 640, 360);
+    expect(fillRect).not.toHaveBeenCalled();
+    expect(histBeforeLoad).toBeNull();
+  });
 });

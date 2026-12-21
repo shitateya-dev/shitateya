@@ -2,6 +2,7 @@ pub mod commands;
 pub mod contracts;
 pub mod headless;
 
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -12,7 +13,7 @@ use shitateya_core::features::agent_bridge::application::flows::ProjectWatchFlow
 use shitateya_core::features::agent_bridge::application::ports::FileMetadataReaderPort;
 use shitateya_core::features::agent_bridge::domain::{AgentBridgeError, FileFingerprint};
 use tauri::http::{
-    header::{CACHE_CONTROL, CONTENT_TYPE},
+    header::{ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONTENT_TYPE},
     Response, StatusCode,
 };
 use tauri::ipc::InvokeBody;
@@ -296,12 +297,34 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
         ])
 }
 
+fn configure_linux_runtime_env() {
+    #[cfg(target_os = "linux")]
+    {
+        // Prevent WebKitGTK DMA-BUF / GPU compositor crashes and excessive glibc
+        // allocator arena growth during heavy image/canvas rendering on Ubuntu.
+        const LINUX_ENV_DEFAULTS: &[(&str, &str)] = &[
+            ("WEBKIT_DISABLE_DMABUF_RENDERER", "1"),
+            ("WEBKIT_DISABLE_COMPOSITING_MODE", "1"),
+            ("MALLOC_ARENA_MAX", "2"),
+        ];
+        for &(key, value) in LINUX_ENV_DEFAULTS {
+            if std::env::var_os(key).is_none() {
+                std::env::set_var(key, value);
+            }
+        }
+    }
+}
+
+const PREVIEW_MAX_EDGE_PX: u32 = 1600;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     run_with_launch_path(None);
 }
 
 pub fn run_with_launch_path(launch_project_path: Option<String>) {
+    configure_linux_runtime_env();
+
     let builder = build_specta_builder();
     let specta_handler = builder.invoke_handler();
     let watcher = ProjectFileWatcher::default();
@@ -323,55 +346,76 @@ pub fn run_with_launch_path(launch_project_path: Option<String>) {
         .manage(AppState::with_launch_path(launch_project_path))
         .manage(watcher)
         .plugin(tauri_plugin_dialog::init())
-        .register_uri_scheme_protocol(MEDIA_PROTOCOL_SCHEME, |ctx, request| {
-            let uri = request.uri();
-            let path = uri.path();
-            let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
-            let state = ctx.app_handle().state::<AppState>();
+        .register_asynchronous_uri_scheme_protocol(
+            MEDIA_PROTOCOL_SCHEME,
+            |ctx, request, responder| {
+                let path = request.uri().path().to_string();
+                let query = request.uri().query().map(str::to_string);
+                let core = Arc::clone(&ctx.app_handle().state::<AppState>().core);
 
-            if segments.len() >= 2 && segments[0] == "preview" {
-                if let Ok(rendered) = state.core.render_project_preview(segments[1]) {
-                    return Response::builder()
-                        .status(StatusCode::OK)
-                        .header(CONTENT_TYPE, rendered.mime_type)
-                        .header(CACHE_CONTROL, "no-store")
-                        .body(rendered.bytes)
-                        .unwrap_or_else(|_| Response::new(Vec::new()));
-                }
-            } else if segments.len() >= 2 && segments[0] == "timeline-frame" {
-                let time_ms = parse_query_u32(uri.query(), "timeMs").unwrap_or(0);
-                let max_width = parse_query_u32(uri.query(), "maxWidth").or(Some(960));
-                if let Ok(frame) = state
-                    .core
-                    .render_timeline_frame(segments[1], time_ms, max_width)
-                {
-                    return Response::builder()
-                        .status(StatusCode::OK)
-                        .header(CONTENT_TYPE, frame.mime_type)
-                        .header(CACHE_CONTROL, "no-store")
-                        .body(frame.bytes)
-                        .unwrap_or_else(|_| Response::new(Vec::new()));
-                }
-            } else if segments.len() >= 3 && segments[0] == "media-thumb" {
-                if let Ok(png_bytes) =
-                    state
-                        .core
-                        .render_media_thumbnail(segments[1], segments[2], 320, 180)
-                {
-                    return Response::builder()
-                        .status(StatusCode::OK)
-                        .header(CONTENT_TYPE, "image/png")
-                        .header(CACHE_CONTROL, "private, max-age=300")
-                        .body(png_bytes)
-                        .unwrap_or_else(|_| Response::new(Vec::new()));
-                }
-            }
+                tauri::async_runtime::spawn_blocking(move || {
+                    let response = panic::catch_unwind(AssertUnwindSafe(|| {
+                        let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
 
-            Response::builder()
-                .status(StatusCode::NOT_FOUND)
-                .body(b"media resource not found".to_vec())
-                .unwrap_or_else(|_| Response::new(Vec::new()))
-        })
+                        if segments.len() >= 2 && segments[0] == "preview" {
+                            if let Ok(rendered) = core
+                                .render_project_preview_bounded(segments[1], PREVIEW_MAX_EDGE_PX)
+                            {
+                                return Response::builder()
+                                    .status(StatusCode::OK)
+                                    .header(CONTENT_TYPE, rendered.mime_type)
+                                    .header(CACHE_CONTROL, "no-store")
+                                    .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                                    .body(rendered.bytes)
+                                    .unwrap_or_else(|_| Response::new(Vec::new()));
+                            }
+                        } else if segments.len() >= 2 && segments[0] == "timeline-frame" {
+                            let time_ms = parse_query_u32(query.as_deref(), "timeMs").unwrap_or(0);
+                            let max_width =
+                                parse_query_u32(query.as_deref(), "maxWidth").or(Some(960));
+                            if let Ok(frame) =
+                                core.render_timeline_frame(segments[1], time_ms, max_width)
+                            {
+                                return Response::builder()
+                                    .status(StatusCode::OK)
+                                    .header(CONTENT_TYPE, frame.mime_type)
+                                    .header(CACHE_CONTROL, "no-store")
+                                    .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                                    .body(frame.bytes)
+                                    .unwrap_or_else(|_| Response::new(Vec::new()));
+                            }
+                        } else if segments.len() >= 3 && segments[0] == "media-thumb" {
+                            if let Ok(png_bytes) =
+                                core.render_media_thumbnail(segments[1], segments[2], 320, 180)
+                            {
+                                return Response::builder()
+                                    .status(StatusCode::OK)
+                                    .header(CONTENT_TYPE, "image/png")
+                                    .header(CACHE_CONTROL, "private, max-age=300")
+                                    .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                                    .body(png_bytes)
+                                    .unwrap_or_else(|_| Response::new(Vec::new()));
+                            }
+                        }
+
+                        Response::builder()
+                            .status(StatusCode::NOT_FOUND)
+                            .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                            .body(b"media resource not found".to_vec())
+                            .unwrap_or_else(|_| Response::new(Vec::new()))
+                    }))
+                    .unwrap_or_else(|_| {
+                        Response::builder()
+                            .status(StatusCode::INTERNAL_SERVER_ERROR)
+                            .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                            .body(b"media render error".to_vec())
+                            .unwrap_or_else(|_| Response::new(Vec::new()))
+                    });
+
+                    responder.respond(response);
+                });
+            },
+        )
         .invoke_handler(move |invoke| {
             let command = invoke.message.command().to_string();
             let target_path = extract_input_path(invoke.message.payload());
@@ -739,5 +783,140 @@ mod tests {
         assert_eq!(reloaded.document.layers.len(), 2);
 
         let _ = std::fs::remove_file(&project_path);
+    }
+
+    #[test]
+    fn high_res_and_mismatched_extension_images_render_safely_in_background() {
+        use shitateya_core::features::project::domain::{CanvasSpec, LayerKind};
+        use shitateya_core::features::render::domain::ImageExportFormat;
+
+        let caller_thread = thread::current().id();
+        let worker_thread = tauri::async_runtime::block_on(async {
+            crate::commands::run_blocking(|| Ok(thread::current().id())).await
+        })
+        .expect("run_blocking should execute on worker thread");
+        assert_ne!(worker_thread, caller_thread);
+
+        let panic_err = tauri::async_runtime::block_on(async {
+            crate::commands::run_blocking::<(), _>(|| panic!("simulated decoder panic")).await
+        })
+        .expect_err("panic inside run_blocking must convert to AppError without aborting");
+        assert!(format!("{panic_err:?}").contains("Internal panic"));
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "shitateya_image_add_regression_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&tmp_dir).expect("create temp test dir");
+
+        let app = ShitateyaApp::with_in_memory_presets();
+        let created = app
+            .create_project(
+                "HighRes Image Safety".to_string(),
+                CanvasSpec {
+                    width: 2400,
+                    height: 1600,
+                    fps: 30,
+                    background_hex: "#141518".to_string(),
+                },
+                "gui",
+            )
+            .expect("create high-res project");
+        let project_id = created.document.id.clone();
+
+        // Create a real PNG image saved with a `.jpg` extension (common real-world mismatch)
+        let png_as_jpg = tmp_dir.join("renamed_screenshot.jpg");
+        let mut seed_project = app
+            .create_project(
+                "Seed Image".to_string(),
+                CanvasSpec {
+                    width: 2400,
+                    height: 1600,
+                    fps: 30,
+                    background_hex: "#336699".to_string(),
+                },
+                "gui",
+            )
+            .expect("create seed project");
+        seed_project = app
+            .add_layer(
+                &seed_project.document.id,
+                "Color Card".to_string(),
+                LayerKind::SolidFill,
+                None,
+                "gui",
+            )
+            .expect("add seed layer");
+        app.export_project_image(
+            &seed_project.document.id,
+            &png_as_jpg.to_string_lossy(),
+            ImageExportFormat::Png,
+        )
+        .expect("write PNG bytes into .jpg path");
+
+        // Probe and add the mismatched-extension high-res image
+        let (after_media, added_assets) = app
+            .add_media_assets(
+                &project_id,
+                &[png_as_jpg.to_string_lossy().to_string()],
+                "gui",
+            )
+            .expect("media probe must handle mismatched extension via content sniffing");
+        assert_eq!(added_assets.len(), 1);
+        assert_eq!(added_assets[0].width, Some(2400));
+        assert_eq!(added_assets[0].height, Some(1600));
+        assert_eq!(after_media.document.media_pool.len(), 1);
+
+        let after_layer = app
+            .add_layer(
+                &project_id,
+                "HighRes Photo".to_string(),
+                LayerKind::Image,
+                Some(png_as_jpg.to_string_lossy().to_string()),
+                "gui",
+            )
+            .expect("add image layer");
+        assert_eq!(after_layer.document.layers.len(), 1);
+
+        // Bounded GUI preview scales down cleanly without losing aspect ratio
+        let bounded = app
+            .render_project_preview_bounded(&project_id, 1200)
+            .expect("bounded preview should render cleanly");
+        assert!(bounded.width <= 1200 && bounded.height <= 1200);
+        assert_eq!(bounded.width, 1200);
+        assert_eq!(bounded.height, 800);
+        assert!(!bounded.bytes.is_empty());
+
+        // Histogram runs bounded & fast
+        let hist = app
+            .get_photo_histogram(&project_id)
+            .expect("histogram should succeed");
+        assert!(hist.pixel_count > 0);
+        assert_eq!(hist.r.len(), 256);
+
+        // Full export preserves original 2400x1600 canvas resolution
+        let export_out = tmp_dir.join("exported_full.png");
+        let exported = app
+            .export_project_image(
+                &project_id,
+                &export_out.to_string_lossy(),
+                ImageExportFormat::Png,
+            )
+            .expect("full export preserves canvas resolution");
+        assert_eq!(exported.width, 2400);
+        assert_eq!(exported.height, 1600);
+
+        // Corrupted image file must return Err cleanly without panicking
+        let corrupt_path = tmp_dir.join("corrupted.png");
+        std::fs::write(&corrupt_path, b"not-a-valid-png-payload").expect("write corrupt file");
+        assert!(app
+            .add_media_assets(
+                &project_id,
+                &[corrupt_path.to_string_lossy().to_string()],
+                "gui"
+            )
+            .is_err());
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

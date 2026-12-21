@@ -19,6 +19,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -160,9 +161,11 @@ export function PhotoViewport({
   const [containerSize, setContainerSize] = useState({ width: 960, height: 600 });
   const [draftCrop, setDraftCrop] = useState<CropBox | null>(null);
   const [activeStroke, setActiveStroke] = useState<BrushStrokeRecord | null>(null);
+  const [tauriPreviewImage, setTauriPreviewImage] = useState<HTMLImageElement | null>(null);
 
   const lastSyncedStudioZoomRef = useRef<number>(studio.zoom);
   const lastSyncedFitModeRef = useRef<boolean>(studio.fitMode);
+  const lastHistogramKeyRef = useRef<string | null>(null);
   const panOffsetRef = useRef<Point2D>(panOffset);
   panOffsetRef.current = panOffset;
   const viewportZoomRef = useRef<number>(viewportZoom);
@@ -174,7 +177,13 @@ export function PhotoViewport({
   const toolBeforeSpaceRef = useRef<PhotoToolId | null>(null);
   const dragDepthRef = useRef<number>(0);
 
-  const project = resolveEffectiveProject(studio.project, proState);
+  const project = useMemo(
+    () => resolveEffectiveProject(studio.project, proState),
+    [studio.project, proState],
+  );
+  const projectId = project?.id ?? null;
+  const projectRevision = project?.revision ?? 0;
+  const projectPreviewUri = project?.previewUri ?? null;
   const hasProject = Boolean(project);
   const hasLayers = (project?.layers.length ?? 0) > 0;
   const setHistogram = studio.setHistogram;
@@ -368,9 +377,38 @@ export function PhotoViewport({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [cancelCrop, confirmCrop, activeTool]);
 
+  // Preload Rust-rendered preview image in Tauri mode only when previewUri changes
+  useEffect(() => {
+    if (studio.clientMode !== "tauri" || !hasLayers || !projectPreviewUri) {
+      setTauriPreviewImage(null);
+      return;
+    }
+    if (typeof Image === "undefined") {
+      return;
+    }
+    let active = true;
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      if (active) {
+        setTauriPreviewImage(img);
+      }
+    };
+    img.onerror = () => {
+      if (active) {
+        setTauriPreviewImage(null);
+      }
+    };
+    img.src = projectPreviewUri;
+    return () => {
+      active = false;
+    };
+  }, [studio.clientMode, hasLayers, projectPreviewUri]);
+
   // Render live composite canvas (After) + optional Before canvas for split comparison
   useEffect(() => {
     if (!project || !hasLayers) {
+      lastHistogramKeyRef.current = null;
       setHistogram(null);
       return;
     }
@@ -385,13 +423,16 @@ export function PhotoViewport({
       canvas.width = renderW;
       canvas.height = renderH;
     }
+    const isTauri = studio.clientMode === "tauri";
     const hist = renderPhotoProToCanvas(canvas, project, studio.loadedImages, {
       bypassAdjustment: false,
       toneCurve: proState.toneCurve,
       strokes: proState.strokes,
       activeStroke,
+      isTauriMode: isTauri,
+      tauriPreviewImage: isTauri ? tauriPreviewImage : null,
     });
-    if (hist) {
+    if (!isTauri && hist) {
       setHistogram(hist);
     }
 
@@ -405,24 +446,32 @@ export function PhotoViewport({
         bypassAdjustment: true,
         toneCurve: proState.toneCurve,
         strokes: [],
+        isTauriMode: isTauri,
+        tauriPreviewImage: isTauri ? tauriPreviewImage : null,
       });
     }
   }, [
     project,
     hasLayers,
+    studio.clientMode,
     studio.compareBefore,
     studio.loadedImages,
+    tauriPreviewImage,
     setHistogram,
     proState.toneCurve,
     proState.strokes,
     activeStroke,
   ]);
 
-  // Fetch real 256-bin Rust RGB histogram when running inside Tauri desktop app
+  // Fetch real 256-bin Rust RGB histogram once per (projectId, revision) in Tauri desktop app
   useEffect(() => {
-    if (studio.clientMode !== "tauri" || !project || !hasLayers) return;
+    if (studio.clientMode !== "tauri" || !projectId || !hasLayers) return;
+    const key = `${projectId}:${projectRevision}`;
+    if (lastHistogramKeyRef.current === key) return;
+    lastHistogramKeyRef.current = key;
+
     let active = true;
-    void fetchTauriPhotoHistogram(project.id).then((dto) => {
+    void fetchTauriPhotoHistogram(projectId).then((dto) => {
       if (active && dto) {
         setHistogram(convertPhotoHistogramDto(dto));
       }
@@ -430,7 +479,7 @@ export function PhotoViewport({
     return () => {
       active = false;
     };
-  }, [studio.clientMode, project?.id, project?.revision, project, hasLayers, setHistogram]);
+  }, [studio.clientMode, projectId, projectRevision, hasLayers, setHistogram]);
 
   if (!project) {
     return (
@@ -508,11 +557,15 @@ export function PhotoViewport({
     if (!ctx) return false;
     const px = Math.min(canvas.width - 1, Math.max(0, Math.floor(nx * canvas.width)));
     const py = Math.min(canvas.height - 1, Math.max(0, Math.floor(ny * canvas.height)));
-    const data = ctx.getImageData(px, py, 1, 1).data;
-    photoProActions.setSampledColor(
-      createSampledColor(docX, docY, data[0], data[1], data[2], data[3]),
-    );
-    return true;
+    try {
+      const data = ctx.getImageData(px, py, 1, 1).data;
+      photoProActions.setSampledColor(
+        createSampledColor(docX, docY, data[0], data[1], data[2], data[3]),
+      );
+      return true;
+    } catch {
+      return false;
+    }
   };
 
   const beginPanDrag = (startX: number, startY: number) => {
@@ -807,12 +860,16 @@ export function PhotoViewport({
       if (ctx) {
         const px = Math.min(canvas.width - 1, Math.max(0, Math.floor(nx * canvas.width)));
         const py = Math.min(canvas.height - 1, Math.max(0, Math.floor(ny * canvas.height)));
-        const data = ctx.getImageData(px, py, 1, 1).data;
-        studio.setCursorInfo({
-          x: docX,
-          y: docY,
-          rgba: [data[0], data[1], data[2], data[3]],
-        });
+        try {
+          const data = ctx.getImageData(px, py, 1, 1).data;
+          studio.setCursorInfo({
+            x: docX,
+            y: docY,
+            rgba: [data[0], data[1], data[2], data[3]],
+          });
+        } catch {
+          // Ignore security errors if a platform webview taints the canvas.
+        }
       }
     }
   };
@@ -1049,7 +1106,9 @@ export function PhotoViewport({
           {studio.clientMode === "tauri" ? (
             <>
               <img
+                key={project.previewUri}
                 src={project.previewUri}
+                crossOrigin="anonymous"
                 alt={project.name}
                 className="pointer-events-none absolute inset-0 h-full w-full object-contain"
                 onError={(e) => {
@@ -1058,7 +1117,7 @@ export function PhotoViewport({
               />
               <canvas
                 ref={canvasRef}
-                className="block h-full w-full"
+                className="relative z-10 block h-full w-full"
                 aria-label="Photo プレビューキャンバス"
               />
             </>

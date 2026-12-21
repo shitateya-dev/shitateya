@@ -1,13 +1,15 @@
 use std::fs;
 use std::io::Cursor;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 
-use image::{DynamicImage, ImageFormat, RgbaImage};
+use image::imageops::FilterType;
+use image::{DynamicImage, ImageFormat, ImageReader, RgbaImage};
 
 use crate::features::render::application::ports::ImageRendererPort;
 use crate::features::render::domain::{DecodedLayerImage, ImageExportFormat, RenderError};
 
-/// Real raster I/O and encoding adapter backed by the `image` crate (PNG / JPEG / WebP).
+/// Real raster I/O and encoding adapter backed by the `image` crate (PNG / JPEG / WebP / GIF / BMP / TIFF).
 #[derive(Default)]
 pub struct LinearF32ImageRenderer;
 
@@ -19,17 +21,45 @@ impl ImageRendererPort for LinearF32ImageRenderer {
         &self,
         source_path: &str,
     ) -> Result<Option<DecodedLayerImage>, RenderError> {
+        self.load_layer_image_bounded(source_path, None)
+    }
+
+    fn load_layer_image_bounded(
+        &self,
+        source_path: &str,
+        max_edge: Option<u32>,
+    ) -> Result<Option<DecodedLayerImage>, RenderError> {
         let path = Path::new(source_path);
-        if !path.exists() {
+        if !path.is_file() {
             return Ok(None);
         }
 
-        let decoded = image::open(path).map_err(|err| {
+        let decoded = panic::catch_unwind(AssertUnwindSafe(|| {
+            let reader = ImageReader::open(path)
+                .map_err(|err| format!("open failed: {err}"))?
+                .with_guessed_format()
+                .map_err(|err| format!("format detection failed: {err}"))?;
+            reader.decode().map_err(|err| err.to_string())
+        }))
+        .map_err(|_| {
+            RenderError::Backend(format!(
+                "Image decoder panicked while reading '{source_path}'"
+            ))
+        })?
+        .map_err(|err| {
             RenderError::Backend(format!(
                 "Failed to decode layer image '{source_path}': {err}"
             ))
         })?;
-        let rgba = decoded.to_rgba8();
+
+        let resized = match max_edge.filter(|&limit| limit > 0) {
+            Some(limit) if decoded.width() > limit || decoded.height() > limit => {
+                decoded.resize(limit, limit, FilterType::Triangle)
+            }
+            _ => decoded,
+        };
+
+        let rgba = resized.to_rgba8();
         let (width, height) = rgba.dimensions();
         Ok(Some(DecodedLayerImage {
             width,
