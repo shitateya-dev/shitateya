@@ -692,7 +692,7 @@ fn recipe_styled_japanese_subtitles() -> EditingRecipe {
         },
         tips: vec![
             "SRT 下書きを import_subtitles_srt で一括投入したあと、強調したい行だけ upsert_subtitle_cue で色・位置・アニメーションを上書きできる".to_string(),
-            "Shitateya は FFmpeg に drawtext が無い環境でも日本語字幕を映像フレームへ焼き込みできる".to_string(),
+            "字幕は render_timeline_frame の静止画と書き出した MP4 に同じ見た目で焼き込まれる（大きさは短い辺 1080px 基準）".to_string(),
             "9:16 縦動画では下部 UI（SNS 説明文）との干渉を避けるため、必要に応じて position: \"top\" や offset_y を調整する".to_string(),
         ],
         steps: vec![

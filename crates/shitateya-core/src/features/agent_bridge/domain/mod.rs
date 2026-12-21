@@ -249,14 +249,14 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "id": { "type": "string" },
                     "enabled": { "type": "boolean", "default": true },
                     "type": { "type": "string", "enum": ["blur", "drop_shadow", "stroke", "rounded_mask"] },
-                    "radius": { "type": "number" },
-                    "offset_x": { "type": "number" },
-                    "offset_y": { "type": "number" },
-                    "blur_radius": { "type": "number" },
-                    "width": { "type": "number" },
-                    "corner_radius": { "type": "number" },
-                    "color_hex": { "type": "string" },
-                    "opacity": { "type": "number" }
+                    "radius": { "type": "number", "description": "Blur radius in pixels for type='blur' (alias: blur_radius)" },
+                    "offset_x": { "type": "number", "description": "Horizontal shadow offset in pixels for type='drop_shadow'" },
+                    "offset_y": { "type": "number", "description": "Vertical shadow offset in pixels for type='drop_shadow'" },
+                    "blur_radius": { "type": "number", "description": "Shadow blur radius in pixels for type='drop_shadow'; also accepted as an alias for 'radius' when type='blur'" },
+                    "width": { "type": "number", "description": "Border width in pixels for type='stroke'" },
+                    "corner_radius": { "type": "number", "description": "Corner radius in pixels for type='rounded_mask'" },
+                    "color_hex": { "type": "string", "description": "Hex color (e.g. '#000000') for type='drop_shadow' or type='stroke'" },
+                    "opacity": { "type": "number", "description": "Effect opacity (0.0..=1.0) for type='drop_shadow' or type='stroke'" }
                 }
             }),
         ),
@@ -1328,6 +1328,51 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "project_path": { "type": "string" },
                     "clip_id": { "type": "string" },
                     "fit_mode": { "type": "string", "enum": ["cover", "contain", "auto"] }
+                }
+            }),
+        ),
+        tool(
+            "list_missing_assets",
+            "List asset files (images, videos, audio, PSD) the project uses that cannot be found, with every layer, media pool asset, timeline clip, and separate audio that uses each one",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
+            "collect_project_assets",
+            "Copy every asset file the project uses into the '<project name>_assets' folder next to the .sht, then record them relative to the project so the folder can be moved or handed to another machine. Files with the same name are kept under different names; a failed copy changes nothing",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
+            "relink_missing_assets",
+            "Reconnect missing asset files: explicit replacements (from = missing path as listed by list_missing_assets, to = existing file) and/or a search_dir scanned recursively for files with the same name. Ambiguous names and size mismatches are returned for confirmation instead of being linked",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "search_dir": { "type": "string" },
+                    "replacements": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["from", "to"],
+                            "properties": {
+                                "from": { "type": "string" },
+                                "to": { "type": "string" }
+                            }
+                        }
+                    }
                 }
             }),
         ),

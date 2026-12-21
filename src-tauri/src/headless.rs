@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
-use std::process::Command;
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
@@ -44,6 +43,7 @@ use shitateya_core::features::timeline::domain::{
     TimelineSequence, TrackKind, TransitionKind, TransitionSpec, TransitionStyle,
     VideoEncodingSettings, VideoExportSpec,
 };
+use shitateya_core::media_binaries::{is_media_binary_available, MediaBinary};
 
 pub fn version_line() -> String {
     format!("shitateya {}", env!("CARGO_PKG_VERSION"))
@@ -303,6 +303,9 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
             "detect_audio_beats_to_markers" => {
                 self.tool_detect_audio_beats_to_markers(project_path, args)
             }
+            "list_missing_assets" => self.tool_list_missing_assets(project_path),
+            "collect_project_assets" => self.tool_collect_project_assets(project_path),
+            "relink_missing_assets" => self.tool_relink_missing_assets(project_path, args),
             other => Err(AgentBridgeError::InvalidRequest(format!(
                 "Unsupported tool: {other}"
             ))),
@@ -346,7 +349,13 @@ impl ShitateyaMcpExecutor<'_> {
             .app
             .get_timeline(&project_id)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
-        Ok(project_bundle_response(project_path, &snapshot, &timeline))
+        let missing_assets = self
+            .app
+            .list_missing_assets(&project_id)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let mut response = project_bundle_response(project_path, &snapshot, &timeline);
+        response["missing_assets"] = json!(missing_assets);
+        Ok(response)
     }
 
     fn tool_add_media_assets(
@@ -2438,24 +2447,131 @@ pub fn handle_mcp_json_line(app: &ShitateyaApp, raw: &str) -> Value {
     session.handle_line(raw).unwrap_or(Value::Null)
 }
 
+struct CliSubcommandSpec {
+    name: &'static str,
+    usage: &'static str,
+    positional_args: &'static [(usize, &'static str)],
+}
+
+const CLI_SUBCOMMANDS: &[CliSubcommandSpec] = &[
+    CliSubcommandSpec {
+        name: "info",
+        usage: "Usage: shitateya cli info\n  Print engine capabilities as JSON",
+        positional_args: &[],
+    },
+    CliSubcommandSpec {
+        name: "tools",
+        usage: "Usage: shitateya cli tools\n  List available MCP tool descriptors as JSON",
+        positional_args: &[],
+    },
+    CliSubcommandSpec {
+        name: "init",
+        usage: "Usage: shitateya cli init <project.sht> [--name <name>] [--width <w>] [--height <h>] [--fps <fps>]",
+        positional_args: &[(0, "<project.sht>")],
+    },
+    CliSubcommandSpec {
+        name: "inspect",
+        usage: "Usage: shitateya cli inspect <project.sht>",
+        positional_args: &[(0, "<project.sht>")],
+    },
+    CliSubcommandSpec {
+        name: "apply",
+        usage: "Usage: shitateya cli apply <project.sht> <operation> ['{\"key\":\"value\"}' | -]",
+        positional_args: &[(0, "<project.sht>"), (1, "<operation>")],
+    },
+    CliSubcommandSpec {
+        name: "render-frame",
+        usage: "Usage: shitateya cli render-frame <project.sht> <time_ms> <output.png> [--max-width <px>]",
+        positional_args: &[(0, "<project.sht>"), (2, "<output.png>")],
+    },
+    CliSubcommandSpec {
+        name: "export-image",
+        usage: "Usage: shitateya cli export-image <project.sht> <output_path> [--format png|jpeg|webp]",
+        positional_args: &[(0, "<project.sht>"), (1, "<output_path>")],
+    },
+    CliSubcommandSpec {
+        name: "export-psd",
+        usage: "Usage: shitateya cli export-psd <project.sht> <output.psd>",
+        positional_args: &[(0, "<project.sht>"), (1, "<output.psd>")],
+    },
+    CliSubcommandSpec {
+        name: "export-video",
+        usage: "Usage: shitateya cli export-video <project.sht> <output.mp4> [--preset full_mix|music_only|voice_only] [--width <w>] [--height <h>] [--fps <fps>] [--no-subtitles] [--quality social_high|balanced|draft] [--crf <0-51>] [--encoder-preset <x264 preset>] [--video-bitrate <kbps>] [--frame-rate-mode project|match_source|blend] [--loudness off|social] [--loudness-target <LUFS>] [--true-peak <dBTP>]",
+        positional_args: &[(0, "<project.sht>"), (1, "<output.mp4>")],
+    },
+];
+
+fn find_cli_subcommand(name: &str) -> Option<&'static CliSubcommandSpec> {
+    CLI_SUBCOMMANDS.iter().find(|spec| spec.name == name)
+}
+
+fn is_help_flag(arg: &str) -> bool {
+    arg == "--help" || arg == "-h"
+}
+
 pub fn run_cli(args: &[String]) -> i32 {
+    match args.first().map(String::as_str) {
+        None | Some("--help") | Some("-h") => {
+            print!("{}", usage_text());
+            return 0;
+        }
+        Some("help") => {
+            if let Some(target) = args.get(1).map(String::as_str) {
+                if let Some(spec) = find_cli_subcommand(target) {
+                    println!("{}", spec.usage);
+                    return 0;
+                }
+                eprintln!(
+                    "Error: unknown cli subcommand '{target}'.\n\n{}",
+                    usage_text()
+                );
+                return 2;
+            }
+            print!("{}", usage_text());
+            return 0;
+        }
+        _ => {}
+    }
+
+    let subcommand = args[0].as_str();
+    let Some(spec) = find_cli_subcommand(subcommand) else {
+        eprintln!(
+            "Error: unknown cli subcommand '{subcommand}'.\n\n{}",
+            usage_text()
+        );
+        return 2;
+    };
+
+    let sub_args = &args[1..];
+    if sub_args.iter().any(|arg| is_help_flag(arg)) {
+        println!("{}", spec.usage);
+        return 0;
+    }
+
+    for &(index, label) in spec.positional_args {
+        match sub_args.get(index) {
+            Some(arg) if arg.starts_with('-') => {
+                eprintln!(
+                    "Error: missing {label} (got option '{arg}' where {label} is expected).\n{}",
+                    spec.usage
+                );
+                return 2;
+            }
+            None => {
+                eprintln!("Error: missing {label}.\n{}", spec.usage);
+                return 2;
+            }
+            Some(_) => {}
+        }
+    }
+
     let app = ShitateyaApp::new();
     let executor = ShitateyaMcpExecutor::new(&app, "headless:cli");
 
-    match args.first().map(String::as_str) {
-        None | Some("--help") | Some("-h") | Some("help") => {
-            print!("{}", usage_text());
-            0
-        }
-        Some("info") => {
-            let ffmpeg_available = Command::new("ffmpeg")
-                .arg("-version")
-                .output()
-                .is_ok_and(|out| out.status.success());
-            let ffprobe_available = Command::new("ffprobe")
-                .arg("-version")
-                .output()
-                .is_ok_and(|out| out.status.success());
+    match subcommand {
+        "info" => {
+            let ffmpeg_available = is_media_binary_available(MediaBinary::Ffmpeg);
+            let ffprobe_available = is_media_binary_available(MediaBinary::Ffprobe);
             let payload = json!({
                 "name": "Shitateya",
                 "version": env!("CARGO_PKG_VERSION"),
@@ -2470,34 +2586,23 @@ pub fn run_cli(args: &[String]) -> i32 {
             println!("{payload}");
             0
         }
-        Some("tools") => {
+        "tools" => {
             let tools = app.list_mcp_tools();
             print_pretty_json(&json!(tools))
         }
-        Some("init") => run_cli_init(&executor, &args[1..]),
-        Some("inspect") => run_cli_inspect(&executor, &args[1..]),
-        Some("apply") => run_cli_apply(&executor, &args[1..]),
-        Some("render-frame") => run_cli_render_frame(&executor, &args[1..]),
-        Some("export-image") => run_cli_export_image(&executor, &args[1..]),
-        Some("export-psd") => run_cli_export_psd(&executor, &args[1..]),
-        Some("export-video") => run_cli_export_video(&executor, &args[1..]),
-        Some(other) => {
-            eprintln!(
-                "Error: unknown cli subcommand '{other}'.\n\n{}",
-                usage_text()
-            );
-            2
-        }
+        "init" => run_cli_init(&executor, sub_args),
+        "inspect" => run_cli_inspect(&executor, sub_args),
+        "apply" => run_cli_apply(&executor, sub_args),
+        "render-frame" => run_cli_render_frame(&executor, sub_args),
+        "export-image" => run_cli_export_image(&executor, sub_args),
+        "export-psd" => run_cli_export_psd(&executor, sub_args, spec.usage),
+        "export-video" => run_cli_export_video(&executor, sub_args),
+        _ => unreachable!("subcommand validated against CLI_SUBCOMMANDS"),
     }
 }
 
 fn run_cli_init(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
-    let Some(path) = args.first() else {
-        eprintln!(
-            "Error: missing output path. Usage: shitateya cli init <project.sht> [--name <name>] [--width <w>] [--height <h>] [--fps <fps>]"
-        );
-        return 2;
-    };
+    let path = &args[0];
     let mut payload = Map::new();
     payload.insert("project_path".to_string(), Value::String(path.clone()));
     let mut idx = 1;
@@ -2544,20 +2649,11 @@ fn run_cli_init(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
 }
 
 fn run_cli_inspect(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
-    let Some(path) = args.first() else {
-        eprintln!("Error: missing project path. Usage: shitateya cli inspect <project.sht>");
-        return 2;
-    };
+    let path = &args[0];
     execute_cli_tool(executor, "inspect_project", json!({ "project_path": path }))
 }
 
 fn run_cli_apply(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
-    if args.len() < 2 {
-        eprintln!(
-            "Error: Usage: shitateya cli apply <project.sht> <operation> ['{{\"key\":\"value\"}}' | -]"
-        );
-        return 2;
-    }
     let project_path = &args[0];
     let operation = &args[1];
     let raw_json = match args.get(2).map(String::as_str) {
@@ -2596,12 +2692,6 @@ fn run_cli_apply(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
 }
 
 fn run_cli_render_frame(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
-    if args.len() < 3 {
-        eprintln!(
-            "Error: Usage: shitateya cli render-frame <project.sht> <time_ms> <output.png> [--max-width <px>]"
-        );
-        return 2;
-    }
     let Ok(time_ms) = args[1].parse::<u32>() else {
         eprintln!("Error: invalid time_ms value '{}'", args[1]);
         return 2;
@@ -2633,12 +2723,6 @@ fn run_cli_render_frame(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) ->
 }
 
 fn run_cli_export_image(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
-    if args.len() < 2 {
-        eprintln!(
-            "Error: Usage: shitateya cli export-image <project.sht> <output_path> [--format png|jpeg|webp]"
-        );
-        return 2;
-    }
     let mut payload = Map::new();
     payload.insert("project_path".to_string(), Value::String(args[0].clone()));
     payload.insert("output_path".to_string(), Value::String(args[1].clone()));
@@ -2659,9 +2743,9 @@ fn run_cli_export_image(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) ->
     execute_cli_tool(executor, "export_image", Value::Object(payload))
 }
 
-fn run_cli_export_psd(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
+fn run_cli_export_psd(executor: &ShitateyaMcpExecutor<'_>, args: &[String], usage: &str) -> i32 {
     if args.len() != 2 {
-        eprintln!("Error: Usage: shitateya cli export-psd <project.sht> <output.psd>");
+        eprintln!("Error: unexpected extra arguments for export-psd.\n{usage}");
         return 2;
     }
     let mut payload = Map::new();
@@ -2671,12 +2755,6 @@ fn run_cli_export_psd(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i
 }
 
 fn run_cli_export_video(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
-    if args.len() < 2 {
-        eprintln!(
-            "Error: Usage: shitateya cli export-video <project.sht> <output.mp4> [--preset full_mix|music_only|voice_only] [--width <w>] [--height <h>] [--fps <fps>] [--no-subtitles] [--quality social_high|balanced|draft] [--crf <0-51>] [--encoder-preset <x264 preset>] [--video-bitrate <kbps>] [--frame-rate-mode project|match_source|blend] [--loudness off|social] [--loudness-target <LUFS>] [--true-peak <dBTP>]"
-        );
-        return 2;
-    }
     let mut payload = Map::new();
     payload.insert("project_path".to_string(), Value::String(args[0].clone()));
     payload.insert("output_path".to_string(), Value::String(args[1].clone()));
@@ -3006,9 +3084,29 @@ fn parse_layer_effect_kind(map: &Map<String, Value>) -> Result<LayerEffectKind, 
             AgentBridgeError::InvalidRequest("Missing required string argument 'type'".to_string())
         })?;
     match kind_key {
-        "blur" | "gaussian_blur" => Ok(LayerEffectKind::Blur {
-            radius: required_f64(map, "radius")?,
-        }),
+        "blur" | "gaussian_blur" => {
+            let radius = match (map.get("radius"), map.get("blur_radius")) {
+                (Some(val), _) => val.as_f64().ok_or_else(|| {
+                    AgentBridgeError::InvalidRequest(
+                        "Numeric argument 'radius' (or 'blur_radius') must be a number for blur effect"
+                            .to_string(),
+                    )
+                })?,
+                (None, Some(val)) => val.as_f64().ok_or_else(|| {
+                    AgentBridgeError::InvalidRequest(
+                        "Numeric argument 'blur_radius' (or 'radius') must be a number for blur effect"
+                            .to_string(),
+                    )
+                })?,
+                (None, None) => {
+                    return Err(AgentBridgeError::InvalidRequest(
+                        "Missing required numeric argument 'radius' (or 'blur_radius') for blur effect"
+                            .to_string(),
+                    ));
+                }
+            };
+            Ok(LayerEffectKind::Blur { radius })
+        }
         "drop_shadow" => Ok(LayerEffectKind::DropShadow {
             offset_x: optional_f64(map, "offset_x").unwrap_or(0.0),
             offset_y: optional_f64(map, "offset_y").unwrap_or(8.0),
@@ -3634,6 +3732,54 @@ fn parse_brush_points(value: &Value) -> Result<Vec<(f64, f64)>, AgentBridgeError
         }
     }
     Ok(out)
+}
+
+/// 素材ごと持ち運べるプロジェクト（Issue #59）: 見つからない素材の一覧・まとめ・つなぎ直し。
+impl ShitateyaMcpExecutor<'_> {
+    fn tool_list_missing_assets(&self, project_path: &str) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let missing = self
+            .app
+            .list_missing_assets(&project_id)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        Ok(json!({
+            "project_path": project_path,
+            "missing_count": missing.len(),
+            "missing": missing,
+        }))
+    }
+
+    fn tool_collect_project_assets(&self, project_path: &str) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let report = self
+            .app
+            .collect_project_assets(&project_id, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (_, _, saved_path) = self.persist_session(project_path, &project_id)?;
+        let mut response = json!(report);
+        response["project_path"] = json!(saved_path);
+        Ok(response)
+    }
+
+    fn tool_relink_missing_assets(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let request: shitateya_core::features::project::domain::asset_links::AssetRelinkRequest =
+            serde_json::from_value(Value::Object(args.clone())).map_err(|err| {
+                AgentBridgeError::InvalidRequest(format!("Invalid relink request: {err}"))
+            })?;
+        let project_id = self.ensure_loaded(project_path)?;
+        let report = self
+            .app
+            .relink_missing_assets(&project_id, &request, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (_, _, saved_path) = self.persist_session(project_path, &project_id)?;
+        let mut response = json!(report);
+        response["project_path"] = json!(saved_path);
+        Ok(response)
+    }
 }
 
 #[cfg(test)]

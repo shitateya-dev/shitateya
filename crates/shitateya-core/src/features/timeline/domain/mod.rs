@@ -1,5 +1,6 @@
 pub mod export_encoding;
 pub mod markers;
+pub mod media_sources;
 pub mod pro_edits;
 pub mod render_plan;
 pub mod subtitles;
@@ -19,13 +20,13 @@ pub use pro_edits::{
     MAX_SPEED_MULTIPLIER, MAX_TRANSITION_DURATION_MS, MIN_ADJUSTMENT_ZOOM, MIN_SPEED_MULTIPLIER,
 };
 pub use render_plan::{
-    AudioClipPlan, AudioTrackPlan, DuckingWindow, FfmpegInputSpec, TimelineRenderPlan,
-    VideoLayerPlan,
+    subtitle_overlay_duration_sec, AudioClipPlan, AudioTrackPlan, DuckingWindow, FfmpegInputSpec,
+    TimelineRenderPlan, VideoLayerPlan,
 };
 pub use subtitles::{
-    build_drawtext_filter, build_drawtext_filter_with_font, build_subtitle_overlay_svg,
-    cue_requires_cjk_font, export_cues_to_srt, format_srt_timestamp, import_cues_from_srt,
-    SubtitleAnimation, SubtitleCue, SubtitlePosition, SubtitleStyle,
+    build_subtitle_overlay_svg, export_cues_to_srt, format_srt_timestamp, import_cues_from_srt,
+    subtitle_scale, SubtitleAnimation, SubtitleCue, SubtitleMotion, SubtitleMotionPlan,
+    SubtitlePosition, SubtitleShift, SubtitleStyle,
 };
 
 use serde::{Deserialize, Serialize};
@@ -1744,7 +1745,7 @@ impl TimelineSequence {
             video_track_order += 1;
         }
 
-        let active_subtitles: Vec<SubtitleCue> = self
+        let mut active_subtitles: Vec<SubtitleCue> = self
             .tracks
             .iter()
             .filter(|t| t.kind == TrackKind::Subtitle && !t.muted && t.visible)
@@ -1752,6 +1753,8 @@ impl TimelineSequence {
             .filter(|cue| time_ms >= cue.start_ms && time_ms < cue.end_ms)
             .cloned()
             .collect();
+        // Same stacking order as the exported video's overlays.
+        active_subtitles.sort_by_key(|cue| (cue.start_ms, cue.end_ms));
 
         TimelineFrameSpec {
             project_id: self.project_id.clone(),

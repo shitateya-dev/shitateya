@@ -6,6 +6,7 @@
 
 mod edit_history;
 mod preset_application;
+mod project_assets;
 
 pub use preset_application::{AppliedPresetItem, ClipPresetApplicationOutcome, SkippedPresetItem};
 
@@ -29,8 +30,8 @@ use crate::features::presets::domain::{
     CreativePreset, CustomMacroInput, PresetError, PresetTuningOverrides,
 };
 use crate::features::project::adapters::{
-    HostMediaProbeAdapter, InMemoryProjectRepository, SequentialIdGenerator, SystemClock,
-    WalkingSkeletonPsdImporter,
+    HostMediaProbeAdapter, InMemoryProjectRepository, LocalAssetFileStore, SequentialIdGenerator,
+    SystemClock, WalkingSkeletonPsdImporter,
 };
 use crate::features::project::application::flows::{LayerPatch, ProjectFlows, ProjectSnapshot};
 use crate::features::project::application::ports::{ClockPort, IdGeneratorPort};
@@ -159,6 +160,7 @@ pub struct ShitateyaApp {
     project_repo: InMemoryProjectRepository,
     psd_importer: WalkingSkeletonPsdImporter,
     media_probe: HostMediaProbeAdapter,
+    asset_files: LocalAssetFileStore,
     clock: SystemClock,
     id_gen: SequentialIdGenerator,
     renderer: WalkingSkeletonRenderer,
@@ -197,6 +199,7 @@ impl ShitateyaApp {
             project_repo: InMemoryProjectRepository::default(),
             psd_importer: WalkingSkeletonPsdImporter::default(),
             media_probe: HostMediaProbeAdapter,
+            asset_files: LocalAssetFileStore::default(),
             clock: SystemClock,
             id_gen: SequentialIdGenerator::default(),
             renderer: WalkingSkeletonRenderer,
@@ -274,11 +277,12 @@ impl ShitateyaApp {
         source: &str,
     ) -> Result<ProjectSnapshot, CoreError> {
         let raw = self.project_flows().load_raw_bundle(path)?;
-        let bundle: ShtProjectBundle = serde_json::from_str(&raw).map_err(|err| {
+        let mut bundle: ShtProjectBundle = serde_json::from_str(&raw).map_err(|err| {
             CoreError::Project(ProjectError::Storage(format!(
                 "Deserialize '{path}' failed: {err}"
             )))
         })?;
+        self.resolve_bundle_assets(&mut bundle, path)?;
 
         let snapshot = self
             .project_flows()
@@ -316,12 +320,13 @@ impl ShitateyaApp {
         let snapshot = self.project_flows().get_project(project_id)?;
         let timeline = self.timeline_flows().get_timeline(project_id)?;
 
-        let bundle = ShtProjectBundle {
+        let mut bundle = ShtProjectBundle {
             format: SHT_FORMAT_MAGIC.to_string(),
             format_version: SHT_FORMAT_VERSION,
             document: snapshot.document,
             timeline: Some(timeline),
         };
+        self.make_bundle_assets_portable(&mut bundle, path)?;
         let serialized = serde_json::to_string_pretty(&bundle).map_err(|err| {
             CoreError::Project(ProjectError::Storage(format!("Serialize failed: {err}")))
         })?;

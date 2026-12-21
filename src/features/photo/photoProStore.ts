@@ -26,6 +26,21 @@ import {
   type SelectionShape,
 } from "./selectionGeometry";
 import {
+  addSmartFilter,
+  createEmptySmartFilterStack,
+  duplicateSmartFilter,
+  moveSmartFilter,
+  removeSmartFilter,
+  reorderSmartFilter,
+  resetSmartFilterEntry,
+  type SmartFilterEntry,
+  type SmartFilterKind,
+  type SmartFilterStack,
+  setSmartFilterStackBypass,
+  toggleSmartFilterEnabled,
+  updateSmartFilterEntry,
+} from "./smartFilterMath";
+import {
   addAnchorToPath,
   createFreehandLassoSelection,
   createPolygonalLassoSelection,
@@ -184,6 +199,8 @@ export interface PhotoProState {
   hslMixer: HslMixerState;
   levelsByProject: Record<string, LevelsState>;
   hslMixerByProject: Record<string, HslMixerState>;
+  smartFilters: SmartFilterStack;
+  smartFiltersByProject: Record<string, SmartFilterStack>;
   layerTransforms: Record<string, LayerTransformDto>;
   layerEffects: Record<string, LayerEffectEntryDto[]>;
   layerTextSpecs: Record<string, TextLayerSpecDto_Serialize>;
@@ -225,6 +242,8 @@ function createInitialState(): PhotoProState {
     hslMixer: createDefaultHslMixerState(),
     levelsByProject: {},
     hslMixerByProject: {},
+    smartFilters: createEmptySmartFilterStack(),
+    smartFiltersByProject: {},
     layerTransforms: {},
     layerEffects: {},
     layerTextSpecs: {},
@@ -522,6 +541,49 @@ export function resolveProjectHslMixer(
     return proState.hslMixerByProject[projectId];
   }
   return proState.hslMixer;
+}
+
+export function resolveProjectSmartFilters(
+  proState: PhotoProState,
+  projectId?: string | null,
+): SmartFilterStack {
+  if (projectId && proState.smartFiltersByProject[projectId]) {
+    return proState.smartFiltersByProject[projectId];
+  }
+  return proState.smartFilters;
+}
+
+function updateProjectSmartFilterStack(
+  projectId: string | null | undefined,
+  updater: (current: SmartFilterStack) => SmartFilterStack,
+): SmartFilterStack {
+  let nextStack: SmartFilterStack = createEmptySmartFilterStack();
+  setState((prev) => {
+    if (projectId) {
+      const current = prev.smartFiltersByProject[projectId] ?? createEmptySmartFilterStack();
+      nextStack = updater(current);
+      return {
+        ...prev,
+        smartFiltersByProject: { ...prev.smartFiltersByProject, [projectId]: nextStack },
+      };
+    }
+    const syncedProjectId = retouchSyncContext.projectId;
+    const current =
+      syncedProjectId && prev.smartFiltersByProject[syncedProjectId]
+        ? prev.smartFiltersByProject[syncedProjectId]
+        : prev.smartFilters;
+    nextStack = updater(current);
+    return {
+      ...prev,
+      smartFilters: nextStack,
+      ...(syncedProjectId
+        ? {
+            smartFiltersByProject: { ...prev.smartFiltersByProject, [syncedProjectId]: nextStack },
+          }
+        : {}),
+    };
+  });
+  return nextStack;
 }
 
 export function useEffectivePhotoTool(studio: StudioStateController): {
@@ -1308,6 +1370,71 @@ export const photoProActions = {
           : {}),
       };
     });
+  },
+  setSmartFilterStack(stack: SmartFilterStack, projectId?: string | null): SmartFilterStack {
+    return updateProjectSmartFilterStack(projectId, () => stack);
+  },
+  addSmartFilter(kind: SmartFilterKind, projectId?: string | null, id?: string): SmartFilterStack {
+    return updateProjectSmartFilterStack(projectId, (current) => addSmartFilter(current, kind, id));
+  },
+  updateSmartFilter(updated: SmartFilterEntry, projectId?: string | null): SmartFilterStack {
+    return updateProjectSmartFilterStack(projectId, (current) =>
+      updateSmartFilterEntry(current, updated),
+    );
+  },
+  removeSmartFilter(filterId: string, projectId?: string | null): SmartFilterStack {
+    return updateProjectSmartFilterStack(projectId, (current) =>
+      removeSmartFilter(current, filterId),
+    );
+  },
+  duplicateSmartFilter(
+    filterId: string,
+    projectId?: string | null,
+    newId?: string,
+  ): SmartFilterStack {
+    return updateProjectSmartFilterStack(projectId, (current) =>
+      duplicateSmartFilter(current, filterId, newId),
+    );
+  },
+  reorderSmartFilter(
+    fromIndex: number,
+    toIndex: number,
+    projectId?: string | null,
+  ): SmartFilterStack {
+    return updateProjectSmartFilterStack(projectId, (current) =>
+      reorderSmartFilter(current, fromIndex, toIndex),
+    );
+  },
+  moveSmartFilter(
+    filterId: string,
+    direction: "up" | "down",
+    projectId?: string | null,
+  ): SmartFilterStack {
+    return updateProjectSmartFilterStack(projectId, (current) =>
+      moveSmartFilter(current, filterId, direction),
+    );
+  },
+  toggleSmartFilterEnabled(
+    filterId: string,
+    enabled?: boolean,
+    projectId?: string | null,
+  ): SmartFilterStack {
+    return updateProjectSmartFilterStack(projectId, (current) =>
+      toggleSmartFilterEnabled(current, filterId, enabled),
+    );
+  },
+  setSmartFilterBypass(bypass: boolean, projectId?: string | null): SmartFilterStack {
+    return updateProjectSmartFilterStack(projectId, (current) =>
+      setSmartFilterStackBypass(current, bypass),
+    );
+  },
+  resetSmartFilter(filterId: string, projectId?: string | null): SmartFilterStack {
+    return updateProjectSmartFilterStack(projectId, (current) =>
+      resetSmartFilterEntry(current, filterId),
+    );
+  },
+  clearSmartFilters(projectId?: string | null): SmartFilterStack {
+    return updateProjectSmartFilterStack(projectId, () => createEmptySmartFilterStack());
   },
   setTextDraft(patch: Partial<TextLayerSpecDto_Serialize>): void {
     setState((prev) => ({ ...prev, textDraft: { ...prev.textDraft, ...patch } }));
