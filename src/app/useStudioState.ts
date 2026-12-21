@@ -1042,6 +1042,11 @@ export interface StudioStateController {
   removeMediaAsset: (assetId: string) => Promise<void>;
   addImageFromFile: (file: File) => Promise<void>;
   addImageFromDataUrl?: (name: string, dataUrl: string) => Promise<void>;
+  addMediaImageToTimelineFromDataUrl?: (
+    name: string,
+    dataUrl: string,
+    options?: { durationMs?: number; placementMode?: ClipPlacementModeDto },
+  ) => Promise<void>;
   addImageViaDialog: () => Promise<void>;
   addLayerOfKind: (kind: LayerKindDto, name: string) => Promise<void>;
   importPsdViaDialog: () => Promise<void>;
@@ -1727,6 +1732,85 @@ export function useStudioState(
       }
     },
     [client, project, registerBrowserImage, runAction],
+  );
+
+  const addMediaImageToTimelineFromDataUrl = useCallback(
+    async (
+      name: string,
+      dataUrl: string,
+      options?: { durationMs?: number; placementMode?: ClipPlacementModeDto },
+    ) => {
+      if (!project || !dataUrl.trim()) return;
+      const safeBase = name.trim().replace(/\.png$/i, "") || "3D_Composite";
+      const fileName = `${safeBase}.png`;
+      const sourcePath = `local://${fileName}`;
+      registerBrowserImage(sourcePath, dataUrl);
+
+      const mediaRes = await runAction(() =>
+        client.addMediaAssets({ projectId: project.id, paths: [sourcePath] }),
+      );
+      if (mediaRes) {
+        setProject(mediaRes.project);
+      }
+
+      const addedAsset =
+        mediaRes?.addedAssets.find((asset) => asset.path === sourcePath) ??
+        mediaRes?.project.mediaPool.find((asset) => asset.path === sourcePath) ??
+        project.mediaPool.find((asset) => asset.path === sourcePath);
+
+      const activeTimeline = timeline ?? (await client.getTimeline(project.id).catch(() => null));
+      if (!activeTimeline) {
+        if (mediaRes) setIsDirty(true);
+        return;
+      }
+
+      const durationMs = Math.max(500, Math.round(options?.durationMs ?? 5000));
+      const videoTracks = activeTimeline.tracks.filter((track) => track.kind === "video");
+      const hasExistingVideoClips = videoTracks.some((track) => track.clips.length > 0);
+      const placementMode: ClipPlacementModeDto =
+        options?.placementMode ?? (hasExistingVideoClips ? "overlay" : "append");
+      const targetTrackId =
+        placementMode === "overlay"
+          ? (videoTracks.find((track) => track.id === "v2")?.id ??
+            videoTracks[1]?.id ??
+            videoTracks[0]?.id ??
+            "v1")
+          : (videoTracks.find((track) => track.id === "v1")?.id ?? videoTracks[0]?.id ?? "v1");
+
+      const updatedTimeline = await runAction(
+        () =>
+          client.appendMediaClips({
+            projectId: project.id,
+            trackId: targetTrackId,
+            items: [
+              {
+                assetId: addedAsset?.id ?? null,
+                sourcePath,
+                name: safeBase,
+                durationMs,
+              },
+            ],
+            placementMode,
+            startMs: placementMode === "overlay" ? Math.round(playheadMs) : null,
+            defaultImageDurationMs: durationMs,
+          }),
+        `3D 素材をタイムラインへ追加: ${safeBase}`,
+      );
+      if (updatedTimeline) {
+        setTimeline(updatedTimeline);
+        setIsDirty(true);
+        for (let i = updatedTimeline.tracks.length - 1; i >= 0; i -= 1) {
+          const track = updatedTimeline.tracks[i];
+          if (track.kind === "video" && track.clips.length > 0) {
+            const lastClip = track.clips[track.clips.length - 1];
+            setSelectedTrackId(track.id);
+            setSelectedClipId(lastClip.id);
+            break;
+          }
+        }
+      }
+    },
+    [client, playheadMs, project, registerBrowserImage, runAction, timeline],
   );
 
   const addImageViaDialog = useCallback(async () => {
@@ -3043,6 +3127,7 @@ export function useStudioState(
     removeMediaAsset,
     addImageFromFile,
     addImageFromDataUrl,
+    addMediaImageToTimelineFromDataUrl,
     addImageViaDialog,
     addLayerOfKind,
     importPsdViaDialog,

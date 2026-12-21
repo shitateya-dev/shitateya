@@ -6,6 +6,7 @@ import {
   clampNumber,
   cloneTransform3D,
   cloneVec3,
+  computeMeshBounds,
   createCubeMesh,
   createCylinderMesh,
   createExtrudedText3DMesh,
@@ -105,6 +106,50 @@ function createPrimitiveMesh(kind: Exclude<PrimitiveKind, "text3d">): Mesh3D {
   if (kind === "plane") return createPlaneMesh();
   if (kind === "cylinder") return createCylinderMesh();
   return createCubeMesh();
+}
+
+/**
+ * 既存の 3D 立体文字と空間的に重ならない配置座標を算出する。
+ * 既存テキストのワールド Y 範囲を検査し、十分な余白を確保した上方へ配置する。
+ */
+export function resolveNonOverlappingText3DPosition(
+  existingObjects: readonly Scene3DObject[],
+  newMesh: Mesh3D,
+): { x: number; y: number; z: number } {
+  const defaultPos = { x: 0, y: 1.05, z: 0 };
+  const existingTexts = existingObjects.filter((obj) => obj.kind === "text3d");
+  if (existingTexts.length === 0) {
+    return defaultPos;
+  }
+
+  const newBounds = computeMeshBounds(newMesh);
+  const newHalfH = Math.max(0.2, newBounds.size.y / 2);
+  const verticalGap = 0.42;
+
+  let candidateY = defaultPos.y;
+  const maxIterations = existingTexts.length + 2;
+  for (let iter = 0; iter < maxIterations; iter += 1) {
+    let blockerTopY: number | null = null;
+    for (const existing of existingTexts) {
+      const eb = computeMeshBounds(existing.mesh);
+      const scaleY = Math.abs(existing.transform.scale.y);
+      const exMinY = existing.transform.position.y + eb.min.y * scaleY;
+      const exMaxY = existing.transform.position.y + eb.max.y * scaleY;
+      const newMinY = candidateY - newHalfH;
+      const newMaxY = candidateY + newHalfH;
+      const overlapsY =
+        newMinY < exMaxY + verticalGap * 0.5 && newMaxY > exMinY - verticalGap * 0.5;
+      if (overlapsY) {
+        blockerTopY = blockerTopY === null ? exMaxY : Math.max(blockerTopY, exMaxY);
+      }
+    }
+    if (blockerTopY === null) {
+      break;
+    }
+    candidateY = Number((blockerTopY + verticalGap + newHalfH).toFixed(2));
+  }
+
+  return { x: 0, y: candidateY, z: 0.15 };
 }
 
 function createInitialScene3DState(): Scene3DState {
@@ -310,6 +355,7 @@ export const scene3dActions = {
     };
     const mesh = createExtrudedText3DMesh(mergedOptions);
     const id = allocateObjectId("text3d");
+    const spawnPosition = resolveNonOverlappingText3DPosition(state.objects, mesh);
     const created: Scene3DObject = {
       id,
       name: `3D文字 (${mergedOptions.text})`,
@@ -320,7 +366,7 @@ export const scene3dActions = {
       locked: false,
       mesh,
       transform: {
-        position: { x: 0, y: 1.0, z: 0.3 },
+        position: spawnPosition,
         rotationDeg: { x: 0, y: 0, z: 0 },
         scale: { x: 1, y: 1, z: 1 },
       },
