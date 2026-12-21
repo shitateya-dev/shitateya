@@ -1126,6 +1126,7 @@ fn build_filter_graph(
                         append_dip_to_color_filter(
                             idx,
                             tr_sec,
+                            0.0,
                             "#000000",
                             &mut chain,
                             &mut video_filters,
@@ -1721,11 +1722,18 @@ fn append_styled_transition_filters(
         }
         TransitionStyle::DipBlack => {
             let hex = normalize_hex_arg(spec.color_hex.as_deref(), "#000000");
-            append_dip_to_color_filter(idx, tr_sec, &hex, chain, video_filters);
+            append_dip_to_color_filter(idx, tr_sec, 0.0, &hex, chain, video_filters);
         }
         TransitionStyle::WhiteFlash => {
             let hex = normalize_hex_arg(spec.color_hex.as_deref(), "#ffffff");
-            append_dip_to_color_filter(idx, tr_sec, &hex, chain, video_filters);
+            append_dip_to_color_filter(
+                idx,
+                tr_sec,
+                super::transitions::WHITE_FLASH_HOLD_RATIO,
+                &hex,
+                chain,
+                video_filters,
+            );
         }
         TransitionStyle::WhipZoomIn => {
             let tr_frames = ((tr_sec * f64::from(fps)).round().max(2.0)) as u32;
@@ -1820,6 +1828,7 @@ fn append_styled_transition_filters(
 fn append_dip_to_color_filter(
     idx: usize,
     tr_sec: f64,
+    hold_ratio: f64,
     color_hex: &str,
     chain: &mut String,
     video_filters: &mut Vec<String>,
@@ -1829,10 +1838,12 @@ fn append_dip_to_color_filter(
     let faded_lbl = format!("vc_{idx}_df");
     let alpha_ext_lbl = format!("vc_{idx}_dae");
     let merged_lbl = format!("vc_{idx}_dm");
+    let st = (tr_sec * hold_ratio.clamp(0.0, 0.95)).max(0.0);
+    let fade_d = (tr_sec - st).max(0.001);
     chain.push_str(&format!(",format=rgba,split[{rgb_lbl}][{alpha_lbl}]"));
     video_filters.push(std::mem::take(chain));
     video_filters.push(format!(
-        "[{rgb_lbl}]format=rgb24,fade=t=in:st=0:d={tr_sec:.3}:color={color_hex},format=rgba[{faded_lbl}]"
+        "[{rgb_lbl}]format=rgb24,fade=t=in:st={st:.3}:d={fade_d:.3}:color={color_hex},format=rgba[{faded_lbl}]"
     ));
     video_filters.push(format!("[{alpha_lbl}]alphaextract[{alpha_ext_lbl}]"));
     video_filters.push(format!(

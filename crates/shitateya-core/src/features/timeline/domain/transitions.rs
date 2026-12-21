@@ -10,6 +10,7 @@ use super::{StyledTransitionSpec, TransitionKind, TransitionSpec, TransitionStyl
 
 /// `AngledWipe` の境界ぼかし幅（正規化比率）。プレビュー描画と FFmpeg `geq` 式で共通利用する。
 pub const ANGLED_WIPE_FEATHER: f64 = 0.08;
+pub const WHITE_FLASH_HOLD_RATIO: f64 = 0.45;
 
 /// スライドイン切り替え（右端から定位置へ滑り込む）の水平座標（px）。
 ///
@@ -98,12 +99,28 @@ pub enum PreviewTransitionMode {
 /// クリップの入りトランジションを、プレビューと FFmpeg の双方で解釈できる形へ正規化したもの。
 #[derive(Debug, Clone, PartialEq)]
 pub enum IncomingTransition {
-    CrossDissolve { duration_ms: u32 },
-    BlurDissolve { duration_ms: u32, blur_sigma: f64 },
-    DipToColor { duration_ms: u32, color_hex: String },
-    SlideInFromRight { duration_ms: u32 },
-    AngledWipe { duration_ms: u32, angle_deg: f64 },
-    AlphaOverlay { duration_ms: u32 },
+    CrossDissolve {
+        duration_ms: u32,
+    },
+    BlurDissolve {
+        duration_ms: u32,
+        blur_sigma: f64,
+    },
+    DipToColor {
+        duration_ms: u32,
+        color_hex: String,
+        hold_ratio: f64,
+    },
+    SlideInFromRight {
+        duration_ms: u32,
+    },
+    AngledWipe {
+        duration_ms: u32,
+        angle_deg: f64,
+    },
+    AlphaOverlay {
+        duration_ms: u32,
+    },
 }
 
 impl IncomingTransition {
@@ -170,14 +187,25 @@ impl IncomingTransition {
                 blur_sigma: *blur_sigma,
                 wipe_angle_deg: 0.0,
             },
-            Self::DipToColor { color_hex, .. } => ActiveLayerTransition {
-                blend_with_previous: false,
-                mode: PreviewTransitionMode::DipToColor,
-                progress: clamped_progress,
-                dip_color_hex: Some(color_hex.clone()),
-                blur_sigma: 0.0,
-                wipe_angle_deg: 0.0,
-            },
+            Self::DipToColor {
+                color_hex,
+                hold_ratio,
+                ..
+            } => {
+                let effective_progress = if *hold_ratio <= 0.0 {
+                    clamped_progress
+                } else {
+                    ((clamped_progress - hold_ratio) / (1.0 - hold_ratio)).clamp(0.0, 1.0)
+                };
+                ActiveLayerTransition {
+                    blend_with_previous: false,
+                    mode: PreviewTransitionMode::DipToColor,
+                    progress: effective_progress,
+                    dip_color_hex: Some(color_hex.clone()),
+                    blur_sigma: 0.0,
+                    wipe_angle_deg: 0.0,
+                }
+            }
             Self::SlideInFromRight { .. } => ActiveLayerTransition {
                 blend_with_previous,
                 mode: PreviewTransitionMode::SlideInFromRight,
@@ -295,10 +323,12 @@ pub fn resolve_incoming_transition(
             TransitionStyle::DipBlack => IncomingTransition::DipToColor {
                 duration_ms: dur_ms,
                 color_hex: normalize_dip_hex(styled.color_hex.as_deref(), "#000000"),
+                hold_ratio: 0.0,
             },
             TransitionStyle::WhiteFlash => IncomingTransition::DipToColor {
                 duration_ms: dur_ms,
                 color_hex: normalize_dip_hex(styled.color_hex.as_deref(), "#ffffff"),
+                hold_ratio: WHITE_FLASH_HOLD_RATIO,
             },
             TransitionStyle::AngledWipe => IncomingTransition::AngledWipe {
                 duration_ms: dur_ms,
@@ -327,6 +357,7 @@ pub fn resolve_incoming_transition(
         TransitionKind::DipToBlack => IncomingTransition::DipToColor {
             duration_ms: dur_ms,
             color_hex: "#000000".to_string(),
+            hold_ratio: 0.0,
         },
         TransitionKind::Slide => IncomingTransition::SlideInFromRight {
             duration_ms: dur_ms,

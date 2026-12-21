@@ -511,7 +511,9 @@ fn scenario_white_flash_matches_preview_and_export_without_white_blowout() {
                     .bytes,
             );
             let luma = mean_luma(&img);
-            let expected_luma = 255.0 * (1.0 - progress) + full_luma * progress;
+            let hold = shitateya_core::features::timeline::domain::transitions::WHITE_FLASH_HOLD_RATIO;
+            let effective_p = ((progress - hold) / (1.0 - hold)).clamp(0.0, 1.0);
+            let expected_luma = 255.0 * (1.0 - effective_p) + full_luma * effective_p;
             assert!(
                 (luma - expected_luma).abs() <= 3.0,
                 "white_flash プレビュー {label} の輝度が期待値から外れている: actual={luma:.2}, expected={expected_luma:.2}"
@@ -540,7 +542,9 @@ fn scenario_white_flash_matches_preview_and_export_without_white_blowout() {
     for (label, time_ms, progress, preview_img, preview_luma) in previews {
         let export_img = extract_mp4_frame(&out_mp4, time_ms);
         let export_luma = mean_luma(&export_img);
-        let expected_luma = 255.0 * (1.0 - progress) + full_luma * progress;
+        let hold = shitateya_core::features::timeline::domain::transitions::WHITE_FLASH_HOLD_RATIO;
+        let effective_p = ((progress - hold) / (1.0 - hold)).clamp(0.0, 1.0);
+        let expected_luma = 255.0 * (1.0 - effective_p) + full_luma * effective_p;
         assert!(
             (export_luma - preview_luma).abs() <= 4.0
                 && (export_luma - expected_luma).abs() <= 4.5,
