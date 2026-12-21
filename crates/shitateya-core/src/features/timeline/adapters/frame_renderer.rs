@@ -72,37 +72,56 @@ impl TimelineFrameRendererPort for RealTimelineFrameRenderer {
         let mut canvas = RgbaImage::from_pixel(spec.width, spec.height, bg);
         let mut active_clip_ids = Vec::new();
 
-        for layer in &spec.layers {
-            if layer.smooth_zoom {
-                let Some((raw_img, is_opaque)) = load_layer_frame_shared(layer) else {
-                    continue;
-                };
-                let mapping = SmoothZoomMapping::compute(
-                    raw_img.width(),
-                    raw_img.height(),
+        let mut idx = 0usize;
+        while idx < spec.layers.len() {
+            let next_blends_with_current = spec
+                .layers
+                .get(idx + 1)
+                .and_then(|next| next.transition.as_ref())
+                .is_some_and(|tr| tr.blend_with_previous);
+
+            if next_blends_with_current {
+                let outgoing = &spec.layers[idx];
+                let incoming = &spec.layers[idx + 1];
+                let tr = incoming
+                    .transition
+                    .as_ref()
+                    .expect("checked blend_with_previous above");
+                let out_canvas = render_layer_onto_transparent_canvas(
+                    outgoing,
                     spec.width,
                     spec.height,
-                    layer.fit_mode,
-                    &layer.transform,
+                    0.0,
+                    None,
                 );
-                let mut processed = if is_opaque {
-                    render_smooth_zoom_opaque_frame(&raw_img, &mapping)
-                } else {
-                    render_smooth_zoom_frame(&raw_img, &mapping)
-                };
-                apply_color_adjustment(&mut processed, &layer.adjustment);
-                processed = apply_visual_effects(processed, layer);
-                composite_full_canvas(&mut canvas, &processed, layer.transform.opacity);
-            } else {
-                let Some(raw_img) = load_layer_frame(layer) else {
-                    continue;
-                };
-                let mut processed = apply_crop_and_scale(raw_img, layer, spec.width, spec.height);
-                apply_color_adjustment(&mut processed, &layer.adjustment);
-                processed = apply_visual_effects(processed, layer);
-                composite_layer(&mut canvas, &processed, layer);
+                let in_canvas = render_layer_onto_transparent_canvas(
+                    incoming,
+                    spec.width,
+                    spec.height,
+                    tr.blur_sigma,
+                    None,
+                );
+                if out_canvas.is_some() {
+                    active_clip_ids.push(outgoing.clip_id.clone());
+                }
+                if in_canvas.is_some() {
+                    active_clip_ids.push(incoming.clip_id.clone());
+                }
+                composite_cross_dissolve(
+                    &mut canvas,
+                    out_canvas.as_ref(),
+                    in_canvas.as_ref(),
+                    tr.progress,
+                );
+                idx += 2;
+                continue;
             }
-            active_clip_ids.push(layer.clip_id.clone());
+
+            let layer = &spec.layers[idx];
+            if render_standalone_layer_onto_canvas(&mut canvas, layer, spec.width, spec.height) {
+                active_clip_ids.push(layer.clip_id.clone());
+            }
+            idx += 1;
         }
 
         for cue in &spec.subtitles {
@@ -136,6 +155,195 @@ impl TimelineFrameRendererPort for RealTimelineFrameRenderer {
             bytes: cursor.into_inner(),
             active_clip_ids,
         })
+    }
+}
+
+fn render_standalone_layer_onto_canvas(
+    canvas: &mut RgbaImage,
+    layer: &ActiveFrameLayer,
+    canvas_w: u32,
+    canvas_h: u32,
+) -> bool {
+    let (opacity_mult, extra_blur_sigma, dip_color) = match layer.transition.as_ref() {
+        Some(tr) => {
+            if let Some(ref hex) = tr.dip_color_hex {
+                let rgba = parse_hex_rgba(hex).unwrap_or(Rgba([0, 0, 0, 255]));
+                (1.0, tr.blur_sigma, Some((rgba, tr.progress)))
+            } else {
+                (tr.progress.clamp(0.0, 1.0), tr.blur_sigma, None)
+            }
+        }
+        None => (1.0, 0.0, None),
+    };
+
+    if layer.smooth_zoom {
+        let Some((raw_img, is_opaque)) = load_layer_frame_shared(layer) else {
+            return false;
+        };
+        let mapping = SmoothZoomMapping::compute(
+            raw_img.width(),
+            raw_img.height(),
+            canvas_w,
+            canvas_h,
+            layer.fit_mode,
+            &layer.transform,
+        );
+        let mut processed = if is_opaque {
+            render_smooth_zoom_opaque_frame(&raw_img, &mapping)
+        } else {
+            render_smooth_zoom_frame(&raw_img, &mapping)
+        };
+        apply_color_adjustment(&mut processed, &layer.adjustment);
+        processed = apply_visual_effects(processed, layer);
+        if extra_blur_sigma > 0.05 {
+            processed = imageops::blur(&processed, (extra_blur_sigma as f32).clamp(0.1, 30.0));
+        }
+        if let Some((dip_rgba, progress)) = dip_color {
+            apply_dip_color(&mut processed, dip_rgba, progress);
+        }
+        composite_full_canvas(canvas, &processed, layer.transform.opacity * opacity_mult);
+    } else {
+        let Some(raw_img) = load_layer_frame(layer) else {
+            return false;
+        };
+        let mut processed = apply_crop_and_scale(raw_img, layer, canvas_w, canvas_h);
+        apply_color_adjustment(&mut processed, &layer.adjustment);
+        processed = apply_visual_effects(processed, layer);
+        if extra_blur_sigma > 0.05 {
+            processed = imageops::blur(&processed, (extra_blur_sigma as f32).clamp(0.1, 30.0));
+        }
+        if let Some((dip_rgba, progress)) = dip_color {
+            apply_dip_color(&mut processed, dip_rgba, progress);
+        }
+        composite_layer_with_opacity(
+            canvas,
+            &processed,
+            layer,
+            layer.transform.opacity * opacity_mult,
+        );
+    }
+    true
+}
+
+fn render_layer_onto_transparent_canvas(
+    layer: &ActiveFrameLayer,
+    canvas_w: u32,
+    canvas_h: u32,
+    extra_blur_sigma: f64,
+    dip_color: Option<(Rgba<u8>, f64)>,
+) -> Option<RgbaImage> {
+    let mut buf = RgbaImage::from_pixel(canvas_w, canvas_h, Rgba([0, 0, 0, 0]));
+    if layer.smooth_zoom {
+        let (raw_img, is_opaque) = load_layer_frame_shared(layer)?;
+        let mapping = SmoothZoomMapping::compute(
+            raw_img.width(),
+            raw_img.height(),
+            canvas_w,
+            canvas_h,
+            layer.fit_mode,
+            &layer.transform,
+        );
+        let mut processed = if is_opaque {
+            render_smooth_zoom_opaque_frame(&raw_img, &mapping)
+        } else {
+            render_smooth_zoom_frame(&raw_img, &mapping)
+        };
+        apply_color_adjustment(&mut processed, &layer.adjustment);
+        processed = apply_visual_effects(processed, layer);
+        if extra_blur_sigma > 0.05 {
+            processed = imageops::blur(&processed, (extra_blur_sigma as f32).clamp(0.1, 30.0));
+        }
+        if let Some((dip_rgba, progress)) = dip_color {
+            apply_dip_color(&mut processed, dip_rgba, progress);
+        }
+        composite_full_canvas(&mut buf, &processed, layer.transform.opacity);
+    } else {
+        let raw_img = load_layer_frame(layer)?;
+        let mut processed = apply_crop_and_scale(raw_img, layer, canvas_w, canvas_h);
+        apply_color_adjustment(&mut processed, &layer.adjustment);
+        processed = apply_visual_effects(processed, layer);
+        if extra_blur_sigma > 0.05 {
+            processed = imageops::blur(&processed, (extra_blur_sigma as f32).clamp(0.1, 30.0));
+        }
+        if let Some((dip_rgba, progress)) = dip_color {
+            apply_dip_color(&mut processed, dip_rgba, progress);
+        }
+        composite_layer_with_opacity(&mut buf, &processed, layer, layer.transform.opacity);
+    }
+    Some(buf)
+}
+
+fn apply_dip_color(img: &mut RgbaImage, dip_rgba: Rgba<u8>, progress: f64) {
+    let p = progress.clamp(0.0, 1.0);
+    let inv = 1.0 - p;
+    for px in img.pixels_mut() {
+        for ch in 0..3 {
+            let mixed = f64::from(dip_rgba[ch]) * inv + f64::from(px[ch]) * p;
+            px[ch] = mixed.round().clamp(0.0, 255.0) as u8;
+        }
+    }
+}
+
+/// 2 枚のフルキャンバス RGBA レイヤーをプレマルチプライ線形補間
+/// `(1 - p) * outgoing + p * incoming` で合成してキャンバスへ載せる。
+/// 不透明同士の重なりでは輝度低下（暗転）が起きず、サイズ違いの余白も滑らかに消える。
+fn composite_cross_dissolve(
+    canvas: &mut RgbaImage,
+    outgoing: Option<&RgbaImage>,
+    incoming: Option<&RgbaImage>,
+    progress: f64,
+) {
+    let p = progress.clamp(0.0, 1.0);
+    let w_out = 1.0 - p;
+    let w_in = p;
+
+    match (outgoing, incoming) {
+        (Some(out_img), Some(in_img)) => {
+            let w = canvas.width().min(out_img.width()).min(in_img.width());
+            let h = canvas.height().min(out_img.height()).min(in_img.height());
+            for y in 0..h {
+                for x in 0..w {
+                    let opx = *out_img.get_pixel(x, y);
+                    let ipx = *in_img.get_pixel(x, y);
+                    let oa = f64::from(opx[3]) / 255.0;
+                    let ia = f64::from(ipx[3]) / 255.0;
+                    let mix_a = w_out * oa + w_in * ia;
+                    if mix_a <= 1e-6 {
+                        continue;
+                    }
+                    if mix_a >= 0.999_9 {
+                        let r = (w_out * f64::from(opx[0]) + w_in * f64::from(ipx[0]))
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                        let g = (w_out * f64::from(opx[1]) + w_in * f64::from(ipx[1]))
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                        let b = (w_out * f64::from(opx[2]) + w_in * f64::from(ipx[2]))
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                        *canvas.get_pixel_mut(x, y) = Rgba([r, g, b, 255]);
+                    } else {
+                        let r = ((w_out * f64::from(opx[0]) * oa + w_in * f64::from(ipx[0]) * ia)
+                            / mix_a)
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                        let g = ((w_out * f64::from(opx[1]) * oa + w_in * f64::from(ipx[1]) * ia)
+                            / mix_a)
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                        let b = ((w_out * f64::from(opx[2]) * oa + w_in * f64::from(ipx[2]) * ia)
+                            / mix_a)
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                        let a = (mix_a * 255.0).round().clamp(0.0, 255.0) as u8;
+                        blend_pixel(canvas.get_pixel_mut(x, y), Rgba([r, g, b, a]), 1.0);
+                    }
+                }
+            }
+        }
+        (Some(out_img), None) => composite_full_canvas(canvas, out_img, w_out),
+        (None, Some(in_img)) => composite_full_canvas(canvas, in_img, w_in),
+        (None, None) => {}
     }
 }
 
@@ -471,10 +679,15 @@ fn composite_full_canvas(canvas: &mut RgbaImage, src: &RgbaImage, opacity: f64) 
     }
 }
 
-fn composite_layer(canvas: &mut RgbaImage, src: &RgbaImage, layer: &ActiveFrameLayer) {
+fn composite_layer_with_opacity(
+    canvas: &mut RgbaImage,
+    src: &RgbaImage,
+    layer: &ActiveFrameLayer,
+    raw_opacity: f64,
+) {
     let (cw, ch) = canvas.dimensions();
     let (sw, sh) = src.dimensions();
-    let opacity = layer.transform.opacity.clamp(0.0, 1.0);
+    let opacity = raw_opacity.clamp(0.0, 1.0);
     if opacity <= 0.001 {
         return;
     }
