@@ -1,17 +1,29 @@
 pub mod batch_plan;
 pub mod editing_recipes;
+pub mod error_hints;
 pub mod mcp_protocol;
+pub mod preflight;
 pub use batch_plan::{
-    validate_batch_plan, BatchOperationPlan, BatchStepSpec, ValidatedBatchPlan, ValidatedBatchStep,
+    execute_atomic_batch, format_batch_step_entry, summarize_step_result, validate_batch_plan,
+    AtomicBatchFailure, AtomicBatchOutcome, AtomicStepResult, BatchOperationPlan,
+    BatchResponseMode, BatchStepSpec, CompactStepSummary, ValidatedBatchPlan, ValidatedBatchStep,
     MAX_BATCH_STEPS,
 };
 pub use editing_recipes::{
     build_editing_recipes, EditingRecipe, EditingRecipeCategory, RecipeCanvasPreset, RecipeStep,
 };
+pub use error_hints::{
+    format_missing_id_hint, format_out_of_range_hint, levenshtein_distance, suggest_candidates,
+};
 pub use mcp_protocol::{
     build_initialize_response, build_tool_call_error, build_tool_call_success,
     build_tools_list_response, jsonrpc_error, jsonrpc_result, parse_mcp_message, FileFingerprint,
     McpRequestKind, ParsedMcpMessage, MCP_PROTOCOL_VERSION,
+};
+pub use preflight::{
+    run_preflight, PreflightClip, PreflightIssue, PreflightIssueCode, PreflightLayer,
+    PreflightMediaAsset, PreflightProject, PreflightReport, PreflightSeverity,
+    PreflightSubtitleCue, PreflightTrack, PreflightTrackKind,
 };
 
 use serde::{Deserialize, Serialize};
@@ -776,6 +788,12 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                         "type": "boolean",
                         "default": true,
                         "description": "When true, abort immediately when any step fails during execution"
+                    },
+                    "response_mode": {
+                        "type": "string",
+                        "enum": ["full", "compact"],
+                        "default": "full",
+                        "description": "Use 'compact' to return concise per-step summaries without duplicating full project payloads"
                     },
                     "steps": {
                         "type": "array",

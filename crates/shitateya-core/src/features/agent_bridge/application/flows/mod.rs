@@ -1,14 +1,17 @@
+use std::collections::HashMap;
+
 use serde_json::{json, Value};
 
 use crate::features::agent_bridge::application::ports::{
-    FileMetadataReaderPort, McpToolExecutorPort, SyncEventBusPort,
+    AssetExistencePort, FileMetadataReaderPort, McpToolExecutorPort, SyncEventBusPort,
 };
 use crate::features::agent_bridge::domain::{
     build_editing_recipes, build_initialize_response, build_tool_call_error,
-    build_tool_call_success, build_tools_list_response, default_mcp_tools, jsonrpc_error,
-    jsonrpc_result, parse_mcp_message, validate_batch_plan, AgentBridgeError, AgentBridgeStatus,
-    AgentSyncEvent, BatchOperationPlan, EditingRecipeCategory, FileFingerprint, McpRequestKind,
-    McpToolDescriptor,
+    build_tool_call_success, build_tools_list_response, default_mcp_tools, format_batch_step_entry,
+    format_missing_id_hint, jsonrpc_error, jsonrpc_result, parse_mcp_message, run_preflight,
+    suggest_candidates, validate_batch_plan, AgentBridgeError, AgentBridgeStatus, AgentSyncEvent,
+    BatchOperationPlan, BatchResponseMode, EditingRecipeCategory, FileFingerprint, McpRequestKind,
+    McpToolDescriptor, PreflightProject, PreflightReport,
 };
 
 pub struct AgentBridgeFlows<'a> {
@@ -97,10 +100,17 @@ impl<'a> McpDispatchFlow<'a> {
             McpRequestKind::ToolsList => Some(build_tools_list_response(id, &self.tools)),
             McpRequestKind::ToolsCall { name, arguments } => {
                 if !self.tools.iter().any(|tool| tool.name == name) {
-                    return Some(build_tool_call_error(
-                        id,
-                        &format!("Unknown MCP tool: {name}"),
-                    ));
+                    let known: Vec<&str> = self.tools.iter().map(|t| t.name.as_str()).collect();
+                    let suggestions = suggest_candidates(&name, &known, 3);
+                    let msg = if suggestions.is_empty() {
+                        format!("Unknown MCP tool: {name}")
+                    } else {
+                        format!(
+                            "Unknown MCP tool: {name} (closest tools: {})",
+                            suggestions.join(", ")
+                        )
+                    };
+                    return Some(build_tool_call_error(id, &msg));
                 }
                 let outcome = match name.as_str() {
                     "get_editing_recipes" => self.execute_get_editing_recipes(&arguments),
@@ -161,6 +171,18 @@ impl<'a> McpDispatchFlow<'a> {
     }
 
     fn execute_batch_edit(&self, arguments: &Value) -> Result<Value, AgentBridgeError> {
+        let response_mode = match arguments.get("response_mode").and_then(Value::as_str) {
+            Some(raw) => BatchResponseMode::parse_key(raw).ok_or_else(|| {
+                AgentBridgeError::InvalidRequest(format_missing_id_hint(
+                    "response_mode",
+                    raw,
+                    &["full", "compact"],
+                    2,
+                ))
+            })?,
+            None => BatchResponseMode::Full,
+        };
+
         let plan: BatchOperationPlan =
             serde_json::from_value(arguments.clone()).map_err(|err| {
                 AgentBridgeError::InvalidRequest(format!("Invalid batch_edit plan: {err}"))
@@ -173,6 +195,7 @@ impl<'a> McpDispatchFlow<'a> {
                 "valid": true,
                 "project_path": validated.project_path,
                 "stop_on_error": validated.stop_on_error,
+                "response_mode": response_mode,
                 "step_count": validated.step_count,
                 "steps": validated.steps,
             }));
@@ -192,13 +215,13 @@ impl<'a> McpDispatchFlow<'a> {
             match outcome {
                 Ok(payload) => {
                     succeeded_count += 1;
-                    results.push(json!({
-                        "index": step.index,
-                        "label": step.label,
-                        "tool": step.tool,
-                        "status": "ok",
-                        "result": payload,
-                    }));
+                    results.push(format_batch_step_entry(
+                        response_mode,
+                        step.index,
+                        step.label.as_deref(),
+                        &step.tool,
+                        &payload,
+                    ));
                 }
                 Err(err) => {
                     failed_count += 1;
@@ -221,6 +244,7 @@ impl<'a> McpDispatchFlow<'a> {
 
         Ok(json!({
             "dry_run": false,
+            "response_mode": response_mode,
             "project_path": validated.project_path,
             "step_count": validated.step_count,
             "executed_count": results.len(),
@@ -256,4 +280,24 @@ impl<'a> ProjectWatchFlow<'a> {
             Ok(None)
         }
     }
+}
+
+/// Application flow for pre-export project preflight inspection.
+///
+/// Deduplicates repeated path existence queries against `AssetExistencePort`
+/// so media pool entries, photo layers, and timeline clips referencing the same
+/// source file only probe the underlying adapter once per inspection run.
+pub fn run_preflight_check(
+    project: &PreflightProject,
+    asset_checker: &dyn AssetExistencePort,
+) -> PreflightReport {
+    let mut cache: HashMap<String, bool> = HashMap::new();
+    run_preflight(project, |path| {
+        if let Some(&exists) = cache.get(path) {
+            return exists;
+        }
+        let exists = asset_checker.asset_exists(path);
+        cache.insert(path.to_string(), exists);
+        exists
+    })
 }
