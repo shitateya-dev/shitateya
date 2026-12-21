@@ -2143,14 +2143,14 @@ export function App({
                       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                         <div
                           className={`flex min-h-0 flex-col overflow-hidden ${
-                            studio.density === "laptop" ? "flex-[64]" : "flex-[56]"
+                            studio.density === "laptop" ? "flex-[58]" : "flex-[56]"
                           }`}
                         >
                           <PhotoInspector studio={studio} />
                         </div>
                         <div
-                          className={`flex min-h-0 flex-col overflow-hidden ${
-                            studio.density === "laptop" ? "flex-[36]" : "flex-[44]"
+                          className={`flex min-h-[240px] flex-col overflow-hidden ${
+                            studio.density === "laptop" ? "flex-[42]" : "flex-[44]"
                           }`}
                         >
                           <LayersPanel studio={studio} />
