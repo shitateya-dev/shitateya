@@ -81,6 +81,22 @@ import {
   useProEditsState,
 } from "./proEditsStore";
 import {
+  type ActiveProTrimMode,
+  computeRippleTrimPlan,
+  computeRollEditPlan,
+  computeSlideEditPlan,
+  computeSlipEditPlan,
+  DEFAULT_MIN_CLIP_DURATION_MS,
+  findAdjacentRollPair,
+  formatTrimDeltaHud,
+  framesToMs,
+  getTrimEditModeMeta,
+  type ProTrimPlan,
+  resolveDefaultRollPairForClip,
+  TRIM_EDIT_MODE_OPTIONS,
+  type TrimEditMode,
+} from "./proTrimEngine";
+import {
   buildWaveformSvgGeometry,
   type ClipRef,
   collectSubtitleSnapPoints,
@@ -129,6 +145,29 @@ export interface MultiTrackTimelineProps {
   studio: StudioStateController;
   initialMixerOpen?: boolean;
   initialMarkersPanelOpen?: boolean;
+  initialTrimMode?: TrimEditMode;
+  initialTrimPreviewDeltaMs?: number | null;
+}
+
+export async function applyProTrimPlanWithDispatcher(
+  plan: ProTrimPlan,
+  dispatchTrim: (
+    trackId: string,
+    clipId: string,
+    patch: { startMs?: number; durationMs?: number; sourceInMs?: number },
+  ) => Promise<void>,
+): Promise<ProTrimPlan> {
+  if (plan.steps.length === 0 || plan.appliedDeltaMs === 0) {
+    return plan;
+  }
+  for (const step of plan.steps) {
+    await dispatchTrim(step.trackId, step.clipId, {
+      startMs: step.startMs,
+      durationMs: step.durationMs,
+      sourceInMs: step.sourceInMs,
+    });
+  }
+  return plan;
 }
 
 export function createMultiTrackMarkersToolbarActions(params: {
@@ -308,6 +347,20 @@ type ClipDragInteraction =
       currentStartMs: number;
       currentEndMs: number;
       snapGuideMs: number | null;
+    }
+  | {
+      kind: "pro-trim";
+      mode: ActiveProTrimMode;
+      trackId: string;
+      clipId: string;
+      leftClipId?: string;
+      rightClipId?: string;
+      edge?: "start" | "end";
+      startClientX: number;
+      anchorTimeMs: number;
+      deltaMs: number;
+      plan: ProTrimPlan;
+      moved: boolean;
     };
 
 export function mapSequencePresetToMonitorAspect(
@@ -506,10 +559,33 @@ export function MultiTrackTimeline({
   studio,
   initialMixerOpen = false,
   initialMarkersPanelOpen = false,
+  initialTrimMode = "select",
+  initialTrimPreviewDeltaMs = null,
 }: MultiTrackTimelineProps) {
   const lanesRef = useRef<HTMLDivElement>(null);
   const scrubbingRef = useRef(false);
   const [dragState, setDragState] = useState<ClipDragInteraction | null>(null);
+  const [trimMode, setTrimMode] = useState<TrimEditMode>(initialTrimMode);
+  const [lastTrimFeedback, setLastTrimFeedback] = useState<{
+    mode: TrimEditMode;
+    appliedDeltaMs: number;
+    hudLabel: string;
+    summaryJa: string;
+    clamped: boolean;
+  } | null>(() => {
+    if (initialTrimPreviewDeltaMs === null || initialTrimMode === "select") {
+      return null;
+    }
+    const initialFps = studio.timeline?.fps ?? 30;
+    const hudLabel = formatTrimDeltaHud(initialTrimMode, initialTrimPreviewDeltaMs, initialFps);
+    return {
+      mode: initialTrimMode,
+      appliedDeltaMs: initialTrimPreviewDeltaMs,
+      hudLabel,
+      summaryJa: hudLabel,
+      clamped: false,
+    };
+  });
   const [rulerSnapGuideMs, setRulerSnapGuideMs] = useState<number | null>(null);
   const [mixerOpen, setMixerOpen] = useState(initialMixerOpen);
   const [initialMarkersOverride, setInitialMarkersOverride] = useState(initialMarkersPanelOpen);
@@ -1091,14 +1167,23 @@ export function MultiTrackTimeline({
     playheadMs: studio.playheadMs,
     rippleDelete: executeRippleDelete,
     quickAddMarker: () => markersToolbarActions.addMarkerAtPlayhead(),
+    selectTrimMode: (mode: TrimEditMode) => {
+      setTrimMode(mode);
+      studio.setTimelineTool("select");
+    },
   });
   shortcutHandlersRef.current = {
     playheadMs: studio.playheadMs,
     rippleDelete: executeRippleDelete,
     quickAddMarker: () => markersToolbarActions.addMarkerAtPlayhead(),
+    selectTrimMode: (mode: TrimEditMode) => {
+      setTrimMode(mode);
+      studio.setTimelineTool("select");
+    },
   };
 
-  // Bind M (color marker at playhead), I (In point), O (Out point), Alt+X (clear I/O), Shift+Delete (ripple delete)
+  // Bind M (color marker at playhead), I (In point), O (Out point), Alt+X (clear I/O),
+  // Shift+Delete (ripple delete), and R/Y/U/T/V (DaVinci Pro Trim Edit Modes)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) {
@@ -1151,6 +1236,20 @@ export function MultiTrackTimeline({
       } else if (key === "o") {
         event.preventDefault();
         timelineEditingStoreActions.setOutPoint(shortcutHandlersRef.current.playheadMs);
+      } else if (key === "r") {
+        event.preventDefault();
+        shortcutHandlersRef.current.selectTrimMode("roll");
+      } else if (key === "y") {
+        event.preventDefault();
+        shortcutHandlersRef.current.selectTrimMode("slip");
+      } else if (key === "u") {
+        event.preventDefault();
+        shortcutHandlersRef.current.selectTrimMode("slide");
+      } else if (key === "t") {
+        event.preventDefault();
+        shortcutHandlersRef.current.selectTrimMode("ripple");
+      } else if (key === "v") {
+        shortcutHandlersRef.current.selectTrimMode("select");
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -1345,6 +1444,116 @@ export function MultiTrackTimeline({
     return fromTrackId;
   };
 
+  const resolveMediaSourceDurationMs = (sourcePath: string): number | undefined => {
+    const matched = studio.mediaAssets.find((asset) => asset.path === sourcePath);
+    if (!matched || matched.durationMs === null || !Number.isFinite(matched.durationMs)) {
+      return undefined;
+    }
+    return matched.durationMs;
+  };
+
+  const computePlanForProTrimMode = (
+    mode: ActiveProTrimMode,
+    track: TimelineTrackDto_Serialize,
+    clip: TimelineClipDto_Serialize,
+    deltaMs: number,
+    options?: {
+      edge?: "start" | "end";
+      leftClipId?: string;
+      rightClipId?: string;
+    },
+  ): ProTrimPlan => {
+    const fps = timeline.fps;
+    if (mode === "roll") {
+      const pair =
+        options?.leftClipId && options?.rightClipId
+          ? { leftClipId: options.leftClipId, rightClipId: options.rightClipId }
+          : resolveDefaultRollPairForClip(track, clip.id);
+      if (!pair) {
+        return computeRollEditPlan(track, clip.id, "", deltaMs, DEFAULT_MIN_CLIP_DURATION_MS, {
+          fps,
+        });
+      }
+      const leftClip = track.clips.find((item) => item.id === pair.leftClipId);
+      const rightClip = track.clips.find((item) => item.id === pair.rightClipId);
+      return computeRollEditPlan(
+        track,
+        pair.leftClipId,
+        pair.rightClipId,
+        deltaMs,
+        DEFAULT_MIN_CLIP_DURATION_MS,
+        {
+          fps,
+          leftSourceDurationMs: leftClip
+            ? resolveMediaSourceDurationMs(leftClip.sourcePath)
+            : undefined,
+          rightSourceDurationMs: rightClip
+            ? resolveMediaSourceDurationMs(rightClip.sourcePath)
+            : undefined,
+        },
+      );
+    }
+
+    if (mode === "slip") {
+      return computeSlipEditPlan(clip, deltaMs, resolveMediaSourceDurationMs(clip.sourcePath), {
+        trackId: track.id,
+        fps,
+      });
+    }
+
+    if (mode === "slide") {
+      return computeSlideEditPlan(track, clip.id, deltaMs, DEFAULT_MIN_CLIP_DURATION_MS, { fps });
+    }
+
+    return computeRippleTrimPlan(
+      track,
+      clip.id,
+      options?.edge ?? "end",
+      deltaMs,
+      DEFAULT_MIN_CLIP_DURATION_MS,
+      {
+        fps,
+        sourceDurationMs: resolveMediaSourceDurationMs(clip.sourcePath),
+      },
+    );
+  };
+
+  const executeProTrimPlan = async (plan: ProTrimPlan) => {
+    await applyProTrimPlanWithDispatcher(plan, dispatchTrimClip);
+    setLastTrimFeedback({
+      mode: plan.mode,
+      appliedDeltaMs: plan.appliedDeltaMs,
+      hudLabel: plan.hudLabel,
+      summaryJa: plan.summaryJa,
+      clamped: plan.clamped,
+    });
+  };
+
+  const activeTrimTarget = (() => {
+    const primaryRef =
+      effectiveSelectedClips[0] ??
+      (studio.selectedTrackId && studio.selectedClipId
+        ? { trackId: studio.selectedTrackId, clipId: studio.selectedClipId }
+        : null);
+    if (!primaryRef) return null;
+    const track = timeline.tracks.find((item) => item.id === primaryRef.trackId);
+    if (!track || track.kind === "subtitle") return null;
+    const clip = track.clips.find((item) => item.id === primaryRef.clipId);
+    return clip ? { track, clip } : null;
+  })();
+
+  const handleProTrimNudgeFrames = async (frames: number) => {
+    if (trimMode === "select" || !activeTrimTarget) return;
+    const deltaMs = framesToMs(frames, timeline.fps);
+    const plan = computePlanForProTrimMode(
+      trimMode,
+      activeTrimTarget.track,
+      activeTrimTarget.clip,
+      deltaMs,
+    );
+    await executeProTrimPlan(plan);
+  };
+
   const handleClipBodyPointerDown = (
     e: PointerEvent<HTMLButtonElement>,
     track: TimelineTrackDto_Serialize,
@@ -1396,6 +1605,73 @@ export function MultiTrackTimeline({
       }
       studio.selectClip(track.id, clip.id);
       return;
+    }
+
+    if (trimMode !== "select" && studio.timelineTool !== "blade") {
+      timelineEditingStoreActions.setSelectedClips([clickedRef]);
+      studio.selectClip(track.id, clip.id);
+      const rect = e.currentTarget.getBoundingClientRect();
+      const relX = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+
+      if (trimMode === "roll") {
+        const preferredEdge: "start" | "end" = relX < 0.5 ? "start" : "end";
+        const pair =
+          findAdjacentRollPair(track, clip.id, preferredEdge) ??
+          resolveDefaultRollPairForClip(track, clip.id);
+        if (pair) {
+          const initialPlan = computePlanForProTrimMode("roll", track, clip, 0, {
+            leftClipId: pair.leftClipId,
+            rightClipId: pair.rightClipId,
+          });
+          e.currentTarget.setPointerCapture(e.pointerId);
+          setDragState({
+            kind: "pro-trim",
+            mode: "roll",
+            trackId: track.id,
+            clipId: clip.id,
+            leftClipId: pair.leftClipId,
+            rightClipId: pair.rightClipId,
+            startClientX: e.clientX,
+            anchorTimeMs: pair.cutPointMs,
+            deltaMs: 0,
+            plan: initialPlan,
+            moved: false,
+          });
+          return;
+        }
+      } else if (trimMode === "slip" || trimMode === "slide") {
+        const initialPlan = computePlanForProTrimMode(trimMode, track, clip, 0);
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setDragState({
+          kind: "pro-trim",
+          mode: trimMode,
+          trackId: track.id,
+          clipId: clip.id,
+          startClientX: e.clientX,
+          anchorTimeMs: clip.startMs + Math.round(clip.durationMs / 2),
+          deltaMs: 0,
+          plan: initialPlan,
+          moved: false,
+        });
+        return;
+      } else if (trimMode === "ripple") {
+        const edge: "start" | "end" = relX < 0.35 ? "start" : "end";
+        const initialPlan = computePlanForProTrimMode("ripple", track, clip, 0, { edge });
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setDragState({
+          kind: "pro-trim",
+          mode: "ripple",
+          trackId: track.id,
+          clipId: clip.id,
+          edge,
+          startClientX: e.clientX,
+          anchorTimeMs: edge === "start" ? clip.startMs : clip.startMs + clip.durationMs,
+          deltaMs: 0,
+          plan: initialPlan,
+          moved: false,
+        });
+        return;
+      }
     }
 
     const alreadyInMultiSelection =
@@ -1492,6 +1768,60 @@ export function MultiTrackTimeline({
     e.stopPropagation();
     studio.selectClip(track.id, clip.id);
     e.currentTarget.setPointerCapture(e.pointerId);
+
+    if (trimMode === "roll") {
+      const pair = findAdjacentRollPair(track, clip.id, "start");
+      if (pair) {
+        const initialPlan = computePlanForProTrimMode("roll", track, clip, 0, {
+          leftClipId: pair.leftClipId,
+          rightClipId: pair.rightClipId,
+        });
+        setDragState({
+          kind: "pro-trim",
+          mode: "roll",
+          trackId: track.id,
+          clipId: clip.id,
+          leftClipId: pair.leftClipId,
+          rightClipId: pair.rightClipId,
+          startClientX: e.clientX,
+          anchorTimeMs: pair.cutPointMs,
+          deltaMs: 0,
+          plan: initialPlan,
+          moved: false,
+        });
+        return;
+      }
+    } else if (trimMode === "ripple") {
+      const initialPlan = computePlanForProTrimMode("ripple", track, clip, 0, { edge: "start" });
+      setDragState({
+        kind: "pro-trim",
+        mode: "ripple",
+        trackId: track.id,
+        clipId: clip.id,
+        edge: "start",
+        startClientX: e.clientX,
+        anchorTimeMs: clip.startMs,
+        deltaMs: 0,
+        plan: initialPlan,
+        moved: false,
+      });
+      return;
+    } else if (trimMode === "slip" || trimMode === "slide") {
+      const initialPlan = computePlanForProTrimMode(trimMode, track, clip, 0);
+      setDragState({
+        kind: "pro-trim",
+        mode: trimMode,
+        trackId: track.id,
+        clipId: clip.id,
+        startClientX: e.clientX,
+        anchorTimeMs: clip.startMs + Math.round(clip.durationMs / 2),
+        deltaMs: 0,
+        plan: initialPlan,
+        moved: false,
+      });
+      return;
+    }
+
     setDragState({
       kind: "trim-left",
       trackId: track.id,
@@ -1514,6 +1844,60 @@ export function MultiTrackTimeline({
     e.stopPropagation();
     studio.selectClip(track.id, clip.id);
     e.currentTarget.setPointerCapture(e.pointerId);
+
+    if (trimMode === "roll") {
+      const pair = findAdjacentRollPair(track, clip.id, "end");
+      if (pair) {
+        const initialPlan = computePlanForProTrimMode("roll", track, clip, 0, {
+          leftClipId: pair.leftClipId,
+          rightClipId: pair.rightClipId,
+        });
+        setDragState({
+          kind: "pro-trim",
+          mode: "roll",
+          trackId: track.id,
+          clipId: clip.id,
+          leftClipId: pair.leftClipId,
+          rightClipId: pair.rightClipId,
+          startClientX: e.clientX,
+          anchorTimeMs: pair.cutPointMs,
+          deltaMs: 0,
+          plan: initialPlan,
+          moved: false,
+        });
+        return;
+      }
+    } else if (trimMode === "ripple") {
+      const initialPlan = computePlanForProTrimMode("ripple", track, clip, 0, { edge: "end" });
+      setDragState({
+        kind: "pro-trim",
+        mode: "ripple",
+        trackId: track.id,
+        clipId: clip.id,
+        edge: "end",
+        startClientX: e.clientX,
+        anchorTimeMs: clip.startMs + clip.durationMs,
+        deltaMs: 0,
+        plan: initialPlan,
+        moved: false,
+      });
+      return;
+    } else if (trimMode === "slip" || trimMode === "slide") {
+      const initialPlan = computePlanForProTrimMode(trimMode, track, clip, 0);
+      setDragState({
+        kind: "pro-trim",
+        mode: trimMode,
+        trackId: track.id,
+        clipId: clip.id,
+        startClientX: e.clientX,
+        anchorTimeMs: clip.startMs + Math.round(clip.durationMs / 2),
+        deltaMs: 0,
+        plan: initialPlan,
+        moved: false,
+      });
+      return;
+    }
+
     setDragState({
       kind: "trim-right",
       trackId: track.id,
@@ -1626,6 +2010,24 @@ export function MultiTrackTimeline({
     if (!dragState) return;
     const dx = e.clientX - dragState.startClientX;
     const deltaMs = pxToMs(dx);
+
+    if (dragState.kind === "pro-trim") {
+      const targetTrack = timeline.tracks.find((item) => item.id === dragState.trackId);
+      const targetClip = targetTrack?.clips.find((item) => item.id === dragState.clipId);
+      if (!targetTrack || !targetClip) return;
+      const nextPlan = computePlanForProTrimMode(dragState.mode, targetTrack, targetClip, deltaMs, {
+        edge: dragState.edge,
+        leftClipId: dragState.leftClipId,
+        rightClipId: dragState.rightClipId,
+      });
+      setDragState({
+        ...dragState,
+        deltaMs,
+        plan: nextPlan,
+        moved: dragState.moved || Math.abs(dx) > 2,
+      });
+      return;
+    }
 
     if (dragState.kind === "move") {
       const dy = e.clientY - dragState.startClientY;
@@ -1807,6 +2209,13 @@ export function MultiTrackTimeline({
     }
     const active = dragState;
     setDragState(null);
+
+    if (active.kind === "pro-trim") {
+      if (active.moved && active.plan.appliedDeltaMs !== 0 && active.plan.steps.length > 0) {
+        void executeProTrimPlan(active.plan);
+      }
+      return;
+    }
 
     if (active.kind === "batch-move") {
       if (active.moved && active.deltaMs !== 0) {
@@ -2014,6 +2423,25 @@ export function MultiTrackTimeline({
       : null;
 
   const isCompactToolbar = studio.density !== "desktop";
+  const activeTrimModeMeta = getTrimEditModeMeta(trimMode);
+  const liveTrimHudText =
+    dragState?.kind === "pro-trim"
+      ? dragState.plan.hudLabel
+      : lastTrimFeedback && lastTrimFeedback.mode === trimMode
+        ? lastTrimFeedback.hudLabel
+        : formatTrimDeltaHud(trimMode, 0, timeline.fps);
+  const liveTrimHudClamped =
+    dragState?.kind === "pro-trim"
+      ? dragState.plan.clamped
+      : Boolean(lastTrimFeedback && lastTrimFeedback.mode === trimMode && lastTrimFeedback.clamped);
+  const floatingProTrimHud =
+    dragState?.kind === "pro-trim"
+      ? {
+          anchorTimeMs: Math.max(0, dragState.anchorTimeMs + dragState.plan.appliedDeltaMs),
+          hudLabel: dragState.plan.hudLabel,
+          clamped: dragState.plan.clamped,
+        }
+      : null;
 
   return (
     <section
@@ -2052,11 +2480,14 @@ export function MultiTrackTimeline({
         >
           <button
             type="button"
-            onClick={() => studio.setTimelineTool("select")}
-            aria-pressed={studio.timelineTool === "select"}
+            onClick={() => {
+              setTrimMode("select");
+              studio.setTimelineTool("select");
+            }}
+            aria-pressed={studio.timelineTool === "select" && trimMode === "select"}
             title="選択・移動・トリムツール (V)"
             className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 ${
-              studio.timelineTool === "select"
+              studio.timelineTool === "select" && trimMode === "select"
                 ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
             }`}
@@ -2079,6 +2510,44 @@ export function MultiTrackTimeline({
             <Scissors className="h-3 w-3 shrink-0" />
             <span>ブレード</span>
           </button>
+
+          {/* Compact DaVinci Resolve Pro Trim Mode Selector (Select / Roll / Slip / Slide / Ripple) */}
+          <fieldset
+            data-testid="trim-mode-selector"
+            aria-label="トリム編集モード"
+            className="m-0 inline-flex h-[22px] shrink-0 items-center overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0 text-[10px]"
+          >
+            {TRIM_EDIT_MODE_OPTIONS.map((option, idx) => {
+              const active = studio.timelineTool === "select" && trimMode === option.id;
+              return (
+                <div key={option.id} className="contents">
+                  {idx > 0 && (
+                    <span className="h-3 w-[1px] bg-[var(--border-subtle)]" aria-hidden="true" />
+                  )}
+                  <button
+                    type="button"
+                    data-testid={`trim-mode-${option.id}`}
+                    data-trim-mode={option.id}
+                    aria-pressed={active}
+                    title={`${option.fullLabel} (${option.shortcut}) · ${option.descriptionJa}`}
+                    onClick={() => {
+                      setTrimMode(option.id);
+                      studio.setTimelineTool("select");
+                    }}
+                    className={`flex h-full shrink-0 items-center whitespace-nowrap px-1.5 text-[10px] font-medium transition-colors ${
+                      active
+                        ? option.id === "select"
+                          ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                          : "bg-[#f59e0b]/25 text-[#fef3c7]"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {option.shortLabel}
+                  </button>
+                </div>
+              );
+            })}
+          </fieldset>
 
           <button
             type="button"
@@ -2466,6 +2935,74 @@ export function MultiTrackTimeline({
           </button>
         </div>
       </div>
+
+      {/* Compact Pro Trim Nudge & Live Delta HUD Strip (shown when Roll / Slip / Slide / Ripple is active) */}
+      {(trimMode !== "select" || dragState?.kind === "pro-trim") && (
+        <div
+          data-testid="pro-trim-control-strip"
+          data-active-trim-mode={trimMode}
+          className="flex min-h-[24px] shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[#f59e0b]/35 bg-[#1b1916] px-2 py-0.5 text-[10px]"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <span className="shrink-0 whitespace-nowrap rounded-[2px] border border-[#f59e0b]/60 bg-[#f59e0b]/18 px-1.5 py-0.25 text-[9.5px] font-semibold text-[#fde68a]">
+              {activeTrimModeMeta.fullLabel}
+            </span>
+            <span
+              data-testid="trim-delta-hud"
+              role="status"
+              aria-live="polite"
+              className="shrink-0 whitespace-nowrap rounded-[2px] border border-white/15 bg-[#111318] px-1.5 py-0.25 font-mono text-[10px] font-semibold text-[#fef3c7] tabular-nums"
+            >
+              {liveTrimHudText}
+            </span>
+            {liveTrimHudClamped && (
+              <span className="shrink-0 whitespace-nowrap rounded-[2px] bg-[#f59e0b]/25 px-1 text-[9px] text-[#fcd34d]">
+                範囲上限
+              </span>
+            )}
+            <span className="truncate text-[9.5px] text-[var(--text-muted)]">
+              {activeTrimTarget
+                ? `対象: ${activeTrimTarget.clip.name}`
+                : activeTrimModeMeta.descriptionJa}
+            </span>
+          </div>
+
+          <div
+            data-testid="trim-nudge-group"
+            className="flex shrink-0 items-center gap-1 tabular-nums"
+          >
+            {(
+              [
+                { frames: -10, label: "-10f", testId: "trim-nudge-minus-10f" },
+                { frames: -1, label: "-1f", testId: "trim-nudge-minus-1f" },
+                { frames: 1, label: "+1f", testId: "trim-nudge-plus-1f" },
+                { frames: 10, label: "+10f", testId: "trim-nudge-plus-10f" },
+              ] as const
+            ).map((btn) => (
+              <button
+                key={btn.testId}
+                type="button"
+                data-testid={btn.testId}
+                disabled={!activeTrimTarget}
+                onClick={() => void handleProTrimNudgeFrames(btn.frames)}
+                title={`${activeTrimModeMeta.fullLabel}を ${btn.label} 調整`}
+                className="flex h-[19px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 font-mono text-[9.5px] font-medium text-[var(--text-primary)] hover:border-[#f59e0b] hover:bg-[#f59e0b]/15 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                {btn.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              data-testid="trim-mode-exit-btn"
+              onClick={() => setTrimMode("select")}
+              title="通常選択モードへ戻す (V)"
+              className="flex h-[19px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              解除
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Track Headers + Scrollable Lanes + Optional Markers & Beat Drawer / Fairlight Audio Mixer */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -3063,8 +3600,14 @@ export function MultiTrackTimeline({
                         const isBatchDraggingThis =
                           dragState?.kind === "batch-move" &&
                           isClipInSelection(dragState.selectedClips, track.id, clip.id);
+                        const proTrimPatch =
+                          dragState?.kind === "pro-trim" && dragState.trackId === track.id
+                            ? dragState.plan.steps.find((step) => step.clipId === clip.id)
+                            : undefined;
+                        const isProTrimAffected = Boolean(proTrimPatch);
                         const isDraggingThis =
                           isBatchDraggingThis ||
+                          isProTrimAffected ||
                           (dragState !== null &&
                             dragState.kind !== "adj-move" &&
                             dragState.kind !== "batch-move" &&
@@ -3083,20 +3626,23 @@ export function MultiTrackTimeline({
                               splitEdit.audioTrailOutMs > 0),
                         );
 
-                        const displayStartMs = isBatchDraggingThis
-                          ? Math.max(0, clip.startMs + dragState.deltaMs)
-                          : dragState && dragState.kind === "move" && dragState.clipId === clip.id
-                            ? dragState.currentStartMs
-                            : dragState &&
-                                dragState.kind === "trim-left" &&
-                                dragState.clipId === clip.id
+                        const displayStartMs = proTrimPatch
+                          ? proTrimPatch.startMs
+                          : isBatchDraggingThis
+                            ? Math.max(0, clip.startMs + dragState.deltaMs)
+                            : dragState && dragState.kind === "move" && dragState.clipId === clip.id
                               ? dragState.currentStartMs
-                              : clip.startMs;
+                              : dragState &&
+                                  dragState.kind === "trim-left" &&
+                                  dragState.clipId === clip.id
+                                ? dragState.currentStartMs
+                                : clip.startMs;
 
-                        const displayDurationMs =
-                          dragState &&
-                          (dragState.kind === "trim-left" || dragState.kind === "trim-right") &&
-                          dragState.clipId === clip.id
+                        const displayDurationMs = proTrimPatch
+                          ? proTrimPatch.durationMs
+                          : dragState &&
+                              (dragState.kind === "trim-left" || dragState.kind === "trim-right") &&
+                              dragState.clipId === clip.id
                             ? dragState.currentDurationMs
                             : clip.durationMs;
 
@@ -3190,11 +3736,13 @@ export function MultiTrackTimeline({
                                   : "var(--border-default)",
                             }}
                             className={`group absolute bottom-[3px] top-[3px] overflow-hidden rounded-[2px] border text-left select-none ${
-                              isDraggingThis
-                                ? "z-30 shadow-lg ring-1 ring-[var(--accent-focus)]"
-                                : effectiveSelectedClips.length > 1 && isMultiSelected
-                                  ? "z-20 ring-1 ring-[#38bdf8]"
-                                  : "z-10"
+                              isProTrimAffected
+                                ? "z-30 shadow-lg ring-1 ring-[#f59e0b]"
+                                : isDraggingThis
+                                  ? "z-30 shadow-lg ring-1 ring-[var(--accent-focus)]"
+                                  : effectiveSelectedClips.length > 1 && isMultiSelected
+                                    ? "z-20 ring-1 ring-[#38bdf8]"
+                                    : "z-10"
                             }`}
                           >
                             {/* Main Clip Body Interactive Button */}
@@ -3221,7 +3769,9 @@ export function MultiTrackTimeline({
                               className={`absolute inset-0 block h-full w-full border-0 bg-transparent p-0 text-left ${
                                 studio.timelineTool === "blade"
                                   ? "cursor-crosshair"
-                                  : "cursor-grab active:cursor-grabbing"
+                                  : trimMode !== "select"
+                                    ? "cursor-ew-resize"
+                                    : "cursor-grab active:cursor-grabbing"
                               }`}
                             />
 
@@ -3687,6 +4237,26 @@ export function MultiTrackTimeline({
                     className="pointer-events-none absolute bottom-0 top-0 z-20 w-[1px] bg-[var(--accent-focus)]"
                   />
                 ) : null}
+
+                {/* Live Floating Pro Trim Delta HUD */}
+                {floatingProTrimHud && (
+                  <div
+                    data-testid="trim-delta-floating-hud"
+                    role="status"
+                    aria-live="polite"
+                    style={{
+                      left: `${Math.max(56, msToPx(floatingProTrimHud.anchorTimeMs))}px`,
+                    }}
+                    className="pointer-events-none absolute top-[26px] z-40 -translate-x-1/2 whitespace-nowrap rounded-[3px] border border-[#f59e0b]/85 bg-[#11151d]/95 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#fef3c7] shadow-lg tabular-nums"
+                  >
+                    <span>{floatingProTrimHud.hudLabel}</span>
+                    {floatingProTrimHud.clamped && (
+                      <span className="ml-1.5 rounded-[2px] bg-[#f59e0b]/25 px-1 text-[8.5px] text-[#fcd34d]">
+                        上限
+                      </span>
+                    )}
+                  </div>
+                )}
 
                 {/* Playhead Line (#e05a5a) penetrating ruler and all tracks */}
                 <div
