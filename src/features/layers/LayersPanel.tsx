@@ -1,28 +1,52 @@
 import {
   ArrowDown,
   ArrowUp,
+  Copy,
   Eye,
   EyeOff,
-  FileImage,
   FolderInput,
   GripVertical,
   Image as ImageIcon,
   Lock,
   Plus,
+  Shapes,
   SlidersHorizontal,
   Square,
+  Trash2,
   Type,
   Unlock,
 } from "lucide-react";
 import { type ChangeEvent, type DragEvent, useEffect, useRef, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import type { StudioStateController } from "../../app/useStudioState";
-import type { BlendModeDto, LayerDto_Serialize } from "../../generated/bindings";
+import type {
+  BlendModeDto,
+  LayerDto_Serialize,
+  ShapeLayerSpecDto_Serialize,
+  TextLayerSpecDto_Serialize,
+} from "../../generated/bindings";
+import {
+  executeAddShapeLayer,
+  executeAddTextLayer,
+  executeDuplicateLayer,
+  executeRemoveLayer,
+  executeRenameLayer,
+} from "../photo/photoLayerCommands";
+import {
+  resolveEffectiveLayerEffects,
+  resolveEffectiveProject,
+  usePhotoProState,
+  useSyncPendingLayerAttachment,
+} from "../photo/photoProStore";
 import { computeReorderedLayerIds, type LayerDropEdge } from "./layerOrder";
 
 export interface LayersPanelProps {
   studio: StudioStateController;
   onReorderLayers?: (orderedLayerIds: string[]) => void | Promise<void>;
+  onDuplicateLayer?: (layerId: string) => void | Promise<void>;
+  onRemoveLayer?: (layerId: string) => void | Promise<void>;
+  onAddTextLayer?: (name: string, spec: TextLayerSpecDto_Serialize) => void | Promise<void>;
+  onAddShapeLayer?: (name: string, spec: ShapeLayerSpecDto_Serialize) => void | Promise<void>;
 }
 
 const BLEND_MODES: { value: BlendModeDto; label: string }[] = [
@@ -34,8 +58,11 @@ const BLEND_MODES: { value: BlendModeDto; label: string }[] = [
   { value: "lighten", label: "比較(明) (Lighten)" },
 ];
 
-function LayerKindIcon({ kind }: { kind: LayerDto_Serialize["kind"] }) {
-  switch (kind) {
+function LayerKindIcon({ layer }: { layer: LayerDto_Serialize }) {
+  if (layer.shapeSpec) {
+    return <Shapes className="h-3.5 w-3.5 text-[#5bbad2]" strokeWidth={1.6} />;
+  }
+  switch (layer.kind) {
     case "text":
       return <Type className="h-3.5 w-3.5 text-[#e0a84f]" strokeWidth={1.6} />;
     case "adjustment":
@@ -47,7 +74,17 @@ function LayerKindIcon({ kind }: { kind: LayerDto_Serialize["kind"] }) {
   }
 }
 
-export function LayersPanel({ studio, onReorderLayers }: LayersPanelProps) {
+export function LayersPanel({
+  studio,
+  onReorderLayers,
+  onDuplicateLayer,
+  onRemoveLayer,
+  onAddTextLayer,
+  onAddShapeLayer,
+}: LayersPanelProps) {
+  const proState = usePhotoProState();
+  useSyncPendingLayerAttachment(studio.project);
+
   const psdInputRef = useRef<HTMLInputElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
 
@@ -64,7 +101,7 @@ export function LayersPanel({ studio, onReorderLayers }: LayersPanelProps) {
   } | null>(null);
   const lastStepRevisionRef = useRef<number | null>(null);
 
-  const project = studio.project;
+  const project = resolveEffectiveProject(studio.project, proState);
   const layers = project?.layers ?? [];
   // Display top-most layer first (Photoshop convention: last in array = top)
   const displayLayers = layers.slice().reverse();
@@ -124,7 +161,7 @@ export function LayersPanel({ studio, onReorderLayers }: LayersPanelProps) {
     const trimmed = draftName.trim();
     setEditingLayerId(null);
     if (trimmed.length > 0 && trimmed !== layer.name) {
-      void studio.updateLayer(layer.id, { name: trimmed });
+      void executeRenameLayer(studio, layer, trimmed);
     }
   };
 
@@ -196,6 +233,29 @@ export function LayersPanel({ studio, onReorderLayers }: LayersPanelProps) {
     setDropIndicator(null);
   };
 
+  const handleQuickAddText = () => {
+    void executeAddTextLayer(
+      studio,
+      proState.textDraft.text || "テキストレイヤー",
+      proState.textDraft,
+      {
+        onAddTextLayer,
+      },
+    );
+  };
+
+  const handleQuickAddShape = () => {
+    const labelMap: Record<ShapeLayerSpecDto_Serialize["kind"], string> = {
+      rectangle: "矩形シェイプ",
+      ellipse: "楕円シェイプ",
+      rounded_rect: "角丸シェイプ",
+      line: "直線シェイプ",
+    };
+    void executeAddShapeLayer(studio, labelMap[proState.shapeDraft.kind], proState.shapeDraft, {
+      onAddShapeLayer,
+    });
+  };
+
   const controlsDisabled = !selectedLayer || selectedLayer.locked;
 
   return (
@@ -216,7 +276,7 @@ export function LayersPanel({ studio, onReorderLayers }: LayersPanelProps) {
         <span className="text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)]">
           レイヤー ({layers.length})
         </span>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-0.5">
           <button
             type="button"
             disabled={controlsDisabled}
@@ -236,6 +296,32 @@ export function LayersPanel({ studio, onReorderLayers }: LayersPanelProps) {
             className="flex h-5 w-5 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
           >
             <ArrowDown className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            disabled={!selectedLayer}
+            onClick={() =>
+              selectedLayer && void executeDuplicateLayer(studio, selectedLayer, onDuplicateLayer)
+            }
+            title="選択レイヤーを複製"
+            aria-label="レイヤーを複製"
+            className="flex h-5 w-5 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+          >
+            <Copy className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            disabled={controlsDisabled}
+            onClick={() =>
+              selectedLayer && void executeRemoveLayer(studio, selectedLayer, onRemoveLayer)
+            }
+            title={
+              selectedLayer?.locked ? "ロック中のレイヤーは削除できません" : "選択レイヤーを削除"
+            }
+            aria-label="レイヤーを削除"
+            className="flex h-5 w-5 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)] disabled:opacity-35"
+          >
+            <Trash2 className="h-3 w-3" />
           </button>
         </div>
       </div>
@@ -300,6 +386,9 @@ export function LayersPanel({ studio, onReorderLayers }: LayersPanelProps) {
             const isSelected = selectedLayer?.id === layer.id;
             const isDragging = draggingLayerId === layer.id;
             const isEditing = editingLayerId === layer.id;
+            const activeEffectCount = resolveEffectiveLayerEffects(layer, proState).filter(
+              (fx) => fx.enabled,
+            ).length;
             const showTopLine =
               dropIndicator?.targetId === layer.id &&
               dropIndicator.edge === "above" &&
@@ -368,7 +457,7 @@ export function LayersPanel({ studio, onReorderLayers }: LayersPanelProps) {
                 {isEditing ? (
                   <div className="flex min-w-0 flex-1 items-center gap-2">
                     <div className="checkerboard-bg flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)]">
-                      <LayerKindIcon kind={layer.kind} />
+                      <LayerKindIcon layer={layer} />
                     </div>
                     <input
                       ref={renameInputRef}
@@ -405,12 +494,22 @@ export function LayersPanel({ studio, onReorderLayers }: LayersPanelProps) {
                   >
                     {/* 24x24 Checkerboard Thumbnail */}
                     <div className="checkerboard-bg flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)]">
-                      <LayerKindIcon kind={layer.kind} />
+                      <LayerKindIcon layer={layer} />
                     </div>
 
                     <div className="min-w-0 flex-1">
-                      <div className="truncate font-medium text-[var(--text-primary)]">
-                        {layer.name}
+                      <div className="flex items-center gap-1">
+                        <span className="truncate font-medium text-[var(--text-primary)]">
+                          {layer.name}
+                        </span>
+                        {activeEffectCount > 0 && (
+                          <span
+                            title={`エフェクト ${activeEffectCount} 件適用中`}
+                            className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] font-semibold italic text-[var(--accent-focus)]"
+                          >
+                            fx
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-1.5 text-[10px] text-[var(--text-muted)] tabular-nums">
                         <span>{layer.blendMode}</span>
@@ -441,26 +540,38 @@ export function LayersPanel({ studio, onReorderLayers }: LayersPanelProps) {
         )}
       </ul>
 
-      {/* Footer Actions */}
-      <div className="flex h-[30px] shrink-0 items-center justify-between gap-1 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2">
-        <div className="flex items-center gap-1">
+      {/* Footer Actions (Compact Pro Bar: Adjustment / Text / Shape / PSD) */}
+      <div className="flex h-[30px] shrink-0 items-center justify-between gap-1 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5">
+        <div className="flex items-center gap-0.5">
           <button
             type="button"
             onClick={() => void studio.addLayerOfKind("adjustment", "色調補正レイヤー")}
             title="新規調整レイヤーを追加"
-            className="flex h-[22px] items-center gap-1 rounded-[2px] px-1.5 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            aria-label="調整レイヤーを追加"
+            className="flex h-[22px] items-center gap-0.5 rounded-[2px] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
           >
             <Plus className="h-3 w-3" />
-            <span>追加</span>
+            <span>調整</span>
           </button>
           <button
             type="button"
-            onClick={() => void studio.addLayerOfKind("text", "テキストレイヤー")}
+            onClick={handleQuickAddText}
             title="テキストレイヤーを追加"
-            className="flex h-[22px] items-center gap-1 rounded-[2px] px-1.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            aria-label="テキストレイヤーを追加"
+            className="flex h-[22px] items-center gap-0.5 rounded-[2px] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
-            <FileImage className="h-3 w-3" />
+            <Type className="h-3 w-3" />
             <span>文字</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleQuickAddShape}
+            title="シェイプレイヤーを追加"
+            aria-label="シェイプレイヤーを追加"
+            className="flex h-[22px] items-center gap-0.5 rounded-[2px] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <Shapes className="h-3 w-3" />
+            <span>図形</span>
           </button>
         </div>
 
@@ -468,7 +579,7 @@ export function LayersPanel({ studio, onReorderLayers }: LayersPanelProps) {
           type="button"
           onClick={handlePsdImportClick}
           title="PSD ファイルをレイヤーとして読み込む"
-          className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+          className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
         >
           <FolderInput className="h-3 w-3 text-[var(--accent-focus)]" />
           <span>PSD 読込</span>
