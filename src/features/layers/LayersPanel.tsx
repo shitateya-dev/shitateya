@@ -187,6 +187,7 @@ export function resolveLayerThumbnailUrl(
 export function resolveLayerColorChipHex(layer: LayerDto_Serialize): string | null {
   if (layer.shapeSpec?.fillHex) return layer.shapeSpec.fillHex;
   if (layer.textSpec?.colorHex) return layer.textSpec.colorHex;
+  if (layer.fillHex) return layer.fillHex;
   if (layer.kind === "solid_fill") return "#4b8df8";
   return null;
 }

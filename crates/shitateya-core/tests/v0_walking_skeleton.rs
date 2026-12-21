@@ -676,26 +676,25 @@ fn photo_blend_modes_visibility_and_psd_error_resilience_scenario() {
         .expect("project should be created");
     let project_id = created.document.id.clone();
 
-    // Layer without source_path still composites as a valid color card
+    // Solid fill layer with explicit fill_hex composites its exact color over the background
     let card_snap = app
-        .add_layer(
+        .add_solid_fill_layer(
             &project_id,
             "Color Card".to_string(),
-            LayerKind::SolidFill,
-            None,
+            "#c85a32".to_string(),
             "gui",
         )
-        .expect("placeholder layer should add");
+        .expect("solid fill layer with fill_hex should add");
     let card_id = card_snap.document.layers[0].id.clone();
     let card_preview = decode_png_bytes(
         &app.render_project_preview(&project_id)
-            .expect("color card should render")
+            .expect("solid fill layer should render")
             .bytes,
     );
-    assert_ne!(
+    assert_eq!(
         card_preview.get_pixel(16, 16).0,
-        [0x40, 0x60, 0x80, 255],
-        "visible color card should draw over the background"
+        [0xc8, 0x5a, 0x32, 255],
+        "visible solid fill layer should draw its exact specified color over the background"
     );
 
     // Hiding the layer restores the pure background color

@@ -127,7 +127,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "add_layer",
-            "Add a non-destructive layer (image, adjustment, text, solid_fill) to the Photo canvas and persist",
+            "Add a non-destructive layer (image, adjustment, text, solid_fill) to the Photo canvas and persist. Solid fill layers require 'fill_hex' (#RRGGBB or #RRGGBBAA); text layers require non-empty 'text' (or use add_text_layer).",
             json!({
                 "type": "object",
                 "required": ["project_path", "name"],
@@ -135,7 +135,50 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "project_path": { "type": "string" },
                     "name": { "type": "string" },
                     "kind": { "type": "string", "enum": ["image", "adjustment", "text", "solid_fill"], "default": "image" },
-                    "source_path": { "type": "string" }
+                    "source_path": { "type": "string" },
+                    "fill_hex": {
+                        "type": "string",
+                        "description": "Required #RRGGBB or #RRGGBBAA fill color when kind='solid_fill' (e.g. '#1e293b')"
+                    },
+                    "text": {
+                        "type": "string",
+                        "description": "Required non-empty text content when kind='text' (or use add_text_layer)"
+                    },
+                    "font_family": {
+                        "type": "string",
+                        "default": "Sans",
+                        "description": "Optional font family when kind='text'"
+                    },
+                    "font_size": {
+                        "type": "number",
+                        "default": 48.0,
+                        "description": "Optional font size in pixels when kind='text'"
+                    },
+                    "color_hex": {
+                        "type": "string",
+                        "default": "#ffffff",
+                        "description": "Optional text color (#RRGGBB or #RRGGBBAA) when kind='text'"
+                    },
+                    "align": {
+                        "type": "string",
+                        "enum": ["left", "center", "right"],
+                        "default": "left",
+                        "description": "Optional text alignment when kind='text'"
+                    },
+                    "line_height": {
+                        "type": "number",
+                        "default": 1.2,
+                        "description": "Optional line height multiplier when kind='text'"
+                    },
+                    "outline_color_hex": {
+                        "type": "string",
+                        "description": "Optional text outline color (#RRGGBB or #RRGGBBAA) when kind='text'"
+                    },
+                    "outline_width": {
+                        "type": "number",
+                        "default": 0.0,
+                        "description": "Optional text outline width in pixels when kind='text'"
+                    }
                 }
             }),
         ),
@@ -1454,6 +1497,7 @@ fn tool(name: &str, description: &str, input_schema: Value) -> McpToolDescriptor
 /// `headless.rs` in addition to each tool's primary `inputSchema.properties`.
 pub fn extra_accepted_tool_keys(tool_name: &str) -> &'static [&'static str] {
     match tool_name {
+        "add_layer" => &["font_size_px"],
         "add_text_layer" | "add_shape_layer" => &["spec"],
         "rename_layer" => &["name"],
         "set_layer_transform" | "update_clip_transform" => &["transform"],

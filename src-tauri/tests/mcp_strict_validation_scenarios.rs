@@ -856,7 +856,11 @@ fn scenario_timeline_audio_subtitle_and_batch_reject_malformed_args_without_muta
                     {
                         "label": "Valid layer add",
                         "tool": "add_layer",
-                        "arguments": { "name": "Temp Batch Layer", "kind": "solid_fill" }
+                        "arguments": {
+                            "name": "Temp Batch Layer",
+                            "kind": "solid_fill",
+                            "fill_hex": "#334155"
+                        }
                     },
                     {
                         "label": "Wrong type muted",

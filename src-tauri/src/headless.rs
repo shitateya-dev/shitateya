@@ -563,12 +563,41 @@ impl ShitateyaMcpExecutor<'_> {
                 )));
             }
         };
-        let source_path = opt_str(args, "source_path")?.map(str::to_string);
+        let prepared = match kind {
+            LayerKind::SolidFill => {
+                let raw_fill = opt_str(args, "fill_hex")?
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        AgentBridgeError::InvalidRequest(
+                            "Solid fill layer requires a fill color: specify 'fill_hex' as #RRGGBB or #RRGGBBAA (e.g. \"#1e293b\")"
+                                .to_string(),
+                        )
+                    })?
+                    .to_string();
+                PreparedLayerAdd::SolidFill(raw_fill)
+            }
+            LayerKind::Text => PreparedLayerAdd::Text(parse_text_layer_spec_from_args(args)?),
+            LayerKind::Image | LayerKind::Adjustment => {
+                let source_path = opt_str(args, "source_path")?.map(str::to_string);
+                PreparedLayerAdd::Basic { kind, source_path }
+            }
+        };
         let project_id = self.ensure_loaded(project_path)?;
-        let updated = self
-            .app
-            .add_layer(&project_id, name, kind, source_path, &self.source)
-            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let updated = match prepared {
+            PreparedLayerAdd::SolidFill(fill_hex) => self
+                .app
+                .add_solid_fill_layer(&project_id, name, fill_hex, &self.source)
+                .map_err(map_layer_spec_error)?,
+            PreparedLayerAdd::Text(spec) => self
+                .app
+                .add_text_layer(&project_id, name, spec, &self.source)
+                .map_err(map_layer_spec_error)?,
+            PreparedLayerAdd::Basic { kind, source_path } => self
+                .app
+                .add_layer(&project_id, name, kind, source_path, &self.source)
+                .map_err(map_layer_spec_error)?,
+        };
         let added_layer_id = updated
             .document
             .layers
@@ -607,30 +636,12 @@ impl ShitateyaMcpExecutor<'_> {
             )?;
         }
         let spec_map = nested_spec.unwrap_or(args);
-        let defaults = TextLayerSpec::default();
-        let align = match opt_str(spec_map, "align")? {
-            Some(key) => parse_text_align(key)?,
-            None => defaults.align,
-        };
-        let spec = TextLayerSpec {
-            text: required_str(spec_map, "text")?.to_string(),
-            font_family: opt_str(spec_map, "font_family")?
-                .map(str::to_string)
-                .unwrap_or(defaults.font_family),
-            font_size: opt_f64(spec_map, "font_size")?.unwrap_or(defaults.font_size),
-            color_hex: opt_str(spec_map, "color_hex")?
-                .map(str::to_string)
-                .unwrap_or(defaults.color_hex),
-            align,
-            line_height: opt_f64(spec_map, "line_height")?.unwrap_or(defaults.line_height),
-            outline_color_hex: opt_str(spec_map, "outline_color_hex")?.map(str::to_string),
-            outline_width: opt_f64(spec_map, "outline_width")?.unwrap_or(defaults.outline_width),
-        };
+        let spec = parse_text_layer_spec_from_args(spec_map)?;
         let project_id = self.ensure_loaded(project_path)?;
         let updated = self
             .app
             .add_text_layer(&project_id, name, spec, &self.source)
-            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+            .map_err(map_layer_spec_error)?;
         let added_layer_id = updated
             .document
             .layers
@@ -3868,6 +3879,74 @@ fn validate_known_tool_arguments(
     Ok(())
 }
 
+enum PreparedLayerAdd {
+    SolidFill(String),
+    Text(TextLayerSpec),
+    Basic {
+        kind: LayerKind,
+        source_path: Option<String>,
+    },
+}
+
+fn map_layer_spec_error(err: CoreError) -> AgentBridgeError {
+    match err {
+        CoreError::Project(ProjectError::InvalidSpec(msg)) => AgentBridgeError::InvalidRequest(msg),
+        other => AgentBridgeError::SyncFailure(other.to_string()),
+    }
+}
+
+fn parse_text_layer_spec_from_args(
+    spec_map: &Map<String, Value>,
+) -> Result<TextLayerSpec, AgentBridgeError> {
+    let text = match spec_map.get("text") {
+        None | Some(Value::Null) => {
+            return Err(AgentBridgeError::InvalidRequest(
+                "Text layer requires non-empty text content: specify 'text' (or use add_text_layer)"
+                    .to_string(),
+            ));
+        }
+        Some(Value::String(s)) if !s.trim().is_empty() => s.clone(),
+        Some(Value::String(_)) => {
+            return Err(AgentBridgeError::InvalidRequest(
+                "Text layer parameter 'text' must not be empty or whitespace-only: specify non-empty 'text' (or use add_text_layer)"
+                    .to_string(),
+            ));
+        }
+        Some(other) => {
+            return Err(AgentBridgeError::InvalidRequest(format!(
+                "parameter 'text' must be a string, got {} {other}",
+                json_type_name(other)
+            )));
+        }
+    };
+    let defaults = TextLayerSpec::default();
+    let align = match opt_str(spec_map, "align")? {
+        Some(key) => parse_text_align(key)?,
+        None => defaults.align,
+    };
+    let font_size = match (
+        opt_f64(spec_map, "font_size")?,
+        opt_f64(spec_map, "font_size_px")?,
+    ) {
+        (Some(v), _) | (None, Some(v)) => v,
+        (None, None) => defaults.font_size,
+    };
+    Ok(TextLayerSpec {
+        text,
+        font_family: opt_str(spec_map, "font_family")?
+            .map(str::to_string)
+            .unwrap_or(defaults.font_family),
+        font_size,
+        color_hex: opt_str(spec_map, "color_hex")?
+            .map(str::to_string)
+            .unwrap_or(defaults.color_hex),
+        align,
+        line_height: opt_f64(spec_map, "line_height")?.unwrap_or(defaults.line_height),
+        outline_color_hex: opt_str(spec_map, "outline_color_hex")?.map(str::to_string),
+        outline_width: opt_f64(spec_map, "outline_width")?.unwrap_or(defaults.outline_width),
+    })
+}
+
 fn json_type_name(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
@@ -5489,7 +5568,8 @@ mod photo_pro_mcp_tests {
             json!({
                 "project_path": path_str,
                 "name": "Canvas",
-                "kind": "solid_fill"
+                "kind": "solid_fill",
+                "fill_hex": "#404854"
             }),
         );
         let layer_id = added_layer["added_layer_id"]
@@ -5977,7 +6057,8 @@ mod photo_pro_mcp_tests {
             json!({
                 "project_path": src_str,
                 "name": "非表示下書き",
-                "kind": "solid_fill"
+                "kind": "solid_fill",
+                "fill_hex": "#334155"
             }),
         );
         let hidden_id = hidden["added_layer_id"].as_str().expect("hidden layer id");

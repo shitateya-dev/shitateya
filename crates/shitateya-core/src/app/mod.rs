@@ -415,6 +415,19 @@ impl ShitateyaApp {
         self.finish_project_edit(project_id, snapshot, source, "Layer added")
     }
 
+    pub fn add_solid_fill_layer(
+        &self,
+        project_id: &str,
+        name: String,
+        fill_hex: String,
+        source: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        let snapshot = self
+            .project_flows()
+            .add_solid_fill_layer(project_id, name, fill_hex)?;
+        self.finish_project_edit(project_id, snapshot, source, "Solid fill layer added")
+    }
+
     pub fn add_text_layer(
         &self,
         project_id: &str,
@@ -1757,6 +1770,12 @@ fn to_retouch_render_request(doc: &ProjectDocument) -> RetouchRenderRequest {
                         layout_height: doc.canvas.height,
                         content,
                     }),
+                solid_fill_hex: if layer.kind == LayerKind::SolidFill && layer.shape_spec.is_none()
+                {
+                    layer.fill_hex.clone()
+                } else {
+                    None
+                },
             })
             .collect(),
         master_adjustment: to_render_adjustment(&doc.master_adjustment),

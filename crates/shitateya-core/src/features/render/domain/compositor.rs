@@ -855,7 +855,10 @@ fn place_raster_content(
     let base = &spec.base;
     let mut source_canvas = match source {
         RetouchLayerSource::Raster(img) => LinearCanvas::from_decoded(img)?,
-        _ => LinearCanvas::color_card(canvas_width, canvas_height, &base.id, index)?,
+        _ => match spec.solid_fill_hex.as_deref() {
+            Some(hex) => LinearCanvas::solid(canvas_width, canvas_height, parse_hex_rgba(hex))?,
+            None => LinearCanvas::color_card(canvas_width, canvas_height, &base.id, index)?,
+        },
     };
     let source_size = (source_canvas.width(), source_canvas.height());
 

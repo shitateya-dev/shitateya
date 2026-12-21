@@ -146,6 +146,8 @@ export type AddLayerInput_Deserialize = {
 	name: string,
 	kind: LayerKindDto,
 	sourcePath?: string | null,
+	fillHex?: string | null,
+	textSpec?: TextLayerSpecDto_Deserialize | null,
 };
 
 export type AddLayerInput_Serialize = {
@@ -153,6 +155,8 @@ export type AddLayerInput_Serialize = {
 	name: string,
 	kind: LayerKindDto,
 	sourcePath: string | null,
+	fillHex?: string | null,
+	textSpec?: TextLayerSpecDto_Serialize | null,
 };
 
 export type AddMediaAssetsInput = {
@@ -957,6 +961,7 @@ export type LayerDto_Deserialize = {
 	effects?: LayerEffectEntryDto[] | null,
 	textSpec?: TextLayerSpecDto_Deserialize | null,
 	shapeSpec?: ShapeLayerSpecDto_Deserialize | null,
+	fillHex?: string | null,
 	brushStrokes?: LayerBrushStrokeDto[] | null,
 };
 
@@ -974,6 +979,7 @@ export type LayerDto_Serialize = {
 	effects?: LayerEffectEntryDto[],
 	textSpec?: TextLayerSpecDto_Serialize,
 	shapeSpec?: ShapeLayerSpecDto_Serialize,
+	fillHex?: string,
 	brushStrokes?: LayerBrushStrokeDto[],
 };
 
