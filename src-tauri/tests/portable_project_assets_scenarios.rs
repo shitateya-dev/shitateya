@@ -119,13 +119,19 @@ impl<'a> Mcp<'a> {
 
     fn call(&self, name: &str, args: Value) -> Value {
         let resp = self.raw(name, args);
-        assert_eq!(resp["result"]["isError"], false, "tool {name} failed: {resp}");
+        assert_eq!(
+            resp["result"]["isError"], false,
+            "tool {name} failed: {resp}"
+        );
         resp["result"]["structuredContent"].clone()
     }
 
     fn call_err(&self, name: &str, args: Value) -> String {
         let resp = self.raw(name, args);
-        assert_eq!(resp["result"]["isError"], true, "tool {name} should fail: {resp}");
+        assert_eq!(
+            resp["result"]["isError"], true,
+            "tool {name} should fail: {resp}"
+        );
         resp.to_string()
     }
 }
@@ -237,9 +243,15 @@ fn scenario1_collect_assets_then_move_the_whole_folder_and_finish_elsewhere() {
             "add_layer",
             json!({ "project_path": p, "name": "Red", "kind": "image", "source_path": s(&red) }),
         );
-        mcp.call("import_psd", json!({ "project_path": p, "psd_path": s(&psd) }));
+        mcp.call(
+            "import_psd",
+            json!({ "project_path": p, "psd_path": s(&psd) }),
+        );
         let inspected = mcp.call("inspect_project", json!({ "project_path": p }));
-        let psd_layer_id = inspected["project"]["layers"][1]["id"].as_str().unwrap().to_string();
+        let psd_layer_id = inspected["project"]["layers"][1]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
         let psd_layer_src = inspected["project"]["layers"][1]["source_path"]
             .as_str()
             .unwrap()
@@ -290,7 +302,11 @@ fn scenario1_collect_assets_then_move_the_whole_folder_and_finish_elsewhere() {
     }
     set_readonly(&assets_dir, false);
     assert_eq!(fs::read_to_string(&sht).unwrap(), sht_before_failure);
-    assert_eq!(fs::read_dir(&assets_dir).unwrap().count(), 0, "no half-written files remain");
+    assert_eq!(
+        fs::read_dir(&assets_dir).unwrap().count(),
+        0,
+        "no half-written files remain"
+    );
 
     // 同じ名前で中身が違うファイルがまとめ先に既にあっても、上書きも再利用もしない
     fs::write(assets_dir.join("photo.png"), b"not the same photo").unwrap();
@@ -302,24 +318,40 @@ fn scenario1_collect_assets_then_move_the_whole_folder_and_finish_elsewhere() {
         mcp.call("collect_project_assets", json!({ "project_path": p }))
     };
     assert_eq!(
-        Path::new(collected["assets_dir"].as_str().unwrap()).file_name().unwrap(),
+        Path::new(collected["assets_dir"].as_str().unwrap())
+            .file_name()
+            .unwrap(),
         "sakuhin_assets"
     );
     let copied = collected["copied"].as_array().expect("copied array");
     // red, blue, tone, voice, psd, PSD のレイヤー画像（同じ写真をレイヤーとクリップで使っても 1 回）
-    assert_eq!(copied.len(), 6, "every distinct asset is copied exactly once: {collected}");
+    assert_eq!(
+        copied.len(),
+        6,
+        "every distinct asset is copied exactly once: {collected}"
+    );
     for entry in copied {
         let from = entry["from"].as_str().unwrap();
         let to = entry["to"].as_str().unwrap();
-        assert!(Path::new(to).starts_with(&assets_dir), "{to} is inside the assets folder");
-        assert_eq!(fs::read(from).unwrap(), fs::read(to).unwrap(), "{to} equals {from}");
+        assert!(
+            Path::new(to).starts_with(&assets_dir),
+            "{to} is inside the assets folder"
+        );
+        assert_eq!(
+            fs::read(from).unwrap(),
+            fs::read(to).unwrap(),
+            "{to} equals {from}"
+        );
     }
     assert_eq!(
         fs::read(assets_dir.join("photo.png")).unwrap(),
         b"not the same photo",
         "a different file with the same name is left untouched"
     );
-    assert!(red.is_file() && blue.is_file() && tone.is_file(), "originals are kept");
+    assert!(
+        red.is_file() && blue.is_file() && tone.is_file(),
+        "originals are kept"
+    );
     assert_eq!(collected["missing"].as_array().unwrap().len(), 0);
 
     let saved = fs::read_to_string(&sht).unwrap();
@@ -327,7 +359,11 @@ fn scenario1_collect_assets_then_move_the_whole_folder_and_finish_elsewhere() {
         !saved.contains(&s(&ws.root)),
         "the saved project no longer records where the original assets were:\n{saved}"
     );
-    assert_eq!(work_content(&sht), before_content, "only asset references changed");
+    assert_eq!(
+        work_content(&sht),
+        before_content,
+        "only asset references changed"
+    );
 
     // 2 回目: 増えない
     {
@@ -342,7 +378,15 @@ fn scenario1_collect_assets_then_move_the_whole_folder_and_finish_elsewhere() {
     let moved_dir = ws.path("持ち出し先/作業 フォルダ");
     fs::create_dir_all(moved_dir.parent().unwrap()).unwrap();
     fs::rename(&project_dir, &moved_dir).unwrap();
-    for dir in ["stills", "other", "music", "voice", "取り込み一時", "psd-src", "psd-helper"] {
+    for dir in [
+        "stills",
+        "other",
+        "music",
+        "voice",
+        "取り込み一時",
+        "psd-src",
+        "psd-helper",
+    ] {
         fs::remove_dir_all(ws.path(dir)).unwrap();
     }
     let moved_sht = s(&moved_dir.join("sakuhin.sht"));
@@ -351,14 +395,24 @@ fn scenario1_collect_assets_then_move_the_whole_folder_and_finish_elsewhere() {
     let app = ShitateyaApp::with_in_memory_presets();
     let mcp = Mcp::new(&app);
     let inspected = mcp.call("inspect_project", json!({ "project_path": moved_sht }));
-    assert_eq!(inspected["missing_assets"].as_array().unwrap().len(), 0, "{inspected}");
+    assert_eq!(
+        inspected["missing_assets"].as_array().unwrap().len(),
+        0,
+        "{inspected}"
+    );
     for layer in inspected["project"]["layers"].as_array().unwrap() {
         let src = layer["source_path"].as_str().unwrap();
-        assert!(Path::new(src).starts_with(&moved_dir) && Path::new(src).is_file(), "{src}");
+        assert!(
+            Path::new(src).starts_with(&moved_dir) && Path::new(src).is_file(),
+            "{src}"
+        );
     }
     for asset in inspected["project"]["media_pool"].as_array().unwrap() {
         let src = asset["path"].as_str().unwrap();
-        assert!(Path::new(src).starts_with(&moved_dir) && Path::new(src).is_file(), "{src}");
+        assert!(
+            Path::new(src).starts_with(&moved_dir) && Path::new(src).is_file(),
+            "{src}"
+        );
     }
     let listed = mcp.call("list_missing_assets", json!({ "project_path": moved_sht }));
     assert_eq!(listed["missing_count"], 0, "{listed}");
@@ -369,7 +423,10 @@ fn scenario1_collect_assets_then_move_the_whole_folder_and_finish_elsewhere() {
         json!({ "project_path": moved_sht, "output_path": s(&after_png) }),
     );
     let after_photo = image::open(&after_png).unwrap().to_rgba8();
-    assert_eq!(after_photo, before_photo, "the photo export is unchanged after the move");
+    assert_eq!(
+        after_photo, before_photo,
+        "the photo export is unchanged after the move"
+    );
     let mixed = center_pixel(&after_png);
     assert!(
         mixed[0] > 60 && mixed[1] > 60,
@@ -426,7 +483,11 @@ fn scenario1_collect_assets_then_move_the_whole_folder_and_finish_elsewhere() {
         .as_str()
         .unwrap()
         .to_string();
-    let blue_copy_name = Path::new(&blue_copy).file_name().unwrap().to_string_lossy().into_owned();
+    let blue_copy_name = Path::new(&blue_copy)
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
     fs::remove_file(moved_dir.join("sakuhin_assets").join(&blue_copy_name)).unwrap();
     let listed = mcp.call("list_missing_assets", json!({ "project_path": moved_sht }));
     assert_eq!(listed["missing_count"], 1, "{listed}");
@@ -516,7 +577,11 @@ fn scenario2_relink_missing_assets_after_the_asset_folders_were_moved() {
         .unwrap()
         .iter()
         .any(|u| u["kind"] == "timeline_clip" && u["id"] == "c_red" && u["name"] == "c_red"));
-    assert!(red_users.as_array().unwrap().iter().any(|u| u["kind"] == "media_asset"));
+    assert!(red_users
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|u| u["kind"] == "media_asset"));
 
     // 失敗: 差し替え先が存在しない／使っていない場所／指定なし → 何も書き換わらない
     let untouched = fs::read_to_string(&sht).unwrap();
@@ -549,14 +614,21 @@ fn scenario2_relink_missing_assets_after_the_asset_folders_were_moved() {
         .collect();
     assert_eq!(relinked_from, vec![s(&tone).as_str()], "{relinked}");
     let ambiguous = relinked["ambiguous"].as_array().unwrap();
-    assert_eq!(ambiguous.len(), 2, "both photo.png references are ambiguous: {relinked}");
+    assert_eq!(
+        ambiguous.len(),
+        2,
+        "both photo.png references are ambiguous: {relinked}"
+    );
     for entry in ambiguous {
         assert_eq!(entry["candidates"].as_array().unwrap().len(), 2);
     }
     let confirm = relinked["needs_confirmation"].as_array().unwrap();
     assert_eq!(confirm.len(), 1, "{relinked}");
     assert_eq!(confirm[0]["path"], s(&jingle));
-    assert_ne!(confirm[0]["expected_size_bytes"], confirm[0]["candidate_size_bytes"]);
+    assert_ne!(
+        confirm[0]["expected_size_bytes"],
+        confirm[0]["candidate_size_bytes"]
+    );
     assert_eq!(relinked["still_missing"].as_array().unwrap().len(), 3);
 
     // 6. 候補から選んで明示的につなぎ直す
@@ -575,14 +647,22 @@ fn scenario2_relink_missing_assets_after_the_asset_folders_were_moved() {
     let mcp = Mcp::new(&app);
     let listed = mcp.call("list_missing_assets", json!({ "project_path": p }));
     assert_eq!(listed["missing_count"], 0, "{listed}");
-    assert_eq!(work_content(&sht), content_before, "only asset references changed");
+    assert_eq!(
+        work_content(&sht),
+        content_before,
+        "only asset references changed"
+    );
     for (ms, expect) in [(500, [255, 0, 0]), (1500, [0, 0, 255])] {
         let frame = ws.path(&format!("relinked_{ms}.png"));
         mcp.call(
             "render_timeline_frame",
             json!({ "project_path": p, "time_ms": ms, "output_path": s(&frame) }),
         );
-        assert_color(&format!("relinked frame at {ms}ms"), center_pixel(&frame), expect);
+        assert_color(
+            &format!("relinked frame at {ms}ms"),
+            center_pixel(&frame),
+            expect,
+        );
     }
     let video = ws.path("relinked.mp4");
     let exported = mcp.call(
@@ -620,15 +700,25 @@ fn scenario3_projects_saved_before_this_change_still_open() {
     }
     // 以前の版の保存形式（すべて絶対パス）に戻す
     let saved = fs::read_to_string(&sht).unwrap();
-    assert!(saved.contains("\"assets/red.png\""), "inside assets are recorded relatively");
-    fs::write(&sht, saved.replace("\"assets/red.png\"", &format!("{:?}", s(&red)))).unwrap();
+    assert!(
+        saved.contains("\"assets/red.png\""),
+        "inside assets are recorded relatively"
+    );
+    fs::write(
+        &sht,
+        saved.replace("\"assets/red.png\"", &format!("{:?}", s(&red))),
+    )
+    .unwrap();
 
     let app = ShitateyaApp::with_in_memory_presets();
     let mcp = Mcp::new(&app);
     let listed = mcp.call("list_missing_assets", json!({ "project_path": p }));
     assert_eq!(listed["missing_count"], 0, "{listed}");
     let out = ws.path("legacy.png");
-    mcp.call("export_image", json!({ "project_path": p, "output_path": s(&out) }));
+    mcp.call(
+        "export_image",
+        json!({ "project_path": p, "output_path": s(&out) }),
+    );
     assert_color("legacy export", center_pixel(&out), [255, 0, 0]);
 
     // 保存し直すと、フォルダの中だけ相対、外は元の場所のまま
