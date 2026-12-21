@@ -1,0 +1,709 @@
+import { useSyncExternalStore } from "react";
+import { formatTrackDisplayName } from "../../app/studioTypes";
+import type {
+  DuckingRuleDto,
+  MediaAssetDto_Serialize,
+  TimelineSnapshotDto_Serialize,
+  TimelineTrackDto_Serialize,
+} from "../../generated/bindings";
+import {
+  type AudioMixerState,
+  isAudioTrackKind,
+  resolveEffectiveTrackPan,
+  resolveEffectiveTrackVolumeDb,
+  resolvePersistedTrackVolumeDb,
+} from "../timeline/playbackEngine";
+import { clampFinite } from "./audioDspTypes";
+import {
+  clampMixerPan,
+  createDefaultFairlightMixerState,
+  type FairlightMixerState,
+  MAX_MIXER_GAIN_DB,
+  MIN_MIXER_GAIN_DB,
+  type MixerBusId,
+  type MixerChannelStripState,
+  type MixerSubBusId,
+  type SidechainDuckingConfig,
+} from "./fairlightMixerModel";
+
+export type FairlightWorkspaceView = "dsp" | "mixer";
+export type FairlightRackSection = "all" | "eq" | "dynamics" | "fx" | "pitch_auto";
+
+export interface FairlightStudioProjectSession {
+  activeView: FairlightWorkspaceView;
+  activeSection: FairlightRackSection;
+  selectedStripId: string | null;
+  ipcDrawerOpen: boolean;
+  mixerState: FairlightMixerState;
+  lastSyncedTimelineRevision: number | null;
+}
+
+export interface FairlightTrackMixSyncItem {
+  trackId: string;
+  gainDb: number;
+  gainDbToPersist: number;
+  pan: number;
+  panNormalized: number;
+}
+
+export interface FairlightMixerTimelineDiff {
+  trackMixUpdates: FairlightTrackMixSyncItem[];
+  muteToggleTrackIds: string[];
+  soloToggleTrackIds: string[];
+  masterGainDb: number | null;
+  masterMuted: boolean | null;
+  duckingRule: DuckingRuleDto | null;
+}
+
+const DEFAULT_PROJECT_KEY = "__default__";
+const STORAGE_KEY = "shitateya.fairlight.studio.v1";
+const AUDIO_VIDEO_EXTENSION_RE = /\.(?:mp4|mov|mkv|webm|avi|m4v|wav|mp3|m4a|aac|flac|ogg)$/i;
+
+/**
+ * Creates a clean Fairlight mixer state with all sub-buses & Master initialized
+ * at unity gain and ZERO placeholder/fake tracks.
+ */
+export function createEmptyFairlightMixerState(): FairlightMixerState {
+  const base = createDefaultFairlightMixerState();
+  return {
+    ...base,
+    tracks: [],
+  };
+}
+
+function createDefaultSession(): FairlightStudioProjectSession {
+  return {
+    activeView: "dsp",
+    activeSection: "all",
+    selectedStripId: null,
+    ipcDrawerOpen: false,
+    mixerState: createEmptyFairlightMixerState(),
+    lastSyncedTimelineRevision: null,
+  };
+}
+
+function cloneMixerState(state: FairlightMixerState): FairlightMixerState {
+  return {
+    tracks: state.tracks.map((track) => ({
+      ...track,
+      fxSends: { ...track.fxSends },
+    })),
+    buses: {
+      dialogue: { ...state.buses.dialogue },
+      bgm: { ...state.buses.bgm },
+      sfx: { ...state.buses.sfx },
+      master: { ...state.buses.master },
+    },
+    ducking: { ...state.ducking },
+  };
+}
+
+function cloneSession(session: FairlightStudioProjectSession): FairlightStudioProjectSession {
+  return {
+    ...session,
+    mixerState: cloneMixerState(session.mixerState),
+  };
+}
+
+function inferDefaultOutputBusForTrack(track: TimelineTrackDto_Serialize): MixerBusId {
+  switch (track.kind) {
+    case "audio_ambient":
+      return "dialogue";
+    case "audio_bgm":
+      return "bgm";
+    case "audio_sfx":
+      return "sfx";
+    default:
+      return "master";
+  }
+}
+
+function inferTrackColorHex(track: TimelineTrackDto_Serialize): string {
+  switch (track.kind) {
+    case "audio_ambient":
+      return "#4b8df8";
+    case "audio_bgm":
+      return "#3da072";
+    case "audio_sfx":
+      return "#cc6f3b";
+    case "video":
+      return "#3b82c4";
+    default:
+      return "#7d8596";
+  }
+}
+
+function inferTrackShortLabel(
+  track: TimelineTrackDto_Serialize,
+  displayName: string,
+  audioIndex: number,
+  videoIndex: number,
+): string {
+  const prefixMatch = /^([AV]\d+)\b/i.exec(displayName.trim());
+  if (prefixMatch) {
+    return prefixMatch[1].toUpperCase();
+  }
+  if (track.id === "a_bgm" || track.id === "a1") return "A1";
+  if (track.id === "a_ambient" || track.id === "a2") return "A2";
+  if (track.id === "a_sfx" || track.id === "a3") return "A3";
+  if (track.id === "v1") return "V1";
+  if (track.id === "v2") return "V2";
+  if (track.kind === "video") {
+    return `V${videoIndex + 1}`;
+  }
+  return `A${audioIndex + 1}`;
+}
+
+/**
+ * Determines whether a `video` track carries at least one clip with embedded audio
+ * (as opposed to still images or PSD layers).
+ */
+export function isVideoTrackWithAudio(
+  track: TimelineTrackDto_Serialize,
+  mediaAssets: readonly MediaAssetDto_Serialize[] = [],
+): boolean {
+  if (track.kind !== "video" || track.clips.length === 0) {
+    return false;
+  }
+  const assetsByPath = new Map(mediaAssets.map((asset) => [asset.path, asset]));
+  return track.clips.some((clip) => {
+    const asset = assetsByPath.get(clip.sourcePath);
+    if (asset) {
+      return (
+        asset.kind === "video" ||
+        asset.kind === "audio" ||
+        (asset.waveformPeaks && asset.waveformPeaks.length > 0)
+      );
+    }
+    return AUDIO_VIDEO_EXTENSION_RE.test(clip.sourcePath);
+  });
+}
+
+/**
+ * Derives real Fairlight Mixer channel strips directly from the active Timeline's
+ * audio tracks plus any video track containing clips with audio.
+ */
+export function deriveFairlightMixerTracksFromTimeline(
+  timeline: TimelineSnapshotDto_Serialize | null,
+  mediaAssets: readonly MediaAssetDto_Serialize[] = [],
+  playbackMixerState?: AudioMixerState | null,
+): MixerChannelStripState[] {
+  if (!timeline) {
+    return [];
+  }
+  const strips: MixerChannelStripState[] = [];
+  let audioIndex = 0;
+  let videoIndex = 0;
+
+  for (const track of timeline.tracks) {
+    const includeAsAudio = isAudioTrackKind(track.kind);
+    const includeAsVideoAudio = !includeAsAudio && isVideoTrackWithAudio(track, mediaAssets);
+    if (!includeAsAudio && !includeAsVideoAudio) {
+      continue;
+    }
+
+    const displayName = formatTrackDisplayName(track, false);
+    const shortLabel = inferTrackShortLabel(track, displayName, audioIndex, videoIndex);
+    if (includeAsAudio) {
+      audioIndex += 1;
+    } else {
+      videoIndex += 1;
+    }
+
+    const effectiveDb = playbackMixerState
+      ? resolveEffectiveTrackVolumeDb(track, playbackMixerState)
+      : resolvePersistedTrackVolumeDb(track);
+    const effectivePanNorm = playbackMixerState
+      ? resolveEffectiveTrackPan(track.id, playbackMixerState, track.pan)
+      : typeof track.pan === "number" && Number.isFinite(track.pan)
+        ? track.pan
+        : 0;
+
+    strips.push({
+      id: track.id,
+      name: displayName,
+      shortLabel,
+      colorHex: inferTrackColorHex(track),
+      gainDb: Number(clampFinite(effectiveDb, MIN_MIXER_GAIN_DB, MAX_MIXER_GAIN_DB, 0).toFixed(1)),
+      pan: clampMixerPan(effectivePanNorm * 100),
+      muted: Boolean(track.muted),
+      solo: Boolean(track.solo),
+      outputBus: inferDefaultOutputBusForTrack(track),
+      fxSends: { reverb: 0, delay: 0 },
+      dspBypassed: false,
+    });
+  }
+
+  return strips;
+}
+
+function hydrateDuckingFromTimelineRule(
+  current: SidechainDuckingConfig,
+  rule: DuckingRuleDto | undefined,
+): SidechainDuckingConfig {
+  if (!rule) {
+    return current;
+  }
+  const rawAttenuation =
+    typeof rule.attenuationDb === "number" && Number.isFinite(rule.attenuationDb)
+      ? Math.abs(rule.attenuationDb)
+      : current.maxReductionDb;
+  return {
+    ...current,
+    enabled: Boolean(rule.enabled),
+    maxReductionDb: Number(clampFinite(rawAttenuation, 0, 36, current.maxReductionDb).toFixed(1)),
+    attackMs: Math.round(clampFinite(rule.attackMs, 1, 500, current.attackMs)),
+    releaseMs: Math.round(clampFinite(rule.releaseMs, 20, 2_000, current.releaseMs)),
+  };
+}
+
+/**
+ * Synchronizes a stored Fairlight mixer state with the real Timeline snapshot:
+ * - Track list ALWAYS mirrors the real Timeline audio tracks (+ video tracks with audio).
+ * - Preserves user-edited mixer-only metadata (`outputBus`, `fxSends`, `dspBypassed`,
+ *   sub-bus faders/pan/mute/solo, and ducking tuning).
+ * - Reflects live Timeline `gainDb`, `pan`, `muted`, `solo` and `playbackMixerState`.
+ */
+export function syncFairlightMixerWithTimeline(
+  currentState: FairlightMixerState,
+  timeline: TimelineSnapshotDto_Serialize | null,
+  mediaAssets: readonly MediaAssetDto_Serialize[] = [],
+  playbackMixerState?: AudioMixerState | null,
+  options?: { hydrateDuckingFromTimeline?: boolean },
+): FairlightMixerState {
+  const derivedTracks = deriveFairlightMixerTracksFromTimeline(
+    timeline,
+    mediaAssets,
+    playbackMixerState,
+  );
+  const existingById = new Map(currentState.tracks.map((track) => [track.id, track]));
+
+  const mergedTracks: MixerChannelStripState[] = derivedTracks.map((derived) => {
+    const existing = existingById.get(derived.id);
+    if (!existing) {
+      return derived;
+    }
+    return {
+      ...derived,
+      outputBus: existing.outputBus,
+      fxSends: { ...existing.fxSends },
+      dspBypassed: existing.dspBypassed,
+      ...(existing.dspGainOffsetDb !== undefined
+        ? { dspGainOffsetDb: existing.dspGainOffsetDb }
+        : {}),
+    };
+  });
+
+  const nextMasterGainDb = playbackMixerState
+    ? Number(
+        clampFinite(
+          playbackMixerState.masterVolumeDb,
+          MIN_MIXER_GAIN_DB,
+          MAX_MIXER_GAIN_DB,
+          currentState.buses.master.gainDb,
+        ).toFixed(1),
+      )
+    : currentState.buses.master.gainDb;
+  const nextMasterMuted = playbackMixerState
+    ? Boolean(playbackMixerState.masterMuted)
+    : currentState.buses.master.muted;
+
+  const primaryRule = timeline?.duckingRules[0];
+  const nextDucking =
+    options?.hydrateDuckingFromTimeline && primaryRule
+      ? hydrateDuckingFromTimelineRule(currentState.ducking, primaryRule)
+      : { ...currentState.ducking };
+
+  return {
+    tracks: mergedTracks,
+    buses: {
+      dialogue: { ...currentState.buses.dialogue },
+      bgm: { ...currentState.buses.bgm },
+      sfx: { ...currentState.buses.sfx },
+      master: {
+        ...currentState.buses.master,
+        gainDb: nextMasterGainDb,
+        muted: nextMasterMuted,
+      },
+    },
+    ducking: nextDucking,
+  };
+}
+
+function resolveBusRepresentativeTrackId(
+  busId: MixerSubBusId,
+  tracks: readonly MixerChannelStripState[],
+  timeline: TimelineSnapshotDto_Serialize | null,
+): string | null {
+  const routed = tracks.find((track) => track.outputBus === busId);
+  if (routed) return routed.id;
+  if (!timeline) return null;
+  if (busId === "dialogue") {
+    return (
+      timeline.tracks.find((track) => track.kind === "audio_ambient")?.id ??
+      timeline.tracks.find((track) => isAudioTrackKind(track.kind))?.id ??
+      null
+    );
+  }
+  if (busId === "bgm") {
+    return timeline.tracks.find((track) => track.kind === "audio_bgm")?.id ?? null;
+  }
+  return timeline.tracks.find((track) => track.kind === "audio_sfx")?.id ?? null;
+}
+
+/**
+ * Computes the minimal set of Timeline/PlaybackEngine mutations caused by a user
+ * edit in `FairlightMixerConsole`.
+ */
+export function computeFairlightMixerTimelineDiff(
+  prevState: FairlightMixerState,
+  nextState: FairlightMixerState,
+  timeline: TimelineSnapshotDto_Serialize | null,
+): FairlightMixerTimelineDiff {
+  const prevById = new Map(prevState.tracks.map((track) => [track.id, track]));
+  const timelineById = new Map((timeline?.tracks ?? []).map((track) => [track.id, track]));
+
+  const trackMixUpdates: FairlightTrackMixSyncItem[] = [];
+  const muteToggleTrackIds: string[] = [];
+  const soloToggleTrackIds: string[] = [];
+
+  for (const nextTrack of nextState.tracks) {
+    const prevTrack = prevById.get(nextTrack.id);
+    const tlTrack = timelineById.get(nextTrack.id);
+    if (!tlTrack) continue;
+
+    const gainChanged = !prevTrack || Math.abs(prevTrack.gainDb - nextTrack.gainDb) > 1e-4;
+    const panChanged = !prevTrack || prevTrack.pan !== nextTrack.pan;
+    if (gainChanged || panChanged) {
+      const baseVolumeDb =
+        typeof tlTrack.volumeDb === "number" && Number.isFinite(tlTrack.volumeDb)
+          ? tlTrack.volumeDb
+          : 0;
+      const gainDbToPersist = Math.max(-60, Math.min(24, nextTrack.gainDb - baseVolumeDb));
+      const panNormalized = Number(Math.max(-1, Math.min(1, nextTrack.pan / 100)).toFixed(3));
+      trackMixUpdates.push({
+        trackId: nextTrack.id,
+        gainDb: nextTrack.gainDb,
+        gainDbToPersist,
+        pan: nextTrack.pan,
+        panNormalized,
+      });
+    }
+
+    if (prevTrack && prevTrack.muted !== nextTrack.muted && nextTrack.muted !== tlTrack.muted) {
+      muteToggleTrackIds.push(nextTrack.id);
+    }
+    if (prevTrack && prevTrack.solo !== nextTrack.solo && nextTrack.solo !== tlTrack.solo) {
+      soloToggleTrackIds.push(nextTrack.id);
+    }
+  }
+
+  const masterGainDb =
+    Math.abs(prevState.buses.master.gainDb - nextState.buses.master.gainDb) > 1e-4
+      ? nextState.buses.master.gainDb
+      : null;
+  const masterMuted =
+    prevState.buses.master.muted !== nextState.buses.master.muted
+      ? nextState.buses.master.muted
+      : null;
+
+  let duckingRule: DuckingRuleDto | null = null;
+  const prevDuck = prevState.ducking;
+  const nextDuck = nextState.ducking;
+  const duckingTimelineFieldsChanged =
+    prevDuck.enabled !== nextDuck.enabled ||
+    Math.abs(prevDuck.maxReductionDb - nextDuck.maxReductionDb) > 1e-4 ||
+    prevDuck.attackMs !== nextDuck.attackMs ||
+    prevDuck.releaseMs !== nextDuck.releaseMs ||
+    prevDuck.triggerBus !== nextDuck.triggerBus ||
+    prevDuck.targetBus !== nextDuck.targetBus;
+
+  if (duckingTimelineFieldsChanged && timeline) {
+    const triggerTrackId = resolveBusRepresentativeTrackId(
+      nextDuck.triggerBus,
+      nextState.tracks,
+      timeline,
+    );
+    const targetTrackId = resolveBusRepresentativeTrackId(
+      nextDuck.targetBus,
+      nextState.tracks,
+      timeline,
+    );
+    if (triggerTrackId && targetTrackId && triggerTrackId !== targetTrackId) {
+      const existingRule = timeline.duckingRules[0];
+      duckingRule = {
+        id: existingRule?.id ?? "duck_1",
+        triggerTrackId,
+        targetTrackId,
+        attenuationDb: -Math.abs(nextDuck.maxReductionDb),
+        attackMs: nextDuck.attackMs,
+        releaseMs: nextDuck.releaseMs,
+        enabled: nextDuck.enabled,
+      };
+    }
+  }
+
+  return {
+    trackMixUpdates,
+    muteToggleTrackIds,
+    soloToggleTrackIds,
+    masterGainDb,
+    masterMuted,
+    duckingRule,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Persistent External Store (survives studio mode switches & panel unmounts)
+// ---------------------------------------------------------------------------
+
+interface PersistedStoragePayload {
+  sessions: Record<string, FairlightStudioProjectSession>;
+}
+
+const sessionsByProject = new Map<string, FairlightStudioProjectSession>();
+const listeners = new Set<() => void>();
+let hydratedFromStorage = false;
+
+function normalizeProjectKey(projectId: string | null | undefined): string {
+  const trimmed = projectId?.trim();
+  return trimmed ? trimmed : DEFAULT_PROJECT_KEY;
+}
+
+function getSafeLocalStorage(): Storage | null {
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      return window.localStorage;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function hydrateFromStorageOnce(): void {
+  if (hydratedFromStorage) return;
+  hydratedFromStorage = true;
+  const storage = getSafeLocalStorage();
+  if (!storage) return;
+  try {
+    const raw = storage.getItem(STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Partial<PersistedStoragePayload> | null;
+    if (!parsed || typeof parsed !== "object" || !parsed.sessions) return;
+    for (const [key, session] of Object.entries(parsed.sessions)) {
+      if (!session || typeof session !== "object") continue;
+      const base = createDefaultSession();
+      const restoredView: FairlightWorkspaceView =
+        session.activeView === "mixer" || session.activeView === "dsp" ? session.activeView : "dsp";
+      const restoredSection: FairlightRackSection =
+        session.activeSection === "all" ||
+        session.activeSection === "eq" ||
+        session.activeSection === "dynamics" ||
+        session.activeSection === "fx" ||
+        session.activeSection === "pitch_auto"
+          ? session.activeSection
+          : "all";
+      const restoredMixer = session.mixerState
+        ? {
+            tracks: Array.isArray(session.mixerState.tracks) ? session.mixerState.tracks : [],
+            buses: {
+              ...base.mixerState.buses,
+              ...(session.mixerState.buses ?? {}),
+            },
+            ducking: {
+              ...base.mixerState.ducking,
+              ...(session.mixerState.ducking ?? {}),
+            },
+          }
+        : base.mixerState;
+      sessionsByProject.set(key, {
+        activeView: restoredView,
+        activeSection: restoredSection,
+        selectedStripId:
+          typeof session.selectedStripId === "string" ? session.selectedStripId : null,
+        ipcDrawerOpen: Boolean(session.ipcDrawerOpen),
+        mixerState: cloneMixerState(restoredMixer),
+        lastSyncedTimelineRevision:
+          typeof session.lastSyncedTimelineRevision === "number"
+            ? session.lastSyncedTimelineRevision
+            : null,
+      });
+    }
+  } catch {
+    // Ignore malformed persisted drafts safely
+  }
+}
+
+function persistToStorage(): void {
+  const storage = getSafeLocalStorage();
+  if (!storage) return;
+  try {
+    const sessions: Record<string, FairlightStudioProjectSession> = {};
+    for (const [key, value] of sessionsByProject.entries()) {
+      sessions[key] = value;
+    }
+    const payload: PersistedStoragePayload = { sessions };
+    storage.setItem(STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore quota or storage security errors
+  }
+}
+
+function emitChange(): void {
+  persistToStorage();
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+function ensureSession(projectId: string | null | undefined): FairlightStudioProjectSession {
+  hydrateFromStorageOnce();
+  const key = normalizeProjectKey(projectId);
+  let existing = sessionsByProject.get(key);
+  if (!existing) {
+    existing = createDefaultSession();
+    sessionsByProject.set(key, existing);
+  }
+  return existing;
+}
+
+function updateSession(
+  projectId: string | null | undefined,
+  updater: (current: FairlightStudioProjectSession) => FairlightStudioProjectSession,
+): FairlightStudioProjectSession {
+  const key = normalizeProjectKey(projectId);
+  const current = ensureSession(key);
+  const next = updater(current);
+  if (next === current) {
+    return current;
+  }
+  sessionsByProject.set(key, next);
+  emitChange();
+  return next;
+}
+
+export function subscribeFairlightStudio(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function getFairlightStudioSession(
+  projectId: string | null | undefined,
+): FairlightStudioProjectSession {
+  return ensureSession(projectId);
+}
+
+export function useFairlightStudioSession(
+  projectId: string | null | undefined,
+): FairlightStudioProjectSession {
+  const key = normalizeProjectKey(projectId);
+  return useSyncExternalStore(
+    subscribeFairlightStudio,
+    () => ensureSession(key),
+    () => ensureSession(key),
+  );
+}
+
+export const fairlightStudioActions = {
+  getSession(projectId: string | null | undefined): FairlightStudioProjectSession {
+    return cloneSession(ensureSession(projectId));
+  },
+
+  setActiveView(
+    projectId: string | null | undefined,
+    activeView: FairlightWorkspaceView,
+  ): FairlightStudioProjectSession {
+    return updateSession(projectId, (current) =>
+      current.activeView === activeView ? current : { ...current, activeView },
+    );
+  },
+
+  setActiveSection(
+    projectId: string | null | undefined,
+    activeSection: FairlightRackSection,
+  ): FairlightStudioProjectSession {
+    return updateSession(projectId, (current) =>
+      current.activeSection === activeSection ? current : { ...current, activeSection },
+    );
+  },
+
+  setSelectedStripId(
+    projectId: string | null | undefined,
+    selectedStripId: string | null,
+  ): FairlightStudioProjectSession {
+    return updateSession(projectId, (current) =>
+      current.selectedStripId === selectedStripId ? current : { ...current, selectedStripId },
+    );
+  },
+
+  setIpcDrawerOpen(
+    projectId: string | null | undefined,
+    ipcDrawerOpen: boolean,
+  ): FairlightStudioProjectSession {
+    return updateSession(projectId, (current) =>
+      current.ipcDrawerOpen === ipcDrawerOpen ? current : { ...current, ipcDrawerOpen },
+    );
+  },
+
+  setMixerState(
+    projectId: string | null | undefined,
+    nextMixerState: FairlightMixerState,
+  ): FairlightStudioProjectSession {
+    return updateSession(projectId, (current) => ({
+      ...current,
+      mixerState: cloneMixerState(nextMixerState),
+    }));
+  },
+
+  syncFromTimeline(
+    projectId: string | null | undefined,
+    timeline: TimelineSnapshotDto_Serialize | null,
+    mediaAssets: readonly MediaAssetDto_Serialize[] = [],
+    playbackMixerState?: AudioMixerState | null,
+  ): FairlightStudioProjectSession {
+    return updateSession(projectId, (current) => {
+      const nextRev = timeline?.revision ?? null;
+      const shouldHydrateDucking =
+        nextRev !== null &&
+        nextRev !== current.lastSyncedTimelineRevision &&
+        Boolean(timeline?.duckingRules.length);
+      const nextMixer = syncFairlightMixerWithTimeline(
+        current.mixerState,
+        timeline,
+        mediaAssets,
+        playbackMixerState,
+        { hydrateDuckingFromTimeline: shouldHydrateDucking },
+      );
+      if (
+        nextRev === current.lastSyncedTimelineRevision &&
+        JSON.stringify(nextMixer) === JSON.stringify(current.mixerState)
+      ) {
+        return current;
+      }
+      return {
+        ...current,
+        mixerState: nextMixer,
+        lastSyncedTimelineRevision: nextRev,
+      };
+    });
+  },
+
+  resetForTesting(): void {
+    sessionsByProject.clear();
+    hydratedFromStorage = true;
+    const storage = getSafeLocalStorage();
+    if (storage) {
+      try {
+        storage.removeItem(STORAGE_KEY);
+      } catch {
+        // Ignore
+      }
+    }
+    for (const listener of listeners) {
+      listener();
+    }
+  },
+};
