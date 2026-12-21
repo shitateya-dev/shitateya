@@ -338,13 +338,27 @@ function resolveSubtitleStyleFromPreset(preset: CreativePreset): SubtitleStyleDt
       ? sub.animation
       : "fade";
   const fontSizeParam = readPresetNumericParam(preset, "font_size");
+  const fontWeightParam = readPresetNumericParam(preset, "font_weight");
+  const letterSpacingParam = readPresetNumericParam(preset, "letter_spacing");
   const bgOpacityParam = readPresetNumericParam(preset, "background_opacity");
   const colorParam = readPresetColorParam(preset, "accent_text_color");
   const bgColorParam =
     readPresetColorParam(preset, "box_color") ?? readPresetColorParam(preset, "highlight_bg");
+  const resolvedWeight = Math.max(
+    100,
+    Math.min(
+      900,
+      Math.round(fontWeightParam ?? sub.font_weight ?? DEFAULT_SUBTITLE_STYLE.fontWeight),
+    ),
+  );
+  const resolvedLetterSpacing = Math.max(
+    -10,
+    Math.min(50, letterSpacingParam ?? sub.letter_spacing ?? 0),
+  );
   return {
     fontFamily: sub.font_family || DEFAULT_SUBTITLE_STYLE.fontFamily,
     fontSize: Math.max(12, Math.round(fontSizeParam ?? sub.font_size)),
+    fontWeight: resolvedWeight,
     colorHex: colorParam ?? sub.color_hex,
     outlineColorHex: sub.outline_color_hex,
     outlineWidth: sub.outline_width,
@@ -353,6 +367,7 @@ function resolveSubtitleStyleFromPreset(preset: CreativePreset): SubtitleStyleDt
     position,
     offsetX: sub.offset_x,
     offsetY: sub.offset_y,
+    letterSpacing: resolvedLetterSpacing,
     animation,
   };
 }

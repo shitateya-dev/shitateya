@@ -384,6 +384,7 @@ describe("未保存破棄防止・自動保存ドラフト復旧・GUI 操作ポ
         style: {
           fontFamily: "Sans",
           fontSize: 44,
+          fontWeight: 700,
           colorHex: "#ffffff",
           outlineColorHex: "#000000",
           outlineWidth: 2,
@@ -392,6 +393,7 @@ describe("未保存破棄防止・自動保存ドラフト復旧・GUI 操作ポ
           position: "bottom",
           offsetX: 0,
           offsetY: 0,
+          letterSpacing: 0,
           animation: "fade",
         },
       },

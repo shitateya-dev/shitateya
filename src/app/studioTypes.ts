@@ -472,6 +472,7 @@ export const DEFAULT_CLIP_TRANSFORM: ClipTransformDto = {
 export const DEFAULT_SUBTITLE_STYLE: SubtitleStyleDto = {
   fontFamily: "Sans",
   fontSize: 42,
+  fontWeight: 700,
   colorHex: "#ffffff",
   outlineColorHex: "#000000",
   outlineWidth: 2,
@@ -480,6 +481,7 @@ export const DEFAULT_SUBTITLE_STYLE: SubtitleStyleDto = {
   position: "bottom",
   offsetX: 0,
   offsetY: 0,
+  letterSpacing: 0,
   animation: "none",
 };
 

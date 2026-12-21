@@ -108,6 +108,7 @@ import {
 } from "./proxyPlaybackEngine";
 import { SafeZoneOverlay, SafeZoneToolbar } from "./SafeZoneOverlay";
 import type { SafeZoneGuideModeId } from "./safeZoneGuides";
+import { computeSubtitleOverlayLayout } from "./subtitleLayoutParity";
 
 interface PreloadedFrameEntry {
   key: string;
@@ -165,15 +166,20 @@ function SubtitleOverlay({
   stageHeight,
   projectId,
   karaokeSnapshot,
+  aspectWidth = 1920,
+  aspectHeight = 1080,
 }: {
   cues: SubtitleCueDto[];
   playheadMs: number;
   stageHeight: number;
   projectId: string | null;
   karaokeSnapshot: KaraokeSubtitleStoreSnapshot;
+  aspectWidth?: number;
+  aspectHeight?: number;
 }) {
   if (cues.length === 0) return null;
-  const scale = Math.max(0.24, stageHeight / 1080);
+  const safeHeight = Math.max(16, stageHeight);
+  const stageWidth = safeHeight * (Math.max(1, aspectWidth) / Math.max(1, aspectHeight));
 
   return (
     <div className="pointer-events-none absolute inset-0 overflow-hidden">
@@ -185,61 +191,51 @@ function SubtitleOverlay({
             : style.position === "center"
               ? "top-1/2 -translate-y-1/2"
               : "bottom-[8%]";
-        const elapsed = Math.max(0, playheadMs - cue.startMs);
-        let animOpacity = 1;
-        let animTranslateY = 0;
-        let animScale = 1;
-        if (style.animation === "fade" && elapsed < 350) {
-          animOpacity = Math.max(0.15, elapsed / 350);
-        } else if (style.animation === "slide_up" && elapsed < 320) {
-          const p = elapsed / 320;
-          animOpacity = Math.max(0.2, p);
-          animTranslateY = Math.round((1 - p) * 14);
-        } else if (style.animation === "pop" && elapsed < 260) {
-          const p = elapsed / 260;
-          animScale = 0.85 + 0.15 * p;
-        }
-
-        const fontSizePx = Math.max(11, Math.round(style.fontSize * scale));
-        const outlinePx = (style.outlineWidth ?? 0) * scale;
+        const layout = computeSubtitleOverlayLayout(cue, stageWidth, safeHeight, playheadMs);
         const bgOpacity = style.backgroundOpacity ?? 0;
-        const offsetX = Math.round((style.offsetX ?? 0) * scale);
-        const offsetY = Math.round((style.offsetY ?? 0) * scale) + animTranslateY;
-        const resolvedFontFamily =
-          style.fontFamily === "Sans"
-            ? '"Noto Sans JP", "Inter", system-ui, sans-serif'
-            : style.fontFamily;
-
         const karaokeConfig = resolveKaraokeCueConfig(karaokeSnapshot, projectId, cue.id);
         const karaokeActive = isKaraokeSubtitleConfigActive(karaokeConfig);
 
-        // Preserve 100% of existing subtitle rendering when karaoke mode is off and no preset override is active
+        // Preserve unified layout/wrapping/weight/letter-spacing rendering when karaoke mode is off and no preset override is active
         if (!karaokeActive) {
           return (
             <div
               key={cue.id}
-              data-testid="monitor-subtitle-cue"
+              data-testid="program-monitor-subtitle-cue"
+              data-cue-id={cue.id}
               data-subtitle-cue-id={cue.id}
-              className={`absolute inset-x-3 flex justify-center ${posClass}`}
+              data-wrapped-lines={String(layout.lines.length)}
+              data-font-weight={String(layout.fontWeight)}
+              data-letter-spacing={String(style.letterSpacing ?? 0)}
+              className={`absolute inset-x-0 flex justify-center ${posClass}`}
               style={{
-                opacity: animOpacity,
-                transform: `translate(${offsetX}px, ${offsetY}px) scale(${animScale})`,
+                opacity: layout.opacity,
+                transform: `translate(${layout.offsetXPx.toFixed(1)}px, ${layout.offsetYPx.toFixed(1)}px)`,
               }}
             >
               <span
-                className="max-w-full whitespace-pre-wrap rounded-[3px] px-2.5 py-1 text-center font-semibold leading-snug"
+                data-testid="monitor-subtitle-cue"
+                className="max-w-[96%] whitespace-pre text-center"
                 style={{
-                  fontFamily: resolvedFontFamily,
-                  fontSize: `${fontSizePx}px`,
+                  fontFamily: layout.fontFamily,
+                  fontSize: `${layout.fontSizePx.toFixed(2)}px`,
+                  fontWeight: layout.fontWeight,
+                  letterSpacing: `${layout.letterSpacingPx.toFixed(2)}px`,
+                  lineHeight: 1.32,
+                  padding: `${layout.padYPx.toFixed(1)}px ${layout.padXPx.toFixed(1)}px`,
+                  borderRadius: `${layout.cornerRadiusPx.toFixed(1)}px`,
                   color: style.colorHex || "#ffffff",
-                  textShadow: buildOutlineTextShadow(style.outlineColorHex || "#000000", outlinePx),
+                  textShadow: buildOutlineTextShadow(
+                    style.outlineColorHex || "#000000",
+                    layout.outlineWidthPx,
+                  ),
                   backgroundColor:
                     bgOpacity > 0.01
                       ? hexToRgba(style.backgroundHex || "#000000", bgOpacity)
                       : "transparent",
                 }}
               >
-                {cue.text}
+                {layout.lines.join("\n")}
               </span>
             </div>
           );
@@ -248,7 +244,7 @@ function SubtitleOverlay({
         const evaluation = evaluateKaraokeCueState(cue, playheadMs, karaokeConfig);
         const baseShadow = buildSubtitleOutlineShadow(
           style.outlineColorHex || "#000000",
-          outlinePx,
+          layout.outlineWidthPx,
           null,
         );
         const activeTextClean = karaokeConfig.activeHighlightColor.replace("#", "").trim();
@@ -265,7 +261,7 @@ function SubtitleOverlay({
             ? "none"
             : buildSubtitleOutlineShadow(
                 style.outlineColorHex || "#000000",
-                outlinePx,
+                layout.outlineWidthPx,
                 karaokeConfig.activeGlowColor,
               );
 
@@ -280,15 +276,15 @@ function SubtitleOverlay({
             data-karaoke-progress={evaluation.cueProgress.toFixed(3)}
             className={`absolute inset-x-3 flex justify-center ${posClass}`}
             style={{
-              opacity: animOpacity,
-              transform: `translate(${offsetX}px, ${offsetY}px) scale(${animScale})`,
+              opacity: layout.opacity,
+              transform: `translate(${layout.offsetXPx.toFixed(1)}px, ${layout.offsetYPx.toFixed(1)}px)`,
             }}
           >
             <div
               className="inline-flex max-w-full flex-col items-center gap-0.5 px-2.5 py-1 text-center leading-snug"
               style={{
-                fontFamily: resolvedFontFamily,
-                fontSize: `${fontSizePx}px`,
+                fontFamily: layout.fontFamily,
+                fontSize: `${layout.fontSizePx.toFixed(2)}px`,
                 fontWeight: karaokeConfig.fontWeight,
                 letterSpacing: `${karaokeConfig.letterSpacingEm}em`,
                 backgroundColor:
@@ -372,7 +368,7 @@ function SubtitleOverlay({
                             marginLeft: item.token.leadingSpace ? "0.28em" : undefined,
                             paddingInline:
                               isActive && karaokeConfig.activePillOpacity > 0.01
-                                ? `${Math.max(2, Math.round(fontSizePx * 0.14))}px`
+                                ? `${Math.max(2, Math.round(layout.fontSizePx * 0.14))}px`
                                 : undefined,
                             color: isActive
                               ? karaokeConfig.activeHighlightColor
@@ -1943,6 +1939,8 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
                 stageHeight={stageHeight}
                 projectId={projectId}
                 karaokeSnapshot={karaokeSnapshot}
+                aspectWidth={activePreset.width}
+                aspectHeight={activePreset.height}
               />
             )}
 

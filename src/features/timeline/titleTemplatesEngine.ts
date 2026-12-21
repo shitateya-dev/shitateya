@@ -897,6 +897,7 @@ export function buildTitleInsertionPayload(
     style: {
       fontFamily: resolvedSettings.fontFamily,
       fontSize: resolvedSettings.fontSizePx,
+      fontWeight: template.category === "kinetic_lyric" ? 800 : 700,
       colorHex: resolvedSettings.textColor,
       outlineColorHex: resolvedSettings.accentColor,
       outlineWidth: template.category === "kinetic_lyric" ? 3 : 1,
@@ -905,6 +906,7 @@ export function buildTitleInsertionPayload(
       position: subtitlePosition,
       offsetX,
       offsetY,
+      letterSpacing: 0,
       animation: mapAnimationToSubtitleDto(resolvedSettings.animationIn),
     },
   };

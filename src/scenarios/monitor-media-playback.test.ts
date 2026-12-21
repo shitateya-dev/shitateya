@@ -827,6 +827,7 @@ describe("DaVinci 級モニター再生・リアルタイム音声ミキシン�
     const cueStyle = {
       fontFamily: "Noto Serif CJK JP",
       fontSize: 48,
+      fontWeight: 700,
       colorHex: "#ffffff",
       outlineColorHex: "#000000",
       outlineWidth: 3,
@@ -835,6 +836,7 @@ describe("DaVinci 級モニター再生・リアルタイム音声ミキシン�
       position: "bottom" as const,
       offsetX: 0,
       offsetY: -0.05,
+      letterSpacing: 0,
       animation: "fade" as const,
     };
     await client.upsertSubtitleCue({

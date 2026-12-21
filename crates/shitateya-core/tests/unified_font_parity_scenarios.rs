@@ -156,6 +156,7 @@ fn render_timeline_preview(
             style: SubtitleStyle {
                 font_family: font_family.to_string(),
                 font_size: FONT_SIZE,
+                font_weight: 400,
                 color_hex: "#ffffff".to_string(),
                 outline_color_hex: "#000000".to_string(),
                 outline_width: 0.0,
@@ -164,6 +165,7 @@ fn render_timeline_preview(
                 position: SubtitlePosition::Center,
                 offset_x: 0.0,
                 offset_y: 0.0,
+                letter_spacing: 0.0,
                 animation: SubtitleAnimation::None,
             },
         },

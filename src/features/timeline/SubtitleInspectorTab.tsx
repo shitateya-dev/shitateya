@@ -1616,6 +1616,32 @@ export function SubtitleInspectorTab({
                   onChange={(fontSize) => updateSelectedStyle({ fontSize })}
                 />
 
+                <PrecisionSlider
+                  label="文字の太さ"
+                  value={selectedCue.style.fontWeight ?? DEFAULT_SUBTITLE_STYLE.fontWeight}
+                  min={100}
+                  max={900}
+                  step={100}
+                  defaultValue={700}
+                  precision={0}
+                  unit=""
+                  onChange={(fontWeight) =>
+                    updateSelectedStyle({ fontWeight: Math.round(fontWeight) })
+                  }
+                />
+
+                <PrecisionSlider
+                  label="字間"
+                  value={selectedCue.style.letterSpacing ?? 0}
+                  min={-10}
+                  max={50}
+                  step={0.5}
+                  defaultValue={0}
+                  precision={1}
+                  unit="px"
+                  onChange={(letterSpacing) => updateSelectedStyle({ letterSpacing })}
+                />
+
                 {/* Colors: Text / Outline / Background */}
                 <div className="grid grid-cols-3 gap-1.5 text-[10px]">
                   <label className="flex flex-col gap-0.5">

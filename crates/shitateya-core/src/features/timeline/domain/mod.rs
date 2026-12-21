@@ -6,6 +6,7 @@ pub mod media_sources;
 pub mod pro_edits;
 pub mod render_plan;
 pub mod smooth_zoom;
+pub mod subtitle_wrap;
 pub mod subtitles;
 pub mod transitions;
 pub mod visibility;
@@ -57,10 +58,16 @@ pub use smooth_zoom::{
     evaluate_keyframes_at_ms_f64, is_smooth_zoom_eligible, resolve_smooth_zoom_transform,
     smooth_zoom_frame_count, SmoothZoomMapping,
 };
+pub use subtitle_wrap::{
+    char_width_factor, estimate_line_width_px, is_line_end_prohibited, is_line_start_prohibited,
+    wrap_subtitle_lines,
+};
 pub use subtitles::{
     build_subtitle_overlay_svg, build_subtitle_overlay_svg_with_font, export_cues_to_srt,
     format_srt_timestamp, import_cues_from_srt, subtitle_scale, SubtitleAnimation, SubtitleCue,
     SubtitleMotion, SubtitleMotionPlan, SubtitlePosition, SubtitleShift, SubtitleStyle,
+    DEFAULT_SUBTITLE_FONT_WEIGHT, MAX_SUBTITLE_FONT_WEIGHT, MAX_SUBTITLE_LETTER_SPACING,
+    MIN_SUBTITLE_FONT_WEIGHT, MIN_SUBTITLE_LETTER_SPACING,
 };
 pub use transitions::{
     angled_wipe_mask_alpha, dip_to_color_channel, ffmpeg_angled_wipe_alpha_expr,

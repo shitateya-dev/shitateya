@@ -24,9 +24,18 @@ pub fn resolve_subtitle_font(
     font_family: &str,
     sample_text: Option<&str>,
 ) -> Result<FontResolution, TimelineError> {
+    resolve_subtitle_font_with_weight(font_family, None, sample_text)
+}
+
+/// Resolves a Timeline subtitle's font family and target numeric weight through [`FontCatalog`].
+pub fn resolve_subtitle_font_with_weight(
+    font_family: &str,
+    font_weight: Option<u16>,
+    sample_text: Option<&str>,
+) -> Result<FontResolution, TimelineError> {
     let catalog = FontCatalog::shared().map_err(|err| map_catalog_error(err, None, font_family))?;
     catalog
-        .resolve(font_family, sample_text)
+        .resolve_with_weight(font_family, font_weight, sample_text)
         .map_err(|err| map_catalog_error(err, None, font_family))
 }
 
@@ -100,7 +109,11 @@ pub fn render_subtitle_cue_rgba(
     let catalog = FontCatalog::shared()
         .map_err(|err| map_catalog_error(err, Some(&cue.id), &cue.style.font_family))?;
     let resolution = catalog
-        .resolve(&cue.style.font_family, Some(&cue.text))
+        .resolve_with_weight(
+            &cue.style.font_family,
+            Some(cue.style.font_weight),
+            Some(&cue.text),
+        )
         .map_err(|err| map_catalog_error(err, Some(&cue.id), &cue.style.font_family))?;
 
     let svg = build_subtitle_overlay_svg_with_font(

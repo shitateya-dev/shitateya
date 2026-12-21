@@ -281,6 +281,7 @@ pub enum SubtitleAnimationDto {
 pub struct SubtitleStyleDto {
     pub font_family: String,
     pub font_size: u32,
+    pub font_weight: u16,
     pub color_hex: String,
     pub outline_color_hex: String,
     pub outline_width: f64,
@@ -289,6 +290,7 @@ pub struct SubtitleStyleDto {
     pub position: SubtitlePositionDto,
     pub offset_x: f64,
     pub offset_y: f64,
+    pub letter_spacing: f64,
     pub animation: SubtitleAnimationDto,
 }
 

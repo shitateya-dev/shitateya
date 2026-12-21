@@ -60,9 +60,10 @@ use crate::features::render::domain::{
     VectorContentSpec, VectorLayerSpec,
 };
 use crate::features::timeline::adapters::{
-    resolve_subtitle_font as resolve_subtitle_font_adapter, BeatDetectionAdapter,
-    FfmpegAudioClipDecoder, FfprobeFrameRateProbe, InMemoryTimelineRepository,
-    RealTimelineFrameRenderer, WalkingSkeletonVideoExporter,
+    resolve_subtitle_font as resolve_subtitle_font_adapter,
+    resolve_subtitle_font_with_weight as resolve_subtitle_font_with_weight_adapter,
+    BeatDetectionAdapter, FfmpegAudioClipDecoder, FfprobeFrameRateProbe,
+    InMemoryTimelineRepository, RealTimelineFrameRenderer, WalkingSkeletonVideoExporter,
 };
 use crate::features::timeline::application::flows::{
     BatchClipDraft, TimelineFlows, TrackStatePatch,
@@ -960,6 +961,20 @@ impl ShitateyaApp {
         sample_text: Option<&str>,
     ) -> Result<FontResolution, CoreError> {
         Ok(resolve_subtitle_font_adapter(font_family, sample_text)?)
+    }
+
+    /// Resolves a Timeline subtitle font and target numeric weight through the unified font catalog.
+    pub fn resolve_subtitle_font_with_weight(
+        &self,
+        font_family: &str,
+        font_weight: Option<u16>,
+        sample_text: Option<&str>,
+    ) -> Result<FontResolution, CoreError> {
+        Ok(resolve_subtitle_font_with_weight_adapter(
+            font_family,
+            font_weight,
+            sample_text,
+        )?)
     }
 
     pub fn get_timeline(&self, project_id: &str) -> Result<TimelineSequence, CoreError> {

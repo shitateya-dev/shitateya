@@ -325,6 +325,7 @@ describe("Issue #129: プロ向け字幕制作ワークフロー（SRT/VTT/ASS �
     const unifiedStyle: SubtitleStyleDto = {
       fontFamily: "Noto Serif JP",
       fontSize: 54,
+      fontWeight: 700,
       colorHex: "#fff5cc",
       outlineColorHex: "#1b2430",
       outlineWidth: 4.5,
@@ -333,6 +334,7 @@ describe("Issue #129: プロ向け字幕制作ワークフロー（SRT/VTT/ASS �
       position: "bottom",
       offsetX: 0,
       offsetY: -12,
+      letterSpacing: 0,
       animation: "fade",
     };
 

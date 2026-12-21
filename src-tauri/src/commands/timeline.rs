@@ -1022,6 +1022,7 @@ fn from_subtitle_cue_dto(dto: SubtitleCueDto) -> SubtitleCue {
         style: SubtitleStyle {
             font_family: dto.style.font_family,
             font_size: dto.style.font_size,
+            font_weight: dto.style.font_weight,
             color_hex: dto.style.color_hex,
             outline_color_hex: dto.style.outline_color_hex,
             outline_width: dto.style.outline_width,
@@ -1034,6 +1035,7 @@ fn from_subtitle_cue_dto(dto: SubtitleCueDto) -> SubtitleCue {
             },
             offset_x: dto.style.offset_x,
             offset_y: dto.style.offset_y,
+            letter_spacing: dto.style.letter_spacing,
             animation: match dto.style.animation {
                 SubtitleAnimationDto::None => SubtitleAnimation::None,
                 SubtitleAnimationDto::Fade => SubtitleAnimation::Fade,
@@ -1053,6 +1055,7 @@ fn to_subtitle_cue_dto(cue: SubtitleCue) -> SubtitleCueDto {
         style: SubtitleStyleDto {
             font_family: cue.style.font_family,
             font_size: cue.style.font_size,
+            font_weight: cue.style.font_weight,
             color_hex: cue.style.color_hex,
             outline_color_hex: cue.style.outline_color_hex,
             outline_width: cue.style.outline_width,
@@ -1065,6 +1068,7 @@ fn to_subtitle_cue_dto(cue: SubtitleCue) -> SubtitleCueDto {
             },
             offset_x: cue.style.offset_x,
             offset_y: cue.style.offset_y,
+            letter_spacing: cue.style.letter_spacing,
             animation: match cue.style.animation {
                 SubtitleAnimation::None => SubtitleAnimationDto::None,
                 SubtitleAnimation::Fade => SubtitleAnimationDto::Fade,
