@@ -14,9 +14,18 @@ import {
   Scissors,
   SlidersVertical,
   Trash2,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
-import { type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type PointerEvent,
+  type MouseEvent as ReactMouseEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { formatTrackDisplayName } from "../../app/studioTypes";
 import {
   computeDuckingGainAtMs,
@@ -214,6 +223,14 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
   const [dragState, setDragState] = useState<ClipDragInteraction | null>(null);
   const [rulerSnapGuideMs, setRulerSnapGuideMs] = useState<number | null>(null);
   const [mixerOpen, setMixerOpen] = useState(initialMixerOpen);
+  const [clipContextMenu, setClipContextMenu] = useState<{
+    trackId: string;
+    clipId: string;
+    clipName: string;
+    muted: boolean;
+    x: number;
+    y: number;
+  } | null>(null);
   const mixerState = useAudioMixerState();
   const proEdits = useProEditsState();
   const editingSession = useTimelineEditingSession();
@@ -303,6 +320,47 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
     await studio.removeSelectedTimelineClip();
     timelineEditingStoreActions.clearClipSelection();
   };
+
+  const handleToggleClipMute = (
+    track: TimelineTrackDto_Serialize,
+    clip: TimelineClipDto_Serialize,
+  ) => {
+    void studio.setClipMuted?.(track.id, clip.id, !clip.muted);
+  };
+
+  const handleClipContextMenu = (
+    e: ReactMouseEvent<HTMLButtonElement>,
+    track: TimelineTrackDto_Serialize,
+    clip: TimelineClipDto_Serialize,
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    studio.selectClip(track.id, clip.id);
+    setClipContextMenu({
+      trackId: track.id,
+      clipId: clip.id,
+      clipName: clip.name,
+      muted: Boolean(clip.muted),
+      x: e.clientX,
+      y: e.clientY,
+    });
+  };
+
+  useEffect(() => {
+    if (!clipContextMenu) return;
+    const dismiss = () => setClipContextMenu(null);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setClipContextMenu(null);
+      }
+    };
+    window.addEventListener("pointerdown", dismiss);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", dismiss);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [clipContextMenu]);
 
   const shortcutHandlersRef = useRef({
     playheadMs: studio.playheadMs,
@@ -1731,15 +1789,18 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
                               key={`${clip.id}-jl-bar`}
                               data-testid={`jl-cut-bar-${clip.id}`}
                               title={
-                                splitEdit.detached
+                                (splitEdit.detached
                                   ? `音声独立配置: ${formatRulerLabel(audioWin.startMs)} – ${formatRulerLabel(audioWin.endMs)}`
-                                  : `J/L カット: 先行 ${splitEdit.audioLeadInMs}ms / 残響 ${splitEdit.audioTrailOutMs}ms`
+                                  : `J/L カット: 先行 ${splitEdit.audioLeadInMs}ms / 残響 ${splitEdit.audioTrailOutMs}ms`) +
+                                (clip.muted ? "（クリップ消音により無音）" : "")
                               }
                               style={{
                                 left: `${msToPx(audioWin.startMs)}px`,
                                 width: `${Math.max(16, msToPx(audioWin.durationMs))}px`,
                               }}
-                              className="pointer-events-none absolute bottom-[1px] z-[15] flex h-[7px] items-center justify-between rounded-[1px] border border-[#4db6ac]/80 bg-[#1e4b47]/90 px-1 text-[7px] font-semibold text-[#9be7df] tabular-nums"
+                              className={`pointer-events-none absolute bottom-[1px] z-[15] flex h-[7px] items-center justify-between rounded-[1px] border border-[#4db6ac]/80 bg-[#1e4b47]/90 px-1 text-[7px] font-semibold text-[#9be7df] tabular-nums ${
+                                clip.muted ? "opacity-45 line-through" : ""
+                              }`}
                             >
                               <span>
                                 {splitEdit.detached
@@ -1864,10 +1925,13 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
                               )
                             : 0;
 
+                        const isClipMuted = Boolean(clip.muted);
+
                         return (
                           <div
                             key={clip.id}
                             data-clip-id={clip.id}
+                            data-clip-muted={isClipMuted ? "true" : "false"}
                             data-multi-selected={
                               effectiveSelectedClips.length > 1 && isMultiSelected
                                 ? "true"
@@ -1877,7 +1941,11 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
                               left: `${leftPx}px`,
                               width: `${widthPx}px`,
                               backgroundColor: palette.bg,
-                              borderColor: isSelected ? palette.selected : "var(--border-default)",
+                              borderColor: isSelected
+                                ? palette.selected
+                                : isClipMuted
+                                  ? "rgba(248, 113, 113, 0.72)"
+                                  : "var(--border-default)",
                             }}
                             className={`group absolute bottom-[3px] top-[3px] overflow-hidden rounded-[2px] border text-left select-none ${
                               isDraggingThis
@@ -1890,10 +1958,11 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
                             {/* Main Clip Body Interactive Button */}
                             <button
                               type="button"
-                              aria-label={`${clip.name} (${formatRulerLabel(displayStartMs)})`}
+                              aria-label={`${clip.name} (${formatRulerLabel(displayStartMs)})${isClipMuted ? " · 音声消音中" : ""}`}
                               onPointerDown={(e) => handleClipBodyPointerDown(e, track, clip)}
                               onPointerMove={handleClipPointerMove}
                               onPointerUp={handleClipPointerUp}
+                              onContextMenu={(e) => handleClipContextMenu(e, track, clip)}
                               className={`absolute inset-0 block h-full w-full border-0 bg-transparent p-0 text-left ${
                                 studio.timelineTool === "blade"
                                   ? "cursor-crosshair"
@@ -1944,12 +2013,55 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
                               />
                             )}
 
-                            {/* Clip Label + Pro Badges (Transition / Speed Ramp / J-L / FX) */}
-                            <div className="pointer-events-none relative z-10 flex items-center justify-between gap-1 px-2 pt-0.5">
+                            {/* Clip Label + Audio Mute Badge + Pro Badges (Transition / Speed Ramp / J-L / FX) */}
+                            <div
+                              className={`pointer-events-none relative z-20 flex items-center justify-between gap-1 pt-0.5 ${
+                                isAudio ? "px-3.5" : "px-2"
+                              }`}
+                            >
                               <span className="truncate text-[10px] font-medium text-[var(--text-primary)]">
                                 {clip.name}
                               </span>
                               <div className="flex shrink-0 items-center gap-0.5">
+                                <button
+                                  type="button"
+                                  data-testid={
+                                    isClipMuted
+                                      ? `clip-mute-badge-${clip.id}`
+                                      : `clip-mute-toggle-${clip.id}`
+                                  }
+                                  data-clip-mute-toggle={clip.id}
+                                  aria-pressed={isClipMuted}
+                                  aria-label={
+                                    isClipMuted
+                                      ? `${clip.name} の音声ミュートを解除`
+                                      : `${clip.name} の音声を消音`
+                                  }
+                                  title={
+                                    isClipMuted
+                                      ? "音声のみ消音中（映像は維持）· クリックで消音を解除"
+                                      : "クリックでクリップの音声のみを消音（映像は維持）"
+                                  }
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleToggleClipMute(track, clip);
+                                  }}
+                                  className={`pointer-events-auto relative z-30 flex h-[14px] items-center gap-0.5 rounded-[2px] px-1 text-[8px] font-semibold transition-opacity ${
+                                    isClipMuted
+                                      ? "border border-[#f87171]/85 bg-[#7f1d1d]/95 text-[#fee2e2] opacity-100 hover:bg-[#991b1b]"
+                                      : "border border-white/15 bg-[#141518]/75 text-[var(--text-secondary)] opacity-0 hover:border-white/40 hover:text-white group-hover:opacity-100 focus-visible:opacity-100"
+                                  }`}
+                                >
+                                  {isClipMuted ? (
+                                    <>
+                                      <VolumeX className="h-2.5 w-2.5 shrink-0" />
+                                      <span>消音</span>
+                                    </>
+                                  ) : (
+                                    <Volume2 className="h-2.5 w-2.5 shrink-0" />
+                                  )}
+                                </button>
                                 {styledTransition && (
                                   <span
                                     data-testid={`clip-transition-badge-${clip.id}`}
@@ -2029,10 +2141,13 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
                                 <svg
                                   data-testid={`audio-waveform-svg-${clip.id}`}
                                   data-waveform-points={waveformSvg.pointCount}
+                                  data-waveform-muted={isClipMuted ? "true" : "false"}
                                   viewBox="0 0 256 32"
                                   preserveAspectRatio="none"
                                   aria-hidden="true"
-                                  className="pointer-events-none absolute inset-x-0.5 bottom-0.5 top-3.5 h-[calc(100%-16px)] w-[calc(100%-4px)]"
+                                  className={`pointer-events-none absolute inset-x-0.5 bottom-0.5 top-3.5 h-[calc(100%-16px)] w-[calc(100%-4px)] transition-opacity ${
+                                    isClipMuted ? "opacity-30 saturate-0" : ""
+                                  }`}
                                 >
                                   <line
                                     x1="0"
@@ -2056,9 +2171,10 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
                                     data-testid={`audio-waveform-path-${clip.id}`}
                                     d={waveformSvg.mirrorPath}
                                     fill={palette.bar}
-                                    fillOpacity="0.68"
+                                    fillOpacity={isClipMuted ? "0.24" : "0.68"}
                                     stroke={palette.bar}
                                     strokeWidth="0.6"
+                                    strokeDasharray={isClipMuted ? "2 2" : undefined}
                                   />
                                   {waveformSvg.fadeInWidthPx > 0 && (
                                     <>
@@ -2250,6 +2366,60 @@ export function MultiTrackTimeline({ studio, initialMixerOpen = false }: MultiTr
 
         {mixerOpen && <AudioMixerPanel studio={studio} compact={studio.density === "compact"} />}
       </div>
+
+      {/* Clip Context Menu (Quick Audio Mute / Delete) */}
+      {clipContextMenu && (
+        <div
+          role="menu"
+          data-testid="timeline-clip-context-menu"
+          aria-label={`${clipContextMenu.clipName} のクリップ操作`}
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{ left: `${clipContextMenu.x}px`, top: `${clipContextMenu.y}px` }}
+          className="fixed z-50 min-w-[216px] rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] py-1 text-[11px] shadow-xl"
+        >
+          <div className="truncate border-b border-[var(--border-subtle)] px-2.5 py-1 text-[10px] font-medium text-[var(--text-muted)]">
+            {clipContextMenu.clipName}
+          </div>
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="clip-context-mute-toggle"
+            onClick={() => {
+              void studio.setClipMuted?.(
+                clipContextMenu.trackId,
+                clipContextMenu.clipId,
+                !clipContextMenu.muted,
+              );
+              setClipContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            {clipContextMenu.muted ? (
+              <>
+                <Volume2 className="h-3.5 w-3.5 text-[#34d399]" />
+                <span>クリップの消音を解除</span>
+              </>
+            ) : (
+              <>
+                <VolumeX className="h-3.5 w-3.5 text-[#f87171]" />
+                <span>クリップの音を消す（映像は維持）</span>
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              void studio.removeTimelineClip(clipContextMenu.trackId, clipContextMenu.clipId);
+              setClipContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[#fca5a5] hover:bg-[var(--bg-hover)]"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>クリップを削除</span>
+          </button>
+        </div>
+      )}
     </section>
   );
 }
