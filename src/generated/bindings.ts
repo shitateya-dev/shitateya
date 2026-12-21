@@ -78,6 +78,18 @@ export const commands = {
 	exportSubtitlesSrt: (input: ExportSubtitlesSrtInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("export_subtitles_srt", { input }, options),
 	renderTimelineFrame: (input: RenderTimelineFrameInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineFrameMetaDto>("render_timeline_frame", { input }, options),
 	exportVideo: (input: ExportVideoInput, options?: InvokeOptions) => __TAURI_INVOKE<ExportVideoResultDto>("export_video", { input }, options),
+	upsertAdjustmentClip: (input: UpsertAdjustmentClipInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("upsert_adjustment_clip", { input }, options),
+	removeAdjustmentClip: (input: RemoveAdjustmentClipInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_adjustment_clip", { input }, options),
+	setAudioSplitEdit: (input: SetAudioSplitEditInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_audio_split_edit", { input }, options),
+	removeAudioSplitEdit: (input: RemoveAudioSplitEditInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_audio_split_edit", { input }, options),
+	setClipSpeedRamp: (input: SetClipSpeedRampInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_speed_ramp", { input }, options),
+	removeClipSpeedRamp: (input: RemoveClipSpeedRampInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_clip_speed_ramp", { input }, options),
+	setStyledTransition: (input: SetStyledTransitionInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_styled_transition", { input }, options),
+	removeStyledTransition: (input: RemoveStyledTransitionInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_styled_transition", { input }, options),
+	addTimelineMarker: (input: AddTimelineMarkerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("add_timeline_marker", { input }, options),
+	removeTimelineMarker: (input: RemoveTimelineMarkerInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_timeline_marker", { input }, options),
+	snapToNearestMarker: (input: SnapToNearestMarkerInput, options?: InvokeOptions) => __TAURI_INVOKE<SnapToNearestMarkerResultDto_Serialize>("snap_to_nearest_marker", { input }, options),
+	detectAudioBeatsToMarkers: (input: DetectAudioBeatsInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<DetectAudioBeatsResultDto_Serialize>("detect_audio_beats_to_markers", { input }, options),
 };
 
 /* Types */
@@ -180,11 +192,61 @@ export type AddTextLayerInput_Serialize = {
 	spec: TextLayerSpecDto_Serialize,
 };
 
+export type AddTimelineMarkerInput = AddTimelineMarkerInput_Serialize | AddTimelineMarkerInput_Deserialize;
+
+export type AddTimelineMarkerInput_Deserialize = {
+	projectId: string,
+	marker: TimelineMarkerDto_Deserialize,
+};
+
+export type AddTimelineMarkerInput_Serialize = {
+	projectId: string,
+	marker: TimelineMarkerDto_Serialize,
+};
+
 export type AddTrackInput = {
 	projectId: string,
 	id: string,
 	name: string,
 	kind: TrackKindDto,
+};
+
+export type AdjustmentClipDto = AdjustmentClipDto_Serialize | AdjustmentClipDto_Deserialize;
+
+export type AdjustmentClipDto_Deserialize = {
+	id: string,
+	name: string,
+	startMs: number,
+	durationMs: number,
+	enabled?: boolean | null,
+	colorAdjustment?: ClipColorAdjustmentDto | null,
+	zoom?: number | null,
+	gaussianBlurSigma?: number | null,
+	lightLeakIntensity?: number | null,
+	lightLeakColorHex?: string | null,
+	rgbGlitchPx?: number | null,
+	vignetteIntensity?: number | null,
+	flashIntensity?: number | null,
+	flashColorHex?: string | null,
+	transitionStyle?: TransitionStyleDto | null,
+};
+
+export type AdjustmentClipDto_Serialize = {
+	id: string,
+	name: string,
+	startMs: number,
+	durationMs: number,
+	enabled?: boolean | null,
+	colorAdjustment?: ClipColorAdjustmentDto | null,
+	zoom?: number | null,
+	gaussianBlurSigma?: number | null,
+	lightLeakIntensity?: number | null,
+	lightLeakColorHex?: string | null,
+	rgbGlitchPx?: number | null,
+	vignetteIntensity?: number | null,
+	flashIntensity?: number | null,
+	flashColorHex?: string | null,
+	transitionStyle?: TransitionStyleDto | null,
 };
 
 export type AgentBridgeStatusDto = AgentBridgeStatusDto_Serialize | AgentBridgeStatusDto_Deserialize;
@@ -284,6 +346,36 @@ export type ApplyCropInput_Serialize = {
 };
 
 export type AudioMixPresetDto = "full_mix" | "music_only" | "voice_only";
+
+export type AudioSplitEditDto = AudioSplitEditDto_Serialize | AudioSplitEditDto_Deserialize;
+
+export type AudioSplitEditDto_Deserialize = {
+	clipId: string,
+	audioLeadInMs?: number | null,
+	audioTrailOutMs?: number | null,
+	detached?: boolean | null,
+	detachedStartMs?: number | null,
+	detachedDurationMs?: number | null,
+	audioSourcePath?: string | null,
+	audioGainDb?: number | null,
+	fadeInMs?: number | null,
+	fadeOutMs?: number | null,
+	muted?: boolean | null,
+};
+
+export type AudioSplitEditDto_Serialize = {
+	clipId: string,
+	audioLeadInMs?: number | null,
+	audioTrailOutMs?: number | null,
+	detached?: boolean | null,
+	detachedStartMs?: number | null,
+	detachedDurationMs?: number | null,
+	audioSourcePath?: string | null,
+	audioGainDb?: number | null,
+	fadeInMs?: number | null,
+	fadeOutMs?: number | null,
+	muted?: boolean | null,
+};
 
 export type BlendModeDto = "normal" | "multiply" | "screen" | "overlay" | "darken" | "lighten";
 
@@ -468,6 +560,61 @@ export type CustomMacroInputDto_Serialize = {
 
 export type DeletePresetInput = {
 	id: string,
+};
+
+export type DetectAudioBeatsInput = DetectAudioBeatsInput_Serialize | DetectAudioBeatsInput_Deserialize;
+
+export type DetectAudioBeatsInput_Deserialize = {
+	projectId: string,
+	timelineOffsetMs?: number | null,
+	sourceInMs?: number | null,
+	maxDurationMs?: number | null,
+	minBeatIntervalMs?: number | null,
+	sensitivity?: number | null,
+	markerColorHex?: string | null,
+	replaceExistingBeats?: boolean | null,
+} & ({
+	sourcePath: string,
+	audioPath?: never,
+	audio_path?: never,
+} | {
+	audioPath: string,
+	sourcePath?: never,
+	audio_path?: never,
+} | {
+	audio_path: string,
+	sourcePath?: never,
+	audioPath?: never,
+});
+
+export type DetectAudioBeatsInput_Serialize = {
+	projectId: string,
+	sourcePath: string,
+	timelineOffsetMs?: number | null,
+	sourceInMs?: number | null,
+	maxDurationMs?: number | null,
+	minBeatIntervalMs?: number | null,
+	sensitivity?: number | null,
+	markerColorHex?: string | null,
+	replaceExistingBeats?: boolean | null,
+};
+
+export type DetectAudioBeatsResultDto = DetectAudioBeatsResultDto_Serialize | DetectAudioBeatsResultDto_Deserialize;
+
+export type DetectAudioBeatsResultDto_Deserialize = {
+	sourcePath: string,
+	estimatedBpm: number | null,
+	beatTimesMs: number[],
+	analyzedDurationMs: number,
+	timeline: TimelineSnapshotDto_Deserialize,
+};
+
+export type DetectAudioBeatsResultDto_Serialize = {
+	sourcePath: string,
+	estimatedBpm: number | null,
+	beatTimesMs: number[],
+	analyzedDurationMs: number,
+	timeline: TimelineSnapshotDto_Serialize,
 };
 
 export type DuckingRuleDto = {
@@ -932,6 +1079,16 @@ export type ProjectToneCurveDto = {
 	blue: CurveControlPointDto[],
 };
 
+export type RemoveAdjustmentClipInput = {
+	projectId: string,
+	adjustmentId: string,
+};
+
+export type RemoveAudioSplitEditInput = {
+	projectId: string,
+	clipId: string,
+};
+
 export type RemoveClipEffectInput = {
 	projectId: string,
 	trackId: string,
@@ -944,6 +1101,11 @@ export type RemoveClipKeyframeInput = {
 	trackId: string,
 	clipId: string,
 	keyframeId: string,
+};
+
+export type RemoveClipSpeedRampInput = {
+	projectId: string,
+	clipId: string,
 };
 
 export type RemoveLayerEffectInput = {
@@ -962,6 +1124,11 @@ export type RemoveMediaAssetInput = {
 	assetId: string,
 };
 
+export type RemoveStyledTransitionInput = {
+	projectId: string,
+	clipId: string,
+};
+
 export type RemoveSubtitleCueInput = {
 	projectId: string,
 	trackId: string,
@@ -972,6 +1139,11 @@ export type RemoveTimelineClipInput = {
 	projectId: string,
 	trackId: string,
 	clipId: string,
+};
+
+export type RemoveTimelineMarkerInput = {
+	projectId: string,
+	markerId: string,
 };
 
 export type RenameLayerInput = {
@@ -1057,12 +1229,29 @@ export type SetAudioMixPresetInput = {
 	preset: AudioMixPresetDto,
 };
 
+export type SetAudioSplitEditInput = SetAudioSplitEditInput_Serialize | SetAudioSplitEditInput_Deserialize;
+
+export type SetAudioSplitEditInput_Deserialize = {
+	projectId: string,
+	edit: AudioSplitEditDto_Deserialize,
+};
+
+export type SetAudioSplitEditInput_Serialize = {
+	projectId: string,
+	edit: AudioSplitEditDto_Serialize,
+};
+
 export type SetClipAudioMixInput = {
 	projectId: string,
 	clipId: string,
 	audioGainDb: number | null,
 	fadeInMs: number,
 	fadeOutMs: number,
+};
+
+export type SetClipSpeedRampInput = {
+	projectId: string,
+	ramp: SpeedRampSpecDto,
 };
 
 export type SetColorWheelsInput = {
@@ -1085,6 +1274,18 @@ export type SetLayerTransformInput = {
 export type SetSelectionInput = {
 	projectId: string,
 	selection: CanvasSelectionDto,
+};
+
+export type SetStyledTransitionInput = SetStyledTransitionInput_Serialize | SetStyledTransitionInput_Deserialize;
+
+export type SetStyledTransitionInput_Deserialize = {
+	projectId: string,
+	transition: StyledTransitionSpecDto_Deserialize,
+};
+
+export type SetStyledTransitionInput_Serialize = {
+	projectId: string,
+	transition: StyledTransitionSpecDto_Serialize,
 };
 
 export type SetToneCurveInput = {
@@ -1160,6 +1361,33 @@ export type ShapeLayerSpecDto_Serialize = {
 	cornerRadius: number | null,
 };
 
+export type SnapToNearestMarkerInput = {
+	projectId: string,
+	timeMs: number,
+	toleranceMs: number,
+};
+
+export type SnapToNearestMarkerResultDto = SnapToNearestMarkerResultDto_Serialize | SnapToNearestMarkerResultDto_Deserialize;
+
+export type SnapToNearestMarkerResultDto_Deserialize = {
+	snappedTimeMs?: number | null,
+};
+
+export type SnapToNearestMarkerResultDto_Serialize = {
+	snappedTimeMs: number | null,
+};
+
+export type SpeedRampSegmentDto = {
+	startMs: number,
+	endMs: number,
+	speed: number | null,
+};
+
+export type SpeedRampSpecDto = {
+	clipId: string,
+	segments: SpeedRampSegmentDto[],
+};
+
 export type SplitTimelineClipInput = SplitTimelineClipInput_Serialize | SplitTimelineClipInput_Deserialize;
 
 export type SplitTimelineClipInput_Deserialize = {
@@ -1188,6 +1416,26 @@ export type SplitTimelineClipResultDto_Deserialize = {
 export type SplitTimelineClipResultDto_Serialize = {
 	timeline: TimelineSnapshotDto_Serialize,
 	rightClipId: string,
+};
+
+export type StyledTransitionSpecDto = StyledTransitionSpecDto_Serialize | StyledTransitionSpecDto_Deserialize;
+
+export type StyledTransitionSpecDto_Deserialize = {
+	clipId: string,
+	style: TransitionStyleDto,
+	durationMs: number,
+	intensity?: number | null,
+	colorHex?: string | null,
+	angleDeg?: number | null,
+};
+
+export type StyledTransitionSpecDto_Serialize = {
+	clipId: string,
+	style: TransitionStyleDto,
+	durationMs: number,
+	intensity?: number | null,
+	colorHex?: string | null,
+	angleDeg?: number | null,
 };
 
 export type SubtitleAnimationDto = "none" | "fade" | "slide_up" | "pop";
@@ -1294,6 +1542,26 @@ export type TimelineFrameMetaDto = {
 	activeClipIds: string[],
 };
 
+export type TimelineMarkerDto = TimelineMarkerDto_Serialize | TimelineMarkerDto_Deserialize;
+
+export type TimelineMarkerDto_Deserialize = {
+	id: string,
+	timeMs: number,
+	label: string,
+	colorHex: string,
+	kind?: TimelineMarkerKindDto | null,
+};
+
+export type TimelineMarkerDto_Serialize = {
+	id: string,
+	timeMs: number,
+	label: string,
+	colorHex: string,
+	kind?: TimelineMarkerKindDto | null,
+};
+
+export type TimelineMarkerKindDto = "manual" | "beat" | "section";
+
 export type TimelineSnapshotDto = TimelineSnapshotDto_Serialize | TimelineSnapshotDto_Deserialize;
 
 export type TimelineSnapshotDto_Deserialize = {
@@ -1306,6 +1574,11 @@ export type TimelineSnapshotDto_Deserialize = {
 	audibleTrackIds: string[],
 	tracks: TimelineTrackDto_Deserialize[],
 	duckingRules: DuckingRuleDto[],
+	adjustmentClips?: AdjustmentClipDto_Deserialize[] | null,
+	audioSplitEdits?: AudioSplitEditDto_Deserialize[] | null,
+	speedRamps?: SpeedRampSpecDto[] | null,
+	styledTransitions?: StyledTransitionSpecDto_Deserialize[] | null,
+	markers?: TimelineMarkerDto_Deserialize[] | null,
 	revision: number,
 };
 
@@ -1319,6 +1592,11 @@ export type TimelineSnapshotDto_Serialize = {
 	audibleTrackIds: string[],
 	tracks: TimelineTrackDto_Serialize[],
 	duckingRules: DuckingRuleDto[],
+	adjustmentClips?: AdjustmentClipDto_Serialize[],
+	audioSplitEdits?: AudioSplitEditDto_Serialize[],
+	speedRamps?: SpeedRampSpecDto[],
+	styledTransitions?: StyledTransitionSpecDto_Serialize[],
+	markers?: TimelineMarkerDto_Serialize[],
 	revision: number,
 };
 
@@ -1360,6 +1638,8 @@ export type TransitionSpecDto = {
 	kind: TransitionKindDto,
 	durationMs: number,
 };
+
+export type TransitionStyleDto = "cross_dissolve" | "dip_black" | "white_flash" | "whip_zoom_in" | "whip_zoom_out" | "spin" | "blur_dissolve" | "light_leak" | "glitch_rgb" | "film_burn" | "angled_wipe";
 
 export type TrimTimelineClipInput = TrimTimelineClipInput_Serialize | TrimTimelineClipInput_Deserialize;
 
@@ -1429,6 +1709,18 @@ export type UpdateLayerInput_Serialize = {
 	blendMode: BlendModeDto | null,
 	adjustment: ColorAdjustmentDto | null,
 	locked: boolean | null,
+};
+
+export type UpsertAdjustmentClipInput = UpsertAdjustmentClipInput_Serialize | UpsertAdjustmentClipInput_Deserialize;
+
+export type UpsertAdjustmentClipInput_Deserialize = {
+	projectId: string,
+	adjustment: AdjustmentClipDto_Deserialize,
+};
+
+export type UpsertAdjustmentClipInput_Serialize = {
+	projectId: string,
+	adjustment: AdjustmentClipDto_Serialize,
 };
 
 export type UpsertClipKeyframeInput = {

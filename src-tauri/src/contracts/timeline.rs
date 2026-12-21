@@ -45,6 +45,152 @@ pub struct TransitionSpecDto {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
+pub enum TransitionStyleDto {
+    CrossDissolve,
+    DipBlack,
+    WhiteFlash,
+    WhipZoomIn,
+    WhipZoomOut,
+    Spin,
+    BlurDissolve,
+    LightLeak,
+    GlitchRgb,
+    FilmBurn,
+    AngledWipe,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StyledTransitionSpecDto {
+    pub clip_id: String,
+    pub style: TransitionStyleDto,
+    pub duration_ms: u32,
+    #[serde(default)]
+    #[specta(optional)]
+    pub intensity: Option<f64>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub color_hex: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub angle_deg: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AdjustmentClipDto {
+    pub id: String,
+    pub name: String,
+    pub start_ms: u32,
+    pub duration_ms: u32,
+    #[serde(default)]
+    #[specta(optional)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub color_adjustment: Option<ClipColorAdjustmentDto>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub zoom: Option<f64>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub gaussian_blur_sigma: Option<f64>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub light_leak_intensity: Option<f64>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub light_leak_color_hex: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub rgb_glitch_px: Option<f64>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub vignette_intensity: Option<f64>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub flash_intensity: Option<f64>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub flash_color_hex: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub transition_style: Option<TransitionStyleDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioSplitEditDto {
+    pub clip_id: String,
+    #[serde(default)]
+    #[specta(optional)]
+    pub audio_lead_in_ms: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub audio_trail_out_ms: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub detached: Option<bool>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub detached_start_ms: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub detached_duration_ms: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub audio_source_path: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub audio_gain_db: Option<f64>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub fade_in_ms: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub fade_out_ms: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub muted: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeedRampSegmentDto {
+    pub start_ms: u32,
+    pub end_ms: u32,
+    pub speed: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeedRampSpecDto {
+    pub clip_id: String,
+    pub segments: Vec<SpeedRampSegmentDto>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum TimelineMarkerKindDto {
+    Manual,
+    Beat,
+    Section,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineMarkerDto {
+    pub id: String,
+    pub time_ms: u32,
+    pub label: String,
+    pub color_hex: String,
+    #[serde(default)]
+    #[specta(optional)]
+    pub kind: Option<TimelineMarkerKindDto>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
 pub enum KeyframePropertyDto {
     PanX,
     PanY,
@@ -241,6 +387,21 @@ pub struct TimelineSnapshotDto {
     pub audible_track_ids: Vec<String>,
     pub tracks: Vec<TimelineTrackDto>,
     pub ducking_rules: Vec<DuckingRuleDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub adjustment_clips: Option<Vec<AdjustmentClipDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub audio_split_edits: Option<Vec<AudioSplitEditDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub speed_ramps: Option<Vec<SpeedRampSpecDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub styled_transitions: Option<Vec<StyledTransitionSpecDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub markers: Option<Vec<TimelineMarkerDto>>,
     pub revision: u32,
 }
 
@@ -511,4 +672,127 @@ pub struct ExportVideoResultDto {
     pub duration_ms: u32,
     pub audible_track_ids: Vec<String>,
     pub ffmpeg_filter_summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertAdjustmentClipInput {
+    pub project_id: String,
+    pub adjustment: AdjustmentClipDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveAdjustmentClipInput {
+    pub project_id: String,
+    pub adjustment_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetAudioSplitEditInput {
+    pub project_id: String,
+    pub edit: AudioSplitEditDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveAudioSplitEditInput {
+    pub project_id: String,
+    pub clip_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetClipSpeedRampInput {
+    pub project_id: String,
+    pub ramp: SpeedRampSpecDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveClipSpeedRampInput {
+    pub project_id: String,
+    pub clip_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetStyledTransitionInput {
+    pub project_id: String,
+    pub transition: StyledTransitionSpecDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveStyledTransitionInput {
+    pub project_id: String,
+    pub clip_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AddTimelineMarkerInput {
+    pub project_id: String,
+    pub marker: TimelineMarkerDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveTimelineMarkerInput {
+    pub project_id: String,
+    pub marker_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapToNearestMarkerInput {
+    pub project_id: String,
+    pub time_ms: u32,
+    pub tolerance_ms: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapToNearestMarkerResultDto {
+    pub snapped_time_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectAudioBeatsInput {
+    pub project_id: String,
+    #[serde(alias = "audioPath", alias = "audio_path")]
+    pub source_path: String,
+    #[serde(default)]
+    #[specta(optional)]
+    pub timeline_offset_ms: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub source_in_ms: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub max_duration_ms: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub min_beat_interval_ms: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub sensitivity: Option<f64>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub marker_color_hex: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub replace_existing_beats: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectAudioBeatsResultDto {
+    pub source_path: String,
+    pub estimated_bpm: f64,
+    pub beat_times_ms: Vec<u32>,
+    pub analyzed_duration_ms: u32,
+    pub timeline: TimelineSnapshotDto,
 }
