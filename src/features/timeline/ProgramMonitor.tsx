@@ -29,6 +29,16 @@ import type { SubtitleCueDto, TimelineClipDto_Serialize } from "../../generated/
 import { recoveryStoreActions } from "../recovery/recoveryStore";
 import { applyHslQualifierToRgba, type HslQualifierConfig } from "./hslQualifierEngine";
 import {
+  buildSubtitleOutlineShadow,
+  evaluateKaraokeCueState,
+  isKaraokeSubtitleConfigActive,
+} from "./karaokeSubtitleEngine";
+import {
+  type KaraokeSubtitleStoreSnapshot,
+  resolveKaraokeCueConfig,
+  useKaraokeSubtitleStore,
+} from "./karaokeSubtitleStore";
+import {
   type MulticamAssignableAsset,
   MulticamSwitcherPanel,
   resolveMulticamAngleSlotFromKey,
@@ -153,10 +163,14 @@ function SubtitleOverlay({
   cues,
   playheadMs,
   stageHeight,
+  projectId,
+  karaokeSnapshot,
 }: {
   cues: SubtitleCueDto[];
   playheadMs: number;
   stageHeight: number;
+  projectId: string | null;
+  karaokeSnapshot: KaraokeSubtitleStoreSnapshot;
 }) {
   if (cues.length === 0) return null;
   const scale = Math.max(0.24, stageHeight / 1080);
@@ -191,34 +205,197 @@ function SubtitleOverlay({
         const bgOpacity = style.backgroundOpacity ?? 0;
         const offsetX = Math.round((style.offsetX ?? 0) * scale);
         const offsetY = Math.round((style.offsetY ?? 0) * scale) + animTranslateY;
+        const resolvedFontFamily =
+          style.fontFamily === "Sans"
+            ? '"Noto Sans JP", "Inter", system-ui, sans-serif'
+            : style.fontFamily;
+
+        const karaokeConfig = resolveKaraokeCueConfig(karaokeSnapshot, projectId, cue.id);
+        const karaokeActive = isKaraokeSubtitleConfigActive(karaokeConfig);
+
+        // Preserve 100% of existing subtitle rendering when karaoke mode is off and no preset override is active
+        if (!karaokeActive) {
+          return (
+            <div
+              key={cue.id}
+              data-testid="monitor-subtitle-cue"
+              data-subtitle-cue-id={cue.id}
+              className={`absolute inset-x-3 flex justify-center ${posClass}`}
+              style={{
+                opacity: animOpacity,
+                transform: `translate(${offsetX}px, ${offsetY}px) scale(${animScale})`,
+              }}
+            >
+              <span
+                className="max-w-full whitespace-pre-wrap rounded-[3px] px-2.5 py-1 text-center font-semibold leading-snug"
+                style={{
+                  fontFamily: resolvedFontFamily,
+                  fontSize: `${fontSizePx}px`,
+                  color: style.colorHex || "#ffffff",
+                  textShadow: buildOutlineTextShadow(style.outlineColorHex || "#000000", outlinePx),
+                  backgroundColor:
+                    bgOpacity > 0.01
+                      ? hexToRgba(style.backgroundHex || "#000000", bgOpacity)
+                      : "transparent",
+                }}
+              >
+                {cue.text}
+              </span>
+            </div>
+          );
+        }
+
+        const evaluation = evaluateKaraokeCueState(cue, playheadMs, karaokeConfig);
+        const baseShadow = buildSubtitleOutlineShadow(
+          style.outlineColorHex || "#000000",
+          outlinePx,
+          null,
+        );
+        const activeTextClean = karaokeConfig.activeHighlightColor.replace("#", "").trim();
+        const activeIsDarkInk =
+          activeTextClean.length === 6 &&
+          0.2126 * Number.parseInt(activeTextClean.slice(0, 2), 16) +
+            0.7152 * Number.parseInt(activeTextClean.slice(2, 4), 16) +
+            0.0722 * Number.parseInt(activeTextClean.slice(4, 6), 16) <
+            70;
+        const activeShadow =
+          karaokeConfig.karaokeMode !== "sweep" &&
+          karaokeConfig.activePillOpacity > 0.5 &&
+          activeIsDarkInk
+            ? "none"
+            : buildSubtitleOutlineShadow(
+                style.outlineColorHex || "#000000",
+                outlinePx,
+                karaokeConfig.activeGlowColor,
+              );
 
         return (
           <div
             key={cue.id}
+            data-testid="monitor-karaoke-subtitle"
+            data-subtitle-cue-id={cue.id}
+            data-karaoke-mode={karaokeConfig.karaokeMode}
+            data-karaoke-preset={karaokeConfig.presetId ?? "custom"}
+            data-karaoke-active-index={String(evaluation.activeTokenIndex)}
+            data-karaoke-progress={evaluation.cueProgress.toFixed(3)}
             className={`absolute inset-x-3 flex justify-center ${posClass}`}
             style={{
               opacity: animOpacity,
               transform: `translate(${offsetX}px, ${offsetY}px) scale(${animScale})`,
             }}
           >
-            <span
-              className="max-w-full whitespace-pre-wrap rounded-[3px] px-2.5 py-1 text-center font-semibold leading-snug"
+            <div
+              className="inline-flex max-w-full flex-col items-center gap-0.5 px-2.5 py-1 text-center leading-snug"
               style={{
-                fontFamily:
-                  style.fontFamily === "Sans"
-                    ? '"Noto Sans JP", "Inter", system-ui, sans-serif'
-                    : style.fontFamily,
+                fontFamily: resolvedFontFamily,
                 fontSize: `${fontSizePx}px`,
-                color: style.colorHex || "#ffffff",
-                textShadow: buildOutlineTextShadow(style.outlineColorHex || "#000000", outlinePx),
+                fontWeight: karaokeConfig.fontWeight,
+                letterSpacing: `${karaokeConfig.letterSpacingEm}em`,
                 backgroundColor:
                   bgOpacity > 0.01
                     ? hexToRgba(style.backgroundHex || "#000000", bgOpacity)
                     : "transparent",
+                border: karaokeConfig.boxBorderColor
+                  ? `1.5px solid ${karaokeConfig.boxBorderColor}`
+                  : undefined,
+                borderRadius: `${karaokeConfig.boxBorderRadiusPx}px`,
               }}
             >
-              {cue.text}
-            </span>
+              {karaokeConfig.karaokeMode === "off" ? (
+                <span
+                  className="whitespace-pre-wrap"
+                  style={{
+                    color: style.colorHex || "#ffffff",
+                    textShadow: baseShadow,
+                  }}
+                >
+                  {evaluation.displayText}
+                </span>
+              ) : karaokeConfig.karaokeMode === "sweep" ? (
+                evaluation.lines.map((line) => {
+                  const clipRightPct = Math.max(0, Math.min(100, (1 - line.sweepProgress) * 100));
+                  return (
+                    <span
+                      key={line.lineIndex}
+                      data-testid="monitor-karaoke-sweep-line"
+                      data-sweep-progress={line.sweepProgress.toFixed(3)}
+                      className="relative inline-block whitespace-pre"
+                    >
+                      <span
+                        style={{
+                          color: style.colorHex || "#ffffff",
+                          opacity: karaokeConfig.unreachedOpacity,
+                          textShadow: baseShadow,
+                        }}
+                      >
+                        {line.text}
+                      </span>
+                      <span
+                        aria-hidden="true"
+                        data-testid="monitor-karaoke-sweep-fill"
+                        className="pointer-events-none absolute inset-0"
+                        style={{
+                          color: karaokeConfig.activeHighlightColor,
+                          textShadow: activeShadow,
+                          clipPath: `inset(0 ${clipRightPct.toFixed(2)}% 0 0)`,
+                        }}
+                      >
+                        {line.text}
+                      </span>
+                    </span>
+                  );
+                })
+              ) : (
+                evaluation.lines.map((line) => (
+                  <span
+                    key={line.lineIndex}
+                    className="inline-flex flex-wrap items-baseline justify-center"
+                  >
+                    {line.tokens.map((item) => {
+                      const isActive = item.phase === "active";
+                      const isPassed = item.phase === "passed";
+                      const pillBg =
+                        isActive && karaokeConfig.activePillOpacity > 0.01
+                          ? hexToRgba(
+                              karaokeConfig.activePillColor,
+                              karaokeConfig.activePillOpacity,
+                            )
+                          : "transparent";
+                      return (
+                        <span
+                          key={item.token.index}
+                          data-testid="monitor-karaoke-token"
+                          data-karaoke-token-index={String(item.token.index)}
+                          data-karaoke-phase={item.phase}
+                          className="inline-block rounded-[3px] transition-transform duration-75"
+                          style={{
+                            marginLeft: item.token.leadingSpace ? "0.28em" : undefined,
+                            paddingInline:
+                              isActive && karaokeConfig.activePillOpacity > 0.01
+                                ? `${Math.max(2, Math.round(fontSizePx * 0.14))}px`
+                                : undefined,
+                            color: isActive
+                              ? karaokeConfig.activeHighlightColor
+                              : isPassed
+                                ? karaokeConfig.passedColor
+                                : style.colorHex || "#ffffff",
+                            opacity: item.phase === "upcoming" ? karaokeConfig.unreachedOpacity : 1,
+                            backgroundColor: pillBg,
+                            textShadow: isActive ? activeShadow : baseShadow,
+                            transform:
+                              isActive && karaokeConfig.activeScale > 1.001
+                                ? `scale(${karaokeConfig.activeScale.toFixed(2)})`
+                                : undefined,
+                          }}
+                        >
+                          {item.token.text}
+                        </span>
+                      );
+                    })}
+                  </span>
+                ))
+              )}
+            </div>
           </div>
         );
       })}
@@ -398,6 +575,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const safeZoneState = useMonitorSafeZoneState();
   const multicamState = useMulticamStoreState();
   const proEditsState = useProEditsState();
+  const karaokeSnapshot = useKaraokeSubtitleStore();
   const project = studio.project;
   const timeline = studio.timeline;
   const projectId = project?.id ?? null;
@@ -1763,6 +1941,8 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
                 cues={activeSubtitleCues}
                 playheadMs={studio.playheadMs}
                 stageHeight={stageHeight}
+                projectId={projectId}
+                karaokeSnapshot={karaokeSnapshot}
               />
             )}
 
