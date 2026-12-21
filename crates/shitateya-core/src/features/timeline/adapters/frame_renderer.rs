@@ -9,6 +9,7 @@ use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncode
 use image::imageops::{self, FilterType};
 use image::{ColorType, ImageEncoder, ImageFormat, Rgba, RgbaImage};
 
+use super::adjustment_clip_renderer::apply_adjustment_clip;
 use super::smooth_zoom_renderer::{render_smooth_zoom_frame, render_smooth_zoom_opaque_frame};
 use super::subtitle_renderer::{composite_subtitle, render_subtitle_cue_rgba};
 use crate::features::timeline::application::ports::TimelineFrameRendererPort;
@@ -156,6 +157,11 @@ impl TimelineFrameRendererPort for RealTimelineFrameRenderer {
                 active_clip_ids.push(layer.clip_id.clone());
             }
             idx += 1;
+        }
+
+        let preview_scale = normalize_preview_scale(spec.preview_scale);
+        for adj in &spec.adjustment_clips {
+            canvas = apply_adjustment_clip(canvas, adj, spec.time_ms, preview_scale);
         }
 
         for cue in &spec.subtitles {

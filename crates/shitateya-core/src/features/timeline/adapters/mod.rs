@@ -1,3 +1,4 @@
+mod adjustment_clip_renderer;
 mod audio_decoder;
 mod beat_detector;
 mod export_finishing;
