@@ -327,6 +327,20 @@ const MASK_SHAPE_LABELS: Record<PresetMaskShape, string> = {
   linear_gradient_fade: "直線グラデーション",
 };
 
+const KEYFRAME_PROPERTY_LABELS: Record<string, string> = {
+  zoom: "ズーム倍率",
+  pan_x: "横位置",
+  pan_y: "縦位置",
+  rotation: "回転角",
+  opacity: "不透明度",
+  crop_x: "切り抜き X",
+  crop_y: "切り抜き Y",
+  crop_width: "切り抜き幅",
+  crop_height: "切り抜き高さ",
+  blur: "ぼかし量",
+  exposure: "露出",
+};
+
 export function formatCategoryLabel(category: PresetCategory): string {
   return CATEGORY_LABELS[category] ?? category;
 }
@@ -342,6 +356,10 @@ export function formatEffectKindLabel(kind: string): string {
 
 export function formatMaskShapeLabel(shape: PresetMaskShape): string {
   return MASK_SHAPE_LABELS[shape] ?? shape;
+}
+
+export function formatKeyframePropertyLabel(property: string): string {
+  return KEYFRAME_PROPERTY_LABELS[property] ?? PARAMETER_LABELS[property] ?? property;
 }
 
 function rangeParam(

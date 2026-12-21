@@ -276,7 +276,7 @@ export function StudioOverlays({ studio }: StudioOverlaysProps) {
           aria-label="キーボードショートカット一覧"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
         >
-          <div className="flex max-h-[82vh] w-full max-w-[700px] flex-col overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] shadow-2xl">
+          <div className="flex max-h-[85vh] w-full max-w-[760px] flex-col overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] shadow-2xl">
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] px-3.5 py-2.5">
               <div className="flex items-center gap-2 font-semibold text-[var(--text-primary)]">
                 <Keyboard className="h-4 w-4 text-[var(--accent-focus)]" strokeWidth={1.6} />
@@ -298,7 +298,7 @@ export function StudioOverlays({ studio }: StudioOverlaysProps) {
 
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3.5 py-2">
               <div
-                className="flex items-center gap-1"
+                className="flex flex-wrap items-center gap-1"
                 role="tablist"
                 aria-label="ショートカット分類"
               >
@@ -308,12 +308,15 @@ export function StudioOverlays({ studio }: StudioOverlaysProps) {
                     { id: "general", label: "共通・ファイル" },
                     { id: "photo", label: "Photo" },
                     { id: "timeline", label: "Timeline" },
+                    { id: "audio", label: "音声 (Fairlight)" },
+                    { id: "scene3d", label: "3D スタジオ" },
                   ] as const
                 ).map((tab) => (
                   <button
                     key={tab.id}
                     type="button"
                     role="tab"
+                    data-shortcut-tab={tab.id}
                     aria-selected={shortcutFilter === tab.id}
                     onClick={() => setShortcutFilter(tab.id)}
                     className={`rounded-[3px] px-2 py-1 text-[11px] font-medium transition-colors ${
@@ -343,7 +346,7 @@ export function StudioOverlays({ studio }: StudioOverlaysProps) {
                 </p>
               ) : (
                 filteredShortcutGroups.map((group) => (
-                  <section key={group.id} className="space-y-1.5">
+                  <section key={group.id} data-shortcut-group={group.id} className="space-y-1.5">
                     <h3 className="text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)]">
                       {group.label}
                     </h3>

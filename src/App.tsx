@@ -52,7 +52,7 @@ import {
 import { PhotoInspector } from "./features/inspector/PhotoInspector";
 import { RgbHistogram } from "./features/inspector/RgbHistogram";
 import { LayersPanel } from "./features/layers/LayersPanel";
-import { formatPhotoStatusBarToolLabel, PhotoOptionBar } from "./features/photo/PhotoOptionBar";
+import { PhotoOptionBar } from "./features/photo/PhotoOptionBar";
 import { PhotoToolBar } from "./features/photo/PhotoToolBar";
 import { PhotoViewport } from "./features/photo/PhotoViewport";
 import { formatPhotoDiagnosticSummary } from "./features/photo/photoErrorDiagnostics";
@@ -62,6 +62,7 @@ import {
   photoProActions,
   usePhotoProState,
 } from "./features/photo/photoProStore";
+import { formatPhotoStatusBarToolLabel } from "./features/photo/photoToolLabels";
 import { PresetsStudioPanel } from "./features/presets/PresetsStudioPanel";
 import { presetStoreActions } from "./features/presets/presetStore";
 import { createTauriPresetIpcBridge } from "./features/presets/tauriPresetBridge";
@@ -2159,14 +2160,14 @@ export function App({
           {activeStudioMode === "photo" ? (
             <>
               <span className="shrink-0">
-                {studio.project ? `${effectiveWidth} × ${effectiveHeight} px · Linear f32` : "—"}
+                {studio.project ? `${effectiveWidth} × ${effectiveHeight} px · 32bit 高精度` : "—"}
               </span>
               <span className="shrink-0 text-[var(--text-muted)]">|</span>
               <span className="shrink-0">
                 ズーム: {studio.fitMode ? "Fit" : `${Math.round(studio.zoom * 100)}%`}
               </span>
               <span className="shrink-0 text-[var(--text-muted)]">|</span>
-              <span className="shrink-0">
+              <span data-testid="photo-statusbar-tool" className="shrink-0">
                 ツール:{" "}
                 {formatPhotoStatusBarToolLabel(photoProState.extendedTool ?? studio.activeTool)}
               </span>

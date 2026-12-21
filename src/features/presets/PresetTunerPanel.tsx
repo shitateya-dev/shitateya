@@ -20,6 +20,7 @@ import {
   evaluatePresetWorkspaceCompatibility,
   formatCategoryLabel,
   formatEffectKindLabel,
+  formatKeyframePropertyLabel,
   formatMaskShapeLabel,
   formatParameterLabel,
   type PresetColorTemplate,
@@ -252,9 +253,18 @@ export function PresetTunerPanel({
               </span>
             )}
           </div>
-          <div className="mt-0.5 flex items-center gap-2 text-[9px] text-[var(--text-muted)]">
-            <span>{formatCategoryLabel(draft.category)}</span>
-            <span className="font-timecode truncate">{draft.id}</span>
+          <div className="mt-0.5 flex items-center gap-1.5 text-[9px] text-[var(--text-muted)]">
+            <span
+              data-testid="preset-tuner-category-badge"
+              className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 text-[9px] font-medium text-[var(--text-secondary)]"
+            >
+              {formatCategoryLabel(draft.category)}
+            </span>
+            {draft.description && (
+              <span className="truncate" title={draft.description}>
+                {draft.description}
+              </span>
+            )}
           </div>
         </div>
 
@@ -667,9 +677,6 @@ export function PresetTunerPanel({
                       >
                         {formatEffectKindLabel(effect.kind)}
                       </span>
-                      <span className="font-timecode text-[9px] text-[var(--text-muted)]">
-                        {effect.kind}
-                      </span>
                     </div>
                     <button
                       type="button"
@@ -732,7 +739,7 @@ export function PresetTunerPanel({
             >
               {AVAILABLE_EFFECT_KINDS.map((item) => (
                 <option key={item.kind} value={item.kind}>
-                  {item.label} ({item.kind})
+                  {item.label}
                 </option>
               ))}
             </select>
@@ -762,7 +769,7 @@ export function PresetTunerPanel({
             <div className="space-y-0.5 text-[10px] tabular-nums">
               {keyframeRows.map(({ rowKey, kf }) => (
                 <div key={rowKey} className="grid grid-cols-3 gap-1 text-[var(--text-secondary)]">
-                  <span className="font-timecode truncate">{kf.property}</span>
+                  <span className="truncate">{formatKeyframePropertyLabel(kf.property)}</span>
                   <span className="text-right">{Math.round(kf.normalized_time * 100)}%</span>
                   <span className="text-right text-[var(--text-primary)]">{kf.value}</span>
                 </div>

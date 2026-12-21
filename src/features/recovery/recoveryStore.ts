@@ -74,7 +74,7 @@ export interface StudioShortcutEntry {
 }
 
 export interface StudioShortcutGroup {
-  id: "general" | "photo" | "timeline";
+  id: "general" | "photo" | "timeline" | "audio" | "scene3d";
   label: string;
   entries: readonly StudioShortcutEntry[];
 }
@@ -87,7 +87,7 @@ export const STUDIO_SHORTCUT_GROUPS: readonly StudioShortcutGroup[] = [
       { keys: ["Cmd/Ctrl", "O"], description: "プロジェクト (.sht) を開く" },
       { keys: ["Cmd/Ctrl", "S"], description: "上書き保存" },
       { keys: ["Cmd/Ctrl", "Shift", "S"], description: "名前を付けて保存" },
-      { keys: ["Cmd/Ctrl", "E"], description: "書き出し設定モーダルを開く" },
+      { keys: ["Cmd/Ctrl", "E"], description: "書き出し設定・レンダーキューを開く" },
       { keys: ["Cmd/Ctrl", "Z"], description: "元に戻す (Undo)" },
       { keys: ["Cmd/Ctrl", "Shift", "Z"], description: "やり直す (Redo / Cmd/Ctrl+Y も可)" },
       { keys: ["Alt", "1"], description: "Photo / Composite ワークスペースへ切替" },
@@ -107,6 +107,8 @@ export const STUDIO_SHORTCUT_GROUPS: readonly StudioShortcutGroup[] = [
       { keys: ["R"], description: "範囲選択（Shift+R で矩形 / 楕円切替）" },
       { keys: ["L"], description: "自由なげなわツール（Shift+L で多角形なげなわ切替）" },
       { keys: ["W"], description: "マジックワンド（自動選択・背景切り抜き）" },
+      { keys: ["Shift", "クリック"], description: "自動選択（マジックワンド）の基準点を連続指定" },
+      { keys: ["Esc (指定中)"], description: "自動選択（マジックワンド）の基準点指定を解除" },
       { keys: ["C"], description: "クロップ・傾き補正ツール" },
       { keys: ["J"], description: "スポット修復ブラシ" },
       { keys: ["S"], description: "コピースタンプツール（Alt+クリックで参照元指定）" },
@@ -139,6 +141,10 @@ export const STUDIO_SHORTCUT_GROUPS: readonly StudioShortcutGroup[] = [
       { keys: ["J", "K", "L"], description: "逆再生 / 停止 / 倍速再生（シャトル）" },
       { keys: [",", "."], description: "1 フレーム戻る / 進む（← / →・Shift で 10 フレーム）" },
       { keys: ["Home", "End"], description: "タイムライン先頭 / 末尾へ移動" },
+      {
+        keys: ["1", "2", "3", "4"],
+        description: "マルチカム 2×2 ライブ切替（カメラ 1〜4 へ即時カット）",
+      },
       { keys: ["V"], description: "選択ツール" },
       { keys: ["B"], description: "プレイヘッド位置でクリップ分割（Cmd/Ctrl+B も可）" },
       { keys: ["S"], description: "マグネティックスナップのオン / オフ" },
@@ -148,6 +154,38 @@ export const STUDIO_SHORTCUT_GROUPS: readonly StudioShortcutGroup[] = [
       { keys: ["Delete"], description: "選択クリップを削除" },
       { keys: ["Shift", "Delete"], description: "リップル削除（後続クリップを自動で詰める）" },
       { keys: ["+", "-"], description: "タイムラインの表示倍率を拡大 / 縮小" },
+    ],
+  },
+  {
+    id: "audio",
+    label: "音声 (Fairlight) ワークスペース",
+    entries: [
+      { keys: ["↑", "↓"], description: "選択フェーダー音量を微調整（Shift で大きく調整）" },
+      { keys: ["←", "→"], description: "パン定位を左右調整 / EQ バンドの周波数を微調整" },
+      { keys: ["0"], description: "音量フェーダーを 0 dB / パンを中央へリセット" },
+      { keys: ["Home", "End"], description: "選択フェーダーを最大 / 最小 (-∞) へ移動" },
+      {
+        keys: ["ダブルクリック"],
+        description: "EQ バンド・フェーダーを初期値へリセット（ラウドネス／音質仕上げ）",
+      },
+      { keys: ["ホイール"], description: "フェーダー音量・パンノブをスクロールで微調整" },
+    ],
+  },
+  {
+    id: "scene3d",
+    label: "3D スタジオ ワークスペース",
+    entries: [
+      { keys: ["Space"], description: "3D アニメーションを再生 / 一時停止" },
+      {
+        keys: ["R"],
+        description: "3D カメラ視点を初期位置へリセット（ビューポートのダブルクリックも可）",
+      },
+      { keys: ["ドラッグ"], description: "3D カメラを周回回転（オービット）" },
+      {
+        keys: ["Shift", "ドラッグ"],
+        description: "3D カメラを平行移動（パン / 右・中ドラッグも可）",
+      },
+      { keys: ["ホイール"], description: "3D カメラをズームイン / ズームアウト" },
     ],
   },
 ];
