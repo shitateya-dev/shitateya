@@ -1,9 +1,10 @@
 use crate::features::render::application::ports::ImageRendererPort;
 use crate::features::render::domain::{
-    composite_pro_scene, composite_retouch_scene, composite_scene, compute_rgb_histogram,
-    DecodedLayerImage, ImageExportFormat, ImageExportResult, LinearCanvas, ProImageExportResult,
-    ProRenderRequest, ProRenderedBuffer, ProRenderedPreview, RenderError, RenderRequest,
-    RenderedPreview, RetouchRenderRequest, RgbHistogram,
+    build_retouch_psd_document, composite_pro_scene, composite_retouch_scene, composite_scene,
+    compute_rgb_histogram, export_psd_bytes, DecodedLayerImage, ImageExportFormat,
+    ImageExportResult, LinearCanvas, ProImageExportResult, ProRenderRequest, ProRenderedBuffer,
+    ProRenderedPreview, PsdExportResult, RenderError, RenderRequest, RenderedPreview,
+    RetouchRenderRequest, RgbHistogram,
 };
 
 pub struct RenderFlows<'a> {
@@ -313,6 +314,55 @@ impl<'a> RenderFlows<'a> {
                 byte_size,
             },
             histogram,
+        })
+    }
+
+    /// Evaluates every layer of a non-destructive retouch scene individually (including hidden
+    /// layers so visibility toggles stay intact in Photoshop), encodes a Photoshop Version 1
+    /// multi-layer `.psd` binary with its flattened composite, and persists it via the port.
+    pub fn export_retouch_psd(
+        &self,
+        request: &RetouchRenderRequest,
+        layer_names: Option<&[String]>,
+        output_path: &str,
+    ) -> Result<PsdExportResult, RenderError> {
+        request.validate()?;
+        if output_path.trim().is_empty() {
+            return Err(RenderError::InvalidRequest(
+                "Export output path must not be empty".to_string(),
+            ));
+        }
+        if let Some(names) = layer_names {
+            if names.len() != request.layers.len() {
+                return Err(RenderError::InvalidRequest(format!(
+                    "Layer name count {} does not match retouch render request layer count {}",
+                    names.len(),
+                    request.layers.len()
+                )));
+            }
+        }
+
+        let mut decoded_layers: Vec<Option<DecodedLayerImage>> =
+            Vec::with_capacity(request.layers.len());
+        for layer in &request.layers {
+            let decoded = match layer.base.source_path.as_deref() {
+                Some(path) if !path.trim().is_empty() => self.renderer.load_layer_image(path)?,
+                _ => None,
+            };
+            decoded_layers.push(decoded);
+        }
+
+        let document = build_retouch_psd_document(request, &decoded_layers, layer_names)?;
+        let bytes = export_psd_bytes(&document)?;
+        self.renderer.write_exported_bytes(output_path, &bytes)?;
+
+        let byte_size = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+        Ok(PsdExportResult {
+            output_path: output_path.to_string(),
+            width: document.width,
+            height: document.height,
+            layer_count: document.layers.len() as u32,
+            byte_size,
         })
     }
 
