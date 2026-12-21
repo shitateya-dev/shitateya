@@ -321,7 +321,7 @@ shitateya cli export-image ./poster.sht ./poster.png --format png
 | **Photo 変形・効果・補正** | `set_layer_transform`, `add_layer_effect`, `remove_layer_effect`, `apply_adjustment`, `apply_crop`, `get_photo_histogram` | 自由変形、ブラー／ドロップシャドウ／枠線／角丸マスク、マスター色調補正、クロップ、256 階調 RGB/輝度ヒストグラム |
 | **タイムライン・衝突防止配置** | `add_timeline_track`, `set_track_state`, `add_timeline_clip`, `append_media_clips`, `move_timeline_clip`, `trim_timeline_clip`, `split_timeline_clip`, `remove_timeline_clip` | トラック追加・ミュート／ソロ／音量・表示切替、`append`/`overlay`/`exact` 衝突防止配置、移動・トリム・分割・削除 |
 | **クリップ演出・キーフレーム** | `update_clip_transform`, `update_clip_adjustment`, `set_clip_transition`, `upsert_clip_keyframe`, `remove_clip_keyframe`, `add_clip_effect`, `remove_clip_effect` | クロップ・ズーム・パン・回転・不透明度、クリップ色調補正、トランジション、汎用キーフレーム補間、スタック可能なエフェクト（`gaussian_blur`, `glow`, `drop_shadow`, `border`, `vignette`, `speed`, `chroma_key`） |
-| **マルチトラック音声** | `upsert_ducking_rule`, `set_audio_mix_preset` | 声トラックに連動した BGM 自動ダッキング、`full_mix` / `music_only` / `voice_only` 非破壊切替 |
+| **マルチトラック音声** | `upsert_ducking_rule`, `set_audio_mix_preset`, `set_clip_audio_mix` | 声トラックに連動した BGM 自動ダッキング、`full_mix` / `music_only` / `voice_only` 非破壊切替、クリップ単位の音量・フェード・消音（`muted: true` は音だけ消し映像は残す。映像トラックの `set_track_state` 消音は映像も消える） |
 | **汎用字幕・SRT** | `upsert_subtitle_cue`, `remove_subtitle_cue`, `import_subtitles_srt`, `export_subtitles_srt` | スタイル＆アニメーション付き日本語字幕キュー管理、標準 `.srt` 双方向入出力 |
 | **プレビュー・書き出し** | `render_timeline_frame`, `export_image`, `export_psd`, `export_video` | 任意時刻のタイムライン PNG プレビュー、PNG/JPEG/WebP 静止画書き出し、Photoshop 互換マルチレイヤー `.psd` 書き出し、FFmpeg MP4 動画書き出し |
 

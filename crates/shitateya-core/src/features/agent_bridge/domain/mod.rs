@@ -377,7 +377,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "set_track_state",
-            "Toggle mute, solo, visible, or volume_db on a timeline track",
+            "Toggle mute, solo, visible, or volume_db on a timeline track. Muting a video track hides its picture as well; to silence only a clip's sound, use set_clip_audio_mix with muted: true",
             json!({
                 "type": "object",
                 "required": ["project_path", "track_id"],
@@ -408,7 +408,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "duration_ms": { "type": "integer" },
                     "source_in_ms": { "type": "integer", "default": 0 },
                     "volume_db": { "type": "number", "default": 0.0 },
-                    "muted": { "type": "boolean", "default": false },
+                    "muted": { "type": "boolean", "default": false, "description": "Silence only this clip's sound; the picture stays visible" },
                     "transform": { "type": "object" },
                     "adjustment": { "type": "object" },
                     "transition_in": { "type": "object" }
@@ -1058,7 +1058,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "set_clip_audio_mix",
-            "Set clip-level audio_gain_db ([-60.0, 24.0]) and fade_in_ms / fade_out_ms on a timeline clip",
+            "Set clip-level audio_gain_db ([-60.0, 24.0]), fade_in_ms / fade_out_ms, and/or muted on a timeline clip. muted: true silences only the clip's sound (including J/L and detached split audio); the picture stays visible. Omitted fields keep their current values",
             json!({
                 "type": "object",
                 "required": ["project_path", "clip_id"],
@@ -1067,7 +1067,8 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "clip_id": { "type": "string" },
                     "audio_gain_db": { "type": "number" },
                     "fade_in_ms": { "type": "integer" },
-                    "fade_out_ms": { "type": "integer" }
+                    "fade_out_ms": { "type": "integer" },
+                    "muted": { "type": "boolean", "description": "Silence only this clip's sound; the picture stays visible" }
                 }
             }),
         ),

@@ -914,6 +914,25 @@ impl ShitateyaApp {
         Ok(seq)
     }
 
+    pub fn set_clip_muted(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        muted: bool,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self
+            .timeline_flows()
+            .set_clip_muted(project_id, clip_id, muted)?;
+        let summary = if muted {
+            "Clip sound muted"
+        } else {
+            "Clip sound unmuted"
+        };
+        self.record_sync(project_id, seq.revision, source, summary)?;
+        Ok(seq)
+    }
+
     pub fn add_timeline_clip(
         &self,
         project_id: &str,
