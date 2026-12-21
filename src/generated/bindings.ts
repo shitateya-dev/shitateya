@@ -44,6 +44,7 @@ export const commands = {
 	getPreviewMeta: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<PreviewMetaDto>("get_preview_meta", { projectId }, options),
 	getPhotoHistogram: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<PhotoHistogramDto>("get_photo_histogram", { projectId }, options),
 	exportImage: (input: ExportImageInput, options?: InvokeOptions) => __TAURI_INVOKE<ExportImageResultDto>("export_image", { input }, options),
+	exportPsd: (input: ExportPsdInput, options?: InvokeOptions) => __TAURI_INVOKE<ExportPsdResultDto>("export_psd", { input }, options),
 	listPresets: (options?: InvokeOptions) => __TAURI_INVOKE<CreativePresetDto_Serialize[]>("list_presets", undefined, options),
 	searchPresets: (input: SearchPresetsInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CreativePresetDto_Serialize[]>("search_presets", { input }, options),
 	tunePreset: (input: TunePresetInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CreativePresetDto_Serialize>("tune_preset", { input }, options),
@@ -686,6 +687,19 @@ export type ExportImageResultDto = {
 
 export type ExportPresetJsonInput = {
 	id: string,
+};
+
+export type ExportPsdInput = {
+	projectId: string,
+	outputPath: string,
+};
+
+export type ExportPsdResultDto = {
+	outputPath: string,
+	width: number,
+	height: number,
+	layerCount: number,
+	byteSize: number,
 };
 
 export type ExportSubtitlesSrtInput = ExportSubtitlesSrtInput_Serialize | ExportSubtitlesSrtInput_Deserialize;

@@ -27,11 +27,12 @@ use crate::commands::agent_bridge::{
 use crate::commands::photo::{
     add_layer, add_layer_effect, add_media_assets, add_shape_layer, add_text_layer,
     append_layer_brush_stroke, apply_crop, apply_master_adjustment, clear_layer_brush_strokes,
-    clear_selection, create_project, duplicate_layer, export_image, get_photo_histogram,
-    get_preview_meta, get_project, import_psd, open_project, redo_project, remove_layer,
-    remove_layer_effect, remove_media_asset, rename_layer, reorder_layers, sample_photo_pixel,
-    save_project, set_color_wheels, set_layer_locked, set_layer_transform, set_selection,
-    set_tone_curve, set_workspace, undo_project, update_layer, MEDIA_PROTOCOL_SCHEME,
+    clear_selection, create_project, duplicate_layer, export_image, export_psd,
+    get_photo_histogram, get_preview_meta, get_project, import_psd, open_project, redo_project,
+    remove_layer, remove_layer_effect, remove_media_asset, rename_layer, reorder_layers,
+    sample_photo_pixel, save_project, set_color_wheels, set_layer_locked, set_layer_transform,
+    set_selection, set_tone_curve, set_workspace, undo_project, update_layer,
+    MEDIA_PROTOCOL_SCHEME,
 };
 use crate::commands::presets::{
     delete_preset, duplicate_preset, export_preset_json, import_preset_json, list_presets,
@@ -263,6 +264,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             get_preview_meta,
             get_photo_histogram,
             export_image,
+            export_psd,
             list_presets,
             search_presets,
             tune_preset,
