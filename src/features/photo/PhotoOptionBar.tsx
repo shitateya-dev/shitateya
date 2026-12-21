@@ -27,8 +27,8 @@ import {
   isDefaultMagicWandConfig,
   photoProActions,
   resolveEffectiveLayerTransform,
-  resolveEffectiveProject,
   resolveProjectMagicWand,
+  useEffectivePhotoProject,
   useEffectivePhotoTool,
   usePhotoProState,
 } from "./photoProStore";
@@ -148,10 +148,7 @@ export function PhotoOptionBar({ studio }: PhotoOptionBarProps) {
   const { activeTool, selectTool } = useEffectivePhotoTool(studio);
   const [copiedHex, setCopiedHex] = useState(false);
 
-  const project = useMemo(
-    () => resolveEffectiveProject(studio.project, proState),
-    [studio.project, proState],
-  );
+  const project = useEffectivePhotoProject(studio.project, proState);
   const isSelectionInverted = useSelectionInverted(Boolean(proState.selection));
   const selectedLayer = useMemo(() => {
     if (!project || project.layers.length === 0) return null;

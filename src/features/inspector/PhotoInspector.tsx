@@ -62,7 +62,6 @@ import {
 import {
   isDefaultMagicWandConfig,
   photoProActions,
-  resolveEffectiveProject,
   resolveLayerLiquify,
   resolveLayerStyle,
   resolveProjectColorMatchWipe,
@@ -74,6 +73,7 @@ import {
   resolveProjectMagicWand,
   resolveProjectMagicWandPreviewSample,
   resolveProjectSmartFilters,
+  useEffectivePhotoProject,
   usePhotoProState,
 } from "../photo/photoProStore";
 import { hasActiveSmartFilters, type SmartFilterStack } from "../photo/smartFilterMath";
@@ -605,10 +605,7 @@ export function PhotoInspector({
     setScopesMounted(true);
   };
 
-  const project = useMemo(
-    () => resolveEffectiveProject(studio.project, proState),
-    [studio.project, proState],
-  );
+  const project = useEffectivePhotoProject(studio.project, proState);
   const adj = project?.masterAdjustment ?? ZERO_COLOR_ADJUSTMENT;
   const scopeColorGrade = useMemo(() => buildPhotoScopeColorGrade(adj), [adj]);
   const scopeGradeModified = isPhotoScopeGradeModified(scopeColorGrade);

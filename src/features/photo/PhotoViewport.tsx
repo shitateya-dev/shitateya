@@ -33,7 +33,7 @@ import {
 } from "react";
 import { type PhotoToolId, PROJECT_ASPECT_PRESETS } from "../../app/studioTypes";
 import type { StudioStateController } from "../../app/useStudioState";
-import type { LayerTransformDto } from "../../generated/bindings";
+import type { LayerTransformDto, ProjectSnapshotDto_Serialize } from "../../generated/bindings";
 import { convertPhotoHistogramDto } from "../inspector/RgbHistogram";
 import { SafeZoneOverlay, SafeZoneToolbar } from "../timeline/SafeZoneOverlay";
 import type { SafeZoneGuideModeId } from "../timeline/safeZoneGuides";
@@ -66,16 +66,9 @@ import {
   photoProActions,
   type RulerGuideAxis,
   resolveEffectiveLayerTransform,
-  resolveEffectiveProject,
-  resolveProjectColorMatchWipe,
-  resolveProjectCropStraighten,
-  resolveProjectHslMixer,
-  resolveProjectLensPerspective,
-  resolveProjectLevels,
-  resolveProjectLiquifyMap,
-  resolveProjectMagicWand,
   resolveProjectMagicWandPreviewSample,
   type SpotHealingPatchRecord,
+  useEffectivePhotoProject,
   useEffectivePhotoTool,
   usePhotoProState,
   useSyncPendingLayerAttachment,
@@ -467,6 +460,7 @@ export function PhotoViewport({
   const lastSyncedStudioZoomRef = useRef<number>(studio.zoom);
   const lastSyncedFitModeRef = useRef<boolean>(studio.fitMode);
   const lastHistogramKeyRef = useRef<string | null>(null);
+  const lastMagicWandSampleKeyRef = useRef<string | null>(null);
   const panOffsetRef = useRef<Point2D>(panOffset);
   panOffsetRef.current = panOffset;
   const viewportZoomRef = useRef<number>(viewportZoom);
@@ -478,10 +472,7 @@ export function PhotoViewport({
   const toolBeforeSpaceRef = useRef<PhotoToolId | null>(null);
   const dragDepthRef = useRef<number>(0);
 
-  const project = useMemo(
-    () => resolveEffectiveProject(studio.project, proState),
-    [studio.project, proState],
-  );
+  const project = useEffectivePhotoProject(studio.project, proState);
   const projectId = project?.id ?? null;
   const projectRevision = project?.revision ?? 0;
   const projectPreviewUri = project?.previewUri ?? null;
@@ -582,32 +573,53 @@ export function PhotoViewport({
   const canvasWidth = project?.canvas.width ?? 1920;
   const canvasHeight = project?.canvas.height ?? 1080;
   const activeLevels = useMemo(
-    () => resolveProjectLevels(proState, projectId),
-    [proState, projectId],
+    () =>
+      projectId && proState.levelsByProject[projectId]
+        ? proState.levelsByProject[projectId]
+        : proState.levels,
+    [proState.levels, proState.levelsByProject, projectId],
   );
   const activeHslMixer = useMemo(
-    () => resolveProjectHslMixer(proState, projectId),
-    [proState, projectId],
+    () =>
+      projectId && proState.hslMixerByProject[projectId]
+        ? proState.hslMixerByProject[projectId]
+        : proState.hslMixer,
+    [proState.hslMixer, proState.hslMixerByProject, projectId],
   );
   const activeCropStraighten = useMemo(
-    () => resolveProjectCropStraighten(proState, projectId),
-    [proState, projectId],
+    () =>
+      projectId && proState.cropStraightenByProject[projectId]
+        ? proState.cropStraightenByProject[projectId]
+        : proState.cropStraighten,
+    [proState.cropStraighten, proState.cropStraightenByProject, projectId],
   );
   const activeLensPerspective = useMemo(
-    () => resolveProjectLensPerspective(proState, projectId),
-    [proState, projectId],
+    () =>
+      projectId && proState.lensPerspectiveByProject[projectId]
+        ? proState.lensPerspectiveByProject[projectId]
+        : proState.lensPerspective,
+    [proState.lensPerspective, proState.lensPerspectiveByProject, projectId],
   );
   const activeMagicWand = useMemo(
-    () => resolveProjectMagicWand(proState, projectId),
-    [proState, projectId],
+    () =>
+      projectId && proState.magicWandByProject[projectId]
+        ? proState.magicWandByProject[projectId]
+        : proState.magicWand,
+    [proState.magicWand, proState.magicWandByProject, projectId],
   );
   const activeLayerLiquify = useMemo(
-    () => resolveProjectLiquifyMap(proState, projectId),
-    [proState, projectId],
+    () =>
+      projectId && proState.layerLiquifyByProject[projectId]
+        ? { ...proState.layerLiquify, ...proState.layerLiquifyByProject[projectId] }
+        : proState.layerLiquify,
+    [proState.layerLiquify, proState.layerLiquifyByProject, projectId],
   );
   const activeColorMatchWipe = useMemo(
-    () => resolveProjectColorMatchWipe(proState, projectId),
-    [proState, projectId],
+    () =>
+      projectId && proState.colorMatchWipeByProject[projectId]
+        ? proState.colorMatchWipeByProject[projectId]
+        : proState.colorMatchWipe,
+    [proState.colorMatchWipe, proState.colorMatchWipeByProject, projectId],
   );
 
   const applyViewportZoom = useCallback(
@@ -743,16 +755,19 @@ export function PhotoViewport({
   }, [studio]);
 
   // Initialize & sync interactive crop draft when Crop tool is active
+  const projectCropWidth = project?.canvas.width ?? 0;
+  const projectCropHeight = project?.canvas.height ?? 0;
+  const projectCropRect = project?.crop ?? null;
   useEffect(() => {
-    if (!project || activeTool !== "crop") {
-      setDraftCrop(null);
+    if (!hasProject || activeTool !== "crop") {
+      setDraftCrop((prev) => (prev === null ? prev : null));
       setActiveDraftCrop(null);
       return;
     }
-    const initial = createInitialCropBox(project.canvas.width, project.canvas.height, project.crop);
+    const initial = createInitialCropBox(projectCropWidth, projectCropHeight, projectCropRect);
     setDraftCrop(initial);
     setActiveDraftCrop(initial);
-  }, [project?.canvas.width, project?.canvas.height, project?.crop, project, activeTool]);
+  }, [hasProject, projectCropWidth, projectCropHeight, projectCropRect, activeTool]);
 
   useEffect(() => {
     if (activeTool !== "crop") return;
@@ -1067,30 +1082,94 @@ export function PhotoViewport({
   }, [hasLayers, proState.magicWandSeedPickActive]);
 
   // Publish compact unmasked RGBA sample of real photo pixels to photoProStore for MagicWandRefinePanel preview
+  const magicWandSampleInputsRef = useRef<{
+    project: ProjectSnapshotDto_Serialize | null;
+    loadedImages: Map<string, HTMLImageElement>;
+    selectedLayerId: string | null;
+    clientMode: StudioStateController["clientMode"];
+    tauriPreviewImage: HTMLImageElement | null;
+  }>({
+    project,
+    loadedImages: studio.loadedImages,
+    selectedLayerId: studio.selectedLayerId,
+    clientMode: studio.clientMode,
+    tauriPreviewImage,
+  });
+  magicWandSampleInputsRef.current = {
+    project,
+    loadedImages: studio.loadedImages,
+    selectedLayerId: studio.selectedLayerId,
+    clientMode: studio.clientMode,
+    tauriPreviewImage,
+  };
+
+  const magicWandSampleKey = useMemo(() => {
+    if (!project || project.layers.length === 0) return null;
+    const layerSummary = project.layers
+      .map((layer) => {
+        const loadedSrc = layer.sourcePath
+          ? (studio.loadedImages.get(layer.sourcePath)?.src ?? "")
+          : "";
+        return [
+          layer.id,
+          layer.kind,
+          layer.visible ? "1" : "0",
+          layer.opacity ?? 1,
+          layer.blendMode,
+          layer.sourcePath ?? "",
+          loadedSrc,
+          layer.fillHex ?? "",
+          layer.textSpec ? JSON.stringify(layer.textSpec) : "",
+          layer.shapeSpec ? JSON.stringify(layer.shapeSpec) : "",
+          layer.transform ? JSON.stringify(layer.transform) : "",
+          layer.effects ? JSON.stringify(layer.effects) : "",
+        ].join("|");
+      })
+      .join(";");
+    const tauriImgSummary =
+      studio.clientMode === "tauri" && tauriPreviewImage
+        ? `${tauriPreviewImage.src}:${tauriPreviewImage.naturalWidth}x${tauriPreviewImage.naturalHeight}:${tauriPreviewImage.complete ? "1" : "0"}`
+        : "";
+    return [
+      project.id,
+      project.revision,
+      `${project.canvas.width}x${project.canvas.height}`,
+      project.canvas.backgroundHex,
+      JSON.stringify(project.masterAdjustment),
+      studio.selectedLayerId ?? "",
+      studio.clientMode,
+      tauriImgSummary,
+      layerSummary,
+    ].join("::");
+  }, [project, studio.loadedImages, studio.selectedLayerId, studio.clientMode, tauriPreviewImage]);
+
   useEffect(() => {
-    if (!project || !hasLayers) {
+    if (!magicWandSampleKey) {
+      lastMagicWandSampleKeyRef.current = null;
       if (getPhotoProState().magicWandPreviewSample !== null) {
         photoProActions.setMagicWandPreviewSample(null);
       }
       return;
     }
-    const isTauri = studio.clientMode === "tauri";
-    const sample = captureMagicWandPreviewSample(project, studio.loadedImages, {
-      activeLayerId: studio.selectedLayerId,
+    if (lastMagicWandSampleKeyRef.current === magicWandSampleKey) {
+      return;
+    }
+    const latest = magicWandSampleInputsRef.current;
+    if (!latest.project || latest.project.layers.length === 0) {
+      lastMagicWandSampleKeyRef.current = null;
+      return;
+    }
+    const isTauri = latest.clientMode === "tauri";
+    const sample = captureMagicWandPreviewSample(latest.project, latest.loadedImages, {
+      activeLayerId: latest.selectedLayerId,
       isTauriMode: isTauri,
-      tauriPreviewImage: isTauri ? tauriPreviewImage : null,
+      tauriPreviewImage: isTauri ? latest.tauriPreviewImage : null,
     });
+    lastMagicWandSampleKeyRef.current = magicWandSampleKey;
     if (sample) {
       photoProActions.setMagicWandPreviewSample(sample);
     }
-  }, [
-    project,
-    hasLayers,
-    studio.clientMode,
-    studio.loadedImages,
-    tauriPreviewImage,
-    studio.selectedLayerId,
-  ]);
+  }, [magicWandSampleKey]);
 
   // Fetch real 256-bin Rust RGB histogram once per (projectId, revision, reloadNonce) in Tauri desktop app
   useEffect(() => {

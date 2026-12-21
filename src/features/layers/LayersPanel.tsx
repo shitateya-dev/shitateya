@@ -53,7 +53,7 @@ import {
   countEnabledStylesForLayer,
   hasActiveStyleForLayer,
   resolveEffectiveLayerEffects,
-  resolveEffectiveProject,
+  useEffectivePhotoProject,
   usePhotoProState,
   useSyncPendingLayerAttachment,
 } from "../photo/photoProStore";
@@ -552,10 +552,7 @@ export function LayersPanel({
   } | null>(null);
   const lastStepRevisionRef = useRef<number | null>(null);
 
-  const project = useMemo(
-    () => resolveEffectiveProject(studio.project, proState),
-    [studio.project, proState],
-  );
+  const project = useEffectivePhotoProject(studio.project, proState);
   const projectId = project?.id ?? null;
   const [layerComps, setLayerComps] = useState<LayerComp[]>(() => loadLayerComps(projectId));
   const [activeCompId, setActiveCompId] = useState<string | null>(initialActiveCompId);
