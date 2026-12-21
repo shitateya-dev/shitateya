@@ -15,6 +15,14 @@ import {
   type LutGradingState,
 } from "../color/LutBrowserPanel";
 import { type ParsedLut, resolveActiveLut } from "../color/lutCubeEngine";
+import { CropStraightenPanel } from "../photo/CropStraightenPanel";
+import {
+  type CropStraightenConfig,
+  computeEffectiveCropOutputDimensions,
+  hasActiveCropStraighten,
+  isIdentityCropStraightenConfig,
+  resetCropStraightenConfig,
+} from "../photo/cropStraightenEngine";
 import { LayerStylesPanel } from "../photo/LayerStylesPanel";
 import {
   countEnabledLayerStyles,
@@ -27,6 +35,7 @@ import {
   photoProActions,
   resolveEffectiveProject,
   resolveLayerStyle,
+  resolveProjectCropStraighten,
   resolveProjectLutGrading,
   resolveProjectSmartFilters,
   usePhotoProState,
@@ -85,7 +94,7 @@ export type PhotoInspectorSectionId =
   "grade" | "transform" | "curve" | "wheels" | "levelsHsl" | "scopes" | "crop";
 
 export type PhotoInspectorExtendedSectionId =
-  PhotoInspectorSectionId | "filters" | "lut" | "layerStyles";
+  PhotoInspectorSectionId | "filters" | "lut" | "layerStyles" | "cropStraighten";
 
 export interface PhotoInspectorProps {
   studio: StudioStateController;
@@ -101,10 +110,12 @@ export interface PhotoInspectorProps {
   customLuts?: readonly ParsedLut[];
   layerStyle?: LayerStyleConfig;
   copiedLayerStyle?: LayerStyleConfig | null;
+  cropStraighten?: CropStraightenConfig;
   initialOpenSection?: PhotoInspectorExtendedSectionId | "all";
   initialFiltersOpen?: boolean;
   initialLutOpen?: boolean;
   initialLayerStylesOpen?: boolean;
+  initialCropStraightenOpen?: boolean;
   initialLevelsHslOpen?: boolean;
   initialScopesOpen?: boolean;
   initialScopeMode?: VideoScopeMode;
@@ -114,6 +125,8 @@ export interface PhotoInspectorProps {
   onLutChange?: (next: LutGradingState) => void;
   onImportLut?: (lut: ParsedLut) => void;
   onLayerStyleChange?: (layerId: string, next: LayerStyleConfig) => void;
+  onCropStraightenChange?: (next: CropStraightenConfig) => void;
+  onApplyCropStraighten?: (config: CropStraightenConfig) => void;
 }
 
 type CropFieldKey = "x" | "y" | "width" | "height";
@@ -125,6 +138,7 @@ const INSPECTOR_SECTION_PILLS: ReadonlyArray<{
   { id: "grade", shortLabel: "基本色調" },
   { id: "lut", shortLabel: "LUT" },
   { id: "layerStyles", shortLabel: "fx スタイル" },
+  { id: "cropStraighten", shortLabel: "切り抜き" },
   { id: "transform", shortLabel: "変形/FX" },
   { id: "filters", shortLabel: "フィルター" },
   { id: "curve", shortLabel: "カーブ" },
@@ -148,10 +162,12 @@ export function PhotoInspector({
   customLuts: controlledCustomLuts,
   layerStyle: controlledLayerStyle,
   copiedLayerStyle: controlledCopiedLayerStyle,
+  cropStraighten: controlledCropStraighten,
   initialOpenSection = "grade",
   initialFiltersOpen,
   initialLutOpen,
   initialLayerStylesOpen,
+  initialCropStraightenOpen,
   initialLevelsHslOpen,
   initialScopesOpen,
   initialScopeMode = "quad",
@@ -161,6 +177,8 @@ export function PhotoInspector({
   onLutChange,
   onImportLut,
   onLayerStyleChange,
+  onCropStraightenChange,
+  onApplyCropStraighten,
 }: PhotoInspectorProps) {
   const proState = usePhotoProState();
   const isAllOpenInitial = initialOpenSection === "all";
@@ -170,6 +188,9 @@ export function PhotoInspector({
   );
   const [layerStylesOpen, setLayerStylesOpen] = useState(
     initialLayerStylesOpen ?? (isAllOpenInitial || initialOpenSection === "layerStyles"),
+  );
+  const [cropStraightenOpen, setCropStraightenOpen] = useState(
+    initialCropStraightenOpen ?? (isAllOpenInitial || initialOpenSection === "cropStraighten"),
   );
   const [transformOpen, setTransformOpen] = useState(
     isAllOpenInitial || initialOpenSection === "transform",
@@ -189,6 +210,9 @@ export function PhotoInspector({
   // 明示的に initial*Open=false が指定されない限り非表示時は DOM 状態を保持し、タブ切替時のチャンネル・計器モード維持と既存互換を両立する
   const [lutMounted, setLutMounted] = useState(initialLutOpen !== false);
   const [layerStylesMounted, setLayerStylesMounted] = useState(initialLayerStylesOpen !== false);
+  const [cropStraightenMounted, setCropStraightenMounted] = useState(
+    initialCropStraightenOpen !== false,
+  );
   const [filtersMounted, setFiltersMounted] = useState(initialFiltersOpen !== false);
   const [levelsHslMounted, setLevelsHslMounted] = useState(initialLevelsHslOpen !== false);
   const [scopesMounted, setScopesMounted] = useState(initialScopesOpen !== false);
@@ -201,6 +225,7 @@ export function PhotoInspector({
     grade: gradeOpen,
     lut: lutOpen,
     layerStyles: layerStylesOpen,
+    cropStraighten: cropStraightenOpen,
     transform: transformOpen,
     filters: filtersOpen,
     curve: curveOpen,
@@ -214,6 +239,7 @@ export function PhotoInspector({
     gradeOpen &&
     lutOpen &&
     layerStylesOpen &&
+    cropStraightenOpen &&
     transformOpen &&
     filtersOpen &&
     curveOpen &&
@@ -225,6 +251,7 @@ export function PhotoInspector({
     setGradeOpen(sectionId === "grade");
     setLutOpen(sectionId === "lut");
     setLayerStylesOpen(sectionId === "layerStyles");
+    setCropStraightenOpen(sectionId === "cropStraighten");
     setTransformOpen(sectionId === "transform");
     setFiltersOpen(sectionId === "filters");
     setCurveOpen(sectionId === "curve");
@@ -237,6 +264,9 @@ export function PhotoInspector({
     }
     if (sectionId === "layerStyles") {
       setLayerStylesMounted(true);
+    }
+    if (sectionId === "cropStraighten") {
+      setCropStraightenMounted(true);
     }
     if (sectionId === "filters") {
       setFiltersMounted(true);
@@ -257,6 +287,7 @@ export function PhotoInspector({
     setGradeOpen(true);
     setLutOpen(true);
     setLayerStylesOpen(true);
+    setCropStraightenOpen(true);
     setTransformOpen(true);
     setFiltersOpen(true);
     setCurveOpen(true);
@@ -265,6 +296,7 @@ export function PhotoInspector({
     setScopesOpen(true);
     setLutMounted(true);
     setLayerStylesMounted(true);
+    setCropStraightenMounted(true);
     setFiltersMounted(true);
     setLevelsHslMounted(true);
     setScopesMounted(true);
@@ -430,6 +462,56 @@ export function PhotoInspector({
 
   const canvasW = project?.canvas.width ?? 1920;
   const canvasH = project?.canvas.height ?? 1080;
+  const activeCropStraighten = useMemo(
+    () => controlledCropStraighten ?? resolveProjectCropStraighten(proState, project?.id ?? null),
+    [controlledCropStraighten, proState, project?.id],
+  );
+  const cropStraightenEffectiveDims = useMemo(
+    () => computeEffectiveCropOutputDimensions(canvasW, canvasH, activeCropStraighten),
+    [canvasW, canvasH, activeCropStraighten],
+  );
+  const cropStraightenModified = hasActiveCropStraighten(activeCropStraighten);
+  const cropStraightenHasNonDefault = !isIdentityCropStraightenConfig(activeCropStraighten);
+
+  const handleCropStraightenChange = (next: CropStraightenConfig) => {
+    if (!controlledCropStraighten) {
+      photoProActions.setCropStraighten(next, project?.id ?? null);
+    }
+    onCropStraightenChange?.(next);
+  };
+
+  const handleApplyCropStraighten = (config: CropStraightenConfig) => {
+    const applied = controlledCropStraighten
+      ? config
+      : photoProActions.setCropStraighten(config, project?.id ?? null);
+    if (project) {
+      const dims = computeEffectiveCropOutputDimensions(canvasW, canvasH, applied);
+      if (hasActiveCropStraighten(applied)) {
+        void studio.applyCrop({
+          x: Math.round(dims.cropPixelRect.x),
+          y: Math.round(dims.cropPixelRect.y),
+          width: dims.width,
+          height: dims.height,
+          rotationDeg: applied.straightenDeg,
+        });
+      } else {
+        void studio.applyCrop(null);
+      }
+    }
+    onApplyCropStraighten?.(applied);
+  };
+
+  const handleResetCropStraighten = () => {
+    if (!project) return;
+    const resetConfig = controlledCropStraighten
+      ? resetCropStraightenConfig(activeCropStraighten.guideOverlay)
+      : photoProActions.resetCropStraighten(project.id);
+    if (project.crop) {
+      void studio.applyCrop(null);
+    }
+    onCropStraightenChange?.(resetConfig);
+  };
+
   const cropX = project?.crop?.x ?? 0;
   const cropY = project?.crop?.y ?? 0;
   const cropW = project?.crop?.width ?? canvasW;
@@ -482,6 +564,7 @@ export function PhotoInspector({
     grade: scopeGradeModified,
     lut: lutModified,
     layerStyles: layerStylesModified,
+    cropStraighten: cropStraightenModified,
     transform: Boolean(selectedLayer?.effects?.some((fx) => fx.enabled)),
     filters: smartFiltersModified,
     curve: false,
@@ -835,6 +918,78 @@ export function PhotoInspector({
               onCopyStyle={handleCopyLayerStyle}
               onPasteStyle={handlePasteLayerStyle}
               onReset={handleResetLayerStyle}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Non-Destructive Crop / Straighten / 90° Rotate / Flip Studio Section */}
+      <div
+        data-testid="photo-inspector-crop-straighten-section"
+        className="border-b border-[var(--border-subtle)]"
+      >
+        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+          <button
+            type="button"
+            data-testid="photo-crop-straighten-toggle"
+            aria-expanded={cropStraightenOpen}
+            onClick={() => {
+              setCropStraightenOpen((o) => {
+                const next = !o;
+                if (next) setCropStraightenMounted(true);
+                return next;
+              });
+            }}
+            className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            {cropStraightenOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="truncate">切り抜き・傾き補正</span>
+            {(!activeCropStraighten.enabled || cropStraightenModified) && (
+              <span
+                data-testid="photo-crop-straighten-badge"
+                className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+              >
+                {!activeCropStraighten.enabled
+                  ? "バイパス"
+                  : `${cropStraightenEffectiveDims.width}×${cropStraightenEffectiveDims.height}`}
+              </span>
+            )}
+            {cropStraightenModified && (
+              <span
+                aria-hidden="true"
+                data-testid="photo-crop-straighten-modified-dot"
+                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={!project || (!cropStraightenHasNonDefault && activeCropStraighten.enabled)}
+            data-testid="photo-crop-straighten-reset-btn"
+            onClick={handleResetCropStraighten}
+            title="切り抜き・傾き補正・回転・反転をすべて初期化"
+            aria-label="切り抜き・傾き補正を初期化"
+            className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+          >
+            <RotateCcw className="h-2.5 w-2.5" />
+            <span>初期化</span>
+          </button>
+        </div>
+        {(cropStraightenMounted || cropStraightenOpen) && (
+          <div hidden={!cropStraightenOpen} className={cropStraightenOpen ? undefined : "hidden"}>
+            <CropStraightenPanel
+              canvasWidth={canvasW}
+              canvasHeight={canvasH}
+              config={activeCropStraighten}
+              disabled={!project}
+              onChange={handleCropStraightenChange}
+              onApply={handleApplyCropStraighten}
+              onReset={handleResetCropStraighten}
             />
           </div>
         )}

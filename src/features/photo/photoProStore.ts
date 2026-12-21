@@ -32,6 +32,19 @@ import {
 } from "../inspector/PhotoLevelsHslPanel";
 import { createDefaultToneCurve, type ToneCurveState } from "../inspector/toneCurveMath";
 import {
+  CROP_ASPECT_PRESETS,
+  CROP_GUIDE_OVERLAYS,
+  type CropAspectPresetId,
+  type CropGuideOverlay,
+  type CropStraightenConfig,
+  clampStraightenDeg,
+  cloneCropStraightenConfig,
+  createDefaultCropStraightenConfig,
+  hasActiveCropStraighten,
+  normalizeRotate90Steps,
+  resetCropStraightenConfig,
+} from "./cropStraightenEngine";
+import {
   applyLayerStylePreset,
   cloneLayerStyleConfig,
   countEnabledLayerStyles,
@@ -236,6 +249,8 @@ export interface PhotoProState {
   lutGradingByProject: Record<string, LutGradingState>;
   customLuts: ParsedLut[];
   lutImportError: string | null;
+  cropStraighten: CropStraightenConfig;
+  cropStraightenByProject: Record<string, CropStraightenConfig>;
   layerTransforms: Record<string, LayerTransformDto>;
   layerEffects: Record<string, LayerEffectEntryDto[]>;
   layerStyles: Record<string, LayerStyleConfig>;
@@ -254,6 +269,14 @@ export interface PhotoProState {
 
 const PHOTO_LUT_STORAGE_KEY = "shitateya.photo.lutGrading.v1";
 const PHOTO_LAYER_STYLES_STORAGE_KEY = "shitateya.photo.layerStyles.v1";
+const PHOTO_CROP_STRAIGHTEN_STORAGE_KEY = "shitateya.photo.cropStraighten.v1";
+
+const VALID_CROP_ASPECT_PRESETS = new Set<CropAspectPresetId>(
+  CROP_ASPECT_PRESETS.map((preset) => preset.id),
+);
+const VALID_CROP_GUIDE_OVERLAYS = new Set<CropGuideOverlay>(
+  CROP_GUIDE_OVERLAYS.map((overlay) => overlay.id),
+);
 
 const VALID_LAYER_STYLE_BLEND_MODES = new Set<LayerStyleBlendMode>([
   "normal",
@@ -504,6 +527,127 @@ function clearPersistedPhotoLutState(): void {
   }
 }
 
+interface PersistedPhotoCropStraightenPayload {
+  cropStraighten?: unknown;
+  cropStraightenByProject?: Record<string, unknown>;
+}
+
+export function normalizeCropStraightenConfig(raw: unknown): CropStraightenConfig {
+  const defaults = createDefaultCropStraightenConfig();
+  if (!raw || typeof raw !== "object") {
+    return defaults;
+  }
+  const obj = raw as Record<string, unknown>;
+  const rawRect = (obj.rect && typeof obj.rect === "object" ? obj.rect : {}) as Record<
+    string,
+    unknown
+  >;
+  const x = Math.max(0, Math.min(1, asFiniteNumber(rawRect.x, defaults.rect.x)));
+  const y = Math.max(0, Math.min(1, asFiniteNumber(rawRect.y, defaults.rect.y)));
+  const maxW = Math.max(1e-6, 1 - x);
+  const maxH = Math.max(1e-6, 1 - y);
+  const width = Math.max(1e-6, Math.min(maxW, asFiniteNumber(rawRect.width, defaults.rect.width)));
+  const height = Math.max(
+    1e-6,
+    Math.min(maxH, asFiniteNumber(rawRect.height, defaults.rect.height)),
+  );
+  const aspectPreset =
+    typeof obj.aspectPreset === "string" &&
+    VALID_CROP_ASPECT_PRESETS.has(obj.aspectPreset as CropAspectPresetId)
+      ? (obj.aspectPreset as CropAspectPresetId)
+      : defaults.aspectPreset;
+  const guideOverlay =
+    typeof obj.guideOverlay === "string" &&
+    VALID_CROP_GUIDE_OVERLAYS.has(obj.guideOverlay as CropGuideOverlay)
+      ? (obj.guideOverlay as CropGuideOverlay)
+      : defaults.guideOverlay;
+  const customRatio =
+    typeof obj.customRatio === "number" && Number.isFinite(obj.customRatio) && obj.customRatio > 0
+      ? obj.customRatio
+      : undefined;
+
+  return {
+    enabled: typeof obj.enabled === "boolean" ? obj.enabled : defaults.enabled,
+    aspectPreset,
+    ...(customRatio !== undefined ? { customRatio } : {}),
+    rect: { x, y, width, height },
+    straightenDeg: clampStraightenDeg(asFiniteNumber(obj.straightenDeg, defaults.straightenDeg)),
+    rotate90Steps: normalizeRotate90Steps(
+      asFiniteNumber(obj.rotate90Steps, defaults.rotate90Steps),
+    ),
+    flipHorizontal:
+      typeof obj.flipHorizontal === "boolean" ? obj.flipHorizontal : defaults.flipHorizontal,
+    flipVertical: typeof obj.flipVertical === "boolean" ? obj.flipVertical : defaults.flipVertical,
+    autoConstrainedInscribed:
+      typeof obj.autoConstrainedInscribed === "boolean"
+        ? obj.autoConstrainedInscribed
+        : defaults.autoConstrainedInscribed,
+    guideOverlay,
+  };
+}
+
+function readPersistedPhotoCropStraightenState(): {
+  cropStraighten: CropStraightenConfig;
+  cropStraightenByProject: Record<string, CropStraightenConfig>;
+} {
+  const storage = resolveLutStorage();
+  if (!storage) {
+    return {
+      cropStraighten: createDefaultCropStraightenConfig(),
+      cropStraightenByProject: {},
+    };
+  }
+  try {
+    const raw = storage.getItem(PHOTO_CROP_STRAIGHTEN_STORAGE_KEY);
+    if (!raw) {
+      return {
+        cropStraighten: createDefaultCropStraightenConfig(),
+        cropStraightenByProject: {},
+      };
+    }
+    const parsed = JSON.parse(raw) as PersistedPhotoCropStraightenPayload;
+    const cropStraighten = normalizeCropStraightenConfig(parsed?.cropStraighten);
+    const cropStraightenByProject: Record<string, CropStraightenConfig> = {};
+    if (parsed?.cropStraightenByProject && typeof parsed.cropStraightenByProject === "object") {
+      for (const [projectId, entry] of Object.entries(parsed.cropStraightenByProject)) {
+        if (projectId) {
+          cropStraightenByProject[projectId] = normalizeCropStraightenConfig(entry);
+        }
+      }
+    }
+    return { cropStraighten, cropStraightenByProject };
+  } catch {
+    return {
+      cropStraighten: createDefaultCropStraightenConfig(),
+      cropStraightenByProject: {},
+    };
+  }
+}
+
+function writePersistedPhotoCropStraightenState(current: PhotoProState): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    const payload = {
+      cropStraighten: current.cropStraighten,
+      cropStraightenByProject: current.cropStraightenByProject,
+    };
+    storage.setItem(PHOTO_CROP_STRAIGHTEN_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota / private mode failures
+  }
+}
+
+function clearPersistedPhotoCropStraightenState(): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(PHOTO_CROP_STRAIGHTEN_STORAGE_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
 function createInitialState(hydrateStorage = true): PhotoProState {
   const persistedLut = hydrateStorage
     ? readPersistedPhotoLutState()
@@ -517,6 +661,12 @@ function createInitialState(hydrateStorage = true): PhotoProState {
     : {
         layerStyles: {},
         copiedLayerStyle: null,
+      };
+  const persistedCropStraighten = hydrateStorage
+    ? readPersistedPhotoCropStraightenState()
+    : {
+        cropStraighten: createDefaultCropStraightenConfig(),
+        cropStraightenByProject: {},
       };
   return {
     extendedTool: null,
@@ -555,6 +705,8 @@ function createInitialState(hydrateStorage = true): PhotoProState {
     lutGradingByProject: persistedLut.lutGradingByProject,
     customLuts: persistedLut.customLuts,
     lutImportError: null,
+    cropStraighten: persistedCropStraighten.cropStraighten,
+    cropStraightenByProject: persistedCropStraighten.cropStraightenByProject,
     layerTransforms: {},
     layerEffects: {},
     layerStyles: persistedLayerStyles.layerStyles,
@@ -879,6 +1031,61 @@ export function resolveProjectLutGrading(
     return proState.lutGradingByProject[projectId];
   }
   return proState.lutGrading;
+}
+
+export function resolveProjectCropStraighten(
+  proState: PhotoProState,
+  projectId?: string | null,
+): CropStraightenConfig {
+  if (projectId && proState.cropStraightenByProject[projectId]) {
+    return proState.cropStraightenByProject[projectId];
+  }
+  return proState.cropStraighten;
+}
+
+export function hasActiveCropStraightenForProject(
+  proState: PhotoProState,
+  projectId?: string | null,
+): boolean {
+  return hasActiveCropStraighten(resolveProjectCropStraighten(proState, projectId));
+}
+
+function updateProjectCropStraighten(
+  projectId: string | null | undefined,
+  updater: (current: CropStraightenConfig) => CropStraightenConfig,
+): CropStraightenConfig {
+  let nextConfig: CropStraightenConfig = createDefaultCropStraightenConfig();
+  setState((prev) => {
+    if (projectId) {
+      const current =
+        prev.cropStraightenByProject[projectId] ?? createDefaultCropStraightenConfig();
+      nextConfig = normalizeCropStraightenConfig(updater(current));
+      return {
+        ...prev,
+        cropStraightenByProject: { ...prev.cropStraightenByProject, [projectId]: nextConfig },
+      };
+    }
+    const syncedProjectId = retouchSyncContext.projectId;
+    const current =
+      syncedProjectId && prev.cropStraightenByProject[syncedProjectId]
+        ? prev.cropStraightenByProject[syncedProjectId]
+        : prev.cropStraighten;
+    nextConfig = normalizeCropStraightenConfig(updater(current));
+    return {
+      ...prev,
+      cropStraighten: nextConfig,
+      ...(syncedProjectId
+        ? {
+            cropStraightenByProject: {
+              ...prev.cropStraightenByProject,
+              [syncedProjectId]: nextConfig,
+            },
+          }
+        : {}),
+    };
+  });
+  writePersistedPhotoCropStraightenState(state);
+  return cloneCropStraightenConfig(nextConfig);
 }
 
 export function resolveProjectActiveLut(
@@ -1955,6 +2162,37 @@ export const photoProActions = {
       lutImportError: null,
     }));
   },
+  getCropStraighten(projectId?: string | null): CropStraightenConfig {
+    return cloneCropStraightenConfig(resolveProjectCropStraighten(state, projectId));
+  },
+  setCropStraighten(config: CropStraightenConfig, projectId?: string | null): CropStraightenConfig {
+    return updateProjectCropStraighten(projectId, () => cloneCropStraightenConfig(config));
+  },
+  setCropStraightenBypass(bypassed: boolean, projectId?: string | null): CropStraightenConfig {
+    return updateProjectCropStraighten(projectId, (current) => ({
+      ...cloneCropStraightenConfig(current),
+      enabled: !bypassed,
+    }));
+  },
+  toggleCropStraightenBypass(projectId?: string | null): CropStraightenConfig {
+    return updateProjectCropStraighten(projectId, (current) => ({
+      ...cloneCropStraightenConfig(current),
+      enabled: !current.enabled,
+    }));
+  },
+  resetCropStraighten(projectId?: string | null): CropStraightenConfig {
+    return updateProjectCropStraighten(projectId, (current) =>
+      resetCropStraightenConfig(current.guideOverlay),
+    );
+  },
+  hydrateCropStraightenFromStorage(): void {
+    const persisted = readPersistedPhotoCropStraightenState();
+    setState((prev) => ({
+      ...prev,
+      cropStraighten: persisted.cropStraighten,
+      cropStraightenByProject: persisted.cropStraightenByProject,
+    }));
+  },
   setTextDraft(patch: Partial<TextLayerSpecDto_Serialize>): void {
     setState((prev) => ({ ...prev, textDraft: { ...prev.textDraft, ...patch } }));
   },
@@ -2186,6 +2424,7 @@ export const photoProActions = {
     if (options?.clearStorage !== false) {
       clearPersistedPhotoLutState();
       clearPersistedPhotoLayerStylesState();
+      clearPersistedPhotoCropStraightenState();
     }
     retouchSyncContext = { ...DEFAULT_RETOUCH_SYNC_CONTEXT };
     retouchIpcBridge = null;
