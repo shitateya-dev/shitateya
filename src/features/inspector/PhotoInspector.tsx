@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, Crop, RotateCcw } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ZERO_COLOR_ADJUSTMENT } from "../../app/studioTypes";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
@@ -46,6 +46,8 @@ import {
   resolveLayerStyle,
   resolveProjectColorMatchWipe,
   resolveProjectCropStraighten,
+  resolveProjectHslMixer,
+  resolveProjectLevels,
   resolveProjectLutGrading,
   resolveProjectSmartFilters,
   usePhotoProState,
@@ -100,11 +102,45 @@ export function isPhotoScopeGradeModified(grade: ScopeColorGradeParams): boolean
   );
 }
 
+export type PhotoInspectorCategoryId = "color" | "detailColor" | "effects" | "frameScopes";
+
 export type PhotoInspectorSectionId =
-  "grade" | "transform" | "curve" | "wheels" | "levelsHsl" | "scopes" | "crop";
+  "grade" | "transform" | "curve" | "wheels" | "levelsHsl" | "scopes" | "cropStraighten";
 
 export type PhotoInspectorExtendedSectionId =
-  PhotoInspectorSectionId | "filters" | "lut" | "colorMatch" | "layerStyles" | "cropStraighten";
+  PhotoInspectorSectionId | "filters" | "lut" | "colorMatch" | "layerStyles";
+
+export interface PhotoInspectorCategoryMeta {
+  readonly id: PhotoInspectorCategoryId;
+  readonly label: string;
+  readonly sections: readonly PhotoInspectorExtendedSectionId[];
+}
+
+export const PHOTO_INSPECTOR_CATEGORIES: readonly PhotoInspectorCategoryMeta[] = [
+  { id: "color", label: "色調", sections: ["grade", "lut", "colorMatch"] },
+  { id: "detailColor", label: "詳細色", sections: ["curve", "wheels", "levelsHsl"] },
+  { id: "effects", label: "効果・変形", sections: ["layerStyles", "filters", "transform"] },
+  { id: "frameScopes", label: "切り抜き・計器", sections: ["cropStraighten", "scopes"] },
+];
+
+export function resolvePhotoInspectorCategory(
+  sectionId: PhotoInspectorExtendedSectionId,
+): PhotoInspectorCategoryId {
+  for (const category of PHOTO_INSPECTOR_CATEGORIES) {
+    if (category.sections.includes(sectionId)) {
+      return category.id;
+    }
+  }
+  return "color";
+}
+
+export function normalizePhotoInspectorSectionId(
+  sectionId: PhotoInspectorExtendedSectionId | "crop" | "all",
+): PhotoInspectorExtendedSectionId {
+  if (sectionId === "all") return "grade";
+  if (sectionId === "crop") return "cropStraighten";
+  return sectionId;
+}
 
 export interface PhotoInspectorProps {
   studio: StudioStateController;
@@ -122,7 +158,7 @@ export interface PhotoInspectorProps {
   layerStyle?: LayerStyleConfig;
   copiedLayerStyle?: LayerStyleConfig | null;
   cropStraighten?: CropStraightenConfig;
-  initialOpenSection?: PhotoInspectorExtendedSectionId | "all";
+  initialOpenSection?: PhotoInspectorExtendedSectionId | "crop" | "all";
   initialFiltersOpen?: boolean;
   initialLutOpen?: boolean;
   initialColorMatchOpen?: boolean;
@@ -142,24 +178,22 @@ export interface PhotoInspectorProps {
   onApplyCropStraighten?: (config: CropStraightenConfig) => void;
 }
 
-type CropFieldKey = "x" | "y" | "width" | "height";
-
 const INSPECTOR_SECTION_PILLS: ReadonlyArray<{
   id: PhotoInspectorExtendedSectionId;
+  category: PhotoInspectorCategoryId;
   shortLabel: string;
 }> = [
-  { id: "grade", shortLabel: "基本色調" },
-  { id: "lut", shortLabel: "LUT" },
-  { id: "colorMatch", shortLabel: "色合わせ" },
-  { id: "layerStyles", shortLabel: "fx スタイル" },
-  { id: "cropStraighten", shortLabel: "切り抜き" },
-  { id: "transform", shortLabel: "変形/FX" },
-  { id: "filters", shortLabel: "フィルター" },
-  { id: "curve", shortLabel: "カーブ" },
-  { id: "wheels", shortLabel: "ホイール" },
-  { id: "levelsHsl", shortLabel: "レベル/HSL" },
-  { id: "scopes", shortLabel: "映像計器" },
-  { id: "crop", shortLabel: "クロップ" },
+  { id: "grade", category: "color", shortLabel: "基本色調" },
+  { id: "lut", category: "color", shortLabel: "LUT" },
+  { id: "colorMatch", category: "color", shortLabel: "色合わせ" },
+  { id: "curve", category: "detailColor", shortLabel: "カーブ" },
+  { id: "wheels", category: "detailColor", shortLabel: "ホイール" },
+  { id: "levelsHsl", category: "detailColor", shortLabel: "レベル/HSL" },
+  { id: "layerStyles", category: "effects", shortLabel: "fx スタイル" },
+  { id: "filters", category: "effects", shortLabel: "フィルター" },
+  { id: "transform", category: "effects", shortLabel: "変形/FX" },
+  { id: "cropStraighten", category: "frameScopes", shortLabel: "切り抜き" },
+  { id: "scopes", category: "frameScopes", shortLabel: "映像計器" },
 ];
 
 export function PhotoInspector({
@@ -199,34 +233,62 @@ export function PhotoInspector({
 }: PhotoInspectorProps) {
   const proState = usePhotoProState();
   const isAllOpenInitial = initialOpenSection === "all";
-  const [gradeOpen, setGradeOpen] = useState(isAllOpenInitial || initialOpenSection === "grade");
+  const normalizedInitialSection = normalizePhotoInspectorSectionId(initialOpenSection);
+  const initialCategory = resolvePhotoInspectorCategory(normalizedInitialSection);
+
+  const [activeSectionId, setActiveSectionId] =
+    useState<PhotoInspectorExtendedSectionId>(normalizedInitialSection);
+  const [activeCategory, setActiveCategory] = useState<PhotoInspectorCategoryId>(initialCategory);
+  const [allSectionsMode, setAllSectionsMode] = useState<boolean>(isAllOpenInitial);
+
+  const inspectorScrollRef = useRef<HTMLElement>(null);
+  const sectionRefs = useRef<
+    Partial<Record<PhotoInspectorExtendedSectionId, HTMLDivElement | null>>
+  >({});
+  const lastSectionByCategoryRef = useRef<
+    Record<PhotoInspectorCategoryId, PhotoInspectorExtendedSectionId>
+  >({
+    color: "grade",
+    detailColor: "curve",
+    effects: "layerStyles",
+    frameScopes: "cropStraighten",
+    [initialCategory]: normalizedInitialSection,
+  });
+
+  const [gradeOpen, setGradeOpen] = useState(
+    isAllOpenInitial || normalizedInitialSection === "grade",
+  );
   const [lutOpen, setLutOpen] = useState(
-    initialLutOpen ?? (isAllOpenInitial || initialOpenSection === "lut"),
+    initialLutOpen ?? (isAllOpenInitial || normalizedInitialSection === "lut"),
   );
   const [colorMatchOpen, setColorMatchOpen] = useState(
-    initialColorMatchOpen ?? (isAllOpenInitial || initialOpenSection === "colorMatch"),
+    initialColorMatchOpen ?? (isAllOpenInitial || normalizedInitialSection === "colorMatch"),
   );
   const [layerStylesOpen, setLayerStylesOpen] = useState(
-    initialLayerStylesOpen ?? (isAllOpenInitial || initialOpenSection === "layerStyles"),
+    initialLayerStylesOpen ?? (isAllOpenInitial || normalizedInitialSection === "layerStyles"),
   );
   const [cropStraightenOpen, setCropStraightenOpen] = useState(
-    initialCropStraightenOpen ?? (isAllOpenInitial || initialOpenSection === "cropStraighten"),
+    initialCropStraightenOpen ??
+      (isAllOpenInitial || normalizedInitialSection === "cropStraighten"),
   );
   const [transformOpen, setTransformOpen] = useState(
-    isAllOpenInitial || initialOpenSection === "transform",
+    isAllOpenInitial || normalizedInitialSection === "transform",
   );
   const [filtersOpen, setFiltersOpen] = useState(
-    initialFiltersOpen ?? (isAllOpenInitial || initialOpenSection === "filters"),
+    initialFiltersOpen ?? (isAllOpenInitial || normalizedInitialSection === "filters"),
   );
-  const [curveOpen, setCurveOpen] = useState(isAllOpenInitial || initialOpenSection === "curve");
-  const [wheelsOpen, setWheelsOpen] = useState(isAllOpenInitial || initialOpenSection === "wheels");
+  const [curveOpen, setCurveOpen] = useState(
+    isAllOpenInitial || normalizedInitialSection === "curve",
+  );
+  const [wheelsOpen, setWheelsOpen] = useState(
+    isAllOpenInitial || normalizedInitialSection === "wheels",
+  );
   const [levelsHslOpen, setLevelsHslOpen] = useState(
-    initialLevelsHslOpen ?? (isAllOpenInitial || initialOpenSection === "levelsHsl"),
+    initialLevelsHslOpen ?? (isAllOpenInitial || normalizedInitialSection === "levelsHsl"),
   );
   const [scopesOpen, setScopesOpen] = useState(
-    initialScopesOpen ?? (isAllOpenInitial || initialOpenSection === "scopes"),
+    initialScopesOpen ?? (isAllOpenInitial || normalizedInitialSection === "scopes"),
   );
-  const [cropOpen, setCropOpen] = useState(isAllOpenInitial || initialOpenSection === "crop");
   // 明示的に initial*Open=false が指定されない限り非表示時は DOM 状態を保持し、タブ切替時のチャンネル・計器モード維持と既存互換を両立する
   const [lutMounted, setLutMounted] = useState(initialLutOpen !== false);
   const [colorMatchMounted, setColorMatchMounted] = useState(initialColorMatchOpen !== false);
@@ -237,10 +299,6 @@ export function PhotoInspector({
   const [filtersMounted, setFiltersMounted] = useState(initialFiltersOpen !== false);
   const [levelsHslMounted, setLevelsHslMounted] = useState(initialLevelsHslOpen !== false);
   const [scopesMounted, setScopesMounted] = useState(initialScopesOpen !== false);
-  const [editingCropField, setEditingCropField] = useState<CropFieldKey | null>(null);
-  const [cropDraftText, setCropDraftText] = useState("");
-  const [levelsByProject, setLevelsByProject] = useState<Record<string, LevelsState>>({});
-  const [hslByProject, setHslByProject] = useState<Record<string, HslMixerState>>({});
 
   const openSectionStates: Record<PhotoInspectorExtendedSectionId, boolean> = {
     grade: gradeOpen,
@@ -254,7 +312,6 @@ export function PhotoInspector({
     wheels: wheelsOpen,
     levelsHsl: levelsHslOpen,
     scopes: scopesOpen,
-    crop: cropOpen,
   };
 
   const allSectionsOpen =
@@ -270,7 +327,73 @@ export function PhotoInspector({
     levelsHslOpen &&
     scopesOpen;
 
+  const isSectionVisible = (sectionId: PhotoInspectorExtendedSectionId): boolean =>
+    allSectionsMode || activeSectionId === sectionId || openSectionStates[sectionId];
+
+  const scrollSectionIntoView = (
+    sectionId: PhotoInspectorExtendedSectionId,
+    resetScrollTop: boolean,
+  ) => {
+    if (resetScrollTop && inspectorScrollRef.current) {
+      inspectorScrollRef.current.scrollTop = 0;
+    }
+    const performScroll = () => {
+      if (resetScrollTop && inspectorScrollRef.current) {
+        inspectorScrollRef.current.scrollTop = 0;
+      }
+      const target = sectionRefs.current[sectionId];
+      if (target && typeof target.scrollIntoView === "function") {
+        target.scrollIntoView({ block: "start", behavior: "auto" });
+      }
+    };
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(performScroll);
+    } else {
+      performScroll();
+    }
+  };
+
+  const ensureSectionOpenAndMounted = (sectionId: PhotoInspectorExtendedSectionId) => {
+    if (sectionId === "grade") setGradeOpen(true);
+    if (sectionId === "lut") {
+      setLutOpen(true);
+      setLutMounted(true);
+    }
+    if (sectionId === "colorMatch") {
+      setColorMatchOpen(true);
+      setColorMatchMounted(true);
+    }
+    if (sectionId === "layerStyles") {
+      setLayerStylesOpen(true);
+      setLayerStylesMounted(true);
+    }
+    if (sectionId === "cropStraighten") {
+      setCropStraightenOpen(true);
+      setCropStraightenMounted(true);
+    }
+    if (sectionId === "transform") setTransformOpen(true);
+    if (sectionId === "filters") {
+      setFiltersOpen(true);
+      setFiltersMounted(true);
+    }
+    if (sectionId === "curve") setCurveOpen(true);
+    if (sectionId === "wheels") setWheelsOpen(true);
+    if (sectionId === "levelsHsl") {
+      setLevelsHslOpen(true);
+      setLevelsHslMounted(true);
+    }
+    if (sectionId === "scopes") {
+      setScopesOpen(true);
+      setScopesMounted(true);
+    }
+  };
+
   const focusSingleSection = (sectionId: PhotoInspectorExtendedSectionId) => {
+    const category = resolvePhotoInspectorCategory(sectionId);
+    lastSectionByCategoryRef.current[category] = sectionId;
+    setActiveCategory(category);
+    setActiveSectionId(sectionId);
+    setAllSectionsMode(false);
     setGradeOpen(sectionId === "grade");
     setLutOpen(sectionId === "lut");
     setColorMatchOpen(sectionId === "colorMatch");
@@ -282,7 +405,6 @@ export function PhotoInspector({
     setWheelsOpen(sectionId === "wheels");
     setLevelsHslOpen(sectionId === "levelsHsl");
     setScopesOpen(sectionId === "scopes");
-    setCropOpen(sectionId === "crop");
     if (sectionId === "lut") {
       setLutMounted(true);
     }
@@ -304,13 +426,43 @@ export function PhotoInspector({
     if (sectionId === "scopes") {
       setScopesMounted(true);
     }
+    scrollSectionIntoView(sectionId, true);
+  };
+
+  const handleSelectCategory = (categoryId: PhotoInspectorCategoryId) => {
+    const categoryMeta =
+      PHOTO_INSPECTOR_CATEGORIES.find((cat) => cat.id === categoryId) ??
+      PHOTO_INSPECTOR_CATEGORIES[0];
+    const targetSection = lastSectionByCategoryRef.current[categoryId] ?? categoryMeta.sections[0];
+    if (allSectionsMode) {
+      setActiveCategory(categoryId);
+      setActiveSectionId(targetSection);
+      ensureSectionOpenAndMounted(targetSection);
+      scrollSectionIntoView(targetSection, false);
+      return;
+    }
+    focusSingleSection(targetSection);
+  };
+
+  const handleSelectSectionPill = (sectionId: PhotoInspectorExtendedSectionId) => {
+    if (allSectionsMode) {
+      const category = resolvePhotoInspectorCategory(sectionId);
+      lastSectionByCategoryRef.current[category] = sectionId;
+      setActiveCategory(category);
+      setActiveSectionId(sectionId);
+      ensureSectionOpenAndMounted(sectionId);
+      scrollSectionIntoView(sectionId, false);
+      return;
+    }
+    focusSingleSection(sectionId);
   };
 
   const toggleExpandAll = () => {
-    if (allSectionsOpen) {
-      focusSingleSection("grade");
+    if (allSectionsOpen || allSectionsMode) {
+      focusSingleSection(activeSectionId);
       return;
     }
+    setAllSectionsMode(true);
     setGradeOpen(true);
     setLutOpen(true);
     setColorMatchOpen(true);
@@ -335,7 +487,6 @@ export function PhotoInspector({
     () => resolveEffectiveProject(studio.project, proState),
     [studio.project, proState],
   );
-  const projectKey = project?.id ?? "__none__";
   const adj = project?.masterAdjustment ?? ZERO_COLOR_ADJUSTMENT;
   const scopeColorGrade = useMemo(() => buildPhotoScopeColorGrade(adj), [adj]);
   const scopeGradeModified = isPhotoScopeGradeModified(scopeColorGrade);
@@ -343,12 +494,12 @@ export function PhotoInspector({
   const wheelsModified = !isPhotoColorWheelsNeutral(fromColorWheelsSpecDto(project?.colorWheels));
 
   const activeLevels = useMemo(
-    () => controlledLevels ?? levelsByProject[projectKey] ?? createDefaultLevelsState(),
-    [controlledLevels, levelsByProject, projectKey],
+    () => controlledLevels ?? resolveProjectLevels(proState, project?.id ?? null),
+    [controlledLevels, proState, project?.id],
   );
   const activeHsl = useMemo(
-    () => controlledHsl ?? hslByProject[projectKey] ?? createDefaultHslMixerState(),
-    [controlledHsl, hslByProject, projectKey],
+    () => controlledHsl ?? resolveProjectHslMixer(proState, project?.id ?? null),
+    [controlledHsl, proState, project?.id],
   );
   const levelsHslModified = !isLevelsStateNeutral(activeLevels) || !isHslMixerNeutral(activeHsl);
   const activeSmartFilters = useMemo(
@@ -440,28 +591,34 @@ export function PhotoInspector({
 
   const handleLevelsChange = (next: LevelsState) => {
     if (!controlledLevels) {
-      setLevelsByProject((prev) => ({
-        ...prev,
-        [projectKey]: next,
-      }));
+      photoProActions.setLevels(next, project?.id ?? null);
     }
     onLevelsChange?.(next);
   };
 
   const handleHslChange = (next: HslMixerState) => {
     if (!controlledHsl) {
-      setHslByProject((prev) => ({
-        ...prev,
-        [projectKey]: next,
-      }));
+      photoProActions.setHslMixer(next, project?.id ?? null);
     }
     onHslChange?.(next);
   };
 
   const handleResetLevelsAndHsl = () => {
     if (!project) return;
-    handleLevelsChange(createDefaultLevelsState());
-    handleHslChange(createDefaultHslMixerState());
+    const nextLevels = createDefaultLevelsState();
+    const nextHsl = createDefaultHslMixerState();
+    if (!controlledLevels && !controlledHsl) {
+      photoProActions.resetLevelsAndHsl(project.id);
+    } else {
+      if (!controlledLevels) {
+        photoProActions.resetLevels(project.id);
+      }
+      if (!controlledHsl) {
+        photoProActions.resetHslMixer(project.id);
+      }
+    }
+    onLevelsChange?.(nextLevels);
+    onHslChange?.(nextHsl);
   };
 
   const layers = project?.layers ?? [];
@@ -572,119 +729,140 @@ export function PhotoInspector({
     onCropStraightenChange?.(resetConfig);
   };
 
-  const cropX = project?.crop?.x ?? 0;
-  const cropY = project?.crop?.y ?? 0;
-  const cropW = project?.crop?.width ?? canvasW;
-  const cropH = project?.crop?.height ?? canvasH;
-
-  const updateCropField = (field: CropFieldKey, nextVal: number) => {
-    if (!project) return;
-    const minVal = field === "width" || field === "height" ? 16 : 0;
-    const safe = Math.max(minVal, Math.round(nextVal));
-    const nextW = field === "width" ? Math.min(project.canvas.width, safe) : cropW;
-    const nextH = field === "height" ? Math.min(project.canvas.height, safe) : cropH;
-    const nextX =
-      field === "x"
-        ? Math.min(Math.max(0, project.canvas.width - nextW), safe)
-        : Math.min(Math.max(0, project.canvas.width - nextW), cropX);
-    const nextY =
-      field === "y"
-        ? Math.min(Math.max(0, project.canvas.height - nextH), safe)
-        : Math.min(Math.max(0, project.canvas.height - nextH), cropY);
-
-    void studio.applyCrop({
-      x: nextX,
-      y: nextY,
-      width: nextW,
-      height: nextH,
-      rotationDeg: project.crop?.rotationDeg ?? 0,
-    });
-  };
-
-  const commitCropDraft = (field: CropFieldKey) => {
-    setEditingCropField(null);
-    const parsed = Number.parseInt(cropDraftText.trim(), 10);
-    if (!Number.isNaN(parsed)) {
-      updateCropField(field, parsed);
-    }
-  };
-
-  const resetCropField = (field: CropFieldKey) => {
-    setEditingCropField(null);
-    if (field === "x" || field === "y") {
-      updateCropField(field, 0);
-    } else if (field === "width") {
-      updateCropField(field, canvasW);
-    } else {
-      updateCropField(field, canvasH);
-    }
-  };
-
   const modifiedIndicators: Record<PhotoInspectorExtendedSectionId, boolean> = {
     grade: scopeGradeModified,
     lut: lutModified,
     colorMatch: colorMatchModified,
     layerStyles: layerStylesModified,
-    cropStraighten: cropStraightenModified,
+    cropStraighten: cropStraightenModified || Boolean(project?.crop),
     transform: Boolean(selectedLayer?.effects?.some((fx) => fx.enabled)),
     filters: smartFiltersModified,
     curve: false,
     wheels: wheelsModified,
     levelsHsl: levelsHslModified,
     scopes: scopeGradeModified,
-    crop: Boolean(project?.crop),
   };
+
+  const gradeVisible = isSectionVisible("grade");
+  const lutVisible = isSectionVisible("lut");
+  const colorMatchVisible = isSectionVisible("colorMatch");
+  const layerStylesVisible = isSectionVisible("layerStyles");
+  const cropStraightenVisible = isSectionVisible("cropStraighten");
+  const transformVisible = isSectionVisible("transform");
+  const filtersVisible = isSectionVisible("filters");
+  const curveVisible = isSectionVisible("curve");
+  const wheelsVisible = isSectionVisible("wheels");
+  const levelsHslVisible = isSectionVisible("levelsHsl");
+  const scopesVisible = isSectionVisible("scopes");
 
   return (
     <section
+      ref={inspectorScrollRef}
+      data-testid="photo-inspector"
+      data-active-category={activeCategory}
+      data-active-section={activeSectionId}
+      data-all-sections-open={allSectionsOpen || allSectionsMode ? "true" : "false"}
       aria-label="色調＆クロップインスペクタ"
       className="min-h-0 flex-1 overflow-y-auto border-b border-[var(--border-default)] bg-[var(--bg-panel)]"
     >
-      {/* 上部コンパクト切替ピルバー：初期表示は基本色調のみ展開し、他セクションへワンクリック切替可能 */}
-      <div
-        data-testid="photo-inspector-section-pills"
-        className="sticky top-0 z-10 flex flex-wrap items-center gap-1 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5"
-      >
-        {INSPECTOR_SECTION_PILLS.map((pill) => {
-          const isOpen = openSectionStates[pill.id];
-          const isModified = modifiedIndicators[pill.id];
-          return (
-            <button
-              key={pill.id}
-              type="button"
-              data-inspector-pill={pill.id}
-              aria-pressed={isOpen}
-              onClick={() => focusSingleSection(pill.id)}
-              className={`flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
-                isOpen
-                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <span>{pill.shortLabel}</span>
-              {isModified && (
-                <span
-                  aria-hidden="true"
-                  className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-focus)]"
-                />
-              )}
-            </button>
-          );
-        })}
-        <button
-          type="button"
-          data-testid="photo-inspector-expand-all-toggle"
-          onClick={toggleExpandAll}
-          className="ml-auto rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+      {/* 上部 2 段コンパクトナビ：カテゴリタブ (4 群) ＋ 選択カテゴリの調整項目ピルで 1280×720 でも即座に最上部へ表示 */}
+      <div className="sticky top-0 z-10 border-b border-[var(--border-default)] bg-[var(--bg-surface)]">
+        <div
+          role="tablist"
+          aria-label="インスペクタカテゴリ"
+          data-testid="photo-inspector-category-tabs"
+          className="flex items-center gap-0.5 border-b border-[var(--border-subtle)] px-1.5 pt-1"
         >
-          {allSectionsOpen ? "標準表示" : "全展開"}
-        </button>
+          {PHOTO_INSPECTOR_CATEGORIES.map((category) => {
+            const isSelected = !allSectionsMode && activeCategory === category.id;
+            const hasModified = category.sections.some((secId) => modifiedIndicators[secId]);
+            return (
+              <button
+                key={category.id}
+                type="button"
+                role="tab"
+                data-inspector-category={category.id}
+                aria-selected={isSelected}
+                onClick={() => handleSelectCategory(category.id)}
+                className={`flex items-center gap-1 rounded-t-[2px] border-b-2 px-1.5 py-1 text-[10px] font-semibold transition-colors ${
+                  isSelected
+                    ? "border-[var(--accent-focus)] bg-[var(--bg-panel)] text-[var(--text-primary)]"
+                    : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <span className="truncate">{category.label}</span>
+                {hasModified && (
+                  <span
+                    aria-hidden="true"
+                    className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+                  />
+                )}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            data-testid="photo-inspector-expand-all-toggle"
+            onClick={toggleExpandAll}
+            className="ml-auto mb-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            {allSectionsOpen || allSectionsMode ? "標準表示" : "全展開"}
+          </button>
+        </div>
+
+        <div
+          data-testid="photo-inspector-section-pills"
+          className="flex flex-wrap items-center gap-1 px-2 py-1"
+        >
+          {INSPECTOR_SECTION_PILLS.map((pill) => {
+            const isOpen = allSectionsMode
+              ? activeSectionId === pill.id
+              : openSectionStates[pill.id];
+            const isModified = modifiedIndicators[pill.id];
+            const isPillVisible = allSectionsMode || pill.category === activeCategory;
+            return (
+              <button
+                key={pill.id}
+                type="button"
+                hidden={!isPillVisible}
+                data-inspector-pill={pill.id}
+                data-inspector-pill-category={pill.category}
+                aria-pressed={isOpen}
+                onClick={() => handleSelectSectionPill(pill.id)}
+                className={
+                  isPillVisible
+                    ? `flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                        isOpen
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      }`
+                    : "hidden"
+                }
+              >
+                <span>{pill.shortLabel}</span>
+                {isModified && (
+                  <span
+                    aria-hidden="true"
+                    className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-focus)]"
+                  />
+                )}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Color Grading Section (Default Open) */}
       <div
+        ref={(el) => {
+          sectionRefs.current.grade = el;
+        }}
+        hidden={!gradeVisible}
         data-testid="photo-inspector-grade-section"
-        className="border-b border-[var(--border-subtle)]"
+        data-inspector-section-visible={gradeVisible ? "true" : "false"}
+        className={
+          gradeVisible ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]" : "hidden"
+        }
       >
         <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
           <button
@@ -839,8 +1017,15 @@ export function PhotoInspector({
 
       {/* 3D LUT (.cube) Color Grading Section */}
       <div
+        ref={(el) => {
+          sectionRefs.current.lut = el;
+        }}
+        hidden={!lutVisible}
         data-testid="photo-inspector-lut-section"
-        className="border-b border-[var(--border-subtle)]"
+        data-inspector-section-visible={lutVisible ? "true" : "false"}
+        className={
+          lutVisible ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]" : "hidden"
+        }
       >
         <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
           <button
@@ -913,8 +1098,15 @@ export function PhotoInspector({
 
       {/* Auto White Balance, CIE Lab Shot Color Match & Split-Screen Wipe Section */}
       <div
+        ref={(el) => {
+          sectionRefs.current.colorMatch = el;
+        }}
+        hidden={!colorMatchVisible}
         data-testid="photo-inspector-color-match-section"
-        className="border-b border-[var(--border-subtle)]"
+        data-inspector-section-visible={colorMatchVisible ? "true" : "false"}
+        className={
+          colorMatchVisible ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]" : "hidden"
+        }
       >
         <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
           <button
@@ -998,8 +1190,15 @@ export function PhotoInspector({
 
       {/* Per-Layer Non-Destructive Layer Styles (fx) Section */}
       <div
+        ref={(el) => {
+          sectionRefs.current.layerStyles = el;
+        }}
+        hidden={!layerStylesVisible}
         data-testid="photo-inspector-layer-styles-section"
-        className="border-b border-[var(--border-subtle)]"
+        data-inspector-section-visible={layerStylesVisible ? "true" : "false"}
+        className={
+          layerStylesVisible ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]" : "hidden"
+        }
       >
         <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
           <button
@@ -1069,10 +1268,19 @@ export function PhotoInspector({
         )}
       </div>
 
-      {/* Non-Destructive Crop / Straighten / 90° Rotate / Flip Studio Section */}
+      {/* Unified Non-Destructive Crop / Straighten / 90° Rotate / Flip Studio Section */}
       <div
+        ref={(el) => {
+          sectionRefs.current.cropStraighten = el;
+        }}
+        hidden={!cropStraightenVisible}
         data-testid="photo-inspector-crop-straighten-section"
-        className="border-b border-[var(--border-subtle)]"
+        data-inspector-section-visible={cropStraightenVisible ? "true" : "false"}
+        className={
+          cropStraightenVisible
+            ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]"
+            : "hidden"
+        }
       >
         <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
           <button
@@ -1104,7 +1312,7 @@ export function PhotoInspector({
                   : `${cropStraightenEffectiveDims.width}×${cropStraightenEffectiveDims.height}`}
               </span>
             )}
-            {cropStraightenModified && (
+            {(cropStraightenModified || Boolean(project?.crop)) && (
               <span
                 aria-hidden="true"
                 data-testid="photo-crop-straighten-modified-dot"
@@ -1113,18 +1321,37 @@ export function PhotoInspector({
             )}
           </button>
 
-          <button
-            type="button"
-            disabled={!project || (!cropStraightenHasNonDefault && activeCropStraighten.enabled)}
-            data-testid="photo-crop-straighten-reset-btn"
-            onClick={handleResetCropStraighten}
-            title="切り抜き・傾き補正・回転・反転をすべて初期化"
-            aria-label="切り抜き・傾き補正を初期化"
-            className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
-          >
-            <RotateCcw className="h-2.5 w-2.5" />
-            <span>初期化</span>
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              data-testid="photo-crop-frame-edit-btn"
+              onClick={() => studio.setActiveTool("crop")}
+              title="キャンバス上の切り抜き枠ハンドルで直接編集 (C)"
+              className={`flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] ${
+                studio.activeTool === "crop"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Crop className="h-2.5 w-2.5" />
+              <span>枠編集</span>
+            </button>
+            <button
+              type="button"
+              disabled={
+                !project ||
+                (!cropStraightenHasNonDefault && activeCropStraighten.enabled && !project.crop)
+              }
+              data-testid="photo-crop-straighten-reset-btn"
+              onClick={handleResetCropStraighten}
+              title="切り抜き・傾き補正・回転・反転をすべて初期化"
+              aria-label="切り抜き・傾き補正を初期化"
+              className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+            >
+              <RotateCcw className="h-2.5 w-2.5" />
+              <span>初期化</span>
+            </button>
+          </div>
         </div>
         {(cropStraightenMounted || cropStraightenOpen) && (
           <div hidden={!cropStraightenOpen} className={cropStraightenOpen ? undefined : "hidden"}>
@@ -1143,8 +1370,15 @@ export function PhotoInspector({
 
       {/* Per-Layer Free Transform & Effects Section */}
       <div
+        ref={(el) => {
+          sectionRefs.current.transform = el;
+        }}
+        hidden={!transformVisible}
         data-testid="photo-inspector-transform-section"
-        className="border-b border-[var(--border-subtle)]"
+        data-inspector-section-visible={transformVisible ? "true" : "false"}
+        className={
+          transformVisible ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]" : "hidden"
+        }
       >
         <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
           <button
@@ -1175,8 +1409,15 @@ export function PhotoInspector({
 
       {/* Non-Destructive Smart Filter Stack Section */}
       <div
+        ref={(el) => {
+          sectionRefs.current.filters = el;
+        }}
+        hidden={!filtersVisible}
         data-testid="photo-inspector-filters-section"
-        className="border-b border-[var(--border-subtle)]"
+        data-inspector-section-visible={filtersVisible ? "true" : "false"}
+        className={
+          filtersVisible ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]" : "hidden"
+        }
       >
         <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
           <button
@@ -1244,8 +1485,15 @@ export function PhotoInspector({
 
       {/* Tone Curve Section (Interactive SVG RGB / R / G / B) */}
       <div
+        ref={(el) => {
+          sectionRefs.current.curve = el;
+        }}
+        hidden={!curveVisible}
         data-testid="photo-inspector-curve-section"
-        className="border-b border-[var(--border-subtle)]"
+        data-inspector-section-visible={curveVisible ? "true" : "false"}
+        className={
+          curveVisible ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]" : "hidden"
+        }
       >
         <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
           <button
@@ -1270,8 +1518,15 @@ export function PhotoInspector({
 
       {/* 3-Way Color Wheels Section (Lift / Gamma / Gain) */}
       <div
+        ref={(el) => {
+          sectionRefs.current.wheels = el;
+        }}
+        hidden={!wheelsVisible}
         data-testid="photo-inspector-wheels-section"
-        className="border-b border-[var(--border-subtle)]"
+        data-inspector-section-visible={wheelsVisible ? "true" : "false"}
+        className={
+          wheelsVisible ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]" : "hidden"
+        }
       >
         <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
           <button
@@ -1306,8 +1561,15 @@ export function PhotoInspector({
 
       {/* Levels & 8-Band HSL Mixer Section */}
       <div
+        ref={(el) => {
+          sectionRefs.current.levelsHsl = el;
+        }}
+        hidden={!levelsHslVisible}
         data-testid="photo-inspector-levels-hsl-section"
-        className="border-b border-[var(--border-subtle)]"
+        data-inspector-section-visible={levelsHslVisible ? "true" : "false"}
+        className={
+          levelsHslVisible ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]" : "hidden"
+        }
       >
         <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
           <button
@@ -1367,8 +1629,15 @@ export function PhotoInspector({
 
       {/* DaVinci-Style Video Scopes Section (Waveform / Parade / Vectorscope) */}
       <div
+        ref={(el) => {
+          sectionRefs.current.scopes = el;
+        }}
+        hidden={!scopesVisible}
         data-testid="photo-inspector-scopes-section"
-        className="border-b border-[var(--border-subtle)]"
+        data-inspector-section-visible={scopesVisible ? "true" : "false"}
+        className={
+          scopesVisible ? "scroll-mt-[56px] border-b border-[var(--border-subtle)]" : "hidden"
+        }
       >
         <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
           <button
@@ -1410,106 +1679,6 @@ export function PhotoInspector({
               targetLabel="Photo マスター"
               compact
             />
-          </div>
-        )}
-      </div>
-
-      {/* Crop Section */}
-      <div data-testid="photo-inspector-crop-section">
-        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
-          <button
-            type="button"
-            data-testid="photo-crop-toggle"
-            aria-expanded={cropOpen}
-            onClick={() => setCropOpen((o) => !o)}
-            className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            {cropOpen ? (
-              <ChevronDown className="h-3.5 w-3.5" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5" />
-            )}
-            <span>クロップ (X / Y / W / H)</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => studio.setActiveTool("crop")}
-            className={`flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] ${
-              studio.activeTool === "crop"
-                ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            <Crop className="h-2.5 w-2.5" />
-            <span>枠編集</span>
-          </button>
-        </div>
-
-        {cropOpen && (
-          <div className="space-y-2 px-2.5 py-2">
-            <div className="grid grid-cols-2 gap-1.5">
-              {(
-                [
-                  { key: "x", label: "X", value: cropX },
-                  { key: "y", label: "Y", value: cropY },
-                  { key: "width", label: "W", value: cropW },
-                  { key: "height", label: "H", value: cropH },
-                ] as const
-              ).map((item) => {
-                const isEditing = editingCropField === item.key;
-                return (
-                  <label
-                    key={item.key}
-                    onDoubleClick={() => resetCropField(item.key)}
-                    title={`${item.label}（直接入力＋Enter で確定 / ダブルクリックで初期値）`}
-                    className={`flex items-center justify-between rounded-[2px] border px-1.5 py-0.5 text-[11px] ${
-                      isEditing
-                        ? "border-[var(--accent-focus)] bg-[var(--bg-canvas)]"
-                        : "border-[var(--border-default)] bg-[var(--bg-surface)]"
-                    }`}
-                  >
-                    <span className="text-[var(--text-muted)]">{item.label}</span>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={isEditing ? cropDraftText : String(item.value)}
-                      aria-label={`クロップ ${item.label}`}
-                      onFocus={(e) => {
-                        setEditingCropField(item.key);
-                        setCropDraftText(String(item.value));
-                        e.currentTarget.select();
-                      }}
-                      onChange={(e) => setCropDraftText(e.target.value)}
-                      onBlur={() => commitCropDraft(item.key)}
-                      onKeyDown={(e) => {
-                        e.stopPropagation();
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          commitCropDraft(item.key);
-                          e.currentTarget.blur();
-                        } else if (e.key === "Escape") {
-                          e.preventDefault();
-                          setEditingCropField(null);
-                          e.currentTarget.blur();
-                        }
-                      }}
-                      className="w-16 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none"
-                    />
-                  </label>
-                );
-              })}
-            </div>
-
-            {project?.crop && (
-              <button
-                type="button"
-                onClick={() => void studio.applyCrop(null)}
-                className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                クロップを解除して元サイズへ戻す
-              </button>
-            )}
           </div>
         )}
       </div>
