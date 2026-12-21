@@ -9,8 +9,16 @@ import type {
   SetColorWheelsInput,
 } from "../../generated/bindings";
 import {
+  clampLutIntensity,
+  createDefaultLutGradingState,
+  LutBrowserPanel,
+  type LutGradingState,
+} from "../color/LutBrowserPanel";
+import { type ParsedLut, resolveActiveLut } from "../color/lutCubeEngine";
+import {
   photoProActions,
   resolveEffectiveProject,
+  resolveProjectLutGrading,
   resolveProjectSmartFilters,
   usePhotoProState,
 } from "../photo/photoProStore";
@@ -67,7 +75,7 @@ export function isPhotoScopeGradeModified(grade: ScopeColorGradeParams): boolean
 export type PhotoInspectorSectionId =
   "grade" | "transform" | "curve" | "wheels" | "levelsHsl" | "scopes" | "crop";
 
-export type PhotoInspectorExtendedSectionId = PhotoInspectorSectionId | "filters";
+export type PhotoInspectorExtendedSectionId = PhotoInspectorSectionId | "filters" | "lut";
 
 export interface PhotoInspectorProps {
   studio: StudioStateController;
@@ -79,14 +87,19 @@ export interface PhotoInspectorProps {
   levels?: LevelsState;
   hsl?: HslMixerState;
   smartFilters?: SmartFilterStack;
+  lutGrading?: LutGradingState;
+  customLuts?: readonly ParsedLut[];
   initialOpenSection?: PhotoInspectorExtendedSectionId | "all";
   initialFiltersOpen?: boolean;
+  initialLutOpen?: boolean;
   initialLevelsHslOpen?: boolean;
   initialScopesOpen?: boolean;
   initialScopeMode?: VideoScopeMode;
   onLevelsChange?: (next: LevelsState) => void;
   onHslChange?: (next: HslMixerState) => void;
   onSmartFiltersChange?: (next: SmartFilterStack) => void;
+  onLutChange?: (next: LutGradingState) => void;
+  onImportLut?: (lut: ParsedLut) => void;
 }
 
 type CropFieldKey = "x" | "y" | "width" | "height";
@@ -96,6 +109,7 @@ const INSPECTOR_SECTION_PILLS: ReadonlyArray<{
   shortLabel: string;
 }> = [
   { id: "grade", shortLabel: "基本色調" },
+  { id: "lut", shortLabel: "LUT" },
   { id: "transform", shortLabel: "変形/FX" },
   { id: "filters", shortLabel: "フィルター" },
   { id: "curve", shortLabel: "カーブ" },
@@ -115,18 +129,26 @@ export function PhotoInspector({
   levels: controlledLevels,
   hsl: controlledHsl,
   smartFilters: controlledSmartFilters,
+  lutGrading: controlledLutGrading,
+  customLuts: controlledCustomLuts,
   initialOpenSection = "grade",
   initialFiltersOpen,
+  initialLutOpen,
   initialLevelsHslOpen,
   initialScopesOpen,
   initialScopeMode = "quad",
   onLevelsChange,
   onHslChange,
   onSmartFiltersChange,
+  onLutChange,
+  onImportLut,
 }: PhotoInspectorProps) {
   const proState = usePhotoProState();
   const isAllOpenInitial = initialOpenSection === "all";
   const [gradeOpen, setGradeOpen] = useState(isAllOpenInitial || initialOpenSection === "grade");
+  const [lutOpen, setLutOpen] = useState(
+    initialLutOpen ?? (isAllOpenInitial || initialOpenSection === "lut"),
+  );
   const [transformOpen, setTransformOpen] = useState(
     isAllOpenInitial || initialOpenSection === "transform",
   );
@@ -143,6 +165,7 @@ export function PhotoInspector({
   );
   const [cropOpen, setCropOpen] = useState(isAllOpenInitial || initialOpenSection === "crop");
   // 明示的に initial*Open=false が指定されない限り非表示時は DOM 状態を保持し、タブ切替時のチャンネル・計器モード維持と既存互換を両立する
+  const [lutMounted, setLutMounted] = useState(initialLutOpen !== false);
   const [filtersMounted, setFiltersMounted] = useState(initialFiltersOpen !== false);
   const [levelsHslMounted, setLevelsHslMounted] = useState(initialLevelsHslOpen !== false);
   const [scopesMounted, setScopesMounted] = useState(initialScopesOpen !== false);
@@ -153,6 +176,7 @@ export function PhotoInspector({
 
   const openSectionStates: Record<PhotoInspectorExtendedSectionId, boolean> = {
     grade: gradeOpen,
+    lut: lutOpen,
     transform: transformOpen,
     filters: filtersOpen,
     curve: curveOpen,
@@ -164,6 +188,7 @@ export function PhotoInspector({
 
   const allSectionsOpen =
     gradeOpen &&
+    lutOpen &&
     transformOpen &&
     filtersOpen &&
     curveOpen &&
@@ -173,6 +198,7 @@ export function PhotoInspector({
 
   const focusSingleSection = (sectionId: PhotoInspectorExtendedSectionId) => {
     setGradeOpen(sectionId === "grade");
+    setLutOpen(sectionId === "lut");
     setTransformOpen(sectionId === "transform");
     setFiltersOpen(sectionId === "filters");
     setCurveOpen(sectionId === "curve");
@@ -180,6 +206,9 @@ export function PhotoInspector({
     setLevelsHslOpen(sectionId === "levelsHsl");
     setScopesOpen(sectionId === "scopes");
     setCropOpen(sectionId === "crop");
+    if (sectionId === "lut") {
+      setLutMounted(true);
+    }
     if (sectionId === "filters") {
       setFiltersMounted(true);
     }
@@ -197,12 +226,14 @@ export function PhotoInspector({
       return;
     }
     setGradeOpen(true);
+    setLutOpen(true);
     setTransformOpen(true);
     setFiltersOpen(true);
     setCurveOpen(true);
     setWheelsOpen(true);
     setLevelsHslOpen(true);
     setScopesOpen(true);
+    setLutMounted(true);
     setFiltersMounted(true);
     setLevelsHslMounted(true);
     setScopesMounted(true);
@@ -234,6 +265,40 @@ export function PhotoInspector({
   );
   const activeSmartFilterCount = activeSmartFilters.filters.filter((entry) => entry.enabled).length;
   const smartFiltersModified = hasActiveSmartFilters(activeSmartFilters);
+  const activeLutGrading = useMemo(
+    () => controlledLutGrading ?? resolveProjectLutGrading(proState, project?.id ?? null),
+    [controlledLutGrading, proState, project?.id],
+  );
+  const effectiveCustomLuts = controlledCustomLuts ?? proState.customLuts;
+  const activeLut = useMemo(
+    () => resolveActiveLut(activeLutGrading.selectedLutId, effectiveCustomLuts),
+    [activeLutGrading.selectedLutId, effectiveCustomLuts],
+  );
+  const lutIntensityPercent = Math.round(clampLutIntensity(activeLutGrading.intensity) * 100);
+  const lutModified = Boolean(activeLut && !activeLutGrading.bypassed && lutIntensityPercent > 0);
+
+  const handleLutChange = (next: LutGradingState) => {
+    if (!controlledLutGrading) {
+      photoProActions.setLutGrading(next, project?.id ?? null);
+    }
+    onLutChange?.(next);
+  };
+
+  const handleImportLut = (lut: ParsedLut) => {
+    if (!controlledCustomLuts) {
+      photoProActions.addCustomLut(lut);
+    }
+    onImportLut?.(lut);
+  };
+
+  const handleResetLut = () => {
+    if (!project) return;
+    const defaults = createDefaultLutGradingState();
+    if (!controlledLutGrading) {
+      photoProActions.resetLutGrading(project.id);
+    }
+    onLutChange?.(defaults);
+  };
 
   const handleSmartFiltersChange = (next: SmartFilterStack) => {
     if (!controlledSmartFilters) {
@@ -345,6 +410,7 @@ export function PhotoInspector({
 
   const modifiedIndicators: Record<PhotoInspectorExtendedSectionId, boolean> = {
     grade: scopeGradeModified,
+    lut: lutModified,
     transform: Boolean(selectedLayer?.effects?.some((fx) => fx.enabled)),
     filters: smartFiltersModified,
     curve: false,
@@ -554,6 +620,80 @@ export function PhotoInspector({
             onChange={(v) => updateField("vignette", v)}
           />
         </div>
+      </div>
+
+      {/* 3D LUT (.cube) Color Grading Section */}
+      <div
+        data-testid="photo-inspector-lut-section"
+        className="border-b border-[var(--border-subtle)]"
+      >
+        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+          <button
+            type="button"
+            data-testid="photo-lut-toggle"
+            aria-expanded={lutOpen}
+            onClick={() => {
+              setLutOpen((o) => {
+                const next = !o;
+                if (next) setLutMounted(true);
+                return next;
+              });
+            }}
+            className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            {lutOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="truncate">3D LUT (.cube)</span>
+            {activeLut && (
+              <span
+                data-testid="photo-lut-badge"
+                className="rounded-[2px] bg-[var(--bg-panel)] px-1 text-[9px] font-mono text-[var(--text-muted)] tabular-nums"
+              >
+                {activeLutGrading.bypassed ? "バイパス" : `${lutIntensityPercent}%`}
+              </span>
+            )}
+            {lutModified && (
+              <span
+                aria-hidden="true"
+                data-testid="photo-lut-modified-dot"
+                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={
+              !project || (!activeLut && !activeLutGrading.bypassed && lutIntensityPercent === 100)
+            }
+            data-testid="photo-lut-reset-btn"
+            onClick={handleResetLut}
+            title="LUT の適用と強度を初期化"
+            aria-label="LUT を初期化"
+            className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+          >
+            <RotateCcw className="h-2.5 w-2.5" />
+            <span>初期化</span>
+          </button>
+        </div>
+        {(lutMounted || lutOpen) && (
+          <div hidden={!lutOpen} className={lutOpen ? "p-2" : "hidden"}>
+            <LutBrowserPanel
+              selectedLutId={activeLutGrading.selectedLutId}
+              intensity={activeLutGrading.intensity}
+              bypassed={activeLutGrading.bypassed}
+              customLuts={effectiveCustomLuts}
+              importError={proState.lutImportError}
+              onDismissImportError={() => photoProActions.clearLutImportError()}
+              disabled={!project}
+              onChange={handleLutChange}
+              onImportLut={handleImportLut}
+            />
+          </div>
+        )}
       </div>
 
       {/* Per-Layer Free Transform & Effects Section */}

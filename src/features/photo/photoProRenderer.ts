@@ -8,6 +8,8 @@ import type {
   ShapeLayerSpecDto_Serialize,
   TextLayerSpecDto_Serialize,
 } from "../../generated/bindings";
+import { clampLutIntensity, type LutGradingState } from "../color/LutBrowserPanel";
+import { applyLutToRgbaBuffer, type ParsedLut, resolveActiveLut } from "../color/lutCubeEngine";
 import {
   applyHslMixerToRgb,
   applyLevelsToRgb,
@@ -21,6 +23,7 @@ import {
   type CloneStampStrokeRecord,
   getPhotoProState,
   type RetouchPoint,
+  resolveProjectLutGrading,
   resolveProjectSmartFilters,
   type SpotHealingPatchRecord,
 } from "./photoProStore";
@@ -48,6 +51,8 @@ export interface PhotoProRenderOptions {
   levels?: LevelsState | null;
   hslMixer?: HslMixerState | null;
   smartFilters?: SmartFilterStack | null;
+  lutGrading?: LutGradingState | null;
+  customLuts?: readonly ParsedLut[];
   strokes: readonly BrushStrokeRecord[];
   activeStroke?: BrushStrokeRecord | null;
   healingPatches?: readonly SpotHealingPatchRecord[];
@@ -924,6 +929,19 @@ function computeHistogramFromRgba(
   };
 }
 
+export function applyLutToImageData(
+  imageData: PixelBufferLike,
+  lut: ParsedLut | null | undefined,
+  intensity: number,
+): HistogramBuckets {
+  const mix = clampLutIntensity(intensity);
+  if (lut && mix > 0) {
+    const graded = applyLutToRgbaBuffer(imageData.data, lut, mix);
+    imageData.data.set(graded);
+  }
+  return computeHistogramFromRgba(imageData.data, imageData.width, imageData.height);
+}
+
 export function applySmartFiltersToImageData(
   imageData: PixelBufferLike,
   stack?: SmartFilterStack | null,
@@ -970,13 +988,27 @@ export function renderPhotoProToCanvas(
   const hasLevelsOrHsl =
     Boolean(options.levels && !isLevelsStateNeutral(options.levels)) ||
     Boolean(options.hslMixer && !isHslMixerNeutral(options.hslMixer));
+  const proState = getPhotoProState();
   const effectiveSmartFilters: SmartFilterStack | null =
     options.smartFilters !== undefined
       ? options.smartFilters
-      : resolveProjectSmartFilters(getPhotoProState(), project.id);
+      : resolveProjectSmartFilters(proState, project.id);
   const hasSmartFilters = Boolean(
     effectiveSmartFilters && hasActiveSmartFilters(effectiveSmartFilters),
   );
+  const effectiveLutGrading: LutGradingState | null =
+    options.lutGrading !== undefined
+      ? options.lutGrading
+      : resolveProjectLutGrading(proState, project.id);
+  const effectiveCustomLuts = options.customLuts ?? proState.customLuts;
+  const effectiveLutIntensity =
+    effectiveLutGrading && !effectiveLutGrading.bypassed
+      ? clampLutIntensity(effectiveLutGrading.intensity)
+      : 0;
+  const effectiveActiveLut: ParsedLut | null =
+    effectiveLutGrading && effectiveLutIntensity > 0
+      ? resolveActiveLut(effectiveLutGrading.selectedLutId, effectiveCustomLuts)
+      : null;
 
   const hasLocalBrowserImage = project.layers.some((layer) =>
     Boolean(layer.sourcePath && loadedImages.has(layer.sourcePath)),
@@ -1029,6 +1061,9 @@ export function renderPhotoProToCanvas(
         let hist = applyToneCurveToImageData(imageData, options.toneCurve);
         if (hasLevelsOrHsl) {
           hist = applyLevelsAndHslToImageData(imageData, options.levels, options.hslMixer);
+        }
+        if (effectiveActiveLut && effectiveLutIntensity > 0) {
+          hist = applyLutToImageData(imageData, effectiveActiveLut, effectiveLutIntensity);
         }
         if (hasSmartFilters && effectiveSmartFilters) {
           hist = applySmartFiltersToImageData(imageData, effectiveSmartFilters);
@@ -1086,6 +1121,9 @@ export function renderPhotoProToCanvas(
     : applyToneCurveToImageData(imageData, options.toneCurve);
   if (!options.bypassAdjustment && hasLevelsOrHsl) {
     finalHist = applyLevelsAndHslToImageData(imageData, options.levels, options.hslMixer);
+  }
+  if (!options.bypassAdjustment && effectiveActiveLut && effectiveLutIntensity > 0) {
+    finalHist = applyLutToImageData(imageData, effectiveActiveLut, effectiveLutIntensity);
   }
   if (!options.bypassAdjustment && hasSmartFilters && effectiveSmartFilters) {
     finalHist = applySmartFiltersToImageData(imageData, effectiveSmartFilters);
