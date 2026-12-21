@@ -114,6 +114,7 @@ impl<'a> TimelineFlows<'a> {
                 volume_db: 0.0,
                 clips: Vec::new(),
                 subtitle_cues: Vec::new(),
+                default_fit_mode: None,
             });
             Ok(())
         })

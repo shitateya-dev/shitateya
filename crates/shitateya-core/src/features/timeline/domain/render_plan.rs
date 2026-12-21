@@ -1,10 +1,13 @@
 use serde::{Deserialize, Serialize};
 
-use super::subtitles::{build_drawtext_filter, export_cues_to_srt, SubtitleCue};
+use super::subtitles::{
+    build_drawtext_filter, build_drawtext_filter_with_font, export_cues_to_srt, SubtitleAnimation,
+    SubtitleCue,
+};
 use super::{
-    AudioMixPreset, ClipColorAdjustment, ClipTransform, EasingKind, EffectKind, EffectSpec,
-    KeyframeProperty, KeyframeSpec, TimelineError, TimelineSequence, TrackKind, TransitionKind,
-    TransitionSpec, VideoExportSpec,
+    resolve_clip_fit_mode, AudioMixPreset, ClipColorAdjustment, ClipFitMode, ClipTransform,
+    EasingKind, EffectKind, EffectSpec, KeyframeProperty, KeyframeSpec, TimelineError,
+    TimelineSequence, TrackKind, TransitionKind, TransitionSpec, VideoExportSpec,
 };
 
 const STILL_IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"];
@@ -27,6 +30,8 @@ pub struct VideoLayerPlan {
     pub effects: Vec<EffectSpec>,
     pub scaled_width: u32,
     pub scaled_height: u32,
+    #[serde(default)]
+    pub fit_mode: ClipFitMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -107,6 +112,12 @@ pub struct TimelineRenderPlan {
     pub inputs: Vec<FfmpegInputSpec>,
     pub filter_complex: String,
     pub filter_complex_with_drawtext: String,
+    #[serde(default)]
+    pub(crate) base_video_filters: Vec<String>,
+    #[serde(default)]
+    pub(crate) final_video_label: String,
+    #[serde(default)]
+    pub(crate) audio_filters: Vec<String>,
     pub has_audio_output: bool,
     pub summary: String,
 }
@@ -136,16 +147,15 @@ impl TimelineRenderPlan {
             .collect();
 
         let total_duration_ms = sequence.total_duration_ms();
-        let (inputs, filter_complex, filter_complex_with_drawtext, has_audio_output) =
-            build_filter_graph(
-                spec.width,
-                spec.height,
-                spec.fps,
-                total_duration_ms,
-                &video_layers,
-                &audio_tracks,
-                &subtitle_drawtext_filters,
-            );
+        let built = build_filter_graph(
+            spec.width,
+            spec.height,
+            spec.fps,
+            total_duration_ms,
+            &video_layers,
+            &audio_tracks,
+            &subtitle_drawtext_filters,
+        );
 
         let audio_clip_count: usize = audio_tracks.iter().map(|t| t.clips.len()).sum();
         let keyframe_count: usize = video_layers.iter().map(|v| v.keyframes.len()).sum();
@@ -182,12 +192,106 @@ impl TimelineRenderPlan {
             audio_tracks,
             subtitle_cues,
             subtitle_drawtext_filters,
-            inputs,
-            filter_complex,
-            filter_complex_with_drawtext,
-            has_audio_output,
+            inputs: built.inputs,
+            filter_complex: built.filter_complex,
+            filter_complex_with_drawtext: built.filter_complex_with_drawtext,
+            base_video_filters: built.base_video_filters,
+            final_video_label: built.final_video_label,
+            audio_filters: built.audio_filters,
+            has_audio_output: built.has_audio_output,
             summary,
         })
+    }
+
+    pub fn build_filter_complex_with_drawtext_font(&self, fontfile: Option<&str>) -> String {
+        if self.subtitle_cues.is_empty() {
+            return self.filter_complex.clone();
+        }
+        let filters: Vec<String> = self
+            .subtitle_cues
+            .iter()
+            .map(|cue| build_drawtext_filter_with_font(cue, self.height, fontfile))
+            .collect();
+        let mut graph = self.base_video_filters.clone();
+        graph.push(format!(
+            "[{}]{},format=yuv420p[vout]",
+            self.final_video_label,
+            filters.join(",")
+        ));
+        graph.extend(self.audio_filters.clone());
+        graph.join(";")
+    }
+
+    pub fn build_filter_complex_with_subtitle_overlays(
+        &self,
+        cue_input_indices: &[usize],
+    ) -> String {
+        if self.subtitle_cues.is_empty() || cue_input_indices.is_empty() {
+            return self.filter_complex.clone();
+        }
+        let mut graph = self.base_video_filters.clone();
+        let mut current_label = self.final_video_label.clone();
+
+        for (idx, (cue, &input_idx)) in self
+            .subtitle_cues
+            .iter()
+            .zip(cue_input_indices.iter())
+            .enumerate()
+        {
+            let start_sec = f64::from(cue.start_ms) / 1_000.0;
+            let end_sec = f64::from(cue.end_ms) / 1_000.0;
+            let dur_sec = (end_sec - start_sec).max(0.04);
+            let sub_label = format!("sub_ov_{idx}");
+            let next_label = format!("v_sub_{idx}");
+
+            match cue.style.animation {
+                SubtitleAnimation::None => {
+                    graph.push(format!(
+                        "[{input_idx}:v]scale={}:{},format=rgba[{sub_label}]",
+                        self.width, self.height
+                    ));
+                    graph.push(format!(
+                        "[{current_label}][{sub_label}]overlay=x=0:y=0:enable='between(t,{start_sec:.3},{end_sec:.3})':eof_action=repeat:shortest=0[{next_label}]"
+                    ));
+                }
+                SubtitleAnimation::Fade => {
+                    let fade_d = 0.25_f64.min(dur_sec * 0.45);
+                    let fade_out_st = (dur_sec - fade_d).max(0.0);
+                    graph.push(format!(
+                        "[{input_idx}:v]scale={}:{},format=rgba,loop=loop=-1:size=1:start=0,fps={},trim=duration={dur_sec:.3},setpts=PTS-STARTPTS,fade=t=in:st=0:d={fade_d:.3}:alpha=1,fade=t=out:st={fade_out_st:.3}:d={fade_d:.3}:alpha=1,setpts=PTS+{start_sec:.3}/TB[{sub_label}]",
+                        self.width, self.height, self.fps
+                    ));
+                    graph.push(format!(
+                        "[{current_label}][{sub_label}]overlay=x=0:y=0:enable='between(t,{start_sec:.3},{end_sec:.3})':eof_action=pass:shortest=0[{next_label}]"
+                    ));
+                }
+                SubtitleAnimation::SlideUp => {
+                    let fade_d = 0.20_f64.min(dur_sec * 0.45);
+                    graph.push(format!(
+                        "[{input_idx}:v]scale={}:{},format=rgba,loop=loop=-1:size=1:start=0,fps={},trim=duration={dur_sec:.3},setpts=PTS-STARTPTS,fade=t=in:st=0:d={fade_d:.3}:alpha=1,setpts=PTS+{start_sec:.3}/TB[{sub_label}]",
+                        self.width, self.height, self.fps
+                    ));
+                    graph.push(format!(
+                        "[{current_label}][{sub_label}]overlay=x=0:y='max(0,(1-(t-{start_sec:.3})/0.30))*24':enable='between(t,{start_sec:.3},{end_sec:.3})':eof_action=pass:shortest=0[{next_label}]"
+                    ));
+                }
+                SubtitleAnimation::Pop => {
+                    let fade_d = 0.15_f64.min(dur_sec * 0.45);
+                    graph.push(format!(
+                        "[{input_idx}:v]scale={}:{},format=rgba,loop=loop=-1:size=1:start=0,fps={},trim=duration={dur_sec:.3},setpts=PTS-STARTPTS,fade=t=in:st=0:d={fade_d:.3}:alpha=1,setpts=PTS+{start_sec:.3}/TB[{sub_label}]",
+                        self.width, self.height, self.fps
+                    ));
+                    graph.push(format!(
+                        "[{current_label}][{sub_label}]overlay=x=0:y='-sin(min(1,max(0,(t-{start_sec:.3})/0.22))*3.14159)*8':enable='between(t,{start_sec:.3},{end_sec:.3})':eof_action=pass:shortest=0[{next_label}]"
+                    ));
+                }
+            }
+            current_label = next_label;
+        }
+
+        graph.push(format!("[{current_label}]format=yuv420p[vout]"));
+        graph.extend(self.audio_filters.clone());
+        graph.join(";")
     }
 
     pub fn referenced_media_paths(&self) -> Vec<&str> {
@@ -236,6 +340,20 @@ pub(crate) fn collect_video_layers(
                 (f64::from(out_height) * base_zoom)
                     .clamp(16.0, f64::from(out_height.saturating_mul(4))),
             );
+            let active_effects: Vec<EffectSpec> = clip
+                .effects
+                .iter()
+                .filter(|eff| eff.enabled)
+                .cloned()
+                .collect();
+            let fit_mode = resolve_clip_fit_mode(
+                track.default_fit_mode,
+                track_order,
+                out_width,
+                out_height,
+                &clip.transform,
+                &active_effects,
+            );
             layers.push(VideoLayerPlan {
                 track_id: track.id.clone(),
                 track_order,
@@ -250,14 +368,10 @@ pub(crate) fn collect_video_layers(
                 adjustment: clip.adjustment.clone(),
                 transition_in: clip.transition_in.clone(),
                 keyframes: clip.keyframes.clone(),
-                effects: clip
-                    .effects
-                    .iter()
-                    .filter(|eff| eff.enabled)
-                    .cloned()
-                    .collect(),
+                effects: active_effects,
                 scaled_width,
                 scaled_height,
+                fit_mode,
             });
         }
         track_order += 1;
@@ -342,6 +456,16 @@ fn collect_subtitle_cues(sequence: &TimelineSequence) -> Vec<SubtitleCue> {
     cues
 }
 
+struct BuiltFilterGraph {
+    inputs: Vec<FfmpegInputSpec>,
+    filter_complex: String,
+    filter_complex_with_drawtext: String,
+    base_video_filters: Vec<String>,
+    final_video_label: String,
+    audio_filters: Vec<String>,
+    has_audio_output: bool,
+}
+
 fn build_filter_graph(
     width: u32,
     height: u32,
@@ -350,7 +474,7 @@ fn build_filter_graph(
     video_layers: &[VideoLayerPlan],
     audio_tracks: &[AudioTrackPlan],
     subtitle_drawtext_filters: &[String],
-) -> (Vec<FfmpegInputSpec>, String, String, bool) {
+) -> BuiltFilterGraph {
     let total_sec = f64::from(total_duration_ms.max(1_000)) / 1_000.0;
     let mut inputs = Vec::new();
     let mut video_filters = Vec::new();
@@ -387,20 +511,53 @@ fn build_filter_graph(
         }
         chain.push_str(&format!(",trim=duration={dur_sec:.3}"));
 
-        // Static or initial crop bounds
-        let crop_x = first_kf_value(&layer.keyframes, KeyframeProperty::CropX)
-            .unwrap_or(layer.transform.crop_x);
-        let crop_y = first_kf_value(&layer.keyframes, KeyframeProperty::CropY)
-            .unwrap_or(layer.transform.crop_y);
-        let crop_w = first_kf_value(&layer.keyframes, KeyframeProperty::CropWidth)
-            .unwrap_or(layer.transform.crop_width);
-        let crop_h = first_kf_value(&layer.keyframes, KeyframeProperty::CropHeight)
-            .unwrap_or(layer.transform.crop_height);
+        // Crop bounds: static, dynamic-position native crop, or dynamic-size/edge alpha crop mask
+        let crop_x_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::CropX);
+        let crop_y_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::CropY);
+        let crop_w_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::CropWidth);
+        let crop_h_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::CropHeight);
 
-        if crop_x > 1e-4 || crop_y > 1e-4 || crop_w < 0.999_9 || crop_h < 0.999_9 {
-            chain.push_str(&format!(
-                ",crop=w=max(2\\,trunc(iw*{crop_w:.6}/2)*2):h=max(2\\,trunc(ih*{crop_h:.6}/2)*2):x=trunc(iw*{crop_x:.6}):y=trunc(ih*{crop_y:.6})"
-            ));
+        let crop_x = crop_x_kfs
+            .first()
+            .map_or(layer.transform.crop_x, |k| k.value);
+        let crop_y = crop_y_kfs
+            .first()
+            .map_or(layer.transform.crop_y, |k| k.value);
+        let crop_w = crop_w_kfs
+            .first()
+            .map_or(layer.transform.crop_width, |k| k.value);
+        let crop_h = crop_h_kfs
+            .first()
+            .map_or(layer.transform.crop_height, |k| k.value);
+
+        let crop_size_animated = crop_w_kfs.len() >= 2 || crop_h_kfs.len() >= 2;
+        let crop_pos_animated = crop_x_kfs.len() >= 2 || crop_y_kfs.len() >= 2;
+        let needs_alpha_crop_mask = crop_size_animated
+            || (crop_x_kfs.len() >= 2 && crop_w >= 0.999_9)
+            || (crop_y_kfs.len() >= 2 && crop_h >= 0.999_9);
+
+        if !needs_alpha_crop_mask {
+            if crop_pos_animated {
+                let x_expr = if crop_x_kfs.len() >= 2 {
+                    let expr = build_keyframe_expr(&crop_x_kfs, "t");
+                    format!("min(iw-ow,max(0,trunc(iw*({expr}))))")
+                } else {
+                    format!("min(iw-ow,max(0,trunc(iw*{crop_x:.6})))")
+                };
+                let y_expr = if crop_y_kfs.len() >= 2 {
+                    let expr = build_keyframe_expr(&crop_y_kfs, "t");
+                    format!("min(ih-oh,max(0,trunc(ih*({expr}))))")
+                } else {
+                    format!("min(ih-oh,max(0,trunc(ih*{crop_y:.6})))")
+                };
+                chain.push_str(&format!(
+                    ",crop=w=max(2\\,trunc(iw*{crop_w:.6}/2)*2):h=max(2\\,trunc(ih*{crop_h:.6}/2)*2):x='{x_expr}':y='{y_expr}'"
+                ));
+            } else if crop_x > 1e-4 || crop_y > 1e-4 || crop_w < 0.999_9 || crop_h < 0.999_9 {
+                chain.push_str(&format!(
+                    ",crop=w=max(2\\,trunc(iw*{crop_w:.6}/2)*2):h=max(2\\,trunc(ih*{crop_h:.6}/2)*2):x=trunc(iw*{crop_x:.6}):y=trunc(ih*{crop_y:.6})"
+                ));
+            }
         }
 
         // Animated zoom via zoompan (keeps output frame size constant for downstream filters)
@@ -426,15 +583,34 @@ fn build_filter_graph(
                 })
                 .collect();
             let zoom_expr = build_keyframe_expr(&scaled_kfs, &format!("(on/{fps})"));
+            let pre_scale = match layer.fit_mode {
+                ClipFitMode::Cover => format!(
+                    "scale={zp_w}:{zp_h}:force_original_aspect_ratio=increase,crop=min(iw\\,{zp_w}):min(ih\\,{zp_h})"
+                ),
+                ClipFitMode::Contain => {
+                    format!("scale={zp_w}:{zp_h}:force_original_aspect_ratio=decrease")
+                }
+            };
             chain.push_str(&format!(
-                ",scale={zp_w}:{zp_h}:force_original_aspect_ratio=decrease,zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={zp_w}x{zp_h}:fps={fps}"
+                ",{pre_scale},zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={zp_w}x{zp_h}:fps={fps}"
             ));
         } else {
-            chain.push_str(&format!(
-                ",scale={w}:{h}:force_original_aspect_ratio=decrease",
-                w = layer.scaled_width,
-                h = layer.scaled_height
-            ));
+            match layer.fit_mode {
+                ClipFitMode::Cover => {
+                    chain.push_str(&format!(
+                        ",scale={w}:{h}:force_original_aspect_ratio=increase,crop=min(iw\\,{w}):min(ih\\,{h})",
+                        w = layer.scaled_width,
+                        h = layer.scaled_height
+                    ));
+                }
+                ClipFitMode::Contain => {
+                    chain.push_str(&format!(
+                        ",scale={w}:{h}:force_original_aspect_ratio=decrease",
+                        w = layer.scaled_width,
+                        h = layer.scaled_height
+                    ));
+                }
+            }
         }
 
         if let Some(eq_filter) = build_eq_filter(&layer.adjustment) {
@@ -447,6 +623,41 @@ fn build_filter_graph(
         }
 
         chain.push_str(",format=rgba");
+
+        // Dynamic crop mask when crop_width / crop_height (or full-width crop_x/y) are keyframed
+        if needs_alpha_crop_mask {
+            let cx_expr = if crop_x_kfs.len() >= 2 {
+                format!("min(0.99,max(0,{}))", build_keyframe_expr(&crop_x_kfs, "T"))
+            } else {
+                format!("{:.6}", crop_x.clamp(0.0, 0.99))
+            };
+            let cy_expr = if crop_y_kfs.len() >= 2 {
+                format!("min(0.99,max(0,{}))", build_keyframe_expr(&crop_y_kfs, "T"))
+            } else {
+                format!("{:.6}", crop_y.clamp(0.0, 0.99))
+            };
+            let cw_expr = if crop_w_kfs.len() >= 2 {
+                format!("min(1,max(0.01,{}))", build_keyframe_expr(&crop_w_kfs, "T"))
+            } else {
+                format!("{:.6}", crop_w.clamp(0.01, 1.0))
+            };
+            let ch_expr = if crop_h_kfs.len() >= 2 {
+                format!("min(1,max(0.01,{}))", build_keyframe_expr(&crop_h_kfs, "T"))
+            } else {
+                format!("{:.6}", crop_h.clamp(0.01, 1.0))
+            };
+            let rgb_lbl = format!("vc_{idx}_crgb");
+            let alpha_lbl = format!("vc_{idx}_ca");
+            let masked_lbl = format!("vc_{idx}_cam");
+            let merged_lbl = format!("vc_{idx}_cm");
+            chain.push_str(&format!(",split[{rgb_lbl}][{alpha_lbl}]"));
+            video_filters.push(chain);
+            video_filters.push(format!(
+                "[{alpha_lbl}]alphaextract,geq=lum='if(gte(X,W*({cx_expr}))*lte(X,W*(({cx_expr})+({cw_expr})))*gte(Y,H*({cy_expr}))*lte(Y,H*(({cy_expr})+({ch_expr}))),lum(X,Y),0)'[{masked_lbl}]"
+            ));
+            video_filters.push(format!("[{rgb_lbl}][{masked_lbl}]alphamerge[{merged_lbl}]"));
+            chain = format!("[{merged_lbl}]null");
+        }
 
         // Rotation (animated or static)
         let rot_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::Rotation);
@@ -540,11 +751,28 @@ fn build_filter_graph(
         }
         let _ = current_clip_stream;
 
-        let effective_opacity = first_kf_value(&layer.keyframes, KeyframeProperty::Opacity)
-            .unwrap_or(layer.transform.opacity)
-            .clamp(0.0, 1.0);
-        if effective_opacity < 0.999 {
-            chain.push_str(&format!(",colorchannelmixer=aa={effective_opacity:.3}"));
+        let opacity_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::Opacity);
+        if opacity_kfs.len() >= 2 {
+            let op_expr = build_keyframe_expr(&opacity_kfs, "T");
+            let rgb_lbl = format!("vc_{idx}_orgb");
+            let alpha_lbl = format!("vc_{idx}_oa");
+            let mod_lbl = format!("vc_{idx}_oam");
+            let merged_lbl = format!("vc_{idx}_om");
+            chain.push_str(&format!(",format=rgba,split[{rgb_lbl}][{alpha_lbl}]"));
+            video_filters.push(chain);
+            video_filters.push(format!(
+                "[{alpha_lbl}]alphaextract,geq=lum='lum(X,Y)*min(1,max(0,{op_expr}))'[{mod_lbl}]"
+            ));
+            video_filters.push(format!("[{rgb_lbl}][{mod_lbl}]alphamerge[{merged_lbl}]"));
+            chain = format!("[{merged_lbl}]null");
+        } else {
+            let effective_opacity = opacity_kfs
+                .first()
+                .map_or(layer.transform.opacity, |k| k.value)
+                .clamp(0.0, 1.0);
+            if effective_opacity < 0.999 {
+                chain.push_str(&format!(",colorchannelmixer=aa={effective_opacity:.3}"));
+            }
         }
 
         if let Some(ref transition) = layer.transition_in {
@@ -671,7 +899,7 @@ fn build_filter_graph(
     plain_graph.extend(audio_filters.clone());
 
     // Burn-in subtitle drawtext variant (used when host FFmpeg supports drawtext)
-    let mut drawtext_graph = video_filters;
+    let mut drawtext_graph = video_filters.clone();
     if subtitle_drawtext_filters.is_empty() {
         drawtext_graph.push(format!("[{current_video_label}]format=yuv420p[vout]"));
     } else {
@@ -680,14 +908,17 @@ fn build_filter_graph(
             "[{current_video_label}]{chain},format=yuv420p[vout]"
         ));
     }
-    drawtext_graph.extend(audio_filters);
+    drawtext_graph.extend(audio_filters.clone());
 
-    (
+    BuiltFilterGraph {
         inputs,
-        plain_graph.join(";"),
-        drawtext_graph.join(";"),
+        filter_complex: plain_graph.join(";"),
+        filter_complex_with_drawtext: drawtext_graph.join(";"),
+        base_video_filters: video_filters,
+        final_video_label: current_video_label,
+        audio_filters,
         has_audio_output,
-    )
+    }
 }
 
 fn sorted_keyframes(keyframes: &[KeyframeSpec], property: KeyframeProperty) -> Vec<KeyframeSpec> {
@@ -698,12 +929,6 @@ fn sorted_keyframes(keyframes: &[KeyframeSpec], property: KeyframeProperty) -> V
         .collect();
     matched.sort_by_key(|kf| kf.time_ms);
     matched
-}
-
-fn first_kf_value(keyframes: &[KeyframeSpec], property: KeyframeProperty) -> Option<f64> {
-    sorted_keyframes(keyframes, property)
-        .first()
-        .map(|kf| kf.value)
 }
 
 /// Builds a piecewise FFmpeg expression interpolating `keyframes` using `time_var` (seconds).

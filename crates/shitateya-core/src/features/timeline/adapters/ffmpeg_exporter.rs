@@ -4,11 +4,21 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
+use super::subtitle_renderer::{render_subtitle_cues_to_pngs, resolve_system_font_path};
 use crate::features::timeline::application::ports::VideoExporterPort;
-use crate::features::timeline::domain::{TimelineError, TimelineRenderPlan, VideoExportOutcome};
+use crate::features::timeline::domain::{
+    cue_requires_cjk_font, TimelineError, TimelineRenderPlan, VideoExportOutcome,
+};
 
 static TEMP_SRT_COUNTER: AtomicU64 = AtomicU64::new(1);
 static DRAWTEXT_AVAILABLE: OnceLock<bool> = OnceLock::new();
+
+#[derive(Debug, Clone)]
+enum SubtitleBurnInPlan {
+    None,
+    Drawtext { fontfile: Option<String> },
+    OverlayPngs { paths: Vec<PathBuf> },
+}
 
 /// Concrete FFmpeg video exporter that turns a pure `TimelineRenderPlan`
 /// into an `ffmpeg` invocation. When all referenced source assets exist on
@@ -47,6 +57,25 @@ impl FfmpegVideoExporter {
         srt_path: Option<&Path>,
         enable_drawtext: bool,
     ) -> Vec<String> {
+        let burn_in = if enable_drawtext && !plan.subtitle_cues.is_empty() {
+            let needs_cjk = plan.subtitle_cues.iter().any(cue_requires_cjk_font);
+            let fontfile = plan
+                .subtitle_cues
+                .first()
+                .and_then(|cue| resolve_system_font_path(&cue.style.font_family, needs_cjk))
+                .map(|p| p.to_string_lossy().to_string());
+            SubtitleBurnInPlan::Drawtext { fontfile }
+        } else {
+            SubtitleBurnInPlan::None
+        };
+        Self::build_ffmpeg_args_with_burn_in(plan, srt_path, &burn_in)
+    }
+
+    fn build_ffmpeg_args_with_burn_in(
+        plan: &TimelineRenderPlan,
+        srt_path: Option<&Path>,
+        burn_in: &SubtitleBurnInPlan,
+    ) -> Vec<String> {
         let mut args = vec![
             "-y".to_string(),
             "-hide_banner".to_string(),
@@ -75,8 +104,19 @@ impl FfmpegVideoExporter {
             }
         }
 
+        let mut next_input_idx = plan.inputs.len();
+        let mut overlay_input_indices = Vec::new();
+        if let SubtitleBurnInPlan::OverlayPngs { paths } = burn_in {
+            for png_path in paths {
+                args.push("-i".to_string());
+                args.push(png_path.to_string_lossy().to_string());
+                overlay_input_indices.push(next_input_idx);
+                next_input_idx += 1;
+            }
+        }
+
         let srt_input_idx = if let Some(path) = srt_path {
-            let idx = plan.inputs.len();
+            let idx = next_input_idx;
             args.push("-i".to_string());
             args.push(path.to_string_lossy().to_string());
             Some(idx)
@@ -84,14 +124,18 @@ impl FfmpegVideoExporter {
             None
         };
 
-        let active_filter_graph = if enable_drawtext && !plan.subtitle_drawtext_filters.is_empty() {
-            &plan.filter_complex_with_drawtext
-        } else {
-            &plan.filter_complex
+        let active_filter_graph = match burn_in {
+            SubtitleBurnInPlan::Drawtext { fontfile } if !plan.subtitle_cues.is_empty() => {
+                plan.build_filter_complex_with_drawtext_font(fontfile.as_deref())
+            }
+            SubtitleBurnInPlan::OverlayPngs { .. } if !overlay_input_indices.is_empty() => {
+                plan.build_filter_complex_with_subtitle_overlays(&overlay_input_indices)
+            }
+            _ => plan.filter_complex.clone(),
         };
 
         args.push("-filter_complex".to_string());
-        args.push(active_filter_graph.clone());
+        args.push(active_filter_graph);
 
         args.push("-map".to_string());
         args.push("[vout]".to_string());
@@ -155,6 +199,7 @@ impl VideoExporterPort for FfmpegVideoExporter {
                 audible_track_ids: plan.audible_track_ids.clone(),
                 ffmpeg_filter_summary: plan.summary.clone(),
                 executed_ffmpeg: false,
+                subtitles_burned_in: false,
                 ffmpeg_args: planned_args,
             });
         }
@@ -193,12 +238,43 @@ impl VideoExporterPort for FfmpegVideoExporter {
             None => None,
         };
 
-        let use_drawtext = Self::is_drawtext_available();
-        let args = Self::build_ffmpeg_args(plan, temp_srt_path.as_deref(), use_drawtext);
+        let mut temp_overlay_dir: Option<PathBuf> = None;
+        let burn_in_plan = if plan.include_subtitles && !plan.subtitle_cues.is_empty() {
+            let needs_cjk = plan.subtitle_cues.iter().any(cue_requires_cjk_font);
+            let drawtext_font = plan
+                .subtitle_cues
+                .first()
+                .and_then(|cue| resolve_system_font_path(&cue.style.font_family, needs_cjk));
+
+            if Self::is_drawtext_available() && drawtext_font.is_some() {
+                SubtitleBurnInPlan::Drawtext {
+                    fontfile: drawtext_font.map(|p| p.to_string_lossy().to_string()),
+                }
+            } else {
+                let overlay_dir = create_temp_overlay_dir(&plan.project_id);
+                let png_paths = render_subtitle_cues_to_pngs(
+                    &plan.subtitle_cues,
+                    plan.width,
+                    plan.height,
+                    &overlay_dir,
+                )?;
+                temp_overlay_dir = Some(overlay_dir);
+                SubtitleBurnInPlan::OverlayPngs { paths: png_paths }
+            }
+        } else {
+            SubtitleBurnInPlan::None
+        };
+
+        let subtitles_burned_in = !matches!(burn_in_plan, SubtitleBurnInPlan::None);
+        let args =
+            Self::build_ffmpeg_args_with_burn_in(plan, temp_srt_path.as_deref(), &burn_in_plan);
         let command_result = Command::new("ffmpeg").args(&args).output();
 
         if let Some(ref srt_file) = temp_srt_path {
             let _ = fs::remove_file(srt_file);
+        }
+        if let Some(ref overlay_dir) = temp_overlay_dir {
+            let _ = fs::remove_dir_all(overlay_dir);
         }
 
         let output = command_result.map_err(|err| {
@@ -233,6 +309,7 @@ impl VideoExporterPort for FfmpegVideoExporter {
             audible_track_ids: plan.audible_track_ids.clone(),
             ffmpeg_filter_summary: plan.summary.clone(),
             executed_ffmpeg: true,
+            subtitles_burned_in,
             ffmpeg_args: args,
         })
     }
@@ -246,4 +323,14 @@ fn create_temp_srt_path(project_id: &str) -> PathBuf {
         .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
         .collect();
     std::env::temp_dir().join(format!("shitateya_subtitles_{safe_id}_{pid}_{seq}.srt"))
+}
+
+fn create_temp_overlay_dir(project_id: &str) -> PathBuf {
+    let seq = TEMP_SRT_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let safe_id: String = project_id
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+        .collect();
+    std::env::temp_dir().join(format!("shitateya_sub_overlays_{safe_id}_{pid}_{seq}"))
 }

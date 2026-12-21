@@ -1,5 +1,6 @@
 mod ffmpeg_exporter;
 mod frame_renderer;
+mod subtitle_renderer;
 
 use std::collections::HashMap;
 use std::sync::RwLock;
