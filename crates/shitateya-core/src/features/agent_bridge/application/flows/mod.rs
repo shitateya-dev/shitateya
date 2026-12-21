@@ -4,9 +4,10 @@ use crate::features::agent_bridge::application::ports::{
     FileMetadataReaderPort, McpToolExecutorPort, SyncEventBusPort,
 };
 use crate::features::agent_bridge::domain::{
-    build_initialize_response, build_tool_call_error, build_tool_call_success,
-    build_tools_list_response, default_mcp_tools, jsonrpc_error, jsonrpc_result, parse_mcp_message,
-    AgentBridgeError, AgentBridgeStatus, AgentSyncEvent, FileFingerprint, McpRequestKind,
+    build_editing_recipes, build_initialize_response, build_tool_call_error,
+    build_tool_call_success, build_tools_list_response, default_mcp_tools, jsonrpc_error,
+    jsonrpc_result, parse_mcp_message, validate_batch_plan, AgentBridgeError, AgentBridgeStatus,
+    AgentSyncEvent, BatchOperationPlan, EditingRecipeCategory, FileFingerprint, McpRequestKind,
     McpToolDescriptor,
 };
 
@@ -101,7 +102,12 @@ impl<'a> McpDispatchFlow<'a> {
                         &format!("Unknown MCP tool: {name}"),
                     ));
                 }
-                match self.executor.execute_tool(&name, &arguments) {
+                let outcome = match name.as_str() {
+                    "get_editing_recipes" => self.execute_get_editing_recipes(&arguments),
+                    "batch_edit" => self.execute_batch_edit(&arguments),
+                    _ => self.executor.execute_tool(&name, &arguments),
+                };
+                match outcome {
                     Ok(payload) => Some(build_tool_call_success(id, &payload)),
                     Err(err) => Some(build_tool_call_error(id, &err.to_string())),
                 }
@@ -116,6 +122,112 @@ impl<'a> McpDispatchFlow<'a> {
                 ))
             }
         }
+    }
+
+    fn execute_get_editing_recipes(&self, arguments: &Value) -> Result<Value, AgentBridgeError> {
+        let args = arguments.as_object().ok_or_else(|| {
+            AgentBridgeError::InvalidRequest("Tool arguments must be a JSON object".to_string())
+        })?;
+        let mut recipes = build_editing_recipes();
+
+        if let Some(category_raw) = args.get("category").and_then(Value::as_str) {
+            let trimmed = category_raw.trim();
+            if !trimmed.is_empty() {
+                let category = EditingRecipeCategory::parse_key(trimmed).ok_or_else(|| {
+                    AgentBridgeError::InvalidRequest(format!(
+                        "Invalid recipe category '{trimmed}'; expected photo, timeline, audio, or subtitle"
+                    ))
+                })?;
+                recipes.retain(|recipe| recipe.category == category);
+            }
+        }
+
+        if let Some(recipe_id_raw) = args.get("recipe_id").and_then(Value::as_str) {
+            let trimmed = recipe_id_raw.trim();
+            if !trimmed.is_empty() {
+                recipes.retain(|recipe| recipe.id == trimmed);
+                if recipes.is_empty() {
+                    return Err(AgentBridgeError::InvalidRequest(format!(
+                        "Unknown editing recipe_id '{trimmed}'"
+                    )));
+                }
+            }
+        }
+
+        Ok(json!({
+            "recipe_count": recipes.len(),
+            "recipes": recipes,
+        }))
+    }
+
+    fn execute_batch_edit(&self, arguments: &Value) -> Result<Value, AgentBridgeError> {
+        let plan: BatchOperationPlan =
+            serde_json::from_value(arguments.clone()).map_err(|err| {
+                AgentBridgeError::InvalidRequest(format!("Invalid batch_edit plan: {err}"))
+            })?;
+        let validated = validate_batch_plan(&plan, &self.tools)?;
+
+        if validated.dry_run {
+            return Ok(json!({
+                "dry_run": true,
+                "valid": true,
+                "project_path": validated.project_path,
+                "stop_on_error": validated.stop_on_error,
+                "step_count": validated.step_count,
+                "steps": validated.steps,
+            }));
+        }
+
+        let mut results = Vec::with_capacity(validated.steps.len());
+        let mut succeeded_count = 0usize;
+        let mut failed_count = 0usize;
+
+        for step in &validated.steps {
+            let outcome = if step.tool == "get_editing_recipes" {
+                self.execute_get_editing_recipes(&step.arguments)
+            } else {
+                self.executor.execute_tool(&step.tool, &step.arguments)
+            };
+
+            match outcome {
+                Ok(payload) => {
+                    succeeded_count += 1;
+                    results.push(json!({
+                        "index": step.index,
+                        "label": step.label,
+                        "tool": step.tool,
+                        "status": "ok",
+                        "result": payload,
+                    }));
+                }
+                Err(err) => {
+                    failed_count += 1;
+                    if validated.stop_on_error {
+                        return Err(AgentBridgeError::SyncFailure(format!(
+                            "Batch aborted at step {} ({}): {err}",
+                            step.index, step.tool
+                        )));
+                    }
+                    results.push(json!({
+                        "index": step.index,
+                        "label": step.label,
+                        "tool": step.tool,
+                        "status": "error",
+                        "error": err.to_string(),
+                    }));
+                }
+            }
+        }
+
+        Ok(json!({
+            "dry_run": false,
+            "project_path": validated.project_path,
+            "step_count": validated.step_count,
+            "executed_count": results.len(),
+            "succeeded_count": succeeded_count,
+            "failed_count": failed_count,
+            "results": results,
+        }))
     }
 }
 
