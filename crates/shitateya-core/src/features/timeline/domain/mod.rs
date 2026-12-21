@@ -29,8 +29,9 @@ pub use markers::{
     TimelineMarkerKind,
 };
 pub use pro_edits::{
-    AdjustmentClip, AudioSplitEdit, ResolvedAudioWindow, SpeedKeyframe, SpeedRampSegment,
-    SpeedRampSpec, StyledTransitionSpec, TransitionStyle, MAX_ADJUSTMENT_ZOOM,
+    map_clip_output_to_source_ms, required_source_duration_ms, speed_ramp_segments_for_output,
+    AdjustmentClip, AudioSplitEdit, ResolvedAudioWindow, ResolvedSpeedRampSegment, SpeedKeyframe,
+    SpeedRampSegment, SpeedRampSpec, StyledTransitionSpec, TransitionStyle, MAX_ADJUSTMENT_ZOOM,
     MAX_SPEED_MULTIPLIER, MAX_TRANSITION_DURATION_MS, MIN_ADJUSTMENT_ZOOM, MIN_SPEED_MULTIPLIER,
 };
 pub use render_plan::{
@@ -1831,16 +1832,15 @@ impl TimelineSequence {
             self.styled_transition_for_clip(&clip.id),
             self.speed_ramp_for_clip(&clip.id),
         );
-        let source_advance = self.speed_ramp_for_clip(&clip.id).map_or_else(
-            || (f64::from(sample_local_ms) * clip.effective_speed()).round() as u32,
-            |ramp| ramp.map_output_to_source_ms(sample_local_ms),
-        );
+        let source_time_ms =
+            map_clip_output_to_source_ms(clip, self.speed_ramp_for_clip(&clip.id), sample_local_ms)
+                .min(u64::from(u32::MAX)) as u32;
         ActiveFrameLayer {
             track_id: track.id.clone(),
             clip_id: clip.id.clone(),
             source_path: clip.source_path.clone(),
             is_still_image: is_still_image_path(&clip.source_path),
-            source_time_ms: clip.source_in_ms.saturating_add(source_advance),
+            source_time_ms,
             transform: evaluated_transform,
             adjustment: clip.adjustment.clone(),
             effects: active_effects,

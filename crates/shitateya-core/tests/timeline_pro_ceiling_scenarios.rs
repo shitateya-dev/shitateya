@@ -573,12 +573,13 @@ fn scenario_speed_ramp_fast_to_slow_exports_real_mp4_with_setpts_and_atempo_conc
         )
         .expect("add audio clip");
 
-    // 0..500ms at 2.0x (fast -> 250ms output) + 500..1500ms at 0.5x (slow -> 2000ms output) = 2250ms
+    // Output timeline 0..250ms at 2.0x (consumes 0..500ms red source)
+    // + output 250..2250ms at 0.5x (consumes 500..1500ms blue source) = 2250ms output / 1500ms source
     let video_ramp = SpeedRampSpec::new(
         "clip_ramp",
         vec![
-            SpeedRampSegment::new(0, 500, 2.0),
-            SpeedRampSegment::new(500, 1_500, 0.5),
+            SpeedRampSegment::new(0, 250, 2.0),
+            SpeedRampSegment::new(250, 2_250, 0.5),
         ],
     );
     assert_eq!(video_ramp.total_source_duration_ms(), 1_500);
@@ -613,8 +614,8 @@ fn scenario_speed_ramp_fast_to_slow_exports_real_mp4_with_setpts_and_atempo_conc
             SpeedRampSpec::new(
                 "audio_ramp",
                 vec![
-                    SpeedRampSegment::new(0, 500, 2.0),
-                    SpeedRampSegment::new(500, 1_500, 0.5),
+                    SpeedRampSegment::new(0, 250, 2.0),
+                    SpeedRampSegment::new(250, 2_250, 0.5),
                 ],
             ),
         )
@@ -631,17 +632,14 @@ fn scenario_speed_ramp_fast_to_slow_exports_real_mp4_with_setpts_and_atempo_conc
     let plan = flows
         .plan_video_export("proj_ramp", &export_spec)
         .expect("plan speed ramp");
-    assert!(plan.filter_complex.contains("split=2"));
-    assert!(plan
-        .filter_complex
-        .contains("trim=start=0.000:end=0.500,setpts=(PTS-STARTPTS)/2.0000"));
-    assert!(plan
-        .filter_complex
-        .contains("trim=start=0.500:end=1.500,setpts=(PTS-STARTPTS)/0.5000"));
-    assert!(plan.filter_complex.contains("concat=n=2:v=1:a=0"));
+    assert!(plan.filter_complex.contains("settb=1/1000000"));
+    assert!(plan.filter_complex.contains(
+        "if(lt(T,0.500000),0.000000+(T-0.000000)/2.000000,0.250000+(T-0.500000)/0.500000)"
+    ));
+    assert!(plan.filter_complex.contains("tpad=stop_mode=clone"));
     assert!(plan.filter_complex.contains("asplit=2"));
-    assert!(plan.filter_complex.contains("atempo=2.0000"));
-    assert!(plan.filter_complex.contains("atempo=0.5000"));
+    assert!(plan.filter_complex.contains("atempo=2.000000"));
+    assert!(plan.filter_complex.contains("atempo=0.500000"));
     assert!(plan.filter_complex.contains("concat=n=2:v=0:a=1"));
 
     if !ffmpeg_available() {

@@ -11,13 +11,17 @@ use super::visibility::{
     visual_clip_visible_end_ms,
 };
 use super::{
-    fit_target_box, resolve_clip_fit_mode, AdjustmentClip, AudioMixPreset, ClipColorAdjustment,
+    fit_target_box, required_source_duration_ms, resolve_clip_fit_mode,
+    speed_ramp_segments_for_output, AdjustmentClip, AudioMixPreset, ClipColorAdjustment,
     ClipFitMode, ClipTransform, EasingKind, EffectKind, EffectSpec, KeyframeProperty, KeyframeSpec,
     SpeedRampSpec, StyledTransitionSpec, TimelineError, TimelineSequence, TrackKind,
     TransitionKind, TransitionSpec, TransitionStyle, VideoExportSpec,
 };
 
 const STILL_IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"];
+/// Extra source-read headroom (ms) added to FFmpeg `-t` input windows for speed-ramped
+/// streams so codec frame/packet boundaries never truncate the final segment early.
+const SPEED_RAMP_INPUT_READ_MARGIN_MS: u32 = 250;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VideoLayerPlan {
@@ -942,12 +946,11 @@ fn build_filter_graph(
         let input_idx = inputs.len();
         let source_duration_ms = if layer.is_still_image {
             layer.duration_ms
-        } else if let Some(ref ramp) = layer.speed_ramp {
-            ramp.total_source_duration_ms().max(100)
+        } else if layer.speed_ramp.is_some() {
+            required_source_duration_ms(layer.duration_ms, layer.speed, layer.speed_ramp.as_ref())
+                .saturating_add(SPEED_RAMP_INPUT_READ_MARGIN_MS)
         } else {
-            ((f64::from(layer.duration_ms) * layer.speed)
-                .round()
-                .max(100.0)) as u32
+            required_source_duration_ms(layer.duration_ms, layer.speed, None)
         };
         inputs.push(FfmpegInputSpec {
             source_path: layer.source_path.clone(),
@@ -1008,12 +1011,11 @@ fn build_filter_graph(
             let mut prefix = if !layer.is_still_image {
                 if let Some(ref ramp) = layer.speed_ramp {
                     build_video_speed_ramp_prefix(
-                        idx,
                         input_idx,
                         fps,
-                        dur_sec,
+                        layer.duration_ms,
+                        layer.speed,
                         ramp,
-                        &mut video_filters,
                     )
                 } else {
                     let mut base = format!("[{input_idx}:v]fps={fps},setpts=(PTS-STARTPTS)");
@@ -1410,7 +1412,8 @@ fn build_filter_graph(
                 build_audio_speed_ramp_prefix(
                     clip_counter,
                     input_idx,
-                    dur_sec,
+                    clip.duration_ms,
+                    clip.speed,
                     ramp,
                     &mut audio_filters,
                 )
@@ -1670,12 +1673,12 @@ fn build_keyframe_expr(keyframes: &[KeyframeSpec], time_var: &str) -> String {
 /// Computes the source-media read window duration (ms) needed to decode one
 /// audio clip after accounting for constant speed or piecewise speed-ramp.
 pub fn audio_clip_source_duration_ms(clip: &AudioClipPlan) -> u32 {
-    if let Some(ref ramp) = clip.speed_ramp {
-        ramp.total_source_duration_ms().max(100)
+    let base_ms =
+        required_source_duration_ms(clip.duration_ms, clip.speed, clip.speed_ramp.as_ref());
+    if clip.speed_ramp.is_some() {
+        base_ms.saturating_add(SPEED_RAMP_INPUT_READ_MARGIN_MS)
     } else {
-        ((f64::from(clip.duration_ms) * clip.speed)
-            .round()
-            .max(100.0)) as u32
+        base_ms
     }
 }
 
@@ -1686,7 +1689,7 @@ pub fn build_clip_audio_decode_filter(clip: &AudioClipPlan) -> String {
     let dur_sec = f64::from(clip.duration_ms) / 1_000.0;
     let mut filters = Vec::new();
     let mut chain = if let Some(ref ramp) = clip.speed_ramp {
-        build_audio_speed_ramp_prefix(0, 0, dur_sec, ramp, &mut filters)
+        build_audio_speed_ramp_prefix(0, 0, clip.duration_ms, clip.speed, ramp, &mut filters)
     } else {
         let mut base = "[0:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=N/SR/TB".to_string();
         if (clip.speed - 1.0).abs() > 1e-3 {
@@ -1877,80 +1880,77 @@ fn preset_key(preset: AudioMixPreset) -> &'static str {
     }
 }
 
-/// Splits a video stream into per-segment `trim` + `setpts` branches and concatenates them.
+/// Retimes a video stream via an exact piecewise-continuous `setpts` curve derived from
+/// `speed_ramp_segments_for_output`, using a microsecond timebase to prevent integer PTS
+/// quantization drift and `tpad=stop_mode=clone` to hold the last valid frame cleanly if
+/// the source media is shorter than the integrated source span.
 fn build_video_speed_ramp_prefix(
-    idx: usize,
     input_idx: usize,
     fps: u32,
-    dur_sec: f64,
+    duration_ms: u32,
+    constant_speed: f64,
     ramp: &SpeedRampSpec,
-    video_filters: &mut Vec<String>,
 ) -> String {
-    let segments = ramp.resolved_segments();
-    if segments.len() <= 1 {
-        let seg = segments.first();
-        let s0 = seg.map_or(0.0, |s| f64::from(s.start_ms) / 1_000.0);
-        let s1 = seg.map_or(dur_sec, |s| f64::from(s.end_ms) / 1_000.0);
-        let speed = seg.map_or(1.0, |s| s.speed);
+    let dur_sec = f64::from(duration_ms) / 1_000.0;
+    let segments = speed_ramp_segments_for_output(duration_ms, constant_speed, Some(ramp));
+    let Some(last) = segments.last() else {
         return format!(
-            "[{input_idx}:v]fps={fps},setpts=PTS-STARTPTS,trim=start={s0:.3}:end={s1:.3},setpts=(PTS-STARTPTS)/{speed:.4},fps={fps},trim=duration={dur_sec:.3},setpts=PTS-STARTPTS"
+            "[{input_idx}:v]fps={fps},setpts=(PTS-STARTPTS),trim=duration={dur_sec:.3}"
         );
+    };
+
+    let mut expr = format!(
+        "{:.6}+(T-{:.6})/{:.6}",
+        last.out_start_sec(),
+        last.src_start_sec,
+        last.speed
+    );
+    for seg in segments[..segments.len() - 1].iter().rev() {
+        let seg_expr = format!(
+            "{:.6}+(T-{:.6})/{:.6}",
+            seg.out_start_sec(),
+            seg.src_start_sec,
+            seg.speed
+        );
+        expr = format!("if(lt(T,{:.6}),{seg_expr},{expr})", seg.src_end_sec);
     }
 
-    let split_labels: Vec<String> = (0..segments.len())
-        .map(|s| format!("vr_{idx}_{s}"))
-        .collect();
-    let split_out: String = split_labels.iter().map(|lbl| format!("[{lbl}]")).collect();
-    video_filters.push(format!(
-        "[{input_idx}:v]fps={fps},setpts=PTS-STARTPTS,split={}{split_out}",
-        segments.len()
-    ));
-
-    let mut seg_labels = Vec::with_capacity(segments.len());
-    for (s, seg) in segments.iter().enumerate() {
-        let s0 = f64::from(seg.start_ms) / 1_000.0;
-        let s1 = f64::from(seg.end_ms) / 1_000.0;
-        let out_lbl = format!("vs_{idx}_{s}");
-        video_filters.push(format!(
-            "[{}]trim=start={s0:.3}:end={s1:.3},setpts=(PTS-STARTPTS)/{:.4}[{out_lbl}]",
-            split_labels[s], seg.speed
-        ));
-        seg_labels.push(out_lbl);
-    }
-
-    let concat_in: String = seg_labels.iter().map(|lbl| format!("[{lbl}]")).collect();
-    let concat_lbl = format!("vrc_{idx}");
-    video_filters.push(format!(
-        "{concat_in}concat=n={}:v=1:a=0,fps={fps},trim=duration={dur_sec:.3},setpts=PTS-STARTPTS[{concat_lbl}]",
-        segments.len()
-    ));
-    format!("[{concat_lbl}]null")
+    format!(
+        "[{input_idx}:v]setpts=PTS-STARTPTS,settb=1/1000000,setpts='({expr})/TB',fps={fps}:start_time=0:round=up:eof_action=pass,tpad=stop_mode=clone:stop_duration={dur_sec:.3},trim=duration={dur_sec:.3},setpts=PTS-STARTPTS"
+    )
 }
 
-/// Splits an audio stream into per-segment `atrim` + `atempo` branches and concatenates them.
+/// Splits an audio stream into per-segment `atrim` + `atempo` branches using the exact same
+/// `speed_ramp_segments_for_output` mapping as video export and preview still rendering,
+/// then concatenates them to span the full `duration_ms`.
 fn build_audio_speed_ramp_prefix(
     clip_counter: usize,
     input_idx: usize,
-    dur_sec: f64,
+    duration_ms: u32,
+    constant_speed: f64,
     ramp: &SpeedRampSpec,
     audio_filters: &mut Vec<String>,
 ) -> String {
-    let segments = ramp.resolved_segments();
+    let dur_sec = f64::from(duration_ms) / 1_000.0;
+    let segments = speed_ramp_segments_for_output(duration_ms, constant_speed, Some(ramp));
+    let total_src_sec = segments.last().map_or(dur_sec, |seg| seg.src_end_sec);
+    let padded_src_sec = total_src_sec + 0.100;
+
     if segments.len() <= 1 {
         let seg = segments.first();
-        let s0 = seg.map_or(0.0, |s| f64::from(s.start_ms) / 1_000.0);
-        let s1 = seg.map_or(dur_sec, |s| f64::from(s.end_ms) / 1_000.0);
-        let speed = seg.map_or(1.0, |s| s.speed);
+        let s0 = seg.map_or(0.0, |s| s.src_start_sec);
+        let s1 = seg.map_or(dur_sec, |s| s.src_end_sec + 0.050);
+        let speed = seg.map_or(constant_speed, |s| s.speed);
         let mut chain = format!(
-            "[{input_idx}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=N/SR/TB,atrim=start={s0:.3}:end={s1:.3},asetpts=PTS-STARTPTS"
+            "[{input_idx}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=N/SR/TB,apad=whole_dur={padded_src_sec:.6},atrim=start={s0:.6}:end={s1:.6},asetpts=PTS-STARTPTS"
         );
         if (speed - 1.0).abs() > 1e-3 {
             for factor in decompose_atempo(speed) {
-                chain.push_str(&format!(",atempo={factor:.4}"));
+                chain.push_str(&format!(",atempo={factor:.6}"));
             }
         }
         chain.push_str(&format!(
-            ",atrim=duration={dur_sec:.3},asetpts=PTS-STARTPTS"
+            ",atrim=duration={dur_sec:.6},asetpts=PTS-STARTPTS"
         ));
         return chain;
     }
@@ -1960,22 +1960,28 @@ fn build_audio_speed_ramp_prefix(
         .collect();
     let split_out: String = split_labels.iter().map(|lbl| format!("[{lbl}]")).collect();
     audio_filters.push(format!(
-        "[{input_idx}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=N/SR/TB,asplit={}{split_out}",
+        "[{input_idx}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=N/SR/TB,apad=whole_dur={padded_src_sec:.6},asplit={}{split_out}",
         segments.len()
     ));
 
     let mut seg_labels = Vec::with_capacity(segments.len());
     for (s, seg) in segments.iter().enumerate() {
-        let s0 = f64::from(seg.start_ms) / 1_000.0;
-        let s1 = f64::from(seg.end_ms) / 1_000.0;
+        let s0 = seg.src_start_sec;
+        // Give only the final segment slight WSOLA headroom so the concatenated stream
+        // reaches `dur_sec` cleanly before the final `atrim=duration={dur_sec}`.
+        let s1 = if s + 1 == segments.len() {
+            seg.src_end_sec + 0.050
+        } else {
+            seg.src_end_sec
+        };
         let out_lbl = format!("as_{clip_counter}_{s}");
         let mut seg_chain = format!(
-            "[{}]atrim=start={s0:.3}:end={s1:.3},asetpts=PTS-STARTPTS",
+            "[{}]atrim=start={s0:.6}:end={s1:.6},asetpts=PTS-STARTPTS",
             split_labels[s]
         );
         if (seg.speed - 1.0).abs() > 1e-3 {
             for factor in decompose_atempo(seg.speed) {
-                seg_chain.push_str(&format!(",atempo={factor:.4}"));
+                seg_chain.push_str(&format!(",atempo={factor:.6}"));
             }
         }
         seg_chain.push_str(&format!("[{out_lbl}]"));
@@ -1986,7 +1992,7 @@ fn build_audio_speed_ramp_prefix(
     let concat_in: String = seg_labels.iter().map(|lbl| format!("[{lbl}]")).collect();
     let concat_lbl = format!("arc_{clip_counter}");
     audio_filters.push(format!(
-        "{concat_in}concat=n={}:v=0:a=1,atrim=duration={dur_sec:.3},asetpts=PTS-STARTPTS[{concat_lbl}]",
+        "{concat_in}concat=n={}:v=0:a=1,atrim=duration={dur_sec:.6},asetpts=PTS-STARTPTS[{concat_lbl}]",
         segments.len()
     ));
     format!("[{concat_lbl}]anull")

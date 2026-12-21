@@ -446,32 +446,94 @@ fn load_layer_frame(layer: &ActiveFrameLayer) -> Option<RgbaImage> {
     }
 
     let ffmpeg = resolve_media_binary(MediaBinary::Ffmpeg).ok()?;
-    let sec = f64::from(layer.source_time_ms) / 1_000.0;
-    let output = Command::new(&ffmpeg.path)
-        .args([
-            "-v",
-            "error",
-            "-ss",
-            &format!("{sec:.3}"),
-            "-i",
-            &layer.source_path,
-            "-frames:v",
-            "1",
-            "-f",
-            "image2pipe",
-            "-vcodec",
-            "png",
-            "pipe:1",
-        ])
-        .output()
-        .ok()?;
-    if output.status.success() && !output.stdout.is_empty() {
-        return image::load_from_memory_with_format(&output.stdout, ImageFormat::Png)
-            .ok()
-            .map(|img| img.to_rgba8());
+    let target_sec = f64::from(layer.source_time_ms) / 1_000.0;
+
+    // Select the last decoded frame with PTS <= target_sec (the frame actively displayed
+    // at target_sec), which matches export's `fps=...:round=up` sample selection identically
+    // across all playback speeds and source frame rates.
+    if target_sec > 0.0 {
+        let pre_sec = (target_sec - 0.15).max(0.0);
+        let rel_end_sec = (target_sec - pre_sec) + 0.001;
+        let active_frame = Command::new(&ffmpeg.path)
+            .args([
+                "-v",
+                "error",
+                "-ss",
+                &format!("{pre_sec:.6}"),
+                "-i",
+                &layer.source_path,
+                "-vf",
+                &format!("trim=end={rel_end_sec:.6},reverse"),
+                "-frames:v",
+                "1",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "png",
+                "pipe:1",
+            ])
+            .output()
+            .ok()?;
+        if active_frame.status.success() && !active_frame.stdout.is_empty() {
+            return image::load_from_memory_with_format(&active_frame.stdout, ImageFormat::Png)
+                .ok()
+                .map(|img| img.to_rgba8());
+        }
+
+        // Fallback for very low-FPS sources where no frame fell inside `[pre_sec, target_sec]`.
+        let direct_seek = Command::new(&ffmpeg.path)
+            .args([
+                "-v",
+                "error",
+                "-ss",
+                &format!("{target_sec:.6}"),
+                "-i",
+                &layer.source_path,
+                "-frames:v",
+                "1",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "png",
+                "pipe:1",
+            ])
+            .output()
+            .ok()?;
+        if direct_seek.status.success() && !direct_seek.stdout.is_empty() {
+            return image::load_from_memory_with_format(&direct_seek.stdout, ImageFormat::Png)
+                .ok()
+                .map(|img| img.to_rgba8());
+        }
+
+        // Hold the last valid source frame when seek passes EOF (matches export's `tpad=stop_mode=clone`).
+        let tail_hold = Command::new(&ffmpeg.path)
+            .args([
+                "-v",
+                "error",
+                "-sseof",
+                "-0.25",
+                "-i",
+                &layer.source_path,
+                "-vf",
+                "reverse",
+                "-frames:v",
+                "1",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "png",
+                "pipe:1",
+            ])
+            .output()
+            .ok()?;
+        if tail_hold.status.success() && !tail_hold.stdout.is_empty() {
+            return image::load_from_memory_with_format(&tail_hold.stdout, ImageFormat::Png)
+                .ok()
+                .map(|img| img.to_rgba8());
+        }
     }
 
-    // Fallback to t=0 if seek went slightly past EOF
+    // t=0 or final fallback for ultra-short / single-frame clips
     let fallback = Command::new(&ffmpeg.path)
         .args([
             "-v",
