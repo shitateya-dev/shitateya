@@ -90,6 +90,15 @@ import {
   normalizeLensPerspectiveConfig,
   resetLensPerspectiveConfig,
 } from "./lensPerspectiveEngine";
+import {
+  applyMagicWandPreset as applyMagicWandPresetToConfig,
+  cloneMagicWandConfig,
+  createDefaultMagicWandConfig,
+  type MagicWandConfig,
+  type MagicWandPresetId,
+  resetMagicWandConfig,
+  sanitizeMagicWandConfig,
+} from "./magicWandRefineEngine";
 import type { PhotoErrorDiagnostic } from "./photoErrorDiagnostics";
 import {
   type BrushStrokeRecord,
@@ -283,6 +292,9 @@ export interface PhotoProState {
   cropStraightenByProject: Record<string, CropStraightenConfig>;
   lensPerspective: LensPerspectiveConfig;
   lensPerspectiveByProject: Record<string, LensPerspectiveConfig>;
+  magicWand: MagicWandConfig;
+  magicWandByProject: Record<string, MagicWandConfig>;
+  magicWandSeedPickActive: boolean;
   colorMatchWipe: ColorMatchWipeState;
   colorMatchWipeByProject: Record<string, ColorMatchWipeState>;
   layerTransforms: Record<string, LayerTransformDto>;
@@ -305,6 +317,7 @@ const PHOTO_LUT_STORAGE_KEY = "shitateya.photo.lutGrading.v1";
 const PHOTO_LAYER_STYLES_STORAGE_KEY = "shitateya.photo.layerStyles.v1";
 const PHOTO_CROP_STRAIGHTEN_STORAGE_KEY = "shitateya.photo.cropStraighten.v1";
 const PHOTO_LENS_PERSPECTIVE_STORAGE_KEY = "shitateya.photo.lensPerspective.v1";
+const PHOTO_MAGIC_WAND_STORAGE_KEY = "shitateya.photo.magicWand.v1";
 const PHOTO_COLOR_MATCH_WIPE_STORAGE_KEY = "shitateya.photo.colorMatchWipe.v1";
 const PHOTO_LEVELS_HSL_STORAGE_KEY = "shitateya.photo.levelsHsl.v1";
 
@@ -752,6 +765,115 @@ function clearPersistedPhotoLensPerspectiveState(): void {
   }
 }
 
+interface PersistedPhotoMagicWandPayload {
+  magicWand?: unknown;
+  magicWandByProject?: Record<string, unknown>;
+}
+
+export function normalizeMagicWandConfig(raw: unknown): MagicWandConfig {
+  const defaults = createDefaultMagicWandConfig();
+  if (!raw || typeof raw !== "object") {
+    return defaults;
+  }
+  const obj = raw as Record<string, unknown>;
+  return sanitizeMagicWandConfig({
+    enabled: typeof obj.enabled === "boolean" ? obj.enabled : defaults.enabled,
+    seedX: asFiniteNumber(obj.seedX, defaults.seedX),
+    seedY: asFiniteNumber(obj.seedY, defaults.seedY),
+    targetColorHex: asNonEmptyString(obj.targetColorHex, defaults.targetColorHex),
+    sampleMode: obj.sampleMode === "color_range" ? "color_range" : "seed_pixel",
+    tolerance: asFiniteNumber(obj.tolerance, defaults.tolerance),
+    contiguous: typeof obj.contiguous === "boolean" ? obj.contiguous : defaults.contiguous,
+    featherPx: asFiniteNumber(obj.featherPx, defaults.featherPx),
+    expandContractPx: asFiniteNumber(obj.expandContractPx, defaults.expandContractPx),
+    edgeContrastPct: asFiniteNumber(obj.edgeContrastPct, defaults.edgeContrastPct),
+    invertMask: typeof obj.invertMask === "boolean" ? obj.invertMask : defaults.invertMask,
+    actionMode:
+      obj.actionMode === "keep_selected_subject" ? "keep_selected_subject" : "remove_selected_bg",
+  });
+}
+
+export function isDefaultMagicWandConfig(config: MagicWandConfig): boolean {
+  const safe = sanitizeMagicWandConfig(config);
+  const defaults = createDefaultMagicWandConfig();
+  return (
+    safe.enabled === defaults.enabled &&
+    safe.seedX === defaults.seedX &&
+    safe.seedY === defaults.seedY &&
+    safe.targetColorHex === defaults.targetColorHex &&
+    safe.sampleMode === defaults.sampleMode &&
+    safe.tolerance === defaults.tolerance &&
+    safe.contiguous === defaults.contiguous &&
+    safe.featherPx === defaults.featherPx &&
+    safe.expandContractPx === defaults.expandContractPx &&
+    safe.edgeContrastPct === defaults.edgeContrastPct &&
+    safe.invertMask === defaults.invertMask &&
+    safe.actionMode === defaults.actionMode
+  );
+}
+
+function readPersistedPhotoMagicWandState(): {
+  magicWand: MagicWandConfig;
+  magicWandByProject: Record<string, MagicWandConfig>;
+} {
+  const storage = resolveLutStorage();
+  if (!storage) {
+    return {
+      magicWand: createDefaultMagicWandConfig(),
+      magicWandByProject: {},
+    };
+  }
+  try {
+    const raw = storage.getItem(PHOTO_MAGIC_WAND_STORAGE_KEY);
+    if (!raw) {
+      return {
+        magicWand: createDefaultMagicWandConfig(),
+        magicWandByProject: {},
+      };
+    }
+    const parsed = JSON.parse(raw) as PersistedPhotoMagicWandPayload;
+    const magicWand = normalizeMagicWandConfig(parsed?.magicWand);
+    const magicWandByProject: Record<string, MagicWandConfig> = {};
+    if (parsed?.magicWandByProject && typeof parsed.magicWandByProject === "object") {
+      for (const [projectId, entry] of Object.entries(parsed.magicWandByProject)) {
+        if (projectId) {
+          magicWandByProject[projectId] = normalizeMagicWandConfig(entry);
+        }
+      }
+    }
+    return { magicWand, magicWandByProject };
+  } catch {
+    return {
+      magicWand: createDefaultMagicWandConfig(),
+      magicWandByProject: {},
+    };
+  }
+}
+
+function writePersistedPhotoMagicWandState(current: PhotoProState): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    const payload = {
+      magicWand: current.magicWand,
+      magicWandByProject: current.magicWandByProject,
+    };
+    storage.setItem(PHOTO_MAGIC_WAND_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota / private mode failures
+  }
+}
+
+function clearPersistedPhotoMagicWandState(): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(PHOTO_MAGIC_WAND_STORAGE_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
 interface PersistedPhotoColorMatchWipePayload {
   colorMatchWipe?: unknown;
   colorMatchWipeByProject?: Record<string, unknown>;
@@ -976,6 +1098,12 @@ function createInitialState(hydrateStorage = true): PhotoProState {
         lensPerspective: createDefaultLensPerspectiveConfig(),
         lensPerspectiveByProject: {},
       };
+  const persistedMagicWand = hydrateStorage
+    ? readPersistedPhotoMagicWandState()
+    : {
+        magicWand: createDefaultMagicWandConfig(),
+        magicWandByProject: {},
+      };
   const persistedColorMatchWipe = hydrateStorage
     ? readPersistedPhotoColorMatchWipeState()
     : {
@@ -1023,6 +1151,9 @@ function createInitialState(hydrateStorage = true): PhotoProState {
     cropStraightenByProject: persistedCropStraighten.cropStraightenByProject,
     lensPerspective: persistedLensPerspective.lensPerspective,
     lensPerspectiveByProject: persistedLensPerspective.lensPerspectiveByProject,
+    magicWand: persistedMagicWand.magicWand,
+    magicWandByProject: persistedMagicWand.magicWandByProject,
+    magicWandSeedPickActive: false,
     colorMatchWipe: persistedColorMatchWipe.colorMatchWipe,
     colorMatchWipeByProject: persistedColorMatchWipe.colorMatchWipeByProject,
     layerTransforms: {},
@@ -1385,6 +1516,23 @@ export function hasActiveLensPerspectiveForProject(
   return hasActiveLensPerspective(resolveProjectLensPerspective(proState, projectId));
 }
 
+export function resolveProjectMagicWand(
+  proState: PhotoProState,
+  projectId?: string | null,
+): MagicWandConfig {
+  if (projectId && proState.magicWandByProject[projectId]) {
+    return proState.magicWandByProject[projectId];
+  }
+  return proState.magicWand;
+}
+
+export function hasActiveMagicWandForProject(
+  proState: PhotoProState,
+  projectId?: string | null,
+): boolean {
+  return resolveProjectMagicWand(proState, projectId).enabled;
+}
+
 export function resolveProjectColorMatchWipe(
   proState: PhotoProState,
   projectId?: string | null,
@@ -1513,6 +1661,50 @@ function updateProjectLensPerspective(
   });
   writePersistedPhotoLensPerspectiveState(state);
   return cloneLensPerspectiveConfig(nextConfig);
+}
+
+function updateProjectMagicWand(
+  projectId: string | null | undefined,
+  updater: (current: MagicWandConfig) => MagicWandConfig,
+  options?: { magicWandSeedPickActive?: boolean },
+): MagicWandConfig {
+  let nextConfig: MagicWandConfig = createDefaultMagicWandConfig();
+  setState((prev) => {
+    const seedPickPatch =
+      options?.magicWandSeedPickActive !== undefined
+        ? { magicWandSeedPickActive: options.magicWandSeedPickActive }
+        : {};
+    if (projectId) {
+      const current = prev.magicWandByProject[projectId] ?? createDefaultMagicWandConfig();
+      nextConfig = sanitizeMagicWandConfig(updater(current));
+      return {
+        ...prev,
+        ...seedPickPatch,
+        magicWandByProject: { ...prev.magicWandByProject, [projectId]: nextConfig },
+      };
+    }
+    const syncedProjectId = retouchSyncContext.projectId;
+    const current =
+      syncedProjectId && prev.magicWandByProject[syncedProjectId]
+        ? prev.magicWandByProject[syncedProjectId]
+        : prev.magicWand;
+    nextConfig = sanitizeMagicWandConfig(updater(current));
+    return {
+      ...prev,
+      ...seedPickPatch,
+      magicWand: nextConfig,
+      ...(syncedProjectId
+        ? {
+            magicWandByProject: {
+              ...prev.magicWandByProject,
+              [syncedProjectId]: nextConfig,
+            },
+          }
+        : {}),
+    };
+  });
+  writePersistedPhotoMagicWandState(state);
+  return cloneMagicWandConfig(nextConfig);
 }
 
 export function resolveProjectActiveLut(
@@ -2667,6 +2859,88 @@ export const photoProActions = {
       lensPerspectiveByProject: persisted.lensPerspectiveByProject,
     }));
   },
+  getMagicWand(projectId?: string | null): MagicWandConfig {
+    return cloneMagicWandConfig(resolveProjectMagicWand(state, projectId));
+  },
+  setMagicWand(config: MagicWandConfig, projectId?: string | null): MagicWandConfig {
+    return updateProjectMagicWand(projectId, () => cloneMagicWandConfig(config));
+  },
+  patchMagicWand(patch: Partial<MagicWandConfig>, projectId?: string | null): MagicWandConfig {
+    return updateProjectMagicWand(projectId, (current) => ({
+      ...cloneMagicWandConfig(current),
+      ...patch,
+    }));
+  },
+  applyMagicWandPreset(presetId: MagicWandPresetId, projectId?: string | null): MagicWandConfig {
+    return updateProjectMagicWand(projectId, (current) =>
+      applyMagicWandPresetToConfig(presetId, current),
+    );
+  },
+  setMagicWandBypass(bypassed: boolean, projectId?: string | null): MagicWandConfig {
+    return updateProjectMagicWand(projectId, (current) => ({
+      ...cloneMagicWandConfig(current),
+      enabled: !bypassed,
+    }));
+  },
+  toggleMagicWandBypass(projectId?: string | null): MagicWandConfig {
+    return updateProjectMagicWand(projectId, (current) => ({
+      ...cloneMagicWandConfig(current),
+      enabled: !current.enabled,
+    }));
+  },
+  resetMagicWand(projectId?: string | null): MagicWandConfig {
+    return updateProjectMagicWand(projectId, () => resetMagicWandConfig(), {
+      magicWandSeedPickActive: false,
+    });
+  },
+  setMagicWandSeedPickActive(active: boolean): void {
+    setState((prev) => ({
+      ...prev,
+      magicWandSeedPickActive: Boolean(active),
+    }));
+  },
+  toggleMagicWandSeedPickActive(): boolean {
+    let nextActive = false;
+    setState((prev) => {
+      nextActive = !prev.magicWandSeedPickActive;
+      return {
+        ...prev,
+        magicWandSeedPickActive: nextActive,
+      };
+    });
+    return nextActive;
+  },
+  pickMagicWandSeedFromCanvas(
+    seedX: number,
+    seedY: number,
+    options?: {
+      targetColorHex?: string;
+      projectId?: string | null;
+      keepPickMode?: boolean;
+    },
+  ): MagicWandConfig {
+    const safeX = Number.isFinite(seedX) ? Number(Math.max(0, Math.min(1, seedX)).toFixed(3)) : 0;
+    const safeY = Number.isFinite(seedY) ? Number(Math.max(0, Math.min(1, seedY)).toFixed(3)) : 0;
+    return updateProjectMagicWand(
+      options?.projectId,
+      (current) => ({
+        ...cloneMagicWandConfig(current),
+        enabled: true,
+        seedX: safeX,
+        seedY: safeY,
+        ...(options?.targetColorHex ? { targetColorHex: options.targetColorHex } : {}),
+      }),
+      options?.keepPickMode ? undefined : { magicWandSeedPickActive: false },
+    );
+  },
+  hydrateMagicWandFromStorage(): void {
+    const persisted = readPersistedPhotoMagicWandState();
+    setState((prev) => ({
+      ...prev,
+      magicWand: persisted.magicWand,
+      magicWandByProject: persisted.magicWandByProject,
+    }));
+  },
   getColorMatchWipe(projectId?: string | null): ColorMatchWipeState {
     return cloneColorMatchWipeState(resolveProjectColorMatchWipe(state, projectId));
   },
@@ -3009,6 +3283,7 @@ export const photoProActions = {
       clearPersistedPhotoLayerStylesState();
       clearPersistedPhotoCropStraightenState();
       clearPersistedPhotoLensPerspectiveState();
+      clearPersistedPhotoMagicWandState();
       clearPersistedPhotoColorMatchWipeState();
       clearPersistedPhotoLevelsHslState();
     }

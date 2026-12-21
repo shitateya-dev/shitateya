@@ -42,6 +42,8 @@ export interface MagicWandRefinePanelProps {
   sampleWidth?: number;
   sampleHeight?: number;
   disabled?: boolean;
+  canvasSeedPickActive?: boolean;
+  onToggleCanvasSeedPick?: () => void;
   onChange: (next: MagicWandConfig) => void;
   onReset?: () => void;
 }
@@ -125,6 +127,8 @@ export function MagicWandRefinePanel({
   sampleWidth,
   sampleHeight,
   disabled = false,
+  canvasSeedPickActive = false,
+  onToggleCanvasSeedPick,
   onChange,
   onReset,
 }: MagicWandRefinePanelProps) {
@@ -374,6 +378,32 @@ export function MagicWandRefinePanel({
           </span>
           <span>クリックで基準点を変更</span>
         </div>
+
+        {onToggleCanvasSeedPick && (
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="magic-wand-canvas-seed-pick-toggle"
+            aria-pressed={canvasSeedPickActive}
+            onClick={onToggleCanvasSeedPick}
+            className={`mt-1 flex h-[24px] w-full items-center justify-center gap-1.5 rounded-[2px] border px-2 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+              canvasSeedPickActive
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Crosshair className="h-3 w-3 shrink-0" />
+            <span className="truncate">キャンバスをクリックして色・開始点を指定</span>
+            {canvasSeedPickActive && (
+              <span
+                data-testid="magic-wand-canvas-seed-pick-active-badge"
+                className="shrink-0 rounded-[2px] bg-[var(--accent-focus)] px-1 py-0 text-[9px] font-semibold text-[#111318]"
+              >
+                指定中
+              </span>
+            )}
+          </button>
+        )}
       </div>
 
       {/* Quick Presets */}
