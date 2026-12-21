@@ -413,7 +413,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       .filter((track) => track.kind === "subtitle" && track.visible && !track.muted)
       .flatMap((track) =>
         track.subtitleCues.filter(
-          (cue) => studio.playheadMs >= cue.startMs && studio.playheadMs <= cue.endMs,
+          (cue) => studio.playheadMs >= cue.startMs && studio.playheadMs < cue.endMs,
         ),
       );
   }, [studio.playheadMs, timeline]);
@@ -445,8 +445,12 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     });
   }, [audioMixEvaluation, effectiveIsPlaying, effectiveRate, ensureAudioEngine]);
 
+  // The core frame already carries subtitles (same rendering as the export),
+  // so a frame is needed whenever video or a subtitle is on screen.
+  const hasFrameContent = activeVideoClips.length > 0 || activeSubtitleCues.length > 0;
+
   const currentFrameKey =
-    studio.clientMode === "tauri" && project && timeline && activeVideoClips.length > 0
+    studio.clientMode === "tauri" && project && timeline && hasFrameContent
       ? buildTimelineFrameCacheKey({
           projectId: project.id,
           revision: timeline.revision,
@@ -456,7 +460,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       : null;
 
   const tauriFrameUri =
-    studio.clientMode === "tauri" && project && timeline && activeVideoClips.length > 0
+    studio.clientMode === "tauri" && project && timeline && hasFrameContent
       ? `${buildTimelineFrameUri({
           projectId: project.id,
           revision: timeline.revision,
@@ -802,7 +806,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const isDuckingActive = activeDuckingCount > 0;
   const isInitialFrameLoading =
     studio.clientMode === "tauri" &&
-    activeVideoClips.length > 0 &&
+    hasFrameContent &&
     frameLoadState === "loading" &&
     !displayedFrameUri &&
     !frameImgError;
@@ -815,7 +819,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     ? "error"
     : !hasAnyClips
       ? "empty"
-      : activeVideoClips.length === 0 && activeSubtitleCues.length === 0
+      : !hasFrameContent
         ? "gap"
         : isInitialFrameLoading
           ? "loading"
@@ -959,7 +963,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           )}
 
           {/* Non-Blocking Tauri Frame Error Banner (Canvas Fallback Underneath) */}
-          {studio.clientMode === "tauri" && frameImgError && activeVideoClips.length > 0 && (
+          {studio.clientMode === "tauri" && frameImgError && hasFrameContent && (
             <div
               data-testid="monitor-frame-error"
               role="status"
@@ -979,7 +983,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           )}
 
           {/* Clean Empty / Gap Stage Indicator */}
-          {activeVideoClips.length === 0 && activeSubtitleCues.length === 0 && (
+          {!hasFrameContent && (
             <div
               data-testid="monitor-empty-state"
               className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-4 text-center"
@@ -998,12 +1002,14 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             </div>
           )}
 
-          {/* Real-Time Generic Subtitle Overlay */}
-          <SubtitleOverlay
-            cues={activeSubtitleCues}
-            playheadMs={studio.playheadMs}
-            stageHeight={stageHeight}
-          />
+          {/* Browser-only subtitle approximation; the desktop app shows the core frame, which already has them */}
+          {studio.clientMode !== "tauri" && (
+            <SubtitleOverlay
+              cues={activeSubtitleCues}
+              playheadMs={studio.playheadMs}
+              stageHeight={stageHeight}
+            />
+          )}
 
           {/* Safe Area Guides */}
           {studio.showSafeGuides && (

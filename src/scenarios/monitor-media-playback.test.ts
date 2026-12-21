@@ -686,7 +686,6 @@ describe("DaVinci 級モニター再生・リアルタイム音声ミキシン�
     expect(tauriHtml).toContain("shitateya-media://localhost/timeline-frame/");
     expect(tauriHtml).toContain("LIVE FRAME");
   });
-
   it("シナリオ 5: AI エージェントが音だけ消音した動画クリップも、モニターと確認用静止画の描画対象に残る (Issue #60)", async () => {
     resetAudioMixerState();
     const client = createBrowserStudioClient();
@@ -788,5 +787,85 @@ describe("DaVinci 級モニター再生・リアルタイム音声ミキシン�
     } as unknown as HTMLCanvasElement;
     renderTimelineFrameToCanvas(fakeCanvas, withMutedClip, 1000, mutedProject, new Map(), null);
     expect(drawnTexts).not.toContain("プレイヘッド位置に映像クリップがありません");
+  });
+
+  it("シナリオ 6: Tauri モードのモニターは字幕を画面側で重ねず、書き出しと同じコア描画フレームを 1 つだけ出す (Issue #62)", async () => {
+    const client = createBrowserStudioClient();
+    const project = await client.createProject({
+      name: "Subtitle_Monitor_Scenario",
+      canvas: { width: 1080, height: 1920, fps: 30, backgroundHex: "#000000" },
+    });
+    const added = await client.addMediaAssets({
+      projectId: project.id,
+      paths: ["/media/vertical_bg.mp4"],
+    });
+    await client.appendMediaClips({
+      projectId: project.id,
+      trackId: "v1",
+      items: [{ assetId: added.addedAssets[0].id, durationMs: 4000 }],
+      placementMode: "append",
+    });
+    const cueStyle = {
+      fontFamily: "Noto Serif CJK JP",
+      fontSize: 48,
+      colorHex: "#ffffff",
+      outlineColorHex: "#000000",
+      outlineWidth: 3,
+      backgroundHex: "#000000",
+      backgroundOpacity: 0.55,
+      position: "bottom" as const,
+      offsetX: 0,
+      offsetY: -0.05,
+      animation: "fade" as const,
+    };
+    await client.upsertSubtitleCue({
+      projectId: project.id,
+      trackId: "sub_1",
+      cue: { id: "s1", startMs: 0, endMs: 4000, text: "今夜の主役は、\nあなた。", style: cueStyle },
+    });
+    const timeline = await client.upsertSubtitleCue({
+      projectId: project.id,
+      trackId: "sub_1",
+      cue: { id: "s2", startMs: 5000, endMs: 7000, text: "映像の無い時間の字幕", style: cueStyle },
+    });
+
+    // 1. 映像と字幕が重なる時刻: コアが字幕まで描いた実フレームだけを出し、画面側の字幕は重ねない
+    const withVideoHtml = renderToStaticMarkup(
+      createElement(ProgramMonitor, {
+        studio: buildMonitorStudioStub(added.project, timeline, {
+          clientMode: "tauri",
+          playheadMs: 2000,
+          isPlaying: false,
+        }),
+      }),
+    );
+    expect(withVideoHtml).toContain("shitateya-media://localhost/timeline-frame/");
+    expect(withVideoHtml).not.toContain("今夜の主役は");
+
+    // 2. 映像の無い時刻でも、字幕があればコアの字幕入りフレームを取りに行く（字幕が消えない）
+    const subtitleOnlyHtml = renderToStaticMarkup(
+      createElement(ProgramMonitor, {
+        studio: buildMonitorStudioStub(added.project, timeline, {
+          clientMode: "tauri",
+          playheadMs: 6000,
+          isPlaying: false,
+        }),
+      }),
+    );
+    expect(subtitleOnlyHtml).toContain("shitateya-media://localhost/timeline-frame/");
+    expect(subtitleOnlyHtml).not.toContain("映像の無い時間の字幕");
+
+    // 3. 映像も字幕も無い時刻は、これまでどおりギャップ表示（フレームは取りに行かない）
+    const gapHtml = renderToStaticMarkup(
+      createElement(ProgramMonitor, {
+        studio: buildMonitorStudioStub(added.project, timeline, {
+          clientMode: "tauri",
+          playheadMs: 4500,
+          isPlaying: false,
+        }),
+      }),
+    );
+    expect(gapHtml).toContain('data-monitor-state="gap"');
+    expect(gapHtml).not.toContain("shitateya-media://localhost/timeline-frame/");
   });
 });

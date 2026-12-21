@@ -205,92 +205,182 @@ pub fn import_cues_from_srt(raw_srt: &str) -> Result<Vec<SubtitleCue>, TimelineE
     Ok(cues)
 }
 
-/// Builds an FFmpeg `drawtext` filter expression honoring `SubtitleStyle` and cue timing.
-pub fn build_drawtext_filter(cue: &SubtitleCue, out_height: u32) -> String {
-    build_drawtext_filter_with_font(cue, out_height, None)
+/// Subtitle sizes (`font_size`, `outline_width`, motion distances) are authored
+/// against a 1080px short side, so a 1080x1920 portrait frame and a 1920x1080
+/// landscape frame show a cue at the same physical size and 4K doubles it.
+pub fn subtitle_scale(out_width: u32, out_height: u32) -> f64 {
+    f64::from(out_width.min(out_height).max(1)) / 1_080.0
 }
 
-/// Builds an FFmpeg `drawtext` filter expression with an optional explicit `fontfile`
-/// path so CJK/Japanese glyphs render without tofu (`□□□`).
-pub fn build_drawtext_filter_with_font(
-    cue: &SubtitleCue,
-    out_height: u32,
-    fontfile: Option<&str>,
-) -> String {
-    let start_sec = f64::from(cue.start_ms) / 1_000.0;
-    let end_sec = f64::from(cue.end_ms) / 1_000.0;
-    let style = &cue.style;
+const FADE_SEC: f64 = 0.25;
+const SLIDE_UP_SEC: f64 = 0.30;
+const SLIDE_UP_FADE_IN_SEC: f64 = 0.20;
+const SLIDE_UP_DISTANCE_PX: f64 = 24.0;
+const POP_SEC: f64 = 0.22;
+const POP_FADE_IN_SEC: f64 = 0.15;
+const POP_HEIGHT_PX: f64 = 8.0;
+/// A fade never takes more than this share of a short cue, so the cue still
+/// reaches full opacity in the middle.
+const MAX_FADE_SHARE: f64 = 0.45;
 
-    let escaped_text = escape_drawtext(&cue.text);
-    let color = normalize_ffmpeg_hex(&style.color_hex, "0xffffff");
-    let border_color = normalize_ffmpeg_hex(&style.outline_color_hex, "0x000000");
-    let box_color = normalize_ffmpeg_hex(&style.background_hex, "0x000000");
+/// How a whole subtitle (box and text together) moves vertically while it plays.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SubtitleShift {
+    Still,
+    /// Starts `distance_px` below its resting place and rises linearly.
+    SlideUp {
+        distance_px: f64,
+        duration_sec: f64,
+    },
+    /// Bounces up by `height_px` along half a sine wave, then rests.
+    Pop {
+        height_px: f64,
+        duration_sec: f64,
+    },
+}
 
-    let x_expr = format!("(w-text_w)/2+({:.4}*w)", style.offset_x);
-    let base_y = match style.position {
-        SubtitlePosition::Top => format!("h*0.08+({:.4}*h)", style.offset_y),
-        SubtitlePosition::Center => format!("(h-text_h)/2+({:.4}*h)", style.offset_y),
-        SubtitlePosition::Bottom => format!("h-text_h-h*0.08+({:.4}*h)", style.offset_y),
-    };
+/// The single definition of a cue's animation, shared by the still-frame
+/// preview (evaluated per frame with [`SubtitleMotionPlan::at`]) and the
+/// exported video (turned into FFmpeg expressions), so both move identically.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SubtitleMotionPlan {
+    pub start_sec: f64,
+    pub duration_sec: f64,
+    pub fade_in_sec: f64,
+    pub fade_out_sec: f64,
+    pub shift: SubtitleShift,
+}
 
-    let scaled_font_size = ((f64::from(style.font_size) * f64::from(out_height) / 1080.0)
-        .round()
-        .clamp(12.0, 240.0)) as u32;
+/// The state of a cue at one moment: how far it is moved and how opaque it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SubtitleMotion {
+    pub offset_y_px: f64,
+    pub opacity: f64,
+}
 
-    let (y_expr, alpha_expr) = match style.animation {
-        SubtitleAnimation::None => (base_y, "1".to_string()),
-        SubtitleAnimation::Fade => (
-            base_y,
-            format!("min(1,max(0,(t-{start_sec:.3})/0.25))*min(1,max(0,({end_sec:.3}-t)/0.25))"),
-        ),
-        SubtitleAnimation::SlideUp => (
-            format!("({base_y})+max(0,(1-(t-{start_sec:.3})/0.30))*24"),
-            format!("min(1,max(0,(t-{start_sec:.3})/0.20))"),
-        ),
-        SubtitleAnimation::Pop => (
-            format!("({base_y})-sin(min(1,max(0,(t-{start_sec:.3})/0.22))*3.14159)*8"),
-            format!("min(1,max(0,(t-{start_sec:.3})/0.15))"),
-        ),
-    };
-
-    let font_clause = fontfile
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-        .map(|path| format!("fontfile='{}':", escape_drawtext_path(path)))
-        .unwrap_or_default();
-
-    let mut filter = format!(
-        "drawtext={font_clause}text='{escaped_text}':fontsize={scaled_font_size}:fontcolor={color}:borderw={:.1}:bordercolor={border_color}:x='{x_expr}':y='{y_expr}':alpha='{alpha_expr}':enable='between(t,{start_sec:.3},{end_sec:.3})'",
-        style.outline_width
-    );
-    if style.background_opacity > 0.01 {
-        filter.push_str(&format!(
-            ":box=1:boxcolor={box_color}@{:.2}:boxborderw=10",
-            style.background_opacity
-        ));
+impl SubtitleMotion {
+    /// Vertical placement in whole pixels, rounded the way FFmpeg's `overlay`
+    /// places a picture on a 4:2:0 frame (truncate, then to an even row).
+    pub fn overlay_offset_y(&self) -> i64 {
+        (self.offset_y_px.trunc() as i64) & !1
     }
-    filter
 }
 
-/// Returns `true` when the cue contains non-ASCII characters (such as Japanese/CJK)
-/// that require a CJK-capable font to avoid tofu (`□□□`).
-pub fn cue_requires_cjk_font(cue: &SubtitleCue) -> bool {
-    !cue.text.is_ascii()
+impl SubtitleMotionPlan {
+    pub fn for_cue(cue: &SubtitleCue, out_width: u32, out_height: u32) -> Self {
+        let start_sec = f64::from(cue.start_ms) / 1_000.0;
+        let duration_sec =
+            (f64::from(cue.end_ms.saturating_sub(cue.start_ms)) / 1_000.0).max(0.001);
+        let capped = |sec: f64| sec.min(duration_sec * MAX_FADE_SHARE);
+        let scale = subtitle_scale(out_width, out_height);
+        let (fade_in_sec, fade_out_sec, shift) = match cue.style.animation {
+            SubtitleAnimation::None => (0.0, 0.0, SubtitleShift::Still),
+            SubtitleAnimation::Fade => (capped(FADE_SEC), capped(FADE_SEC), SubtitleShift::Still),
+            SubtitleAnimation::SlideUp => (
+                capped(SLIDE_UP_FADE_IN_SEC),
+                0.0,
+                SubtitleShift::SlideUp {
+                    distance_px: SLIDE_UP_DISTANCE_PX * scale,
+                    duration_sec: SLIDE_UP_SEC,
+                },
+            ),
+            SubtitleAnimation::Pop => (
+                capped(POP_FADE_IN_SEC),
+                0.0,
+                SubtitleShift::Pop {
+                    height_px: POP_HEIGHT_PX * scale,
+                    duration_sec: POP_SEC,
+                },
+            ),
+        };
+        Self {
+            start_sec,
+            duration_sec,
+            fade_in_sec,
+            fade_out_sec,
+            shift,
+        }
+    }
+
+    /// Evaluates the motion `time_ms` into the timeline.
+    pub fn at(&self, time_ms: u32) -> SubtitleMotion {
+        let elapsed = (f64::from(time_ms) / 1_000.0 - self.start_sec).clamp(0.0, self.duration_sec);
+        let mut opacity = 1.0_f64;
+        if self.fade_in_sec > 0.0 {
+            opacity *= (elapsed / self.fade_in_sec).clamp(0.0, 1.0);
+        }
+        if self.fade_out_sec > 0.0 {
+            opacity *= ((self.duration_sec - elapsed) / self.fade_out_sec).clamp(0.0, 1.0);
+        }
+        let offset_y_px = match self.shift {
+            SubtitleShift::Still => 0.0,
+            SubtitleShift::SlideUp {
+                distance_px,
+                duration_sec,
+            } => (1.0 - elapsed / duration_sec).max(0.0) * distance_px,
+            SubtitleShift::Pop {
+                height_px,
+                duration_sec,
+            } => {
+                -((elapsed / duration_sec).clamp(0.0, 1.0) * std::f64::consts::PI).sin() * height_px
+            }
+        };
+        SubtitleMotion {
+            offset_y_px,
+            opacity,
+        }
+    }
+
+    /// FFmpeg `overlay` y expression (in timeline seconds `t`) equivalent to
+    /// [`SubtitleMotionPlan::at`]'s vertical offset.
+    pub fn ffmpeg_offset_y_expr(&self) -> String {
+        let start = self.start_sec;
+        match self.shift {
+            SubtitleShift::Still => "0".to_string(),
+            SubtitleShift::SlideUp {
+                distance_px,
+                duration_sec,
+            } => format!("max(0,1-(t-{start:.3})/{duration_sec:.3})*{distance_px:.4}"),
+            SubtitleShift::Pop {
+                height_px,
+                duration_sec,
+            } => format!("-sin(min(1,max(0,(t-{start:.3})/{duration_sec:.3}))*PI)*{height_px:.4}"),
+        }
+    }
+
+    /// FFmpeg filters that fade the overlay picture's alpha, for a stream whose
+    /// timestamps start at 0 when the cue starts.
+    pub fn ffmpeg_alpha_filters(&self) -> Vec<String> {
+        let mut filters = Vec::new();
+        if self.fade_in_sec > 0.0 {
+            filters.push(format!("fade=t=in:st=0:d={:.3}:alpha=1", self.fade_in_sec));
+        }
+        if self.fade_out_sec > 0.0 {
+            filters.push(format!(
+                "fade=t=out:st={:.3}:d={:.3}:alpha=1",
+                (self.duration_sec - self.fade_out_sec).max(0.0),
+                self.fade_out_sec
+            ));
+        }
+        filters
+    }
 }
 
 /// Renders a pure transparent-background SVG document for `cue` at `(out_width, out_height)`
 /// honoring `SubtitleStyle` (position, offsets, Japanese-safe font stack, color, outline,
 /// semi-transparent rounded background box, and multi-line wrapping).
+///
+/// This is the only description of a subtitle's look: the preview frame and
+/// the exported video both rasterize this document, at rest, and then apply
+/// [`SubtitleMotionPlan`].
 pub fn build_subtitle_overlay_svg(cue: &SubtitleCue, out_width: u32, out_height: u32) -> String {
     let w = out_width.max(16);
     let h = out_height.max(16);
     let style = &cue.style;
+    let scale = subtitle_scale(w, h);
 
-    let font_size = ((f64::from(style.font_size) * f64::from(h) / 1080.0)
-        .round()
-        .clamp(12.0, 240.0)) as u32;
-    let font_size_f = f64::from(font_size);
-    let line_height = (font_size_f * 1.32).round();
+    let font_size_f = f64::from(style.font_size) * scale;
+    let line_height = font_size_f * 1.32;
     let max_text_width = (f64::from(w) * 0.86).max(font_size_f * 2.0);
     let lines = wrap_subtitle_lines(&cue.text, font_size_f, max_text_width);
 
@@ -300,8 +390,8 @@ pub fn build_subtitle_overlay_svg(cue: &SubtitleCue, out_width: u32, out_height:
         .fold(font_size_f, f64::max)
         .min(f64::from(w) * 0.92);
 
-    let pad_x = (font_size_f * 0.55).max(8.0);
-    let pad_y = (font_size_f * 0.32).max(6.0);
+    let pad_x = (font_size_f * 0.55).max(8.0 * scale);
+    let pad_y = (font_size_f * 0.32).max(6.0 * scale);
     let text_block_h = line_height * (lines.len().max(1) as f64);
     let box_w = (max_line_px + pad_x * 2.0).min(f64::from(w) * 0.96);
     let box_h = (text_block_h + pad_y * 2.0).min(f64::from(h) * 0.92);
@@ -320,10 +410,9 @@ pub fn build_subtitle_overlay_svg(cue: &SubtitleCue, out_width: u32, out_height:
     let text_color = normalize_svg_hex(&style.color_hex, "#ffffff");
     let outline_color = normalize_svg_hex(&style.outline_color_hex, "#000000");
     let bg_color = normalize_svg_hex(&style.background_hex, "#000000");
-    let stroke_width =
-        (style.outline_width * 2.0 * (f64::from(h) / 1080.0).clamp(0.45, 2.0)).clamp(0.0, 24.0);
+    let stroke_width = (style.outline_width * 2.0 * scale).clamp(0.0, 48.0);
     let font_stack = build_svg_font_stack(&style.font_family);
-    let corner_r = (font_size_f * 0.24).clamp(4.0, 24.0);
+    let corner_r = (font_size_f * 0.24).clamp(4.0 * scale, 24.0 * scale);
 
     let mut svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">"#
@@ -341,14 +430,14 @@ pub fn build_subtitle_overlay_svg(cue: &SubtitleCue, out_width: u32, out_height:
     for (idx, line) in lines.iter().enumerate() {
         let baseline_y = first_baseline_y + (idx as f64) * line_height;
         let escaped_line = escape_xml(line);
-        // Two-pass stroke then fill ensures crisp outline across all librsvg/SVG versions.
+        // Stroke first, then fill, so the outline never eats into the glyphs.
         if stroke_width > 0.1 {
             svg.push_str(&format!(
-                r#"<text x="{center_x:.1}" y="{baseline_y:.1}" text-anchor="middle" font-family="{escaped_family}" font-size="{font_size}" font-weight="700" fill="none" stroke="{outline_color}" stroke-width="{stroke_width:.2}" stroke-linejoin="round" stroke-linecap="round">{escaped_line}</text>"#
+                r#"<text x="{center_x:.1}" y="{baseline_y:.1}" text-anchor="middle" font-family="{escaped_family}" font-size="{font_size_f:.2}" font-weight="700" fill="none" stroke="{outline_color}" stroke-width="{stroke_width:.2}" stroke-linejoin="round" stroke-linecap="round">{escaped_line}</text>"#
             ));
         }
         svg.push_str(&format!(
-            r#"<text x="{center_x:.1}" y="{baseline_y:.1}" text-anchor="middle" font-family="{escaped_family}" font-size="{font_size}" font-weight="700" fill="{text_color}">{escaped_line}</text>"#
+            r#"<text x="{center_x:.1}" y="{baseline_y:.1}" text-anchor="middle" font-family="{escaped_family}" font-size="{font_size_f:.2}" font-weight="700" fill="{text_color}">{escaped_line}</text>"#
         ));
     }
 
@@ -401,31 +490,6 @@ fn parse_srt_timestamp(raw: &str) -> Result<u32, TimelineError> {
         .saturating_add(millis))
 }
 
-fn escape_drawtext(raw: &str) -> String {
-    raw.trim()
-        .replace('\\', "\\\\")
-        .replace('\'', "\\'")
-        .replace(':', "\\:")
-        .replace('%', "\\%")
-        .replace('\n', "\\n")
-}
-
-fn escape_drawtext_path(raw: &str) -> String {
-    raw.trim()
-        .replace('\\', "\\\\")
-        .replace('\'', "\\'")
-        .replace(':', "\\:")
-}
-
-fn normalize_ffmpeg_hex(raw: &str, fallback: &str) -> String {
-    let hex = raw.trim().trim_start_matches('#').trim_start_matches("0x");
-    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        format!("0x{hex}")
-    } else {
-        fallback.to_string()
-    }
-}
-
 fn normalize_svg_hex(raw: &str, fallback: &str) -> String {
     let hex = raw.trim().trim_start_matches('#').trim_start_matches("0x");
     if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -435,13 +499,27 @@ fn normalize_svg_hex(raw: &str, fallback: &str) -> String {
     }
 }
 
+const SANS_FALLBACK_STACK: &str = "Noto Sans CJK JP, Noto Sans JP, Hiragino Sans, Hiragino Kaku Gothic ProN, YuGothic, Meiryo, sans-serif";
+const SERIF_FALLBACK_STACK: &str =
+    "Noto Serif CJK JP, Noto Serif JP, Hiragino Mincho ProN, YuMincho, Yu Mincho, serif";
+
+/// The requested family first, then Japanese-capable faces of the same kind
+/// (mincho for serif requests, gothic otherwise), so a missing font degrades
+/// to a similar look instead of tofu.
 fn build_svg_font_stack(requested: &str) -> String {
-    let fallback = "Hiragino Sans, Hiragino Kaku Gothic ProN, Noto Sans CJK JP, Noto Sans JP, YuGothic, Meiryo, sans-serif";
     let trimmed = requested.trim();
-    if trimmed.is_empty()
-        || trimmed.eq_ignore_ascii_case("sans")
-        || trimmed.eq_ignore_ascii_case("sans-serif")
-    {
+    let lower = trimmed.to_ascii_lowercase();
+    let wants_serif = (lower.contains("serif") && !lower.contains("sans"))
+        || lower.contains("mincho")
+        || trimmed.contains("明朝");
+    let fallback = if wants_serif {
+        SERIF_FALLBACK_STACK
+    } else {
+        SANS_FALLBACK_STACK
+    };
+    let is_generic = trimmed.is_empty()
+        || ["sans", "sans-serif", "serif", "gothic", "mincho"].contains(&lower.as_str());
+    if is_generic {
         fallback.to_string()
     } else {
         format!("{trimmed}, {fallback}")

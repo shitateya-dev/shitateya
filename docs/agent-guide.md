@@ -371,7 +371,7 @@ shitateya cli apply ./sakuhin.sht relink_missing_assets '{"replacements": [{"fro
 ## 7. トラブルシューティング・実践ヒント
 
 - **9:16 動画に横長素材を置いたとき黒帯が出ないか？**: `v1` ベース映像は書き出し時に自動でカバーフィット（`force_original_aspect_ratio=increase` + 中央クロップ）されるため、黒帯は出ません。顔の位置を微調整したい場合は `update_clip_transform` の `pan_x` / `pan_y` を使います。
-- **日本語字幕が環境依存で消えないか？**: Shitateya は FFmpeg に `drawtext` が無いビルドでも日本語字幕を映像ピクセルへ焼き込みできる経路を備えています。必ず `render_timeline_frame` または書き出し後フレームで目視確認してください。
+- **確認用静止画と書き出しで字幕は同じか？**: 字幕はアプリに組み込んだ描画で 1 通りに画素化され、`render_timeline_frame` の静止画と書き出した MP4 のコマに同じ書体・大きさ・位置・折り返しで入ります（`rsvg-convert` や FFmpeg の `drawtext` には頼りません）。大きさは画面の短い辺 1080px を基準にするため、縦長と横長で同じ見た目になります。焼き込みのみで、文字だけの字幕トラックは MP4 に入れません（必要なら `export_subtitles_srt`）。指定した書体が無い端末では日本語を持つ標準の書体で描き、描けないときはエラーになります。
 - **同じトラック上でクリップが重なって壊れないか？**: `append_media_clips` や `add_timeline_clip` で `placement_mode: "append"`（直列連結）または `"overlay"`（空き上位トラックへ自動割り当て）を使えば、重複のないタイムラインを安全に構築できます。
 - **書き出しの画質・色・コマ数・音の大きさは？**: 既定は SNS 投稿向けの高画質（x264 `slow`・CRF 17）で、色は常に BT.709・通常レンジ（`tv`）として変換・記録します。急ぎの確認は `quality: "draft"`、投稿先の上限があるときは `video_bitrate_kbps`（映像の平均がこの値を超えない）を使います。20fps 前後の素材は既定（`frame_rate_mode: "project"`）では同じコマを繰り返して作品のフレームレートにするため、`match_source`（素材のフレームレートで書き出す）か `blend`（前後のコマを混ぜる）を選べます。`loudness: "social"` か `loudness_target_lufs` / `true_peak_dbtp` を付けると、完成ミックスを 1 回測ってから 2 回目でそろえ、書き出したファイルを測り直した値と目標に届いたかを結果の `encoding.loudness` に返します（真のピーク優先）。指定はその回の書き出しだけに効き、`.sht` には残りません。
 - **既定の書き出しが遅い・ファイルが大きい**: 既定の `social_high` は画質を優先するため、以前の固定設定（`veryfast`・CRF 20）より CPU 時間が数倍かかり、ファイルも大きくなります（粒状感の強い素材では 20 秒で 100MB を超えることもあります）。何度も確かめる途中は `quality: "draft"` を使い、投稿先にファイルの大きさの上限があるときは `video_bitrate_kbps` で映像の平均を抑えてください。`loudness` を付けると、書き出しの前に音を測るための処理が 1 回増えます。

@@ -1211,7 +1211,8 @@ fn scenario_subtitles_and_music_only_version_keep_working_with_social_loudness()
     );
     assert!(tp <= -1.0, "music_only true peak {tp} must be <= -1");
     assert_bt709_limited(&out);
-    assert_eq!(probe_value(&out, "s:0", "codec_name"), "mov_text");
+    // 字幕は映像へ焼き込むだけにし、二重表示の原因になる文字だけの字幕ストリームは入れない（Issue #62）。
+    assert_eq!(probe_value(&out, "s:0", "codec_name"), "");
     assert!(outcome.subtitles_burned_in);
 
     let mut without_subs = spec(&ws.path("music_only_plain.mp4"), 320, 568, 30);
