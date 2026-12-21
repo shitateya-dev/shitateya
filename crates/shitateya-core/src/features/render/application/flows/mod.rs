@@ -1,9 +1,9 @@
 use crate::features::render::application::ports::ImageRendererPort;
 use crate::features::render::domain::{
-    composite_pro_scene, composite_scene, compute_rgb_histogram, DecodedLayerImage,
-    ImageExportFormat, ImageExportResult, LinearCanvas, ProImageExportResult, ProRenderRequest,
-    ProRenderedBuffer, ProRenderedPreview, RenderError, RenderRequest, RenderedPreview,
-    RgbHistogram,
+    composite_pro_scene, composite_retouch_scene, composite_scene, compute_rgb_histogram,
+    DecodedLayerImage, ImageExportFormat, ImageExportResult, LinearCanvas, ProImageExportResult,
+    ProRenderRequest, ProRenderedBuffer, ProRenderedPreview, RenderError, RenderRequest,
+    RenderedPreview, RetouchRenderRequest, RgbHistogram,
 };
 
 pub struct RenderFlows<'a> {
@@ -236,6 +236,195 @@ impl<'a> RenderFlows<'a> {
         self.render_pro_buffers(request, &decoded_layers, format)
     }
 
+    /// Evaluates a full retouch scene (tone curves, brush/mask strokes, feathered selections,
+    /// transforms, effects, presets), encodes a PNG preview, and computes its 256-bin histogram.
+    pub fn render_retouch_preview(
+        &self,
+        request: &RetouchRenderRequest,
+    ) -> Result<ProRenderedPreview, RenderError> {
+        request.validate()?;
+        let canvas = self.evaluate_retouch_scene(request)?;
+        let histogram = compute_rgb_histogram(&canvas);
+        let rgba8 = canvas.to_rgba8();
+        let bytes = self.renderer.encode_image(
+            canvas.width(),
+            canvas.height(),
+            &rgba8,
+            ImageExportFormat::Png,
+        )?;
+
+        Ok(ProRenderedPreview {
+            preview: RenderedPreview {
+                project_id: request.project_id.clone(),
+                revision: request.revision,
+                width: canvas.width(),
+                height: canvas.height(),
+                mime_type: "image/png".to_string(),
+                bytes,
+            },
+            histogram,
+        })
+    }
+
+    /// Evaluates a full retouch scene from file-backed layers, encodes PNG/JPEG/WebP, persists
+    /// to disk, and returns export metadata paired with the 256-bin RGB + luminance histogram.
+    pub fn export_retouch_image(
+        &self,
+        request: &RetouchRenderRequest,
+        output_path: &str,
+        format: ImageExportFormat,
+    ) -> Result<ProImageExportResult, RenderError> {
+        request.validate()?;
+        if output_path.trim().is_empty() {
+            return Err(RenderError::InvalidRequest(
+                "Export output path must not be empty".to_string(),
+            ));
+        }
+
+        let canvas = self.evaluate_retouch_scene(request)?;
+        let histogram = compute_rgb_histogram(&canvas);
+        let rgba8 = canvas.to_rgba8();
+        let bytes = self
+            .renderer
+            .encode_image(canvas.width(), canvas.height(), &rgba8, format)?;
+        self.renderer.write_exported_bytes(output_path, &bytes)?;
+
+        let byte_size = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+        Ok(ProImageExportResult {
+            export: ImageExportResult {
+                output_path: output_path.to_string(),
+                format,
+                width: canvas.width(),
+                height: canvas.height(),
+                byte_size,
+            },
+            histogram,
+        })
+    }
+
+    /// Evaluates a full retouch scene and returns its 256-bin RGB + luminance histogram.
+    pub fn analyze_retouch_histogram(
+        &self,
+        request: &RetouchRenderRequest,
+    ) -> Result<RgbHistogram, RenderError> {
+        request.validate()?;
+        let canvas = self.evaluate_retouch_scene(request)?;
+        Ok(compute_rgb_histogram(&canvas))
+    }
+
+    /// Composites in-memory decoded RGBA8 layer buffers through the full retouch pipeline,
+    /// returning encoded image bytes and the 256-bin RGB + luminance histogram.
+    pub fn render_retouch_buffers(
+        &self,
+        request: &RetouchRenderRequest,
+        decoded_layers: &[Option<DecodedLayerImage>],
+        format: ImageExportFormat,
+    ) -> Result<ProRenderedBuffer, RenderError> {
+        request.validate()?;
+        let canvas = composite_retouch_scene(request, decoded_layers)?;
+        let histogram = compute_rgb_histogram(&canvas);
+        let rgba8 = canvas.to_rgba8();
+        let bytes = self
+            .renderer
+            .encode_image(canvas.width(), canvas.height(), &rgba8, format)?;
+
+        Ok(ProRenderedBuffer {
+            width: canvas.width(),
+            height: canvas.height(),
+            format,
+            mime_type: mime_type_for(format).to_string(),
+            bytes,
+            histogram,
+        })
+    }
+
+    /// Composites in-memory decoded RGBA8 layer buffers through the full retouch pipeline,
+    /// exports PNG/JPEG/WebP to disk, and returns export metadata with the 256-bin histogram.
+    pub fn export_retouch_buffers(
+        &self,
+        request: &RetouchRenderRequest,
+        decoded_layers: &[Option<DecodedLayerImage>],
+        output_path: &str,
+        format: ImageExportFormat,
+    ) -> Result<ProImageExportResult, RenderError> {
+        request.validate()?;
+        if output_path.trim().is_empty() {
+            return Err(RenderError::InvalidRequest(
+                "Export output path must not be empty".to_string(),
+            ));
+        }
+
+        let canvas = composite_retouch_scene(request, decoded_layers)?;
+        let histogram = compute_rgb_histogram(&canvas);
+        let rgba8 = canvas.to_rgba8();
+        let bytes = self
+            .renderer
+            .encode_image(canvas.width(), canvas.height(), &rgba8, format)?;
+        self.renderer.write_exported_bytes(output_path, &bytes)?;
+
+        let byte_size = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+        Ok(ProImageExportResult {
+            export: ImageExportResult {
+                output_path: output_path.to_string(),
+                format,
+                width: canvas.width(),
+                height: canvas.height(),
+                byte_size,
+            },
+            histogram,
+        })
+    }
+
+    /// Decodes visible in-memory encoded layer buffers, runs the full retouch compositing
+    /// pipeline, and returns the encoded image plus 256-bin histogram.
+    pub fn render_retouch_encoded_layers(
+        &self,
+        request: &RetouchRenderRequest,
+        encoded_layers: &[Option<&[u8]>],
+        format: ImageExportFormat,
+    ) -> Result<ProRenderedBuffer, RenderError> {
+        request.validate()?;
+        if encoded_layers.len() != request.layers.len() {
+            return Err(RenderError::InvalidRequest(
+                "Encoded layer count does not match retouch render request layer count".to_string(),
+            ));
+        }
+
+        let mut decoded_layers = Vec::with_capacity(request.layers.len());
+        for (layer, encoded) in request.layers.iter().zip(encoded_layers.iter()) {
+            let decoded = if layer.base.visible && layer.base.opacity > 0.0 {
+                match encoded {
+                    Some(bytes) => Some(self.renderer.decode_image_bytes(bytes)?),
+                    None => None,
+                }
+            } else {
+                None
+            };
+            decoded_layers.push(decoded);
+        }
+
+        self.render_retouch_buffers(request, &decoded_layers, format)
+    }
+
+    /// Evaluates a full retouch scene and samples the exact sRGB RGBA8 color at `(x, y)`
+    /// (for non-destructive eyedropper color picking).
+    pub fn sample_retouch_pixel(
+        &self,
+        request: &RetouchRenderRequest,
+        x: u32,
+        y: u32,
+    ) -> Result<[u8; 4], RenderError> {
+        request.validate()?;
+        let canvas = self.evaluate_retouch_scene(request)?;
+        canvas.sample_srgb_pixel(x, y).ok_or_else(|| {
+            RenderError::InvalidRequest(format!(
+                "Sample coordinate ({x}, {y}) is outside rendered canvas {}x{}",
+                canvas.width(),
+                canvas.height()
+            ))
+        })
+    }
+
     fn evaluate_scene(&self, request: &RenderRequest) -> Result<LinearCanvas, RenderError> {
         let mut decoded_layers: Vec<Option<DecodedLayerImage>> =
             Vec::with_capacity(request.layers.len());
@@ -274,6 +463,29 @@ impl<'a> RenderFlows<'a> {
         }
 
         composite_pro_scene(request, &decoded_layers)
+    }
+
+    fn evaluate_retouch_scene(
+        &self,
+        request: &RetouchRenderRequest,
+    ) -> Result<LinearCanvas, RenderError> {
+        let mut decoded_layers: Vec<Option<DecodedLayerImage>> =
+            Vec::with_capacity(request.layers.len());
+        for layer in &request.layers {
+            let decoded = if layer.base.visible && layer.base.opacity > 0.0 {
+                match layer.base.source_path.as_deref() {
+                    Some(path) if !path.trim().is_empty() => {
+                        self.renderer.load_layer_image(path)?
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            decoded_layers.push(decoded);
+        }
+
+        composite_retouch_scene(request, &decoded_layers)
     }
 }
 

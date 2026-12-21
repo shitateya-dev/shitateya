@@ -1,21 +1,37 @@
+pub mod brush;
 pub mod color_space;
 pub mod compositor;
+pub mod curves;
 pub mod effects;
 pub mod histogram;
 pub mod presets;
+pub mod selection;
 pub mod transform;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub use brush::{
+    apply_brush_stroke, apply_brush_strokes, apply_brush_strokes_in_selection, BrushPoint,
+    BrushStrokeSpec, BrushTarget,
+};
 pub use color_space::{linear_to_srgb, parse_hex_rgba, srgb_to_linear, LinearRgba};
-pub use compositor::{composite_pro_scene, composite_scene, LinearCanvas};
+pub use compositor::{composite_pro_scene, composite_retouch_scene, composite_scene, LinearCanvas};
+pub use curves::{
+    apply_tone_curve, build_channel_lut, build_tone_curve_luts, CurvePoint, ToneCurveLuts,
+    ToneCurveSpec,
+};
 pub use effects::{
     apply_alpha_mask, apply_drop_shadow, apply_gaussian_blur, apply_rounded_mask_in_transform,
     apply_stroke_border, AlphaMaskSpec, LayerEffectSpec,
 };
 pub use histogram::{compute_rgb_histogram, compute_rgb_histogram_from_rgba8, RgbHistogram};
 pub use presets::ColorGradePreset;
+pub use selection::{
+    apply_adjustment_in_selection, apply_tone_curve_in_selection, apply_with_selection,
+    blend_canvas_with_selection, build_selection_mask, SelectionMask, SelectionShape,
+    SelectionSpec,
+};
 pub use transform::{transform_layer_to_canvas, LayerTransformSpec};
 
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
@@ -375,4 +391,216 @@ pub struct ProRenderedBuffer {
 pub struct ProImageExportResult {
     pub export: ImageExportResult,
     pub histogram: RgbHistogram,
+}
+
+impl ProLayerSpec {
+    /// Upgrades this `ProLayerSpec` into a `RetouchLayerSpec` supporting tone curves,
+    /// non-destructive brush/mask strokes, and feathered selection scoping.
+    pub fn into_retouch(self) -> RetouchLayerSpec {
+        RetouchLayerSpec {
+            base: self,
+            tone_curve: None,
+            brush_strokes: Vec::new(),
+            selection: None,
+        }
+    }
+}
+
+impl ProRenderRequest {
+    /// Upgrades this `ProRenderRequest` into a `RetouchRenderRequest` supporting master tone
+    /// curves, feathered selection scoping, and per-layer brush/mask strokes.
+    pub fn into_retouch(self) -> RetouchRenderRequest {
+        RetouchRenderRequest {
+            project_id: self.project_id,
+            revision: self.revision,
+            width: self.width,
+            height: self.height,
+            background_hex: self.background_hex,
+            layers: self
+                .layers
+                .into_iter()
+                .map(ProLayerSpec::into_retouch)
+                .collect(),
+            master_adjustment: self.master_adjustment,
+            master_preset: self.master_preset,
+            tone_curve: None,
+            selection: None,
+            crop: self.crop,
+        }
+    }
+}
+
+/// Extended non-destructive layer specification adding tone curves, brush/mask strokes,
+/// and optional feathered selection scoping while remaining 100% compatible with `ProLayerSpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RetouchLayerSpec {
+    #[serde(flatten)]
+    pub base: ProLayerSpec,
+    #[serde(default)]
+    pub tone_curve: Option<ToneCurveSpec>,
+    #[serde(default)]
+    pub brush_strokes: Vec<BrushStrokeSpec>,
+    #[serde(default)]
+    pub selection: Option<SelectionSpec>,
+}
+
+impl From<&ProLayerSpec> for RetouchLayerSpec {
+    fn from(spec: &ProLayerSpec) -> Self {
+        Self {
+            base: spec.clone(),
+            tone_curve: None,
+            brush_strokes: Vec::new(),
+            selection: None,
+        }
+    }
+}
+
+impl From<ProLayerSpec> for RetouchLayerSpec {
+    fn from(base: ProLayerSpec) -> Self {
+        base.into_retouch()
+    }
+}
+
+impl From<&RenderLayerSpec> for RetouchLayerSpec {
+    fn from(spec: &RenderLayerSpec) -> Self {
+        ProLayerSpec::from(spec).into_retouch()
+    }
+}
+
+impl RetouchLayerSpec {
+    pub fn with_tone_curve(mut self, tone_curve: ToneCurveSpec) -> Self {
+        self.tone_curve = Some(tone_curve);
+        self
+    }
+
+    pub fn with_brush_strokes(mut self, brush_strokes: Vec<BrushStrokeSpec>) -> Self {
+        self.brush_strokes = brush_strokes;
+        self
+    }
+
+    pub fn with_selection(mut self, selection: SelectionSpec) -> Self {
+        self.selection = Some(selection);
+        self
+    }
+}
+
+/// Extended non-destructive scene graph request adding master RGB/channel tone curves,
+/// feathered canvas selection scoping, and per-layer brush/mask strokes on top of `ProRenderRequest`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RetouchRenderRequest {
+    pub project_id: String,
+    pub revision: u32,
+    pub width: u32,
+    pub height: u32,
+    pub background_hex: String,
+    pub layers: Vec<RetouchLayerSpec>,
+    #[serde(default)]
+    pub master_adjustment: RenderAdjustment,
+    #[serde(default)]
+    pub master_preset: Option<ColorGradePreset>,
+    #[serde(default, alias = "master_tone_curve")]
+    pub tone_curve: Option<ToneCurveSpec>,
+    #[serde(default)]
+    pub selection: Option<SelectionSpec>,
+    #[serde(default)]
+    pub crop: Option<RenderCropBounds>,
+}
+
+impl From<&ProRenderRequest> for RetouchRenderRequest {
+    fn from(req: &ProRenderRequest) -> Self {
+        Self {
+            project_id: req.project_id.clone(),
+            revision: req.revision,
+            width: req.width,
+            height: req.height,
+            background_hex: req.background_hex.clone(),
+            layers: req.layers.iter().map(RetouchLayerSpec::from).collect(),
+            master_adjustment: req.master_adjustment.clone(),
+            master_preset: req.master_preset,
+            tone_curve: None,
+            selection: None,
+            crop: req.crop.clone(),
+        }
+    }
+}
+
+impl From<ProRenderRequest> for RetouchRenderRequest {
+    fn from(req: ProRenderRequest) -> Self {
+        req.into_retouch()
+    }
+}
+
+impl From<&RenderRequest> for RetouchRenderRequest {
+    fn from(req: &RenderRequest) -> Self {
+        ProRenderRequest::from(req).into_retouch()
+    }
+}
+
+impl RetouchRenderRequest {
+    pub fn validate(&self) -> Result<(), RenderError> {
+        if self.width == 0 || self.height == 0 {
+            return Err(RenderError::InvalidRequest(
+                "Render dimensions must be positive".to_string(),
+            ));
+        }
+        if self.width > 16_384 || self.height > 16_384 {
+            return Err(RenderError::InvalidRequest(
+                "Render dimensions exceed 16384px limit".to_string(),
+            ));
+        }
+        if let Some(ref crop) = self.crop {
+            if crop.width == 0 || crop.height == 0 {
+                return Err(RenderError::InvalidRequest(
+                    "Crop dimensions must be positive".to_string(),
+                ));
+            }
+            if crop.x.saturating_add(crop.width) > self.width
+                || crop.y.saturating_add(crop.height) > self.height
+            {
+                return Err(RenderError::InvalidRequest(
+                    "Crop bounds must stay within canvas dimensions".to_string(),
+                ));
+            }
+        }
+        self.master_adjustment.validate()?;
+        if let Some(ref curve) = self.tone_curve {
+            curve.validate()?;
+        }
+        if let Some(ref selection) = self.selection {
+            selection.validate()?;
+        }
+        for layer in &self.layers {
+            let base = &layer.base;
+            if !base.opacity.is_finite() || !(0.0..=1.0).contains(&base.opacity) {
+                return Err(RenderError::InvalidRequest(format!(
+                    "Layer '{}' opacity must be between 0.0 and 1.0",
+                    base.id
+                )));
+            }
+            RenderBlendMode::from_key(&base.blend_mode_key)?;
+            base.adjustment.validate()?;
+            base.transform.validate()?;
+            for effect in &base.effects {
+                effect.validate()?;
+            }
+            if let Some(ref curve) = layer.tone_curve {
+                curve.validate()?;
+            }
+            for stroke in &layer.brush_strokes {
+                stroke.validate()?;
+            }
+            if let Some(ref selection) = layer.selection {
+                selection.validate()?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn effective_dimensions(&self) -> (u32, u32) {
+        if let Some(ref crop) = self.crop {
+            (crop.width, crop.height)
+        } else {
+            (self.width, self.height)
+        }
+    }
 }
