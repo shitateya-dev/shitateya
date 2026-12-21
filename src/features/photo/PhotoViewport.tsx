@@ -614,6 +614,13 @@ export function PhotoViewport({
         : proState.layerLiquify,
     [proState.layerLiquify, proState.layerLiquifyByProject, projectId],
   );
+  const activeLayerBlendIf = useMemo(
+    () =>
+      projectId && proState.layerBlendIfByProject[projectId]
+        ? { ...proState.layerBlendIf, ...proState.layerBlendIfByProject[projectId] }
+        : proState.layerBlendIf,
+    [proState.layerBlendIf, proState.layerBlendIfByProject, projectId],
+  );
   const activeColorMatchWipe = useMemo(
     () =>
       projectId && proState.colorMatchWipeByProject[projectId]
@@ -1007,6 +1014,7 @@ export function PhotoViewport({
       magicWand: activeMagicWand,
       layerStyles: proState.layerStyles,
       layerLiquify: activeLayerLiquify,
+      layerBlendIf: activeLayerBlendIf,
       colorMatchWipe: activeColorMatchWipe,
       lensPerspective: activeLensPerspective,
       cropStraighten: activeCropStraighten,
@@ -1038,6 +1046,7 @@ export function PhotoViewport({
         magicWand: null,
         layerStyles: null,
         layerLiquify: null,
+        layerBlendIf: null,
         colorMatchWipe: null,
         lensPerspective: null,
         cropStraighten: null,
@@ -1062,6 +1071,7 @@ export function PhotoViewport({
     activeMagicWand,
     proState.layerStyles,
     activeLayerLiquify,
+    activeLayerBlendIf,
     activeColorMatchWipe,
     activeLensPerspective,
     activeCropStraighten,

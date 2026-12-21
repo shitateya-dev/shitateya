@@ -24,6 +24,13 @@ import {
   type LutGradingState,
 } from "../color/LutBrowserPanel";
 import { type ParsedLut, resolveActiveLut } from "../color/lutCubeEngine";
+import { BlendIfPanel } from "../photo/BlendIfPanel";
+import {
+  type BlendIfConfig,
+  createDefaultBlendIfConfig,
+  hasActiveBlendIf,
+  resetBlendIfConfig,
+} from "../photo/blendIfEngine";
 import { CropStraightenPanel } from "../photo/CropStraightenPanel";
 import {
   type CropStraightenConfig,
@@ -62,6 +69,7 @@ import {
 import {
   isDefaultMagicWandConfig,
   photoProActions,
+  resolveLayerBlendIf,
   resolveLayerLiquify,
   resolveLayerStyle,
   resolveProjectColorMatchWipe,
@@ -203,6 +211,7 @@ export interface PhotoInspectorProps {
   colorMatchWipe?: ColorMatchWipeState;
   layerStyle?: LayerStyleConfig;
   copiedLayerStyle?: LayerStyleConfig | null;
+  blendIf?: BlendIfConfig;
   magicWand?: MagicWandConfig;
   magicWandSample?: MagicWandPreviewSample | null;
   liquify?: LiquifyConfig;
@@ -213,6 +222,7 @@ export interface PhotoInspectorProps {
   initialLutOpen?: boolean;
   initialColorMatchOpen?: boolean;
   initialLayerStylesOpen?: boolean;
+  initialBlendIfOpen?: boolean;
   initialMagicWandOpen?: boolean;
   initialLiquifyOpen?: boolean;
   initialCropStraightenOpen?: boolean;
@@ -227,6 +237,7 @@ export interface PhotoInspectorProps {
   onImportLut?: (lut: ParsedLut) => void;
   onColorMatchWipeChange?: (next: ColorMatchWipeState) => void;
   onLayerStyleChange?: (layerId: string, next: LayerStyleConfig) => void;
+  onBlendIfChange?: (layerId: string, next: BlendIfConfig) => void;
   onMagicWandChange?: (next: MagicWandConfig) => void;
   onLiquifyChange?: (layerId: string, next: LiquifyConfig) => void;
   onCropStraightenChange?: (next: CropStraightenConfig) => void;
@@ -271,6 +282,7 @@ export function PhotoInspector({
   colorMatchWipe: controlledColorMatchWipe,
   layerStyle: controlledLayerStyle,
   copiedLayerStyle: controlledCopiedLayerStyle,
+  blendIf: controlledBlendIf,
   magicWand: controlledMagicWand,
   magicWandSample: controlledMagicWandSample,
   liquify: controlledLiquify,
@@ -281,6 +293,7 @@ export function PhotoInspector({
   initialLutOpen,
   initialColorMatchOpen,
   initialLayerStylesOpen,
+  initialBlendIfOpen,
   initialMagicWandOpen,
   initialLiquifyOpen,
   initialCropStraightenOpen,
@@ -295,6 +308,7 @@ export function PhotoInspector({
   onImportLut,
   onColorMatchWipeChange,
   onLayerStyleChange,
+  onBlendIfChange,
   onMagicWandChange,
   onLiquifyChange,
   onCropStraightenChange,
@@ -338,6 +352,7 @@ export function PhotoInspector({
   const [layerStylesOpen, setLayerStylesOpen] = useState(
     initialLayerStylesOpen ?? (isAllOpenInitial || normalizedInitialSection === "layerStyles"),
   );
+  const [blendIfOpen, setBlendIfOpen] = useState(initialBlendIfOpen ?? true);
   const [magicWandOpen, setMagicWandOpen] = useState(
     initialMagicWandOpen ?? (isAllOpenInitial || normalizedInitialSection === "magicWand"),
   );
@@ -804,6 +819,32 @@ export function PhotoInspector({
     onLayerStyleChange?.(selectedLayer.id, resetConfig);
   };
 
+  const activeBlendIf = useMemo(
+    () =>
+      controlledBlendIf ??
+      resolveLayerBlendIf(proState, selectedLayer?.id ?? null, project?.id ?? null),
+    [controlledBlendIf, proState, selectedLayer?.id, project?.id],
+  );
+  const blendIfModified = hasActiveBlendIf(activeBlendIf);
+
+  const handleBlendIfChange = (next: BlendIfConfig) => {
+    const targetLayerId = selectedLayer?.id;
+    if (!targetLayerId) return;
+    if (!controlledBlendIf) {
+      photoProActions.setLayerBlendIf(targetLayerId, next, project?.id ?? null);
+    }
+    onBlendIfChange?.(targetLayerId, next);
+  };
+
+  const handleResetBlendIf = () => {
+    const targetLayerId = selectedLayer?.id;
+    if (!targetLayerId) return;
+    const resetConfig = controlledBlendIf
+      ? resetBlendIfConfig()
+      : photoProActions.resetLayerBlendIf(targetLayerId, project?.id ?? null);
+    onBlendIfChange?.(targetLayerId, resetConfig ?? createDefaultBlendIfConfig());
+  };
+
   const updateField = (
     key:
       | "exposure"
@@ -997,7 +1038,7 @@ export function PhotoInspector({
     grade: scopeGradeModified,
     lut: lutModified,
     colorMatch: colorMatchModified,
-    layerStyles: layerStylesModified,
+    layerStyles: layerStylesModified || blendIfModified,
     magicWand: magicWandModified,
     liquify: liquifyModified,
     cropStraighten: cropStraightenModified || Boolean(project?.crop),
@@ -1511,7 +1552,7 @@ export function PhotoInspector({
                     : `${enabledLayerStyleCount}/${LAYER_STYLE_CATALOG.length}`}
                 </span>
               )}
-              {layerStylesModified && (
+              {(layerStylesModified || blendIfModified) && (
                 <span
                   aria-hidden="true"
                   data-testid="photo-layer-styles-modified-dot"
@@ -1547,6 +1588,52 @@ export function PhotoInspector({
                 onPasteStyle={handlePasteLayerStyle}
                 onReset={handleResetLayerStyle}
               />
+              {/* 輝度ブレンド条件（このレイヤー／下のレイヤー）コンパクト折りたたみセクション */}
+              <div
+                data-testid="photo-inspector-blend-if-subsection"
+                className="border-t border-[var(--border-subtle)]"
+              >
+                <button
+                  type="button"
+                  data-testid="photo-blend-if-toggle"
+                  aria-expanded={blendIfOpen}
+                  onClick={() => setBlendIfOpen((o) => !o)}
+                  className="flex h-[26px] w-full items-center justify-between bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <span className="flex min-w-0 items-center gap-1">
+                    {blendIfOpen ? (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <span className="truncate">輝度ブレンド条件</span>
+                    {blendIfModified && (
+                      <span
+                        data-testid="photo-blend-if-badge"
+                        className="shrink-0 rounded-[2px] bg-[var(--bg-panel)] px-1 text-[9px] text-[var(--text-muted)]"
+                      >
+                        適用中
+                      </span>
+                    )}
+                  </span>
+                  {blendIfModified && (
+                    <span
+                      aria-hidden="true"
+                      data-testid="photo-blend-if-modified-dot"
+                      className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+                    />
+                  )}
+                </button>
+                <div hidden={!blendIfOpen} className={blendIfOpen ? undefined : "hidden"}>
+                  <BlendIfPanel
+                    config={activeBlendIf}
+                    layerName={selectedLayer?.name}
+                    disabled={!project || !selectedLayer}
+                    onChange={handleBlendIfChange}
+                    onReset={handleResetBlendIf}
+                  />
+                </div>
+              </div>
             </div>
           )}
         </div>

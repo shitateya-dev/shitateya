@@ -35,6 +35,7 @@ import {
   createDefaultToneCurve,
   type ToneCurveState,
 } from "../inspector/toneCurveMath";
+import { applyBlendIfToRgba, type BlendIfConfig, hasActiveBlendIf } from "./blendIfEngine";
 import {
   applyCropStraightenToRgbaBuffer,
   type CropStraightenConfig,
@@ -61,6 +62,7 @@ import {
   type CloneStampStrokeRecord,
   getPhotoProState,
   type RetouchPoint,
+  resolveProjectBlendIfMap,
   resolveProjectColorMatchWipe,
   resolveProjectCropStraighten,
   resolveProjectLensPerspective,
@@ -100,6 +102,7 @@ export interface PhotoProRenderOptions {
   magicWand?: MagicWandConfig | null;
   layerStyles?: Readonly<Record<string, LayerStyleConfig>> | null;
   layerLiquify?: Readonly<Record<string, LiquifyConfig>> | null;
+  layerBlendIf?: Readonly<Record<string, BlendIfConfig>> | null;
   lensPerspective?: LensPerspectiveConfig | null;
   cropStraighten?: CropStraightenConfig | null;
   activeLayerId?: string | null;
@@ -113,6 +116,8 @@ export interface PhotoProRenderOptions {
   tauriPreviewImage?: HTMLImageElement | null;
   /** When true (Tauri mode while preview image is still loading), keep canvas transparent so the underlying <img> remains visible. */
   isTauriMode?: boolean;
+  /** Optional factory for offscreen per-layer compositing canvases (defaults to document.createElement("canvas")). */
+  createOffscreenCanvas?: (width: number, height: number) => HTMLCanvasElement | null;
 }
 
 function mapBlendMode(mode: BlendModeDto): GlobalCompositeOperation {
@@ -1144,6 +1149,26 @@ export function applyLiquifyWarpToImageData(
   return computeHistogramFromRgba(imageData.data, imageData.width, imageData.height);
 }
 
+export function applyBlendIfToImageData(
+  imageData: PixelBufferLike,
+  underlyingRgba: Uint8ClampedArray,
+  config?: BlendIfConfig | null,
+): HistogramBuckets {
+  if (config && hasActiveBlendIf(config)) {
+    const blended = applyBlendIfToRgba(
+      imageData.data,
+      underlyingRgba,
+      imageData.width,
+      imageData.height,
+      config,
+    );
+    if (blended !== imageData.data) {
+      imageData.data.set(blended);
+    }
+  }
+  return computeHistogramFromRgba(imageData.data, imageData.width, imageData.height);
+}
+
 export function applyLensPerspectiveToImageData(
   imageData: PixelBufferLike,
   config?: LensPerspectiveConfig | null,
@@ -1234,12 +1259,15 @@ function commitCroppedRgbaToCanvas(
 function createOffscreenStyleCanvas(
   width: number,
   height: number,
+  factory?: (width: number, height: number) => HTMLCanvasElement | null,
 ): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null {
-  if (typeof document === "undefined" || typeof document.createElement !== "function") {
-    return null;
-  }
   try {
-    const offCanvas = document.createElement("canvas");
+    const offCanvas = factory
+      ? factory(width, height)
+      : typeof document !== "undefined" && typeof document.createElement === "function"
+        ? document.createElement("canvas")
+        : null;
+    if (!offCanvas) return null;
     offCanvas.width = width;
     offCanvas.height = height;
     const offCtx = offCanvas.getContext("2d", { willReadFrequently: true });
@@ -1292,6 +1320,40 @@ function resolveFallbackLayerLiquifyToApply(
     }
   }
   return active;
+}
+
+function resolveFallbackLayerBlendIfToApply(
+  project: ProjectSnapshotDto_Serialize,
+  layerBlendIf: Readonly<Record<string, BlendIfConfig>>,
+  activeLayerId?: string | null,
+): BlendIfConfig[] {
+  if (activeLayerId) {
+    const target = project.layers.find((layer) => layer.id === activeLayerId);
+    if (!target?.visible) return [];
+    const blendIf = layerBlendIf[target.id];
+    return blendIf && hasActiveBlendIf(blendIf) ? [blendIf] : [];
+  }
+  const active: BlendIfConfig[] = [];
+  for (const layer of project.layers) {
+    if (!layer.visible) continue;
+    const blendIf = layerBlendIf[layer.id];
+    if (blendIf && hasActiveBlendIf(blendIf)) {
+      active.push(blendIf);
+    }
+  }
+  return active;
+}
+
+function createSolidRgbaBuffer(width: number, height: number, hex: string): Uint8ClampedArray {
+  const [r, g, b] = hexToRgba(hex || "#141518");
+  const out = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < out.length; i += 4) {
+    out[i] = r;
+    out[i + 1] = g;
+    out[i + 2] = b;
+    out[i + 3] = 255;
+  }
+  return out;
 }
 
 export function renderPhotoProToCanvas(
@@ -1351,6 +1413,10 @@ export function renderPhotoProToCanvas(
     options.layerLiquify !== undefined
       ? (options.layerLiquify ?? {})
       : resolveProjectLiquifyMap(proState, project.id);
+  const effectiveLayerBlendIf: Readonly<Record<string, BlendIfConfig>> =
+    options.layerBlendIf !== undefined
+      ? (options.layerBlendIf ?? {})
+      : resolveProjectBlendIfMap(proState, project.id);
   const effectiveMagicWand: MagicWandConfig | null =
     options.magicWand !== undefined
       ? options.magicWand
@@ -1464,6 +1530,21 @@ export function renderPhotoProToCanvas(
         for (const styleConfig of fallbackLayerStyles) {
           applyLayerStylesToImageData(imageData, styleConfig);
         }
+        const fallbackLayerBlendIf = resolveFallbackLayerBlendIfToApply(
+          project,
+          effectiveLayerBlendIf,
+          options.activeLayerId,
+        );
+        if (fallbackLayerBlendIf.length > 0) {
+          const fallbackUnderlying = createSolidRgbaBuffer(
+            imageData.width,
+            imageData.height,
+            project.canvas.backgroundHex || "#141518",
+          );
+          for (const blendIfConfig of fallbackLayerBlendIf) {
+            applyBlendIfToImageData(imageData, fallbackUnderlying, blendIfConfig);
+          }
+        }
         let hist = applyToneCurveToImageData(imageData, options.toneCurve);
         if (hasLevelsOrHsl) {
           hist = applyLevelsAndHslToImageData(imageData, options.levels, options.hslMixer);
@@ -1522,6 +1603,7 @@ export function renderPhotoProToCanvas(
 
   let appliedPerLayerStylesOffscreen = false;
   let appliedPerLayerLiquifyOffscreen = false;
+  let appliedPerLayerBlendIfOffscreen = false;
   let appliedMagicWandOffscreen = false;
   for (const layer of project.layers) {
     if (!layer.visible) continue;
@@ -1529,11 +1611,18 @@ export function renderPhotoProToCanvas(
     const layerHasActiveStyles = Boolean(styleConfig && hasActiveLayerStyles(styleConfig));
     const liquifyConfig = !options.bypassAdjustment ? effectiveLayerLiquify[layer.id] : undefined;
     const layerHasActiveLiquify = Boolean(liquifyConfig && hasActiveLiquify(liquifyConfig));
+    const blendIfConfig = !options.bypassAdjustment ? effectiveLayerBlendIf[layer.id] : undefined;
+    const layerHasActiveBlendIf = Boolean(blendIfConfig && hasActiveBlendIf(blendIfConfig));
     const layerHasMagicWand = Boolean(
       hasMagicWand && effectiveMagicWand && layer.id === magicWandTargetLayerId,
     );
-    if (layerHasActiveStyles || layerHasActiveLiquify || layerHasMagicWand) {
-      const offscreen = createOffscreenStyleCanvas(w, h);
+    if (
+      layerHasActiveStyles ||
+      layerHasActiveLiquify ||
+      layerHasMagicWand ||
+      layerHasActiveBlendIf
+    ) {
+      const offscreen = createOffscreenStyleCanvas(w, h, options.createOffscreenCanvas);
       if (offscreen) {
         renderLayerWithEffects(
           offscreen.ctx,
@@ -1565,6 +1654,19 @@ export function renderPhotoProToCanvas(
             const styled = applyLayerStylesToRgbaBuffer(layerImageData.data, w, h, styleConfig);
             layerImageData.data.set(styled);
           }
+          if (layerHasActiveBlendIf && blendIfConfig) {
+            const underlyingData = ctx.getImageData(0, 0, w, h);
+            const blended = applyBlendIfToRgba(
+              layerImageData.data,
+              underlyingData.data,
+              w,
+              h,
+              blendIfConfig,
+            );
+            if (blended !== layerImageData.data) {
+              layerImageData.data.set(blended);
+            }
+          }
           offscreen.ctx.putImageData(layerImageData, 0, 0);
           ctx.save();
           ctx.globalAlpha = Math.max(0, Math.min(1, layer.opacity ?? 1));
@@ -1579,6 +1681,9 @@ export function renderPhotoProToCanvas(
           }
           if (layerHasActiveStyles) {
             appliedPerLayerStylesOffscreen = true;
+          }
+          if (layerHasActiveBlendIf) {
+            appliedPerLayerBlendIfOffscreen = true;
           }
           continue;
         } catch {
@@ -1626,6 +1731,23 @@ export function renderPhotoProToCanvas(
     );
     for (const styleConfig of fallbackLayerStyles) {
       applyLayerStylesToImageData(imageData, styleConfig);
+    }
+  }
+  if (!options.bypassAdjustment && !appliedPerLayerBlendIfOffscreen) {
+    const fallbackLayerBlendIf = resolveFallbackLayerBlendIfToApply(
+      project,
+      effectiveLayerBlendIf,
+      options.activeLayerId,
+    );
+    if (fallbackLayerBlendIf.length > 0) {
+      const fallbackUnderlying = createSolidRgbaBuffer(
+        imageData.width,
+        imageData.height,
+        project.canvas.backgroundHex || "#141518",
+      );
+      for (const blendIfConfig of fallbackLayerBlendIf) {
+        applyBlendIfToImageData(imageData, fallbackUnderlying, blendIfConfig);
+      }
     }
   }
   const activeAdj = options.bypassAdjustment
@@ -1747,6 +1869,7 @@ export function captureMagicWandPreviewSample(
     magicWand: null,
     layerStyles: null,
     layerLiquify: null,
+    layerBlendIf: null,
     colorMatchWipe: null,
     lensPerspective: null,
     cropStraighten: null,
