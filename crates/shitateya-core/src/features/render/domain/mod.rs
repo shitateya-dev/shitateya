@@ -8,6 +8,7 @@ pub mod presets;
 pub mod psd_writer;
 pub mod selection;
 pub mod transform;
+pub mod vector_layer;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -17,7 +18,10 @@ pub use brush::{
     BrushStrokeSpec, BrushTarget,
 };
 pub use color_space::{linear_to_srgb, parse_hex_rgba, srgb_to_linear, LinearRgba};
-pub use compositor::{composite_pro_scene, composite_retouch_scene, composite_scene, LinearCanvas};
+pub use compositor::{
+    composite_pro_scene, composite_retouch_layers, composite_retouch_scene, composite_scene,
+    LinearCanvas, RetouchLayerSource,
+};
 pub use curves::{
     apply_tone_curve, build_channel_lut, build_tone_curve_luts, CurvePoint, ToneCurveLuts,
     ToneCurveSpec,
@@ -29,8 +33,8 @@ pub use effects::{
 pub use histogram::{compute_rgb_histogram, compute_rgb_histogram_from_rgba8, RgbHistogram};
 pub use presets::ColorGradePreset;
 pub use psd_writer::{
-    build_retouch_psd_document, export_psd_bytes, PsdExportDocument, PsdExportLayer,
-    PsdExportResult,
+    build_retouch_psd_document, build_retouch_psd_document_from_sources, export_psd_bytes,
+    PsdExportDocument, PsdExportLayer, PsdExportResult,
 };
 pub use selection::{
     apply_adjustment_in_selection, apply_tone_curve_in_selection, apply_with_selection,
@@ -38,6 +42,11 @@ pub use selection::{
     SelectionSpec,
 };
 pub use transform::{transform_layer_to_canvas, LayerTransformSpec};
+pub use vector_layer::{
+    paint_text_layer, plan_text_lines, render_shape_layer, split_text_lines, ShapeKindSpec,
+    ShapeRenderSpec, TextAlignSpec, TextCoverageMask, TextLinePlacement, TextRenderSpec,
+    VectorContentSpec, VectorLayerSpec, VectorPlacement,
+};
 
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum RenderError {
@@ -407,6 +416,7 @@ impl ProLayerSpec {
             tone_curve: None,
             brush_strokes: Vec::new(),
             selection: None,
+            vector: None,
         }
     }
 }
@@ -447,6 +457,9 @@ pub struct RetouchLayerSpec {
     pub brush_strokes: Vec<BrushStrokeSpec>,
     #[serde(default)]
     pub selection: Option<SelectionSpec>,
+    /// Text or shape content drawn in place of a raster source (`None` for raster layers).
+    #[serde(default)]
+    pub vector: Option<VectorLayerSpec>,
 }
 
 impl From<&ProLayerSpec> for RetouchLayerSpec {
@@ -456,6 +469,7 @@ impl From<&ProLayerSpec> for RetouchLayerSpec {
             tone_curve: None,
             brush_strokes: Vec::new(),
             selection: None,
+            vector: None,
         }
     }
 }
@@ -485,6 +499,11 @@ impl RetouchLayerSpec {
 
     pub fn with_selection(mut self, selection: SelectionSpec) -> Self {
         self.selection = Some(selection);
+        self
+    }
+
+    pub fn with_vector(mut self, vector: VectorLayerSpec) -> Self {
+        self.vector = Some(vector);
         self
     }
 }
@@ -596,6 +615,9 @@ impl RetouchRenderRequest {
             }
             if let Some(ref selection) = layer.selection {
                 selection.validate()?;
+            }
+            if let Some(ref vector) = layer.vector {
+                vector.validate()?;
             }
         }
         Ok(())

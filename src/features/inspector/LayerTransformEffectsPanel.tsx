@@ -1,22 +1,30 @@
 import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  Bold,
   Eye,
   EyeOff,
   FlipHorizontal2,
   FlipVertical2,
+  Italic,
   Link2,
   Lock,
   Plus,
   RotateCcw,
+  Shapes,
   Trash2,
+  Type,
   Unlink2,
 } from "lucide-react";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
   LayerDto_Serialize,
   LayerEffectEntryDto,
   LayerEffectKindDto,
   LayerTransformDto,
+  ShapeKindDto,
 } from "../../generated/bindings";
 import {
   executeAddLayerEffect,
@@ -26,11 +34,44 @@ import {
 import {
   createDefaultLayerEffect,
   DEFAULT_LAYER_TRANSFORM,
+  photoProActions,
   resolveEffectiveLayerEffects,
   resolveEffectiveLayerTransform,
   usePhotoProState,
 } from "../photo/photoProStore";
 import { InspectorSlider } from "./InspectorSlider";
+import {
+  buildShapeLayerUpdatePatch,
+  buildTextLayerUpdatePatch,
+  type CanvasSize,
+  computeAspectLockedShapeSize,
+  DEFAULT_CANVAS_SIZE,
+  DEFAULT_TEXT_EDITOR_STATE,
+  getTextLayerTypographySnapshot,
+  isEditableShapeLayer,
+  isEditableTextLayer,
+  MAX_SHAPE_CORNER_RADIUS,
+  MAX_SHAPE_STROKE_WIDTH,
+  MAX_TEXT_FONT_SIZE,
+  MAX_TEXT_LETTER_SPACING_PX,
+  MAX_TEXT_LINE_HEIGHT,
+  MAX_TEXT_OUTLINE_WIDTH,
+  MIN_SHAPE_SIZE_PX,
+  MIN_TEXT_FONT_SIZE,
+  MIN_TEXT_LETTER_SPACING_PX,
+  MIN_TEXT_LINE_HEIGHT,
+  resolveShapeEditorStateFromLayer,
+  resolveTextEditorStateFromLayer,
+  SHAPE_KIND_OPTIONS,
+  type ShapeLayerEditorState,
+  type ShapeLayerUpdatePatch,
+  setTextLayerTypography,
+  subscribeTextLayerTypography,
+  TEXT_ALIGN_OPTIONS,
+  TEXT_FONT_FAMILY_PRESETS,
+  type TextLayerEditorState,
+  type TextLayerUpdatePatch,
+} from "./textShapeEditorModel";
 
 export interface LayerTransformEffectsPanelProps {
   studio: StudioStateController;
@@ -38,6 +79,8 @@ export interface LayerTransformEffectsPanelProps {
   onSetLayerTransform?: (layerId: string, transform: LayerTransformDto) => void | Promise<void>;
   onAddLayerEffect?: (layerId: string, effect: LayerEffectEntryDto) => void | Promise<void>;
   onRemoveLayerEffect?: (layerId: string, effectId: string) => void | Promise<void>;
+  onUpdateTextLayer?: (patch: TextLayerUpdatePatch) => void | Promise<void>;
+  onUpdateShapeLayer?: (patch: ShapeLayerUpdatePatch) => void | Promise<void>;
 }
 
 const LAYER_EFFECT_CATALOG: readonly {
@@ -64,15 +107,740 @@ function effectLabel(effect: LayerEffectKindDto): string {
   }
 }
 
+interface TextLayerEditorSectionProps {
+  state: TextLayerEditorState;
+  disabled: boolean;
+  onChange: (patch: Partial<TextLayerEditorState>) => void;
+  onResetStyle: () => void;
+}
+
+function TextLayerEditorSection({
+  state,
+  disabled,
+  onChange,
+  onResetStyle,
+}: TextLayerEditorSectionProps) {
+  const hasPresetFont = TEXT_FONT_FAMILY_PRESETS.some((preset) => preset.id === state.fontFamily);
+
+  const renderAlignIcon = (align: "left" | "center" | "right") => {
+    switch (align) {
+      case "left":
+        return <AlignLeft className="h-3 w-3" />;
+      case "center":
+        return <AlignCenter className="h-3 w-3" />;
+      case "right":
+        return <AlignRight className="h-3 w-3" />;
+    }
+  };
+
+  return (
+    <div
+      data-testid="layer-text-editor-section"
+      className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2"
+    >
+      <div className="flex items-center justify-between gap-2 text-[10px]">
+        <span className="flex items-center gap-1 font-semibold tracking-[0.02em] text-[var(--text-primary)]">
+          <Type className="h-3 w-3 text-[var(--accent-focus)]" />
+          <span>テキスト編集</span>
+        </span>
+        {!disabled && (
+          <button
+            type="button"
+            data-testid="text-editor-reset"
+            onClick={onResetStyle}
+            title="書体・装飾を初期値へ戻す"
+            className="flex shrink-0 items-center gap-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+          >
+            <RotateCcw className="h-2.5 w-2.5" />
+            <span>書式初期化</span>
+          </button>
+        )}
+      </div>
+
+      {/* Multiline Text Content */}
+      <label className="block space-y-1">
+        <span className="text-[10px] text-[var(--text-secondary)]">本文</span>
+        <textarea
+          aria-label="テキスト本文"
+          data-testid="text-editor-content"
+          rows={3}
+          disabled={disabled}
+          value={state.text}
+          onChange={(e) => onChange({ text: e.target.value })}
+          placeholder="見出しや本文を入力（改行可）"
+          className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[11px] leading-snug text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-50"
+        />
+      </label>
+
+      {/* Font Family Select */}
+      <label className="block space-y-1">
+        <span className="text-[10px] text-[var(--text-secondary)]">書体</span>
+        <select
+          aria-label="書体"
+          data-testid="text-editor-font-family"
+          disabled={disabled}
+          value={state.fontFamily}
+          onChange={(e) => onChange({ fontFamily: e.target.value })}
+          className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-50"
+        >
+          {!hasPresetFont && <option value={state.fontFamily}>{state.fontFamily}</option>}
+          {TEXT_FONT_FAMILY_PRESETS.map((preset) => (
+            <option key={preset.id} value={preset.id}>
+              {preset.label}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      {/* Font Size (px) & Text Color */}
+      <div className="grid grid-cols-2 gap-1.5">
+        <label className="flex items-center justify-between rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px]">
+          <span className="text-[10px] text-[var(--text-muted)]">サイズ</span>
+          <span className="flex items-center gap-0.5">
+            <input
+              type="number"
+              aria-label="フォントサイズ (px)"
+              data-testid="text-editor-font-size"
+              min={MIN_TEXT_FONT_SIZE}
+              max={MAX_TEXT_FONT_SIZE}
+              disabled={disabled}
+              value={Math.round(state.fontSize)}
+              onChange={(e) => {
+                const v = Number.parseFloat(e.target.value);
+                if (Number.isFinite(v)) onChange({ fontSize: v });
+              }}
+              className="w-12 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:opacity-50"
+            />
+            <span className="text-[10px] text-[var(--text-muted)]">px</span>
+          </span>
+        </label>
+
+        <label className="flex items-center justify-between rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px]">
+          <span className="text-[var(--text-muted)]">文字色</span>
+          <span className="flex items-center gap-1">
+            <span className="font-mono text-[10px] text-[var(--text-secondary)]">
+              {state.colorHex.toUpperCase()}
+            </span>
+            <input
+              type="color"
+              aria-label="文字色"
+              data-testid="text-editor-color"
+              disabled={disabled}
+              value={state.colorHex}
+              onChange={(e) => onChange({ colorHex: e.target.value })}
+              className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:opacity-50"
+            />
+          </span>
+        </label>
+      </div>
+
+      {/* Bold / Italic / Vertical Toggle & Alignment */}
+      <div className="flex items-center justify-between gap-1.5">
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="text-editor-bold"
+            aria-label="太字"
+            aria-pressed={state.bold}
+            title="太字"
+            onClick={() => onChange({ bold: !state.bold })}
+            className={`flex h-[24px] w-[26px] items-center justify-center rounded-[2px] border disabled:opacity-45 ${
+              state.bold
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Bold className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="text-editor-italic"
+            aria-label="斜体"
+            aria-pressed={state.italic}
+            title="斜体"
+            onClick={() => onChange({ italic: !state.italic })}
+            className={`flex h-[24px] w-[26px] items-center justify-center rounded-[2px] border disabled:opacity-45 ${
+              state.italic
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Italic className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="text-editor-vertical"
+            aria-label="縦書き切替"
+            aria-pressed={state.vertical}
+            title={state.vertical ? "縦書き ON" : "横書き（クリックで縦書き）"}
+            onClick={() => onChange({ vertical: !state.vertical })}
+            className={`flex h-[24px] items-center justify-center rounded-[2px] border px-1.5 text-[10px] font-medium disabled:opacity-45 ${
+              state.vertical
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            縦書き
+          </button>
+        </div>
+
+        <div className="flex items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
+          {TEXT_ALIGN_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              disabled={disabled}
+              data-testid={`text-editor-align-${opt.id}`}
+              aria-label={opt.label}
+              aria-pressed={state.align === opt.id}
+              title={opt.label}
+              onClick={() => onChange({ align: opt.id })}
+              className={`flex h-[20px] w-[24px] items-center justify-center rounded-[2px] disabled:opacity-45 ${
+                state.align === opt.id
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              {renderAlignIcon(opt.id)}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Letter Spacing (Tracking px) & Line Height */}
+      <div className="space-y-1">
+        <InspectorSlider
+          label="字間"
+          value={state.letterSpacingPx}
+          min={MIN_TEXT_LETTER_SPACING_PX}
+          max={MAX_TEXT_LETTER_SPACING_PX}
+          step={0.5}
+          defaultValue={0}
+          bipolar
+          precision={1}
+          unit="px"
+          disabled={disabled}
+          onChange={(letterSpacingPx) => onChange({ letterSpacingPx })}
+        />
+        <InspectorSlider
+          label="行間倍率"
+          value={state.lineHeight}
+          min={MIN_TEXT_LINE_HEIGHT}
+          max={MAX_TEXT_LINE_HEIGHT}
+          step={0.05}
+          defaultValue={1.2}
+          precision={2}
+          unit="x"
+          disabled={disabled}
+          onChange={(lineHeight) => onChange({ lineHeight })}
+        />
+      </div>
+
+      {/* Text Outline */}
+      <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
+        <div className="flex items-center justify-between gap-2 text-[10px]">
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="text-editor-outline-toggle"
+            aria-pressed={state.outlineEnabled}
+            onClick={() =>
+              onChange({
+                outlineEnabled: !state.outlineEnabled,
+                outlineWidth: !state.outlineEnabled ? Math.max(2, state.outlineWidth) : 0,
+              })
+            }
+            className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium disabled:opacity-45 ${
+              state.outlineEnabled
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+            }`}
+          >
+            縁取り {state.outlineEnabled ? "ON" : "OFF"}
+          </button>
+          <label className="flex items-center gap-1 text-[10px]">
+            <span className="font-mono text-[var(--text-muted)]">
+              {state.outlineColorHex.toUpperCase()}
+            </span>
+            <input
+              type="color"
+              aria-label="文字の縁取り色"
+              data-testid="text-editor-outline-color"
+              disabled={disabled || !state.outlineEnabled}
+              value={state.outlineColorHex}
+              onChange={(e) => onChange({ outlineColorHex: e.target.value })}
+              className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:opacity-45"
+            />
+          </label>
+        </div>
+        <InspectorSlider
+          label="縁取り幅"
+          value={state.outlineEnabled ? state.outlineWidth : 0}
+          min={0}
+          max={MAX_TEXT_OUTLINE_WIDTH}
+          step={0.5}
+          defaultValue={2}
+          precision={1}
+          unit="px"
+          disabled={disabled || !state.outlineEnabled}
+          onChange={(outlineWidth) =>
+            onChange({
+              outlineEnabled: outlineWidth > 0,
+              outlineWidth,
+            })
+          }
+        />
+      </div>
+
+      {/* Text Drop Shadow */}
+      <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
+        <div className="flex items-center justify-between gap-2 text-[10px]">
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="text-editor-shadow-toggle"
+            aria-pressed={state.dropShadow.enabled}
+            onClick={() =>
+              onChange({
+                dropShadow: {
+                  ...state.dropShadow,
+                  enabled: !state.dropShadow.enabled,
+                },
+              })
+            }
+            className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium disabled:opacity-45 ${
+              state.dropShadow.enabled
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+            }`}
+          >
+            ドロップシャドウ {state.dropShadow.enabled ? "ON" : "OFF"}
+          </button>
+          <label className="flex items-center gap-1 text-[10px]">
+            <span className="font-mono text-[var(--text-muted)]">
+              {state.dropShadow.colorHex.toUpperCase()}
+            </span>
+            <input
+              type="color"
+              aria-label="文字ドロップシャドウ色"
+              data-testid="text-editor-shadow-color"
+              disabled={disabled || !state.dropShadow.enabled}
+              value={state.dropShadow.colorHex}
+              onChange={(e) =>
+                onChange({
+                  dropShadow: { ...state.dropShadow, colorHex: e.target.value },
+                })
+              }
+              className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:opacity-45"
+            />
+          </label>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+          <label className="flex items-center justify-between rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5">
+            <span className="text-[var(--text-muted)]">影 X</span>
+            <input
+              type="number"
+              aria-label="ドロップシャドウ X"
+              data-testid="text-editor-shadow-x"
+              disabled={disabled || !state.dropShadow.enabled}
+              value={Math.round(state.dropShadow.offsetX)}
+              onChange={(e) => {
+                const v = Number.parseFloat(e.target.value);
+                if (Number.isFinite(v)) {
+                  onChange({ dropShadow: { ...state.dropShadow, offsetX: v } });
+                }
+              }}
+              className="w-12 bg-transparent text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none disabled:opacity-45"
+            />
+          </label>
+          <label className="flex items-center justify-between rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5">
+            <span className="text-[var(--text-muted)]">影 Y</span>
+            <input
+              type="number"
+              aria-label="ドロップシャドウ Y"
+              data-testid="text-editor-shadow-y"
+              disabled={disabled || !state.dropShadow.enabled}
+              value={Math.round(state.dropShadow.offsetY)}
+              onChange={(e) => {
+                const v = Number.parseFloat(e.target.value);
+                if (Number.isFinite(v)) {
+                  onChange({ dropShadow: { ...state.dropShadow, offsetY: v } });
+                }
+              }}
+              className="w-12 bg-transparent text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none disabled:opacity-45"
+            />
+          </label>
+        </div>
+
+        <InspectorSlider
+          label="影ぼかし"
+          value={state.dropShadow.blurRadius}
+          min={0}
+          max={64}
+          step={1}
+          defaultValue={12}
+          precision={0}
+          unit="px"
+          disabled={disabled || !state.dropShadow.enabled}
+          onChange={(blurRadius) => onChange({ dropShadow: { ...state.dropShadow, blurRadius } })}
+        />
+        <InspectorSlider
+          label="影の濃さ"
+          value={Math.round(state.dropShadow.opacity * 100)}
+          min={0}
+          max={100}
+          step={1}
+          defaultValue={55}
+          precision={0}
+          unit="%"
+          disabled={disabled || !state.dropShadow.enabled}
+          onChange={(pct) => onChange({ dropShadow: { ...state.dropShadow, opacity: pct / 100 } })}
+        />
+      </div>
+    </div>
+  );
+}
+
+interface ShapeLayerEditorSectionProps {
+  state: ShapeLayerEditorState;
+  canvasSize: CanvasSize;
+  disabled: boolean;
+  aspectLocked: boolean;
+  onToggleAspectLock: () => void;
+  onChange: (patch: Partial<ShapeLayerEditorState>) => void;
+}
+
+function ShapeLayerEditorSection({
+  state,
+  canvasSize,
+  disabled,
+  aspectLocked,
+  onToggleAspectLock,
+  onChange,
+}: ShapeLayerEditorSectionProps) {
+  const isLine = state.kind === "line";
+  const canAdjustCornerRadius = state.kind === "rounded_rect" || state.kind === "rectangle";
+  const maxCornerRadius = Math.max(
+    0,
+    Math.min(MAX_SHAPE_CORNER_RADIUS, Math.floor(Math.min(state.width, state.height) / 2)),
+  );
+
+  const handleKindChange = (kind: ShapeKindDto) => {
+    if (kind === "line") {
+      onChange({
+        kind,
+        fillEnabled: false,
+        strokeEnabled: true,
+        strokeWidth: Math.max(2, state.strokeWidth),
+      });
+      return;
+    }
+    if (kind === "rounded_rect") {
+      onChange({
+        kind,
+        cornerRadius: state.cornerRadius > 0 ? state.cornerRadius : 18,
+      });
+      return;
+    }
+    onChange({ kind });
+  };
+
+  const handleWidthChange = (rawWidth: number) => {
+    if (!Number.isFinite(rawWidth)) return;
+    if (aspectLocked) {
+      const sized = computeAspectLockedShapeSize(state.width, state.height, "width", rawWidth, {
+        minWidth: MIN_SHAPE_SIZE_PX,
+        maxWidth: canvasSize.width,
+        minHeight: MIN_SHAPE_SIZE_PX,
+        maxHeight: canvasSize.height,
+      });
+      onChange({ width: sized.width, height: sized.height });
+      return;
+    }
+    onChange({ width: rawWidth });
+  };
+
+  const handleHeightChange = (rawHeight: number) => {
+    if (!Number.isFinite(rawHeight)) return;
+    if (aspectLocked) {
+      const sized = computeAspectLockedShapeSize(state.width, state.height, "height", rawHeight, {
+        minWidth: MIN_SHAPE_SIZE_PX,
+        maxWidth: canvasSize.width,
+        minHeight: MIN_SHAPE_SIZE_PX,
+        maxHeight: canvasSize.height,
+      });
+      onChange({ width: sized.width, height: sized.height });
+      return;
+    }
+    onChange({ height: rawHeight });
+  };
+
+  return (
+    <div
+      data-testid="layer-shape-editor-section"
+      className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2"
+    >
+      <div className="flex items-center justify-between gap-2 text-[10px]">
+        <span className="flex items-center gap-1 font-semibold tracking-[0.02em] text-[var(--text-primary)]">
+          <Shapes className="h-3 w-3 text-[var(--accent-focus)]" />
+          <span>図形プロパティ</span>
+        </span>
+        <span className="font-mono text-[9px] text-[var(--text-muted)] tabular-nums">
+          {canvasSize.width}×{canvasSize.height}px
+        </span>
+      </div>
+
+      {/* Shape Kind */}
+      <div className="grid grid-cols-2 gap-1">
+        {SHAPE_KIND_OPTIONS.map((opt) => (
+          <button
+            key={opt.id}
+            type="button"
+            disabled={disabled}
+            data-testid={`shape-editor-kind-${opt.id}`}
+            aria-pressed={state.kind === opt.id}
+            onClick={() => handleKindChange(opt.id)}
+            className={`flex h-[22px] items-center justify-center rounded-[2px] border px-1.5 text-[10px] font-medium disabled:opacity-45 ${
+              state.kind === opt.id
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Position X / Y (px) */}
+      <div className="grid grid-cols-2 gap-1.5">
+        <label className="flex items-center justify-between rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px]">
+          <span className="text-[10px] text-[var(--text-muted)]">位置 X</span>
+          <span className="flex items-center gap-0.5">
+            <input
+              type="number"
+              aria-label="図形位置 X (px)"
+              data-testid="shape-editor-x"
+              disabled={disabled}
+              value={Math.round(state.x)}
+              onChange={(e) => {
+                const v = Number.parseFloat(e.target.value);
+                if (Number.isFinite(v)) onChange({ x: v });
+              }}
+              className="w-14 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:opacity-50"
+            />
+            <span className="text-[9px] text-[var(--text-muted)]">px</span>
+          </span>
+        </label>
+        <label className="flex items-center justify-between rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px]">
+          <span className="text-[10px] text-[var(--text-muted)]">位置 Y</span>
+          <span className="flex items-center gap-0.5">
+            <input
+              type="number"
+              aria-label="図形位置 Y (px)"
+              data-testid="shape-editor-y"
+              disabled={disabled}
+              value={Math.round(state.y)}
+              onChange={(e) => {
+                const v = Number.parseFloat(e.target.value);
+                if (Number.isFinite(v)) onChange({ y: v });
+              }}
+              className="w-14 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:opacity-50"
+            />
+            <span className="text-[9px] text-[var(--text-muted)]">px</span>
+          </span>
+        </label>
+      </div>
+
+      {/* Width W / Height H (px) + Aspect Lock */}
+      <div className="flex items-center gap-1">
+        <label className="flex min-w-0 flex-1 items-center justify-between rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px]">
+          <span className="text-[10px] text-[var(--text-muted)]">幅 W</span>
+          <span className="flex items-center gap-0.5">
+            <input
+              type="number"
+              aria-label="図形幅 W (px)"
+              data-testid="shape-editor-width"
+              min={MIN_SHAPE_SIZE_PX}
+              max={canvasSize.width}
+              disabled={disabled}
+              value={Math.round(state.width)}
+              onChange={(e) => handleWidthChange(Number.parseFloat(e.target.value))}
+              className="w-12 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:opacity-50"
+            />
+            <span className="text-[9px] text-[var(--text-muted)]">px</span>
+          </span>
+        </label>
+        <button
+          type="button"
+          disabled={disabled}
+          data-testid="shape-editor-aspect-lock"
+          aria-label="図形の縦横比ロック切替"
+          aria-pressed={aspectLocked}
+          title={aspectLocked ? "縦横比ロック中" : "縦横比の独立指定"}
+          onClick={onToggleAspectLock}
+          className={`flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border disabled:opacity-45 ${
+            aspectLocked
+              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+              : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+          }`}
+        >
+          {aspectLocked ? <Link2 className="h-3 w-3" /> : <Unlink2 className="h-3 w-3" />}
+        </button>
+        <label className="flex min-w-0 flex-1 items-center justify-between rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px]">
+          <span className="text-[10px] text-[var(--text-muted)]">高さ H</span>
+          <span className="flex items-center gap-0.5">
+            <input
+              type="number"
+              aria-label="図形高さ H (px)"
+              data-testid="shape-editor-height"
+              min={MIN_SHAPE_SIZE_PX}
+              max={canvasSize.height}
+              disabled={disabled}
+              value={Math.round(state.height)}
+              onChange={(e) => handleHeightChange(Number.parseFloat(e.target.value))}
+              className="w-12 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:opacity-50"
+            />
+            <span className="text-[9px] text-[var(--text-muted)]">px</span>
+          </span>
+        </label>
+      </div>
+
+      {/* Corner Radius (px) */}
+      <div data-testid="shape-editor-corner-radius">
+        <InspectorSlider
+          label="角丸半径"
+          value={state.kind === "rounded_rect" ? state.cornerRadius : 0}
+          min={0}
+          max={Math.max(1, maxCornerRadius)}
+          step={1}
+          defaultValue={state.kind === "rounded_rect" ? 18 : 0}
+          precision={0}
+          unit="px"
+          disabled={disabled || !canAdjustCornerRadius}
+          onChange={(cornerRadius) =>
+            onChange({
+              kind: cornerRadius > 0 ? "rounded_rect" : state.kind,
+              cornerRadius,
+            })
+          }
+        />
+      </div>
+
+      {/* Fill Toggle & Color */}
+      <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
+        <div className="flex items-center justify-between gap-2 text-[10px]">
+          <button
+            type="button"
+            disabled={disabled || isLine}
+            data-testid="shape-editor-fill-toggle"
+            aria-pressed={!isLine && state.fillEnabled}
+            onClick={() => onChange({ fillEnabled: !state.fillEnabled })}
+            className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium disabled:opacity-45 ${
+              !isLine && state.fillEnabled
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+            }`}
+          >
+            塗り {!isLine && state.fillEnabled ? "あり" : "なし"}
+          </button>
+          <label className="flex items-center gap-1 text-[10px]">
+            <span className="font-mono text-[var(--text-muted)]">
+              {state.fillHex.toUpperCase()}
+            </span>
+            <input
+              type="color"
+              aria-label="図形の塗り色"
+              data-testid="shape-editor-fill-color"
+              disabled={disabled || isLine || !state.fillEnabled}
+              value={state.fillHex}
+              onChange={(e) => onChange({ fillHex: e.target.value, fillEnabled: true })}
+              className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:opacity-45"
+            />
+          </label>
+        </div>
+
+        {/* Stroke Toggle, Color & Width (px) */}
+        <div className="flex items-center justify-between gap-2 text-[10px]">
+          <button
+            type="button"
+            disabled={disabled || isLine}
+            data-testid="shape-editor-stroke-toggle"
+            aria-pressed={state.strokeEnabled}
+            onClick={() =>
+              onChange({
+                strokeEnabled: !state.strokeEnabled,
+                strokeWidth: !state.strokeEnabled ? Math.max(2, state.strokeWidth) : 0,
+              })
+            }
+            className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium disabled:opacity-45 ${
+              state.strokeEnabled
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+            }`}
+          >
+            線・縁取り {state.strokeEnabled ? "あり" : "なし"}
+          </button>
+          <label className="flex items-center gap-1 text-[10px]">
+            <span className="font-mono text-[var(--text-muted)]">
+              {state.strokeHex.toUpperCase()}
+            </span>
+            <input
+              type="color"
+              aria-label="図形の線色"
+              data-testid="shape-editor-stroke-color"
+              disabled={disabled || !state.strokeEnabled}
+              value={state.strokeHex}
+              onChange={(e) => onChange({ strokeHex: e.target.value, strokeEnabled: true })}
+              className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:opacity-45"
+            />
+          </label>
+        </div>
+
+        <div data-testid="shape-editor-stroke-width">
+          <InspectorSlider
+            label="線幅"
+            value={state.strokeEnabled ? state.strokeWidth : 0}
+            min={isLine ? 1 : 0}
+            max={MAX_SHAPE_STROKE_WIDTH}
+            step={1}
+            defaultValue={2}
+            precision={0}
+            unit="px"
+            disabled={disabled || !state.strokeEnabled}
+            onChange={(strokeWidth) =>
+              onChange({
+                strokeEnabled: isLine || strokeWidth > 0,
+                strokeWidth,
+              })
+            }
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function LayerTransformEffectsPanel({
   studio,
   layer,
   onSetLayerTransform,
   onAddLayerEffect,
   onRemoveLayerEffect,
+  onUpdateTextLayer,
+  onUpdateShapeLayer,
 }: LayerTransformEffectsPanelProps) {
   const proState = usePhotoProState();
+  const typographyMap = useSyncExternalStore(
+    subscribeTextLayerTypography,
+    getTextLayerTypographySnapshot,
+    getTextLayerTypographySnapshot,
+  );
   const [lockAspect, setLockAspect] = useState(true);
+  const [shapeAspectLock, setShapeAspectLock] = useState(true);
 
   if (!layer) {
     return (
@@ -85,6 +853,36 @@ export function LayerTransformEffectsPanel({
   const disabled = layer.locked;
   const transform = resolveEffectiveLayerTransform(layer, proState);
   const effects = resolveEffectiveLayerEffects(layer, proState);
+  const textSpecOverride = proState.layerTextSpecs[layer.id];
+  const shapeSpecOverride = proState.layerShapeSpecs[layer.id];
+  const effectiveLayer: LayerDto_Serialize = {
+    ...layer,
+    transform,
+    effects,
+    ...(textSpecOverride ? { textSpec: textSpecOverride } : {}),
+    ...(shapeSpecOverride ? { shapeSpec: shapeSpecOverride } : {}),
+  };
+
+  const showTextEditor = isEditableTextLayer(effectiveLayer, textSpecOverride);
+  const showShapeEditor = isEditableShapeLayer(effectiveLayer, shapeSpecOverride, textSpecOverride);
+  const canvasSize: CanvasSize = studio.project?.canvas
+    ? { width: studio.project.canvas.width, height: studio.project.canvas.height }
+    : DEFAULT_CANVAS_SIZE;
+
+  const textEditorState = showTextEditor
+    ? resolveTextEditorStateFromLayer(effectiveLayer, {
+        textSpecOverride,
+        effects,
+        typographyOverride: typographyMap[layer.id],
+      })
+    : null;
+
+  const shapeEditorState = showShapeEditor
+    ? resolveShapeEditorStateFromLayer(effectiveLayer, canvasSize, {
+        shapeSpecOverride,
+        transformOverride: transform,
+      })
+    : null;
 
   const commitTransform = (patch: Partial<LayerTransformDto>) => {
     if (disabled) return;
@@ -93,6 +891,47 @@ export function LayerTransformEffectsPanel({
       ...patch,
     };
     void executeSetLayerTransform(studio, layer, next, onSetLayerTransform);
+  };
+
+  const commitTextEdit = (patchInput: Partial<TextLayerEditorState>) => {
+    if (disabled || !textEditorState) return;
+    const nextState: TextLayerEditorState = {
+      ...textEditorState,
+      ...patchInput,
+      dropShadow: patchInput.dropShadow
+        ? { ...textEditorState.dropShadow, ...patchInput.dropShadow }
+        : textEditorState.dropShadow,
+    };
+    const updatePatch = buildTextLayerUpdatePatch(effectiveLayer, nextState, effects);
+    setTextLayerTypography(layer.id, updatePatch.typography);
+    photoProActions.attachLayerMeta(layer.id, {
+      baselineLayerIds: [],
+      textSpec: updatePatch.textSpec,
+    });
+    if (updatePatch.dropShadowEffect) {
+      void executeAddLayerEffect(studio, layer, updatePatch.dropShadowEffect, onAddLayerEffect);
+    }
+    void onUpdateTextLayer?.(updatePatch);
+  };
+
+  const commitShapeEdit = (patchInput: Partial<ShapeLayerEditorState>) => {
+    if (disabled || !shapeEditorState) return;
+    const nextState: ShapeLayerEditorState = {
+      ...shapeEditorState,
+      ...patchInput,
+    };
+    const updatePatch = buildShapeLayerUpdatePatch(
+      effectiveLayer,
+      nextState,
+      canvasSize,
+      transform,
+    );
+    photoProActions.attachLayerMeta(layer.id, {
+      baselineLayerIds: [],
+      shapeSpec: updatePatch.shapeSpec,
+    });
+    void executeSetLayerTransform(studio, layer, updatePatch.transform, onSetLayerTransform);
+    void onUpdateShapeLayer?.(updatePatch);
   };
 
   const handleAddEffect = (type: LayerEffectKindDto["type"]) => {
@@ -136,6 +975,33 @@ export function LayerTransformEffectsPanel({
           </button>
         )}
       </div>
+
+      {/* Text Layer Direct Editor (Issue #74) */}
+      {textEditorState && (
+        <TextLayerEditorSection
+          state={textEditorState}
+          disabled={disabled}
+          onChange={commitTextEdit}
+          onResetStyle={() =>
+            commitTextEdit({
+              ...DEFAULT_TEXT_EDITOR_STATE,
+              text: textEditorState.text,
+            })
+          }
+        />
+      )}
+
+      {/* Shape Layer Precision Editor (Issue #73) */}
+      {shapeEditorState && (
+        <ShapeLayerEditorSection
+          state={shapeEditorState}
+          canvasSize={canvasSize}
+          disabled={disabled}
+          aspectLocked={shapeAspectLock}
+          onToggleAspectLock={() => setShapeAspectLock((v) => !v)}
+          onChange={commitShapeEdit}
+        />
+      )}
 
       {/* Position X / Y */}
       <div className="space-y-1.5">

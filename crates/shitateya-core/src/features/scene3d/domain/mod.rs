@@ -1,0 +1,29 @@
+pub mod animation;
+pub mod math;
+pub mod mesh;
+pub mod parsers;
+pub mod rasterizer;
+pub mod scene;
+
+pub use animation::{
+    evaluate_camera_at_time, evaluate_easing, evaluate_transform_at_time, Camera3D, CameraKeyframe,
+    EasingKind, Transform3D, TransformKeyframe,
+};
+pub use math::{
+    float_to_u8, linear_to_srgb, srgb_to_linear, transform_normal, ColorRgb, ColorRgba, Mat4, Vec2,
+    Vec3, Vec4,
+};
+pub use mesh::{
+    create_cube_mesh, create_cylinder_mesh, create_extruded_text_mesh, create_plane_mesh,
+    create_primitive_mesh, create_sphere_mesh, create_torus_mesh, Mesh3D, PrimitiveKind,
+    Text3DConfig, Vertex3D,
+};
+pub use parsers::{parse_glb_bytes, parse_obj_bytes, parse_obj_str};
+pub use rasterizer::{
+    composite_rgba_over, render_scene_frame, render_scene_over_background, RgbaImageBuffer,
+};
+pub use scene::{
+    validate_camera, AlphaMode, AmbientLight, BackgroundMode, DirectionalLight, LightingRig,
+    Material3D, PointLight, RenderSettings, Scene3D, Scene3DError, SceneObject3D,
+    MAX_RENDER_DIMENSION,
+};

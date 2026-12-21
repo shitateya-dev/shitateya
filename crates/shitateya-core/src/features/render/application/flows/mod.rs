@@ -1,19 +1,27 @@
-use crate::features::render::application::ports::ImageRendererPort;
+use crate::features::render::application::ports::{ImageRendererPort, TextRasterizerPort};
 use crate::features::render::domain::{
-    build_retouch_psd_document, composite_pro_scene, composite_retouch_scene, composite_scene,
-    compute_rgb_histogram, export_psd_bytes, DecodedLayerImage, ImageExportFormat,
+    build_retouch_psd_document_from_sources, composite_pro_scene, composite_retouch_layers,
+    composite_scene, compute_rgb_histogram, export_psd_bytes, DecodedLayerImage, ImageExportFormat,
     ImageExportResult, LinearCanvas, ProImageExportResult, ProRenderRequest, ProRenderedBuffer,
     ProRenderedPreview, PsdExportResult, RenderError, RenderRequest, RenderedPreview,
-    RetouchRenderRequest, RgbHistogram,
+    RetouchLayerSource, RetouchRenderRequest, RgbHistogram, TextCoverageMask, VectorContentSpec,
+    VectorPlacement,
 };
 
 pub struct RenderFlows<'a> {
     renderer: &'a dyn ImageRendererPort,
+    text_rasterizer: &'a dyn TextRasterizerPort,
 }
 
 impl<'a> RenderFlows<'a> {
-    pub fn new(renderer: &'a dyn ImageRendererPort) -> Self {
-        Self { renderer }
+    pub fn new(
+        renderer: &'a dyn ImageRendererPort,
+        text_rasterizer: &'a dyn TextRasterizerPort,
+    ) -> Self {
+        Self {
+            renderer,
+            text_rasterizer,
+        }
     }
 
     pub fn render_preview(&self, request: &RenderRequest) -> Result<RenderedPreview, RenderError> {
@@ -342,17 +350,14 @@ impl<'a> RenderFlows<'a> {
             }
         }
 
-        let mut decoded_layers: Vec<Option<DecodedLayerImage>> =
-            Vec::with_capacity(request.layers.len());
-        for layer in &request.layers {
-            let decoded = match layer.base.source_path.as_deref() {
-                Some(path) if !path.trim().is_empty() => self.renderer.load_layer_image(path)?,
-                _ => None,
-            };
-            decoded_layers.push(decoded);
-        }
-
-        let document = build_retouch_psd_document(request, &decoded_layers, layer_names)?;
+        // Hidden layers keep their pixels so visibility toggles stay intact in Photoshop.
+        let rasters = self.load_raster_layers(request, None, true)?;
+        let texts = self.lay_out_text_layers(request, true)?;
+        let document = build_retouch_psd_document_from_sources(
+            request,
+            &layer_sources(&rasters, &texts)?,
+            layer_names,
+        )?;
         let bytes = export_psd_bytes(&document)?;
         self.renderer.write_exported_bytes(output_path, &bytes)?;
 
@@ -397,7 +402,8 @@ impl<'a> RenderFlows<'a> {
         format: ImageExportFormat,
     ) -> Result<ProRenderedBuffer, RenderError> {
         request.validate()?;
-        let canvas = composite_retouch_scene(request, decoded_layers)?;
+        let texts = self.lay_out_text_layers(request, false)?;
+        let canvas = composite_retouch_layers(request, &layer_sources(decoded_layers, &texts)?)?;
         let histogram = compute_rgb_histogram(&canvas);
         let rgba8 = canvas.to_rgba8();
         let bytes = self
@@ -430,7 +436,8 @@ impl<'a> RenderFlows<'a> {
             ));
         }
 
-        let canvas = composite_retouch_scene(request, decoded_layers)?;
+        let texts = self.lay_out_text_layers(request, false)?;
+        let canvas = composite_retouch_layers(request, &layer_sources(decoded_layers, &texts)?)?;
         let histogram = compute_rgb_histogram(&canvas);
         let rgba8 = canvas.to_rgba8();
         let bytes = self
@@ -553,23 +560,62 @@ impl<'a> RenderFlows<'a> {
         request: &RetouchRenderRequest,
         max_layer_edge: Option<u32>,
     ) -> Result<LinearCanvas, RenderError> {
-        let mut decoded_layers: Vec<Option<DecodedLayerImage>> =
-            Vec::with_capacity(request.layers.len());
-        for layer in &request.layers {
-            let decoded = if layer.base.visible && layer.base.opacity > 0.0 {
-                match layer.base.source_path.as_deref() {
-                    Some(path) if !path.trim().is_empty() => self
-                        .renderer
-                        .load_layer_image_bounded(path, max_layer_edge)?,
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            decoded_layers.push(decoded);
-        }
+        let rasters = self.load_raster_layers(request, max_layer_edge, false)?;
+        let texts = self.lay_out_text_layers(request, false)?;
+        composite_retouch_layers(request, &layer_sources(&rasters, &texts)?)
+    }
 
-        composite_retouch_scene(request, &decoded_layers)
+    /// Decodes the raster source of each layer (skipping hidden layers unless `include_hidden`).
+    fn load_raster_layers(
+        &self,
+        request: &RetouchRenderRequest,
+        max_layer_edge: Option<u32>,
+        include_hidden: bool,
+    ) -> Result<Vec<Option<DecodedLayerImage>>, RenderError> {
+        request
+            .layers
+            .iter()
+            .map(|layer| {
+                let shown = layer.base.visible && layer.base.opacity > 0.0;
+                match layer.base.source_path.as_deref() {
+                    Some(path) if (shown || include_hidden) && !path.trim().is_empty() => {
+                        self.renderer.load_layer_image_bounded(path, max_layer_edge)
+                    }
+                    _ => Ok(None),
+                }
+            })
+            .collect()
+    }
+
+    /// Lays out the glyphs of each text layer at its transformed position on the canvas.
+    fn lay_out_text_layers(
+        &self,
+        request: &RetouchRenderRequest,
+        include_hidden: bool,
+    ) -> Result<Vec<Option<TextCoverageMask>>, RenderError> {
+        request
+            .layers
+            .iter()
+            .map(|layer| {
+                let shown = layer.base.visible && layer.base.opacity > 0.0;
+                let Some(vector) = layer.vector.as_ref().filter(|_| shown || include_hidden) else {
+                    return Ok(None);
+                };
+                let VectorContentSpec::Text(ref text) = vector.content else {
+                    return Ok(None);
+                };
+                let placement = VectorPlacement::new(
+                    vector.layout_width,
+                    vector.layout_height,
+                    request.width,
+                    request.height,
+                    &layer.base.transform,
+                );
+                self.text_rasterizer
+                    .rasterize_text(text, &placement)
+                    .map(Some)
+            })
+            .collect()
     }
 }
 
@@ -595,6 +641,12 @@ fn scale_retouch_request_to_max_edge(
     for layer in &mut cloned.layers {
         layer.base.transform.offset_x *= scale_x;
         layer.base.transform.offset_y *= scale_y;
+        if layer.vector.is_some() {
+            // Text and shapes stay laid out in the document canvas; shrinking them with the
+            // preview keeps glyph sizes, outlines, stroke widths, and corner radii proportional.
+            layer.base.transform.scale_x *= scale_x;
+            layer.base.transform.scale_y *= scale_y;
+        }
         for stroke in &mut layer.brush_strokes {
             stroke.radius_px = (stroke.radius_px as f64 * scale_avg).max(0.5) as f32;
             for pt in &mut stroke.points {
@@ -632,6 +684,26 @@ fn scale_retouch_request_to_max_edge(
         crop.height = next_h;
     }
     Some(cloned)
+}
+
+/// Pairs raster images and laid-out text per layer; text coverage wins for text layers.
+fn layer_sources<'s>(
+    rasters: &'s [Option<DecodedLayerImage>],
+    texts: &'s [Option<TextCoverageMask>],
+) -> Result<Vec<RetouchLayerSource<'s>>, RenderError> {
+    if rasters.len() != texts.len() {
+        return Err(RenderError::InvalidRequest(
+            "Decoded layer count does not match retouch render request layer count".to_string(),
+        ));
+    }
+    Ok(rasters
+        .iter()
+        .zip(texts.iter())
+        .map(|(raster, text)| match (text, raster) {
+            (Some(mask), _) => RetouchLayerSource::Text(mask),
+            (None, raster) => RetouchLayerSource::from(raster.as_ref()),
+        })
+        .collect())
 }
 
 fn mime_type_for(format: ImageExportFormat) -> &'static str {

@@ -804,6 +804,34 @@ fn fetch_alpha(pixels: &[LinearRgba], width: u32, height: u32, x: i32, y: i32) -
     }
 }
 
+/// Exact squared Euclidean distance from every cell of a `width x height` grid to the nearest
+/// `inside` cell (0.0 for inside cells), using separable linear-time passes.
+pub(crate) fn squared_distance_to_mask(inside: &[bool], width: usize, height: usize) -> Vec<f64> {
+    const DIST_INF: f64 = 1e12;
+    let mut grid: Vec<f64> = inside
+        .iter()
+        .map(|&is_inside| if is_inside { 0.0 } else { DIST_INF })
+        .collect();
+    let mut row_out = vec![0.0_f64; width];
+    for y in 0..height {
+        let row = y * width;
+        edt_1d(&grid[row..row + width], &mut row_out);
+        grid[row..row + width].copy_from_slice(&row_out);
+    }
+    let mut col_in = vec![0.0_f64; height];
+    let mut col_out = vec![0.0_f64; height];
+    for x in 0..width {
+        for y in 0..height {
+            col_in[y] = grid[y * width + x];
+        }
+        edt_1d(&col_in, &mut col_out);
+        for y in 0..height {
+            grid[y * width + x] = col_out[y];
+        }
+    }
+    grid
+}
+
 /// Felzenszwalb-Huttenlocher exact 1D squared Euclidean distance transform in `O(n)`.
 fn edt_1d(f: &[f64], out: &mut [f64]) {
     let n = f.len();

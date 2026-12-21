@@ -5,8 +5,8 @@ use super::subtitles::{
     SubtitleCue,
 };
 use super::{
-    resolve_clip_fit_mode, AdjustmentClip, AudioMixPreset, ClipColorAdjustment, ClipFitMode,
-    ClipTransform, EasingKind, EffectKind, EffectSpec, KeyframeProperty, KeyframeSpec,
+    fit_target_box, resolve_clip_fit_mode, AdjustmentClip, AudioMixPreset, ClipColorAdjustment,
+    ClipFitMode, ClipTransform, EasingKind, EffectKind, EffectSpec, KeyframeProperty, KeyframeSpec,
     SpeedRampSpec, StyledTransitionSpec, TimelineError, TimelineSequence, TrackKind,
     TransitionKind, TransitionSpec, TransitionStyle, VideoExportSpec,
 };
@@ -374,7 +374,8 @@ pub(crate) fn collect_video_layers(
         if track.kind != TrackKind::Video || track.muted || !track.visible {
             continue;
         }
-        let mut clips: Vec<_> = track.clips.iter().filter(|clip| !clip.muted).collect();
+        // A muted clip only loses its sound; its picture is still composited.
+        let mut clips: Vec<_> = track.clips.iter().collect();
         clips.sort_by_key(|clip| clip.start_ms);
 
         for clip in clips {
@@ -382,14 +383,9 @@ pub(crate) fn collect_video_layers(
                 .evaluate_property(KeyframeProperty::Zoom, 0)
                 .unwrap_or(clip.transform.zoom)
                 .clamp(0.1, 10.0);
-            let scaled_width = round_even_px(
-                (f64::from(out_width) * base_zoom)
-                    .clamp(16.0, f64::from(out_width.saturating_mul(4))),
-            );
-            let scaled_height = round_even_px(
-                (f64::from(out_height) * base_zoom)
-                    .clamp(16.0, f64::from(out_height.saturating_mul(4))),
-            );
+            let base_rotation = clip
+                .evaluate_property(KeyframeProperty::Rotation, 0)
+                .unwrap_or(clip.transform.rotation_deg);
             let active_effects: Vec<EffectSpec> = clip
                 .effects
                 .iter()
@@ -397,6 +393,7 @@ pub(crate) fn collect_video_layers(
                 .cloned()
                 .collect();
             let fit_mode = resolve_clip_fit_mode(
+                clip.fit_mode,
                 track.default_fit_mode,
                 track_order,
                 out_width,
@@ -404,6 +401,12 @@ pub(crate) fn collect_video_layers(
                 &clip.transform,
                 &active_effects,
             );
+            let (box_w, box_h) =
+                fit_target_box(fit_mode, out_width, out_height, base_zoom, base_rotation);
+            let scaled_width =
+                round_even_px(box_w.clamp(16.0, f64::from(out_width.saturating_mul(4))));
+            let scaled_height =
+                round_even_px(box_h.clamp(16.0, f64::from(out_height.saturating_mul(4))));
             layers.push(VideoLayerPlan {
                 track_id: track.id.clone(),
                 track_order,
@@ -518,7 +521,10 @@ fn collect_audio_tracks(
             if track.kind != TrackKind::Video {
                 continue;
             }
-            if !edit.detached && (track.muted || clip.muted) {
+            // Clip mute silences all of that clip's sound, detached split audio included.
+            // Detached audio has left the video track, so only an attached split follows
+            // the video track's mute.
+            if clip.muted || (!edit.detached && track.muted) {
                 continue;
             }
             let source_path = edit
@@ -823,7 +829,12 @@ fn build_filter_graph(
                 .first()
                 .map_or(layer.transform.rotation_deg, |k| k.value);
             if deg.abs() > 0.05 {
-                chain.push_str(&format!(",rotate={:.5}:c=none", deg.to_radians()));
+                // Grow the output to the rotated bounding box so a rotated clip keeps its
+                // corners (and a cover-fit clip still reaches every canvas edge).
+                let rad = deg.to_radians();
+                chain.push_str(&format!(
+                    ",rotate={rad:.5}:ow=rotw({rad:.5}):oh=roth({rad:.5}):c=none"
+                ));
             }
         }
 

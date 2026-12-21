@@ -1,5 +1,7 @@
 mod beat_detector;
+mod export_finishing;
 mod ffmpeg_exporter;
+mod frame_rate_probe;
 mod frame_renderer;
 mod subtitle_renderer;
 
@@ -8,11 +10,12 @@ use std::sync::RwLock;
 
 use crate::features::timeline::application::ports::{TimelineRepositoryPort, VideoExporterPort};
 use crate::features::timeline::domain::{
-    TimelineError, TimelineRenderPlan, TimelineSequence, VideoExportOutcome,
+    ResolvedVideoEncoding, TimelineError, TimelineRenderPlan, TimelineSequence, VideoExportOutcome,
 };
 
 pub use beat_detector::BeatDetectionAdapter;
 pub use ffmpeg_exporter::FfmpegVideoExporter;
+pub use frame_rate_probe::FfprobeFrameRateProbe;
 pub use frame_renderer::RealTimelineFrameRenderer;
 
 pub struct InMemoryTimelineRepository {
@@ -54,7 +57,11 @@ impl TimelineRepositoryPort for InMemoryTimelineRepository {
 pub struct WalkingSkeletonVideoExporter;
 
 impl VideoExporterPort for WalkingSkeletonVideoExporter {
-    fn export_video(&self, plan: &TimelineRenderPlan) -> Result<VideoExportOutcome, TimelineError> {
-        FfmpegVideoExporter.export_video(plan)
+    fn export_video_encoded(
+        &self,
+        plan: &TimelineRenderPlan,
+        encoding: &ResolvedVideoEncoding,
+    ) -> Result<VideoExportOutcome, TimelineError> {
+        FfmpegVideoExporter.export_video_encoded(plan, encoding)
     }
 }

@@ -1,15 +1,20 @@
 import {
   ArrowLeftRight,
+  Bandage,
   BoxSelect,
   CircleDashed,
   Contrast,
   Crop,
   Hand,
+  Lasso,
   MousePointer2,
   Paintbrush,
+  PenTool,
+  Pentagon,
   Pipette,
   Search,
   Shapes,
+  Stamp,
   Type,
 } from "lucide-react";
 import { useEffect } from "react";
@@ -37,8 +42,8 @@ export function PhotoToolBar({ studio }: PhotoToolBarProps) {
   const { activeTool, selectTool } = useEffectivePhotoTool(studio);
   const widthClass = studio.density === "compact" ? "w-[36px]" : "w-[44px]";
 
-  // Register extended single-key shortcuts (B, M, S, U, V, X, D, Esc) in Photo workspace
-  // Note: [ / ], Cmd/Ctrl+D, Cmd/Ctrl+Shift+I are handled centrally in PhotoViewport to avoid duplicate triggers.
+  // Register extended single-key shortcuts (B, J, S, M, R, L, P, U, V, X, D, Esc) in Photo workspace
+  // Note: [ / ], Cmd/Ctrl+D, Cmd/Ctrl+Shift+I and active path Esc/Enter are handled centrally in PhotoViewport to avoid duplicate triggers.
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -50,10 +55,34 @@ export function PhotoToolBar({ studio }: PhotoToolBarProps) {
       if (key === "b") {
         event.preventDefault();
         selectTool("brush");
+      } else if (key === "j") {
+        event.preventDefault();
+        selectTool("healing");
       } else if (key === "m") {
         event.preventDefault();
         selectTool("mask");
+      } else if (key === "p") {
+        event.preventDefault();
+        selectTool("pen");
+      } else if (key === "l") {
+        event.preventDefault();
+        if (event.shiftKey) {
+          selectTool(
+            getPhotoProState().extendedTool === "polygonal_lasso" ? "lasso" : "polygonal_lasso",
+          );
+        } else {
+          selectTool("lasso");
+        }
       } else if (key === "s") {
+        event.preventDefault();
+        if (event.shiftKey && getPhotoProState().extendedTool === "marquee") {
+          photoProActions.setMarqueeShape(
+            getPhotoProState().marqueeShape === "rect" ? "ellipse" : "rect",
+          );
+        } else {
+          selectTool("clone");
+        }
+      } else if (key === "r") {
         event.preventDefault();
         if (event.shiftKey && getPhotoProState().extendedTool === "marquee") {
           photoProActions.setMarqueeShape(
@@ -73,8 +102,17 @@ export function PhotoToolBar({ studio }: PhotoToolBarProps) {
       } else if (key === "d") {
         event.preventDefault();
         photoProActions.resetFgBgColors();
-      } else if (key === "escape" && getPhotoProState().selection) {
-        photoProActions.clearSelection();
+      } else if (key === "escape" && !event.defaultPrevented) {
+        const current = getPhotoProState();
+        if (
+          !current.draftPenPath &&
+          !current.draftLasso &&
+          !current.committedPenPath &&
+          !current.committedLasso &&
+          current.selection
+        ) {
+          photoProActions.clearSelection();
+        }
       }
     };
 
@@ -104,9 +142,25 @@ export function PhotoToolBar({ studio }: PhotoToolBarProps) {
     {
       id: "marquee",
       label: marqueeLabel,
-      shortcut: "S",
-      hint: "再クリック/Shift+Sで矩形・楕円切替・Cmd/Ctrl+D解除・Cmd/Ctrl+Shift+I反転",
+      shortcut: "R",
+      hint: "再クリック/Shift+Rで矩形・楕円切替・Cmd/Ctrl+D解除・Cmd/Ctrl+Shift+I反転",
       icon: MarqueeIcon,
+      group: 0,
+    },
+    {
+      id: "lasso",
+      label: "自由なげなわ",
+      shortcut: "L",
+      hint: "ドラッグで自由な輪郭を描いて選択範囲・切り抜きマスクを作成 (Shift+Lで多角形切替)",
+      icon: Lasso,
+      group: 0,
+    },
+    {
+      id: "polygonal_lasso",
+      label: "多角形なげなわ",
+      shortcut: "Shift+L",
+      hint: "頂点クリックで直線選択・始点クリック/ダブルクリック/Enterで確定・Escで取消",
+      icon: Pentagon,
       group: 0,
     },
     {
@@ -116,6 +170,22 @@ export function PhotoToolBar({ studio }: PhotoToolBarProps) {
       hint: "Enterで確定・Escでキャンセル",
       icon: Crop,
       group: 0,
+    },
+    {
+      id: "healing",
+      label: "スポット修復ブラシ",
+      shortcut: "J",
+      hint: "ドラッグでゴミ・シミを周囲の質感へ自然になじませて非破壊消去 ([ / ] でサイズ変更)",
+      icon: Bandage,
+      group: 1,
+    },
+    {
+      id: "clone",
+      label: "コピースタンプ",
+      shortcut: "S",
+      hint: "Alt+クリックで参照元を指定し、ドラッグで質感をソフト転写 ([ / ] でサイズ変更)",
+      icon: Stamp,
+      group: 1,
     },
     {
       id: "brush",
@@ -140,6 +210,14 @@ export function PhotoToolBar({ studio }: PhotoToolBarProps) {
       hint: "クリックで実ピクセル色 (HEX/RGB) を採取",
       icon: Pipette,
       group: 1,
+    },
+    {
+      id: "pen",
+      label: "ペンツール",
+      shortcut: "P",
+      hint: "クリックでアンカー追加・ドラッグでベジェ制御ハンドル・始点クリック/Enterで閉曲線確定・Escで取消",
+      icon: PenTool,
+      group: 2,
     },
     {
       id: "text",
@@ -180,7 +258,7 @@ export function PhotoToolBar({ studio }: PhotoToolBarProps) {
       aria-label="Photo ツールバー"
       className={`flex ${widthClass} shrink-0 flex-col items-center justify-between border-r border-[var(--border-default)] bg-[var(--bg-panel)] py-2`}
     >
-      <div className="flex flex-col items-center gap-0.5">
+      <div className="flex min-h-0 flex-1 flex-col items-center gap-0.5 overflow-y-auto">
         {toolGroups.map((tool, index) => {
           const Icon = tool.icon;
           const prevGroup = index > 0 ? toolGroups[index - 1].group : tool.group;

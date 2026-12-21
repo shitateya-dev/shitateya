@@ -52,6 +52,70 @@ fn decode_png(bytes: &[u8]) -> RgbaImage {
         .to_rgba8()
 }
 
+fn read_raw_psd_layer_flags(bytes: &[u8]) -> Vec<u8> {
+    let mut pos = 0usize;
+    let read_u16 = |buf: &[u8], cursor: &mut usize| -> u16 {
+        let v = u16::from_be_bytes([buf[*cursor], buf[*cursor + 1]]);
+        *cursor += 2;
+        v
+    };
+    let read_i16 = |buf: &[u8], cursor: &mut usize| -> i16 {
+        let v = i16::from_be_bytes([buf[*cursor], buf[*cursor + 1]]);
+        *cursor += 2;
+        v
+    };
+    let read_u32 = |buf: &[u8], cursor: &mut usize| -> u32 {
+        let v = u32::from_be_bytes([
+            buf[*cursor],
+            buf[*cursor + 1],
+            buf[*cursor + 2],
+            buf[*cursor + 3],
+        ]);
+        *cursor += 4;
+        v
+    };
+
+    assert_eq!(&bytes[0..4], b"8BPS", "valid PSD signature");
+    pos += 26; // File Header Section
+
+    let color_mode_len = read_u32(bytes, &mut pos) as usize;
+    pos += color_mode_len;
+
+    let image_resources_len = read_u32(bytes, &mut pos) as usize;
+    pos += image_resources_len;
+
+    let layer_and_mask_len = read_u32(bytes, &mut pos) as usize;
+    if layer_and_mask_len == 0 {
+        return Vec::new();
+    }
+
+    let layer_info_len = read_u32(bytes, &mut pos) as usize;
+    if layer_info_len == 0 {
+        return Vec::new();
+    }
+
+    let signed_count = read_i16(bytes, &mut pos);
+    let layer_count = usize::from(signed_count.unsigned_abs());
+    let mut flags = Vec::with_capacity(layer_count);
+
+    for _ in 0..layer_count {
+        pos += 16; // top, left, bottom, right
+        let channel_count = usize::from(read_u16(bytes, &mut pos));
+        pos += channel_count * 6; // channel id (2) + length (4)
+        assert_eq!(&bytes[pos..pos + 4], b"8BIM", "blend mode signature");
+        pos += 8; // signature + blend key
+        pos += 2; // opacity + clipping
+        let flag_byte = bytes[pos];
+        pos += 1;
+        pos += 1; // filler
+        let extra_len = read_u32(bytes, &mut pos) as usize;
+        pos += extra_len;
+        flags.push(flag_byte);
+    }
+
+    flags
+}
+
 fn retouch_layer(
     id: &str,
     source_path: Option<String>,
@@ -257,16 +321,27 @@ fn scenario_export_multilayer_retouch_psd_and_roundtrip_with_psd_crate_and_shita
         ("非表示ドラフト案", "Lighten", 204u8, false),
     ];
 
-    for (psd_layer, (exp_name, exp_blend, exp_opacity, exp_visible)) in parsed
+    let raw_flags = read_raw_psd_layer_flags(&raw_bytes);
+    assert_eq!(raw_flags.len(), 6);
+
+    for ((psd_layer, (exp_name, exp_blend, exp_opacity, exp_visible)), raw_flag) in parsed
         .layers()
         .iter()
         .rev()
         .zip(expected_bottom_to_top.iter())
+        .zip(raw_flags.iter())
     {
         assert_eq!(psd_layer.name(), *exp_name);
         assert_eq!(format!("{:?}", psd_layer.blend_mode()), *exp_blend);
         assert_eq!(psd_layer.opacity(), *exp_opacity);
-        assert_eq!(psd_layer.visible(), *exp_visible);
+        // Adobe PSD spec: Layer Record `flags` bit 1 (0x02) = 0 for visible, 1 for hidden.
+        // (`psd` crate 0.3.5 inverts bit 1 in `PsdLayer::visible()`, so verify the spec byte directly.)
+        let expected_hidden_bit = if *exp_visible { 0x00 } else { 0x02 };
+        assert_eq!(
+            raw_flag & 0x02,
+            expected_hidden_bit,
+            "layer '{exp_name}' raw PSD flags byte 0x{raw_flag:02x} must follow Adobe spec"
+        );
         assert_eq!(psd_layer.width(), width as u16);
         assert_eq!(psd_layer.height(), height as u16);
         assert_eq!(psd_layer.rgba().len(), (width * height * 4) as usize);
@@ -275,7 +350,7 @@ fn scenario_export_multilayer_retouch_psd_and_roundtrip_with_psd_crate_and_shita
     // Verify hidden layer preserved its rendered pixels (magenta surround + emerald brush center)
     let hidden_psd_layer = &parsed.layers()[0];
     assert_eq!(hidden_psd_layer.name(), "非表示ドラフト案");
-    assert!(!hidden_psd_layer.visible());
+    assert_eq!(raw_flags[5] & 0x02, 0x02);
     let hidden_rgba = hidden_psd_layer.rgba();
     let corner_idx = (2 * width as usize + 2) * 4;
     assert_eq!(
@@ -689,4 +764,315 @@ fn scenario_app_export_project_psd_and_roundtrip_import_preserves_layers_and_mcp
     assert_eq!(reimported.document.layers[2].blend_mode, BlendMode::Screen);
     assert!((reimported.document.layers[2].opacity - 0.5).abs() < 0.01);
     assert!(!reimported.document.layers[2].visible);
+}
+
+#[test]
+fn scenario_psd_adobe_spec_visibility_flags_export_binary_and_reimport_roundtrip() {
+    let ws = TempDir::new("adobe_visibility_flags");
+    let app = ShitateyaApp::with_in_memory_presets();
+
+    // 1. Export 2 visible layers + 1 hidden layer and verify raw Adobe PSD Layer Record `flags`
+    //    bytes directly: (flags & 0x02) == 0 for visible, (flags & 0x02) == 0x02 for hidden.
+    let base_png = ws.path("visible_base.png");
+    let accent_png = ws.path("visible_accent.png");
+    let hidden_png = ws.path("hidden_guide.png");
+    save_png(
+        &base_png,
+        &RgbaImage::from_pixel(32, 24, Rgba([40, 110, 200, 255])),
+    );
+    save_png(
+        &accent_png,
+        &RgbaImage::from_pixel(32, 24, Rgba([220, 160, 60, 220])),
+    );
+    save_png(
+        &hidden_png,
+        &RgbaImage::from_pixel(32, 24, Rgba([230, 50, 140, 255])),
+    );
+
+    let created = app
+        .create_project(
+            "PSD Flags Spec Check".to_string(),
+            CanvasSpec {
+                width: 32,
+                height: 24,
+                fps: 30,
+                background_hex: "#121418".to_string(),
+            },
+            "gui",
+        )
+        .expect("project created");
+    let project_id = created.document.id;
+
+    app.add_layer(
+        &project_id,
+        "表示ベース".to_string(),
+        LayerKind::Image,
+        Some(base_png.to_string_lossy().to_string()),
+        "gui",
+    )
+    .expect("visible layer 1 added");
+
+    app.add_layer(
+        &project_id,
+        "表示アクセント".to_string(),
+        LayerKind::Image,
+        Some(accent_png.to_string_lossy().to_string()),
+        "gui",
+    )
+    .expect("visible layer 2 added");
+
+    let snap = app
+        .add_layer(
+            &project_id,
+            "非表示ガイド".to_string(),
+            LayerKind::Image,
+            Some(hidden_png.to_string_lossy().to_string()),
+            "gui",
+        )
+        .expect("hidden layer added");
+    let hidden_id = snap.document.layers[2].id.clone();
+    app.update_layer(
+        &project_id,
+        &hidden_id,
+        LayerPatch {
+            name: None,
+            visible: Some(false),
+            opacity: None,
+            blend_mode: None,
+            adjustment: None,
+            locked: None,
+        },
+        "gui",
+    )
+    .expect("hidden layer toggled off");
+
+    let exported_psd_path = ws.path("adobe_flags_export.psd");
+    let export_result = app
+        .export_project_psd(&project_id, exported_psd_path.to_str().expect("utf8"))
+        .expect("PSD export should succeed");
+    assert_eq!(export_result.layer_count, 3);
+
+    let exported_bytes = fs::read(&exported_psd_path).expect("read exported PSD bytes");
+    let raw_flags = read_raw_psd_layer_flags(&exported_bytes);
+    assert_eq!(raw_flags.len(), 3);
+    assert_eq!(
+        raw_flags[0] & 0x02,
+        0x00,
+        "visible layer 1 must have bit 1 cleared (0x00)"
+    );
+    assert_eq!(
+        raw_flags[1] & 0x02,
+        0x00,
+        "visible layer 2 must have bit 1 cleared (0x00)"
+    );
+    assert_eq!(
+        raw_flags[2] & 0x02,
+        0x02,
+        "hidden layer 3 must have bit 1 set (0x02)"
+    );
+
+    // 2. Re-import the Adobe-spec PSD into Shitateya and verify 2 visible + 1 hidden restored
+    let reimport_project = app
+        .create_project(
+            "PSD Flags Reimport".to_string(),
+            CanvasSpec {
+                width: 32,
+                height: 24,
+                fps: 30,
+                background_hex: "#000000".to_string(),
+            },
+            "gui",
+        )
+        .expect("reimport target project created");
+    let reimported = app
+        .import_psd(
+            &reimport_project.document.id,
+            exported_psd_path.to_str().expect("utf8"),
+            "gui",
+        )
+        .expect("Adobe-spec PSD should re-import cleanly");
+    assert_eq!(reimported.document.layers.len(), 3);
+    assert_eq!(reimported.document.layers[0].name, "表示ベース");
+    assert!(reimported.document.layers[0].visible);
+    assert_eq!(reimported.document.layers[1].name, "表示アクセント");
+    assert!(reimported.document.layers[1].visible);
+    assert_eq!(reimported.document.layers[2].name, "非表示ガイド");
+    assert!(!reimported.document.layers[2].visible);
+
+    // 3. Import an external Photoshop-style PSD carrying extra flag bits (bit 0 / bit 3)
+    //    and a folder group divider (`lsct`) to confirm non-divider alignment and bit-1 parsing.
+    let external_psd_path = ws.path("photoshop_external_with_group.psd");
+    let external_psd_bytes = build_external_photoshop_psd_with_group();
+    fs::write(&external_psd_path, &external_psd_bytes).expect("write external PSD fixture");
+
+    let ext_project = app
+        .create_project(
+            "External PSD Flags".to_string(),
+            CanvasSpec {
+                width: 8,
+                height: 8,
+                fps: 30,
+                background_hex: "#000000".to_string(),
+            },
+            "gui",
+        )
+        .expect("external target project created");
+    let ext_imported = app
+        .import_psd(
+            &ext_project.document.id,
+            external_psd_path.to_str().expect("utf8"),
+            "gui",
+        )
+        .expect("external Photoshop PSD with group should import cleanly");
+    assert_eq!(ext_imported.document.layers.len(), 3);
+    assert_eq!(ext_imported.document.layers[0].name, "PS Visible Base");
+    assert!(ext_imported.document.layers[0].visible);
+    assert_eq!(ext_imported.document.layers[1].name, "PS Hidden In Group");
+    assert!(!ext_imported.document.layers[1].visible);
+    assert_eq!(ext_imported.document.layers[2].name, "PS Visible Top");
+    assert!(ext_imported.document.layers[2].visible);
+}
+
+fn build_external_photoshop_psd_with_group() -> Vec<u8> {
+    let (width, height) = (8u32, 8u32);
+    let pixel_count = (width * height) as usize;
+    let channel_len = (2 + pixel_count) as u32;
+
+    // 5 raw records bottom-to-top:
+    // 0: visible base (flags=0x08 -> bit 3 set, bit 1 clear => visible)
+    // 1: group end divider (`lsct` = 3, BoundingSection)
+    // 2: hidden layer inside group (flags=0x0A -> bit 3 set, bit 1 set => hidden)
+    // 3: group start divider (`lsct` = 1, OpenFolder)
+    // 4: visible top layer (flags=0x09 -> bit 0 + bit 3 set, bit 1 clear => visible)
+    struct RawRecord<'a> {
+        name: &'a str,
+        flags: u8,
+        divider: Option<i32>,
+        rgba: [u8; 4],
+    }
+
+    let records = [
+        RawRecord {
+            name: "PS Visible Base",
+            flags: 0x08,
+            divider: None,
+            rgba: [50, 90, 180, 255],
+        },
+        RawRecord {
+            name: "</Layer group>",
+            flags: 0x1A,
+            divider: Some(3),
+            rgba: [0, 0, 0, 0],
+        },
+        RawRecord {
+            name: "PS Hidden In Group",
+            flags: 0x0A,
+            divider: None,
+            rgba: [220, 40, 120, 255],
+        },
+        RawRecord {
+            name: "Adjustments Group",
+            flags: 0x18,
+            divider: Some(1),
+            rgba: [0, 0, 0, 0],
+        },
+        RawRecord {
+            name: "PS Visible Top",
+            flags: 0x09,
+            divider: None,
+            rgba: [200, 190, 60, 255],
+        },
+    ];
+
+    let mut out = Vec::new();
+    // 1. File Header
+    out.extend_from_slice(b"8BPS");
+    out.extend_from_slice(&1u16.to_be_bytes());
+    out.extend_from_slice(&[0u8; 6]);
+    out.extend_from_slice(&4u16.to_be_bytes());
+    out.extend_from_slice(&height.to_be_bytes());
+    out.extend_from_slice(&width.to_be_bytes());
+    out.extend_from_slice(&8u16.to_be_bytes());
+    out.extend_from_slice(&3u16.to_be_bytes());
+    // 2. Color Mode Data (empty)
+    out.extend_from_slice(&0u32.to_be_bytes());
+    // 3. Image Resources (empty)
+    out.extend_from_slice(&0u32.to_be_bytes());
+
+    // 4. Layer and Mask Information
+    let mut layer_info = Vec::new();
+    layer_info.extend_from_slice(&(-(records.len() as i16)).to_be_bytes());
+
+    for rec in &records {
+        let is_divider = rec.divider.is_some();
+        let (bottom, right, chan_len) = if is_divider {
+            (0i32, 0i32, 2u32)
+        } else {
+            (height as i32, width as i32, channel_len)
+        };
+        layer_info.extend_from_slice(&0i32.to_be_bytes());
+        layer_info.extend_from_slice(&0i32.to_be_bytes());
+        layer_info.extend_from_slice(&bottom.to_be_bytes());
+        layer_info.extend_from_slice(&right.to_be_bytes());
+        layer_info.extend_from_slice(&4u16.to_be_bytes());
+        for channel_id in [-1i16, 0, 1, 2] {
+            layer_info.extend_from_slice(&channel_id.to_be_bytes());
+            layer_info.extend_from_slice(&chan_len.to_be_bytes());
+        }
+        layer_info.extend_from_slice(b"8BIM");
+        layer_info.extend_from_slice(b"norm");
+        layer_info.push(255);
+        layer_info.push(0);
+        layer_info.push(rec.flags);
+        layer_info.push(0);
+
+        let name_bytes = rec.name.as_bytes();
+        let padded_name_len = ((1 + name_bytes.len()) + 3) & !3;
+        let name_pad = padded_name_len - (1 + name_bytes.len());
+        let mut extra = Vec::new();
+        extra.extend_from_slice(&0u32.to_be_bytes()); // layer mask
+        extra.extend_from_slice(&0u32.to_be_bytes()); // blending ranges
+        extra.push(name_bytes.len() as u8);
+        extra.extend_from_slice(name_bytes);
+        extra.extend(std::iter::repeat_n(0u8, name_pad));
+        if let Some(divider_type) = rec.divider {
+            extra.extend_from_slice(b"8BIM");
+            extra.extend_from_slice(b"lsct");
+            extra.extend_from_slice(&4u32.to_be_bytes());
+            extra.extend_from_slice(&divider_type.to_be_bytes());
+        }
+        layer_info.extend_from_slice(&(extra.len() as u32).to_be_bytes());
+        layer_info.extend_from_slice(&extra);
+    }
+
+    for rec in &records {
+        let count = if rec.divider.is_some() {
+            0
+        } else {
+            pixel_count
+        };
+        let channels = [rec.rgba[3], rec.rgba[0], rec.rgba[1], rec.rgba[2]];
+        for ch_val in channels {
+            layer_info.extend_from_slice(&0u16.to_be_bytes());
+            layer_info.extend(std::iter::repeat_n(ch_val, count));
+        }
+    }
+
+    if layer_info.len() % 2 != 0 {
+        layer_info.push(0);
+    }
+    let mut layer_and_mask = Vec::new();
+    layer_and_mask.extend_from_slice(&(layer_info.len() as u32).to_be_bytes());
+    layer_and_mask.extend_from_slice(&layer_info);
+    layer_and_mask.extend_from_slice(&0u32.to_be_bytes());
+    out.extend_from_slice(&(layer_and_mask.len() as u32).to_be_bytes());
+    out.extend_from_slice(&layer_and_mask);
+
+    // 5. Image Data Section (flattened composite)
+    out.extend_from_slice(&0u16.to_be_bytes());
+    for ch_val in [200u8, 190, 60, 255] {
+        out.extend(std::iter::repeat_n(ch_val, pixel_count));
+    }
+
+    out
 }
