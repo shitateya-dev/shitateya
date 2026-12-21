@@ -1,5 +1,6 @@
 import {
   ChevronDown,
+  CircleHelp,
   Download,
   FilePlus2,
   Film,
@@ -21,6 +22,7 @@ import {
   type WindowChromeController,
   WindowControlButtons,
 } from "../../app/WindowChrome";
+import { recoveryStoreActions, runWithUnsavedGuard } from "../recovery/recoveryStore";
 import { ShitateyaMark } from "./ShitateyaMark";
 
 export interface ProjectDisplayTitle {
@@ -82,11 +84,30 @@ export function TopBar({ studio, windowChrome, projectFilePath, isDirty }: TopBa
 
   const isCompact = studio.density === "compact";
   const isLaptop = studio.density === "laptop";
+  const resolvedDirty = resolveStudioDirtyFlag(studio, isDirty);
 
   const handleCreatePreset = (preset: ProjectAspectPreset) => {
     setNewMenuOpen(false);
     setFileMenuOpen(false);
-    void studio.createNewProject(preset);
+    runWithUnsavedGuard({
+      isDirty: resolvedDirty,
+      kind: "new_project",
+      projectName: studio.project?.name,
+      onSave: () => studio.saveCurrentProject(),
+      onProceed: () => studio.createNewProject(preset),
+    });
+  };
+
+  const handleOpenProject = () => {
+    setFileMenuOpen(false);
+    setNewMenuOpen(false);
+    runWithUnsavedGuard({
+      isDirty: resolvedDirty,
+      kind: "open_project",
+      projectName: studio.project?.name,
+      onSave: () => studio.saveCurrentProject(),
+      onProceed: () => studio.openExistingProject(),
+    });
   };
 
   const handleTriggerAddImage = () => {
@@ -127,7 +148,6 @@ export function TopBar({ studio, windowChrome, projectFilePath, isDirty }: TopBa
   const useMacOverlayPadding = windowChrome?.config.useMacOverlayPadding ?? false;
   const showCustomWindowControls = windowChrome?.config.showCustomWindowControls ?? false;
   const resolvedFilePath = projectFilePath ?? studio.project?.filePath ?? null;
-  const resolvedDirty = resolveStudioDirtyFlag(studio, isDirty);
   const displayTitle = formatProjectDisplayTitle({
     projectName: studio.project?.name,
     projectFilePath: resolvedFilePath,
@@ -234,10 +254,7 @@ export function TopBar({ studio, windowChrome, projectFilePath, isDirty }: TopBa
                 <div className="my-1 border-t border-[var(--border-subtle)]" />
                 <button
                   type="button"
-                  onClick={() => {
-                    setFileMenuOpen(false);
-                    void studio.openExistingProject();
-                  }}
+                  onClick={handleOpenProject}
                   className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                 >
                   <FolderOpen className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
@@ -308,7 +325,8 @@ export function TopBar({ studio, windowChrome, projectFilePath, isDirty }: TopBa
 
             <button
               type="button"
-              onClick={() => void studio.openExistingProject()}
+              data-testid="topbar-open-btn"
+              onClick={handleOpenProject}
               title="プロジェクトを開く (Cmd/Ctrl+O)"
               className="flex h-[26px] items-center gap-1 rounded-[3px] px-2 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             >
@@ -338,8 +356,9 @@ export function TopBar({ studio, windowChrome, projectFilePath, isDirty }: TopBa
 
             <button
               type="button"
+              data-testid="topbar-psd-import-btn"
               onClick={handleTriggerImportPsd}
-              title="PSD ファイルをレイヤー分解して読み込む (Cmd/Ctrl+Shift+I)"
+              title="PSD ファイルをレイヤー分解して読み込む"
               className="flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             >
               <Layers className="h-3.5 w-3.5 text-[var(--text-secondary)]" strokeWidth={1.5} />
@@ -532,12 +551,37 @@ export function TopBar({ studio, windowChrome, projectFilePath, isDirty }: TopBa
           )}
         </div>
 
+        <button
+          type="button"
+          data-testid="topbar-shortcuts-btn"
+          data-tauri-drag-region="false"
+          aria-label="キーボードショートカット一覧"
+          title="キーボードショートカット一覧 (?)"
+          onClick={() => {
+            setNewMenuOpen(false);
+            setFileMenuOpen(false);
+            setSyncMenuOpen(false);
+            recoveryStoreActions.toggleShortcutsModal();
+          }}
+          className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        >
+          <CircleHelp className="h-3.5 w-3.5" strokeWidth={1.6} />
+        </button>
+
         {showCustomWindowControls && windowChrome && (
           <WindowControlButtons
             isMaximized={windowChrome.isMaximized}
             onMinimize={windowChrome.minimizeWindow}
             onToggleMaximize={windowChrome.toggleMaximizeWindow}
-            onClose={windowChrome.closeWindow}
+            onClose={() => {
+              runWithUnsavedGuard({
+                isDirty: resolvedDirty,
+                kind: "close_window",
+                projectName: studio.project?.name,
+                onSave: () => studio.saveCurrentProject(),
+                onProceed: () => windowChrome.closeWindow(),
+              });
+            }}
           />
         )}
       </div>

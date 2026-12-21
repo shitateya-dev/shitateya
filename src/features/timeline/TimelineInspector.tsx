@@ -264,25 +264,28 @@ export function TimelineInspector({ studio, initialTab = "clip" }: TimelineInspe
         </div>
       )}
 
-      {/* Compact 6-Tab Pro Inspector Navigation */}
+      {/* Scrollable 6-Tab Pro Inspector Navigation (no ellipsis clipping at 1440x900 or compact widths) */}
       <div
         role="tablist"
+        data-testid="timeline-inspector-tablist"
         aria-label="インスペクタセクション"
-        className="grid h-[30px] shrink-0 grid-cols-6 border-b border-[var(--border-default)] bg-[var(--bg-surface)] text-[10px]"
+        className="flex h-[32px] shrink-0 items-stretch overflow-x-auto border-b border-[var(--border-default)] bg-[var(--bg-surface)] text-[10px] [scrollbar-width:none]"
       >
         <button
           type="button"
           role="tab"
+          data-testid="inspector-tab-clip"
           aria-selected={activeTab === "clip"}
+          title="クリップ変形・クロップ・色調補正・BGM ダッキング"
           onClick={() => setActiveTab("clip")}
-          className={`flex items-center justify-center gap-0.5 font-medium ${
+          className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-1 whitespace-nowrap px-2 font-medium ${
             activeTab === "clip"
               ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
           <SlidersHorizontal className="h-3 w-3 shrink-0" />
-          <span className="truncate">クリップ</span>
+          <span>クリップ</span>
         </button>
 
         <button
@@ -290,60 +293,67 @@ export function TimelineInspector({ studio, initialTab = "clip" }: TimelineInspe
           role="tab"
           data-testid="inspector-tab-pro"
           aria-selected={activeTab === "pro"}
+          title="演出・トランジション・調整クリップ・スピードランプ"
           onClick={() => setActiveTab("pro")}
-          className={`flex items-center justify-center gap-0.5 font-medium ${
+          className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-1 whitespace-nowrap px-2 font-medium ${
             activeTab === "pro"
               ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
           <Layers className="h-3 w-3 shrink-0 text-[#a882ff]" />
-          <span className="truncate">演出</span>
+          <span>演出</span>
         </button>
 
         <button
           type="button"
           role="tab"
+          data-testid="inspector-tab-color"
           aria-selected={activeTab === "color"}
+          title="カラーホイール (Lift / Gamma / Gain)・色調コピー＆ペースト"
           onClick={() => setActiveTab("color")}
-          className={`flex items-center justify-center gap-0.5 font-medium ${
+          className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-1 whitespace-nowrap px-2 font-medium ${
             activeTab === "color"
               ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
           <Disc className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
-          <span className="truncate">カラー</span>
+          <span>カラー</span>
         </button>
 
         <button
           type="button"
           role="tab"
+          data-testid="inspector-tab-subtitle"
           aria-selected={activeTab === "subtitle"}
+          title={`字幕・テロップ編集${subtitleCount > 0 ? ` (${subtitleCount} 件)` : ""}`}
           onClick={() => setActiveTab("subtitle")}
-          className={`flex items-center justify-center gap-0.5 font-medium ${
+          className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-1 whitespace-nowrap px-2 font-medium ${
             activeTab === "subtitle"
               ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
           <MessageSquareText className="h-3 w-3 shrink-0 text-[#c78d36]" />
-          <span className="truncate">字幕{subtitleCount > 0 ? `(${subtitleCount})` : ""}</span>
+          <span>字幕{subtitleCount > 0 ? `(${subtitleCount})` : ""}</span>
         </button>
 
         <button
           type="button"
           role="tab"
+          data-testid="inspector-tab-keyframe"
           aria-selected={activeTab === "keyframe"}
+          title={`キーフレームアニメーション${selectedClip?.keyframes.length ? ` (${selectedClip.keyframes.length} 点)` : ""}`}
           onClick={() => setActiveTab("keyframe")}
-          className={`flex items-center justify-center gap-0.5 font-medium ${
+          className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-1 whitespace-nowrap px-2 font-medium ${
             activeTab === "keyframe"
               ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
           <Diamond className="h-3 w-3 shrink-0 text-[#f0c05a]" />
-          <span className="truncate">
+          <span>
             KF{selectedClip?.keyframes.length ? `(${selectedClip.keyframes.length})` : ""}
           </span>
         </button>
@@ -351,18 +361,18 @@ export function TimelineInspector({ studio, initialTab = "clip" }: TimelineInspe
         <button
           type="button"
           role="tab"
+          data-testid="inspector-tab-effects"
           aria-selected={activeTab === "effects"}
+          title={`ビデオエフェクト${selectedClip?.effects.length ? ` (${selectedClip.effects.length} 段)` : ""}`}
           onClick={() => setActiveTab("effects")}
-          className={`flex items-center justify-center gap-0.5 font-medium ${
+          className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-1 whitespace-nowrap px-2 font-medium ${
             activeTab === "effects"
               ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
           <Sparkles className="h-3 w-3 shrink-0 text-[#ab87e3]" />
-          <span className="truncate">
-            FX{selectedClip?.effects.length ? `(${selectedClip.effects.length})` : ""}
-          </span>
+          <span>FX{selectedClip?.effects.length ? `(${selectedClip.effects.length})` : ""}</span>
         </button>
       </div>
 
