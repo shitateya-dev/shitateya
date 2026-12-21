@@ -330,22 +330,73 @@ shitateya cli apply ./sakuhin.sht relink_missing_assets '{"search_dir": "/media/
 shitateya cli apply ./sakuhin.sht relink_missing_assets '{"replacements": [{"from": "/old/stills/photo.png", "to": "/media/usb/素材/stills/photo.png"}]}'
 ```
 
+### 4.4 動画の音だけを消す手順と、映像ごと隠す手順の違い
+
+動画クリップの現場音だけを消したいのに、誤って映像トラックを消音して映像まで真っ暗にしてしまうミスを防ぐため、目的別に使う道具を明確に使い分けます。
+
+| やりたいこと | 使う道具と主な引数 | 映像への影響 | 音への影響 |
+| :--- | :--- | :--- | :--- |
+| **動画クリップ 1 本の音だけを消す**（映像はそのまま見せる） | `set_clip_audio_mix` に `clip_id` と `muted: true`（配置時なら `add_timeline_clip` の `muted: true`） | **残る**（プレビュー・モニター・書き出しすべてに映る） | **消える**（J/L カットや `detached` の分離音声も含めて消音） |
+| **分離した音声だけ個別に止める** | `set_audio_split_edit` に `clip_id` と `muted: true` | **残る** | その分離音声だけ消える |
+| **音声トラック全体の音だけを消す**（例: BGM や声トラック） | `set_track_state` に音声トラック（`a_bgm`, `a_ambient`, `a_sfx` 等）と `muted: true` | **影響なし** | その音声トラック全体が消える |
+| **映像トラックごと隠す**（そのトラックの映像も音もまとめて止める） | `set_track_state` に映像トラック（`v1`, `v2` 等）と `visible: false` または `muted: true` | **消える**（トラック上の映像が描かれなくなる） | **消える** |
+| **特定の 1 クリップだけ映像を隠す**（同じトラックの他クリップは残す） | `update_clip_transform` に `opacity: 0`（不要なら `remove_timeline_clip` で削除） | **そのクリップだけ見えなくなる** | `opacity: 0` だけでは音は残るため、音も消すなら `set_clip_audio_mix` で `muted: true` を併用 |
+
+#### 例 1：最初の動画（`clip_scene_01`）の映像は残したまま、音だけを消す
+
+```bash
+# 音だけを消す（既存の音量・フェード設定は省略すればそのまま保たれる）
+shitateya cli apply ./reel.sht set_clip_audio_mix '{
+  "clip_id": "clip_scene_01",
+  "muted": true
+}'
+
+# 消音を解除して音を戻す（既存の音量・フェード設定はそのまま）
+shitateya cli apply ./reel.sht set_clip_audio_mix '{
+  "clip_id": "clip_scene_01",
+  "muted": false
+}'
+```
+
+#### 例 2：上位の映像トラック（`v2`）を映像ごと隠す／特定クリップだけ映像を隠す
+
+```bash
+# トラック v2 の映像ごと非表示にする（映像トラックへの muted: true も同様に映像が消える）
+shitateya cli apply ./reel.sht set_track_state '{
+  "track_id": "v2",
+  "visible": false
+}'
+
+# トラックは生かしたまま、単一クリップだけ映像を隠す
+shitateya cli apply ./reel.sht update_clip_transform '{
+  "track_id": "v2",
+  "clip_id": "clip_pip",
+  "opacity": 0.0
+}'
+```
+
+> **注意**：映像トラック（`v1` / `v2` 等）に対して `set_track_state` で `muted: true` を指定すると、音声だけでなく **そのトラック上の映像も描かれなくなります**。「この動画の音だけ消したい」という依頼では、必ずクリップ単位の `set_clip_audio_mix`（`muted: true`）を使ってください。
+
 ---
 
-## 5. MCP ツール一覧（全 47 ツール）
+## 5. MCP ツール一覧（全 81 ツール）
+
+`shitateya mcp` の `tools/list`（および `shitateya cli tools`）が返す全 81 ツールの一覧です。この一覧と実装の同期は CI（`scripts/arch-check.py` および `src/scenarios/mcp-docs-sync.test.ts`）で自動検証されます。
 
 | カテゴリ | ツール名 | 主な用途 |
 | :--- | :--- | :--- |
-| **エージェント支援・バッチ** | `get_editing_recipes`, `batch_edit` | 5 つの標準レシピ JSON 取得、複数ステップの一括事前検証（`dry_run`）＆逐次実行 |
-| **プロジェクト・メディア** | `create_project`, `inspect_project`, `add_media_assets`, `remove_media_asset`, `undo_project`, `redo_project` | `.sht` 作成・検査、実ファイルプローブ（寸法・尺・FPS・波形ピーク）、Undo / Redo |
-| **Photo レイヤー・合成** | `add_layer`, `add_text_layer`, `add_shape_layer`, `duplicate_layer`, `remove_layer`, `rename_layer`, `set_layer_locked`, `update_layer`, `import_psd` | 画像・調整・テキスト・ベクターシェイプ追加、複製・改名・ロック・ブレンドモード、PSD 非破壊読込 |
-| **Photo 変形・効果・補正** | `set_layer_transform`, `add_layer_effect`, `remove_layer_effect`, `apply_adjustment`, `apply_crop`, `get_photo_histogram` | 自由変形、ブラー／ドロップシャドウ／枠線／角丸マスク、マスター色調補正、クロップ、256 階調 RGB/輝度ヒストグラム |
-| **タイムライン・衝突防止配置** | `add_timeline_track`, `set_track_state`, `add_timeline_clip`, `append_media_clips`, `move_timeline_clip`, `trim_timeline_clip`, `split_timeline_clip`, `remove_timeline_clip` | トラック追加・ミュート／ソロ／音量・表示切替、`append`/`overlay`/`exact` 衝突防止配置、移動・トリム・分割・削除 |
-| **クリップ演出・キーフレーム** | `update_clip_transform`, `update_clip_adjustment`, `set_clip_transition`, `upsert_clip_keyframe`, `remove_clip_keyframe`, `add_clip_effect`, `remove_clip_effect` | クロップ・ズーム・パン・回転・不透明度、クリップ色調補正、トランジション、汎用キーフレーム補間、スタック可能なエフェクト（`gaussian_blur`, `glow`, `drop_shadow`, `border`, `vignette`, `speed`, `chroma_key`） |
-| **マルチトラック音声** | `upsert_ducking_rule`, `set_audio_mix_preset`, `set_clip_audio_mix` | 声トラックに連動した BGM 自動ダッキング、`full_mix` / `music_only` / `voice_only` 非破壊切替、クリップ単位の音量・フェード・消音（`muted: true` は音だけ消し映像は残す。映像トラックの `set_track_state` 消音は映像も消える） |
+| **エージェント支援・バッチ** | `get_editing_recipes`, `batch_edit` | 5 つの標準レシピ JSON 取得、複数ステップの一括事前検証（`dry_run`）＆逐次実行（`response_mode: "compact"` 対応） |
+| **プロジェクト・履歴・メディアプール** | `create_project`, `inspect_project`, `add_media_assets`, `remove_media_asset`, `undo_project`, `redo_project` | `.sht` 作成・検査（欠損素材一覧含む）、実ファイルプローブ（寸法・尺・FPS・波形ピーク）と登録／削除、Undo / Redo |
+| **素材の持ち運び・再リンク** | `list_missing_assets`, `collect_project_assets`, `relink_missing_assets` | 見つからない素材と使用箇所の一覧、素材を `<プロジェクト名>_assets/` へまとめて相対参照で保存、同名探索／明示指定での再リンク |
+| **Photo レイヤー・合成** | `add_layer`, `add_text_layer`, `add_shape_layer`, `duplicate_layer`, `remove_layer`, `rename_layer`, `set_layer_locked`, `update_layer`, `import_psd` | 画像・調整・テキスト・ベクターシェイプ追加、複製・削除・改名・ロック・ブレンドモード／可視／不透明度変更、PSD 非破壊読込 |
+| **Photo 変形・効果・色補正・レタッチ** | `set_layer_transform`, `add_layer_effect`, `remove_layer_effect`, `apply_adjustment`, `apply_crop`, `set_tone_curve`, `set_color_wheels`, `set_selection`, `clear_selection`, `append_layer_brush_stroke`, `clear_layer_brush_strokes`, `get_photo_histogram`, `sample_photo_pixel` | 自由変形、ブラー／ドロップシャドウ／枠線／角丸マスク、マスター色調補正、クロップ、RGB／チャネル別トーンカーブ、3 ウェイカラーホイール（Lift/Gamma/Gain）、矩形／楕円選択範囲、非破壊ブラシ／マスク描画、256 階調ヒストグラム、任意座標のスポイト色取得 |
+| **タイムライン・トラック・クリップ配置** | `add_timeline_track`, `set_track_state`, `add_timeline_clip`, `append_media_clips`, `move_timeline_clip`, `trim_timeline_clip`, `split_timeline_clip`, `remove_timeline_clip`, `set_clip_fit_mode` | トラック追加・状態切替（ミュート／ソロ／表示／音量／既定フィット方式）、`append`/`overlay`/`exact` 衝突防止配置、移動・トリム・分割・削除、クリップ単位のフレーム収まり指定（`cover`/`contain`/`auto`） |
+| **クリップ演出・トランジション・速度・調整クリップ** | `update_clip_transform`, `update_clip_adjustment`, `set_clip_transition`, `set_styled_transition`, `remove_styled_transition`, `upsert_clip_keyframe`, `remove_clip_keyframe`, `add_clip_effect`, `remove_clip_effect`, `set_clip_speed_ramp`, `remove_clip_speed_ramp`, `upsert_adjustment_clip`, `remove_adjustment_clip` | クロップ・ズーム・パン・回転・不透明度、クリップ色調補正、標準／11 種スタイル付きトランジション、汎用キーフレーム補間、スタック可能なエフェクト（`gaussian_blur`, `glow`, `drop_shadow`, `border`, `vignette`, `speed`, `chroma_key`）、可変速度ランプ、カット跨ぎ調整クリップ |
+| **マーカー・ビート検出** | `add_timeline_marker`, `remove_timeline_marker`, `snap_to_nearest_marker`, `detect_audio_beats_to_markers` | 手動／ビート／セクションマーカーの追加・削除、最寄りマーカーへのスナップ時刻取得、音声の BPM 推定とビートマーカー自動配置 |
+| **マルチトラック音声・ダッキング・J/L カット** | `set_track_audio_mix`, `set_clip_audio_mix`, `set_audio_split_edit`, `remove_audio_split_edit`, `upsert_ducking_rule`, `set_audio_mix_preset` | トラック単位のゲイン／ステレオパン、クリップ単位の音量・フェード・音だけ消音（`muted: true` は映像を残す。詳細は 4.4 節）、J/L カット・分離音声配置、声連動の BGM 自動ダッキング、`full_mix` / `music_only` / `voice_only` 非破壊切替 |
 | **汎用字幕・SRT** | `upsert_subtitle_cue`, `remove_subtitle_cue`, `import_subtitles_srt`, `export_subtitles_srt` | スタイル＆アニメーション付き日本語字幕キュー管理、標準 `.srt` 双方向入出力 |
+| **プリセット・独自マクロ** | `list_presets`, `apply_preset_to_clip`, `tune_preset`, `save_custom_macro`, `duplicate_preset`, `delete_preset`, `export_preset_json`, `import_preset_json` | 組み込み／独自プリセット検索、クリップへの 1 ステップ一括適用、パラメータ微調整、独自マクロ保存・複製・削除、ポータブル JSON 入出力 |
 | **プレビュー・書き出し** | `render_timeline_frame`, `export_image`, `export_psd`, `export_video` | 任意時刻のタイムライン PNG プレビュー、PNG/JPEG/WebP 静止画書き出し、Photoshop 互換マルチレイヤー `.psd` 書き出し、FFmpeg MP4 動画書き出し |
-| **素材の持ち運び** | `list_missing_assets`, `collect_project_assets`, `relink_missing_assets` | 見つからない素材と使っている箇所の一覧、素材を `<プロジェクト名>_assets/` へまとめて相対参照で保存、同じ名前で探す／明示指定でのつなぎ直し |
 
 ---
 
@@ -370,7 +421,8 @@ shitateya cli apply ./sakuhin.sht relink_missing_assets '{"replacements": [{"fro
 
 ## 7. トラブルシューティング・実践ヒント
 
-- **9:16 動画に横長素材を置いたとき黒帯が出ないか？**: `v1` ベース映像は書き出し時に自動でカバーフィット（`force_original_aspect_ratio=increase` + 中央クロップ）されるため、黒帯は出ません。顔の位置を微調整したい場合は `update_clip_transform` の `pan_x` / `pan_y` を使います。
+- **9:16 動画に横長素材を置いたとき黒帯が出ないか？**: 既定（`auto`）では縦型キャンバスの下段 `v1` ベース映像が自動でカバーフィットされ、黒帯は出ません。全体を見せる（黒帯あり）へ変えたい場合や上位トラックでも全面表示したい場合は、`set_clip_fit_mode`（`cover` / `contain` / `auto`）または映像トラックの `set_track_state`（`default_fit_mode`）で明示できます。顔の位置を微調整したい場合は `update_clip_transform` の `pan_x` / `pan_y` を使います。
+- **動画の音だけを消したいのに映像まで消えてしまった**: 映像トラックへ `set_track_state` の `muted: true` を使うと映像も非表示になります。映像を残して音だけを消すには `set_clip_audio_mix` に `muted: true` を渡してください（詳細は 4.4 節）。
 - **確認用静止画と書き出しで字幕は同じか？**: 字幕はアプリに組み込んだ描画で 1 通りに画素化され、`render_timeline_frame` の静止画と書き出した MP4 のコマに同じ書体・大きさ・位置・折り返しで入ります（`rsvg-convert` や FFmpeg の `drawtext` には頼りません）。大きさは画面の短い辺 1080px を基準にするため、縦長と横長で同じ見た目になります。焼き込みのみで、文字だけの字幕トラックは MP4 に入れません（必要なら `export_subtitles_srt`）。指定した書体が無い端末では日本語を持つ標準の書体で描き、描けないときはエラーになります。
 - **同じトラック上でクリップが重なって壊れないか？**: `append_media_clips` や `add_timeline_clip` で `placement_mode: "append"`（直列連結）または `"overlay"`（空き上位トラックへ自動割り当て）を使えば、重複のないタイムラインを安全に構築できます。
 - **書き出しの画質・色・コマ数・音の大きさは？**: 既定は SNS 投稿向けの高画質（x264 `slow`・CRF 17）で、色は常に BT.709・通常レンジ（`tv`）として変換・記録します。急ぎの確認は `quality: "draft"`、投稿先の上限があるときは `video_bitrate_kbps`（映像の平均がこの値を超えない）を使います。20fps 前後の素材は既定（`frame_rate_mode: "project"`）では同じコマを繰り返して作品のフレームレートにするため、`match_source`（素材のフレームレートで書き出す）か `blend`（前後のコマを混ぜる）を選べます。`loudness: "social"` か `loudness_target_lufs` / `true_peak_dbtp` を付けると、完成ミックスを 1 回測ってから 2 回目でそろえ、書き出したファイルを測り直した値と目標に届いたかを結果の `encoding.loudness` に返します（真のピーク優先）。指定はその回の書き出しだけに効き、`.sht` には残りません。
