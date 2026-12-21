@@ -68,6 +68,7 @@ import {
   resolveProjectColorMatchWipe,
   resolveProjectCropStraighten,
   resolveProjectHslMixer,
+  resolveProjectLensPerspective,
   resolveProjectLevels,
   type SpotHealingPatchRecord,
   useEffectivePhotoTool,
@@ -546,6 +547,10 @@ export function PhotoViewport({
     () => resolveProjectCropStraighten(proState, projectId),
     [proState, projectId],
   );
+  const activeLensPerspective = useMemo(
+    () => resolveProjectLensPerspective(proState, projectId),
+    [proState, projectId],
+  );
   const activeColorMatchWipe = useMemo(
     () => resolveProjectColorMatchWipe(proState, projectId),
     [proState, projectId],
@@ -922,6 +927,7 @@ export function PhotoViewport({
       hslMixer: activeHslMixer,
       layerStyles: proState.layerStyles,
       colorMatchWipe: activeColorMatchWipe,
+      lensPerspective: activeLensPerspective,
       cropStraighten: activeCropStraighten,
       activeLayerId: studio.selectedLayerId,
       strokes: proState.strokes,
@@ -950,6 +956,7 @@ export function PhotoViewport({
         hslMixer: null,
         layerStyles: null,
         colorMatchWipe: null,
+        lensPerspective: null,
         cropStraighten: null,
         strokes: [],
         healingPatches: [],
@@ -971,6 +978,7 @@ export function PhotoViewport({
     activeHslMixer,
     proState.layerStyles,
     activeColorMatchWipe,
+    activeLensPerspective,
     activeCropStraighten,
     studio.selectedLayerId,
     proState.strokes,
