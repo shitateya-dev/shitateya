@@ -660,4 +660,157 @@ describe("Issue #220: Deliver レンダーキュー（複数形式の一括書�
       },
     ]);
   });
+
+  it("シナリオ 4 (Issue #235): ExportModal レンダーキューで主ボタン「すべて書き出し開始」と合計見積もりサマリーが 1 か所に統一され、重複警告＋4 ジョブでも副操作が固定フッターから迷わず使える", async () => {
+    const countOccurrences = (haystack: string, needle: string): number =>
+      haystack.split(needle).length - 1;
+
+    const client = createBrowserStudioClient();
+    const project = await client.createProject({
+      name: "Campaign_Batch_235",
+      canvas: { width: 1920, height: 1080, fps: 30, backgroundHex: "#141518" },
+    });
+    const baseTimeline = await client.getTimeline(project.id);
+    const timeline: TimelineSnapshotDto_Serialize = {
+      ...baseTimeline,
+      totalDurationMs: 60_000,
+      fps: 30,
+    };
+    const studio = buildMockStudio(project, timeline, {
+      workspace: "timeline",
+      exportModalOpen: true,
+    });
+
+    // 1. 4 件の納品プリセット（うち 2 件は出力ファイル名重複）をキューへ登録
+    const ytJob = createPresetRenderJob({
+      presetId: "youtube_1080p",
+      projectId: project.id,
+      baseFileName: "Campaign_235",
+      durationMs: 60_000,
+    });
+    const shortsJob = {
+      ...createPresetRenderJob({
+        presetId: "tiktok_shorts_9x16",
+        projectId: project.id,
+        baseFileName: "Campaign_235",
+        durationMs: 60_000,
+      }),
+      outputPath: ytJob.outputPath,
+    };
+    const thumbJob = createPresetRenderJob({
+      presetId: "thumbnail_png",
+      projectId: project.id,
+      baseFileName: "Campaign_235",
+      durationMs: 60_000,
+    });
+    const audioJob = createPresetRenderJob({
+      presetId: "podcast_audio_only",
+      projectId: project.id,
+      baseFileName: "Campaign_235",
+      durationMs: 60_000,
+    });
+
+    renderQueueActions.setJobs([ytJob, shortsJob, thumbJob, audioJob]);
+    const totals = computeQueueTotals([ytJob, shortsJob, thumbJob, audioJob]);
+
+    const modalHtml = renderToStaticMarkup(
+      createElement(ExportModal, {
+        studio,
+        initialTarget: "queue",
+      }),
+    );
+
+    // 2. 重複ファイル名警告バナーと 4 ジョブがすべて表示されている
+    expect(modalHtml).toContain('data-testid="render-queue-duplicate-warning"');
+    expect(modalHtml).toContain("出力ファイル名の重複を検出しました");
+    expect(countOccurrences(modalHtml, 'data-job-status="queued"')).toBe(4);
+
+    // 3. 主ボタン「すべて書き出し開始」は 1 か所（固定フッター内）のみに統一されている
+    expect(countOccurrences(modalHtml, "すべて書き出し開始")).toBe(1);
+    expect(countOccurrences(modalHtml, 'data-testid="render-queue-start-btn"')).toBe(1);
+
+    // 4. 合計件数・合計見積もり・所要目安は固定サマリー（export-estimate-summary）の 1 か所のみ（三重重複なし）
+    expect(countOccurrences(modalHtml, 'data-testid="export-estimate-summary"')).toBe(1);
+    expect(countOccurrences(modalHtml, "計 4 件")).toBe(1);
+    expect(countOccurrences(modalHtml, "合計見積もり")).toBe(1);
+    expect(countOccurrences(modalHtml, totals.formattedTotalSize)).toBe(1);
+    expect(countOccurrences(modalHtml, "所要目安")).toBe(1);
+    expect(modalHtml).not.toContain('data-testid="render-queue-summary-text"');
+    expect(modalHtml).not.toContain('data-testid="render-queue-controls"');
+
+    // 5. 720p レイアウト維持: 本文 → 固定サマリー → 固定フッター（完了を消去 + すべて書き出し開始）の順
+    const bodyIdx = modalHtml.indexOf('data-testid="export-modal-body"');
+    const summaryIdx = modalHtml.indexOf('data-testid="export-estimate-summary"');
+    const footerIdx = modalHtml.indexOf('data-testid="export-modal-footer"');
+    const clearBtnIdx = modalHtml.indexOf('data-testid="render-queue-clear-completed-btn"');
+    const startBtnIdx = modalHtml.indexOf('data-testid="render-queue-start-btn"');
+    expect(summaryIdx).toBeGreaterThan(bodyIdx);
+    expect(footerIdx).toBeGreaterThan(summaryIdx);
+    expect(clearBtnIdx).toBeGreaterThan(footerIdx);
+    expect(startBtnIdx).toBeGreaterThan(footerIdx);
+
+    // 6. 完了・失敗が混在する状態でも固定フッターに「失敗分を再実行」「完了を消去」が各 1 つずつ揃い操作できる
+    renderQueueActions.setJobs([
+      { ...ytJob, status: "completed", progressPct: 100 },
+      {
+        ...shortsJob,
+        status: "failed",
+        progressPct: 45,
+        errorMessage: "ディスク容量不足",
+      },
+      thumbJob,
+      audioJob,
+    ]);
+    const mixedHtml = renderToStaticMarkup(
+      createElement(ExportModal, {
+        studio,
+        initialTarget: "queue",
+      }),
+    );
+    expect(countOccurrences(mixedHtml, 'data-testid="render-queue-retry-failed-btn"')).toBe(1);
+    expect(countOccurrences(mixedHtml, 'data-testid="render-queue-clear-completed-btn"')).toBe(1);
+    expect(countOccurrences(mixedHtml, "すべて書き出し開始")).toBe(1);
+    const retryBtnIdx = mixedHtml.indexOf('data-testid="render-queue-retry-failed-btn"');
+    expect(retryBtnIdx).toBeGreaterThan(mixedHtml.indexOf('data-testid="export-modal-footer"'));
+
+    // 失敗分再実行 & 完了消去アクションの動作確認
+    const afterRetry = renderQueueActions.retryFailed();
+    expect(afterRetry.find((j) => j.id === shortsJob.id)?.status).toBe("queued");
+    expect(afterRetry.find((j) => j.id === ytJob.id)?.status).toBe("completed");
+    const afterClear = renderQueueActions.clearCompleted();
+    expect(afterClear).toHaveLength(3);
+    expect(afterClear.some((j) => j.id === ytJob.id)).toBe(false);
+
+    // 7. RenderQueuePanel 単体利用時は既定で主ボタンを表示し、hidePrimaryStartButton 指定時のみ主ボタンを省略できる
+    const standaloneDefaultHtml = renderToStaticMarkup(
+      createElement(RenderQueuePanel, {
+        jobs: [ytJob, thumbJob],
+        projectId: project.id,
+        baseFileName: project.name,
+        durationMs: timeline.totalDurationMs,
+        isRunning: false,
+        onChangeJobs: () => {},
+        onStartBatch: () => {},
+        onCancelBatch: () => {},
+      }),
+    );
+    expect(standaloneDefaultHtml).toContain('data-testid="render-queue-start-btn"');
+    expect(standaloneDefaultHtml).toContain('data-testid="render-queue-summary-text"');
+
+    const standaloneNoPrimaryHtml = renderToStaticMarkup(
+      createElement(RenderQueuePanel, {
+        jobs: [ytJob, thumbJob],
+        projectId: project.id,
+        baseFileName: project.name,
+        durationMs: timeline.totalDurationMs,
+        isRunning: false,
+        onChangeJobs: () => {},
+        onStartBatch: () => {},
+        onCancelBatch: () => {},
+        hidePrimaryStartButton: true,
+      }),
+    );
+    expect(standaloneNoPrimaryHtml).not.toContain('data-testid="render-queue-start-btn"');
+    expect(standaloneNoPrimaryHtml).toContain('data-testid="render-queue-clear-completed-btn"');
+  });
 });

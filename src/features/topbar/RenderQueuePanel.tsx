@@ -26,6 +26,7 @@ import {
   type DeliverPresetId,
   detectDuplicateOutputPaths,
   estimateJobRenderSeconds,
+  formatEstimatedRenderDuration,
   isPhotoRenderFormat,
   moveRenderJob,
   type RenderJobStatus,
@@ -47,6 +48,12 @@ export interface RenderQueuePanelProps {
   readonly onStartBatch: () => void;
   readonly onCancelBatch: () => void;
   readonly onRetryFailed?: () => void;
+  /** Hide internal start/cancel primary CTA when an outer modal footer owns it. */
+  readonly hidePrimaryStartButton?: boolean;
+  /** Hide internal queue totals summary row when an outer container renders a single summary strip. */
+  readonly hideSummary?: boolean;
+  /** Hide internal secondary batch actions (retry failed / clear completed) when owned by an outer sticky footer. */
+  readonly hideSecondaryControls?: boolean;
 }
 
 export interface RenderQueuePanelActions {
@@ -172,14 +179,6 @@ function JobMediaIcon({ job }: { readonly job: RenderQueueJob }) {
   return <Film className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />;
 }
 
-function formatDurationSecondsShort(seconds: number): string {
-  const safe = Math.max(0, Math.round(seconds));
-  if (safe < 60) return `約 ${safe} 秒`;
-  const mins = Math.floor(safe / 60);
-  const rem = safe % 60;
-  return rem > 0 ? `約 ${mins} 分 ${rem} 秒` : `約 ${mins} 分`;
-}
-
 export function RenderQueuePanel({
   jobs,
   projectId,
@@ -191,6 +190,9 @@ export function RenderQueuePanel({
   onStartBatch,
   onCancelBatch,
   onRetryFailed,
+  hidePrimaryStartButton = false,
+  hideSummary = false,
+  hideSecondaryControls = false,
 }: RenderQueuePanelProps) {
   const duplicateWarnings = useMemo(() => detectDuplicateOutputPaths(jobs), [jobs]);
   const duplicateJobIds = useMemo(() => {
@@ -392,7 +394,7 @@ export function RenderQueuePanel({
                     見積もり {formatByteSize(job.estimatedBytes)}
                   </span>
                   <span className="text-[var(--text-muted)]">
-                    ({formatDurationSecondsShort(estSeconds)})
+                    ({formatEstimatedRenderDuration(estSeconds)})
                   </span>
                 </div>
 
@@ -459,75 +461,85 @@ export function RenderQueuePanel({
         )}
       </div>
 
-      {/* Queue batch summary & action toolbar */}
-      <div
-        data-testid="render-queue-controls"
-        className="space-y-2 border-t border-[var(--border-subtle)] pt-2"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] tabular-nums">
-          <span
-            data-testid="render-queue-summary-text"
-            className="font-medium text-[var(--text-primary)]"
-          >
-            計 {totals.totalJobs} 件 · 合計見積もり {totals.formattedTotalSize} · 所要目安{" "}
-            {formatDurationSecondsShort(totals.totalEstimatedRenderSeconds)}
-          </span>
-          <span className="text-[var(--text-secondary)]">
-            待機 {totals.queuedCount} / 完了 {totals.completedCount} / 失敗 {totals.failedCount}
-          </span>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-1.5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {totals.failedCount > 0 && (
-              <button
-                type="button"
-                data-testid="render-queue-retry-failed-btn"
-                disabled={isRunning}
-                onClick={handleRetryFailedClick}
-                className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--status-warn)]/60 bg-[var(--status-warn)]/15 px-2.5 py-1 text-[10px] font-semibold text-[var(--status-warn)] hover:bg-[var(--status-warn)]/25 disabled:opacity-50"
+      {/* Queue batch summary & action toolbar (standalone mode or selective display) */}
+      {(!hideSummary || !hideSecondaryControls || !hidePrimaryStartButton) && (
+        <div
+          data-testid="render-queue-controls"
+          className="space-y-2 border-t border-[var(--border-subtle)] pt-2"
+        >
+          {!hideSummary && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] tabular-nums">
+              <span
+                data-testid="render-queue-summary-text"
+                className="font-medium text-[var(--text-primary)]"
               >
-                <RotateCcw className="h-3 w-3" />
-                <span>失敗分を再実行 ({totals.failedCount})</span>
-              </button>
-            )}
-            <button
-              type="button"
-              data-testid="render-queue-clear-completed-btn"
-              disabled={isRunning || totals.completedCount === 0}
-              onClick={() => actions.clearCompleted()}
-              className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
-            >
-              <Trash2 className="h-3 w-3" />
-              <span>完了を消去</span>
-            </button>
-          </div>
+                計 {totals.totalJobs} 件 · 合計見積もり {totals.formattedTotalSize} · 所要目安{" "}
+                {formatEstimatedRenderDuration(totals.totalEstimatedRenderSeconds)}
+              </span>
+              <span className="text-[var(--text-secondary)]">
+                待機 {totals.queuedCount} / 完了 {totals.completedCount} / 失敗 {totals.failedCount}
+              </span>
+            </div>
+          )}
 
-          <div className="flex items-center gap-1.5">
-            {isRunning && (
-              <button
-                type="button"
-                data-testid="render-queue-cancel-btn"
-                onClick={onCancelBatch}
-                className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 px-2.5 py-1 text-[10px] font-semibold text-[var(--status-danger)] hover:bg-[var(--status-danger)]/25"
-              >
-                <Square className="h-3 w-3" />
-                <span>中止</span>
-              </button>
-            )}
-            <button
-              type="button"
-              data-testid="render-queue-start-btn"
-              disabled={isRunning || totals.queuedCount === 0}
-              onClick={onStartBatch}
-              className="inline-flex items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-3 py-1 text-[11px] font-semibold text-[#111318] hover:brightness-110 disabled:opacity-45"
-            >
-              <Play className="h-3 w-3 fill-current" />
-              <span>{isRunning ? "バッチ書き出し中..." : "すべて書き出し開始"}</span>
-            </button>
-          </div>
+          {(!hideSecondaryControls || !hidePrimaryStartButton) && (
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              {!hideSecondaryControls && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {totals.failedCount > 0 && (
+                    <button
+                      type="button"
+                      data-testid="render-queue-retry-failed-btn"
+                      disabled={isRunning}
+                      onClick={handleRetryFailedClick}
+                      className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--status-warn)]/60 bg-[var(--status-warn)]/15 px-2.5 py-1 text-[10px] font-semibold text-[var(--status-warn)] hover:bg-[var(--status-warn)]/25 disabled:opacity-50"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>失敗分を再実行 ({totals.failedCount})</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="render-queue-clear-completed-btn"
+                    disabled={isRunning || totals.completedCount === 0}
+                    onClick={() => actions.clearCompleted()}
+                    className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    <span>完了を消去</span>
+                  </button>
+                </div>
+              )}
+
+              {!hidePrimaryStartButton && (
+                <div className="flex items-center gap-1.5">
+                  {isRunning && (
+                    <button
+                      type="button"
+                      data-testid="render-queue-cancel-btn"
+                      onClick={onCancelBatch}
+                      className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 px-2.5 py-1 text-[10px] font-semibold text-[var(--status-danger)] hover:bg-[var(--status-danger)]/25"
+                    >
+                      <Square className="h-3 w-3" />
+                      <span>中止</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="render-queue-start-btn"
+                    disabled={isRunning || totals.queuedCount === 0}
+                    onClick={onStartBatch}
+                    className="inline-flex items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-3 py-1 text-[11px] font-semibold text-[#111318] hover:brightness-110 disabled:opacity-45"
+                  >
+                    <Play className="h-3 w-3 fill-current" />
+                    <span>{isRunning ? "バッチ書き出し中..." : "すべて書き出し開始"}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
-      </div>
+      )}
     </div>
   );
 }
