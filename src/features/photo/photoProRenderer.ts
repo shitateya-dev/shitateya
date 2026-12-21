@@ -1,0 +1,511 @@
+import { applyColorGradeToImageData } from "../../app/canvasRenderer";
+import type { HistogramBuckets } from "../../app/studioTypes";
+import type {
+  BlendModeDto,
+  LayerDto_Serialize,
+  LayerEffectEntryDto,
+  ProjectSnapshotDto_Serialize,
+  ShapeLayerSpecDto_Serialize,
+  TextLayerSpecDto_Serialize,
+} from "../../generated/bindings";
+import { buildCompositeToneCurveLuts, type ToneCurveState } from "../inspector/toneCurveMath";
+import { type BrushStrokeRecord, hexToRgba, type SelectionRegion } from "./selectionGeometry";
+
+export interface PhotoProRenderOptions {
+  bypassAdjustment: boolean;
+  toneCurve: ToneCurveState;
+  strokes: readonly BrushStrokeRecord[];
+  activeStroke?: BrushStrokeRecord | null;
+}
+
+function mapBlendMode(mode: BlendModeDto): GlobalCompositeOperation {
+  switch (mode) {
+    case "multiply":
+      return "multiply";
+    case "screen":
+      return "screen";
+    case "overlay":
+      return "overlay";
+    case "darken":
+      return "darken";
+    case "lighten":
+      return "lighten";
+    default:
+      return "source-over";
+  }
+}
+
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  radius: number,
+): void {
+  const r = Math.max(0, Math.min(radius, Math.min(w, h) / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+function drawFallbackLandscape(ctx: CanvasRenderingContext2D, w: number, h: number): void {
+  const sky = ctx.createLinearGradient(0, 0, 0, h * 0.62);
+  sky.addColorStop(0, "#243043");
+  sky.addColorStop(0.55, "#6b5a5c");
+  sky.addColorStop(1, "#c98b5b");
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, w, h * 0.62);
+
+  const sun = ctx.createRadialGradient(w * 0.68, h * 0.48, 4, w * 0.68, h * 0.48, w * 0.34);
+  sun.addColorStop(0, "rgba(255, 224, 178, 0.72)");
+  sun.addColorStop(0.35, "rgba(229, 152, 92, 0.28)");
+  sun.addColorStop(1, "rgba(229, 152, 92, 0)");
+  ctx.fillStyle = sun;
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.fillStyle = "#2b303a";
+  ctx.beginPath();
+  ctx.moveTo(0, h * 0.6);
+  ctx.lineTo(w * 0.14, h * 0.49);
+  ctx.lineTo(w * 0.28, h * 0.54);
+  ctx.lineTo(w * 0.45, h * 0.46);
+  ctx.lineTo(w * 0.61, h * 0.52);
+  ctx.lineTo(w * 0.82, h * 0.44);
+  ctx.lineTo(w, h * 0.51);
+  ctx.lineTo(w, h * 0.66);
+  ctx.lineTo(0, h * 0.66);
+  ctx.closePath();
+  ctx.fill();
+
+  const road = ctx.createLinearGradient(0, h * 0.6, 0, h);
+  road.addColorStop(0, "#24272f");
+  road.addColorStop(1, "#15171c");
+  ctx.fillStyle = road;
+  ctx.fillRect(0, h * 0.6, w, h * 0.4);
+}
+
+function drawTextLayerSpec(
+  ctx: CanvasRenderingContext2D,
+  layer: LayerDto_Serialize,
+  spec: TextLayerSpecDto_Serialize,
+  w: number,
+  h: number,
+  docWidth: number,
+): void {
+  const scaleRatio = w / Math.max(1, docWidth);
+  const fontSize = Math.max(12, Math.round((spec.fontSize ?? 64) * scaleRatio));
+  const lineHeight = fontSize * (spec.lineHeight ?? 1.2);
+  const lines = (spec.text || layer.name).split("\n");
+  ctx.font = `600 ${fontSize}px "${spec.fontFamily}", "Noto Sans JP", system-ui, sans-serif`;
+  ctx.textAlign = spec.align;
+  ctx.textBaseline = "middle";
+
+  const anchorX = spec.align === "left" ? w * 0.1 : spec.align === "right" ? w * 0.9 : w * 0.5;
+  const totalHeight = lines.length * lineHeight;
+  const startY = h * 0.5 - totalHeight / 2 + lineHeight / 2;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const ly = startY + i * lineHeight;
+    if (spec.outlineColorHex && (spec.outlineWidth ?? 0) > 0) {
+      ctx.strokeStyle = spec.outlineColorHex;
+      ctx.lineWidth = Math.max(1, (spec.outlineWidth ?? 2) * scaleRatio * 2);
+      ctx.lineJoin = "round";
+      ctx.strokeText(lines[i], anchorX, ly);
+    }
+    ctx.fillStyle = spec.colorHex || "#f4f6fa";
+    ctx.fillText(lines[i], anchorX, ly);
+  }
+}
+
+function drawShapeLayerSpec(
+  ctx: CanvasRenderingContext2D,
+  spec: ShapeLayerSpecDto_Serialize,
+  w: number,
+  h: number,
+  docWidth: number,
+): void {
+  const scaleRatio = w / Math.max(1, docWidth);
+  const boxW = w * 0.36;
+  const boxH = h * 0.36;
+  const x = (w - boxW) / 2;
+  const y = (h - boxH) / 2;
+  const strokeW = Math.max(1, (spec.strokeWidth ?? 2) * scaleRatio);
+
+  if (spec.kind === "line") {
+    ctx.beginPath();
+    ctx.moveTo(x, y + boxH * 0.5);
+    ctx.lineTo(x + boxW, y + boxH * 0.5);
+    ctx.strokeStyle = spec.strokeHex || spec.fillHex || "#e6e8ec";
+    ctx.lineWidth = Math.max(2, strokeW * 1.5);
+    ctx.lineCap = "round";
+    ctx.stroke();
+    return;
+  }
+
+  if (spec.kind === "ellipse") {
+    ctx.beginPath();
+    ctx.ellipse(w / 2, h / 2, boxW / 2, boxH / 2, 0, 0, Math.PI * 2);
+  } else if (spec.kind === "rounded_rect") {
+    drawRoundedRectPath(ctx, x, y, boxW, boxH, (spec.cornerRadius ?? 18) * scaleRatio);
+  } else {
+    ctx.beginPath();
+    ctx.rect(x, y, boxW, boxH);
+  }
+
+  if (spec.fillHex) {
+    ctx.fillStyle = spec.fillHex;
+    ctx.fill();
+  }
+  if (spec.strokeHex && (spec.strokeWidth ?? 0) > 0) {
+    ctx.strokeStyle = spec.strokeHex;
+    ctx.lineWidth = strokeW;
+    ctx.stroke();
+  }
+}
+
+function drawBaseLayerVisual(
+  ctx: CanvasRenderingContext2D,
+  layer: LayerDto_Serialize,
+  w: number,
+  h: number,
+  docWidth: number,
+  loadedImages: Map<string, HTMLImageElement>,
+): void {
+  if (layer.sourcePath) {
+    const img = loadedImages.get(layer.sourcePath);
+    if (img?.complete && img.naturalWidth > 0) {
+      const scale = Math.min(w / img.naturalWidth, h / img.naturalHeight);
+      const dw = img.naturalWidth * scale;
+      const dh = img.naturalHeight * scale;
+      ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
+      return;
+    }
+  }
+
+  if (layer.textSpec) {
+    drawTextLayerSpec(ctx, layer, layer.textSpec, w, h, docWidth);
+    return;
+  }
+
+  if (layer.shapeSpec) {
+    drawShapeLayerSpec(ctx, layer.shapeSpec, w, h, docWidth);
+    return;
+  }
+
+  if (layer.kind === "text") {
+    ctx.fillStyle = "rgba(244, 246, 250, 0.94)";
+    const fontSize = Math.max(18, Math.round(Math.min(w, h) * 0.055));
+    ctx.font = `600 ${fontSize}px system-ui, sans-serif`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "bottom";
+    ctx.fillText(layer.name, w * 0.06, h * 0.9);
+    return;
+  }
+
+  if (layer.kind === "solid_fill") {
+    ctx.fillStyle = "#262a33";
+    ctx.fillRect(0, 0, w, h);
+    return;
+  }
+
+  if (layer.kind === "adjustment") {
+    const grad = ctx.createLinearGradient(0, 0, w, h);
+    grad.addColorStop(0, "rgba(196, 152, 110, 0.22)");
+    grad.addColorStop(1, "rgba(54, 72, 102, 0.24)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+    return;
+  }
+
+  drawFallbackLandscape(ctx, w, h);
+}
+
+function renderLayerWithEffects(
+  targetCtx: CanvasRenderingContext2D,
+  layer: LayerDto_Serialize,
+  w: number,
+  h: number,
+  docWidth: number,
+  docHeight: number,
+  loadedImages: Map<string, HTMLImageElement>,
+): void {
+  const scaleXRatio = w / Math.max(1, docWidth);
+  const scaleYRatio = h / Math.max(1, docHeight);
+  const tr = layer.transform;
+  const enabledEffects: LayerEffectEntryDto[] = (layer.effects ?? []).filter((fx) => fx.enabled);
+
+  const blurFx = enabledEffects.find((fx) => fx.effect.type === "blur");
+  const shadowFx = enabledEffects.find((fx) => fx.effect.type === "drop_shadow");
+  const strokeFx = enabledEffects.find((fx) => fx.effect.type === "stroke");
+  const roundedFx = enabledEffects.find((fx) => fx.effect.type === "rounded_mask");
+
+  targetCtx.save();
+  targetCtx.globalAlpha = Math.max(0, Math.min(1, layer.opacity ?? 1));
+  targetCtx.globalCompositeOperation = mapBlendMode(layer.blendMode);
+
+  // Layer Free Transform around canvas center
+  const offX = (tr?.offsetX ?? 0) * scaleXRatio;
+  const offY = (tr?.offsetY ?? 0) * scaleYRatio;
+  const sx = (tr?.scaleX ?? 1) * (tr?.flipX ? -1 : 1);
+  const sy = (tr?.scaleY ?? 1) * (tr?.flipY ? -1 : 1);
+  const rotRad = ((tr?.rotationDeg ?? 0) * Math.PI) / 180;
+
+  targetCtx.translate(w / 2 + offX, h / 2 + offY);
+  if (rotRad !== 0) {
+    targetCtx.rotate(rotRad);
+  }
+  if (sx !== 1 || sy !== 1) {
+    targetCtx.scale(sx, sy);
+  }
+  targetCtx.translate(-w / 2, -h / 2);
+
+  if (roundedFx && roundedFx.effect.type === "rounded_mask") {
+    const r = Math.max(0, (roundedFx.effect.cornerRadius ?? 0) * scaleXRatio);
+    if (r > 0) {
+      drawRoundedRectPath(targetCtx, 0, 0, w, h, r);
+      targetCtx.clip();
+    }
+  }
+
+  if (shadowFx && shadowFx.effect.type === "drop_shadow") {
+    const [sr, sg, sb] = hexToRgba(shadowFx.effect.colorHex || "#000000");
+    const alpha = Math.max(0, Math.min(1, shadowFx.effect.opacity ?? 0.55));
+    targetCtx.shadowColor = `rgba(${sr}, ${sg}, ${sb}, ${alpha})`;
+    targetCtx.shadowOffsetX = (shadowFx.effect.offsetX ?? 8) * scaleXRatio;
+    targetCtx.shadowOffsetY = (shadowFx.effect.offsetY ?? 10) * scaleYRatio;
+    targetCtx.shadowBlur = Math.max(0, (shadowFx.effect.blurRadius ?? 12) * scaleXRatio);
+  }
+
+  if (blurFx && blurFx.effect.type === "blur") {
+    const radius = Math.max(0, (blurFx.effect.radius ?? 0) * scaleXRatio);
+    if (radius > 0.2) {
+      targetCtx.filter = `blur(${radius.toFixed(1)}px)`;
+    }
+  }
+
+  drawBaseLayerVisual(targetCtx, layer, w, h, docWidth, loadedImages);
+
+  targetCtx.filter = "none";
+  targetCtx.shadowColor = "transparent";
+  targetCtx.shadowBlur = 0;
+
+  if (strokeFx && strokeFx.effect.type === "stroke") {
+    const widthPx = Math.max(1, (strokeFx.effect.width ?? 2) * scaleXRatio);
+    const [sr, sg, sb] = hexToRgba(strokeFx.effect.colorHex || "#e6e8ec");
+    const alpha = Math.max(0, Math.min(1, strokeFx.effect.opacity ?? 1));
+    targetCtx.strokeStyle = `rgba(${sr}, ${sg}, ${sb}, ${alpha})`;
+    targetCtx.lineWidth = widthPx;
+    const inset = widthPx / 2;
+    if (roundedFx && roundedFx.effect.type === "rounded_mask") {
+      const r = Math.max(0, (roundedFx.effect.cornerRadius ?? 0) * scaleXRatio);
+      drawRoundedRectPath(targetCtx, inset, inset, w - widthPx, h - widthPx, r);
+      targetCtx.stroke();
+    } else {
+      targetCtx.strokeRect(inset, inset, w - widthPx, h - widthPx);
+    }
+  }
+
+  targetCtx.restore();
+}
+
+function clipToSelection(
+  ctx: CanvasRenderingContext2D,
+  selection: SelectionRegion,
+  scaleX: number,
+  scaleY: number,
+): void {
+  const x = selection.x * scaleX;
+  const y = selection.y * scaleY;
+  const w = selection.width * scaleX;
+  const h = selection.height * scaleY;
+  ctx.beginPath();
+  if (selection.shape === "ellipse") {
+    ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+  } else {
+    ctx.rect(x, y, w, h);
+  }
+  ctx.clip();
+}
+
+function drawBrushStroke(
+  ctx: CanvasRenderingContext2D,
+  stroke: BrushStrokeRecord,
+  scaleX: number,
+  scaleY: number,
+): void {
+  if (stroke.points.length === 0) return;
+
+  ctx.save();
+  if (stroke.clipSelection) {
+    clipToSelection(ctx, stroke.clipSelection, scaleX, scaleY);
+  }
+
+  const diameter = Math.max(1.5, stroke.radiusPx * 2 * Math.min(scaleX, scaleY));
+  const softBlur = Math.max(0, (1 - stroke.hardness) * diameter * 0.45);
+  const strokeColor =
+    stroke.mode === "mask_hide"
+      ? "#d95b5b"
+      : stroke.mode === "mask_reveal"
+        ? "#e6e8ec"
+        : stroke.colorHex;
+  const effectiveOpacity =
+    stroke.mode === "mask_hide"
+      ? Math.min(0.45, stroke.opacity * 0.5)
+      : stroke.mode === "mask_reveal"
+        ? Math.min(0.35, stroke.opacity * 0.4)
+        : stroke.opacity;
+
+  ctx.globalAlpha = Math.max(0.02, Math.min(1, effectiveOpacity));
+  ctx.strokeStyle = strokeColor;
+  ctx.fillStyle = strokeColor;
+  ctx.lineWidth = diameter;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  if (softBlur > 0.3) {
+    ctx.shadowColor = strokeColor;
+    ctx.shadowBlur = softBlur;
+  }
+
+  if (stroke.points.length === 1) {
+    const pt = stroke.points[0];
+    ctx.beginPath();
+    ctx.arc(pt.x * scaleX, pt.y * scaleY, diameter / 2, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(stroke.points[0].x * scaleX, stroke.points[0].y * scaleY);
+    for (let i = 1; i < stroke.points.length - 1; i += 1) {
+      const curr = stroke.points[i];
+      const next = stroke.points[i + 1];
+      const midX = ((curr.x + next.x) / 2) * scaleX;
+      const midY = ((curr.y + next.y) / 2) * scaleY;
+      ctx.quadraticCurveTo(curr.x * scaleX, curr.y * scaleY, midX, midY);
+    }
+    const last = stroke.points[stroke.points.length - 1];
+    ctx.lineTo(last.x * scaleX, last.y * scaleY);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+export function applyToneCurveToImageData(
+  imageData: ImageData,
+  toneCurve: ToneCurveState,
+): HistogramBuckets {
+  const { r: rLut, g: gLut, b: bLut, isIdentity } = buildCompositeToneCurveLuts(toneCurve);
+  const data = imageData.data;
+  const pixelCount = Math.max(1, imageData.width * imageData.height);
+
+  const rHist = new Uint32Array(256);
+  const gHist = new Uint32Array(256);
+  const bHist = new Uint32Array(256);
+  const lumaHist = new Uint32Array(256);
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+
+  for (let i = 0; i < data.length; i += 4) {
+    const cr = isIdentity ? data[i] : rLut[data[i]];
+    const cg = isIdentity ? data[i + 1] : gLut[data[i + 1]];
+    const cb = isIdentity ? data[i + 2] : bLut[data[i + 2]];
+    if (!isIdentity) {
+      data[i] = cr;
+      data[i + 1] = cg;
+      data[i + 2] = cb;
+    }
+    const cl = Math.max(0, Math.min(255, Math.round(0.2126 * cr + 0.7152 * cg + 0.0722 * cb)));
+    rHist[cr] += 1;
+    gHist[cg] += 1;
+    bHist[cb] += 1;
+    lumaHist[cl] += 1;
+    sumR += cr;
+    sumG += cg;
+    sumB += cb;
+  }
+
+  let maxCount = 1;
+  for (let i = 4; i < 252; i += 1) {
+    maxCount = Math.max(maxCount, rHist[i], gHist[i], bHist[i], lumaHist[i]);
+  }
+
+  return {
+    r: rHist,
+    g: gHist,
+    b: bHist,
+    luma: lumaHist,
+    maxCount,
+    shadowClipped: lumaHist[0] + lumaHist[1] > pixelCount * 0.015,
+    highlightClipped: lumaHist[254] + lumaHist[255] > pixelCount * 0.015,
+    meanRgb: [
+      Math.round(sumR / pixelCount),
+      Math.round(sumG / pixelCount),
+      Math.round(sumB / pixelCount),
+    ],
+  };
+}
+
+export function renderPhotoProToCanvas(
+  canvas: HTMLCanvasElement,
+  project: ProjectSnapshotDto_Serialize,
+  loadedImages: Map<string, HTMLImageElement>,
+  options: PhotoProRenderOptions,
+): HistogramBuckets | null {
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return null;
+
+  const w = canvas.width;
+  const h = canvas.height;
+  const docW = Math.max(1, project.canvas.width);
+  const docH = Math.max(1, project.canvas.height);
+  ctx.clearRect(0, 0, w, h);
+
+  ctx.fillStyle = project.canvas.backgroundHex || "#141518";
+  ctx.fillRect(0, 0, w, h);
+
+  for (const layer of project.layers) {
+    if (!layer.visible) continue;
+    renderLayerWithEffects(ctx, layer, w, h, docW, docH, loadedImages);
+  }
+
+  const scaleX = w / docW;
+  const scaleY = h / docH;
+  for (const stroke of options.strokes) {
+    drawBrushStroke(ctx, stroke, scaleX, scaleY);
+  }
+  if (options.activeStroke) {
+    drawBrushStroke(ctx, options.activeStroke, scaleX, scaleY);
+  }
+
+  const imageData = ctx.getImageData(0, 0, w, h);
+  const activeAdj = options.bypassAdjustment
+    ? {
+        exposure: 0,
+        contrast: 0,
+        highlights: 0,
+        shadows: 0,
+        saturation: 0,
+        temperature: 0,
+        tint: 0,
+        sharpness: 0,
+        vignette: 0,
+      }
+    : project.masterAdjustment;
+
+  const baseHist = applyColorGradeToImageData(imageData, activeAdj);
+  const finalHist = options.bypassAdjustment
+    ? baseHist
+    : applyToneCurveToImageData(imageData, options.toneCurve);
+
+  ctx.putImageData(imageData, 0, 0);
+  return finalHist;
+}

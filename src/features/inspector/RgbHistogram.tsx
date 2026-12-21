@@ -1,13 +1,76 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { HistogramBuckets } from "../../app/studioTypes";
+import type { PhotoHistogramDto } from "../../generated/bindings";
 
 export interface RgbHistogramProps {
   histogram: HistogramBuckets | null;
   compact?: boolean;
 }
 
+type HistogramViewMode = "rgb" | "luma";
+type HistogramScaleMode = "linear" | "log";
+
+export function convertPhotoHistogramDto(dto: PhotoHistogramDto): HistogramBuckets {
+  const r = new Uint32Array(256);
+  const g = new Uint32Array(256);
+  const b = new Uint32Array(256);
+  const luma = new Uint32Array(256);
+
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let totalR = 0;
+  let totalG = 0;
+  let totalB = 0;
+
+  for (let i = 0; i < 256; i += 1) {
+    const rv = Math.max(0, Math.round(dto.r[i] ?? 0));
+    const gv = Math.max(0, Math.round(dto.g[i] ?? 0));
+    const bv = Math.max(0, Math.round(dto.b[i] ?? 0));
+    const lv = Math.max(0, Math.round(dto.luma[i] ?? 0));
+    r[i] = rv;
+    g[i] = gv;
+    b[i] = bv;
+    luma[i] = lv;
+    sumR += i * rv;
+    sumG += i * gv;
+    sumB += i * bv;
+    totalR += rv;
+    totalG += gv;
+    totalB += bv;
+  }
+
+  let maxCount = 1;
+  for (let i = 2; i < 254; i += 1) {
+    maxCount = Math.max(maxCount, r[i], g[i], b[i], luma[i]);
+  }
+  if (maxCount <= 1) {
+    for (let i = 0; i < 256; i += 1) {
+      maxCount = Math.max(maxCount, r[i], g[i], b[i], luma[i]);
+    }
+  }
+
+  const pixelCount = Math.max(1, Math.round(dto.pixelCount ?? Math.max(totalR, totalG, totalB, 1)));
+  return {
+    r,
+    g,
+    b,
+    luma,
+    maxCount,
+    shadowClipped: luma[0] + luma[1] > pixelCount * 0.015,
+    highlightClipped: luma[254] + luma[255] > pixelCount * 0.015,
+    meanRgb: [
+      Math.round(sumR / Math.max(1, totalR)),
+      Math.round(sumG / Math.max(1, totalG)),
+      Math.round(sumB / Math.max(1, totalB)),
+    ],
+  };
+}
+
 export function RgbHistogram({ histogram, compact = false }: RgbHistogramProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [viewMode, setViewMode] = useState<HistogramViewMode>("rgb");
+  const [scaleMode, setScaleMode] = useState<HistogramScaleMode>("linear");
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -21,7 +84,7 @@ export function RgbHistogram({ histogram, compact = false }: RgbHistogramProps) 
     ctx.fillStyle = "#16181c";
     ctx.fillRect(0, 0, w, h);
 
-    // Subtle quarter grid lines
+    // Subtle quarter grid lines (64, 128, 192)
     ctx.strokeStyle = "#262a32";
     ctx.lineWidth = 1;
     for (let i = 1; i < 4; i += 1) {
@@ -34,13 +97,22 @@ export function RgbHistogram({ histogram, compact = false }: RgbHistogramProps) 
 
     if (!histogram) return;
     const maxVal = Math.max(1, histogram.maxCount);
+    const logDenom = Math.log1p(maxVal);
+
+    const normalizeBin = (val: number): number => {
+      if (val <= 0) return 0;
+      if (scaleMode === "log") {
+        return Math.min(1, Math.log1p(val) / Math.max(1e-6, logDenom));
+      }
+      return Math.min(1, val / maxVal);
+    };
 
     const drawChannel = (bins: Uint32Array, fillStyle: string, strokeStyle: string) => {
       ctx.beginPath();
       ctx.moveTo(0, h);
       for (let i = 0; i < 256; i += 1) {
         const x = (i / 255) * w;
-        const norm = Math.min(1, bins[i] / maxVal);
+        const norm = normalizeBin(bins[i]);
         const y = h - norm * (h - 4);
         ctx.lineTo(x, y);
       }
@@ -53,11 +125,13 @@ export function RgbHistogram({ histogram, compact = false }: RgbHistogramProps) 
       ctx.stroke();
     };
 
-    drawChannel(histogram.luma, "rgba(180, 186, 198, 0.22)", "rgba(210, 214, 224, 0.45)");
-    drawChannel(histogram.r, "rgba(217, 91, 91, 0.28)", "rgba(217, 91, 91, 0.85)");
-    drawChannel(histogram.g, "rgba(78, 184, 115, 0.24)", "rgba(78, 184, 115, 0.85)");
-    drawChannel(histogram.b, "rgba(75, 141, 248, 0.28)", "rgba(75, 141, 248, 0.88)");
-  }, [histogram]);
+    drawChannel(histogram.luma, "rgba(180, 186, 198, 0.22)", "rgba(210, 214, 224, 0.52)");
+    if (viewMode === "rgb") {
+      drawChannel(histogram.r, "rgba(217, 91, 91, 0.28)", "rgba(217, 91, 91, 0.88)");
+      drawChannel(histogram.g, "rgba(78, 184, 115, 0.24)", "rgba(78, 184, 115, 0.88)");
+      drawChannel(histogram.b, "rgba(75, 141, 248, 0.28)", "rgba(75, 141, 248, 0.9)");
+    }
+  }, [histogram, viewMode, scaleMode]);
 
   const mean = histogram?.meanRgb ?? [0, 0, 0];
   const meanLuma = Math.round(0.2126 * mean[0] + 0.7152 * mean[1] + 0.0722 * mean[2]);
@@ -68,10 +142,30 @@ export function RgbHistogram({ histogram, compact = false }: RgbHistogramProps) 
       className="shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-2"
     >
       <div className="mb-1 flex items-center justify-between text-[11px]">
-        <span className="font-semibold tracking-[0.03em] text-[var(--text-secondary)]">
-          RGB ヒストグラム
-        </span>
-        <div className="flex items-center gap-1.5 text-[10px] tabular-nums">
+        <div className="flex items-center gap-1.5">
+          <span className="font-semibold tracking-[0.03em] text-[var(--text-secondary)]">
+            RGB ヒストグラム
+          </span>
+          <span className="text-[9px] text-[var(--text-muted)] tabular-nums">256bin</span>
+        </div>
+
+        <div className="flex items-center gap-1 text-[9px] tabular-nums">
+          <button
+            type="button"
+            onClick={() => setViewMode((m) => (m === "rgb" ? "luma" : "rgb"))}
+            title="RGB / 輝度 表示切替"
+            className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            {viewMode === "rgb" ? "RGB" : "輝度"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setScaleMode((s) => (s === "linear" ? "log" : "linear"))}
+            title="線形 / 対数スケール切替"
+            className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            {scaleMode === "linear" ? "線形" : "対数"}
+          </button>
           <span
             title="シャドウクリッピング"
             className={`inline-block h-2 w-2 rounded-[1px] ${
@@ -91,7 +185,7 @@ export function RgbHistogram({ histogram, compact = false }: RgbHistogramProps) 
 
       <canvas
         ref={canvasRef}
-        width={280}
+        width={256}
         height={compact ? 56 : 74}
         className="block w-full rounded-[2px] border border-[var(--border-subtle)]"
       />

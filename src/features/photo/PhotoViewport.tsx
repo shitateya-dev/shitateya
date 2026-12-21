@@ -22,9 +22,9 @@ import {
   useRef,
   useState,
 } from "react";
-import { renderPhotoProjectToCanvas } from "../../app/canvasRenderer";
 import { type PhotoToolId, PROJECT_ASPECT_PRESETS } from "../../app/studioTypes";
 import type { StudioStateController } from "../../app/useStudioState";
+import { convertPhotoHistogramDto } from "../inspector/RgbHistogram";
 import {
   type CropBox,
   type CropHandle,
@@ -33,6 +33,25 @@ import {
   setActiveDraftCrop,
   subscribeActiveDraftCrop,
 } from "./cropGeometry";
+import {
+  executeAddShapeLayer,
+  executeAddTextLayer,
+  fetchTauriPhotoHistogram,
+} from "./photoLayerCommands";
+import { renderPhotoProToCanvas } from "./photoProRenderer";
+import {
+  getPhotoProState,
+  photoProActions,
+  resolveEffectiveProject,
+  useEffectivePhotoTool,
+  usePhotoProState,
+  useSyncPendingLayerAttachment,
+} from "./photoProStore";
+import {
+  type BrushStrokeRecord,
+  computeSelectionFromDrag,
+  createSampledColor,
+} from "./selectionGeometry";
 import {
   clampSplitRatio,
   clampViewportZoom,
@@ -119,6 +138,10 @@ export function PhotoViewport({
   onImportPsdFile,
   onRequestNewProject,
 }: PhotoViewportProps) {
+  const proState = usePhotoProState();
+  const { activeTool, selectTool } = useEffectivePhotoTool(studio);
+  useSyncPendingLayerAttachment(studio.project);
+
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const beforeCanvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -136,6 +159,7 @@ export function PhotoViewport({
   const [splitRatio, setSplitRatio] = useState<number>(DEFAULT_SPLIT_RATIO);
   const [containerSize, setContainerSize] = useState({ width: 960, height: 600 });
   const [draftCrop, setDraftCrop] = useState<CropBox | null>(null);
+  const [activeStroke, setActiveStroke] = useState<BrushStrokeRecord | null>(null);
 
   const lastSyncedStudioZoomRef = useRef<number>(studio.zoom);
   const lastSyncedFitModeRef = useRef<boolean>(studio.fitMode);
@@ -150,7 +174,7 @@ export function PhotoViewport({
   const toolBeforeSpaceRef = useRef<PhotoToolId | null>(null);
   const dragDepthRef = useRef<number>(0);
 
-  const project = studio.project;
+  const project = resolveEffectiveProject(studio.project, proState);
   const hasProject = Boolean(project);
   const hasLayers = (project?.layers.length ?? 0) > 0;
   const setHistogram = studio.setHistogram;
@@ -289,7 +313,7 @@ export function PhotoViewport({
 
   // Initialize & sync interactive crop draft when Crop tool is active
   useEffect(() => {
-    if (!project || studio.activeTool !== "crop") {
+    if (!project || activeTool !== "crop") {
       setDraftCrop(null);
       setActiveDraftCrop(null);
       return;
@@ -297,16 +321,16 @@ export function PhotoViewport({
     const initial = createInitialCropBox(project.canvas.width, project.canvas.height, project.crop);
     setDraftCrop(initial);
     setActiveDraftCrop(initial);
-  }, [project?.canvas.width, project?.canvas.height, project?.crop, project, studio.activeTool]);
+  }, [project?.canvas.width, project?.canvas.height, project?.crop, project, activeTool]);
 
   useEffect(() => {
-    if (studio.activeTool !== "crop") return;
+    if (activeTool !== "crop") return;
     return subscribeActiveDraftCrop((next) => {
       if (next) {
         setDraftCrop(next);
       }
     });
-  }, [studio.activeTool]);
+  }, [activeTool]);
 
   const confirmCrop = useCallback(() => {
     if (!draftCrop) return;
@@ -318,18 +342,18 @@ export function PhotoViewport({
       rotationDeg: draftCrop.rotationDeg,
     });
     setActiveDraftCrop(null);
-    studio.setActiveTool("select");
-  }, [draftCrop, studio]);
+    selectTool("select");
+  }, [draftCrop, selectTool, studio]);
 
   const cancelCrop = useCallback(() => {
     setDraftCrop(null);
     setActiveDraftCrop(null);
-    studio.setActiveTool("select");
-  }, [studio]);
+    selectTool("select");
+  }, [selectTool]);
 
   // Enter to confirm / Escape to cancel while Crop tool is active
   useEffect(() => {
-    if (studio.activeTool !== "crop") return;
+    if (activeTool !== "crop") return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (isEditableElement(e.target)) return;
       if (e.key === "Enter") {
@@ -342,7 +366,7 @@ export function PhotoViewport({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [cancelCrop, confirmCrop, studio.activeTool]);
+  }, [cancelCrop, confirmCrop, activeTool]);
 
   // Render live composite canvas (After) + optional Before canvas for split comparison
   useEffect(() => {
@@ -361,7 +385,12 @@ export function PhotoViewport({
       canvas.width = renderW;
       canvas.height = renderH;
     }
-    const hist = renderPhotoProjectToCanvas(canvas, project, studio.loadedImages, false);
+    const hist = renderPhotoProToCanvas(canvas, project, studio.loadedImages, {
+      bypassAdjustment: false,
+      toneCurve: proState.toneCurve,
+      strokes: proState.strokes,
+      activeStroke,
+    });
     if (hist) {
       setHistogram(hist);
     }
@@ -372,9 +401,36 @@ export function PhotoViewport({
         beforeCanvas.width = renderW;
         beforeCanvas.height = renderH;
       }
-      renderPhotoProjectToCanvas(beforeCanvas, project, studio.loadedImages, true);
+      renderPhotoProToCanvas(beforeCanvas, project, studio.loadedImages, {
+        bypassAdjustment: true,
+        toneCurve: proState.toneCurve,
+        strokes: [],
+      });
     }
-  }, [project, hasLayers, studio.compareBefore, studio.loadedImages, setHistogram]);
+  }, [
+    project,
+    hasLayers,
+    studio.compareBefore,
+    studio.loadedImages,
+    setHistogram,
+    proState.toneCurve,
+    proState.strokes,
+    activeStroke,
+  ]);
+
+  // Fetch real 256-bin Rust RGB histogram when running inside Tauri desktop app
+  useEffect(() => {
+    if (studio.clientMode !== "tauri" || !project || !hasLayers) return;
+    let active = true;
+    void fetchTauriPhotoHistogram(project.id).then((dto) => {
+      if (active && dto) {
+        setHistogram(convertPhotoHistogramDto(dto));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [studio.clientMode, project?.id, project?.revision, project, hasLayers, setHistogram]);
 
   if (!project) {
     return (
@@ -397,7 +453,7 @@ export function PhotoViewport({
   const displayH = Math.max(16, Math.round(project.canvas.height * effectiveScale));
 
   const activeCropBox: CropBox | null =
-    studio.activeTool === "crop"
+    activeTool === "crop"
       ? (draftCrop ??
         createInitialCropBox(project.canvas.width, project.canvas.height, project.crop))
       : project.crop
@@ -419,6 +475,46 @@ export function PhotoViewport({
       }
     : null;
 
+  const clientToDocumentPoint = (clientX: number, clientY: number): Point2D | null => {
+    const stageEl = stageRef.current;
+    if (!stageEl) return null;
+    const rect = stageEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const ny = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+    return {
+      x: Math.round(nx * project.canvas.width),
+      y: Math.round(ny * project.canvas.height),
+    };
+  };
+
+  const sampleCanvasPixelAt = (clientX: number, clientY: number): boolean => {
+    const canvas = canvasRef.current;
+    if (!canvas) return false;
+    const rect = canvas.getBoundingClientRect();
+    if (
+      clientX < rect.left ||
+      clientX > rect.right ||
+      clientY < rect.top ||
+      clientY > rect.bottom
+    ) {
+      return false;
+    }
+    const nx = (clientX - rect.left) / Math.max(1, rect.width);
+    const ny = (clientY - rect.top) / Math.max(1, rect.height);
+    const docX = Math.round(nx * project.canvas.width);
+    const docY = Math.round(ny * project.canvas.height);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return false;
+    const px = Math.min(canvas.width - 1, Math.max(0, Math.floor(nx * canvas.width)));
+    const py = Math.min(canvas.height - 1, Math.max(0, Math.floor(ny * canvas.height)));
+    const data = ctx.getImageData(px, py, 1, 1).data;
+    photoProActions.setSampledColor(
+      createSampledColor(docX, docY, data[0], data[1], data[2], data[3]),
+    );
+    return true;
+  };
+
   const beginPanDrag = (startX: number, startY: number) => {
     const origX = panOffsetRef.current.x;
     const origY = panOffsetRef.current.y;
@@ -434,6 +530,93 @@ export function PhotoViewport({
       setIsPanning(false);
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const beginEyedropperDrag = (startX: number, startY: number) => {
+    sampleCanvasPixelAt(startX, startY);
+    const onMove = (ev: globalThis.MouseEvent) => {
+      sampleCanvasPixelAt(ev.clientX, ev.clientY);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const beginMarqueeDrag = (startClientX: number, startClientY: number) => {
+    const startPt = clientToDocumentPoint(startClientX, startClientY);
+    if (!startPt) return;
+    const currentState = getPhotoProState();
+    const shape = currentState.marqueeShape;
+    const featherPx = currentState.marqueeFeatherPx;
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      const currPt = clientToDocumentPoint(ev.clientX, ev.clientY);
+      if (!currPt) return;
+      const nextSel = computeSelectionFromDrag(
+        startPt.x,
+        startPt.y,
+        currPt.x,
+        currPt.y,
+        project.canvas.width,
+        project.canvas.height,
+        shape,
+        featherPx,
+        ev.shiftKey,
+      );
+      photoProActions.setSelection(nextSel);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const beginBrushOrMaskDrag = (
+    startClientX: number,
+    startClientY: number,
+    mode: "brush" | "mask",
+  ) => {
+    const startPt = clientToDocumentPoint(startClientX, startClientY);
+    if (!startPt) return;
+    const currentState = getPhotoProState();
+    const strokeMode = mode === "mask" ? currentState.maskMode : "brush";
+    const stroke: BrushStrokeRecord = {
+      id: `stroke_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      mode: strokeMode,
+      colorHex: currentState.foregroundHex,
+      radiusPx: currentState.brushRadiusPx,
+      opacity: currentState.brushOpacity,
+      hardness: currentState.brushHardness,
+      points: [startPt],
+      clipSelection: currentState.selection ? { ...currentState.selection } : null,
+    };
+    let latestStroke = stroke;
+    setActiveStroke(stroke);
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      const pt = clientToDocumentPoint(ev.clientX, ev.clientY);
+      if (!pt) return;
+      const last = latestStroke.points[latestStroke.points.length - 1];
+      if (last && Math.hypot(pt.x - last.x, pt.y - last.y) < 2) return;
+      latestStroke = {
+        ...latestStroke,
+        points: [...latestStroke.points, pt],
+      };
+      setActiveStroke(latestStroke);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      setActiveStroke(null);
+      photoProActions.appendBrushStroke(latestStroke);
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
@@ -526,22 +709,79 @@ export function PhotoViewport({
 
     if (e.button !== 0) return;
 
-    if (studio.activeTool === "hand" || isSpacePanning) {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("[data-viewport-control]")) return;
+
+    if (activeTool === "hand" || isSpacePanning) {
       e.preventDefault();
       beginPanDrag(e.clientX, e.clientY);
       return;
     }
 
-    if (studio.activeTool === "zoom") {
-      const target = e.target as HTMLElement | null;
-      if (target?.closest("[data-viewport-control]")) return;
+    if (activeTool === "zoom") {
       const nextZoom = stepViewportZoom(effectiveZoom, e.altKey ? "out" : "in");
       applyViewportZoom(nextZoom);
+      return;
+    }
+
+    if (!hasLayers) return;
+
+    if (activeTool === "eyedropper") {
+      e.preventDefault();
+      beginEyedropperDrag(e.clientX, e.clientY);
+      return;
+    }
+
+    if (activeTool === "marquee") {
+      e.preventDefault();
+      beginMarqueeDrag(e.clientX, e.clientY);
+      return;
+    }
+
+    if (activeTool === "brush" || activeTool === "mask") {
+      e.preventDefault();
+      beginBrushOrMaskDrag(e.clientX, e.clientY, activeTool);
+      return;
+    }
+
+    if (activeTool === "text") {
+      const docPt = clientToDocumentPoint(e.clientX, e.clientY);
+      if (docPt) {
+        const offsetX = Math.round(docPt.x - project.canvas.width / 2);
+        const offsetY = Math.round(docPt.y - project.canvas.height / 2);
+        void executeAddTextLayer(
+          studio,
+          proState.textDraft.text || "新規タイトル",
+          proState.textDraft,
+          { offsetX, offsetY },
+        );
+      }
+      return;
+    }
+
+    if (activeTool === "shape") {
+      const docPt = clientToDocumentPoint(e.clientX, e.clientY);
+      if (docPt) {
+        const offsetX = Math.round(docPt.x - project.canvas.width / 2);
+        const offsetY = Math.round(docPt.y - project.canvas.height / 2);
+        void executeAddShapeLayer(studio, "シェイプレイヤー", proState.shapeDraft, {
+          offsetX,
+          offsetY,
+        });
+      }
     }
   };
 
   const handleDoubleClick = (e: MouseEvent<HTMLDivElement>) => {
-    if (studio.activeTool === "crop") return;
+    if (
+      activeTool === "crop" ||
+      activeTool === "brush" ||
+      activeTool === "mask" ||
+      activeTool === "marquee" ||
+      activeTool === "eyedropper"
+    ) {
+      return;
+    }
     const target = e.target as HTMLElement | null;
     if (target?.closest("button, select, input, [data-viewport-control]")) return;
     resetToFit();
@@ -678,17 +918,26 @@ export function PhotoViewport({
 
   const cursorStyle = isPanning
     ? "cursor-grabbing"
-    : studio.activeTool === "hand" || isSpacePanning
+    : activeTool === "hand" || isSpacePanning
       ? "cursor-grab"
-      : studio.activeTool === "zoom"
+      : activeTool === "zoom"
         ? "cursor-zoom-in"
-        : studio.activeTool === "crop"
+        : activeTool === "crop" ||
+            activeTool === "marquee" ||
+            activeTool === "eyedropper" ||
+            activeTool === "brush" ||
+            activeTool === "mask" ||
+            activeTool === "shape"
           ? "cursor-crosshair"
-          : "cursor-default";
+          : activeTool === "text"
+            ? "cursor-text"
+            : "cursor-default";
 
   const hasExactZoomPreset = VIEWPORT_ZOOM_PRESETS.some(
     (preset) => Math.abs(preset - effectiveZoom) < 0.005,
   );
+
+  const selection = proState.selection;
 
   return (
     <div
@@ -821,6 +1070,95 @@ export function PhotoViewport({
             />
           )}
 
+          {/* Selection Marquee Marching-Ants SVG Overlay */}
+          {selection && (
+            <svg
+              data-testid="selection-marquee-overlay"
+              viewBox={`0 0 ${project.canvas.width} ${project.canvas.height}`}
+              preserveAspectRatio="none"
+              aria-label="選択範囲オーバーレイ"
+              className="pointer-events-none absolute inset-0 z-20 h-full w-full"
+            >
+              {selection.shape === "ellipse" ? (
+                <>
+                  <ellipse
+                    cx={selection.x + selection.width / 2}
+                    cy={selection.y + selection.height / 2}
+                    rx={selection.width / 2}
+                    ry={selection.height / 2}
+                    fill="rgba(75, 141, 248, 0.08)"
+                    stroke="#000000"
+                    strokeWidth={Math.max(1.5, project.canvas.width / 420)}
+                  />
+                  <ellipse
+                    cx={selection.x + selection.width / 2}
+                    cy={selection.y + selection.height / 2}
+                    rx={selection.width / 2}
+                    ry={selection.height / 2}
+                    fill="none"
+                    stroke="#ffffff"
+                    strokeWidth={Math.max(1.5, project.canvas.width / 420)}
+                    strokeDasharray={`${Math.max(6, project.canvas.width / 120)} ${Math.max(6, project.canvas.width / 120)}`}
+                  >
+                    <animate
+                      attributeName="stroke-dashoffset"
+                      from="0"
+                      to={String(Math.max(12, project.canvas.width / 60))}
+                      dur="0.65s"
+                      repeatCount="indefinite"
+                    />
+                  </ellipse>
+                </>
+              ) : (
+                <>
+                  <rect
+                    x={selection.x}
+                    y={selection.y}
+                    width={selection.width}
+                    height={selection.height}
+                    fill="rgba(75, 141, 248, 0.08)"
+                    stroke="#000000"
+                    strokeWidth={Math.max(1.5, project.canvas.width / 420)}
+                  />
+                  <rect
+                    x={selection.x}
+                    y={selection.y}
+                    width={selection.width}
+                    height={selection.height}
+                    fill="none"
+                    stroke="#ffffff"
+                    strokeWidth={Math.max(1.5, project.canvas.width / 420)}
+                    strokeDasharray={`${Math.max(6, project.canvas.width / 120)} ${Math.max(6, project.canvas.width / 120)}`}
+                  >
+                    <animate
+                      attributeName="stroke-dashoffset"
+                      from="0"
+                      to={String(Math.max(12, project.canvas.width / 60))}
+                      dur="0.65s"
+                      repeatCount="indefinite"
+                    />
+                  </rect>
+                </>
+              )}
+            </svg>
+          )}
+
+          {/* Eyedropper Sampled Marker */}
+          {activeTool === "eyedropper" && proState.sampledColor && (
+            <div
+              className="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-1/2"
+              style={{
+                left: `${(proState.sampledColor.x / Math.max(1, project.canvas.width)) * 100}%`,
+                top: `${(proState.sampledColor.y / Math.max(1, project.canvas.height)) * 100}%`,
+              }}
+            >
+              <div
+                className="h-5 w-5 rounded-full border-2 border-white shadow"
+                style={{ backgroundColor: proState.sampledColor.hex }}
+              />
+            </div>
+          )}
+
           {/* Before / After Interactive Split View */}
           {studio.compareBefore && (
             <div className="absolute inset-0 z-10 overflow-hidden">
@@ -884,7 +1222,7 @@ export function PhotoViewport({
           {cropOverlayStyle && activeCropBox && (
             <div
               className={`absolute inset-0 z-20 ${
-                studio.activeTool === "crop" ? "pointer-events-auto" : "pointer-events-none"
+                activeTool === "crop" ? "pointer-events-auto" : "pointer-events-none"
               }`}
             >
               <div
@@ -897,7 +1235,7 @@ export function PhotoViewport({
                   boxShadow: "0 0 0 9999px rgba(20, 21, 24, 0.56)",
                 }}
               >
-                {studio.activeTool === "crop" && (
+                {activeTool === "crop" && (
                   <button
                     type="button"
                     aria-label="クロップ範囲をドラッグ移動"
@@ -911,7 +1249,7 @@ export function PhotoViewport({
                 <div className="pointer-events-none absolute inset-x-0 top-1/3 h-[1px] bg-white/35" />
                 <div className="pointer-events-none absolute inset-x-0 top-2/3 h-[1px] bg-white/35" />
 
-                {studio.activeTool === "crop" ? (
+                {activeTool === "crop" ? (
                   <>
                     {/* 4 Corner + 4 Edge Draggable Handles */}
                     {CROP_HANDLES.map((handle) => (
