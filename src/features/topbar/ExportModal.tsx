@@ -5,6 +5,8 @@ import {
   Film,
   Image as ImageIcon,
   Layers,
+  ListVideo,
+  Plus,
   RefreshCw,
   SlidersHorizontal,
   Sparkles,
@@ -43,6 +45,22 @@ import {
   type SnsDeliveryPresetId,
   type VideoExportFormat,
 } from "./exportEstimator";
+import { RenderQueuePanel } from "./RenderQueuePanel";
+import {
+  computeQueueTotals,
+  createCustomRenderJob,
+  inferAspectPresetFromDimensions,
+  isPhotoRenderFormat,
+  loudnessTargetToLufs,
+  type RenderJobExecutor,
+  type RenderQueueJob,
+  renderQueueActions,
+  runRenderQueueSequential,
+  stripRenderFileExtension,
+  useRenderQueueJobs,
+} from "./renderQueueEngine";
+
+export type ExportModalTab = "photo" | "video" | "queue";
 
 export interface ExportProgressState {
   status: "idle" | "running" | "completed" | "cancelled" | "error";
@@ -55,7 +73,7 @@ export interface ExportProgressState {
 export interface ExportModalProps {
   studio: StudioStateController;
   initialPhotoFormat?: PhotoExportFormatOption;
-  initialTarget?: "photo" | "video";
+  initialTarget?: ExportModalTab;
   initialSnsPresetId?: SnsDeliveryPresetId | null;
   initialQualityPreset?: ExportQualityPresetId;
   initialVideoFormat?: VideoExportFormat;
@@ -66,6 +84,7 @@ export interface ExportModalProps {
   exportDiagnostic?: PhotoErrorDiagnostic | null;
   onCancelExport?: () => void;
   onOpenProjectSettings?: () => void;
+  renderQueueExecutor?: RenderJobExecutor;
 }
 
 interface ResolutionOption {
@@ -106,6 +125,60 @@ export async function executePhotoExportAction(
   }
   const exported = await studio.exportPhotoImage(format, safeName);
   return Boolean(exported);
+}
+
+/**
+ * Executes a single Render Queue job against the live StudioStateController export handlers.
+ */
+export async function executeRenderQueueJobWithStudio(
+  studio: Pick<
+    StudioStateController,
+    "exportPhotoImage" | "exportPhotoPsd" | "exportTimelineVideo" | "lastError" | "timeline"
+  >,
+  job: RenderQueueJob,
+  context?: {
+    readonly signal?: AbortSignal;
+    readonly reportProgress?: (progressPct: number) => void;
+  },
+): Promise<void> {
+  if (context?.signal?.aborted) {
+    const abortErr = new Error("Aborted");
+    abortErr.name = "AbortError";
+    throw abortErr;
+  }
+
+  const baseName = stripRenderFileExtension(job.outputPath);
+  context?.reportProgress?.(35);
+
+  if (isPhotoRenderFormat(job.format)) {
+    const succeeded = await executePhotoExportAction(studio, job.format, baseName);
+    if (!succeeded) {
+      const diagnostic = getPhotoProState().exportDiagnostic;
+      throw new Error(
+        diagnostic?.reason ?? studio.lastError ?? `${job.label} の静止画書き出しに失敗しました`,
+      );
+    }
+    context?.reportProgress?.(90);
+    return;
+  }
+
+  const mixPreset: AudioMixPresetDto =
+    job.format === "audio_aac" ? (job.mixPreset ?? "voice_only") : (job.mixPreset ?? "full_mix");
+  const presetId =
+    job.aspectPresetId ?? inferAspectPresetFromDimensions(job.width || 1920, job.height || 1080);
+  const fps = job.fps > 0 ? job.fps : (studio.timeline?.fps ?? 30);
+
+  const result = await studio.exportTimelineVideo({
+    outputName: baseName,
+    presetId,
+    fps,
+    mixPreset,
+    includeSubtitles: job.format === "audio_aac" ? false : (job.includeSubtitles ?? true),
+  });
+  if (!result) {
+    throw new Error(studio.lastError ?? `${job.label} の動画書き出しに失敗しました`);
+  }
+  context?.reportProgress?.(90);
 }
 
 function formatMbps(kbps: number): string {
@@ -151,8 +224,10 @@ export function ExportModal({
   exportDiagnostic,
   onCancelExport,
   onOpenProjectSettings,
+  renderQueueExecutor,
 }: ExportModalProps) {
   const proState = usePhotoProState();
+  const queueJobs = useRenderQueueJobs();
   const initialSnsSpec = initialSnsPresetId ? getSnsDeliveryPreset(initialSnsPresetId) : null;
   const hasInitialIo =
     ioRangeMs != null &&
@@ -160,7 +235,7 @@ export function ExportModal({
     ioRangeMs.outPointMs != null &&
     ioRangeMs.outPointMs > ioRangeMs.inPointMs;
 
-  const [target, setTarget] = useState<"photo" | "video">(
+  const [target, setTarget] = useState<ExportModalTab>(
     initialTarget ?? (studio.workspace === "timeline" ? "video" : "photo"),
   );
   const [photoFormat, setPhotoFormat] = useState<PhotoExportFormatOption>(initialPhotoFormat);
@@ -214,7 +289,10 @@ export function ExportModal({
   const [localExportDiagnostic, setLocalExportDiagnostic] = useState<PhotoErrorDiagnostic | null>(
     null,
   );
+  const [queueRunning, setQueueRunning] = useState(false);
+  const [stagedNotice, setStagedNotice] = useState<string | null>(null);
   const cancelRequestedRef = useRef(false);
+  const queueAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (!studio.exportModalOpen) return;
@@ -227,6 +305,7 @@ export function ExportModal({
     setFileName(studio.project?.name ?? "shitateya_export");
     setLocalProgress(null);
     setLocalExportDiagnostic(null);
+    setStagedNotice(null);
     cancelRequestedRef.current = false;
     if (ioRangeMs?.inPointMs != null) {
       setInPointSec(Math.max(0, ioRangeMs.inPointMs / 1000));
@@ -309,6 +388,8 @@ export function ExportModal({
     videoFps,
   ]);
 
+  const queueTotals = useMemo(() => computeQueueTotals(queueJobs), [queueJobs]);
+
   if (!studio.exportModalOpen || !studio.project) {
     return null;
   }
@@ -318,7 +399,98 @@ export function ExportModal({
     exportDiagnostic !== undefined
       ? exportDiagnostic
       : (localExportDiagnostic ?? (target === "photo" ? proState.exportDiagnostic : null));
-  const isExportRunning = busy || displayedProgress?.status === "running";
+  const isExportRunning = busy || queueRunning || displayedProgress?.status === "running";
+
+  const handleAddCurrentSettingsToQueue = () => {
+    if (!studio.project) return;
+    const safeBase = fileName.trim() || studio.project.name || "shitateya_export";
+    if (target === "photo") {
+      const staged = createCustomRenderJob({
+        projectId: studio.project.id,
+        label: `静止画 ${photoFormat.toUpperCase()} (${outputPhotoWidth}×${outputPhotoHeight})`,
+        format: photoFormat,
+        outputName: safeBase,
+        width: outputPhotoWidth,
+        height: outputPhotoHeight,
+        fps: 0,
+        qualityPreset,
+        loudnessLufs: null,
+        durationMs: 0,
+        estimatedBytes: estimate.estimatedBytes,
+        imageQuality: photoQuality,
+        layerCount: studio.project.layers.length,
+      });
+      renderQueueActions.enqueue(staged);
+      setStagedNotice(`「${staged.outputPath}」をレンダーキューへ追加しました`);
+      return;
+    }
+
+    const outputNameWithMix =
+      mixPreset === "music_only"
+        ? `${safeBase}_music_only`
+        : mixPreset === "voice_only"
+          ? `${safeBase}_voice_only`
+          : safeBase;
+    const staged = createCustomRenderJob({
+      projectId: studio.project.id,
+      label: activeSnsPresetId
+        ? `${getSnsDeliveryPreset(activeSnsPresetId).shortLabel} (${videoFps}fps)`
+        : `${selectedResolution.label.split(" ")[0]} ${videoFormat === "webm_vp9" ? "WebM" : "MP4"} (${videoFps}fps)`,
+      format: videoFormat,
+      outputName: outputNameWithMix,
+      width: selectedResolution.width,
+      height: selectedResolution.height,
+      fps: videoFps,
+      qualityPreset,
+      loudnessLufs: loudnessTargetToLufs(loudnessTarget),
+      durationMs: Math.round(estimate.effectiveDurationSec * 1000),
+      estimatedBytes: estimate.estimatedBytes,
+      aspectPresetId: selectedResolution.aspectPresetId,
+      mixPreset,
+      includeSubtitles,
+      customBitrateKbps,
+    });
+    renderQueueActions.enqueue(staged);
+    setStagedNotice(`「${staged.outputPath}」をレンダーキューへ追加しました`);
+  };
+
+  const handleRunRenderQueue = async (overrideJobs?: readonly RenderQueueJob[]) => {
+    if (queueRunning) return;
+    const sourceJobs = overrideJobs ?? queueJobs;
+    if (!sourceJobs.some((job) => job.status === "queued")) return;
+
+    const controller = new AbortController();
+    queueAbortRef.current = controller;
+    setQueueRunning(true);
+    try {
+      const executor: RenderJobExecutor =
+        renderQueueExecutor ??
+        (async (job, ctx) => {
+          await executeRenderQueueJobWithStudio(studio, job, ctx);
+        });
+      await runRenderQueueSequential(
+        sourceJobs,
+        executor,
+        (_updatedJob, allJobs) => {
+          renderQueueActions.setJobs(allJobs);
+        },
+        controller.signal,
+      );
+    } finally {
+      queueAbortRef.current = null;
+      setQueueRunning(false);
+    }
+  };
+
+  const handleCancelRenderQueue = () => {
+    queueAbortRef.current?.abort();
+  };
+
+  const handleRetryFailedInQueue = () => {
+    if (queueRunning) return;
+    const requeued = renderQueueActions.retryFailed();
+    void handleRunRenderQueue(requeued);
+  };
 
   const handleApplySnsPreset = (presetId: SnsDeliveryPresetId) => {
     const spec = getSnsDeliveryPreset(presetId);
@@ -446,7 +618,7 @@ export function ExportModal({
     >
       <div
         data-testid="export-modal-dialog"
-        className="flex max-h-[85vh] w-full max-w-[540px] flex-col overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] shadow-2xl"
+        className="flex max-h-[85vh] w-full max-w-[560px] flex-col overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] shadow-2xl"
       >
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-default)] px-3.5 py-2.5">
@@ -482,9 +654,11 @@ export function ExportModal({
           className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3.5"
         >
           {/* Output target switch */}
-          <div className="grid grid-cols-2 gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5">
+          <div className="grid grid-cols-3 gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5">
             <button
               type="button"
+              data-export-tab="photo"
+              aria-pressed={target === "photo"}
               onClick={() => setTarget("photo")}
               className={`flex items-center justify-center gap-1.5 rounded-[2px] py-1.5 text-[11px] font-medium ${
                 target === "photo"
@@ -492,11 +666,13 @@ export function ExportModal({
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
               }`}
             >
-              <ImageIcon className="h-3.5 w-3.5" />
-              静止画 (Photo)
+              <ImageIcon className="h-3.5 w-3.5 shrink-0" />
+              <span>静止画 (Photo)</span>
             </button>
             <button
               type="button"
+              data-export-tab="video"
+              aria-pressed={target === "video"}
               onClick={() => setTarget("video")}
               className={`flex items-center justify-center gap-1.5 rounded-[2px] py-1.5 text-[11px] font-medium ${
                 target === "video"
@@ -504,22 +680,52 @@ export function ExportModal({
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
               }`}
             >
-              <Film className="h-3.5 w-3.5" />
-              動画 MP4 / WebM (Timeline)
+              <Film className="h-3.5 w-3.5 shrink-0" />
+              <span>動画 MP4 / WebM</span>
+            </button>
+            <button
+              type="button"
+              data-export-tab="queue"
+              data-testid="export-tab-queue"
+              aria-pressed={target === "queue"}
+              onClick={() => setTarget("queue")}
+              className={`flex items-center justify-center gap-1.5 rounded-[2px] py-1.5 text-[11px] font-medium ${
+                target === "queue"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <ListVideo className="h-3.5 w-3.5 shrink-0" />
+              <span className="tabular-nums">レンダーキュー ({queueJobs.length})</span>
             </button>
           </div>
 
-          <label className="block space-y-1">
-            <span className="text-[11px] text-[var(--text-secondary)]">出力ファイル名</span>
-            <input
-              type="text"
-              value={fileName}
-              onChange={(e) => setFileName(e.target.value)}
-              className="w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
-            />
-          </label>
+          {target !== "queue" && (
+            <label className="block space-y-1">
+              <span className="text-[11px] text-[var(--text-secondary)]">出力ファイル名</span>
+              <input
+                type="text"
+                value={fileName}
+                onChange={(e) => setFileName(e.target.value)}
+                className="w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+              />
+            </label>
+          )}
 
-          {target === "photo" ? (
+          {target === "queue" ? (
+            <RenderQueuePanel
+              jobs={queueJobs}
+              projectId={studio.project.id}
+              baseFileName={fileName.trim() || studio.project.name || "shitateya_export"}
+              durationMs={timelineTotalMs > 0 ? timelineTotalMs : 30_000}
+              layerCount={studio.project.layers.length}
+              isRunning={queueRunning}
+              onChangeJobs={(nextJobs) => renderQueueActions.setJobs(nextJobs)}
+              onStartBatch={() => void handleRunRenderQueue()}
+              onCancelBatch={handleCancelRenderQueue}
+              onRetryFailed={handleRetryFailedInQueue}
+            />
+          ) : target === "photo" ? (
             <div className="space-y-2.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2.5">
               <div className="flex items-center justify-between text-[11px]">
                 <span className="text-[var(--text-secondary)]">書き出し寸法</span>
@@ -1033,6 +1239,22 @@ export function ExportModal({
             </div>
           )}
 
+          {stagedNotice && target !== "queue" && (
+            <div
+              data-testid="export-staged-notice"
+              className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--status-ok)]/50 bg-[var(--status-ok)]/10 px-2.5 py-1.5 text-[11px] text-[var(--status-ok)]"
+            >
+              <span className="truncate">{stagedNotice}</span>
+              <button
+                type="button"
+                onClick={() => setTarget("queue")}
+                className="shrink-0 rounded-[2px] border border-[var(--status-ok)]/50 px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--status-ok)]/20"
+              >
+                キューを開く
+              </button>
+            </div>
+          )}
+
           {studio.lastExportSummary && (
             <div className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)] tabular-nums">
               前回出力: {studio.lastExportSummary}
@@ -1045,65 +1267,150 @@ export function ExportModal({
           data-testid="export-estimate-summary"
           className="shrink-0 space-y-1.5 border-t border-[var(--border-default)] bg-[var(--bg-panel)] px-3.5 py-2"
         >
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="text-[11px] font-medium text-[var(--text-secondary)]">
-              推定ファイル容量
-            </span>
-            <div className="flex items-baseline gap-2 tabular-nums">
-              <span
-                data-testid="export-estimated-size"
-                className="text-[13px] font-semibold text-[var(--text-primary)]"
-              >
-                {estimate.formattedSize}
-              </span>
-              {estimate.isVideo && (
-                <span className="text-[10px] text-[var(--text-muted)]">
-                  合計 {formatMbps(estimate.totalBitrateKbps)} ·{" "}
-                  {estimate.effectiveDurationSec.toFixed(1)}秒
+          {target === "queue" ? (
+            <>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                  レンダーキュー合計見積もり
                 </span>
-              )}
-            </div>
-          </div>
+                <div className="flex items-baseline gap-2 tabular-nums">
+                  <span
+                    data-testid="export-estimated-size"
+                    className="text-[13px] font-semibold text-[var(--text-primary)]"
+                  >
+                    {queueTotals.formattedTotalSize}
+                  </span>
+                  <span className="text-[10px] text-[var(--text-muted)]">
+                    計 {queueTotals.totalJobs} 件 · 全体進捗 {queueTotals.overallProgressPct}%
+                  </span>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] tabular-nums">
+                <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-secondary)]">
+                  待機中 {queueTotals.queuedCount}
+                </span>
+                <span className="rounded-[2px] border border-[var(--status-ok)]/40 bg-[var(--status-ok)]/10 px-1.5 py-0.5 text-[var(--status-ok)]">
+                  完了 {queueTotals.completedCount}
+                </span>
+                {queueTotals.failedCount > 0 && (
+                  <span className="rounded-[2px] border border-[var(--status-danger)]/50 bg-[var(--status-danger)]/10 px-1.5 py-0.5 text-[var(--status-danger)]">
+                    失敗 {queueTotals.failedCount}
+                  </span>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                  推定ファイル容量
+                </span>
+                <div className="flex items-baseline gap-2 tabular-nums">
+                  <span
+                    data-testid="export-estimated-size"
+                    className="text-[13px] font-semibold text-[var(--text-primary)]"
+                  >
+                    {estimate.formattedSize}
+                  </span>
+                  {estimate.isVideo && (
+                    <span className="text-[10px] text-[var(--text-muted)]">
+                      合計 {formatMbps(estimate.totalBitrateKbps)} ·{" "}
+                      {estimate.effectiveDurationSec.toFixed(1)}秒
+                    </span>
+                  )}
+                </div>
+              </div>
 
-          <div className="flex flex-wrap gap-1">
-            {(target === "video"
-              ? estimate.platformChecks
-              : estimate.platformChecks.filter((c) => c.platformId === "x_post")
-            ).map((check) => (
-              <span
-                key={check.platformId}
-                data-compliance-platform={check.platformId}
-                data-compliance-status={check.status}
-                title={check.reason}
-                className={`inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] ${complianceBadgeStyle(check.status)}`}
-              >
-                <ComplianceIcon status={check.status} />
-                <span>{check.label}</span>
-              </span>
-            ))}
-          </div>
+              <div className="flex flex-wrap gap-1">
+                {(target === "video"
+                  ? estimate.platformChecks
+                  : estimate.platformChecks.filter((c) => c.platformId === "x_post")
+                ).map((check) => (
+                  <span
+                    key={check.platformId}
+                    data-compliance-platform={check.platformId}
+                    data-compliance-status={check.status}
+                    title={check.reason}
+                    className={`inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] ${complianceBadgeStyle(check.status)}`}
+                  >
+                    <ComplianceIcon status={check.status} />
+                    <span>{check.label}</span>
+                  </span>
+                ))}
+              </div>
+            </>
+          )}
         </div>
 
         {/* Footer */}
         <div
           data-testid="export-modal-footer"
-          className="flex shrink-0 items-center justify-end gap-2 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 py-2"
+          className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 py-2"
         >
-          <button
-            type="button"
-            onClick={() => studio.setExportModalOpen(false)}
-            className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            キャンセル
-          </button>
-          <button
-            type="button"
-            disabled={isExportRunning}
-            onClick={() => void handleRunExport()}
-            className="rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[#111318] hover:brightness-110 disabled:opacity-50"
-          >
-            {primaryActionLabel}
-          </button>
+          {target === "queue" ? (
+            <>
+              <span className="text-[10px] tabular-nums text-[var(--text-muted)]">
+                計 {queueTotals.totalJobs} 件 · 待機 {queueTotals.queuedCount} 件
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => studio.setExportModalOpen(false)}
+                  className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  閉じる
+                </button>
+                {queueRunning ? (
+                  <button
+                    type="button"
+                    onClick={handleCancelRenderQueue}
+                    className="rounded-[3px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 px-3 py-1 text-[11px] font-medium text-[var(--status-danger)] hover:bg-[var(--status-danger)]/25"
+                  >
+                    中止
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={queueTotals.queuedCount === 0}
+                    onClick={() => void handleRunRenderQueue()}
+                    className="rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[#111318] hover:brightness-110 disabled:opacity-50"
+                  >
+                    すべて書き出し開始
+                  </button>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                data-testid="export-add-to-queue-btn"
+                disabled={isExportRunning}
+                onClick={handleAddCurrentSettingsToQueue}
+                className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)]/70 hover:bg-[var(--bg-hover)] disabled:opacity-50"
+              >
+                <Plus className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
+                <span>キューへ追加</span>
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => studio.setExportModalOpen(false)}
+                  className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="button"
+                  disabled={isExportRunning}
+                  onClick={() => void handleRunExport()}
+                  className="rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[#111318] hover:brightness-110 disabled:opacity-50"
+                >
+                  {primaryActionLabel}
+                </button>
+              </div>
+            </>
+          )}
         </div>
       </div>
     </div>
