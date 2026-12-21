@@ -26,6 +26,7 @@ import {
   type AudioAutomationPoint,
   type AutoDuckingCurveOptions,
   extractSpeechRangesFromTimeline,
+  resolveAutomationDurationMs,
 } from "./features/audio/audioAutomationEngine";
 import {
   createDefaultFairlightChain,
@@ -531,7 +532,7 @@ export function resolveAudioStudioTargets(
   selectedClipId: string | null,
 ): AudioTargetOption[] {
   const targets: AudioTargetOption[] = [];
-  const totalDurationMs = Math.max(1_000, timeline?.totalDurationMs ?? 30_000);
+  const totalDurationMs = resolveAutomationDurationMs(timeline?.totalDurationMs);
 
   if (timeline && selectedTrackId && selectedClipId) {
     const selTrack = timeline.tracks.find((track) => track.id === selectedTrackId);
@@ -540,7 +541,10 @@ export function resolveAudioStudioTargets(
       targets.push({
         id: `clip:${selClip.id}`,
         label: `クリップ: ${selClip.name} (${selTrack.name})`,
-        durationMs: Math.max(1_000, selClip.durationMs),
+        durationMs:
+          selClip.durationMs > 0
+            ? Math.max(1_000, Math.round(selClip.durationMs))
+            : totalDurationMs,
         trackId: selTrack.id,
         clipId: selClip.id,
       });
@@ -561,7 +565,7 @@ export function resolveAudioStudioTargets(
         targets.push({
           id: `track:${track.id}`,
           label: `トラック: ${track.name}`,
-          durationMs: Math.max(1_000, trackEndMs || totalDurationMs),
+          durationMs: resolveAutomationDurationMs(trackEndMs > 0 ? trackEndMs : totalDurationMs),
           trackId: track.id,
         });
       }

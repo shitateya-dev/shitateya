@@ -17,6 +17,7 @@ export const DEFAULT_DUCK_DEPTH_DB = -14;
 export const DEFAULT_DUCK_ATTACK_MS = 200;
 export const DEFAULT_DUCK_RELEASE_MS = 400;
 export const DEFAULT_DUCK_HOLD_MS = 180;
+export const DEFAULT_AUDIO_AUTOMATION_DURATION_MS = 30_000;
 
 export interface AudioAutomationPoint {
   id: string;
@@ -120,6 +121,26 @@ export function clampAutomationTimeMs(timeMs: number, maxDurationMs?: number): n
       : Number.POSITIVE_INFINITY;
   const clamped = clampFinite(timeMs, 0, safeMax, 0);
   return Math.round(clamped);
+}
+
+/**
+ * Resolves the effective timeline duration (ms) for volume automation and auto-ducking.
+ * When the timeline is empty (`0ms`) or invalid, falls back to `DEFAULT_AUDIO_AUTOMATION_DURATION_MS`
+ * (30s) rather than clamping `0ms` to `1_000ms` so sample speech ranges and attack/hold/release
+ * envelopes always render and recover cleanly.
+ */
+export function resolveAutomationDurationMs(
+  totalDurationMs: number | null | undefined,
+  minDurationMs = 1_000,
+): number {
+  if (
+    typeof totalDurationMs === "number" &&
+    Number.isFinite(totalDurationMs) &&
+    totalDurationMs > 0
+  ) {
+    return Math.max(minDurationMs, Math.round(totalDurationMs));
+  }
+  return DEFAULT_AUDIO_AUTOMATION_DURATION_MS;
 }
 
 export function normalizeAutoDuckingOptions(
@@ -349,7 +370,7 @@ export function mergeCloseSpeechRanges(
   totalDurationMs: number,
   mergeGapMs: number,
 ): AudioSpeechRange[] {
-  const safeTotal = Math.max(100, Math.round(totalDurationMs));
+  const safeTotal = resolveAutomationDurationMs(totalDurationMs, 100);
   const safeGap = Math.max(0, Math.round(mergeGapMs));
   const cleaned = speechRanges
     .filter((range) => range && Number.isFinite(range.startMs) && Number.isFinite(range.endMs))
@@ -390,7 +411,7 @@ export function generateAutoDuckingCurve(
   totalDurationMs: number,
   options?: AutoDuckingCurveOptions,
 ): AudioAutomationPoint[] {
-  const safeTotal = Math.max(100, Math.round(totalDurationMs));
+  const safeTotal = resolveAutomationDurationMs(totalDurationMs, 100);
   const resolved = normalizeAutoDuckingOptions(options);
   const { baseDb, duckDepthDb, attackMs, releaseMs, holdMs } = resolved;
   const duckedDb = clampAutomationGainDb(baseDb + duckDepthDb, baseDb);
@@ -458,7 +479,7 @@ export function generateAutoDuckingCurve(
  * when a project does not yet contain voice clips on the timeline.
  */
 export function buildFallbackSpeechSampleRanges(totalDurationMs: number): AudioSpeechRange[] {
-  const safeTotal = Math.max(1_000, Math.round(totalDurationMs));
+  const safeTotal = resolveAutomationDurationMs(totalDurationMs);
   const firstStart = Math.round(safeTotal * 0.1);
   const firstEnd = Math.round(safeTotal * 0.34);
   const secondStart = Math.round(safeTotal * 0.56);
@@ -477,7 +498,7 @@ export function buildAudioAutomationPreset(
   totalDurationMs: number,
   speechRanges?: readonly AudioSpeechRange[],
 ): AudioAutomationPoint[] {
-  const safeTotal = Math.max(1_000, Math.round(totalDurationMs));
+  const safeTotal = resolveAutomationDurationMs(totalDurationMs);
 
   switch (presetId) {
     case "fade_in_out": {
@@ -592,9 +613,9 @@ export function extractSpeechRangesFromTimeline(
  */
 export function automationLaneToPoints(
   lane: AutomationLane | null | undefined,
-  totalDurationMs = 10_000,
+  totalDurationMs = DEFAULT_AUDIO_AUTOMATION_DURATION_MS,
 ): AudioAutomationPoint[] {
-  const safeTotal = Math.max(1_000, Math.round(totalDurationMs));
+  const safeTotal = resolveAutomationDurationMs(totalDurationMs);
   if (!lane || !Array.isArray(lane.points) || lane.points.length === 0) {
     return [
       { id: "flat-start", timeMs: 0, gainDb: 0 },
@@ -628,9 +649,9 @@ export function pointsToAutomationLane(
 }
 
 export function createDefaultAudioAutomationTrackState(
-  totalDurationMs = 10_000,
+  totalDurationMs = DEFAULT_AUDIO_AUTOMATION_DURATION_MS,
 ): AudioAutomationTrackState {
-  const safeTotal = Math.max(1_000, Math.round(totalDurationMs));
+  const safeTotal = resolveAutomationDurationMs(totalDurationMs);
   return {
     enabled: false,
     points: [

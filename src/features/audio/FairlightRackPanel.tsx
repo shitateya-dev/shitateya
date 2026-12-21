@@ -42,7 +42,9 @@ import {
   type AudioSpeechRange,
   type AutoDuckingCurveOptions,
   automationLaneToPoints,
+  DEFAULT_AUDIO_AUTOMATION_DURATION_MS,
   pointsToAutomationLane,
+  resolveAutomationDurationMs,
 } from "./audioAutomationEngine";
 import {
   clampFinite,
@@ -423,7 +425,7 @@ export function FairlightRackPanel({
   sampleRateLabel,
   mixPresetLabel,
   inputLevelDb,
-  durationMs = 10_000,
+  durationMs = DEFAULT_AUDIO_AUTOMATION_DURATION_MS,
   initialSection = "all",
   section: controlledSection,
   onSectionChange,
@@ -1103,11 +1105,13 @@ export function FairlightRackPanel({
         }
       : telemetry;
 
+  const effectiveDurationMs = resolveAutomationDurationMs(durationMs);
+
   const effectiveVolumeAutomationPoints = useMemo(
     () =>
       controlledVolumeAutomationPoints ??
-      automationLaneToPoints(chain.volumeAutomation, durationMs),
-    [chain.volumeAutomation, controlledVolumeAutomationPoints, durationMs],
+      automationLaneToPoints(chain.volumeAutomation, effectiveDurationMs),
+    [chain.volumeAutomation, controlledVolumeAutomationPoints, effectiveDurationMs],
   );
 
   const handleVolumeAutomationEnvelopeChange = (
@@ -3264,7 +3268,7 @@ export function FairlightRackPanel({
 
                 {/* Interactive Volume Automation Envelope & Auto-Ducking Curve Editor */}
                 <AudioAutomationEnvelopePanel
-                  durationMs={durationMs}
+                  durationMs={effectiveDurationMs}
                   volumeEnabled={chain.volumeAutomation.enabled}
                   volumePoints={effectiveVolumeAutomationPoints}
                   onVolumeChange={handleVolumeAutomationEnvelopeChange}
