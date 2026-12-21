@@ -20,6 +20,7 @@ import {
   normalizeAutoDuckingOptions,
   normalizeAutomationPoints,
   removeAutomationPoint,
+  resolveAutomationDurationMs,
   upsertAutomationPoint,
 } from "./audioAutomationEngine";
 import { type AutomationLane, clampFinite } from "./audioDspTypes";
@@ -52,7 +53,7 @@ const PAN_SVG_MIN = -1;
 const PAN_SVG_MAX = 1;
 
 export function automationTimeToSvgX(timeMs: number, durationMs: number): number {
-  const safeDuration = Math.max(1, durationMs);
+  const safeDuration = resolveAutomationDurationMs(durationMs, 1);
   const innerW = ENVELOPE_SVG_WIDTH - ENVELOPE_PAD_LEFT - ENVELOPE_PAD_RIGHT;
   return ENVELOPE_PAD_LEFT + clampFinite(timeMs / safeDuration, 0, 1, 0) * innerW;
 }
@@ -70,7 +71,7 @@ export function computeAutomationPointFromPointer(
   rect: Pick<DOMRect, "left" | "top" | "width" | "height">,
   durationMs: number,
 ): { timeMs: number; gainDb: number } {
-  const safeDuration = Math.max(1, Math.round(durationMs));
+  const safeDuration = resolveAutomationDurationMs(durationMs, 1);
   const svgX = ((clientX - rect.left) / Math.max(1, rect.width)) * ENVELOPE_SVG_WIDTH;
   const svgY = ((clientY - rect.top) / Math.max(1, rect.height)) * ENVELOPE_SVG_HEIGHT;
 
@@ -94,7 +95,7 @@ function buildVolumeEnvelopeSvgPaths(
   points: readonly AudioAutomationPoint[],
   durationMs: number,
 ): { strokePath: string; fillPath: string } {
-  const safeDuration = Math.max(1, durationMs);
+  const safeDuration = resolveAutomationDurationMs(durationMs, 1);
   const normalized =
     points.length > 0
       ? normalizeAutomationPoints(points, safeDuration)
@@ -134,7 +135,7 @@ function buildVolumeEnvelopeSvgPaths(
 }
 
 function buildPanPresetPoints(shape: "flat" | "sweep", durationMs: number) {
-  const total = Math.max(1_000, Math.round(durationMs));
+  const total = resolveAutomationDurationMs(durationMs);
   if (shape === "sweep") {
     return [
       { timeMs: 0, value: -0.75 },
@@ -161,7 +162,7 @@ export function AudioAutomationEnvelopePanel({
   disabled = false,
   className = "",
 }: AudioAutomationEnvelopePanelProps) {
-  const safeDurationMs = Math.max(1_000, Math.round(durationMs));
+  const safeDurationMs = resolveAutomationDurationMs(durationMs);
   const [laneMode, setLaneMode] = useState<EnvelopeLaneMode>("volume");
   const [selectedPointId, setSelectedPointId] = useState<string | null>(null);
   const [internalDuckingOptions, setInternalDuckingOptions] = useState<
@@ -454,7 +455,7 @@ export function AudioAutomationEnvelopePanel({
             } disabled:opacity-40`}
           >
             <Power className="h-2.5 w-2.5" />
-            <span>{activeLaneEnabled ? "有効" : "OFF"}</span>
+            <span>{activeLaneEnabled ? "有効" : "無効"}</span>
           </button>
         </div>
       </div>
