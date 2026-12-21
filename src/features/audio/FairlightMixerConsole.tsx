@@ -1,4 +1,12 @@
-import { ArrowRightLeft, Power, RotateCcw, SlidersVertical, Volume2, VolumeX } from "lucide-react";
+import {
+  ArrowRightLeft,
+  Plus,
+  Power,
+  RotateCcw,
+  SlidersVertical,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -54,6 +62,8 @@ export interface FairlightMixerConsoleProps {
   /** Currently selected strip id (track or bus) */
   selectedStripId?: string | null;
   onSelectStrip?: (stripId: string) => void;
+  /** Callback to add a real audio track to the active timeline when none exist yet */
+  onAddAudioTrack?: (kind?: "audio_bgm" | "audio_ambient" | "audio_sfx") => void;
   compact?: boolean;
 }
 
@@ -495,6 +505,12 @@ interface TrackStripCardProps {
   onDelaySendChange: (value: number) => void;
 }
 
+function formatTrackSubLabel(name: string, shortLabel: string): string {
+  const escaped = shortLabel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const stripped = name.replace(new RegExp(`^${escaped}\\s*`), "").trim();
+  return stripped || name;
+}
+
 function TrackStripCard({
   track,
   evaluated,
@@ -540,7 +556,7 @@ function TrackStripCard({
           {track.shortLabel}
         </span>
         <span className="truncate text-[9px] text-[var(--text-secondary)]" title={track.name}>
-          {track.name.replace(new RegExp(`^${track.shortLabel}\\s*`), "")}
+          {formatTrackSubLabel(track.name, track.shortLabel)}
         </span>
       </button>
 
@@ -711,6 +727,7 @@ interface BusStripCardProps {
   onToggleMute: () => void;
   onToggleSolo: () => void;
   onToggleDspBypass: () => void;
+  duckingTargetHint?: { enabled: boolean; maxReductionDb: number } | null;
 }
 
 function BusStripCard({
@@ -726,6 +743,7 @@ function BusStripCard({
   onToggleMute,
   onToggleSolo,
   onToggleDspBypass,
+  duckingTargetHint = null,
 }: BusStripCardProps) {
   const faderHeightClass = compact ? "h-[136px]" : "h-[180px]";
 
@@ -783,14 +801,21 @@ function BusStripCard({
           <span>{bus.dspBypassed ? "BUS BYP" : "BUS DSP"}</span>
         </button>
 
-        {!isMaster && evaluated.duckingActive && (
+        {!isMaster && evaluated.duckingActive ? (
           <div
             data-testid={`mixer-bus-ducking-badge-${bus.id}`}
             className="rounded-[2px] border border-[#d9a441]/60 bg-[#d9a441]/15 px-1 py-0.5 text-center font-timecode text-[9px] font-bold text-[#d9a441]"
           >
             DUCK -{evaluated.duckingGainReductionDb.toFixed(1)} dB
           </div>
-        )}
+        ) : !isMaster && duckingTargetHint?.enabled ? (
+          <div
+            data-testid={`mixer-bus-ducking-standby-${bus.id}`}
+            className="rounded-[2px] border border-[var(--accent-focus)]/45 bg-[var(--accent-tint)] px-1 py-0.5 text-center font-timecode text-[8px] font-semibold text-[var(--accent-focus)]"
+          >
+            DUCK 待機 (-{duckingTargetHint.maxReductionDb}dB)
+          </div>
+        ) : null}
       </div>
 
       {/* Pan Dial + Mute / Solo */}
@@ -891,6 +916,219 @@ function BusStripCard({
   );
 }
 
+interface SidechainDuckingStripProps {
+  mixerState: FairlightMixerState;
+  duckingActive: boolean;
+  gainReductionDb: number;
+  onToggleEnabled: () => void;
+  onChangeDepthDb: (maxReductionDb: number) => void;
+  onChangeThresholdDb: (thresholdDb: number) => void;
+  onChangeAttackMs: (attackMs: number) => void;
+  onChangeReleaseMs: (releaseMs: number) => void;
+}
+
+function SidechainDuckingStrip({
+  mixerState,
+  duckingActive,
+  gainReductionDb,
+  onToggleEnabled,
+  onChangeDepthDb,
+  onChangeThresholdDb,
+  onChangeAttackMs,
+  onChangeReleaseMs,
+}: SidechainDuckingStripProps) {
+  const { ducking } = mixerState;
+  const triggerOpt = MIXER_BUS_OPTIONS.find((b) => b.id === ducking.triggerBus);
+  const targetOpt = MIXER_BUS_OPTIONS.find((b) => b.id === ducking.targetBus);
+  const grFillPct = Math.min(
+    100,
+    Math.round((gainReductionDb / Math.max(1, ducking.maxReductionDb)) * 100),
+  );
+
+  return (
+    <div
+      data-testid="fairlight-mixer-ducking-strip"
+      data-ducking-enabled={ducking.enabled ? "true" : "false"}
+      data-ducking-active={duckingActive ? "true" : "false"}
+      className={`flex w-[160px] shrink-0 flex-col rounded-[3px] border transition-colors ${
+        duckingActive
+          ? "border-[#d9a441]/70 bg-[#1e1d19]"
+          : ducking.enabled
+            ? "border-[var(--accent-focus)]/55 bg-[#1b1f26]"
+            : "border-[var(--border-default)] bg-[#191c22]"
+      }`}
+    >
+      <div
+        className="h-[3px] w-full rounded-t-[2px]"
+        style={{ backgroundColor: ducking.enabled ? "#d9a441" : "#3a3f4b" }}
+      />
+
+      {/* Strip Title & ON/OFF Switch */}
+      <div className="flex items-center justify-between gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1">
+        <span className="flex items-center gap-1 text-[10px] font-bold tracking-[0.04em] text-[var(--text-primary)]">
+          <ArrowRightLeft className="h-2.5 w-2.5 text-[#d9a441]" />
+          <span>自動ダッキング</span>
+        </span>
+        <button
+          type="button"
+          data-testid="fairlight-mixer-ducking-strip-toggle"
+          aria-label="自動ダッキングの有効・無効切替"
+          aria-pressed={ducking.enabled}
+          onClick={onToggleEnabled}
+          className={`rounded-[2px] px-1.5 py-0.5 text-[9px] font-bold transition-colors ${
+            ducking.enabled
+              ? "bg-[#d9a441] text-[#141518]"
+              : "border border-[var(--border-default)] bg-[#14161a] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          {ducking.enabled ? "ON" : "OFF"}
+        </button>
+      </div>
+
+      {/* Route Summary & Live Reduction */}
+      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[#14161a] px-2 py-1 text-[9px]">
+        <span className="font-semibold text-[var(--text-secondary)]">
+          {triggerOpt?.shortLabel ?? "DLG"} → {targetOpt?.shortLabel ?? "BGM"}
+        </span>
+        <span
+          data-testid="fairlight-mixer-ducking-live-gr"
+          className={`font-timecode font-bold ${
+            duckingActive
+              ? "text-[#d9a441]"
+              : ducking.enabled
+                ? "text-[var(--accent-focus)]"
+                : "text-[var(--text-muted)]"
+          }`}
+        >
+          {!ducking.enabled
+            ? "停止中"
+            : duckingActive
+              ? `-${gainReductionDb.toFixed(1)} dB`
+              : "待機中"}
+        </span>
+      </div>
+
+      {/* Inline Depth, Threshold, Attack & Release Tuning Sliders */}
+      <div
+        className={`flex flex-1 flex-col justify-between gap-2 px-2 py-2 ${
+          ducking.enabled ? "" : "opacity-80"
+        }`}
+      >
+        <label className="flex flex-col gap-0.5">
+          <div className="flex items-center justify-between text-[9px]">
+            <span className="text-[var(--text-secondary)]">下げ幅 (減衰)</span>
+            <span
+              data-testid="fairlight-mixer-ducking-depth-value"
+              className="font-timecode font-semibold text-[var(--text-primary)]"
+            >
+              -{ducking.maxReductionDb} dB
+            </span>
+          </div>
+          <input
+            type="range"
+            min={3}
+            max={24}
+            step={1}
+            aria-label="ダッキング最大減衰 (dB)"
+            data-testid="fairlight-mixer-ducking-depth"
+            value={ducking.maxReductionDb}
+            onChange={(e) => onChangeDepthDb(Number(e.target.value))}
+            className="st-range h-[12px] w-full"
+          />
+        </label>
+
+        <label className="flex flex-col gap-0.5">
+          <div className="flex items-center justify-between text-[9px]">
+            <span className="text-[var(--text-secondary)]">反応閾値</span>
+            <span
+              data-testid="fairlight-mixer-ducking-threshold-value"
+              className="font-timecode font-semibold text-[var(--text-primary)]"
+            >
+              {ducking.thresholdDb} dB
+            </span>
+          </div>
+          <input
+            type="range"
+            min={-48}
+            max={-6}
+            step={1}
+            aria-label="ダッキング閾値 (dB)"
+            data-testid="fairlight-mixer-ducking-threshold"
+            value={ducking.thresholdDb}
+            onChange={(e) => onChangeThresholdDb(Number(e.target.value))}
+            className="st-range h-[12px] w-full"
+          />
+        </label>
+
+        <label className="flex flex-col gap-0.5">
+          <div className="flex items-center justify-between text-[9px]">
+            <span className="text-[var(--text-secondary)]">アタック (下げ始め)</span>
+            <span
+              data-testid="fairlight-mixer-ducking-attack-value"
+              className="font-timecode font-semibold text-[var(--text-primary)]"
+            >
+              {ducking.attackMs} ms
+            </span>
+          </div>
+          <input
+            type="range"
+            min={5}
+            max={300}
+            step={5}
+            aria-label="ダッキング アタック時間 (ms)"
+            data-testid="fairlight-mixer-ducking-attack"
+            value={ducking.attackMs}
+            onChange={(e) => onChangeAttackMs(Number(e.target.value))}
+            className="st-range h-[12px] w-full"
+          />
+        </label>
+
+        <label className="flex flex-col gap-0.5">
+          <div className="flex items-center justify-between text-[9px]">
+            <span className="text-[var(--text-secondary)]">リリース (戻り時間)</span>
+            <span
+              data-testid="fairlight-mixer-ducking-release-value"
+              className="font-timecode font-semibold text-[var(--text-primary)]"
+            >
+              {ducking.releaseMs} ms
+            </span>
+          </div>
+          <input
+            type="range"
+            min={50}
+            max={1500}
+            step={25}
+            aria-label="ダッキング リリース時間 (ms)"
+            data-testid="fairlight-mixer-ducking-release"
+            value={ducking.releaseMs}
+            onChange={(e) => onChangeReleaseMs(Number(e.target.value))}
+            className="st-range h-[12px] w-full"
+          />
+        </label>
+      </div>
+
+      {/* Live Attenuation Meter Bar */}
+      <div className="mt-auto border-t border-[var(--border-subtle)] bg-[#14161a] px-2 py-1.5">
+        <div className="mb-1 flex items-center justify-between text-[8px] text-[var(--text-muted)]">
+          <span>GR METER</span>
+          <span className="font-timecode">
+            {ducking.attackMs}/{ducking.releaseMs}ms
+          </span>
+        </div>
+        <div
+          data-testid="fairlight-mixer-ducking-gr-meter"
+          className="h-[6px] w-full overflow-hidden rounded-[1px] bg-[#0e1014] ring-1 ring-[#262a33]"
+        >
+          <div
+            className="h-full bg-[#d9a441] transition-all duration-75"
+            style={{ width: `${duckingActive ? grFillPct : 0}%` }}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /**
  * DaVinci Resolve Fairlight-grade Multi-Track Mixer Console & Sub-Bus Routing UI.
  */
@@ -901,6 +1139,7 @@ export function FairlightMixerConsole({
   isPlaying = false,
   selectedStripId = null,
   onSelectStrip,
+  onAddAudioTrack,
   compact = false,
 }: FairlightMixerConsoleProps) {
   const [internalState, setInternalState] = useState<FairlightMixerState>(() =>
@@ -998,60 +1237,9 @@ export function FairlightMixerConsole({
                 ? "OFF"
                 : evaluation.ducking.active
                   ? `-${evaluation.ducking.gainReductionDb.toFixed(1)}dB`
-                  : "待機"}
+                  : `-${mixerState.ducking.maxReductionDb}dB待機`}
             </span>
           </button>
-
-          {mixerState.ducking.enabled && (
-            <div className="flex items-center gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[#14161a] px-2 py-0.5 text-[9px] text-[var(--text-secondary)]">
-              <label className="flex items-center gap-1">
-                <span>閾値</span>
-                <input
-                  type="range"
-                  min={-48}
-                  max={-6}
-                  step={1}
-                  aria-label="ダッキング閾値 (dB)"
-                  data-testid="fairlight-mixer-ducking-threshold"
-                  value={mixerState.ducking.thresholdDb}
-                  onChange={(e) =>
-                    commitState(
-                      updateSidechainDucking(mixerState, {
-                        thresholdDb: Number(e.target.value),
-                      }),
-                    )
-                  }
-                  className="st-range w-[48px]"
-                />
-                <span className="font-timecode w-[30px] text-right">
-                  {mixerState.ducking.thresholdDb}dB
-                </span>
-              </label>
-              <label className="flex items-center gap-1">
-                <span>最大減衰</span>
-                <input
-                  type="range"
-                  min={3}
-                  max={24}
-                  step={1}
-                  aria-label="ダッキング最大減衰 (dB)"
-                  data-testid="fairlight-mixer-ducking-depth"
-                  value={mixerState.ducking.maxReductionDb}
-                  onChange={(e) =>
-                    commitState(
-                      updateSidechainDucking(mixerState, {
-                        maxReductionDb: Number(e.target.value),
-                      }),
-                    )
-                  }
-                  className="st-range w-[44px]"
-                />
-                <span className="font-timecode w-[28px] text-right">
-                  -{mixerState.ducking.maxReductionDb}dB
-                </span>
-              </label>
-            </div>
-          )}
 
           <button
             type="button"
@@ -1105,49 +1293,97 @@ export function FairlightMixerConsole({
             </span>
           </div>
           <div className="flex items-stretch gap-1.5">
-            {mixerState.tracks.map((track) => (
-              <TrackStripCard
-                key={track.id}
-                track={track}
-                evaluated={evaluation.tracks[track.id]}
-                selected={activeSelectedId === track.id}
-                compact={compact}
-                onSelect={() => handleSelectStrip(track.id)}
-                onGainChange={(nextGainDb) =>
-                  commitState(updateTrackStrip(mixerState, track.id, { gainDb: nextGainDb }))
-                }
-                onResetUnity={() => commitState(resetTrackGainToUnity(mixerState, track.id))}
-                onPanChange={(nextPan) =>
-                  commitState(updateTrackStrip(mixerState, track.id, { pan: nextPan }))
-                }
-                onToggleMute={() => commitState(toggleTrackMute(mixerState, track.id))}
-                onToggleSolo={() => commitState(toggleTrackSolo(mixerState, track.id))}
-                onOutputBusChange={(outputBus) =>
-                  commitState(updateTrackStrip(mixerState, track.id, { outputBus }))
-                }
-                onToggleDspBypass={() =>
-                  commitState(
-                    updateTrackStrip(mixerState, track.id, { dspBypassed: !track.dspBypassed }),
-                  )
-                }
-                onReverbSendChange={(reverb) =>
-                  commitState(updateTrackStrip(mixerState, track.id, { fxSends: { reverb } }))
-                }
-                onDelaySendChange={(delay) =>
-                  commitState(updateTrackStrip(mixerState, track.id, { fxSends: { delay } }))
-                }
-              />
-            ))}
+            {mixerState.tracks.length === 0 ? (
+              <div
+                data-testid="fairlight-mixer-empty-tracks"
+                className="flex min-h-[260px] w-[240px] flex-col items-center justify-center gap-2.5 rounded-[3px] border border-dashed border-[var(--border-default)] bg-[#181b21] px-4 py-5 text-center"
+              >
+                <SlidersVertical className="h-5 w-5 text-[var(--text-muted)]" />
+                <div className="space-y-1">
+                  <div className="text-[11px] font-semibold text-[var(--text-primary)]">
+                    音声トラックがまだありません
+                  </div>
+                  <p className="text-[10px] leading-relaxed text-[var(--text-secondary)]">
+                    タイムラインに音声トラックを追加すると、ここに実作品のミキサーチャンネルが表示されます。
+                  </p>
+                </div>
+                {onAddAudioTrack && (
+                  <div className="flex flex-col items-center gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      data-testid="fairlight-mixer-add-audio-track"
+                      onClick={() => onAddAudioTrack("audio_ambient")}
+                      className="flex h-[26px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-3 text-[10px] font-semibold text-[#0d0f14] transition-colors hover:brightness-110"
+                    >
+                      <Plus className="h-3 w-3" />
+                      <span>音声トラックを追加</span>
+                    </button>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid="fairlight-mixer-add-bgm-track"
+                        onClick={() => onAddAudioTrack("audio_bgm")}
+                        className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        + BGM
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="fairlight-mixer-add-sfx-track"
+                        onClick={() => onAddAudioTrack("audio_sfx")}
+                        className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        + 効果音
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              mixerState.tracks.map((track) => (
+                <TrackStripCard
+                  key={track.id}
+                  track={track}
+                  evaluated={evaluation.tracks[track.id]}
+                  selected={activeSelectedId === track.id}
+                  compact={compact}
+                  onSelect={() => handleSelectStrip(track.id)}
+                  onGainChange={(nextGainDb) =>
+                    commitState(updateTrackStrip(mixerState, track.id, { gainDb: nextGainDb }))
+                  }
+                  onResetUnity={() => commitState(resetTrackGainToUnity(mixerState, track.id))}
+                  onPanChange={(nextPan) =>
+                    commitState(updateTrackStrip(mixerState, track.id, { pan: nextPan }))
+                  }
+                  onToggleMute={() => commitState(toggleTrackMute(mixerState, track.id))}
+                  onToggleSolo={() => commitState(toggleTrackSolo(mixerState, track.id))}
+                  onOutputBusChange={(outputBus) =>
+                    commitState(updateTrackStrip(mixerState, track.id, { outputBus }))
+                  }
+                  onToggleDspBypass={() =>
+                    commitState(
+                      updateTrackStrip(mixerState, track.id, { dspBypassed: !track.dspBypassed }),
+                    )
+                  }
+                  onReverbSendChange={(reverb) =>
+                    commitState(updateTrackStrip(mixerState, track.id, { fxSends: { reverb } }))
+                  }
+                  onDelaySendChange={(delay) =>
+                    commitState(updateTrackStrip(mixerState, track.id, { fxSends: { delay } }))
+                  }
+                />
+              ))
+            )}
           </div>
         </div>
 
         {/* Vertical Console Divider */}
         <div aria-hidden="true" className="w-[1px] shrink-0 bg-[var(--border-default)]" />
 
-        {/* Section 2: Sub-Bus Strips (Dialogue / BGM / SFX) */}
+        {/* Section 2: Sub-Bus Strips (Dialogue / BGM / SFX) + Inline Sidechain Ducking Strip */}
         <div data-testid="fairlight-mixer-subbuses-section" className="flex flex-col gap-1.5">
           <div className="px-0.5 text-[9px] font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
-            SUB BUSES (DIALOGUE / BGM / SFX)
+            SUB BUSES (DIALOGUE / BGM / SFX) &amp; AUTO DUCKING
           </div>
           <div className="flex items-stretch gap-1.5">
             {MIXER_SUB_BUS_IDS.map((busId) => {
@@ -1160,6 +1396,14 @@ export function FairlightMixerConsole({
                   isMaster={false}
                   selected={activeSelectedId === busId}
                   compact={compact}
+                  duckingTargetHint={
+                    busId === mixerState.ducking.targetBus
+                      ? {
+                          enabled: mixerState.ducking.enabled,
+                          maxReductionDb: mixerState.ducking.maxReductionDb,
+                        }
+                      : null
+                  }
                   onSelect={() => handleSelectStrip(busId)}
                   onGainChange={(nextGainDb) =>
                     commitState(updateBusStrip(mixerState, busId, { gainDb: nextGainDb }))
@@ -1178,6 +1422,30 @@ export function FairlightMixerConsole({
                 />
               );
             })}
+            <SidechainDuckingStrip
+              mixerState={mixerState}
+              duckingActive={evaluation.ducking.active}
+              gainReductionDb={evaluation.ducking.gainReductionDb}
+              onToggleEnabled={() =>
+                commitState(
+                  updateSidechainDucking(mixerState, {
+                    enabled: !mixerState.ducking.enabled,
+                  }),
+                )
+              }
+              onChangeDepthDb={(maxReductionDb) =>
+                commitState(updateSidechainDucking(mixerState, { maxReductionDb }))
+              }
+              onChangeThresholdDb={(thresholdDb) =>
+                commitState(updateSidechainDucking(mixerState, { thresholdDb }))
+              }
+              onChangeAttackMs={(attackMs) =>
+                commitState(updateSidechainDucking(mixerState, { attackMs }))
+              }
+              onChangeReleaseMs={(releaseMs) =>
+                commitState(updateSidechainDucking(mixerState, { releaseMs }))
+              }
+            />
           </div>
         </div>
 

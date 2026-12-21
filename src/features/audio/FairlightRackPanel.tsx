@@ -3,10 +3,11 @@ import {
   AlertCircle,
   AudioWaveform,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
   FolderOpen,
   Gauge,
-  Headphones,
   Loader2,
   Play,
   Power,
@@ -116,22 +117,40 @@ export const FAIRLIGHT_WORKSPACE_VIEWS: readonly {
   },
 ] as const;
 
+export interface FairlightTargetOption {
+  id: string;
+  label: string;
+}
+
 export interface FairlightRackPanelProps {
   chain?: FairlightAudioChain;
   onChange?: (next: FairlightAudioChain) => void;
   targetLabel?: string;
+  targetOptions?: readonly FairlightTargetOption[];
+  selectedTargetId?: string;
+  onSelectTargetId?: (targetId: string) => void;
+  sampleRateLabel?: string;
+  mixPresetLabel?: string;
   inputLevelDb?: number;
   durationMs?: number;
   initialSection?: FairlightRackSection;
+  section?: FairlightRackSection;
+  onSectionChange?: (next: FairlightRackSection) => void;
   initialView?: FairlightWorkspaceView;
   view?: FairlightWorkspaceView;
   onViewChange?: (next: FairlightWorkspaceView) => void;
   mixerState?: FairlightMixerState;
   onMixerStateChange?: (next: FairlightMixerState) => void;
   mixerTracks?: readonly MixerChannelStripState[];
+  selectedMixerStripId?: string | null;
+  onSelectedMixerStripIdChange?: (stripId: string | null) => void;
+  onAddAudioTrack?: (kind?: "audio_bgm" | "audio_ambient" | "audio_sfx") => void;
+  ipcDrawerOpen?: boolean;
+  onIpcDrawerOpenChange?: (open: boolean) => void;
   isPlaying?: boolean;
   trackInputLevelsDb?: Readonly<Record<string, number>>;
   compact?: boolean;
+  className?: string;
   audioContextFactory?: () => AudioContextLike | null;
   initialSpectrumBars?: readonly FairlightSpectrumBar[];
   ipcBridge?: Audio3dIpcBridge;
@@ -203,7 +222,7 @@ export function syncFairlightMixerTracks(
   baseState: FairlightMixerState,
   incomingTracks?: readonly MixerChannelStripState[],
 ): FairlightMixerState {
-  if (!incomingTracks || incomingTracks.length === 0) {
+  if (incomingTracks === undefined) {
     return baseState;
   }
   const existingById = new Map(baseState.tracks.map((track) => [track.id, track]));
@@ -408,18 +427,31 @@ export function FairlightRackPanel({
   chain: controlledChain,
   onChange: controlledOnChange,
   targetLabel = "Master Audio Bus",
+  targetOptions,
+  selectedTargetId,
+  onSelectTargetId,
+  sampleRateLabel,
+  mixPresetLabel,
   inputLevelDb,
   durationMs = 10_000,
   initialSection = "all",
+  section: controlledSection,
+  onSectionChange,
   initialView = "dsp",
   view: controlledView,
   onViewChange,
   mixerState: controlledMixerState,
   onMixerStateChange,
   mixerTracks,
+  selectedMixerStripId: controlledSelectedMixerStripId,
+  onSelectedMixerStripIdChange,
+  onAddAudioTrack,
+  ipcDrawerOpen: controlledIpcDrawerOpen,
+  onIpcDrawerOpenChange,
   isPlaying = false,
   trackInputLevelsDb,
   compact = false,
+  className = "",
   audioContextFactory,
   initialSpectrumBars,
   ipcBridge,
@@ -433,9 +465,12 @@ export function FairlightRackPanel({
   const [internalMixerState, setInternalMixerState] = useState<FairlightMixerState>(() =>
     syncFairlightMixerTracks(createDefaultFairlightMixerState(), mixerTracks),
   );
-  const [selectedMixerStripId, setSelectedMixerStripId] = useState<string | null>(null);
+  const [internalSelectedMixerStripId, setInternalSelectedMixerStripId] = useState<string | null>(
+    null,
+  );
   const [selectedBandIndex, setSelectedBandIndex] = useState<number>(3);
-  const [activeSection, setActiveSection] = useState<FairlightRackSection>(initialSection);
+  const [internalSection, setInternalSection] = useState<FairlightRackSection>(initialSection);
+  const [internalIpcDrawerOpen, setInternalIpcDrawerOpen] = useState<boolean>(false);
   const [automationLane, setAutomationLane] = useState<AutomationPreviewLane>("volume");
   const [previewSourceId, setPreviewSourceId] = useState<FairlightPreviewSourceId>("vocal_formant");
   const [isPreviewPlaying, setIsPreviewPlaying] = useState<boolean>(false);
@@ -462,6 +497,16 @@ export function FairlightRackPanel({
 
   const chain = controlledChain ?? internalChain;
   const activeView: FairlightWorkspaceView = controlledView ?? internalView;
+  const activeSection: FairlightRackSection = controlledSection ?? internalSection;
+  const effectiveIpcDrawerOpen: boolean =
+    (controlledIpcDrawerOpen ?? internalIpcDrawerOpen) ||
+    Boolean(ipcResultSummary) ||
+    Boolean(ipcError);
+  const rawSelectedMixerStripId =
+    controlledSelectedMixerStripId !== undefined
+      ? controlledSelectedMixerStripId
+      : internalSelectedMixerStripId;
+
   const handleSelectView = (nextView: FairlightWorkspaceView) => {
     if (controlledView === undefined) {
       setInternalView(nextView);
@@ -469,8 +514,35 @@ export function FairlightRackPanel({
     onViewChange?.(nextView);
   };
 
+  const handleSelectSection = (nextSection: FairlightRackSection) => {
+    if (controlledSection === undefined) {
+      setInternalSection(nextSection);
+    }
+    onSectionChange?.(nextSection);
+  };
+
+  const handleToggleIpcDrawer = () => {
+    const next = !effectiveIpcDrawerOpen;
+    if (controlledIpcDrawerOpen === undefined) {
+      setInternalIpcDrawerOpen(next);
+    }
+    onIpcDrawerOpenChange?.(next);
+  };
+
+  const handleSelectMixerStrip = (stripId: string) => {
+    if (controlledSelectedMixerStripId === undefined) {
+      setInternalSelectedMixerStripId(stripId);
+    }
+    onSelectedMixerStripIdChange?.(stripId);
+  };
+
   const resolvedMixerState = useMemo(
-    () => syncFairlightMixerTracks(controlledMixerState ?? internalMixerState, mixerTracks),
+    () =>
+      controlledMixerState
+        ? mixerTracks !== undefined
+          ? syncFairlightMixerTracks(controlledMixerState, mixerTracks)
+          : controlledMixerState
+        : syncFairlightMixerTracks(internalMixerState, mixerTracks),
     [controlledMixerState, internalMixerState, mixerTracks],
   );
   const commitMixerState = (next: FairlightMixerState) => {
@@ -481,8 +553,9 @@ export function FairlightRackPanel({
   };
 
   const effectiveSelectedMixerStripId = useMemo(
-    () => selectedMixerStripId ?? inferSelectedMixerStripId(targetLabel, resolvedMixerState.tracks),
-    [resolvedMixerState.tracks, selectedMixerStripId, targetLabel],
+    () =>
+      rawSelectedMixerStripId ?? inferSelectedMixerStripId(targetLabel, resolvedMixerState.tracks),
+    [rawSelectedMixerStripId, resolvedMixerState.tracks, targetLabel],
   );
 
   const commitChain = (next: FairlightAudioChain) => {
@@ -1057,259 +1130,378 @@ export function FairlightRackPanel({
       data-active-preset={chain.activePresetId ?? ""}
       className={`flex min-h-0 flex-col overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] ${
         compact ? "text-[11px]" : "text-[12px]"
-      }`}
+      } ${className}`}
     >
-      {/* Top Studio Header Bar: Title + View Switcher Pill + Live LUFS/TP/GR Telemetry + Global Bypass & Reset */}
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <AudioWaveform className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
-          <span className="text-[11px] font-semibold tracking-[0.05em] text-[var(--text-primary)]">
-            FAIRLIGHT DSP
-          </span>
-          <span className="truncate rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
-            {targetLabel}
-          </span>
-          <div
-            role="tablist"
-            aria-label="Fairlight ビュー切替"
-            data-testid="fairlight-view-switcher"
-            className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5"
-          >
-            {FAIRLIGHT_WORKSPACE_VIEWS.map((viewTab) => {
-              const active = activeView === viewTab.id;
-              const Icon = viewTab.id === "dsp" ? Sliders : SlidersVertical;
-              return (
-                <button
-                  key={viewTab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  data-testid={`fairlight-view-tab-${viewTab.id}`}
-                  data-fairlight-view={viewTab.id}
-                  title={viewTab.description}
-                  onClick={() => handleSelectView(viewTab.id)}
-                  className={`flex h-[20px] items-center gap-1 rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
-                    active
-                      ? "bg-[var(--accent-focus)] text-[#0d0f14]"
-                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+      {/* Crisp 2-Row DaVinci Fairlight Studio Header */}
+      <div
+        data-testid="fairlight-studio-header"
+        data-header-rows="2"
+        className="flex shrink-0 flex-col border-b border-[var(--border-default)] bg-[var(--bg-surface)]"
+      >
+        {/* Row 1: Studio Identity · Target Selector · DSP/Mixer Switcher · Live Telemetry · Global Actions */}
+        <header
+          data-testid="fairlight-header-row-1"
+          className="flex min-h-[34px] items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-2.5 py-1"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <AudioWaveform className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
+            <span className="shrink-0 text-[11px] font-semibold tracking-[0.05em] text-[var(--text-primary)]">
+              FAIRLIGHT DSP
+            </span>
+
+            {targetOptions && targetOptions.length > 0 && onSelectTargetId ? (
+              <select
+                data-testid="audio-studio-target-select"
+                aria-label="Fairlight 編集対象トラック・クリップ"
+                value={selectedTargetId ?? targetOptions[0]?.id ?? ""}
+                onChange={(e) => onSelectTargetId(e.target.value)}
+                className="h-[22px] max-w-[200px] truncate rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+              >
+                {targetOptions.map((target) => (
+                  <option key={target.id} value={target.id}>
+                    {target.label}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="max-w-[200px] truncate rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                {targetLabel}
+              </span>
+            )}
+
+            <div
+              role="tablist"
+              aria-label="Fairlight ビュー切替"
+              data-testid="fairlight-view-switcher"
+              className="flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5"
+            >
+              {FAIRLIGHT_WORKSPACE_VIEWS.map((viewTab) => {
+                const active = activeView === viewTab.id;
+                const Icon = viewTab.id === "dsp" ? Sliders : SlidersVertical;
+                return (
+                  <button
+                    key={viewTab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    data-testid={`fairlight-view-tab-${viewTab.id}`}
+                    data-fairlight-view={viewTab.id}
+                    title={viewTab.description}
+                    onClick={() => handleSelectView(viewTab.id)}
+                    className={`flex h-[20px] items-center gap-1 rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
+                      active
+                        ? "bg-[var(--accent-focus)] text-[#0d0f14]"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <Icon className="h-3 w-3 shrink-0" />
+                    <span>{viewTab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {chainBypassed && (
+              <span
+                data-testid="fairlight-bypass-badge"
+                className="shrink-0 rounded-[2px] bg-[var(--status-warn)]/20 px-1.5 py-0.5 text-[9px] font-semibold text-[var(--status-warn)]"
+              >
+                BYPASS
+              </span>
+            )}
+          </div>
+
+          {/* Right: Sample Rate + Live Telemetry Readout + Global Bypass / Reset / Advanced Drawer Toggle */}
+          <div className="flex shrink-0 items-center gap-1.5">
+            {sampleRateLabel && (
+              <span
+                title={mixPresetLabel ? `ミックス: ${mixPresetLabel}` : undefined}
+                className="hidden shrink-0 font-timecode text-[10px] text-[var(--text-muted)] lg:inline"
+              >
+                {sampleRateLabel}
+              </span>
+            )}
+
+            <div
+              data-testid="fairlight-telemetry-bar"
+              data-meter-active={headerMeterActive ? "true" : "false"}
+              className="flex items-center gap-2 rounded-[2px] border border-[var(--border-subtle)] bg-[#141518] px-2 py-0.5 font-timecode text-[10px]"
+            >
+              <span className="text-[var(--text-muted)]">
+                LUFS{" "}
+                <strong
+                  data-testid="fairlight-lufs-readout"
+                  className={`font-semibold ${
+                    headerMeterActive ? "text-[var(--status-ok)]" : "text-[var(--text-muted)]"
                   }`}
                 >
-                  <Icon className="h-3 w-3 shrink-0" />
-                  <span>{viewTab.label}</span>
-                </button>
-              );
-            })}
-          </div>
-          {chainBypassed && (
-            <span
-              data-testid="fairlight-bypass-badge"
-              className="rounded-[2px] bg-[var(--status-warn)]/20 px-1.5 py-0.5 text-[9px] font-semibold text-[var(--status-warn)]"
-            >
-              BYPASS
-            </span>
-          )}
-        </div>
+                  {headerMeterActive ? headerTelemetry.integratedLufs.toFixed(1) : "-∞"}
+                </strong>
+              </span>
+              <span className="text-[var(--text-muted)]">
+                TP{" "}
+                <strong
+                  data-testid="fairlight-tp-readout"
+                  className={`font-semibold ${
+                    !headerMeterActive
+                      ? "text-[var(--text-muted)]"
+                      : headerTelemetry.clipping
+                        ? "text-[var(--status-danger)]"
+                        : "text-[var(--text-primary)]"
+                  }`}
+                >
+                  {headerMeterActive ? formatSignedDb(headerTelemetry.truePeakDb) : "-∞ dB"}
+                </strong>
+              </span>
+              <span className="text-[var(--text-muted)]">
+                GR{" "}
+                <strong
+                  className={`font-semibold ${
+                    headerMeterActive && headerTelemetry.gainReductionDb > 0.2
+                      ? "text-[var(--status-warn)]"
+                      : "text-[var(--text-secondary)]"
+                  }`}
+                >
+                  -{headerTelemetry.gainReductionDb.toFixed(1)} dB
+                </strong>
+              </span>
+              <div className="flex w-9 flex-col gap-[2px]" aria-hidden="true">
+                <div className="h-[3px] w-full overflow-hidden rounded-[1px] bg-[#22262e]">
+                  <div
+                    data-testid="fairlight-vu-left"
+                    className={
+                      headerMeterActive ? "h-full bg-[var(--status-ok)]" : "h-full bg-transparent"
+                    }
+                    style={{ width: `${Math.round(headerTelemetry.vuRatioLeft * 100)}%` }}
+                  />
+                </div>
+                <div className="h-[3px] w-full overflow-hidden rounded-[1px] bg-[#22262e]">
+                  <div
+                    data-testid="fairlight-vu-right"
+                    className={
+                      headerMeterActive ? "h-full bg-[var(--status-ok)]" : "h-full bg-transparent"
+                    }
+                    style={{ width: `${Math.round(headerTelemetry.vuRatioRight * 100)}%` }}
+                  />
+                </div>
+              </div>
+            </div>
 
-        {/* Live Telemetry Readout (LUFS / TP / GR + Mini Stereo VU) */}
-        <div className="flex items-center gap-2">
+            {activeView === "dsp" && (
+              <>
+                <button
+                  type="button"
+                  data-testid="fairlight-global-bypass"
+                  aria-label="DSP チェーン全体バイパス"
+                  aria-pressed={chainBypassed}
+                  onClick={() => commitChain({ ...chain, enabled: !chain.enabled })}
+                  className={`flex h-[22px] items-center gap-1 rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
+                    chainBypassed
+                      ? "bg-[var(--status-warn)] text-[#141518]"
+                      : "border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <Power className="h-3 w-3" />
+                  <span>{chainBypassed ? "バイパス中" : "全体バイパス"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="fairlight-global-reset"
+                  aria-label="DSP 設定をすべてリセット"
+                  onClick={handleResetAll}
+                  className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>リセット</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="fairlight-advanced-drawer-toggle"
+                  aria-label="外部音声ファイル書き出し・計測の詳細パネルを開閉"
+                  aria-expanded={effectiveIpcDrawerOpen}
+                  aria-controls="fairlight-advanced-ipc-drawer"
+                  onClick={handleToggleIpcDrawer}
+                  className={`flex h-[22px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium transition-colors ${
+                    effectiveIpcDrawerOpen
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <Download className="h-3 w-3" />
+                  <span>外部出力</span>
+                  {effectiveIpcDrawerOpen ? (
+                    <ChevronUp className="h-3 w-3" />
+                  ) : (
+                    <ChevronDown className="h-3 w-3" />
+                  )}
+                </button>
+              </>
+            )}
+          </div>
+        </header>
+
+        {/* Row 2: Unified Preview Transport + DSP Presets + Rack Section Switcher */}
+        <div
+          data-testid="fairlight-header-row-2"
+          className="flex min-h-[32px] items-center justify-between gap-2 bg-[#14161a] px-2.5 py-1"
+        >
+          {/* Compact Real-Time Web Audio Preview Group */}
           <div
-            data-testid="fairlight-telemetry-bar"
-            data-meter-active={headerMeterActive ? "true" : "false"}
-            className="flex items-center gap-2 rounded-[2px] border border-[var(--border-subtle)] bg-[#141518] px-2 py-0.5 font-timecode text-[10px]"
+            data-testid="fairlight-preview-bar"
+            data-preview-playing={isPreviewPlaying ? "true" : "false"}
+            data-ab-bypass={abBypass ? "true" : "false"}
+            className="flex shrink-0 items-center gap-1"
           >
-            <span className="text-[var(--text-muted)]">
-              LUFS{" "}
-              <strong
-                data-testid="fairlight-lufs-readout"
-                className={`font-semibold ${
-                  headerMeterActive ? "text-[var(--status-ok)]" : "text-[var(--text-muted)]"
+            <button
+              type="button"
+              data-testid="fairlight-preview-toggle"
+              aria-label={isPreviewPlaying ? "リアルタイム試聴を停止" : "リアルタイム試聴を再生"}
+              aria-pressed={isPreviewPlaying}
+              onClick={handleTogglePreviewPlayback}
+              className={`flex h-[20px] items-center gap-1 rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
+                isPreviewPlaying
+                  ? "bg-[var(--status-ok)] text-[#0d0f14]"
+                  : "bg-[var(--accent-focus)] text-[#0d0f14] hover:brightness-110"
+              }`}
+            >
+              {isPreviewPlaying ? (
+                <>
+                  <Square className="h-2.5 w-2.5 fill-current" />
+                  <span>試聴停止</span>
+                </>
+              ) : (
+                <>
+                  <Play className="h-2.5 w-2.5 fill-current" />
+                  <span>試聴再生</span>
+                </>
+              )}
+            </button>
+
+            <fieldset
+              className="m-0 flex items-center gap-0.5 border-0 p-0"
+              aria-label="試聴テスト音源選択"
+            >
+              {FAIRLIGHT_PREVIEW_SOURCES.map((source) => {
+                const active = previewSourceId === source.id;
+                return (
+                  <button
+                    key={source.id}
+                    type="button"
+                    data-preview-source={source.id}
+                    aria-pressed={active}
+                    title={source.description}
+                    onClick={() => handleSelectPreviewSource(source.id)}
+                    className={`h-[20px] whitespace-nowrap rounded-[2px] px-1.5 text-[9.5px] font-medium transition-colors ${
+                      active
+                        ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]/70"
+                        : "border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {source.label}
+                  </button>
+                );
+              })}
+            </fieldset>
+
+            <button
+              type="button"
+              data-testid="fairlight-ab-bypass-toggle"
+              aria-label="A/B バイパス聴き比べ切替"
+              aria-pressed={abBypass}
+              title={abBypass ? "原音バイパス中（クリックで DSP へ戻す）" : "A/B 聴き比べ切替"}
+              onClick={handleToggleAbBypass}
+              className={`flex h-[20px] items-center whitespace-nowrap rounded-[2px] px-1.5 text-[9.5px] font-semibold transition-colors ${
+                abBypass
+                  ? "bg-[var(--status-warn)] text-[#141518]"
+                  : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <span>{abBypass ? "B:原音" : "A/B"}</span>
+            </button>
+
+            <div
+              data-testid="fairlight-preview-status"
+              className="flex h-[20px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[#101216] px-1.5 font-timecode text-[9px] text-[var(--text-secondary)]"
+            >
+              <Volume2
+                className={`h-2.5 w-2.5 shrink-0 ${
+                  isPreviewPlaying ? "text-[var(--status-ok)]" : "text-[var(--text-muted)]"
                 }`}
-              >
-                {headerMeterActive ? headerTelemetry.integratedLufs.toFixed(1) : "-∞"}
-              </strong>
-            </span>
-            <span className="text-[var(--text-muted)]">
-              TP{" "}
-              <strong
-                data-testid="fairlight-tp-readout"
-                className={`font-semibold ${
-                  !headerMeterActive
-                    ? "text-[var(--text-muted)]"
-                    : headerTelemetry.clipping
-                      ? "text-[var(--status-danger)]"
-                      : "text-[var(--text-primary)]"
-                }`}
-              >
-                {headerMeterActive ? formatSignedDb(headerTelemetry.truePeakDb) : "-∞ dB"}
-              </strong>
-            </span>
-            <span className="text-[var(--text-muted)]">
-              GR{" "}
-              <strong
-                className={`font-semibold ${
-                  headerMeterActive && headerTelemetry.gainReductionDb > 0.2
-                    ? "text-[var(--status-warn)]"
-                    : "text-[var(--text-secondary)]"
-                }`}
-              >
-                -{headerTelemetry.gainReductionDb.toFixed(1)} dB
-              </strong>
-            </span>
-            <div className="flex w-10 flex-col gap-[2px]" aria-hidden="true">
-              <div className="h-[3px] w-full overflow-hidden rounded-[1px] bg-[#22262e]">
-                <div
-                  data-testid="fairlight-vu-left"
-                  className={
-                    headerMeterActive ? "h-full bg-[var(--status-ok)]" : "h-full bg-transparent"
-                  }
-                  style={{ width: `${Math.round(headerTelemetry.vuRatioLeft * 100)}%` }}
-                />
-              </div>
-              <div className="h-[3px] w-full overflow-hidden rounded-[1px] bg-[#22262e]">
-                <div
-                  data-testid="fairlight-vu-right"
-                  className={
-                    headerMeterActive ? "h-full bg-[var(--status-ok)]" : "h-full bg-transparent"
-                  }
-                  style={{ width: `${Math.round(headerTelemetry.vuRatioRight * 100)}%` }}
-                />
-              </div>
+              />
+              {previewError ? (
+                <span className="text-[var(--status-danger)]">{previewError}</span>
+              ) : isPreviewPlaying && liveMeter ? (
+                <span>
+                  PK {formatSignedDb(liveMeter.peakDb)} · RMS {formatSignedDb(liveMeter.rmsDb)}
+                </span>
+              ) : (
+                <span>{abBypass ? "原音待機" : "FFT待機"}</span>
+              )}
             </div>
           </div>
 
           {activeView === "dsp" && (
             <>
-              <button
-                type="button"
-                data-testid="fairlight-global-bypass"
-                aria-label="DSP チェーン全体バイパス"
-                aria-pressed={chainBypassed}
-                onClick={() => commitChain({ ...chain, enabled: !chain.enabled })}
-                className={`flex h-[22px] items-center gap-1 rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
-                  chainBypassed
-                    ? "bg-[var(--status-warn)] text-[#141518]"
-                    : "border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <Power className="h-3 w-3" />
-                <span>{chainBypassed ? "バイパス中" : "全体バイパス"}</span>
-              </button>
+              <span aria-hidden="true" className="h-4 w-[1px] shrink-0 bg-[var(--border-subtle)]" />
 
-              <button
-                type="button"
-                data-testid="fairlight-global-reset"
-                aria-label="DSP 設定をすべてリセット"
-                onClick={handleResetAll}
-                className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              {/* Compact Presets Strip */}
+              <fieldset
+                className="m-0 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto border-0 p-0"
+                aria-label="オーディオ DSP プリセット"
               >
-                <RotateCcw className="h-3 w-3" />
-                <span>リセット</span>
-              </button>
+                {FAIRLIGHT_PRESETS.map((preset) => {
+                  const active = chain.activePresetId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      data-fairlight-preset={preset.id}
+                      aria-pressed={active}
+                      title={`${preset.labelJa}: ${preset.description}`}
+                      onClick={() => handleApplyPreset(preset.id)}
+                      className={`h-[20px] shrink-0 whitespace-nowrap rounded-[2px] px-1.5 text-[9.5px] font-medium transition-colors ${
+                        active
+                          ? "bg-[var(--accent-focus)] font-semibold text-[#0d0f14]"
+                          : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {preset.name}
+                    </button>
+                  );
+                })}
+              </fieldset>
+
+              {/* Compact Rack Section Tabs */}
+              <div
+                role="tablist"
+                aria-label="Fairlight ラック表示切替"
+                className="flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5"
+              >
+                {RACK_SECTION_TABS.map((tab) => {
+                  const active = activeSection === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      data-rack-tab={tab.id}
+                      onClick={() => handleSelectSection(tab.id)}
+                      className={`h-[18px] whitespace-nowrap rounded-[2px] px-1.5 text-[9.5px] font-medium ${
+                        active
+                          ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
             </>
           )}
-        </div>
-      </header>
-
-      {/* Real-Time Web Audio DSP Preview Bar: Test Source + Play/Stop + A/B Bypass + Live Level */}
-      <div
-        data-testid="fairlight-preview-bar"
-        data-preview-playing={isPreviewPlaying ? "true" : "false"}
-        data-ab-bypass={abBypass ? "true" : "false"}
-        className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[#14161a] px-2.5 py-1"
-      >
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="flex items-center gap-1 text-[9px] font-semibold tracking-[0.04em] text-[var(--text-muted)]">
-            <Headphones className="h-3 w-3 text-[var(--accent-focus)]" />
-            <span>リアルタイム DSP 試聴</span>
-          </span>
-          <fieldset
-            className="m-0 flex items-center gap-0.5 border-0 p-0"
-            aria-label="試聴テスト音源選択"
-          >
-            {FAIRLIGHT_PREVIEW_SOURCES.map((source) => {
-              const active = previewSourceId === source.id;
-              return (
-                <button
-                  key={source.id}
-                  type="button"
-                  data-preview-source={source.id}
-                  aria-pressed={active}
-                  title={source.description}
-                  onClick={() => handleSelectPreviewSource(source.id)}
-                  className={`rounded-[2px] px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
-                    active
-                      ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]/70"
-                      : "border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  {source.label}
-                </button>
-              );
-            })}
-          </fieldset>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            data-testid="fairlight-preview-toggle"
-            aria-label={isPreviewPlaying ? "リアルタイム試聴を停止" : "リアルタイム試聴を再生"}
-            aria-pressed={isPreviewPlaying}
-            onClick={handleTogglePreviewPlayback}
-            className={`flex h-[22px] items-center gap-1 rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
-              isPreviewPlaying
-                ? "bg-[var(--status-ok)] text-[#0d0f14]"
-                : "bg-[var(--accent-focus)] text-[#0d0f14] hover:brightness-110"
-            }`}
-          >
-            {isPreviewPlaying ? (
-              <>
-                <Square className="h-2.5 w-2.5 fill-current" />
-                <span>試聴停止</span>
-              </>
-            ) : (
-              <>
-                <Play className="h-2.5 w-2.5 fill-current" />
-                <span>試聴再生</span>
-              </>
-            )}
-          </button>
-
-          <button
-            type="button"
-            data-testid="fairlight-ab-bypass-toggle"
-            aria-label="A/B バイパス聴き比べ切替"
-            aria-pressed={abBypass}
-            onClick={handleToggleAbBypass}
-            className={`flex h-[22px] items-center gap-1 rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
-              abBypass
-                ? "bg-[var(--status-warn)] text-[#141518]"
-                : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            <span>{abBypass ? "B: 原音バイパス" : "A/B 聴き比べ (DSP)"}</span>
-          </button>
-
-          <div
-            data-testid="fairlight-preview-status"
-            className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[#101216] px-1.5 py-0.5 font-timecode text-[9px] text-[var(--text-secondary)]"
-          >
-            <Volume2
-              className={`h-2.5 w-2.5 ${
-                isPreviewPlaying ? "text-[var(--status-ok)]" : "text-[var(--text-muted)]"
-              }`}
-            />
-            {previewError ? (
-              <span className="text-[var(--status-danger)]">{previewError}</span>
-            ) : isPreviewPlaying && liveMeter ? (
-              <span>
-                FFT 実測 · Peak {formatSignedDb(liveMeter.peakDb)} · RMS{" "}
-                {formatSignedDb(liveMeter.rmsDb)}
-              </span>
-            ) : (
-              <span>{abBypass ? "原音比較待機" : "FFT 実測待機中"}</span>
-            )}
-          </div>
         </div>
       </div>
 
@@ -1324,18 +1516,26 @@ export function FairlightRackPanel({
             trackInputLevelsDb={resolvedMixerInputLevels}
             isPlaying={effectiveMixerIsPlaying}
             selectedStripId={effectiveSelectedMixerStripId}
-            onSelectStrip={setSelectedMixerStripId}
+            onSelectStrip={handleSelectMixerStrip}
+            onAddAudioTrack={onAddAudioTrack}
             compact={compact}
           />
         </div>
       ) : (
         <>
-          {/* Rust / FFmpeg Real Audio DSP Export & Spectrum Measurement Bar */}
+          {/* Collapsible Advanced Drawer: Raw FFmpeg File DSP Export & Spectrum Measurement (0px height when collapsed) */}
           <div
+            id="fairlight-advanced-ipc-drawer"
             data-testid="fairlight-rust-ipc-bar"
             data-ipc-mode={resolvedIpcBridge.mode}
             data-ipc-busy={ipcBusyAction ?? "idle"}
-            className="flex flex-col gap-1.5 border-b border-[var(--border-subtle)] bg-[#13151a] px-2.5 py-1.5"
+            data-drawer-open={effectiveIpcDrawerOpen ? "true" : "false"}
+            hidden={!effectiveIpcDrawerOpen}
+            className={
+              effectiveIpcDrawerOpen
+                ? "flex shrink-0 flex-col gap-1.5 border-b border-[var(--border-subtle)] bg-[#13151a] px-2.5 py-1.5"
+                : "hidden"
+            }
           >
             <div className="flex flex-wrap items-center justify-between gap-1.5">
               <div className="flex flex-wrap items-center gap-1.5">
@@ -1485,65 +1685,6 @@ export function FairlightRackPanel({
                 </button>
               </div>
             )}
-          </div>
-
-          {/* Preset Strip + Section Switcher */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[#181a1e] px-2.5 py-1.5">
-            <fieldset
-              className="m-0 flex flex-wrap items-center gap-1 border-0 p-0"
-              aria-label="オーディオ DSP プリセット"
-            >
-              <span className="mr-0.5 text-[9px] font-semibold tracking-[0.04em] text-[var(--text-muted)]">
-                PRESETS
-              </span>
-              {FAIRLIGHT_PRESETS.map((preset) => {
-                const active = chain.activePresetId === preset.id;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    data-fairlight-preset={preset.id}
-                    aria-pressed={active}
-                    title={`${preset.labelJa}: ${preset.description}`}
-                    onClick={() => handleApplyPreset(preset.id)}
-                    className={`rounded-[2px] px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
-                      active
-                        ? "bg-[var(--accent-focus)] text-[#0d0f14] font-semibold"
-                        : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    {preset.name}
-                  </button>
-                );
-              })}
-            </fieldset>
-
-            <div
-              role="tablist"
-              aria-label="Fairlight ラック表示切替"
-              className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5"
-            >
-              {RACK_SECTION_TABS.map((tab) => {
-                const active = activeSection === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    data-rack-tab={tab.id}
-                    onClick={() => setActiveSection(tab.id)}
-                    className={`rounded-[2px] px-1.5 py-0.5 text-[10px] font-medium ${
-                      active
-                        ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
-            </div>
           </div>
 
           {/* Main Scrollable Rack Container */}

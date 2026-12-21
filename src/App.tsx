@@ -1,5 +1,4 @@
 import {
-  AudioWaveform,
   Download,
   FolderOpen,
   History,
@@ -28,6 +27,13 @@ import {
   type FairlightAudioChain,
 } from "./features/audio/audioDspTypes";
 import { FairlightRackPanel } from "./features/audio/FairlightRackPanel";
+import type { FairlightMixerState } from "./features/audio/fairlightMixerModel";
+import {
+  computeFairlightMixerTimelineDiff,
+  fairlightStudioActions,
+  syncFairlightMixerWithTimeline,
+  useFairlightStudioSession,
+} from "./features/audio/fairlightStudioStore";
 import { type HistoryApplyReason, HistoryPanel } from "./features/history/HistoryPanel";
 import {
   computeUndoStackSummary,
@@ -73,6 +79,15 @@ import {
 import { MediaPool } from "./features/timeline/MediaPool";
 import { MultiTrackTimeline } from "./features/timeline/MultiTrackTimeline";
 import { ProgramMonitor } from "./features/timeline/ProgramMonitor";
+import {
+  clearMixerTrackOverride,
+  getAudioMixerState,
+  setMixerMasterVolumeDb,
+  setMixerTrackPan,
+  setMixerTrackVolumeDb,
+  toggleMixerMasterMute,
+  useAudioMixerState,
+} from "./features/timeline/playbackEngine";
 import { type ProEditsIpcBridge, proEditsStoreActions } from "./features/timeline/proEditsStore";
 import { TimelineInspector } from "./features/timeline/TimelineInspector";
 import { useTimelineEditingSession } from "./features/timeline/timelineEditingMath";
@@ -812,6 +827,9 @@ export function App({
   const recovery = useRecoveryState();
   const photoProState = usePhotoProState();
   const timelineEditing = useTimelineEditingSession();
+  const playbackMixerState = useAudioMixerState();
+  const activeProjectId = studio.project?.id ?? null;
+  const fairlightSession = useFairlightStudioSession(activeProjectId);
 
   const [compactPhotoTab, setCompactPhotoTab] = useState<"adjust" | "layers">("adjust");
   const [historyPanelOpen, setHistoryPanelOpen] = useState<boolean>(initialHistoryOpen);
@@ -902,6 +920,94 @@ export function App({
   const activeAudioChain = useMemo(
     () => audioChainsByTarget[activeAudioTarget.id] ?? createDefaultFairlightChain(),
     [activeAudioTarget.id, audioChainsByTarget],
+  );
+
+  // Keep persistent Fairlight mixer state synchronized with real Timeline tracks & ducking rules
+  useEffect(() => {
+    if (!studio.timeline) return;
+    fairlightStudioActions.syncFromTimeline(
+      activeProjectId,
+      studio.timeline,
+      studio.mediaAssets,
+      playbackMixerState,
+    );
+  }, [activeProjectId, playbackMixerState, studio.mediaAssets, studio.timeline]);
+
+  const effectiveFairlightMixerState = useMemo(() => {
+    if (!studio.timeline) {
+      return fairlightSession.mixerState;
+    }
+    const shouldHydrateDucking =
+      studio.timeline.revision !== fairlightSession.lastSyncedTimelineRevision &&
+      studio.timeline.duckingRules.length > 0;
+    return syncFairlightMixerWithTimeline(
+      fairlightSession.mixerState,
+      studio.timeline,
+      studio.mediaAssets,
+      playbackMixerState,
+      { hydrateDuckingFromTimeline: shouldHydrateDucking },
+    );
+  }, [
+    fairlightSession.lastSyncedTimelineRevision,
+    fairlightSession.mixerState,
+    playbackMixerState,
+    studio.mediaAssets,
+    studio.timeline,
+  ]);
+
+  const handleFairlightMixerStateChange = useCallback(
+    (nextMixerState: FairlightMixerState) => {
+      const diff = computeFairlightMixerTimelineDiff(
+        effectiveFairlightMixerState,
+        nextMixerState,
+        studio.timeline,
+      );
+      fairlightStudioActions.setMixerState(activeProjectId, nextMixerState);
+
+      for (const update of diff.trackMixUpdates) {
+        setMixerTrackVolumeDb(update.trackId, update.gainDb);
+        setMixerTrackPan(update.trackId, update.panNormalized);
+        if (studio.setTrackAudioMix) {
+          const targetGainDb = update.gainDb;
+          const targetPan = update.pan;
+          void studio
+            .setTrackAudioMix(update.trackId, update.gainDbToPersist, update.panNormalized)
+            .finally(() => {
+              const latest = fairlightStudioActions
+                .getSession(activeProjectId)
+                .mixerState.tracks.find((track) => track.id === update.trackId);
+              if (
+                latest &&
+                Math.abs(latest.gainDb - targetGainDb) < 1e-4 &&
+                latest.pan === targetPan
+              ) {
+                clearMixerTrackOverride(update.trackId);
+              }
+            });
+        }
+      }
+
+      for (const trackId of diff.muteToggleTrackIds) {
+        studio.toggleTrackMute(trackId);
+      }
+
+      for (const trackId of diff.soloToggleTrackIds) {
+        studio.toggleTrackSolo(trackId);
+      }
+
+      if (diff.masterGainDb !== null) {
+        setMixerMasterVolumeDb(diff.masterGainDb);
+      }
+
+      if (diff.masterMuted !== null && getAudioMixerState().masterMuted !== diff.masterMuted) {
+        toggleMixerMasterMute();
+      }
+
+      if (diff.duckingRule) {
+        void studio.upsertDuckingRule(diff.duckingRule);
+      }
+    },
+    [activeProjectId, effectiveFairlightMixerState, studio],
   );
 
   const buildHistorySnapshot = useCallback(
@@ -1664,49 +1770,40 @@ export function App({
             data-testid="audio-studio-workspace"
             className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]"
           >
-            <div className="flex h-[32px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[11px]">
-              <div className="flex min-w-0 items-center gap-2">
-                <AudioWaveform
-                  className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]"
-                  strokeWidth={1.6}
-                />
-                <span className="shrink-0 font-semibold text-[var(--text-primary)]">
-                  Fairlight 音響 DSP スタジオ
-                </span>
-                <label className="flex items-center gap-1.5 text-[10px] text-[var(--text-secondary)]">
-                  <span className="shrink-0">編集対象:</span>
-                  <select
-                    data-testid="audio-studio-target-select"
-                    aria-label="Fairlight 編集対象トラック・クリップ"
-                    value={activeAudioTarget.id}
-                    onChange={(e) => setSelectedAudioTargetId(e.target.value)}
-                    className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
-                  >
-                    {audioTargets.map((target) => (
-                      <option key={target.id} value={target.id}>
-                        {target.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-              <div className="flex shrink-0 items-center gap-2 text-[10px] tabular-nums text-[var(--text-secondary)]">
-                <span>{(projectSettings.audioSampleRateHz / 1000).toFixed(1)} kHz</span>
-                <span className="text-[var(--text-muted)]">|</span>
-                <span>
-                  ミックス: {audioMixPresetLabel(studio.timeline?.activeMixPreset ?? "full_mix")}
-                </span>
-              </div>
-            </div>
-            <div className="min-h-0 flex-1 overflow-y-auto p-2.5">
-              <FairlightRackPanel
-                chain={activeAudioChain}
-                onChange={handleAudioChainChange}
-                targetLabel={activeAudioTarget.label}
-                durationMs={activeAudioTarget.durationMs}
-                compact={isCompact}
-              />
-            </div>
+            <FairlightRackPanel
+              chain={activeAudioChain}
+              onChange={handleAudioChainChange}
+              targetLabel={activeAudioTarget.label}
+              targetOptions={audioTargets}
+              selectedTargetId={activeAudioTarget.id}
+              onSelectTargetId={setSelectedAudioTargetId}
+              sampleRateLabel={`${(projectSettings.audioSampleRateHz / 1000).toFixed(1)} kHz`}
+              mixPresetLabel={audioMixPresetLabel(studio.timeline?.activeMixPreset ?? "full_mix")}
+              durationMs={activeAudioTarget.durationMs}
+              view={fairlightSession.activeView}
+              onViewChange={(nextView) =>
+                fairlightStudioActions.setActiveView(activeProjectId, nextView)
+              }
+              section={fairlightSession.activeSection}
+              onSectionChange={(nextSection) =>
+                fairlightStudioActions.setActiveSection(activeProjectId, nextSection)
+              }
+              selectedMixerStripId={fairlightSession.selectedStripId}
+              onSelectedMixerStripIdChange={(stripId) =>
+                fairlightStudioActions.setSelectedStripId(activeProjectId, stripId)
+              }
+              ipcDrawerOpen={fairlightSession.ipcDrawerOpen}
+              onIpcDrawerOpenChange={(open) =>
+                fairlightStudioActions.setIpcDrawerOpen(activeProjectId, open)
+              }
+              mixerState={effectiveFairlightMixerState}
+              onMixerStateChange={handleFairlightMixerStateChange}
+              mixerTracks={effectiveFairlightMixerState.tracks}
+              isPlaying={studio.isPlaying}
+              onAddAudioTrack={(kind) => void studio.addTrack(kind ?? "audio_ambient")}
+              compact={isCompact}
+              className="min-h-0 flex-1 rounded-none border-0"
+            />
           </div>
         ) : (
           <div
