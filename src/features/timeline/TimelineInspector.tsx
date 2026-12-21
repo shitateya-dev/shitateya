@@ -70,6 +70,7 @@ export interface TimelineInspectorProps {
   initialTab?: InspectorTabId;
   initialSubtitleView?: SubtitleInspectorView;
   initialSpeedRampOpen?: boolean;
+  initialAudioMixOpen?: boolean;
   onSpeedRampApply?: (clipId: string, config: SpeedRampConfig, retimedDurationMs: number) => void;
 }
 
@@ -82,9 +83,11 @@ export function TimelineInspector({
   initialTab = "clip",
   initialSubtitleView = "editor",
   initialSpeedRampOpen = true,
+  initialAudioMixOpen = false,
   onSpeedRampApply,
 }: TimelineInspectorProps) {
   const [activeTab, setActiveTab] = useState<InspectorTabId>(initialTab);
+  const [audioMixOpen, setAudioMixOpen] = useState(initialAudioMixOpen);
   const [colorClipboard, setColorClipboard] = useState<ColorGradeClipboard | null>(null);
   const [transformOpen, setTransformOpen] = useState(true);
   const [speedRampOpen, setSpeedRampOpen] = useState(initialSpeedRampOpen);
@@ -223,45 +226,77 @@ export function TimelineInspector({
       aria-label="タイムラインインスペクタ"
       className={`flex ${widthClass} shrink-0 flex-col overflow-hidden border-l border-[var(--border-default)] bg-[var(--bg-panel)]`}
     >
-      {/* Always-accessible Audio Mix Preset & Export Bar */}
-      <div className="shrink-0 space-y-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-2">
-        <div className="flex items-center justify-between">
-          <span className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)]">
-            <Volume2 className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
-            オーディオミックス
-          </span>
+      {/* Compact 1-line Audio Mix Summary & Export Header (expands on demand instead of squeezing all tabs) */}
+      <div
+        data-testid="inspector-header-bar"
+        className="shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)]"
+      >
+        <div className="flex h-[28px] items-center justify-between gap-1.5 px-2">
+          <button
+            type="button"
+            data-testid="inspector-audio-mix-toggle"
+            aria-expanded={audioMixOpen}
+            title="オーディオミックスプリセットを開閉"
+            onClick={() => setAudioMixOpen((open) => !open)}
+            className="flex min-w-0 items-center gap-1 rounded-[2px] px-1 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <Volume2 className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+            <span className="shrink-0 text-[var(--text-muted)]">音声:</span>
+            <span
+              data-testid="inspector-audio-mix-summary"
+              className="truncate font-semibold text-[var(--text-primary)]"
+            >
+              {audioMixPresetLabel(timeline?.activeMixPreset ?? "full_mix")}
+            </span>
+            {audioMixOpen ? (
+              <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+            ) : (
+              <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+            )}
+          </button>
+
           <button
             type="button"
             onClick={() => studio.setExportModalOpen(true)}
-            className="flex h-[22px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[#111318] hover:brightness-110"
+            className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[#111318] hover:brightness-110"
           >
-            <Download className="h-3 w-3" />
+            <Download className="h-3 w-3 shrink-0" />
             <span>MP4 書き出し</span>
           </button>
         </div>
 
-        <fieldset aria-label="オーディオミックスプリセット" className="m-0 flex gap-1 border-0 p-0">
-          {MIX_PRESETS.map((preset) => {
-            const active = (timeline?.activeMixPreset ?? "full_mix") === preset;
-            return (
-              <button
-                key={preset}
-                type="button"
-                aria-pressed={active}
-                onClick={() => void studio.setAudioMixPreset(preset)}
-                className={`rounded-[3px] border px-1.5 py-1 text-[10px] font-medium whitespace-nowrap transition-colors ${
-                  preset === "full_mix" ? "flex-[1.55]" : "flex-1"
-                } ${
-                  active
-                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                    : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {audioMixPresetLabel(preset)}
-              </button>
-            );
-          })}
-        </fieldset>
+        {audioMixOpen && (
+          <div
+            data-testid="inspector-audio-mix-presets"
+            className="border-t border-[var(--border-subtle)] bg-[var(--bg-panel)]/60 px-2 py-1.5"
+          >
+            <fieldset
+              aria-label="オーディオミックスプリセット"
+              className="m-0 flex gap-1 border-0 p-0"
+            >
+              {MIX_PRESETS.map((preset) => {
+                const active = (timeline?.activeMixPreset ?? "full_mix") === preset;
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => void studio.setAudioMixPreset(preset)}
+                    className={`rounded-[3px] border px-1.5 py-1 text-[10px] font-medium whitespace-nowrap transition-colors ${
+                      preset === "full_mix" ? "flex-[1.55]" : "flex-1"
+                    } ${
+                      active
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {audioMixPresetLabel(preset)}
+                  </button>
+                );
+              })}
+            </fieldset>
+          </div>
+        )}
       </div>
 
       {/* I/O Range Quick Info Bar (when In or Out point is active) */}
@@ -323,27 +358,28 @@ export function TimelineInspector({
         </div>
       )}
 
-      {/* Scrollable 6-Tab Pro Inspector Navigation (no ellipsis clipping at 1440x900 or compact widths) */}
+      {/* Unified Japanese 6-Tab Pro Inspector Navigation (fits compact/laptop/desktop cleanly without clipping) */}
       <div
         role="tablist"
         data-testid="timeline-inspector-tablist"
         aria-label="インスペクタセクション"
-        className="flex h-[32px] shrink-0 items-stretch overflow-x-auto border-b border-[var(--border-default)] bg-[var(--bg-surface)] text-[10px] [scrollbar-width:none]"
+        className="flex h-[30px] shrink-0 items-stretch overflow-x-auto border-b border-[var(--border-default)] bg-[var(--bg-surface)] text-[10px] [scrollbar-width:none]"
       >
         <button
           type="button"
           role="tab"
           data-testid="inspector-tab-clip"
+          data-tab="clip"
           aria-selected={activeTab === "clip"}
           title="クリップ変形・クロップ・色調補正・BGM ダッキング"
           onClick={() => setActiveTab("clip")}
-          className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-1 whitespace-nowrap px-2 font-medium ${
+          className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-0.5 whitespace-nowrap px-1 font-medium ${
             activeTab === "clip"
               ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <SlidersHorizontal className="h-3 w-3 shrink-0" />
+          <SlidersHorizontal className="h-2.5 w-2.5 shrink-0" />
           <span>クリップ</span>
         </button>
 
@@ -351,16 +387,17 @@ export function TimelineInspector({
           type="button"
           role="tab"
           data-testid="inspector-tab-pro"
+          data-tab="pro"
           aria-selected={activeTab === "pro"}
           title="演出・トランジション・調整クリップ・スピードランプ"
           onClick={() => setActiveTab("pro")}
-          className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-1 whitespace-nowrap px-2 font-medium ${
+          className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-0.5 whitespace-nowrap px-1 font-medium ${
             activeTab === "pro"
               ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <Layers className="h-3 w-3 shrink-0 text-[#a882ff]" />
+          <Layers className="h-2.5 w-2.5 shrink-0 text-[#a882ff]" />
           <span>演出</span>
         </button>
 
@@ -368,33 +405,35 @@ export function TimelineInspector({
           type="button"
           role="tab"
           data-testid="inspector-tab-color"
+          data-tab="color"
           aria-selected={activeTab === "color"}
           title="カラーホイール (Lift / Gamma / Gain)・色調コピー＆ペースト"
           onClick={() => setActiveTab("color")}
-          className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-1 whitespace-nowrap px-2 font-medium ${
+          className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-0.5 whitespace-nowrap px-1 font-medium ${
             activeTab === "color"
               ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <Disc className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
-          <span>カラー</span>
+          <Disc className="h-2.5 w-2.5 shrink-0 text-[var(--accent-focus)]" />
+          <span>色調</span>
         </button>
 
         <button
           type="button"
           role="tab"
           data-testid="inspector-tab-subtitle"
+          data-tab="subtitle"
           aria-selected={activeTab === "subtitle"}
           title={`字幕・テロップ・タイトルテンプレート${subtitleCount > 0 ? ` (${subtitleCount} 件)` : ""}`}
           onClick={() => setActiveTab("subtitle")}
-          className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-1 whitespace-nowrap px-2 font-medium ${
+          className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-0.5 whitespace-nowrap px-1 font-medium ${
             activeTab === "subtitle"
               ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <MessageSquareText className="h-3 w-3 shrink-0 text-[#c78d36]" />
+          <MessageSquareText className="h-2.5 w-2.5 shrink-0 text-[#c78d36]" />
           <span>字幕{subtitleCount > 0 ? `(${subtitleCount})` : ""}</span>
         </button>
 
@@ -402,18 +441,19 @@ export function TimelineInspector({
           type="button"
           role="tab"
           data-testid="inspector-tab-keyframe"
+          data-tab="keyframe"
           aria-selected={activeTab === "keyframe"}
-          title={`キーフレームアニメーション${selectedClip?.keyframes.length ? ` (${selectedClip.keyframes.length} 点)` : ""}`}
+          title={`キーフレーム（動き・アニメーション）${selectedClip?.keyframes.length ? ` (${selectedClip.keyframes.length} 点)` : ""}`}
           onClick={() => setActiveTab("keyframe")}
-          className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-1 whitespace-nowrap px-2 font-medium ${
+          className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-0.5 whitespace-nowrap px-1 font-medium ${
             activeTab === "keyframe"
               ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <Diamond className="h-3 w-3 shrink-0 text-[#f0c05a]" />
+          <Diamond className="h-2.5 w-2.5 shrink-0 text-[#f0c05a]" />
           <span>
-            KF{selectedClip?.keyframes.length ? `(${selectedClip.keyframes.length})` : ""}
+            動き{selectedClip?.keyframes.length ? `(${selectedClip.keyframes.length})` : ""}
           </span>
         </button>
 
@@ -421,17 +461,18 @@ export function TimelineInspector({
           type="button"
           role="tab"
           data-testid="inspector-tab-effects"
+          data-tab="effects"
           aria-selected={activeTab === "effects"}
-          title={`ビデオエフェクト・トラッキング・手ブレ補正${selectedClip?.effects.length ? ` (${selectedClip.effects.length} 段)` : ""}`}
+          title={`ビデオエフェクト（効果）・トラッキング・手ブレ補正${selectedClip?.effects.length ? ` (${selectedClip.effects.length} 段)` : ""}`}
           onClick={() => setActiveTab("effects")}
-          className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-1 whitespace-nowrap px-2 font-medium ${
+          className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-0.5 whitespace-nowrap px-1 font-medium ${
             activeTab === "effects"
               ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <Sparkles className="h-3 w-3 shrink-0 text-[#ab87e3]" />
-          <span>FX{selectedClip?.effects.length ? `(${selectedClip.effects.length})` : ""}</span>
+          <Sparkles className="h-2.5 w-2.5 shrink-0 text-[#ab87e3]" />
+          <span>効果{selectedClip?.effects.length ? `(${selectedClip.effects.length})` : ""}</span>
         </button>
       </div>
 
@@ -562,14 +603,14 @@ export function TimelineInspector({
                   ) : (
                     <div className="flex items-center justify-between gap-2">
                       <span>
-                        複数クリップの色調を揃えるには「カラー」タブで色調をコピーして各クリップへペーストします。
+                        複数クリップの色調を揃えるには「色調」タブ（カラーホイール）でコピーして各クリップへペーストします。
                       </span>
                       <button
                         type="button"
                         onClick={() => setActiveTab("color")}
                         className="shrink-0 rounded-[2px] border border-[#38bdf8]/60 bg-[#38bdf8]/15 px-1.5 py-0.5 text-[9px] font-medium text-[#bae6fd] hover:bg-[#38bdf8]/25"
                       >
-                        カラーへ
+                        色調へ
                       </button>
                     </div>
                   )}

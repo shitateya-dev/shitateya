@@ -125,9 +125,14 @@ function CompositionGuideSvgLayer({
 
       {showLabels && isGolden && guide.points.length > 0 && (
         <text
+          data-testid="safe-zone-label-golden"
           x={guide.points[0].x + fontSize * 0.45}
           y={guide.points[0].y - fontSize * 0.35}
           fill="#f0c451"
+          stroke="rgba(12, 13, 16, 0.92)"
+          strokeWidth={fontSize * 0.2}
+          strokeLinejoin="round"
+          paintOrder="stroke"
           fontSize={fontSize}
           fontWeight={600}
           fontFamily='"JetBrains Mono", "SFMono-Regular", ui-monospace, monospace'
@@ -208,9 +213,15 @@ function BroadcastSafeSvgLayer({
       {showLabels && (
         <>
           <text
+            data-testid="safe-zone-label-action"
             x={actionSafe.rect.x + fontSize * 0.55}
-            y={actionSafe.rect.y + fontSize * 1.25}
+            y={actionSafe.rect.y + fontSize * 1.1}
+            textAnchor="start"
             fill="#8cb8ff"
+            stroke="rgba(12, 13, 16, 0.92)"
+            strokeWidth={fontSize * 0.22}
+            strokeLinejoin="round"
+            paintOrder="stroke"
             fontSize={fontSize}
             fontWeight={600}
             fontFamily='"JetBrains Mono", "SFMono-Regular", ui-monospace, monospace'
@@ -218,9 +229,15 @@ function BroadcastSafeSvgLayer({
             ACTION 90%
           </text>
           <text
+            data-testid="safe-zone-label-title"
             x={titleSafe.rect.x + fontSize * 0.55}
-            y={titleSafe.rect.y + fontSize * 1.25}
+            y={titleSafe.rect.y + fontSize * 1.02}
+            textAnchor="start"
             fill="#f0c451"
+            stroke="rgba(12, 13, 16, 0.92)"
+            strokeWidth={fontSize * 0.22}
+            strokeLinejoin="round"
+            paintOrder="stroke"
             fontSize={fontSize}
             fontWeight={600}
             fontFamily='"JetBrains Mono", "SFMono-Regular", ui-monospace, monospace'
@@ -235,18 +252,24 @@ function BroadcastSafeSvgLayer({
 
 function SnsSafeZoneSvgLayer({
   zone,
+  zoneIndex,
   patternId,
   baseStroke,
   fontSize,
   showLabels,
 }: {
   readonly zone: SnsSafeZoneGeometry;
+  readonly zoneIndex: number;
   readonly patternId: string;
   readonly baseStroke: number;
   readonly fontSize: number;
   readonly showLabels: boolean;
 }) {
   const dash = `${baseStroke * 5} ${baseStroke * 4}`;
+  // Place SNS safe-zone label cleanly at the top-right corner of safeRect so it never
+  // collides with left-aligned Broadcast Safe labels (ACTION 90% / TITLE 80%).
+  const safeLabelX = zone.safeRect.x + zone.safeRect.width - fontSize * 0.6;
+  const safeLabelY = zone.safeRect.y + fontSize * 1.15 + zoneIndex * fontSize * 1.45;
 
   return (
     <g
@@ -258,6 +281,20 @@ function SnsSafeZoneSvgLayer({
       {zone.dangerZones.map((dz) => {
         const showZoneLabel =
           showLabels && dz.rect.width >= fontSize * 5 && dz.rect.height >= fontSize * 2.1;
+        const zoneFontSize =
+          dz.region === "corner"
+            ? Math.min(
+                fontSize,
+                Math.max(10, Math.floor(dz.rect.width / Math.max(12, dz.label.length * 0.98))),
+              )
+            : fontSize;
+        // Keep top danger-zone notice in the upper lane strictly above the 90% Action Safe
+        // dashed line (5% frame height) so text never sits on top of the broadcast guide line.
+        const dangerLabelY =
+          dz.region === "top"
+            ? dz.rect.y + Math.min(dz.rect.height * 0.3, zoneFontSize * 1.15)
+            : dz.rect.y + dz.rect.height / 2 + zoneFontSize * 0.35;
+
         return (
           <g key={dz.id} data-danger-zone-id={dz.id} data-danger-region={dz.region}>
             <rect
@@ -274,11 +311,16 @@ function SnsSafeZoneSvgLayer({
             />
             {showZoneLabel && (
               <text
+                data-testid={`safe-zone-danger-label-${dz.id}`}
                 x={dz.rect.x + dz.rect.width / 2}
-                y={dz.rect.y + dz.rect.height / 2 + fontSize * 0.35}
+                y={dangerLabelY}
                 textAnchor="middle"
                 fill="#ffd3d3"
-                fontSize={fontSize}
+                stroke="rgba(12, 13, 16, 0.92)"
+                strokeWidth={zoneFontSize * 0.22}
+                strokeLinejoin="round"
+                paintOrder="stroke"
+                fontSize={zoneFontSize}
                 fontWeight={600}
                 fontFamily='"Inter", "Noto Sans JP", system-ui, sans-serif'
               >
@@ -305,9 +347,15 @@ function SnsSafeZoneSvgLayer({
       />
       {showLabels && (
         <text
-          x={zone.safeRect.x + fontSize * 0.6}
-          y={zone.safeRect.y + fontSize * 1.3}
+          data-testid={`safe-zone-label-sns-${zone.preset}`}
+          x={safeLabelX}
+          y={safeLabelY}
+          textAnchor="end"
           fill="#6de0a3"
+          stroke="rgba(12, 13, 16, 0.92)"
+          strokeWidth={fontSize * 0.22}
+          strokeLinejoin="round"
+          paintOrder="stroke"
           fontSize={fontSize}
           fontWeight={600}
           fontFamily='"Inter", "Noto Sans JP", system-ui, sans-serif'
@@ -500,10 +548,11 @@ export function SafeZoneOverlay({
             </pattern>
           </defs>
 
-          {geometry.snsZones.map((zone) => (
+          {geometry.snsZones.map((zone, zoneIndex) => (
             <SnsSafeZoneSvgLayer
               key={zone.preset}
               zone={zone}
+              zoneIndex={zoneIndex}
               patternId={patternId}
               baseStroke={baseStroke}
               fontSize={fontSize}
