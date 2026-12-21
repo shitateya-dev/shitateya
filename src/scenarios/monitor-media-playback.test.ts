@@ -685,4 +685,57 @@ describe("DaVinci 級モニター再生・リアルタイム音声ミキシン�
     expect(tauriHtml).toContain("shitateya-media://localhost/timeline-frame/");
     expect(tauriHtml).toContain("LIVE FRAME");
   });
+
+  it("シナリオ 5: AI エージェントが音だけ消音した動画クリップも、モニターと確認用静止画の描画対象に残る (Issue #60)", async () => {
+    resetAudioMixerState();
+    const client = createBrowserStudioClient();
+    const project = await client.createProject({
+      name: "Muted_Clip_Monitor_Scenario",
+      canvas: { width: 1080, height: 1920, fps: 30, backgroundHex: "#141518" },
+    });
+    const added = await client.addMediaAssets({
+      projectId: project.id,
+      paths: ["/media/clip_a_red_440.mp4"],
+    });
+    const placed = await client.appendMediaClips({
+      projectId: project.id,
+      trackId: "v1",
+      items: [{ assetId: added.addedAssets[0].id, durationMs: 3000 }],
+      placementMode: "append",
+    });
+    // AI エージェントが MCP の set_clip_audio_mix で muted: true を付けた状態（Rust 側の実データと同じ形）
+    const mutedTimeline = {
+      ...placed,
+      tracks: placed.tracks.map((track) =>
+        track.id === "v1"
+          ? { ...track, clips: track.clips.map((clip) => ({ ...clip, muted: true })) }
+          : track,
+      ),
+    };
+    const mutedClipId = mutedTimeline.tracks.find((t) => t.id === "v1")?.clips[0]?.id;
+    expect(mutedClipId).toBeTruthy();
+
+    const browserHtml = renderToStaticMarkup(
+      createElement(ProgramMonitor, {
+        studio: buildMonitorStudioStub(added.project, mutedTimeline, {
+          playheadMs: 1000,
+          isPlaying: false,
+        }),
+      }),
+    );
+    expect(browserHtml).not.toContain('data-monitor-state="gap"');
+    expect(browserHtml).not.toContain('data-testid="monitor-empty-state"');
+
+    const tauriHtml = renderToStaticMarkup(
+      createElement(ProgramMonitor, {
+        studio: buildMonitorStudioStub(added.project, mutedTimeline, {
+          clientMode: "tauri",
+          playheadMs: 1000,
+          isPlaying: false,
+        }),
+      }),
+    );
+    expect(tauriHtml).toContain("shitateya-media://localhost/timeline-frame/");
+    expect(tauriHtml).toContain("LIVE FRAME");
+  });
 });
