@@ -564,12 +564,17 @@ describe("Photo 右ドック強化：3-way カラーホイール IPC ＆ Photosh
     expect(resolveLayerThumbnailUrl(imageLayer, studio)).toBe("data:image/png;base64,iVBORw0KGgo=");
 
     const fullHtml = renderToStaticMarkup(createElement(LayersPanel, { studio }));
-    expect(fullHtml).toContain('data-testid="layers-filter-bar"');
-    expect(fullHtml).toContain('aria-label="レイヤー検索"');
-    expect(fullHtml).toContain('aria-label="レイヤー種類フィルタ"');
+    expect(fullHtml).toContain('data-testid="layers-filter-toggle-btn"');
+    expect(fullHtml).not.toContain('data-testid="layers-filter-bar"');
+    const expandedFilterHtml = renderToStaticMarkup(
+      createElement(LayersPanel, { studio, initialFilterOpen: true }),
+    );
+    expect(expandedFilterHtml).toContain('data-testid="layers-filter-bar"');
+    expect(expandedFilterHtml).toContain('aria-label="レイヤー検索"');
+    expect(expandedFilterHtml).toContain('aria-label="レイヤー種類フィルタ"');
     for (const opt of LAYER_FILTER_OPTIONS) {
-      expect(fullHtml).toContain(`data-layer-filter="${opt.id}"`);
-      expect(fullHtml).toContain(opt.label);
+      expect(expandedFilterHtml).toContain(`data-layer-filter="${opt.id}"`);
+      expect(expandedFilterHtml).toContain(opt.label);
     }
     expect(fullHtml).toContain('src="data:image/png;base64,iVBORw0KGgo="');
     expect(fullHtml).toContain('data-layer-color-chip="#38ADC4"');
