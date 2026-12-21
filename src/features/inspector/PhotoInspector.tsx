@@ -22,6 +22,15 @@ import {
   isPhotoColorWheelsNeutral,
   PhotoColorWheelsPanel,
 } from "./PhotoColorWheelsPanel";
+import {
+  createDefaultHslMixerState,
+  createDefaultLevelsState,
+  type HslMixerState,
+  isHslMixerNeutral,
+  isLevelsStateNeutral,
+  type LevelsState,
+  PhotoLevelsHslPanel,
+} from "./PhotoLevelsHslPanel";
 import { ToneCurveEditor } from "./ToneCurveEditor";
 
 export interface PhotoInspectorProps {
@@ -31,6 +40,11 @@ export interface PhotoInspectorProps {
   onAddLayerEffect?: (layerId: string, effect: LayerEffectEntryDto) => void | Promise<void>;
   onRemoveLayerEffect?: (layerId: string, effectId: string) => void | Promise<void>;
   onSyncColorWheels?: (input: SetColorWheelsInput) => void | Promise<void>;
+  levels?: LevelsState;
+  hsl?: HslMixerState;
+  initialLevelsHslOpen?: boolean;
+  onLevelsChange?: (next: LevelsState) => void;
+  onHslChange?: (next: HslMixerState) => void;
 }
 
 type CropFieldKey = "x" | "y" | "width" | "height";
@@ -42,23 +56,68 @@ export function PhotoInspector({
   onAddLayerEffect,
   onRemoveLayerEffect,
   onSyncColorWheels,
+  levels: controlledLevels,
+  hsl: controlledHsl,
+  initialLevelsHslOpen = true,
+  onLevelsChange,
+  onHslChange,
 }: PhotoInspectorProps) {
   const proState = usePhotoProState();
   const [curveOpen, setCurveOpen] = useState(true);
   const [wheelsOpen, setWheelsOpen] = useState(true);
+  const [levelsHslOpen, setLevelsHslOpen] = useState(initialLevelsHslOpen);
   const [gradeOpen, setGradeOpen] = useState(true);
   const [transformOpen, setTransformOpen] = useState(true);
   const [cropOpen, setCropOpen] = useState(false);
   const [editingCropField, setEditingCropField] = useState<CropFieldKey | null>(null);
   const [cropDraftText, setCropDraftText] = useState("");
+  const [levelsByProject, setLevelsByProject] = useState<Record<string, LevelsState>>({});
+  const [hslByProject, setHslByProject] = useState<Record<string, HslMixerState>>({});
 
   const project = useMemo(
     () => resolveEffectiveProject(studio.project, proState),
     [studio.project, proState],
   );
+  const projectKey = project?.id ?? "__none__";
   const adj = project?.masterAdjustment ?? ZERO_COLOR_ADJUSTMENT;
   const activePresetId = detectActiveColorPreset(adj);
   const wheelsModified = !isPhotoColorWheelsNeutral(fromColorWheelsSpecDto(project?.colorWheels));
+
+  const activeLevels = useMemo(
+    () => controlledLevels ?? levelsByProject[projectKey] ?? createDefaultLevelsState(),
+    [controlledLevels, levelsByProject, projectKey],
+  );
+  const activeHsl = useMemo(
+    () => controlledHsl ?? hslByProject[projectKey] ?? createDefaultHslMixerState(),
+    [controlledHsl, hslByProject, projectKey],
+  );
+  const levelsHslModified = !isLevelsStateNeutral(activeLevels) || !isHslMixerNeutral(activeHsl);
+
+  const handleLevelsChange = (next: LevelsState) => {
+    if (!controlledLevels) {
+      setLevelsByProject((prev) => ({
+        ...prev,
+        [projectKey]: next,
+      }));
+    }
+    onLevelsChange?.(next);
+  };
+
+  const handleHslChange = (next: HslMixerState) => {
+    if (!controlledHsl) {
+      setHslByProject((prev) => ({
+        ...prev,
+        [projectKey]: next,
+      }));
+    }
+    onHslChange?.(next);
+  };
+
+  const handleResetLevelsAndHsl = () => {
+    if (!project) return;
+    handleLevelsChange(createDefaultLevelsState());
+    handleHslChange(createDefaultHslMixerState());
+  };
 
   const layers = project?.layers ?? [];
   const selectedLayer =
@@ -180,6 +239,58 @@ export function PhotoInspector({
             studio={studio}
             project={project}
             onSyncColorWheels={onSyncColorWheels}
+          />
+        )}
+      </div>
+
+      {/* Levels & 8-Band HSL Mixer Section */}
+      <div
+        data-testid="photo-inspector-levels-hsl-section"
+        className="border-b border-[var(--border-subtle)]"
+      >
+        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+          <button
+            type="button"
+            aria-expanded={levelsHslOpen}
+            onClick={() => setLevelsHslOpen((o) => !o)}
+            className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            {levelsHslOpen ? (
+              <ChevronDown className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
+            <span>レベル補正 ＆ HSL ミキサー</span>
+            {levelsHslModified && (
+              <span
+                aria-hidden="true"
+                data-testid="inspector-levels-hsl-modified-dot"
+                className="ml-0.5 inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={!project || !levelsHslModified}
+            data-testid="inspector-levels-hsl-reset-btn"
+            onClick={handleResetLevelsAndHsl}
+            title="レベル補正と HSL ミキサーをすべてリセット"
+            aria-label="レベル補正と HSL を初期化"
+            className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+          >
+            <RotateCcw className="h-2.5 w-2.5" />
+            <span>初期化</span>
+          </button>
+        </div>
+        {levelsHslOpen && (
+          <PhotoLevelsHslPanel
+            levels={activeLevels}
+            hsl={activeHsl}
+            histogram={studio.histogram}
+            disabled={!project}
+            onLevelsChange={handleLevelsChange}
+            onHslChange={handleHslChange}
           />
         )}
       </div>
