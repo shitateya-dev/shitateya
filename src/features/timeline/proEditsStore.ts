@@ -6,6 +6,16 @@ import type {
   TransitionKindDto,
 } from "../../generated/bindings";
 
+import {
+  buildPowerWindowPresetConfig,
+  clonePowerWindowConfig,
+  createDefaultPowerWindowConfig,
+  normalizePowerWindowConfig,
+  POWER_WINDOW_PRESETS,
+  type PowerWindowConfig,
+  type PowerWindowPresetId,
+} from "./powerWindowEngine";
+
 export const MIN_SPEED_MULTIPLIER = 0.25;
 export const MAX_SPEED_MULTIPLIER = 4.0;
 export const MIN_ADJUSTMENT_ZOOM = 0.5;
@@ -282,6 +292,7 @@ export interface ProEditsState {
   selectedAdjustmentClipId: string | null;
   audioSplitEdits: Record<string, AudioSplitEditSpec>;
   speedRamps: Record<string, SpeedRampSpec>;
+  powerWindows: Record<string, PowerWindowConfig>;
   markers: TimelineMarkerSpec[];
   beatTargetBpm: number;
   beatSensitivity: number;
@@ -625,13 +636,78 @@ export function snapPlayheadToMarkersAndPoints(
   return { snappedMs, guideMs };
 }
 
-function createInitialState(): ProEditsState {
+const POWER_WINDOWS_STORAGE_KEY = "shitateya.timeline.powerWindows.v1";
+
+function resolveProEditsStorage(): Storage | null {
+  try {
+    if (typeof globalThis.localStorage !== "undefined" && globalThis.localStorage) {
+      return globalThis.localStorage;
+    }
+  } catch {
+    // Fallback to sessionStorage below
+  }
+  try {
+    if (typeof globalThis.sessionStorage !== "undefined" && globalThis.sessionStorage) {
+      return globalThis.sessionStorage;
+    }
+  } catch {
+    // Ignore restricted storage access
+  }
+  return null;
+}
+
+function readPersistedPowerWindows(): Record<string, PowerWindowConfig> {
+  const storage = resolveProEditsStorage();
+  if (!storage) return {};
+  try {
+    const raw = storage.getItem(POWER_WINDOWS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    const container =
+      parsed && typeof parsed === "object" && "powerWindows" in parsed
+        ? (parsed as { powerWindows?: unknown }).powerWindows
+        : parsed;
+    if (!container || typeof container !== "object") return {};
+    const result: Record<string, PowerWindowConfig> = {};
+    for (const [clipId, entry] of Object.entries(container as Record<string, unknown>)) {
+      if (clipId) {
+        result[clipId] = normalizePowerWindowConfig(entry);
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function writePersistedPowerWindows(powerWindows: Record<string, PowerWindowConfig>): void {
+  const storage = resolveProEditsStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(POWER_WINDOWS_STORAGE_KEY, JSON.stringify({ powerWindows }));
+  } catch {
+    // Ignore quota or restricted storage write errors
+  }
+}
+
+function clearPersistedPowerWindows(): void {
+  const storage = resolveProEditsStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(POWER_WINDOWS_STORAGE_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
+function createInitialState(hydrateStorage = true): ProEditsState {
   return {
     styledTransitions: {},
     adjustmentClips: [],
     selectedAdjustmentClipId: null,
     audioSplitEdits: {},
     speedRamps: {},
+    powerWindows: hydrateStorage ? readPersistedPowerWindows() : {},
     markers: [],
     beatTargetBpm: 120,
     beatSensitivity: 1.5,
@@ -641,7 +717,7 @@ function createInitialState(): ProEditsState {
   };
 }
 
-let state: ProEditsState = createInitialState();
+let state: ProEditsState = createInitialState(true);
 let ipcBridge: ProEditsIpcBridge | null = null;
 const listeners = new Set<() => void>();
 
@@ -671,8 +747,21 @@ export function useProEditsState(): ProEditsState {
   return useSyncExternalStore(subscribeProEditsState, getProEditsState, getProEditsState);
 }
 
-export function resetProEditsState(): void {
-  state = createInitialState();
+export function resolveClipPowerWindow(
+  storeState: ProEditsState,
+  clipId: string | null | undefined,
+): PowerWindowConfig {
+  if (clipId && storeState.powerWindows[clipId]) {
+    return storeState.powerWindows[clipId];
+  }
+  return createDefaultPowerWindowConfig();
+}
+
+export function resetProEditsState(options?: { clearStorage?: boolean }): void {
+  if (options?.clearStorage !== false) {
+    clearPersistedPowerWindows();
+  }
+  state = createInitialState(false);
   ipcBridge = null;
   emit();
 }
@@ -981,6 +1070,66 @@ export const proEditsStoreActions = {
       };
     });
     void ipcBridge?.removeClipSpeedRamp?.(clipId);
+  },
+
+  setPowerWindow(clipId: string, config: PowerWindowConfig): PowerWindowConfig {
+    const normalized = normalizePowerWindowConfig(config);
+    updateState((prev) => {
+      const nextPowerWindows = {
+        ...prev.powerWindows,
+        [clipId]: normalized,
+      };
+      writePersistedPowerWindows(nextPowerWindows);
+      return {
+        ...prev,
+        powerWindows: nextPowerWindows,
+      };
+    });
+    return clonePowerWindowConfig(normalized);
+  },
+
+  applyPowerWindowPreset(clipId: string, presetId: PowerWindowPresetId): PowerWindowConfig {
+    const presetConfig = buildPowerWindowPresetConfig(presetId);
+    const presetMeta = POWER_WINDOW_PRESETS.find((item) => item.id === presetId);
+    updateState((prev) => {
+      const nextPowerWindows = {
+        ...prev.powerWindows,
+        [clipId]: presetConfig,
+      };
+      writePersistedPowerWindows(nextPowerWindows);
+      return {
+        ...prev,
+        powerWindows: nextPowerWindows,
+        lastMessage: presetMeta
+          ? `部分色補正ウィンドウ「${presetMeta.label}」を適用しました`
+          : "部分色補正ウィンドウのプリセットを適用しました",
+      };
+    });
+    return clonePowerWindowConfig(presetConfig);
+  },
+
+  resetPowerWindow(clipId: string): PowerWindowConfig {
+    const defaults = createDefaultPowerWindowConfig();
+    updateState((prev) => {
+      const nextPowerWindows = { ...prev.powerWindows };
+      delete nextPowerWindows[clipId];
+      writePersistedPowerWindows(nextPowerWindows);
+      return {
+        ...prev,
+        powerWindows: nextPowerWindows,
+        lastMessage: "部分色補正ウィンドウをリセットしました",
+      };
+    });
+    return defaults;
+  },
+
+  hydratePowerWindowsFromStorage(): Record<string, PowerWindowConfig> {
+    const restored = readPersistedPowerWindows();
+    updateState((prev) => ({
+      ...prev,
+      powerWindows: restored,
+    }));
+    return restored;
   },
 
   addManualMarker(

@@ -25,7 +25,7 @@ import { renderTimelineFrameToCanvas } from "../../app/canvasRenderer";
 import { PROJECT_ASPECT_PRESETS, type ProjectAspectPresetId } from "../../app/studioTypes";
 import { audioMixPresetLabel, formatTimecode } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
-import type { SubtitleCueDto } from "../../generated/bindings";
+import type { SubtitleCueDto, TimelineClipDto_Serialize } from "../../generated/bindings";
 import { recoveryStoreActions } from "../recovery/recoveryStore";
 import {
   type MulticamAssignableAsset,
@@ -82,6 +82,8 @@ import {
   useAudioMixerState,
   useLiveEngineAudioMeter,
 } from "./playbackEngine";
+import { applyPowerWindowGradeToRgba, type PowerWindowConfig } from "./powerWindowEngine";
+import { useProEditsState } from "./proEditsStore";
 import {
   computeProxyCanvasSize,
   computeProxyPreviewMaxWidth,
@@ -290,8 +292,43 @@ export function executeMonitorClearPreviewCache<T>(params: {
   return { clearedEntries, telemetrySnapshot };
 }
 
+export function resolveActivePowerWindowForFrame(
+  activeClips: readonly Pick<TimelineClipDto_Serialize, "id">[],
+  selectedClipId: string | null,
+  powerWindows: Record<string, PowerWindowConfig>,
+): PowerWindowConfig | null {
+  if (activeClips.length === 0) return null;
+  if (selectedClipId && activeClips.some((clip) => clip.id === selectedClipId)) {
+    const selectedCfg = powerWindows[selectedClipId];
+    if (selectedCfg?.enabled) return selectedCfg;
+  }
+  for (let i = activeClips.length - 1; i >= 0; i -= 1) {
+    const cfg = powerWindows[activeClips[i].id];
+    if (cfg?.enabled) return cfg;
+  }
+  return null;
+}
+
+export function applyPowerWindowPostProcessToCanvas(
+  canvas: HTMLCanvasElement,
+  config: PowerWindowConfig | null | undefined,
+): boolean {
+  if (!config?.enabled || canvas.width <= 0 || canvas.height <= 0) return false;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return false;
+  try {
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    applyPowerWindowGradeToRgba(imgData.data, canvas.width, canvas.height, config);
+    ctx.putImageData(imgData, 0, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const powerWindowOverlayCanvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const frameCacheRef = useRef<FrameLruCache<PreloadedFrameEntry>>(
     new FrameLruCache<PreloadedFrameEntry>(DEFAULT_FRAME_CACHE_CAPACITY),
@@ -325,6 +362,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const liveEngineMeter = useLiveEngineAudioMeter();
   const safeZoneState = useMonitorSafeZoneState();
   const multicamState = useMulticamStoreState();
+  const proEditsState = useProEditsState();
   const project = studio.project;
   const timeline = studio.timeline;
   const projectId = project?.id ?? null;
@@ -776,6 +814,16 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     [visibleVisualClips],
   );
 
+  const activePowerWindow = useMemo(
+    () =>
+      resolveActivePowerWindowForFrame(
+        activeVideoClips,
+        studio.selectedClipId,
+        proEditsState.powerWindows,
+      ),
+    [activeVideoClips, proEditsState.powerWindows, studio.selectedClipId],
+  );
+
   const activeSubtitleCues = useMemo(() => {
     if (!timeline) return [];
     return timeline.tracks
@@ -1105,6 +1153,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
         studio.loadedImages,
         studio.selectedClipId,
       );
+      applyPowerWindowPostProcessToCanvas(canvas, activePowerWindow);
       return;
     }
 
@@ -1147,7 +1196,10 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       ctx.fillText(meta, dx + drawW / 2, dy + drawH / 2 + 16, drawW - 24);
       ctx.restore();
     }
+
+    applyPowerWindowPostProcessToCanvas(canvas, activePowerWindow);
   }, [
+    activePowerWindow,
     activePreset.height,
     activePreset.width,
     activeVideoClips,
@@ -1160,6 +1212,43 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     timeline,
     useTauriFrameImage,
     visibleVisualClips,
+  ]);
+
+  // Live Power Window post-processing overlay on top of Tauri native frame image when enabled
+  useEffect(() => {
+    if (isMulticamMode || !useTauriFrameImage || !activePowerWindow?.enabled) return;
+    const overlayCanvas = powerWindowOverlayCanvasRef.current;
+    if (!overlayCanvas || !currentFrameKey || !displayedFrameUri) return;
+    const entry = frameCacheRef.current.peek(currentFrameKey);
+    const img = entry?.image;
+    if (!img?.complete || img.naturalWidth <= 0 || img.naturalHeight <= 0) return;
+
+    const { width: renderW, height: renderH } = computeProxyCanvasSize(
+      activePreset.width,
+      activePreset.height,
+      proxyMode,
+    );
+    if (overlayCanvas.width !== renderW || overlayCanvas.height !== renderH) {
+      overlayCanvas.width = renderW;
+      overlayCanvas.height = renderH;
+    }
+    const ctx = overlayCanvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return;
+    ctx.clearRect(0, 0, renderW, renderH);
+    const scale = Math.min(renderW / img.naturalWidth, renderH / img.naturalHeight);
+    const dw = img.naturalWidth * scale;
+    const dh = img.naturalHeight * scale;
+    ctx.drawImage(img, (renderW - dw) / 2, (renderH - dh) / 2, dw, dh);
+    applyPowerWindowPostProcessToCanvas(overlayCanvas, activePowerWindow);
+  }, [
+    activePowerWindow,
+    activePreset.height,
+    activePreset.width,
+    currentFrameKey,
+    displayedFrameUri,
+    isMulticamMode,
+    proxyMode,
+    useTauriFrameImage,
   ]);
 
   if (!timeline) {
@@ -1516,6 +1605,10 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             data-testid="monitor-stage"
             data-aspect-preset={activePreset.id}
             data-frame-size={`${activePreset.width}x${activePreset.height}`}
+            data-power-window-active={activePowerWindow?.enabled ? "true" : "false"}
+            data-power-window-mask-overlay={
+              activePowerWindow?.enabled && activePowerWindow.showMaskOverlay ? "true" : "false"
+            }
             className="relative flex max-h-full max-w-full items-center justify-center overflow-hidden border border-[var(--border-default)] bg-[#0c0d10] shadow-md"
             style={{
               aspectRatio: `${activePreset.width} / ${activePreset.height}`,
@@ -1524,16 +1617,26 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             }}
           >
             {useTauriFrameImage && visibleFrameUri ? (
-              <img
-                src={visibleFrameUri}
-                crossOrigin="anonymous"
-                alt="タイムライン実フレームプレビュー"
-                onError={() => {
-                  setFrameImgError(true);
-                  setFrameLoadState("error");
-                }}
-                className="block h-full w-full object-contain"
-              />
+              <>
+                <img
+                  src={visibleFrameUri}
+                  crossOrigin="anonymous"
+                  alt="タイムライン実フレームプレビュー"
+                  onError={() => {
+                    setFrameImgError(true);
+                    setFrameLoadState("error");
+                  }}
+                  className="block h-full w-full object-contain"
+                />
+                {activePowerWindow?.enabled && (
+                  <canvas
+                    ref={powerWindowOverlayCanvasRef}
+                    data-testid="monitor-power-window-canvas"
+                    className="pointer-events-none absolute inset-0 block h-full w-full object-contain"
+                    aria-label="部分色補正プレビュー"
+                  />
+                )}
+              </>
             ) : (
               <canvas
                 ref={canvasRef}
