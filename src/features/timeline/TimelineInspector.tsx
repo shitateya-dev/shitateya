@@ -364,7 +364,7 @@ export function TimelineInspector({ studio, initialTab = "clip" }: TimelineInspe
           role="tab"
           data-testid="inspector-tab-effects"
           aria-selected={activeTab === "effects"}
-          title={`ビデオエフェクト${selectedClip?.effects.length ? ` (${selectedClip.effects.length} 段)` : ""}`}
+          title={`ビデオエフェクト・トラッキング・手ブレ補正${selectedClip?.effects.length ? ` (${selectedClip.effects.length} 段)` : ""}`}
           onClick={() => setActiveTab("effects")}
           className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-1 whitespace-nowrap px-2 font-medium ${
             activeTab === "effects"
