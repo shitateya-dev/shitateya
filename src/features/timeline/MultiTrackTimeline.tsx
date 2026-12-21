@@ -1082,7 +1082,7 @@ export function MultiTrackTimeline({
       timelineMarkersStoreActions.activateProject(resolvedMarkersProjectId);
     }
     timelineMarkersStoreActions.setPanelOpen(nextOpen);
-    if (nextOpen && studio.density === "compact") {
+    if (nextOpen && studio.density !== "desktop") {
       setMixerOpen(false);
     }
   };
@@ -2013,6 +2013,8 @@ export function MultiTrackTimeline({
       ? dragState.snapGuideMs
       : null;
 
+  const isCompactToolbar = studio.density !== "desktop";
+
   return (
     <section
       aria-label="マルチトラックタイムライン"
@@ -2038,21 +2040,28 @@ export function MultiTrackTimeline({
         />
       )}
 
-      {/* Timeline Toolbar (28px) */}
-      <div className="flex h-[28px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px]">
-        <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
+      {/* Responsive Timeline Toolbar (zero horizontal overflow / zero clipped buttons at 1280x720+) */}
+      <div
+        data-testid="timeline-toolbar"
+        data-toolbar-density={isCompactToolbar ? "compact" : "desktop"}
+        className="flex min-h-[28px] shrink-0 flex-wrap items-center justify-between gap-x-1.5 gap-y-1 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px]"
+      >
+        <div
+          data-testid="timeline-toolbar-actions"
+          className="flex min-w-0 flex-wrap items-center gap-0.5"
+        >
           <button
             type="button"
             onClick={() => studio.setTimelineTool("select")}
             aria-pressed={studio.timelineTool === "select"}
             title="選択・移動・トリムツール (V)"
-            className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] px-1.5 ${
+            className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 ${
               studio.timelineTool === "select"
                 ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
             }`}
           >
-            <MousePointer2 className="h-3 w-3" />
+            <MousePointer2 className="h-3 w-3 shrink-0" />
             <span>選択</span>
           </button>
 
@@ -2061,13 +2070,13 @@ export function MultiTrackTimeline({
             onClick={() => studio.setTimelineTool("blade")}
             aria-pressed={studio.timelineTool === "blade"}
             title="クリック分割ツール (B)"
-            className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] px-1.5 ${
+            className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 ${
               studio.timelineTool === "blade"
                 ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
             }`}
           >
-            <Scissors className="h-3 w-3" />
+            <Scissors className="h-3 w-3 shrink-0" />
             <span>ブレード</span>
           </button>
 
@@ -2077,10 +2086,10 @@ export function MultiTrackTimeline({
             onClick={handleSplitAtPlayheadClick}
             title="プレイヘッド位置でクリップ・字幕を分割 (B / Cmd+B)"
             aria-label="プレイヘッドで分割"
-            className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-40"
           >
-            <Scissors className="h-3 w-3 text-[var(--accent-focus)]" />
-            <span>現在位置で分割</span>
+            <Scissors className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+            <span>{isCompactToolbar ? "分割" : "現在位置で分割"}</span>
           </button>
 
           <button
@@ -2089,9 +2098,9 @@ export function MultiTrackTimeline({
             onClick={() => void executeDeleteSelectedClips()}
             title="選択中のクリップを削除 (Delete)"
             aria-label="選択クリップを削除"
-            className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)] disabled:cursor-not-allowed disabled:opacity-40"
           >
-            <Trash2 className="h-3 w-3" />
+            <Trash2 className="h-3 w-3 shrink-0" />
             <span>
               {effectiveSelectedClips.length > 1
                 ? `一括削除 (${effectiveSelectedClips.length})`
@@ -2106,10 +2115,10 @@ export function MultiTrackTimeline({
             onClick={() => void executeRippleDelete()}
             title="選択クリップをリップル削除して後続を詰める (Shift+Delete)"
             aria-label="リップル削除"
-            className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)] disabled:cursor-not-allowed disabled:opacity-40"
           >
-            <ArrowLeftToLine className="h-3 w-3 text-[#f59e0b]" />
-            <span>リップル削除</span>
+            <ArrowLeftToLine className="h-3 w-3 shrink-0 text-[#f59e0b]" />
+            <span>{isCompactToolbar ? "リップル" : "リップル削除"}</span>
           </button>
 
           <button
@@ -2123,14 +2132,14 @@ export function MultiTrackTimeline({
                 : "トラック内の空きギャップを詰める"
             }
             aria-label="ギャップ詰め"
-            className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border px-1.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+            className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
               activeSelectedGap
                 ? "border-[#38bdf8] bg-[#38bdf8]/15 text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
             }`}
           >
-            <ChevronsLeft className="h-3 w-3 text-[#38bdf8]" />
-            <span>ギャップ詰め</span>
+            <ChevronsLeft className="h-3 w-3 shrink-0 text-[#38bdf8]" />
+            <span>{isCompactToolbar ? "隙間詰め" : "ギャップ詰め"}</span>
             {allTimelineGaps.length > 0 && (
               <span className="rounded-[2px] bg-[var(--bg-surface)] px-1 text-[9px] text-[#38bdf8] tabular-nums">
                 {allTimelineGaps.length}
@@ -2138,7 +2147,7 @@ export function MultiTrackTimeline({
             )}
           </button>
 
-          <span className="mx-1 h-3.5 w-[1px] shrink-0 bg-[var(--border-default)]" />
+          <span className="mx-0.5 h-3.5 w-[1px] shrink-0 bg-[var(--border-default)]" />
 
           {/* DaVinci Resolve Style In/Out Range Controls (I / O / Alt+X) */}
           <button
@@ -2147,7 +2156,7 @@ export function MultiTrackTimeline({
             aria-pressed={inOutMetrics.hasIn}
             onClick={() => timelineEditingStoreActions.setInPoint(studio.playheadMs)}
             title="現在位置にイン点を設定 (I)"
-            className={`flex h-[22px] shrink-0 items-center gap-0.5 rounded-[2px] border px-1.5 text-[10px] font-semibold tabular-nums ${
+            className={`flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-semibold tabular-nums ${
               inOutMetrics.hasIn
                 ? "border-[#38bdf8] bg-[#38bdf8]/18 text-[#e0f2fe]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[#38bdf8] hover:text-[var(--text-primary)]"
@@ -2167,7 +2176,7 @@ export function MultiTrackTimeline({
             aria-pressed={inOutMetrics.hasOut}
             onClick={() => timelineEditingStoreActions.setOutPoint(studio.playheadMs)}
             title="現在位置にアウト点を設定 (O)"
-            className={`flex h-[22px] shrink-0 items-center gap-0.5 rounded-[2px] border px-1.5 text-[10px] font-semibold tabular-nums ${
+            className={`flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-semibold tabular-nums ${
               inOutMetrics.hasOut
                 ? "border-[#38bdf8] bg-[#38bdf8]/18 text-[#e0f2fe]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[#38bdf8] hover:text-[var(--text-primary)]"
@@ -2188,21 +2197,21 @@ export function MultiTrackTimeline({
               onClick={() => timelineEditingStoreActions.clearInOutRange()}
               title="イン/アウト点レンジを解除 (Alt+X)"
               aria-label="イン/アウトレンジを解除"
-              className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[#38bdf8]/50 bg-[#0f293a]/70 px-1.5 text-[9px] text-[#bae6fd] tabular-nums hover:border-[#7dd3fc] hover:text-white"
+              className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[#38bdf8]/50 bg-[#0f293a]/70 px-1.5 text-[9px] text-[#bae6fd] tabular-nums hover:border-[#7dd3fc] hover:text-white"
             >
               <span>
                 {inOutMetrics.isComplete
                   ? `レンジ ${(inOutMetrics.durationMs / 1000).toFixed(1)}s`
                   : "I/O 解除"}
               </span>
-              <X className="h-2.5 w-2.5" />
+              <X className="h-2.5 w-2.5 shrink-0" />
             </button>
           )}
 
           {effectiveSelectedClips.length > 1 && (
             <span
               data-testid="multi-selection-badge"
-              className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[#38bdf8]/70 bg-[#38bdf8]/15 px-1.5 text-[10px] font-medium text-[#bae6fd] tabular-nums"
+              className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[#38bdf8]/70 bg-[#38bdf8]/15 px-1.5 text-[10px] font-medium text-[#bae6fd] tabular-nums"
             >
               <span>{effectiveSelectedClips.length} 件選択中</span>
               <button
@@ -2224,88 +2233,105 @@ export function MultiTrackTimeline({
             onClick={() => studio.setSnapEnabled(!studio.snapEnabled)}
             aria-pressed={studio.snapEnabled}
             title="スナップ切替 (S)"
-            className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] px-1.5 ${
+            className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 ${
               studio.snapEnabled
                 ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
             }`}
           >
-            <Magnet className="h-3 w-3" />
+            <Magnet className="h-3 w-3 shrink-0" />
             <span>スナップ</span>
           </button>
 
-          <span className="mx-1 h-3.5 w-[1px] shrink-0 bg-[var(--border-default)]" />
+          <span className="mx-0.5 h-3.5 w-[1px] shrink-0 bg-[var(--border-default)]" />
 
-          <button
-            type="button"
-            onClick={() => void studio.addTrack("video")}
-            className="flex h-[22px] shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          {/* Compact Grouped Track Add Pill */}
+          <div
+            data-testid="timeline-add-track-group"
+            className="inline-flex h-[22px] shrink-0 items-center overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[10px]"
           >
-            <Plus className="h-3 w-3" />
-            <span>映像</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void studio.addTrack("subtitle")}
-            className="flex h-[22px] shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <Plus className="h-3 w-3" />
-            <span>字幕</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void studio.addTrack("audio_sfx")}
-            className="flex h-[22px] shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <Plus className="h-3 w-3" />
-            <span>音声</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => void studio.addTrack("video")}
+              title="映像トラックを追加"
+              className="flex h-full items-center gap-0.5 whitespace-nowrap px-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <Plus className="h-2.5 w-2.5 shrink-0" />
+              <span>映像</span>
+            </button>
+            <span className="h-3 w-[1px] bg-[var(--border-subtle)]" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={() => void studio.addTrack("subtitle")}
+              title="字幕トラックを追加"
+              className="flex h-full items-center gap-0.5 whitespace-nowrap px-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <Plus className="h-2.5 w-2.5 shrink-0" />
+              <span>字幕</span>
+            </button>
+            <span className="h-3 w-[1px] bg-[var(--border-subtle)]" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={() => void studio.addTrack("audio_sfx")}
+              title="音声トラックを追加"
+              className="flex h-full items-center gap-0.5 whitespace-nowrap px-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <Plus className="h-2.5 w-2.5 shrink-0" />
+              <span>音声</span>
+            </button>
+          </div>
 
-          <span className="mx-1 h-3.5 w-[1px] shrink-0 bg-[var(--border-default)]" />
+          <span className="mx-0.5 h-3.5 w-[1px] shrink-0 bg-[var(--border-default)]" />
 
-          <button
-            type="button"
-            data-testid="add-marker-btn"
-            onClick={() => markersToolbarActions.addMarkerAtPlayhead()}
-            title="現在位置にマーカーを追加 (M)"
-            aria-label="現在位置にマーカーを追加 (+M)"
-            className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+          {/* Compact Grouped Marker + Jump Controls */}
+          <div
+            data-testid="timeline-marker-action-group"
+            className="inline-flex h-[22px] shrink-0 items-center overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[10px]"
           >
-            <Bookmark className="h-3 w-3 text-[var(--accent-focus)]" />
-            <span>+ マーカー (M)</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="timeline-marker-jump-prev"
-            disabled={prevTimelineMarker === null}
-            onClick={() => markersToolbarActions.jumpToPrevMarker()}
-            title={
-              prevTimelineMarker
-                ? `前のマーカーへ移動: ${prevTimelineMarker.name || formatMarkerTimecode(prevTimelineMarker.timeMs)}`
-                : "前のマーカーなし"
-            }
-            aria-label="前のマーカーへ移動"
-            className="flex h-[22px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <ChevronLeft className="h-3 w-3" />
-          </button>
-
-          <button
-            type="button"
-            data-testid="timeline-marker-jump-next"
-            disabled={nextTimelineMarker === null}
-            onClick={() => markersToolbarActions.jumpToNextMarker()}
-            title={
-              nextTimelineMarker
-                ? `次のマーカーへ移動: ${nextTimelineMarker.name || formatMarkerTimecode(nextTimelineMarker.timeMs)}`
-                : "次のマーカーなし"
-            }
-            aria-label="次のマーカーへ移動"
-            className="flex h-[22px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <ChevronRight className="h-3 w-3" />
-          </button>
+            <button
+              type="button"
+              data-testid="add-marker-btn"
+              onClick={() => markersToolbarActions.addMarkerAtPlayhead()}
+              title="現在位置にマーカーを追加 (M)"
+              aria-label="現在位置にマーカーを追加 (+M)"
+              className="flex h-full items-center gap-1 whitespace-nowrap px-1.5 text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <Bookmark className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+              <span>{isCompactToolbar ? "+ マーカー" : "+ マーカー (M)"}</span>
+            </button>
+            <span className="h-3 w-[1px] bg-[var(--border-subtle)]" aria-hidden="true" />
+            <button
+              type="button"
+              data-testid="timeline-marker-jump-prev"
+              disabled={prevTimelineMarker === null}
+              onClick={() => markersToolbarActions.jumpToPrevMarker()}
+              title={
+                prevTimelineMarker
+                  ? `前のマーカーへ移動: ${prevTimelineMarker.name || formatMarkerTimecode(prevTimelineMarker.timeMs)}`
+                  : "前のマーカーなし"
+              }
+              aria-label="前のマーカーへ移動"
+              className="flex h-full w-[18px] items-center justify-center text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <ChevronLeft className="h-3 w-3" />
+            </button>
+            <span className="h-3 w-[1px] bg-[var(--border-subtle)]" aria-hidden="true" />
+            <button
+              type="button"
+              data-testid="timeline-marker-jump-next"
+              disabled={nextTimelineMarker === null}
+              onClick={() => markersToolbarActions.jumpToNextMarker()}
+              title={
+                nextTimelineMarker
+                  ? `次のマーカーへ移動: ${nextTimelineMarker.name || formatMarkerTimecode(nextTimelineMarker.timeMs)}`
+                  : "次のマーカーなし"
+              }
+              aria-label="次のマーカーへ移動"
+              className="flex h-full w-[18px] items-center justify-center text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <ChevronRight className="h-3 w-3" />
+            </button>
+          </div>
 
           <button
             type="button"
@@ -2313,13 +2339,13 @@ export function MultiTrackTimeline({
             disabled={proEdits.detectingBeats}
             onClick={handleDetectBeatsToolbar}
             title="BGM からビートマーカーを自動検出"
-            className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border px-1.5 text-[10px] transition-colors ${
+            className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] transition-colors ${
               beatMarkerCount > 0
                 ? "border-[#f59e0b]/70 bg-[#f59e0b]/15 text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[#f59e0b]"
             }`}
           >
-            <Activity className="h-3 w-3 text-[#f59e0b]" />
+            <Activity className="h-3 w-3 shrink-0 text-[#f59e0b]" />
             <span>ビート検出</span>
             {beatMarkerCount > 0 && (
               <span className="text-[9px] text-[#f59e0b] tabular-nums">{beatMarkerCount}</span>
@@ -2331,15 +2357,18 @@ export function MultiTrackTimeline({
             data-testid="add-adjustment-clip-btn"
             onClick={() => proEditsStoreActions.addAdjustmentClip(studio.playheadMs, 2000)}
             title="現在位置に調整クリップ帯を追加"
-            className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[#8a63c6]/80 bg-[#342847]/80 px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[#a882ff] hover:bg-[#3f3157]"
+            className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[#8a63c6]/80 bg-[#342847]/80 px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[#a882ff] hover:bg-[#3f3157]"
           >
-            <Layers className="h-3 w-3 text-[#c4a7ff]" />
+            <Layers className="h-3 w-3 shrink-0 text-[#c4a7ff]" />
             <span>+ 調整クリップ</span>
           </button>
         </div>
 
-        {/* Zoom Slider */}
-        <div className="flex shrink-0 items-center gap-1.5">
+        {/* Zoom Slider + Drawer Toggles */}
+        <div
+          data-testid="timeline-toolbar-controls"
+          className="ml-auto flex shrink-0 items-center gap-1"
+        >
           <button
             type="button"
             aria-label="タイムライン縮小"
@@ -2358,7 +2387,7 @@ export function MultiTrackTimeline({
             value={studio.timelineZoom}
             aria-label="タイムラインズーム"
             onChange={(e) => studio.setTimelineZoom(Number.parseFloat(e.target.value))}
-            className="st-range w-24"
+            className={`st-range ${isCompactToolbar ? "w-16" : "w-24"}`}
           />
           <button
             type="button"
@@ -2387,7 +2416,7 @@ export function MultiTrackTimeline({
             aria-pressed={markersPanelOpen}
             onClick={handleToggleMarkersPanel}
             title="マーカー・BPM ビートグリッド・YouTube チャプターパネルを開閉"
-            className={`flex h-[22px] items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
+            className={`flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
               markersPanelOpen
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : activeBeatConfig.enabled
@@ -2396,7 +2425,7 @@ export function MultiTrackTimeline({
             }`}
           >
             <Music
-              className={`h-3 w-3 ${
+              className={`h-3 w-3 shrink-0 ${
                 activeBeatConfig.enabled ? "text-[var(--status-ok)]" : "text-[var(--accent-focus)]"
               }`}
             />
@@ -2418,7 +2447,7 @@ export function MultiTrackTimeline({
             onClick={() => {
               setMixerOpen((open) => {
                 const nextOpen = !open;
-                if (nextOpen && studio.density === "compact") {
+                if (nextOpen && studio.density !== "desktop") {
                   setInitialMarkersOverride(false);
                   timelineMarkersStoreActions.setPanelOpen(false);
                 }
@@ -2426,13 +2455,13 @@ export function MultiTrackTimeline({
               });
             }}
             title="Fairlight オーディオミキサーを開閉"
-            className={`flex h-[22px] items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
+            className={`flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
               mixerOpen
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
-            <SlidersVertical className="h-3 w-3 text-[var(--accent-focus)]" />
+            <SlidersVertical className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
             <span>ミキサー</span>
           </button>
         </div>

@@ -290,7 +290,7 @@ export function MediaPool({
     studio.density === "desktop"
       ? "w-[272px]"
       : studio.density === "laptop"
-        ? "w-[236px]"
+        ? "w-[252px]"
         : "w-[248px]";
 
   const triggerAddMedia = () => {
@@ -395,10 +395,10 @@ export function MediaPool({
         </button>
       </div>
 
-      {/* DaVinci Resolve Smart Bins Bar + Transitions Tab */}
+      {/* DaVinci Resolve Smart Bins Bar + Transitions Tab (flex-wrap pills: zero ellipsis clipping) */}
       <div
         data-testid="media-smart-bins"
-        className="grid shrink-0 grid-cols-4 gap-0.5 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1 text-[9.5px]"
+        className="flex shrink-0 flex-wrap items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1 text-[9.5px]"
       >
         {SMART_BIN_DEFINITIONS.map((bin) => {
           const active = activeBin === bin.id;
@@ -412,7 +412,7 @@ export function MediaPool({
               aria-pressed={active}
               title={bin.title}
               onClick={() => setActiveBin(bin.id)}
-              className={`flex min-w-0 items-center justify-between gap-0.5 rounded-[2px] px-1 py-1 font-medium transition-colors ${
+              className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] px-1.5 py-0.5 font-medium transition-colors ${
                 active
                   ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]/60"
                   : isMissingAlert
@@ -420,7 +420,7 @@ export function MediaPool({
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               }`}
             >
-              <span className="truncate">{bin.label}</span>
+              <span className="whitespace-nowrap">{bin.label}</span>
               <span
                 data-testid={`media-smart-bin-count-${bin.id}`}
                 className={`shrink-0 rounded-[2px] px-1 text-[8.5px] tabular-nums ${
@@ -442,42 +442,71 @@ export function MediaPool({
           aria-pressed={isTransitionTab}
           title="トランジション（切替効果）"
           onClick={() => setActiveBin("transition")}
-          className={`flex min-w-0 items-center justify-between gap-0.5 rounded-[2px] px-1 py-1 font-medium transition-colors ${
+          className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] px-1.5 py-0.5 font-medium transition-colors ${
             isTransitionTab
               ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]/60"
               : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <span className="truncate">切替効果</span>
+          <span className="whitespace-nowrap">切替効果</span>
           <span className="shrink-0 rounded-[2px] bg-[var(--bg-surface)] px-1 text-[8.5px] text-[var(--text-muted)] tabular-nums">
             {BUILTIN_TRANSITION_PRESETS.length}
           </span>
         </button>
       </div>
 
-      {/* Search + Color Filter + Sort Bar */}
-      <div className="shrink-0 space-y-1 border-b border-[var(--border-subtle)] p-1.5">
-        <div className="flex h-[24px] items-center gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2">
-          <Search className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-          <input
-            type="text"
-            data-testid="media-pool-search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={isTransitionTab ? "トランジションを検索" : "名前・パス・タグ・メモを検索"}
-            aria-label="メディアプール検索"
-            className="min-w-0 flex-1 bg-transparent text-[10.5px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none"
-          />
-          {query.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setQuery("")}
-              aria-label="検索をクリア"
-              className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          )}
+      {/* Compact Search + Sort Row & Slim Color Label Filter */}
+      <div className="shrink-0 space-y-1 border-b border-[var(--border-subtle)] px-1.5 py-1">
+        <div data-testid="media-pool-sort-bar" className="flex items-center gap-1 text-[9.5px]">
+          <div className="flex h-[22px] min-w-0 flex-1 items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5">
+            <Search className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+            <input
+              type="text"
+              data-testid="media-pool-search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={isTransitionTab ? "切替を検索" : "名前・タグ・メモ検索"}
+              aria-label="メディアプール検索"
+              className="min-w-0 flex-1 bg-transparent text-[10px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none"
+            />
+            {query.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setQuery("")}
+                aria-label="検索をクリア"
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+
+          <select
+            data-testid="media-sort-select"
+            aria-label="メディアプール並び替え"
+            title="並び替え基準"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as MediaPoolSortKey)}
+            className="h-[22px] w-[62px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-[9.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+          >
+            {SORT_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id} data-testid={`media-sort-${opt.id}`}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            data-testid="media-sort-dir-toggle"
+            onClick={() => setSortDir((prev) => (prev === "asc" ? "desc" : "asc"))}
+            title={sortDir === "asc" ? "昇順（クリックで降順）" : "降順（クリックで昇順）"}
+            aria-label={sortDir === "asc" ? "昇順" : "降順"}
+            className="flex h-[22px] shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            <ArrowDownUp className="h-2.5 w-2.5" />
+            <span>{sortDir === "asc" ? "昇" : "降"}</span>
+          </button>
         </div>
 
         {/* Color Label Filter Dots */}
@@ -486,7 +515,7 @@ export function MediaPool({
             data-testid="media-color-filter-bar"
             className="flex items-center justify-between gap-1 px-0.5"
           >
-            <span className="text-[9px] text-[var(--text-muted)]">色フィルタ</span>
+            <span className="shrink-0 text-[9px] text-[var(--text-muted)]">色</span>
             <div className="flex items-center gap-1">
               <button
                 type="button"
@@ -513,7 +542,7 @@ export function MediaPool({
                     aria-pressed={active}
                     title={`${color.label} で絞り込み`}
                     onClick={() => setColorFilter((prev) => (prev === color.id ? "all" : color.id))}
-                    className={`h-3 w-3 rounded-full border transition-transform ${
+                    className={`h-2.5 w-2.5 rounded-full border transition-transform ${
                       active
                         ? "scale-110 border-white ring-1 ring-[var(--accent-focus)]"
                         : "border-black/40 opacity-80 hover:scale-110 hover:opacity-100"
@@ -525,40 +554,6 @@ export function MediaPool({
             </div>
           </div>
         )}
-
-        {/* Sort Dropdown + Direction Toggle */}
-        <div
-          data-testid="media-pool-sort-bar"
-          className="flex items-center justify-between gap-1 text-[9.5px]"
-        >
-          <div className="flex min-w-0 flex-1 items-center gap-1">
-            <span className="shrink-0 text-[9px] text-[var(--text-muted)]">並び替え</span>
-            <select
-              data-testid="media-sort-select"
-              aria-label="メディアプール並び替え"
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as MediaPoolSortKey)}
-              className="h-[20px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[9.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
-            >
-              {SORT_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id} data-testid={`media-sort-${opt.id}`}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <button
-            type="button"
-            data-testid="media-sort-dir-toggle"
-            onClick={() => setSortDir((prev) => (prev === "asc" ? "desc" : "asc"))}
-            title={sortDir === "asc" ? "昇順（クリックで降順）" : "降順（クリックで昇順）"}
-            aria-label={sortDir === "asc" ? "昇順" : "降順"}
-            className="flex h-[20px] shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            <ArrowDownUp className="h-2.5 w-2.5" />
-            <span>{sortDir === "asc" ? "昇順" : "降順"}</span>
-          </button>
-        </div>
       </div>
 
       {/* Asset List or Clean Empty State */}
@@ -876,43 +871,45 @@ export function MediaPool({
         )}
       </div>
 
-      {/* Batch Timeline Placement Bar (Explicit Serial Append vs Upper Overlay) */}
+      {/* Compact Batch Timeline Placement Bar (preserves vertical height for asset list) */}
       {!isTransitionTab && studio.mediaPool.length > 0 && (
-        <div className="shrink-0 space-y-1.5 border-t border-[var(--border-default)] bg-[var(--bg-surface)] p-2">
-          <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
-            <span className="tabular-nums">
+        <div className="shrink-0 space-y-1 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1.5">
+          <div className="flex items-center justify-between text-[9.5px] text-[var(--text-secondary)]">
+            <span className="truncate tabular-nums">
               {activeSelectionIds.length > 0
-                ? `${activeSelectionIds.length} 件選択中（Cmd+クリックで複数）`
-                : `対象: 表示中 ${filtered.length} 件`}
+                ? `${activeSelectionIds.length} 件選択中`
+                : `表示中 ${filtered.length} 件`}
             </span>
             <button
               type="button"
               onClick={handleSelectAllFiltered}
-              className="text-[var(--accent-focus)] hover:underline"
+              className="shrink-0 text-[var(--accent-focus)] hover:underline"
             >
               {activeSelectionIds.length === filtered.length && filtered.length > 0
                 ? "選択解除"
                 : "全選択"}
             </button>
           </div>
-          <div className="flex flex-col gap-1">
+          <div className="grid grid-cols-2 gap-1">
             <button
               type="button"
               disabled={batchTargetIds.length === 0}
               onClick={() => void studio.appendMediaClipsToTimeline(batchTargetIds, "append")}
-              className="flex w-full items-center justify-center gap-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25 disabled:opacity-40"
+              title="タイムラインへ順番に追加（直列・重なりなし）"
+              className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 py-1 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25 disabled:opacity-40"
             >
-              <ListPlus className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
-              <span className="truncate">タイムラインへ順番に追加（直列・重なりなし）</span>
+              <ListPlus className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+              <span>順番に追加</span>
             </button>
             <button
               type="button"
               disabled={batchTargetIds.length === 0}
               onClick={() => void studio.appendMediaClipsToTimeline(batchTargetIds, "overlay")}
-              className="flex w-full items-center justify-center gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              title="上位トラックへ重ねて追加（PiP/コラージュ）"
+              className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[9.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:opacity-40"
             >
-              <Layers className="h-3.5 w-3.5 shrink-0 text-[#ab87e3]" />
-              <span className="truncate">上位トラックへ重ねて追加（PiP/コラージュ）</span>
+              <Layers className="h-3 w-3 shrink-0 text-[#ab87e3]" />
+              <span>重ねて追加</span>
             </button>
           </div>
         </div>
