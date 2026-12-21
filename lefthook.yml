@@ -1,0 +1,11 @@
+pre-commit:
+  commands:
+    arch-check:
+      run: just arch-check
+    lint:
+      run: just lint
+
+pre-push:
+  commands:
+    check:
+      run: just check
