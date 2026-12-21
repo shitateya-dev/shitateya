@@ -286,7 +286,7 @@ export const LENS_PERSPECTIVE_PRESETS: readonly LensPerspectivePresetMeta[] = [
   },
   {
     id: "architecture-vertical",
-    label: "建物あおり補正（垂直）",
+    label: "建物あおり補正",
     description: "見上げて撮影した建物や柱の垂直パースのすぼまりを真っすぐ補正",
     config: {
       enabled: true,
@@ -302,8 +302,8 @@ export const LENS_PERSPECTIVE_PRESETS: readonly LensPerspectivePresetMeta[] = [
   },
   {
     id: "angled-mockup-pin",
-    label: "斜めモックアップはめ込み",
-    description: "四隅コーナーピンで斜めの画面・看板・ディスプレイへはめ込む遠近変形",
+    label: "斜めモックアップ",
+    description: "四隅の位置合わせで斜めの画面・看板・ディスプレイへはめ込む遠近変形",
     config: {
       enabled: true,
       barrelDistortion: 0,
@@ -320,12 +320,6 @@ export const LENS_PERSPECTIVE_PRESETS: readonly LensPerspectivePresetMeta[] = [
         bl: { x: 0.08, y: 0.84 },
       },
     },
-  },
-  {
-    id: "reset",
-    label: "リセット",
-    description: "すべてのレンズ歪み・色収差・パース・四隅変形を初期値へ戻す",
-    config: createDefaultLensPerspectiveConfig(),
   },
 ];
 

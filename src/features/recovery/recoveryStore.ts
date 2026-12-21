@@ -106,6 +106,7 @@ export const STUDIO_SHORTCUT_GROUPS: readonly StudioShortcutGroup[] = [
       { keys: ["V"], description: "選択・移動ツール" },
       { keys: ["R"], description: "範囲選択（Shift+R で矩形 / 楕円切替）" },
       { keys: ["L"], description: "自由なげなわツール（Shift+L で多角形なげなわ切替）" },
+      { keys: ["W"], description: "マジックワンド（自動選択・背景切り抜き）" },
       { keys: ["C"], description: "クロップ・傾き補正ツール" },
       { keys: ["J"], description: "スポット修復ブラシ" },
       { keys: ["S"], description: "コピースタンプツール（Alt+クリックで参照元指定）" },

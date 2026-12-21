@@ -45,6 +45,7 @@ import {
   setActiveDraftCrop,
   subscribeActiveDraftCrop,
 } from "./cropGeometry";
+import { samplePixelHexAtNormalizedCoords } from "./magicWandRefineEngine";
 import { type PhotoErrorDiagnostic, photoErrorCategoryLabel } from "./photoErrorDiagnostics";
 import {
   executeAddShapeLayer,
@@ -55,11 +56,12 @@ import {
   probeTauriPhotoPreview,
   retryTauriPhotoPreview,
 } from "./photoLayerCommands";
-import { renderPhotoProToCanvas } from "./photoProRenderer";
+import { captureMagicWandPreviewSample, renderPhotoProToCanvas } from "./photoProRenderer";
 import {
   type CloneStampSource,
   type CloneStampStrokeRecord,
   computePointsBoundingBox,
+  type ExtendedPhotoToolId,
   getPhotoProState,
   photoProActions,
   type RulerGuideAxis,
@@ -71,6 +73,7 @@ import {
   resolveProjectLensPerspective,
   resolveProjectLevels,
   resolveProjectMagicWand,
+  resolveProjectMagicWandPreviewSample,
   type SpotHealingPatchRecord,
   useEffectivePhotoTool,
   usePhotoProState,
@@ -344,6 +347,24 @@ export function computeNormalizedCanvasSeedFromClient(
     seedX: Number(nx.toFixed(3)),
     seedY: Number(ny.toFixed(3)),
   };
+}
+
+export function shouldShowPhotoLayerTransformOverlay(params: {
+  hasLayers: boolean;
+  hasVisibleSelectedLayer: boolean;
+  activeTool: ExtendedPhotoToolId;
+  isSpacePanning: boolean;
+  compareBefore: boolean;
+  magicWandSeedPickActive: boolean;
+}): boolean {
+  return (
+    params.hasLayers &&
+    params.hasVisibleSelectedLayer &&
+    (params.activeTool === "select" || params.activeTool === "move") &&
+    !params.isSpacePanning &&
+    !params.compareBefore &&
+    !params.magicWandSeedPickActive
+  );
 }
 
 export function isPointNearPathOrigin(
@@ -824,6 +845,11 @@ export function PhotoViewport({
           photoProActions.setMagicWandSeedPickActive(false);
           return;
         }
+        if (activeTool === "magic_wand") {
+          e.preventDefault();
+          photoProActions.setExtendedTool(null);
+          return;
+        }
         if (current.draftPenPath || current.draftLasso) {
           e.preventDefault();
           photoProActions.cancelDraftPath();
@@ -1025,6 +1051,39 @@ export function PhotoViewport({
     activeCloneStroke,
   ]);
 
+  // Clear stale seed-pick mode when the project has no layers
+  useEffect(() => {
+    if (!hasLayers && proState.magicWandSeedPickActive) {
+      photoProActions.setMagicWandSeedPickActive(false);
+    }
+  }, [hasLayers, proState.magicWandSeedPickActive]);
+
+  // Publish compact unmasked RGBA sample of real photo pixels to photoProStore for MagicWandRefinePanel preview
+  useEffect(() => {
+    if (!project || !hasLayers) {
+      if (getPhotoProState().magicWandPreviewSample !== null) {
+        photoProActions.setMagicWandPreviewSample(null);
+      }
+      return;
+    }
+    const isTauri = studio.clientMode === "tauri";
+    const sample = captureMagicWandPreviewSample(project, studio.loadedImages, {
+      activeLayerId: studio.selectedLayerId,
+      isTauriMode: isTauri,
+      tauriPreviewImage: isTauri ? tauriPreviewImage : null,
+    });
+    if (sample) {
+      photoProActions.setMagicWandPreviewSample(sample);
+    }
+  }, [
+    project,
+    hasLayers,
+    studio.clientMode,
+    studio.loadedImages,
+    tauriPreviewImage,
+    studio.selectedLayerId,
+  ]);
+
   // Fetch real 256-bin Rust RGB histogram once per (projectId, revision, reloadNonce) in Tauri desktop app
   useEffect(() => {
     if (studio.clientMode !== "tauri" || !projectId || !hasLayers) return;
@@ -1152,7 +1211,42 @@ export function PhotoViewport({
     if (!seed) return false;
 
     let sampledHex: string | undefined;
-    if (canvas) {
+    if (canvas && !activeMagicWand.enabled) {
+      const ctx = canvas.getContext("2d");
+      if (ctx && canvas.width > 0 && canvas.height > 0) {
+        const px = Math.min(
+          canvas.width - 1,
+          Math.max(0, Math.round(seed.seedX * (canvas.width - 1))),
+        );
+        const py = Math.min(
+          canvas.height - 1,
+          Math.max(0, Math.round(seed.seedY * (canvas.height - 1))),
+        );
+        try {
+          const data = ctx.getImageData(px, py, 1, 1).data;
+          if (data[3] > 0) {
+            sampledHex = rgbaToHex(data[0], data[1], data[2]);
+          }
+        } catch {
+          // Ignore tainted canvas reads; fallback to unmasked sample below.
+        }
+      }
+    }
+
+    if (!sampledHex) {
+      const unmaskedSample = resolveProjectMagicWandPreviewSample(getPhotoProState(), projectId);
+      if (unmaskedSample) {
+        sampledHex = samplePixelHexAtNormalizedCoords(
+          unmaskedSample.rgba,
+          unmaskedSample.width,
+          unmaskedSample.height,
+          seed.seedX,
+          seed.seedY,
+        );
+      }
+    }
+
+    if (!sampledHex && canvas) {
       const ctx = canvas.getContext("2d");
       if (ctx && canvas.width > 0 && canvas.height > 0) {
         const px = Math.min(
@@ -1930,7 +2024,7 @@ export function PhotoViewport({
 
     if (!hasLayers) return;
 
-    if (proState.magicWandSeedPickActive) {
+    if (proState.magicWandSeedPickActive || activeTool === "magic_wand") {
       e.preventDefault();
       pickMagicWandSeedAt(e.clientX, e.clientY, e.shiftKey);
       return;
@@ -2049,7 +2143,7 @@ export function PhotoViewport({
       }
       return;
     }
-    if (proState.magicWandSeedPickActive) {
+    if (proState.magicWandSeedPickActive || activeTool === "magic_wand") {
       return;
     }
     if (
@@ -2238,11 +2332,14 @@ export function PhotoViewport({
     activeTool === "healing" ||
     activeTool === "clone";
 
+  const isMagicWandPicking =
+    hasLayers && (proState.magicWandSeedPickActive || activeTool === "magic_wand");
+
   const cursorStyle = isPanning
     ? "cursor-grabbing"
     : activeTool === "hand" || isSpacePanning
       ? "cursor-grab"
-      : proState.magicWandSeedPickActive
+      : isMagicWandPicking
         ? "cursor-crosshair"
         : activeTool === "zoom"
           ? "cursor-zoom-in"
@@ -2381,13 +2478,14 @@ export function PhotoViewport({
     displayW,
     project.canvas.width,
   );
-  const showTransformOverlay =
-    hasLayers &&
-    Boolean(selectedLayer) &&
-    Boolean(selectedLayer?.visible) &&
-    (activeTool === "select" || activeTool === "move") &&
-    !isSpacePanning &&
-    !studio.compareBefore;
+  const showTransformOverlay = shouldShowPhotoLayerTransformOverlay({
+    hasLayers,
+    hasVisibleSelectedLayer: Boolean(selectedLayer?.visible),
+    activeTool,
+    isSpacePanning,
+    compareBefore: studio.compareBefore,
+    magicWandSeedPickActive: proState.magicWandSeedPickActive,
+  });
   const effectiveSelectedTransform = selectedLayer
     ? (draftTransform ?? resolveEffectiveLayerTransform(selectedLayer, proState))
     : null;
@@ -2727,7 +2825,7 @@ export function PhotoViewport({
           data-testid="photo-canvas-stage"
           data-frame-size={`${project.canvas.width}x${project.canvas.height}`}
           data-brush-cursor-diameter={isBrushLikeTool ? brushCursorDiameterPx : undefined}
-          data-magic-wand-seed-pick={proState.magicWandSeedPickActive ? "true" : "false"}
+          data-magic-wand-seed-pick={isMagicWandPicking ? "true" : "false"}
           data-magic-wand-enabled={activeMagicWand.enabled ? "true" : "false"}
           className="checkerboard-bg relative border border-[var(--border-default)] shadow-md"
           style={{
@@ -3353,6 +3451,12 @@ export function PhotoViewport({
                       type="button"
                       aria-label={`${selectedLayer.name} をドラッグ移動`}
                       onMouseDown={(e) => {
+                        if (proState.magicWandSeedPickActive || activeTool === "magic_wand") {
+                          e.stopPropagation();
+                          e.preventDefault();
+                          pickMagicWandSeedAt(e.clientX, e.clientY, e.shiftKey);
+                          return;
+                        }
                         e.stopPropagation();
                         e.preventDefault();
                         beginLayerMoveDrag(e.clientX, e.clientY);
@@ -3529,7 +3633,7 @@ export function PhotoViewport({
           )}
 
           {/* Magic Wand Canvas Seed-Pick Marker & HUD */}
-          {proState.magicWandSeedPickActive && (
+          {isMagicWandPicking && (
             <>
               <div
                 role="img"
@@ -3549,7 +3653,9 @@ export function PhotoViewport({
                 data-testid="photo-magic-wand-seed-pick-banner"
                 className="pointer-events-none absolute bottom-2 left-2 z-30 rounded-[2px] border border-[var(--accent-focus)]/80 bg-[var(--bg-canvas)]/90 px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] shadow"
               >
-                マジックワンド基準点指定中：キャンバスをクリックして色・開始点を指定（Escで解除）
+                {activeTool === "magic_wand"
+                  ? "マジックワンド：写真をクリックして基準点・色を指定（Escで選択ツールへ戻る）"
+                  : "マジックワンド基準点指定中：キャンバスをクリックして色・開始点を指定（Escで解除）"}
               </div>
             </>
           )}

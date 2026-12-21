@@ -52,7 +52,7 @@ import {
 import { PhotoInspector } from "./features/inspector/PhotoInspector";
 import { RgbHistogram } from "./features/inspector/RgbHistogram";
 import { LayersPanel } from "./features/layers/LayersPanel";
-import { PhotoOptionBar } from "./features/photo/PhotoOptionBar";
+import { formatPhotoStatusBarToolLabel, PhotoOptionBar } from "./features/photo/PhotoOptionBar";
 import { PhotoToolBar } from "./features/photo/PhotoToolBar";
 import { PhotoViewport } from "./features/photo/PhotoViewport";
 import { formatPhotoDiagnosticSummary } from "./features/photo/photoErrorDiagnostics";
@@ -1867,14 +1867,24 @@ export function App({
                       <RgbHistogram
                         histogram={studio.histogram}
                         compact={studio.density === "laptop"}
+                        collapsible
+                        defaultCollapsed={studio.density === "laptop"}
                         diagnostic={photoProState.histogramDiagnostic}
                         onRetry={() => photoProActions.requestPreviewReload()}
                       />
                       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                        <div className="flex min-h-0 flex-[52] flex-col overflow-hidden">
+                        <div
+                          className={`flex min-h-0 flex-col overflow-hidden ${
+                            studio.density === "laptop" ? "flex-[64]" : "flex-[56]"
+                          }`}
+                        >
                           <PhotoInspector studio={studio} />
                         </div>
-                        <div className="flex min-h-0 flex-[48] flex-col overflow-hidden">
+                        <div
+                          className={`flex min-h-0 flex-col overflow-hidden ${
+                            studio.density === "laptop" ? "flex-[36]" : "flex-[44]"
+                          }`}
+                        >
                           <LayersPanel studio={studio} />
                         </div>
                       </div>
@@ -2156,7 +2166,10 @@ export function App({
                 ズーム: {studio.fitMode ? "Fit" : `${Math.round(studio.zoom * 100)}%`}
               </span>
               <span className="shrink-0 text-[var(--text-muted)]">|</span>
-              <span className="shrink-0">ツール: {studio.activeTool}</span>
+              <span className="shrink-0">
+                ツール:{" "}
+                {formatPhotoStatusBarToolLabel(photoProState.extendedTool ?? studio.activeTool)}
+              </span>
               {studio.cursorInfo && (
                 <>
                   <span className="hidden shrink-0 text-[var(--text-muted)] md:inline">|</span>

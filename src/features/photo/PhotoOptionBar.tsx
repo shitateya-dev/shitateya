@@ -24,9 +24,11 @@ import {
 } from "./photoLayerCommands";
 import {
   type ExtendedPhotoToolId,
+  isDefaultMagicWandConfig,
   photoProActions,
   resolveEffectiveLayerTransform,
   resolveEffectiveProject,
+  resolveProjectMagicWand,
   useEffectivePhotoTool,
   usePhotoProState,
 } from "./photoProStore";
@@ -73,6 +75,8 @@ export function formatPhotoOptionBarToolTitle(tool: ExtendedPhotoToolId): string
       return "自由なげなわ (L)";
     case "polygonal_lasso":
       return "多角形なげなわ (Shift+L)";
+    case "magic_wand":
+      return "マジックワンド (W)";
     case "healing":
       return "スポット修復ブラシ (J)";
     case "clone":
@@ -100,6 +104,45 @@ export function formatPhotoOptionBarToolTitle(tool: ExtendedPhotoToolId): string
   }
 }
 
+export function formatPhotoStatusBarToolLabel(tool: ExtendedPhotoToolId): string {
+  switch (tool) {
+    case "crop":
+      return "クロップ";
+    case "marquee":
+      return "選択範囲";
+    case "lasso":
+      return "自由なげなわ";
+    case "polygonal_lasso":
+      return "多角形なげなわ";
+    case "magic_wand":
+      return "マジックワンド";
+    case "healing":
+      return "スポット修復";
+    case "clone":
+      return "コピースタンプ";
+    case "brush":
+      return "ブラシ";
+    case "mask":
+      return "マスク塗り";
+    case "eyedropper":
+      return "スポイト";
+    case "pen":
+      return "ペン";
+    case "text":
+      return "テキスト";
+    case "shape":
+      return "シェイプ";
+    case "hand":
+      return "手のひら";
+    case "zoom":
+      return "ズーム";
+    case "move":
+      return "移動";
+    default:
+      return "選択";
+  }
+}
+
 export function PhotoOptionBar({ studio }: PhotoOptionBarProps) {
   const proState = usePhotoProState();
   const { activeTool, selectTool } = useEffectivePhotoTool(studio);
@@ -122,6 +165,11 @@ export function PhotoOptionBar({ studio }: PhotoOptionBarProps) {
     ? resolveEffectiveLayerTransform(selectedLayer, proState)
     : null;
   const isTransformDefault = selectedTransform ? isDefaultLayerTransform(selectedTransform) : true;
+  const activeMagicWand = useMemo(
+    () => resolveProjectMagicWand(proState, project?.id ?? null),
+    [proState, project?.id],
+  );
+  const magicWandHasNonDefault = !isDefaultMagicWandConfig(activeMagicWand);
 
   const applyRatioCrop = (ratio: number | null) => {
     if (!project) return;
@@ -484,6 +532,73 @@ export function PhotoOptionBar({ studio }: PhotoOptionBarProps) {
                   : "頂点クリックで直線選択・Enter / 始点クリックで確定"}
               </span>
             )}
+          </div>
+        ) : activeTool === "magic_wand" ? (
+          <div data-testid="magic-wand-option-controls" className="flex items-center gap-2">
+            <span
+              className={`rounded-[2px] border px-1.5 py-0 text-[10px] font-medium ${
+                activeMagicWand.enabled
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+              }`}
+            >
+              {activeMagicWand.enabled ? "適用中" : "待機中"}
+            </span>
+            <label className="flex items-center gap-1 text-[10px] tabular-nums">
+              <span className="text-[var(--text-muted)]">許容値</span>
+              <input
+                type="range"
+                aria-label="マジックワンド許容値"
+                min={0}
+                max={255}
+                value={activeMagicWand.tolerance}
+                onChange={(e) =>
+                  photoProActions.patchMagicWand(
+                    { tolerance: Number(e.target.value) },
+                    project?.id ?? null,
+                  )
+                }
+                className="st-range w-16"
+              />
+              <span className="w-6 text-right text-[var(--text-primary)]">
+                {activeMagicWand.tolerance}
+              </span>
+            </label>
+            <label className="flex cursor-pointer items-center gap-1 text-[10px]">
+              <input
+                type="checkbox"
+                aria-label="隣接ピクセルのみ"
+                checked={activeMagicWand.contiguous}
+                onChange={(e) =>
+                  photoProActions.patchMagicWand(
+                    { contiguous: e.target.checked },
+                    project?.id ?? null,
+                  )
+                }
+                className="h-3 w-3 accent-[var(--accent-focus)]"
+              />
+              <span className="text-[var(--text-secondary)]">隣接のみ</span>
+            </label>
+            <span className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0 font-mono text-[10px] text-[var(--text-secondary)] tabular-nums">
+              <span
+                className="inline-block h-2.5 w-2.5 rounded-[1px] border border-[var(--border-default)]"
+                style={{ backgroundColor: activeMagicWand.targetColorHex }}
+              />
+              {activeMagicWand.targetColorHex}
+            </span>
+            {magicWandHasNonDefault && (
+              <button
+                type="button"
+                onClick={() => photoProActions.resetMagicWand(project?.id ?? null)}
+                className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                <RotateCcw className="h-2.5 w-2.5" />
+                <span>リセット</span>
+              </button>
+            )}
+            <span className="hidden text-[10px] text-[var(--text-muted)] xl:inline">
+              写真をクリックして背景色・開始点を指定
+            </span>
           </div>
         ) : activeTool === "healing" ? (
           <div data-testid="healing-option-controls" className="flex items-center gap-2.5">
