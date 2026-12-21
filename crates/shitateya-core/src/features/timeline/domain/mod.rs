@@ -46,8 +46,10 @@ pub use subtitles::{
     SubtitlePosition, SubtitleShift, SubtitleStyle,
 };
 pub use transitions::{
-    plan_same_track_transitions, resolve_incoming_transition, ActiveLayerTransition,
-    IncomingTransition, SameTrackTransitionPair, TrackClipTransitionInput,
+    angled_wipe_mask_alpha, dip_to_color_channel, ffmpeg_angled_wipe_alpha_expr,
+    ffmpeg_slide_in_x_expr, plan_same_track_transitions, resolve_incoming_transition,
+    slide_in_x_px, ActiveLayerTransition, IncomingTransition, PreviewTransitionMode,
+    SameTrackTransitionPair, TrackClipTransitionInput, ANGLED_WIPE_FEATHER,
 };
 
 use serde::{Deserialize, Serialize};

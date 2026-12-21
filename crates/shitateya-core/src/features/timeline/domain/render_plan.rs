@@ -2,7 +2,10 @@ use serde::{Deserialize, Serialize};
 
 use super::smooth_zoom::is_smooth_zoom_eligible;
 use super::subtitles::{SubtitleCue, SubtitleMotionPlan};
-use super::transitions::{plan_same_track_transitions, TrackClipTransitionInput};
+use super::transitions::{
+    ffmpeg_angled_wipe_alpha_expr, ffmpeg_slide_in_x_expr, plan_same_track_transitions,
+    resolve_incoming_transition, IncomingTransition, TrackClipTransitionInput,
+};
 use super::{
     fit_target_box, resolve_clip_fit_mode, AdjustmentClip, AudioMixPreset, ClipColorAdjustment,
     ClipFitMode, ClipTransform, EasingKind, EffectKind, EffectSpec, KeyframeProperty, KeyframeSpec,
@@ -1112,15 +1115,24 @@ fn build_filter_graph(
                 &mut video_filters,
             );
         } else if let Some(ref transition) = layer.transition_in {
-            let tr_sec = f64::from(transition.duration_ms.min(layer.duration_ms)) / 1_000.0;
-            match transition.kind {
-                TransitionKind::Fade | TransitionKind::CrossDissolve => {
-                    chain.push_str(&format!(",fade=t=in:st=0:d={tr_sec:.3}:alpha=1"));
+            let tr_ms = transition.duration_ms.min(layer.duration_ms);
+            if tr_ms > 0 {
+                let tr_sec = f64::from(tr_ms) / 1_000.0;
+                match transition.kind {
+                    TransitionKind::Fade | TransitionKind::CrossDissolve => {
+                        chain.push_str(&format!(",fade=t=in:st=0:d={tr_sec:.3}:alpha=1"));
+                    }
+                    TransitionKind::DipToBlack => {
+                        append_dip_to_color_filter(
+                            idx,
+                            tr_sec,
+                            "#000000",
+                            &mut chain,
+                            &mut video_filters,
+                        );
+                    }
+                    TransitionKind::Slide => {}
                 }
-                TransitionKind::DipToBlack => {
-                    chain.push_str(&format!(",fade=t=in:st=0:d={tr_sec:.3}:color=black"));
-                }
-                TransitionKind::Slide => {}
             }
         }
 
@@ -1370,15 +1382,13 @@ fn resolve_overlay_position_exprs(
     let x_expr = if in_local_time {
         base_x
     } else {
-        match layer.transition_in {
-            Some(TransitionSpec {
-                kind: TransitionKind::Slide,
-                duration_ms,
-            }) => {
-                let tr_sec = f64::from(duration_ms) / 1_000.0;
-                format!(
-                    "if(lt(t-{start_sec:.3},{tr_sec:.3}),W-(W-({base_x}))*(t-{start_sec:.3})/{tr_sec:.3},{base_x})"
-                )
+        match resolve_incoming_transition(
+            layer.duration_ms,
+            layer.transition_in.as_ref(),
+            layer.styled_transition_in.as_ref(),
+        ) {
+            Some(IncomingTransition::SlideInFromRight { duration_ms }) => {
+                ffmpeg_slide_in_x_expr(&base_x, start_sec, duration_ms)
             }
             _ => base_x,
         }
@@ -1711,15 +1721,11 @@ fn append_styled_transition_filters(
         }
         TransitionStyle::DipBlack => {
             let hex = normalize_hex_arg(spec.color_hex.as_deref(), "#000000");
-            chain.push_str(&format!(",fade=t=in:st=0:d={tr_sec:.3}:color={hex}"));
+            append_dip_to_color_filter(idx, tr_sec, &hex, chain, video_filters);
         }
         TransitionStyle::WhiteFlash => {
             let hex = normalize_hex_arg(spec.color_hex.as_deref(), "#ffffff");
-            let peak = (tr_sec * 0.55).max(0.04);
-            let boost = (0.35 * intensity).clamp(0.05, 0.75);
-            chain.push_str(&format!(
-                ",fade=t=in:st=0:d={tr_sec:.3}:color={hex},eq=brightness={boost:.3}:enable='between(t,0,{peak:.3})'"
-            ));
+            append_dip_to_color_filter(idx, tr_sec, &hex, chain, video_filters);
         }
         TransitionStyle::WhipZoomIn => {
             let tr_frames = ((tr_sec * f64::from(fps)).round().max(2.0)) as u32;
@@ -1790,11 +1796,7 @@ fn append_styled_transition_filters(
             ));
         }
         TransitionStyle::AngledWipe => {
-            let angle_rad = spec.angle_deg.unwrap_or(45.0).to_radians();
-            let cos_a = angle_rad.cos();
-            let sin_a = angle_rad.sin();
-            let span = (cos_a.abs() + sin_a.abs()).max(0.001);
-            let feather = 0.08_f64;
+            let wipe_expr = ffmpeg_angled_wipe_alpha_expr(tr_sec, spec.angle_deg.unwrap_or(45.0));
             let rgb_lbl = format!("vc_{idx}_wrgb");
             let alpha_lbl = format!("vc_{idx}_wa");
             let masked_lbl = format!("vc_{idx}_wam");
@@ -1802,12 +1804,41 @@ fn append_styled_transition_filters(
             chain.push_str(&format!(",format=rgba,split[{rgb_lbl}][{alpha_lbl}]"));
             video_filters.push(std::mem::take(chain));
             video_filters.push(format!(
-                "[{alpha_lbl}]alphaextract,geq=lum='if(gte(T,{tr_sec:.3}),lum(X,Y),lum(X,Y)*min(1,max(0,(T/{tr_sec:.3}*(1+{feather:.3})-(((X/W-0.5)*({cos_a:.5})+(Y/H-0.5)*({sin_a:.5}))/{span:.5}+0.5))/{feather:.3})))'[{masked_lbl}]"
+                "[{alpha_lbl}]alphaextract,geq=lum='{wipe_expr}'[{masked_lbl}]"
             ));
             video_filters.push(format!("[{rgb_lbl}][{masked_lbl}]alphamerge[{merged_lbl}]"));
             *chain = format!("[{merged_lbl}]null");
         }
     }
+}
+
+/// RGBA クリップの元アルファを保ったまま、RGB のみを基準色 `color_hex` から線形フェードインする。
+///
+/// FFmpeg の `fade` は RGBA 入力かつ黒色指定時にアルファも 0→1 でフェードしてしまい、
+/// 後段の `overlay` で黒背景へ二重減衰（`p^2`）するため、RGB 側だけ `rgb24` で
+/// フェードしてから `alphaextract` / `alphamerge` で元アルファを復元する。
+fn append_dip_to_color_filter(
+    idx: usize,
+    tr_sec: f64,
+    color_hex: &str,
+    chain: &mut String,
+    video_filters: &mut Vec<String>,
+) {
+    let rgb_lbl = format!("vc_{idx}_drgb");
+    let alpha_lbl = format!("vc_{idx}_da");
+    let faded_lbl = format!("vc_{idx}_df");
+    let alpha_ext_lbl = format!("vc_{idx}_dae");
+    let merged_lbl = format!("vc_{idx}_dm");
+    chain.push_str(&format!(",format=rgba,split[{rgb_lbl}][{alpha_lbl}]"));
+    video_filters.push(std::mem::take(chain));
+    video_filters.push(format!(
+        "[{rgb_lbl}]format=rgb24,fade=t=in:st=0:d={tr_sec:.3}:color={color_hex},format=rgba[{faded_lbl}]"
+    ));
+    video_filters.push(format!("[{alpha_lbl}]alphaextract[{alpha_ext_lbl}]"));
+    video_filters.push(format!(
+        "[{faded_lbl}][{alpha_ext_lbl}]alphamerge[{merged_lbl}]"
+    ));
+    *chain = format!("[{merged_lbl}]null");
 }
 
 /// Applies a global `AdjustmentClip` across arbitrary cut boundaries via `split` +
