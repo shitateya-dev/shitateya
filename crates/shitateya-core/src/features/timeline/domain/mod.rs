@@ -1143,7 +1143,10 @@ impl TimelineSequence {
     }
 
     pub fn audible_track_ids(&self, preset: AudioMixPreset) -> Vec<String> {
-        let any_solo = self.tracks.iter().any(|t| t.kind.is_audio() && t.solo);
+        let any_solo = self
+            .tracks
+            .iter()
+            .any(|t| (t.kind.is_audio() || t.kind == TrackKind::Video) && t.solo);
         self.tracks
             .iter()
             .filter(|track| {

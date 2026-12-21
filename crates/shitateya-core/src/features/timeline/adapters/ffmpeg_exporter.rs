@@ -125,14 +125,15 @@ impl FfmpegVideoExporter {
         let mut mixed_audio_scratch = MixedAudioScratch::default();
         let loudness_step = if plan.has_audio_output {
             let audio_plan = AudioMixPlan::from_render_plan(plan);
-            let total_frames = audio_plan.total_frames() as usize;
-            let rendered_audio =
-                audio_decoder.render_plan_window(&audio_plan, 0, total_frames, true)?;
-            let pcm_path = write_mixed_pcm_temp(&plan.project_id, &rendered_audio.samples)?;
-            mixed_audio_scratch.pcm_path = Some(pcm_path.clone());
-            let audio_input_idx = plan.video_inputs().len() + subtitle_pngs.len();
-            let audio_input_label = format!("[{audio_input_idx}:a]");
-            prepare_loudness_from_pcm(&ffmpeg.path, &pcm_path, &audio_input_label, encoding)?
+            if let Some(rendered_audio) = audio_decoder.render_export_mix(&audio_plan)? {
+                let pcm_path = write_mixed_pcm_temp(&plan.project_id, &rendered_audio.samples)?;
+                mixed_audio_scratch.pcm_path = Some(pcm_path.clone());
+                let audio_input_idx = plan.video_inputs().len() + subtitle_pngs.len();
+                let audio_input_label = format!("[{audio_input_idx}:a]");
+                prepare_loudness_from_pcm(&ffmpeg.path, &pcm_path, &audio_input_label, encoding)?
+            } else {
+                prepare_loudness_without_audio(encoding)
+            }
         } else {
             prepare_loudness_without_audio(encoding)
         };
