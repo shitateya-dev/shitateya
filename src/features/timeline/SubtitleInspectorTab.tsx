@@ -1,5 +1,8 @@
 import {
+  AudioWaveform,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clapperboard,
   Clock,
   Copy,
@@ -9,10 +12,12 @@ import {
   MessageSquareText,
   Paintbrush,
   Plus,
+  Scissors,
   Sparkles,
   Trash2,
+  Wand2,
 } from "lucide-react";
-import { type ChangeEvent, type DragEvent, useRef, useState } from "react";
+import { type ChangeEvent, type DragEvent, useMemo, useRef, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import {
   DEFAULT_SUBTITLE_STYLE,
@@ -27,6 +32,22 @@ import type {
   SubtitleCueDto,
   SubtitlePositionDto,
 } from "../../generated/bindings";
+import {
+  type AudioContextDecodeLike,
+  alignScriptLinesToSpeechRegions,
+  computeJumpCutPlanFromSilence,
+  DEFAULT_FALLBACK_DURATION_MS,
+  DEFAULT_MAX_CHARS_PER_LINE,
+  DEFAULT_MIN_KEEP_SILENCE_MS,
+  DEFAULT_MIN_SILENCE_MS,
+  DEFAULT_MIN_SPEECH_MS,
+  DEFAULT_SPEECH_PAD_MS,
+  DEFAULT_SPEECH_THRESHOLD_DB,
+  decodeAudioFileToMonoPcm,
+  detectSpeechRegionsFromPcm,
+  type JumpCutPlan,
+  type SpeechRegionDetectionResult,
+} from "./speechSubtitleAligner";
 import {
   applyStyleToAllCues,
   countOverlappingSubtitlePairs,
@@ -61,6 +82,39 @@ export interface SubtitleInspectorTabProps {
   initialSelectedTemplateId?: string;
   initialTemplateCategory?: TitleTemplateCategory | "all";
   initialTemplateOverrides?: TitleTemplateOverrides;
+  initialAutoCapOpen?: boolean;
+  initialAutoCapScript?: string;
+  initialSpeechAnalysis?: SpeechRegionDetectionResult | null;
+  audioContextFactory?: () => AudioContextDecodeLike | null;
+}
+
+export interface InsertAlignedSubtitlesResult {
+  readonly cues: SubtitleCueDto[];
+  readonly usedSpeechRegions: boolean;
+  readonly notice: string;
+}
+
+export interface SpeechAutoCapSectionProps {
+  readonly open: boolean;
+  readonly onToggleOpen: () => void;
+  readonly scriptText: string;
+  readonly onChangeScriptText: (value: string) => void;
+  readonly thresholdDb: number;
+  readonly onChangeThresholdDb: (value: number) => void;
+  readonly minSilenceMs: number;
+  readonly onChangeMinSilenceMs: (value: number) => void;
+  readonly maxCharsPerLine: number;
+  readonly onChangeMaxCharsPerLine: (value: number) => void;
+  readonly analyzedFileName: string | null;
+  readonly speechAnalysis: SpeechRegionDetectionResult | null;
+  readonly jumpCutPlan: JumpCutPlan | null;
+  readonly fallbackDurationMs: number;
+  readonly previewCues: readonly SubtitleCueDto[];
+  readonly statusMessage: string | null;
+  readonly busy: boolean;
+  readonly canGenerate: boolean;
+  readonly onTriggerAudioSelect: () => void;
+  readonly onGenerate: () => void;
 }
 
 export interface InsertTitleTemplateResult {
@@ -167,6 +221,314 @@ export function createSubtitleTitleTemplatesBridge(
   };
 }
 
+export async function applyAutoAlignedSubtitlesToTimeline(
+  studio: StudioStateController,
+  cues: readonly SubtitleCueDto[],
+  options?: {
+    readonly usedSpeechRegions?: boolean;
+    readonly jumpCutSummary?: string;
+  },
+): Promise<InsertAlignedSubtitlesResult | null> {
+  if (!studio.timeline || cues.length === 0) return null;
+  const subtitleTrack = studio.timeline.tracks.find((track) => track.kind === "subtitle") ?? null;
+  if (!subtitleTrack) {
+    await studio.addTrack("subtitle");
+  }
+
+  const runningExisting: SubtitleCueDto[] = [...(subtitleTrack?.subtitleCues ?? [])];
+  const inserted: SubtitleCueDto[] = [];
+
+  for (const draft of cues) {
+    const uniqueId = buildUniqueSubtitleCueId(draft.id, runningExisting);
+    const cue: SubtitleCueDto = {
+      ...draft,
+      id: uniqueId,
+      style: { ...draft.style },
+    };
+    await studio.upsertSubtitleCue(cue);
+    runningExisting.push(cue);
+    inserted.push(cue);
+  }
+
+  if (inserted.length > 0) {
+    studio.setSelectedSubtitleCueId(inserted[0].id);
+  }
+
+  const usedSpeechRegions = Boolean(options?.usedSpeechRegions);
+  const modeLabel = usedSpeechRegions ? "発話区間へ自動整列し" : "タイムライン尺へ均等整列し";
+  const jumpCutNote =
+    usedSpeechRegions && options?.jumpCutSummary && options.jumpCutSummary !== "無音カット対象なし"
+      ? `（${options.jumpCutSummary}）`
+      : "";
+  const notice = `${modeLabel}、${inserted.length} 件の字幕をタイムラインへ配置しました${jumpCutNote}`;
+
+  return {
+    cues: inserted,
+    usedSpeechRegions,
+    notice,
+  };
+}
+
+export function SpeechAutoCapSection({
+  open,
+  onToggleOpen,
+  scriptText,
+  onChangeScriptText,
+  thresholdDb,
+  onChangeThresholdDb,
+  minSilenceMs,
+  onChangeMinSilenceMs,
+  maxCharsPerLine,
+  onChangeMaxCharsPerLine,
+  analyzedFileName,
+  speechAnalysis,
+  jumpCutPlan,
+  fallbackDurationMs,
+  previewCues,
+  statusMessage,
+  busy,
+  canGenerate,
+  onTriggerAudioSelect,
+  onGenerate,
+}: SpeechAutoCapSectionProps) {
+  const speechCount = speechAnalysis?.speechRegions.length ?? 0;
+  const silenceCount = speechAnalysis?.silenceRegions.length ?? 0;
+  const durationMs = speechAnalysis?.durationMs ?? fallbackDurationMs;
+
+  return (
+    <div
+      data-testid="speech-autocap-section"
+      className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)]"
+    >
+      <button
+        type="button"
+        data-testid="speech-autocap-toggle"
+        aria-expanded={open}
+        onClick={onToggleOpen}
+        className="flex w-full items-center justify-between gap-1.5 px-2 py-1.5 text-left text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+      >
+        <span className="flex min-w-0 items-center gap-1.5">
+          {open ? (
+            <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
+          ) : (
+            <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
+          )}
+          <AudioWaveform className="h-3 w-3 shrink-0 text-[#65b5ff]" />
+          <span className="truncate">音声から自動字幕配置（台本整列・無音検出）</span>
+        </span>
+        {speechCount > 0 && (
+          <span className="shrink-0 rounded-[2px] bg-[var(--accent-tint)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--accent-focus)] tabular-nums">
+            発話 {speechCount}
+          </span>
+        )}
+      </button>
+
+      {open && (
+        <div
+          data-testid="speech-autocap-panel"
+          className="space-y-2 border-t border-[var(--border-subtle)] p-2"
+        >
+          {/* Script textarea */}
+          <label className="block space-y-1">
+            <span className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
+              <span>台本・文字起こしテキスト</span>
+              {previewCues.length > 0 && (
+                <span className="text-[9px] text-[var(--text-muted)] tabular-nums">
+                  分割予定 {previewCues.length} 件
+                </span>
+              )}
+            </span>
+            <textarea
+              rows={4}
+              data-testid="speech-autocap-script"
+              aria-label="自動字幕配置用の台本テキスト"
+              value={scriptText}
+              onChange={(e) => onChangeScriptText(e.target.value)}
+              placeholder={
+                "台本・文字起こしを貼り付け（改行・句読点「。！？」で自動分割）\n例：こんにちは、Shitateyaです。\n音声から発話区間を自動検出して字幕を配置します。"
+              }
+              className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 text-[11px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)]"
+            />
+          </label>
+
+          {/* Sensitivity & line-wrap controls */}
+          <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+            <label className="space-y-0.5">
+              <span className="block text-[9px] text-[var(--text-secondary)]">しきい値 (dB)</span>
+              <input
+                type="number"
+                step={1}
+                min={-70}
+                max={-5}
+                data-testid="speech-autocap-threshold-db"
+                aria-label="しきい値 dB"
+                value={thresholdDb}
+                onChange={(e) => {
+                  const val = Number.parseFloat(e.target.value);
+                  if (!Number.isNaN(val)) onChangeThresholdDb(val);
+                }}
+                className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[11px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="block text-[9px] text-[var(--text-secondary)]">最小無音 (ms)</span>
+              <input
+                type="number"
+                step={20}
+                min={60}
+                max={5000}
+                data-testid="speech-autocap-min-silence"
+                aria-label="最小無音 ms"
+                value={minSilenceMs}
+                onChange={(e) => {
+                  const val = Number.parseInt(e.target.value, 10);
+                  if (!Number.isNaN(val)) onChangeMinSilenceMs(val);
+                }}
+                className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[11px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="block text-[9px] text-[var(--text-secondary)]">1行最大文字数</span>
+              <input
+                type="number"
+                step={1}
+                min={6}
+                max={60}
+                data-testid="speech-autocap-max-chars"
+                aria-label="1行最大文字数"
+                value={maxCharsPerLine}
+                onChange={(e) => {
+                  const val = Number.parseInt(e.target.value, 10);
+                  if (!Number.isNaN(val)) onChangeMaxCharsPerLine(val);
+                }}
+                className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[11px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
+              />
+            </label>
+          </div>
+
+          {/* Audio analysis trigger */}
+          <button
+            type="button"
+            disabled={busy}
+            data-testid="speech-autocap-analyze-btn"
+            onClick={onTriggerAudioSelect}
+            className="flex h-[24px] w-full items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:opacity-40"
+          >
+            <AudioWaveform className="h-3 w-3 text-[#65b5ff]" />
+            <span>音声ファイルから発話区間を解析</span>
+          </button>
+
+          {/* Live Speech-Region & Dead-Air Preview */}
+          <div
+            data-testid="speech-autocap-preview"
+            className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 text-[10px]"
+          >
+            {speechAnalysis ? (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[9px]">
+                  <span className="text-[var(--text-secondary)] tabular-nums">
+                    {analyzedFileName ? `${analyzedFileName} · ` : ""}
+                    発話区間 {speechCount} 件 / 無音 {silenceCount} 件
+                  </span>
+                  {jumpCutPlan && (
+                    <span
+                      data-testid="speech-autocap-deadair-summary"
+                      className="flex items-center gap-1 rounded-[2px] bg-[#1e3a2f] px-1.5 py-0.5 font-medium text-[#6ee7b7] tabular-nums"
+                    >
+                      <Scissors className="h-2.5 w-2.5" />
+                      <span>{jumpCutPlan.summaryLabel}</span>
+                    </span>
+                  )}
+                </div>
+
+                {/* Mini visual speech/silence timeline strip */}
+                {durationMs > 0 && speechCount > 0 && (
+                  <div
+                    role="img"
+                    aria-label="発話区間プレビュー帯"
+                    className="relative h-2.5 w-full overflow-hidden rounded-[2px] bg-[var(--bg-panel)]"
+                  >
+                    {speechAnalysis.speechRegions.map((region) => {
+                      const leftPct = Math.max(
+                        0,
+                        Math.min(100, (region.startMs / durationMs) * 100),
+                      );
+                      const widthPct = Math.max(
+                        1,
+                        Math.min(
+                          100 - leftPct,
+                          ((region.endMs - region.startMs) / durationMs) * 100,
+                        ),
+                      );
+                      return (
+                        <span
+                          key={`${region.startMs}-${region.endMs}`}
+                          style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                          className="absolute top-0 bottom-0 bg-[#38bdf8]/80"
+                        />
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            ) : (
+              <p className="text-[9px] text-[var(--text-muted)]">
+                音声未読込のため、タイムライン尺（{(fallbackDurationMs / 1000).toFixed(1)}
+                秒）へ均等整列します。音声ファイルを選ぶと発話タイミング・無音カット試算を反映できます。
+              </p>
+            )}
+
+            {previewCues.length > 0 && (
+              <div className="max-h-[84px] space-y-0.5 overflow-y-auto border-t border-[var(--border-subtle)] pt-1">
+                {previewCues.slice(0, 4).map((cue) => (
+                  <div
+                    key={cue.id}
+                    className="flex items-baseline justify-between gap-1.5 text-[9px]"
+                  >
+                    <span className="shrink-0 text-[#e0a84f] tabular-nums">
+                      {formatRulerLabel(cue.startMs)}–{formatRulerLabel(cue.endMs)}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-[var(--text-primary)]">
+                      {cue.text.replace(/\n/g, " / ")}
+                    </span>
+                  </div>
+                ))}
+                {previewCues.length > 4 && (
+                  <div className="text-right text-[9px] text-[var(--text-muted)]">
+                    ほか {previewCues.length - 4} 件
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {statusMessage && (
+            <div
+              role="status"
+              data-testid="speech-autocap-status"
+              className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[9px] text-[var(--accent-focus)]"
+            >
+              {statusMessage}
+            </div>
+          )}
+
+          {/* Batch generate & insert CTA */}
+          <button
+            type="button"
+            disabled={!canGenerate || busy}
+            data-testid="speech-autocap-generate-btn"
+            onClick={onGenerate}
+            className="flex h-[26px] w-full items-center justify-center gap-1.5 rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[#111318] hover:brightness-110 disabled:opacity-40"
+          >
+            <Wand2 className="h-3 w-3" />
+            <span>字幕を一括生成してタイムラインへ配置</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function SubtitleInspectorTab({
   studio,
   initialView = "editor",
@@ -175,6 +537,10 @@ export function SubtitleInspectorTab({
   initialSelectedTemplateId,
   initialTemplateCategory,
   initialTemplateOverrides,
+  initialAutoCapOpen = false,
+  initialAutoCapScript = "",
+  initialSpeechAnalysis = null,
+  audioContextFactory,
 }: SubtitleInspectorTabProps) {
   const [activeView, setActiveView] = useState<SubtitleInspectorView>(initialView);
   const [titleInsertFeedback, setTitleInsertFeedback] = useState<{
@@ -189,7 +555,24 @@ export function SubtitleInspectorTab({
   const [isDragOver, setIsDragOver] = useState(false);
   const [offsetInputMs, setOffsetInputMs] = useState("500");
   const [batchBusy, setBatchBusy] = useState(false);
+  const [autoCapOpen, setAutoCapOpen] = useState(initialAutoCapOpen);
+  const [autoCapScript, setAutoCapScript] = useState(initialAutoCapScript);
+  const [thresholdDb, setThresholdDb] = useState(DEFAULT_SPEECH_THRESHOLD_DB);
+  const [minSilenceMs, setMinSilenceMs] = useState(DEFAULT_MIN_SILENCE_MS);
+  const [maxCharsPerLine, setMaxCharsPerLine] = useState(DEFAULT_MAX_CHARS_PER_LINE);
+  const [decodedAudio, setDecodedAudio] = useState<{
+    samples: Float32Array;
+    sampleRate: number;
+    durationMs: number;
+    fileName: string;
+  } | null>(null);
+  const [seededAnalysis, setSeededAnalysis] = useState<SpeechRegionDetectionResult | null>(
+    initialSpeechAnalysis,
+  );
+  const [autoCapStatus, setAutoCapStatus] = useState<string | null>(null);
+  const [autoCapBusy, setAutoCapBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const audioFileInputRef = useRef<HTMLInputElement>(null);
 
   const timeline = studio.timeline;
   const subtitleTrack = timeline?.tracks.find((t) => t.kind === "subtitle") ?? null;
@@ -197,6 +580,42 @@ export function SubtitleInspectorTab({
   const selectedCue: SubtitleCueDto | null =
     cues.find((c) => c.id === studio.selectedSubtitleCueId) ?? cues[0] ?? null;
   const overlapCount = countOverlappingSubtitlePairs(cues);
+
+  const fallbackTimelineDurationMs =
+    timeline && timeline.totalDurationMs > 0
+      ? timeline.totalDurationMs
+      : DEFAULT_FALLBACK_DURATION_MS;
+
+  const speechAnalysis = useMemo<SpeechRegionDetectionResult | null>(() => {
+    if (decodedAudio) {
+      return detectSpeechRegionsFromPcm(decodedAudio.samples, decodedAudio.sampleRate, {
+        thresholdDb,
+        minSpeechMs: DEFAULT_MIN_SPEECH_MS,
+        minSilenceMs,
+        padMs: DEFAULT_SPEECH_PAD_MS,
+      });
+    }
+    return seededAnalysis;
+  }, [decodedAudio, seededAnalysis, thresholdDb, minSilenceMs]);
+
+  const jumpCutPlan = useMemo<JumpCutPlan | null>(() => {
+    if (!speechAnalysis) return null;
+    return computeJumpCutPlanFromSilence(
+      speechAnalysis.durationMs,
+      speechAnalysis.silenceRegions,
+      DEFAULT_MIN_KEEP_SILENCE_MS,
+    );
+  }, [speechAnalysis]);
+
+  const activeBaseStyle = selectedCue?.style ?? DEFAULT_SUBTITLE_STYLE;
+  const autoCapPreviewCues = useMemo<SubtitleCueDto[]>(() => {
+    if (!autoCapScript.trim()) return [];
+    return alignScriptLinesToSpeechRegions(autoCapScript, speechAnalysis?.speechRegions ?? [], {
+      maxCharsPerLine,
+      defaultDurationMs: speechAnalysis?.durationMs || fallbackTimelineDurationMs,
+      baseStyle: activeBaseStyle,
+    });
+  }, [autoCapScript, speechAnalysis, maxCharsPerLine, fallbackTimelineDurationMs, activeBaseStyle]);
 
   const fontOptions =
     selectedCue &&
@@ -417,6 +836,64 @@ export function SubtitleInspectorTab({
     setSrtStatus(result.notice);
   };
 
+  const handleAnalyzeAudioFile = async (file: File | null | undefined) => {
+    if (!file) return;
+    setAutoCapBusy(true);
+    try {
+      const decoded = await decodeAudioFileToMonoPcm(file, {
+        createAudioContext: audioContextFactory,
+      });
+      if (!decoded) {
+        setDecodedAudio(null);
+        setSeededAnalysis(null);
+        setAutoCapStatus(
+          `音声デコードを利用できないため、タイムライン尺（${(fallbackTimelineDurationMs / 1000).toFixed(1)}秒）へ均等整列します`,
+        );
+        return;
+      }
+      setDecodedAudio({ ...decoded, fileName: file.name });
+      setSeededAnalysis(null);
+      const analysis = detectSpeechRegionsFromPcm(decoded.samples, decoded.sampleRate, {
+        thresholdDb,
+        minSpeechMs: DEFAULT_MIN_SPEECH_MS,
+        minSilenceMs,
+        padMs: DEFAULT_SPEECH_PAD_MS,
+      });
+      const plan = computeJumpCutPlanFromSilence(
+        analysis.durationMs,
+        analysis.silenceRegions,
+        DEFAULT_MIN_KEEP_SILENCE_MS,
+      );
+      setAutoCapStatus(
+        `「${file.name}」から発話区間 ${analysis.speechRegions.length} 件を検出（${plan.summaryLabel}）`,
+      );
+    } finally {
+      setAutoCapBusy(false);
+    }
+  };
+
+  const handleAudioFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    void handleAnalyzeAudioFile(file);
+  };
+
+  const handleGenerateAutoAlignedSubtitles = async () => {
+    if (autoCapPreviewCues.length === 0 || batchBusy || autoCapBusy || !timeline) return;
+    setBatchBusy(true);
+    try {
+      const result = await applyAutoAlignedSubtitlesToTimeline(studio, autoCapPreviewCues, {
+        usedSpeechRegions: (speechAnalysis?.speechRegions.length ?? 0) > 0,
+        jumpCutSummary: jumpCutPlan?.summaryLabel,
+      });
+      if (!result) return;
+      setAutoCapStatus(result.notice);
+      setSrtStatus(result.notice);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
   const canvasDimensions = resolveSubtitleCanvasDimensions(studio);
   const currentPlayheadMs = Math.max(0, Math.round(studio.playheadMs));
 
@@ -511,6 +988,16 @@ export function SubtitleInspectorTab({
             accept=".srt,.vtt,.ass,.txt"
             aria-label="字幕ファイル選択 (.srt / .vtt / .ass)"
             onChange={handleFileInputChange}
+            className="hidden"
+          />
+
+          {/* Hidden Audio File Picker for Speech-Region Detection */}
+          <input
+            ref={audioFileInputRef}
+            type="file"
+            accept="audio/*,video/*,.wav,.mp3,.m4a,.ogg,.flac,.aac,.mp4,.mov,.webm"
+            aria-label="音声ファイル選択（発話区間解析）"
+            onChange={handleAudioFileInputChange}
             className="hidden"
           />
 
@@ -656,6 +1143,30 @@ export function SubtitleInspectorTab({
               </div>
             </div>
           )}
+
+          {/* Collapsible Speech-Region Auto-Captioning & Dead-Air Detector */}
+          <SpeechAutoCapSection
+            open={autoCapOpen}
+            onToggleOpen={() => setAutoCapOpen((o) => !o)}
+            scriptText={autoCapScript}
+            onChangeScriptText={setAutoCapScript}
+            thresholdDb={thresholdDb}
+            onChangeThresholdDb={setThresholdDb}
+            minSilenceMs={minSilenceMs}
+            onChangeMinSilenceMs={setMinSilenceMs}
+            maxCharsPerLine={maxCharsPerLine}
+            onChangeMaxCharsPerLine={setMaxCharsPerLine}
+            analyzedFileName={decodedAudio?.fileName ?? null}
+            speechAnalysis={speechAnalysis}
+            jumpCutPlan={jumpCutPlan}
+            fallbackDurationMs={fallbackTimelineDurationMs}
+            previewCues={autoCapPreviewCues}
+            statusMessage={autoCapStatus}
+            busy={batchBusy || autoCapBusy}
+            canGenerate={Boolean(timeline) && autoCapPreviewCues.length > 0}
+            onTriggerAudioSelect={() => audioFileInputRef.current?.click()}
+            onGenerate={() => void handleGenerateAutoAlignedSubtitles()}
+          />
 
           {/* Batch Timing Offset & Overlap Cleanup Controls */}
           <div className="space-y-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2">
