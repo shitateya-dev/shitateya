@@ -1,11 +1,22 @@
 pub mod color_space;
 pub mod compositor;
+pub mod effects;
+pub mod histogram;
+pub mod presets;
+pub mod transform;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use color_space::{linear_to_srgb, parse_hex_rgba, srgb_to_linear, LinearRgba};
-pub use compositor::{composite_scene, LinearCanvas};
+pub use compositor::{composite_pro_scene, composite_scene, LinearCanvas};
+pub use effects::{
+    apply_alpha_mask, apply_drop_shadow, apply_gaussian_blur, apply_rounded_mask_in_transform,
+    apply_stroke_border, AlphaMaskSpec, LayerEffectSpec,
+};
+pub use histogram::{compute_rgb_histogram, compute_rgb_histogram_from_rgba8, RgbHistogram};
+pub use presets::ColorGradePreset;
+pub use transform::{transform_layer_to_canvas, LayerTransformSpec};
 
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum RenderError {
@@ -218,4 +229,150 @@ pub struct ImageExportResult {
     pub width: u32,
     pub height: u32,
     pub byte_size: u32,
+}
+
+/// Extended layer specification supporting free transforms, non-destructive effect stacks,
+/// alpha/luminance masks, and color grading presets while staying compatible with `RenderLayerSpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProLayerSpec {
+    pub id: String,
+    pub visible: bool,
+    pub opacity: f64,
+    pub blend_mode_key: String,
+    pub source_path: Option<String>,
+    #[serde(default)]
+    pub adjustment: RenderAdjustment,
+    #[serde(default)]
+    pub color_preset: Option<ColorGradePreset>,
+    #[serde(default)]
+    pub transform: LayerTransformSpec,
+    #[serde(default)]
+    pub effects: Vec<LayerEffectSpec>,
+}
+
+impl From<&RenderLayerSpec> for ProLayerSpec {
+    fn from(spec: &RenderLayerSpec) -> Self {
+        Self {
+            id: spec.id.clone(),
+            visible: spec.visible,
+            opacity: spec.opacity,
+            blend_mode_key: spec.blend_mode_key.clone(),
+            source_path: spec.source_path.clone(),
+            adjustment: spec.adjustment.clone(),
+            color_preset: None,
+            transform: LayerTransformSpec::default(),
+            effects: Vec::new(),
+        }
+    }
+}
+
+/// Extended non-destructive scene graph request for pro photo compositing and histogram analysis.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProRenderRequest {
+    pub project_id: String,
+    pub revision: u32,
+    pub width: u32,
+    pub height: u32,
+    pub background_hex: String,
+    pub layers: Vec<ProLayerSpec>,
+    #[serde(default)]
+    pub master_adjustment: RenderAdjustment,
+    #[serde(default)]
+    pub master_preset: Option<ColorGradePreset>,
+    #[serde(default)]
+    pub crop: Option<RenderCropBounds>,
+}
+
+impl From<&RenderRequest> for ProRenderRequest {
+    fn from(req: &RenderRequest) -> Self {
+        Self {
+            project_id: req.project_id.clone(),
+            revision: req.revision,
+            width: req.width,
+            height: req.height,
+            background_hex: req.background_hex.clone(),
+            layers: req.layers.iter().map(ProLayerSpec::from).collect(),
+            master_adjustment: req.master_adjustment.clone(),
+            master_preset: None,
+            crop: req.crop.clone(),
+        }
+    }
+}
+
+impl ProRenderRequest {
+    pub fn validate(&self) -> Result<(), RenderError> {
+        if self.width == 0 || self.height == 0 {
+            return Err(RenderError::InvalidRequest(
+                "Render dimensions must be positive".to_string(),
+            ));
+        }
+        if self.width > 16_384 || self.height > 16_384 {
+            return Err(RenderError::InvalidRequest(
+                "Render dimensions exceed 16384px limit".to_string(),
+            ));
+        }
+        if let Some(ref crop) = self.crop {
+            if crop.width == 0 || crop.height == 0 {
+                return Err(RenderError::InvalidRequest(
+                    "Crop dimensions must be positive".to_string(),
+                ));
+            }
+            if crop.x.saturating_add(crop.width) > self.width
+                || crop.y.saturating_add(crop.height) > self.height
+            {
+                return Err(RenderError::InvalidRequest(
+                    "Crop bounds must stay within canvas dimensions".to_string(),
+                ));
+            }
+        }
+        self.master_adjustment.validate()?;
+        for layer in &self.layers {
+            if !layer.opacity.is_finite() || !(0.0..=1.0).contains(&layer.opacity) {
+                return Err(RenderError::InvalidRequest(format!(
+                    "Layer '{}' opacity must be between 0.0 and 1.0",
+                    layer.id
+                )));
+            }
+            RenderBlendMode::from_key(&layer.blend_mode_key)?;
+            layer.adjustment.validate()?;
+            layer.transform.validate()?;
+            for effect in &layer.effects {
+                effect.validate()?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn effective_dimensions(&self) -> (u32, u32) {
+        if let Some(ref crop) = self.crop {
+            (crop.width, crop.height)
+        } else {
+            (self.width, self.height)
+        }
+    }
+}
+
+/// Preview PNG output paired with the exact 256-bin RGB + luminance histogram of the rendered frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProRenderedPreview {
+    pub preview: RenderedPreview,
+    pub histogram: RgbHistogram,
+}
+
+/// Encoded image bytes (PNG/JPEG/WebP) paired with dimensions and 256-bin RGB + luminance histogram.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProRenderedBuffer {
+    pub width: u32,
+    pub height: u32,
+    pub format: ImageExportFormat,
+    pub mime_type: String,
+    pub bytes: Vec<u8>,
+    pub histogram: RgbHistogram,
+}
+
+/// Persisted image export metadata paired with the exact 256-bin RGB + luminance histogram.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProImageExportResult {
+    pub export: ImageExportResult,
+    pub histogram: RgbHistogram,
 }

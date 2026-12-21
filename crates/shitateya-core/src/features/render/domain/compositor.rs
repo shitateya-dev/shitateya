@@ -3,9 +3,16 @@
 use crate::features::render::domain::color_space::{
     linear_luminance, linear_to_srgb, parse_hex_rgba, LinearRgba,
 };
+use crate::features::render::domain::effects::{
+    apply_alpha_mask, apply_drop_shadow, apply_gaussian_blur, apply_rounded_mask_in_transform,
+    apply_stroke_border, AlphaMaskSpec, LayerEffectSpec,
+};
+use crate::features::render::domain::histogram::{compute_rgb_histogram, RgbHistogram};
+use crate::features::render::domain::presets::ColorGradePreset;
+use crate::features::render::domain::transform::{transform_layer_to_canvas, LayerTransformSpec};
 use crate::features::render::domain::{
-    DecodedLayerImage, RenderAdjustment, RenderBlendMode, RenderCropBounds, RenderError,
-    RenderRequest,
+    DecodedLayerImage, ProRenderRequest, RenderAdjustment, RenderBlendMode, RenderCropBounds,
+    RenderError, RenderRequest,
 };
 
 /// Linear-light `f32` RGBA pixel buffer owned purely by the render domain.
@@ -105,6 +112,94 @@ impl LinearCanvas {
 
     pub fn height(&self) -> u32 {
         self.height
+    }
+
+    pub(crate) fn from_pixels(
+        width: u32,
+        height: u32,
+        pixels: Vec<LinearRgba>,
+    ) -> Result<Self, RenderError> {
+        let expected = checked_pixel_count(width, height)?;
+        if pixels.len() != expected {
+            return Err(RenderError::InvalidRequest(format!(
+                "Linear pixel buffer length {} does not match {}x{}",
+                pixels.len(),
+                width,
+                height
+            )));
+        }
+        Ok(Self {
+            width,
+            height,
+            pixels,
+        })
+    }
+
+    pub(crate) fn pixels(&self) -> &[LinearRgba] {
+        &self.pixels
+    }
+
+    pub(crate) fn pixels_mut(&mut self) -> &mut [LinearRgba] {
+        &mut self.pixels
+    }
+
+    /// Transforms this layer onto a `target_width x target_height` canvas using bilinear sampling.
+    pub fn transform_to_canvas(
+        &self,
+        target_width: u32,
+        target_height: u32,
+        transform: &LayerTransformSpec,
+    ) -> Result<Self, RenderError> {
+        transform_layer_to_canvas(self, target_width, target_height, transform)
+    }
+
+    /// Applies separable Gaussian blur in premultiplied linear RGBA space.
+    pub fn apply_gaussian_blur(&mut self, radius: f64) -> Result<(), RenderError> {
+        apply_gaussian_blur(self, radius)
+    }
+
+    /// Renders an offset Gaussian-blurred drop shadow behind the current layer silhouette.
+    pub fn apply_drop_shadow(
+        &mut self,
+        offset_x: f64,
+        offset_y: f64,
+        blur_radius: f64,
+        color_hex: &str,
+        opacity: f64,
+    ) -> Result<(), RenderError> {
+        apply_drop_shadow(self, offset_x, offset_y, blur_radius, color_hex, opacity)
+    }
+
+    /// Draws an anti-aliased interior stroke hugging the layer's alpha silhouette.
+    pub fn apply_stroke_border(
+        &mut self,
+        width_px: f64,
+        color_hex: &str,
+        opacity: f64,
+    ) -> Result<(), RenderError> {
+        apply_stroke_border(self, width_px, color_hex, opacity)
+    }
+
+    /// Clips the canvas to an anti-aliased rounded rectangle with corner radius `radius_px`.
+    pub fn apply_rounded_mask(&mut self, radius_px: f64) -> Result<(), RenderError> {
+        let w = self.width;
+        let h = self.height;
+        apply_rounded_mask_in_transform(self, w, h, &LayerTransformSpec::default(), radius_px)
+    }
+
+    /// Applies an alpha or luminance mask to modulate pixel opacity smoothly.
+    pub fn apply_alpha_mask(&mut self, mask: &AlphaMaskSpec) -> Result<(), RenderError> {
+        apply_alpha_mask(self, mask)
+    }
+
+    /// Applies a non-destructive color grading preset in linear light.
+    pub fn apply_preset(&mut self, preset: ColorGradePreset) {
+        self.apply_adjustment(&preset.to_adjustment());
+    }
+
+    /// Computes the 256-bin real RGB + Rec.709 luminance histogram for this canvas.
+    pub fn histogram(&self) -> RgbHistogram {
+        compute_rgb_histogram(self)
     }
 
     pub fn to_rgba8(&self) -> Vec<u8> {
@@ -431,6 +526,99 @@ pub fn composite_scene(
         canvas.blend_over(&layer_canvas, spec.opacity as f32, blend_mode);
     }
 
+    canvas.apply_adjustment(&request.master_adjustment);
+
+    if let Some(ref crop_bounds) = request.crop {
+        canvas = canvas.crop(crop_bounds)?;
+    }
+
+    Ok(canvas)
+}
+
+/// Evaluates the full extended non-destructive scene graph in linear `f32` space:
+/// background -> visible layers (preset & grade -> free transform -> ordered effects & masks -> blend)
+/// -> master preset & grade -> crop.
+pub fn composite_pro_scene(
+    request: &ProRenderRequest,
+    decoded_layers: &[Option<DecodedLayerImage>],
+) -> Result<LinearCanvas, RenderError> {
+    if decoded_layers.len() != request.layers.len() {
+        return Err(RenderError::InvalidRequest(
+            "Decoded layer count does not match pro render request layer count".to_string(),
+        ));
+    }
+
+    let background = parse_hex_rgba(&request.background_hex);
+    let mut canvas = LinearCanvas::solid(request.width, request.height, background)?;
+
+    for (index, (spec, decoded)) in request.layers.iter().zip(decoded_layers.iter()).enumerate() {
+        if !spec.visible || spec.opacity <= 0.0 {
+            continue;
+        }
+
+        let mut source_canvas = match decoded {
+            Some(img) => LinearCanvas::from_decoded(img)?,
+            None => LinearCanvas::color_card(request.width, request.height, &spec.id, index)?,
+        };
+        let (src_w, src_h) = (source_canvas.width(), source_canvas.height());
+
+        if let Some(preset) = spec.color_preset {
+            source_canvas.apply_preset(preset);
+        }
+        source_canvas.apply_adjustment(&spec.adjustment);
+
+        let mut layer_canvas =
+            source_canvas.transform_to_canvas(request.width, request.height, &spec.transform)?;
+
+        for effect in &spec.effects {
+            match effect {
+                LayerEffectSpec::GaussianBlur { radius } => {
+                    layer_canvas.apply_gaussian_blur(*radius)?;
+                }
+                LayerEffectSpec::DropShadow {
+                    offset_x,
+                    offset_y,
+                    blur_radius,
+                    color_hex,
+                    opacity,
+                } => {
+                    layer_canvas.apply_drop_shadow(
+                        *offset_x,
+                        *offset_y,
+                        *blur_radius,
+                        color_hex,
+                        *opacity,
+                    )?;
+                }
+                LayerEffectSpec::StrokeBorder {
+                    width_px,
+                    color_hex,
+                    opacity,
+                } => {
+                    layer_canvas.apply_stroke_border(*width_px, color_hex, *opacity)?;
+                }
+                LayerEffectSpec::RoundedMask { radius_px } => {
+                    apply_rounded_mask_in_transform(
+                        &mut layer_canvas,
+                        src_w,
+                        src_h,
+                        &spec.transform,
+                        *radius_px,
+                    )?;
+                }
+                LayerEffectSpec::AlphaMask(mask) => {
+                    layer_canvas.apply_alpha_mask(mask)?;
+                }
+            }
+        }
+
+        let blend_mode = RenderBlendMode::from_key(&spec.blend_mode_key)?;
+        canvas.blend_over(&layer_canvas, spec.opacity as f32, blend_mode);
+    }
+
+    if let Some(master_preset) = request.master_preset {
+        canvas.apply_preset(master_preset);
+    }
     canvas.apply_adjustment(&request.master_adjustment);
 
     if let Some(ref crop_bounds) = request.crop {
