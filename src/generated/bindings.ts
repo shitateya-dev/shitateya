@@ -61,7 +61,7 @@ export const commands = {
 	addTimelineTrack: (input: AddTrackInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("add_timeline_track", { input }, options),
 	setTrackState: (input: SetTrackStateInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_track_state", { input }, options),
 	setTrackAudioMix: (input: SetTrackAudioMixInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_track_audio_mix", { input }, options),
-	setClipAudioMix: (input: SetClipAudioMixInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_audio_mix", { input }, options),
+	setClipAudioMix: (input: SetClipAudioMixInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_audio_mix", { input }, options),
 	addTimelineClip: (input: AddClipInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("add_timeline_clip", { input }, options),
 	appendMediaClips: (input: AppendMediaClipsInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("append_media_clips", { input }, options),
 	moveTimelineClip: (input: MoveTimelineClipInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("move_timeline_clip", { input }, options),
@@ -370,6 +370,15 @@ export type ApplyCropInput_Serialize = {
 	crop: CropRectDto | null,
 };
 
+export type AudioCompressorSpecDto = {
+	enabled: boolean,
+	thresholdDb: number | null,
+	ratio: number | null,
+	attackMs: number | null,
+	releaseMs: number | null,
+	makeupGainDb: number | null,
+};
+
 export type AudioDspCurveDto = AudioDspCurveDto_Serialize | AudioDspCurveDto_Deserialize;
 
 export type AudioDspCurveDto_Deserialize = {
@@ -394,7 +403,31 @@ export type AudioDspPresetDto = {
 	chainJson: string,
 };
 
+export type AudioEqSpecDto = AudioEqSpecDto_Serialize | AudioEqSpecDto_Deserialize;
+
+export type AudioEqSpecDto_Deserialize = {
+	enabled: boolean,
+	lowCutHz?: number | null,
+	lowGainDb: number | null,
+	midGainDb: number | null,
+	highGainDb: number | null,
+};
+
+export type AudioEqSpecDto_Serialize = {
+	enabled: boolean,
+	lowCutHz?: number | null,
+	lowGainDb: number | null,
+	midGainDb: number | null,
+	highGainDb: number | null,
+};
+
 export type AudioMixPresetDto = "full_mix" | "music_only" | "voice_only";
+
+export type AudioNoiseReductionSpecDto = {
+	enabled: boolean,
+	strength: number | null,
+	floorDb: number | null,
+};
 
 export type AudioSpectrumAnalysisDto = AudioSpectrumAnalysisDto_Serialize | AudioSpectrumAnalysisDto_Deserialize;
 
@@ -454,6 +487,22 @@ export type AudioSplitEditDto_Serialize = {
 	muted?: boolean | null,
 };
 
+export type AudioVolumeInterpolationDto = "linear" | "smooth";
+
+export type AudioVolumeKeyframeDto = AudioVolumeKeyframeDto_Serialize | AudioVolumeKeyframeDto_Deserialize;
+
+export type AudioVolumeKeyframeDto_Deserialize = {
+	timeMs: number,
+	gainDb: number | null,
+	interpolation?: AudioVolumeInterpolationDto | null,
+};
+
+export type AudioVolumeKeyframeDto_Serialize = {
+	timeMs: number,
+	gainDb: number | null,
+	interpolation?: AudioVolumeInterpolationDto | null,
+};
+
 export type BlendModeDto = "normal" | "multiply" | "screen" | "overlay" | "darken" | "lighten" | "soft_light" | "hard_light" | "color_dodge" | "color_burn" | "linear_dodge" | "linear_burn" | "difference" | "exclusion" | "hue" | "saturation" | "color" | "luminosity";
 
 export type BrushPointDto = {
@@ -501,6 +550,26 @@ export type ClearLayerBrushStrokesInput = {
 
 export type ClearSelectionInput = {
 	projectId: string,
+};
+
+export type ClipAudioDspSpecDto = ClipAudioDspSpecDto_Serialize | ClipAudioDspSpecDto_Deserialize;
+
+export type ClipAudioDspSpecDto_Deserialize = {
+	volumeKeyframes?: AudioVolumeKeyframeDto_Deserialize[],
+	eq: AudioEqSpecDto_Deserialize,
+	compressor: AudioCompressorSpecDto,
+	noiseReduction: AudioNoiseReductionSpecDto,
+	crossfadeInMs: number,
+	crossfadeOutMs: number,
+};
+
+export type ClipAudioDspSpecDto_Serialize = {
+	volumeKeyframes: AudioVolumeKeyframeDto_Serialize[],
+	eq: AudioEqSpecDto_Serialize,
+	compressor: AudioCompressorSpecDto,
+	noiseReduction: AudioNoiseReductionSpecDto,
+	crossfadeInMs: number,
+	crossfadeOutMs: number,
 };
 
 export type ClipColorAdjustmentDto = {
@@ -1637,12 +1706,34 @@ export type SetAudioSplitEditInput_Serialize = {
 	edit: AudioSplitEditDto_Serialize,
 };
 
-export type SetClipAudioMixInput = {
+export type SetClipAudioMixInput = SetClipAudioMixInput_Serialize | SetClipAudioMixInput_Deserialize;
+
+export type SetClipAudioMixInput_Deserialize = {
 	projectId: string,
 	clipId: string,
 	audioGainDb: number | null,
 	fadeInMs: number,
 	fadeOutMs: number,
+	volumeKeyframes?: AudioVolumeKeyframeDto_Deserialize[] | null,
+	eq?: AudioEqSpecDto_Deserialize | null,
+	compressor?: AudioCompressorSpecDto | null,
+	noiseReduction?: AudioNoiseReductionSpecDto | null,
+	crossfadeInMs?: number | null,
+	crossfadeOutMs?: number | null,
+};
+
+export type SetClipAudioMixInput_Serialize = {
+	projectId: string,
+	clipId: string,
+	audioGainDb: number | null,
+	fadeInMs: number,
+	fadeOutMs: number,
+	volumeKeyframes?: AudioVolumeKeyframeDto_Serialize[] | null,
+	eq?: AudioEqSpecDto_Serialize | null,
+	compressor?: AudioCompressorSpecDto | null,
+	noiseReduction?: AudioNoiseReductionSpecDto | null,
+	crossfadeInMs?: number | null,
+	crossfadeOutMs?: number | null,
 };
 
 export type SetClipBlendModeInput = {
@@ -1922,6 +2013,7 @@ export type TimelineClipDto_Deserialize = {
 	fadeOutMs?: number | null,
 	muted: boolean,
 	blendMode?: TimelineBlendModeDto | null,
+	audioDsp?: ClipAudioDspSpecDto_Deserialize | null,
 };
 
 export type TimelineClipDto_Serialize = {
@@ -1942,6 +2034,7 @@ export type TimelineClipDto_Serialize = {
 	fadeOutMs?: number | null,
 	muted: boolean,
 	blendMode?: TimelineBlendModeDto,
+	audioDsp?: ClipAudioDspSpecDto_Serialize,
 };
 
 export type TimelineFrameMetaDto = {

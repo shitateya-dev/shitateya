@@ -14,10 +14,11 @@ use super::visibility::{
 };
 use super::{
     fit_target_box, required_source_duration_ms, resolve_clip_fit_mode,
-    speed_ramp_segments_for_output, AdjustmentClip, AudioMixPreset, ClipColorAdjustment,
-    ClipFitMode, ClipTransform, EasingKind, EffectKind, EffectSpec, KeyframeProperty, KeyframeSpec,
-    SpeedRampSpec, StyledTransitionSpec, TimelineBlendMode, TimelineError, TimelineSequence,
-    TrackKind, TransitionKind, TransitionSpec, TransitionStyle, VideoExportSpec,
+    speed_ramp_segments_for_output, AdjustmentClip, AudioMixPreset, ClipAudioDspSpec,
+    ClipColorAdjustment, ClipFitMode, ClipTransform, EasingKind, EffectKind, EffectSpec,
+    KeyframeProperty, KeyframeSpec, SpeedRampSpec, StyledTransitionSpec, TimelineBlendMode,
+    TimelineError, TimelineSequence, TrackKind, TransitionKind, TransitionSpec, TransitionStyle,
+    VideoExportSpec,
 };
 
 const STILL_IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"];
@@ -88,6 +89,8 @@ pub struct AudioClipPlan {
     pub fade_in_ms: u32,
     #[serde(default)]
     pub fade_out_ms: u32,
+    #[serde(default)]
+    pub audio_dsp: ClipAudioDspSpec,
     /// True for embedded audio automatically extracted from a clip placed on a
     /// video track, where the container may legitimately contain video only
     /// (e.g. silent screen recordings) without an audio stream.
@@ -702,6 +705,7 @@ pub(crate) fn collect_audio_tracks(
                     clip_gain_db,
                     fade_in_ms: clip.fade_in_ms,
                     fade_out_ms: clip.fade_out_ms,
+                    audio_dsp: sequence.clip_audio_dsp(&clip.id),
                     optional_audio_stream: false,
                 }
             })
@@ -780,6 +784,7 @@ pub(crate) fn collect_audio_tracks(
                         clip_gain_db,
                         fade_in_ms: clip.fade_in_ms,
                         fade_out_ms: clip.fade_out_ms,
+                        audio_dsp: sequence.clip_audio_dsp(&clip.id),
                         optional_audio_stream: true,
                     }
                 })
@@ -849,6 +854,7 @@ pub(crate) fn collect_audio_tracks(
                 } else {
                     clip.fade_out_ms
                 },
+                audio_dsp: sequence.clip_audio_dsp(&clip.id),
                 optional_audio_stream: false,
             });
         }
