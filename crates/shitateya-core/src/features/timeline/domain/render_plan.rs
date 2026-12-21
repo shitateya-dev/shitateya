@@ -3,8 +3,10 @@ use serde::{Deserialize, Serialize};
 use super::smooth_zoom::is_smooth_zoom_eligible;
 use super::subtitles::{SubtitleCue, SubtitleMotionPlan};
 use super::transitions::{
-    ffmpeg_angled_wipe_alpha_expr, ffmpeg_slide_in_x_expr, plan_same_track_transitions,
-    resolve_incoming_transition, IncomingTransition, TrackClipTransitionInput,
+    ffmpeg_angled_wipe_alpha_expr, ffmpeg_slide_in_x_expr, glitch_rgb_shifts,
+    hex_to_colorbalance_deltas, plan_same_track_transitions, resolve_incoming_transition,
+    styled_motion_blur_sigma, styled_transition_fade_duration_sec, whip_zoom_amount,
+    IncomingTransition, TrackClipTransitionInput,
 };
 use super::visibility::{
     collect_renderable_visual_clips, is_subtitle_track_renderable, is_visual_track_renderable,
@@ -2047,7 +2049,7 @@ fn append_styled_transition_filters(
     let tr_sec = (f64::from(spec.duration_ms) / 1_000.0)
         .min(dur_sec)
         .max(0.04);
-    let fade_d = (tr_sec * 0.45).max(0.04);
+    let fade_d = styled_transition_fade_duration_sec(tr_sec);
     let intensity = spec.intensity.clamp(0.0, 1.0);
 
     match spec.style {
@@ -2072,8 +2074,8 @@ fn append_styled_transition_filters(
         TransitionStyle::WhipZoomIn => {
             let tr_frames = ((tr_sec * f64::from(fps)).round().max(2.0)) as u32;
             let half_frames = (tr_frames / 2).max(1);
-            let amt = (0.35 + 1.05 * intensity).clamp(0.2, 2.5);
-            let blur = (2.0 + 10.0 * intensity).clamp(1.0, 20.0);
+            let amt = whip_zoom_amount(intensity);
+            let blur = styled_motion_blur_sigma(intensity);
             let zp_w = round_even_px(f64::from(box_w));
             let zp_h = round_even_px(f64::from(box_h));
             chain.push_str(&format!(
@@ -2082,8 +2084,8 @@ fn append_styled_transition_filters(
         }
         TransitionStyle::WhipZoomOut => {
             let tr_frames = ((tr_sec * f64::from(fps)).round().max(2.0)) as u32;
-            let amt = (0.35 + 1.05 * intensity).clamp(0.2, 2.5);
-            let blur = (2.0 + 10.0 * intensity).clamp(1.0, 20.0);
+            let amt = whip_zoom_amount(intensity);
+            let blur = styled_motion_blur_sigma(intensity);
             let zp_w = round_even_px(f64::from(box_w));
             let zp_h = round_even_px(f64::from(box_h));
             chain.push_str(&format!(
@@ -2092,9 +2094,9 @@ fn append_styled_transition_filters(
         }
         TransitionStyle::Spin => {
             let angle_rad = spec.angle_deg.unwrap_or(180.0).to_radians();
-            let blur = (2.0 + 10.0 * intensity).clamp(1.0, 20.0);
+            let blur = styled_motion_blur_sigma(intensity);
             chain.push_str(&format!(
-                ",rotate='if(lt(t,{tr_sec:.3}),{angle_rad:.5}*pow(1-t/{tr_sec:.3},2),0)':c=none,gblur=sigma={blur:.2}:enable='between(t,0,{tr_sec:.3})',fade=t=in:st=0:d={fade_d:.3}:alpha=1"
+                ",rotate='if(lt(t,{tr_sec:.3}),{angle_rad:.5}*pow(1-t/{tr_sec:.3},2),0)':c=black@0,gblur=sigma={blur:.2}:enable='between(t,0,{tr_sec:.3})',fade=t=in:st=0:d={fade_d:.3}:alpha=1"
             ));
         }
         TransitionStyle::BlurDissolve => {
@@ -2117,8 +2119,7 @@ fn append_styled_transition_filters(
             ));
         }
         TransitionStyle::GlitchRgb => {
-            let shift = ((4.0 + 14.0 * intensity).round() as i32).clamp(2, 48);
-            let vshift = (shift / 3).max(1);
+            let (shift, vshift) = glitch_rgb_shifts(intensity);
             chain.push_str(&format!(
                 ",rgbashift=rh={shift}:bh=-{shift}:gv={vshift}:edge=smear:enable='between(t,0,{tr_sec:.3})',fade=t=in:st=0:d={fade_d:.3}:alpha=1"
             ));
@@ -2323,17 +2324,4 @@ fn append_adjustment_clip_filters(
         "[{base_lbl}][{fx_out_lbl}]overlay=x=0:y=0:enable='between(t,{start_sec:.3},{end_sec:.3})':eof_action=pass:shortest=0[{next_lbl}]"
     ));
     *current_video_label = next_lbl;
-}
-
-/// Converts a `#RRGGBB` tint color into normalized FFmpeg `colorbalance` RGB offsets.
-fn hex_to_colorbalance_deltas(raw_hex: &str, strength: f64) -> (f64, f64, f64) {
-    let norm = normalize_hex_arg(Some(raw_hex), "#ffb347");
-    let hex = norm.trim_start_matches('#');
-    let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(255) as f64 / 255.0;
-    let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(179) as f64 / 255.0;
-    let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(71) as f64 / 255.0;
-    let rs = ((r - 0.5) * 2.0 * strength).clamp(-0.9, 0.9);
-    let gs = ((g - 0.5) * 2.0 * strength).clamp(-0.9, 0.9);
-    let bs = ((b - 0.5) * 2.0 * strength).clamp(-0.9, 0.9);
-    (rs, gs, bs)
 }

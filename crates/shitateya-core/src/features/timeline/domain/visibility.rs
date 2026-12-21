@@ -174,7 +174,10 @@ pub fn resolve_visible_visual_clips_at(
                     transition: None,
                 });
             }
-            let incoming_transition = pair.kind.to_preview_transition(progress, true);
+            let local_time_ms = time_ms.saturating_sub(pair.window_start_ms);
+            let incoming_transition =
+                pair.kind
+                    .to_preview_transition_at(progress, local_time_ms, sequence.fps, true);
             visible.push(VisibleVisualClipRef {
                 track: entry.track,
                 clip,
@@ -189,8 +192,9 @@ pub fn resolve_visible_visual_clips_at(
                 sequence.styled_transition_for_clip(&clip.id),
             )
             .and_then(|tr| {
-                tr.progress_at(local_time_ms)
-                    .map(|progress| tr.to_preview_transition(progress, false))
+                tr.progress_at(local_time_ms).map(|progress| {
+                    tr.to_preview_transition_at(progress, local_time_ms, sequence.fps, false)
+                })
             });
             visible.push(VisibleVisualClipRef {
                 track: entry.track,

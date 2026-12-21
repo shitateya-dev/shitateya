@@ -50,9 +50,12 @@ pub use subtitles::{
 };
 pub use transitions::{
     angled_wipe_mask_alpha, dip_to_color_channel, ffmpeg_angled_wipe_alpha_expr,
-    ffmpeg_slide_in_x_expr, plan_same_track_transitions, resolve_incoming_transition,
-    slide_in_x_px, ActiveLayerTransition, IncomingTransition, PreviewTransitionMode,
-    SameTrackTransitionPair, TrackClipTransitionInput, ANGLED_WIPE_FEATHER,
+    ffmpeg_slide_in_x_expr, glitch_rgb_shifts, hex_to_colorbalance_deltas,
+    plan_same_track_transitions, resolve_incoming_transition, slide_in_x_px, spin_angle_rad_at,
+    styled_motion_blur_sigma, styled_transition_duration_sec, styled_transition_fade_duration_sec,
+    whip_zoom_amount, whip_zoom_in_factor, whip_zoom_out_factor, ActiveLayerTransition,
+    IncomingTransition, PreviewTransitionMode, SameTrackTransitionPair,
+    StyledPreviewTransitionEffect, TrackClipTransitionInput, ANGLED_WIPE_FEATHER,
 };
 pub use visibility::{
     collect_renderable_visual_clips, is_subtitle_track_renderable, is_visual_clip_renderable,
