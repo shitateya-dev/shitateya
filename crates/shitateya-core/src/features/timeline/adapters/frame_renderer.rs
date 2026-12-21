@@ -92,6 +92,7 @@ impl TimelineFrameRendererPort for RealTimelineFrameRenderer {
                             outgoing,
                             spec.width,
                             spec.height,
+                            spec.preview_scale,
                         ) {
                             active_clip_ids.push(outgoing.clip_id.clone());
                         }
@@ -100,6 +101,7 @@ impl TimelineFrameRendererPort for RealTimelineFrameRenderer {
                             incoming,
                             spec.width,
                             spec.height,
+                            spec.preview_scale,
                         ) {
                             active_clip_ids.push(incoming.clip_id.clone());
                         }
@@ -113,6 +115,7 @@ impl TimelineFrameRendererPort for RealTimelineFrameRenderer {
                             outgoing,
                             spec.width,
                             spec.height,
+                            spec.preview_scale,
                             0.0,
                             None,
                         );
@@ -120,6 +123,7 @@ impl TimelineFrameRendererPort for RealTimelineFrameRenderer {
                             incoming,
                             spec.width,
                             spec.height,
+                            spec.preview_scale,
                             tr.blur_sigma,
                             None,
                         );
@@ -142,7 +146,13 @@ impl TimelineFrameRendererPort for RealTimelineFrameRenderer {
             }
 
             let layer = &spec.layers[idx];
-            if render_standalone_layer_onto_canvas(&mut canvas, layer, spec.width, spec.height) {
+            if render_standalone_layer_onto_canvas(
+                &mut canvas,
+                layer,
+                spec.width,
+                spec.height,
+                spec.preview_scale,
+            ) {
                 active_clip_ids.push(layer.clip_id.clone());
             }
             idx += 1;
@@ -187,7 +197,9 @@ fn render_standalone_layer_onto_canvas(
     layer: &ActiveFrameLayer,
     canvas_w: u32,
     canvas_h: u32,
+    preview_scale: f64,
 ) -> bool {
+    let scale = normalize_preview_scale(preview_scale);
     let (opacity_mult, extra_blur_sigma, dip_color, slide_progress, angled_wipe) =
         match layer.transition.as_ref() {
             Some(tr) => match tr.mode {
@@ -215,6 +227,7 @@ fn render_standalone_layer_onto_canvas(
             },
             None => (1.0, 0.0, None, None, None),
         };
+    let scaled_extra_blur = extra_blur_sigma * scale;
 
     if layer.smooth_zoom {
         let Some((raw_img, is_opaque)) = load_layer_frame_shared(layer) else {
@@ -234,9 +247,9 @@ fn render_standalone_layer_onto_canvas(
             render_smooth_zoom_frame(&raw_img, &mapping)
         };
         apply_color_adjustment(&mut processed, &layer.adjustment);
-        processed = apply_visual_effects(processed, layer);
-        if extra_blur_sigma > 0.05 {
-            processed = imageops::blur(&processed, (extra_blur_sigma as f32).clamp(0.1, 30.0));
+        processed = apply_visual_effects(processed, layer, scale);
+        if scaled_extra_blur > 0.05 {
+            processed = imageops::blur(&processed, (scaled_extra_blur as f32).clamp(0.1, 30.0));
         }
         if let Some((dip_rgba, progress)) = dip_color {
             apply_dip_color(&mut processed, dip_rgba, progress);
@@ -251,9 +264,9 @@ fn render_standalone_layer_onto_canvas(
         };
         let mut processed = apply_crop_and_scale(raw_img, layer, canvas_w, canvas_h);
         apply_color_adjustment(&mut processed, &layer.adjustment);
-        processed = apply_visual_effects(processed, layer);
-        if extra_blur_sigma > 0.05 {
-            processed = imageops::blur(&processed, (extra_blur_sigma as f32).clamp(0.1, 30.0));
+        processed = apply_visual_effects(processed, layer, scale);
+        if scaled_extra_blur > 0.05 {
+            processed = imageops::blur(&processed, (scaled_extra_blur as f32).clamp(0.1, 30.0));
         }
         if let Some((dip_rgba, progress)) = dip_color {
             apply_dip_color(&mut processed, dip_rgba, progress);
@@ -276,9 +289,12 @@ fn render_layer_onto_transparent_canvas(
     layer: &ActiveFrameLayer,
     canvas_w: u32,
     canvas_h: u32,
+    preview_scale: f64,
     extra_blur_sigma: f64,
     dip_color: Option<(Rgba<u8>, f64)>,
 ) -> Option<RgbaImage> {
+    let scale = normalize_preview_scale(preview_scale);
+    let scaled_extra_blur = extra_blur_sigma * scale;
     let mut buf = RgbaImage::from_pixel(canvas_w, canvas_h, Rgba([0, 0, 0, 0]));
     if layer.smooth_zoom {
         let (raw_img, is_opaque) = load_layer_frame_shared(layer)?;
@@ -296,9 +312,9 @@ fn render_layer_onto_transparent_canvas(
             render_smooth_zoom_frame(&raw_img, &mapping)
         };
         apply_color_adjustment(&mut processed, &layer.adjustment);
-        processed = apply_visual_effects(processed, layer);
-        if extra_blur_sigma > 0.05 {
-            processed = imageops::blur(&processed, (extra_blur_sigma as f32).clamp(0.1, 30.0));
+        processed = apply_visual_effects(processed, layer, scale);
+        if scaled_extra_blur > 0.05 {
+            processed = imageops::blur(&processed, (scaled_extra_blur as f32).clamp(0.1, 30.0));
         }
         if let Some((dip_rgba, progress)) = dip_color {
             apply_dip_color(&mut processed, dip_rgba, progress);
@@ -308,9 +324,9 @@ fn render_layer_onto_transparent_canvas(
         let raw_img = load_layer_frame(layer)?;
         let mut processed = apply_crop_and_scale(raw_img, layer, canvas_w, canvas_h);
         apply_color_adjustment(&mut processed, &layer.adjustment);
-        processed = apply_visual_effects(processed, layer);
-        if extra_blur_sigma > 0.05 {
-            processed = imageops::blur(&processed, (extra_blur_sigma as f32).clamp(0.1, 30.0));
+        processed = apply_visual_effects(processed, layer, scale);
+        if scaled_extra_blur > 0.05 {
+            processed = imageops::blur(&processed, (scaled_extra_blur as f32).clamp(0.1, 30.0));
         }
         if let Some((dip_rgba, progress)) = dip_color {
             apply_dip_color(&mut processed, dip_rgba, progress);
@@ -318,6 +334,14 @@ fn render_layer_onto_transparent_canvas(
         composite_layer_with_opacity(&mut buf, &processed, layer, layer.transform.opacity, None);
     }
     Some(buf)
+}
+
+fn normalize_preview_scale(preview_scale: f64) -> f64 {
+    if preview_scale.is_finite() && preview_scale > 0.0 {
+        preview_scale.clamp(1e-3, 1.0)
+    } else {
+        1.0
+    }
 }
 
 fn apply_dip_color(img: &mut RgbaImage, dip_rgba: Rgba<u8>, progress: f64) {
@@ -587,23 +611,33 @@ fn apply_color_adjustment(img: &mut RgbaImage, adj: &ClipColorAdjustment) {
     }
 }
 
-fn apply_visual_effects(mut img: RgbaImage, layer: &ActiveFrameLayer) -> RgbaImage {
+fn apply_visual_effects(
+    mut img: RgbaImage,
+    layer: &ActiveFrameLayer,
+    preview_scale: f64,
+) -> RgbaImage {
     for effect in &layer.effects {
         match effect.kind {
             EffectKind::GaussianBlur if effect.intensity > 0.05 => {
-                img = imageops::blur(&img, (effect.intensity as f32).clamp(0.1, 30.0));
+                let sigma = effect.intensity * preview_scale;
+                if sigma > 0.05 {
+                    img = imageops::blur(&img, (sigma as f32).clamp(0.1, 30.0));
+                }
             }
             EffectKind::Border if effect.intensity >= 1.0 => {
-                let px = (effect.intensity.round() as u32).min(64);
-                let color = effect
-                    .color_hex
-                    .as_deref()
-                    .and_then(parse_hex_rgba)
-                    .unwrap_or(Rgba([255, 255, 255, 255]));
-                let mut framed =
-                    RgbaImage::from_pixel(img.width() + px * 2, img.height() + px * 2, color);
-                imageops::overlay(&mut framed, &img, i64::from(px), i64::from(px));
-                img = framed;
+                let full_px = (effect.intensity.round() as u32).min(64);
+                let px = (f64::from(full_px) * preview_scale).round() as u32;
+                if px > 0 {
+                    let color = effect
+                        .color_hex
+                        .as_deref()
+                        .and_then(parse_hex_rgba)
+                        .unwrap_or(Rgba([255, 255, 255, 255]));
+                    let mut framed =
+                        RgbaImage::from_pixel(img.width() + px * 2, img.height() + px * 2, color);
+                    imageops::overlay(&mut framed, &img, i64::from(px), i64::from(px));
+                    img = framed;
+                }
             }
             EffectKind::Vignette if effect.intensity > 0.01 => {
                 let (w, h) = img.dimensions();
@@ -638,7 +672,8 @@ fn apply_visual_effects(mut img: RgbaImage, layer: &ActiveFrameLayer) -> RgbaIma
                 }
             }
             EffectKind::Glow if effect.intensity > 0.05 => {
-                let radius = effect.secondary.unwrap_or(4.0).clamp(1.0, 18.0) as f32;
+                let full_radius = effect.secondary.unwrap_or(4.0).clamp(1.0, 18.0);
+                let radius = (full_radius * preview_scale).max(0.1) as f32;
                 let blurred = imageops::blur(&img, radius);
                 let strength = effect.intensity.clamp(0.0, 1.0);
                 for (px, bpx) in img.pixels_mut().zip(blurred.pixels()) {
@@ -652,31 +687,34 @@ fn apply_visual_effects(mut img: RgbaImage, layer: &ActiveFrameLayer) -> RgbaIma
                 }
             }
             EffectKind::DropShadow if effect.intensity > 0.01 => {
-                let offset = effect
+                let full_offset = effect
                     .secondary
                     .unwrap_or(6.0)
                     .abs()
                     .clamp(2.0, 32.0)
-                    .round() as u32;
-                let shadow_alpha = (effect.intensity.clamp(0.0, 1.0) * 200.0).round() as u8;
-                let mut shadowed = RgbaImage::from_pixel(
-                    img.width() + offset,
-                    img.height() + offset,
-                    Rgba([0, 0, 0, 0]),
-                );
-                for y in 0..img.height() {
-                    for x in 0..img.width() {
-                        if img.get_pixel(x, y)[3] > 16 {
-                            shadowed.put_pixel(
-                                x + offset,
-                                y + offset,
-                                Rgba([0, 0, 0, shadow_alpha]),
-                            );
+                    .round();
+                let offset = (full_offset * preview_scale).round() as u32;
+                if offset > 0 {
+                    let shadow_alpha = (effect.intensity.clamp(0.0, 1.0) * 200.0).round() as u8;
+                    let mut shadowed = RgbaImage::from_pixel(
+                        img.width() + offset,
+                        img.height() + offset,
+                        Rgba([0, 0, 0, 0]),
+                    );
+                    for y in 0..img.height() {
+                        for x in 0..img.width() {
+                            if img.get_pixel(x, y)[3] > 16 {
+                                shadowed.put_pixel(
+                                    x + offset,
+                                    y + offset,
+                                    Rgba([0, 0, 0, shadow_alpha]),
+                                );
+                            }
                         }
                     }
+                    imageops::overlay(&mut shadowed, &img, 0, 0);
+                    img = shadowed;
                 }
-                imageops::overlay(&mut shadowed, &img, 0, 0);
-                img = shadowed;
             }
             EffectKind::Speed
             | EffectKind::GaussianBlur
