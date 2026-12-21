@@ -1,0 +1,1220 @@
+import { ArrowRightLeft, Power, RotateCcw, SlidersVertical, Volume2, VolumeX } from "lucide-react";
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type WheelEvent as ReactWheelEvent,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { clampFinite } from "./audioDspTypes";
+import {
+  clampMixerPan,
+  clearAllMixerMutes,
+  clearAllMixerSolos,
+  createDefaultFairlightMixerState,
+  dbToFaderRatio,
+  type EvaluatedBusStrip,
+  type EvaluatedTrackStrip,
+  evaluateFairlightMixer,
+  type FairlightMixerState,
+  faderRatioToDb,
+  formatMeterDb,
+  formatMixerGainDb,
+  formatMixerPan,
+  MAX_MIXER_GAIN_DB,
+  MIN_MIXER_GAIN_DB,
+  MIXER_BUS_OPTIONS,
+  MIXER_SUB_BUS_IDS,
+  type MixerBusId,
+  type MixerBusStripState,
+  type MixerChannelStripState,
+  resetAllMixerGainsToUnity,
+  resetBusGainToUnity,
+  resetTrackGainToUnity,
+  type StereoMeterTelemetry,
+  snapMixerGainDb,
+  toggleBusMute,
+  toggleBusSolo,
+  toggleTrackMute,
+  toggleTrackSolo,
+  updateBusStrip,
+  updateSidechainDucking,
+  updateTrackStrip,
+} from "./fairlightMixerModel";
+
+export interface FairlightMixerConsoleProps {
+  /** Controlled mixer state; when omitted, internal state initialized from defaults is used */
+  state?: FairlightMixerState;
+  onChange?: (next: FairlightMixerState) => void;
+  /** Per-track input RMS levels in dBFS keyed by track id (omit or -Infinity for silent) */
+  trackInputLevelsDb?: Readonly<Record<string, number>>;
+  /** Playback transport state; when false, all LED VU meters stay 0% unlit */
+  isPlaying?: boolean;
+  /** Currently selected strip id (track or bus) */
+  selectedStripId?: string | null;
+  onSelectStrip?: (stripId: string) => void;
+  compact?: boolean;
+}
+
+export const VU_LED_SEGMENT_COUNT = 20;
+
+const FADER_SCALE_TICKS: readonly { db: number; label: string }[] = [
+  { db: 12, label: "+12" },
+  { db: 6, label: "+6" },
+  { db: 0, label: "0" },
+  { db: -6, label: "-6" },
+  { db: -12, label: "-12" },
+  { db: -24, label: "-24" },
+  { db: -48, label: "-48" },
+  { db: -60, label: "-∞" },
+] as const;
+
+const LED_SEGMENT_INDICES = Array.from({ length: VU_LED_SEGMENT_COUNT }, (_, idx) => idx);
+
+/**
+ * Converts a pointer Y coordinate inside a vertical fader track to a fader gain in dB,
+ * applying the 0 dB detent snap by default.
+ */
+export function computeFaderGainFromPointerY(
+  clientY: number,
+  rect: Pick<DOMRect, "top" | "height">,
+  snapDetent = true,
+): number {
+  const height = Math.max(1, rect.height);
+  const ratioFromBottom = clampFinite(1 - (clientY - rect.top) / height, 0, 1, 0.75);
+  return faderRatioToDb(ratioFromBottom, snapDetent);
+}
+
+/**
+ * Computes a new pan value from pointer drag deltas (`deltaX` right or `-deltaY` up increases pan).
+ */
+export function computePanFromPointerDelta(
+  startPan: number,
+  deltaX: number,
+  deltaY: number,
+): number {
+  const delta = deltaX - deltaY * 0.75;
+  return clampMixerPan(startPan + delta * 1.4, 3);
+}
+
+/**
+ * Maps a normalized VU meter ratio `[0, 1]` to a discrete number of lit LED segments.
+ * Returns strictly `0` when silent or ratio `<= 0`.
+ */
+export function computeVuLitSegmentCount(
+  vuRatio: number,
+  totalSegments = VU_LED_SEGMENT_COUNT,
+): number {
+  if (!Number.isFinite(vuRatio) || vuRatio <= 0 || totalSegments <= 0) {
+    return 0;
+  }
+  const clamped = clampFinite(vuRatio, 0, 1, 0);
+  if (clamped <= 0) return 0;
+  return Math.min(totalSegments, Math.max(1, Math.round(clamped * totalSegments)));
+}
+
+function getLedSegmentZoneColor(segmentIndexFromBottom: number, totalSegments: number): string {
+  const ratio = (segmentIndexFromBottom + 1) / totalSegments;
+  if (ratio > 0.9) return "#e05a5a"; // Peak red (-3..0 dBFS)
+  if (ratio > 0.72) return "#d9a441"; // Warn amber (-12..-3 dBFS)
+  return "#3fb97a"; // Nominal green (-60..-12 dBFS)
+}
+
+interface StereoLedVuMeterProps {
+  stripId: string;
+  telemetry: StereoMeterTelemetry;
+  heightClassName: string;
+  wide?: boolean;
+}
+
+function StereoLedVuMeter({
+  stripId,
+  telemetry,
+  heightClassName,
+  wide = false,
+}: StereoLedVuMeterProps) {
+  const leftRatio = telemetry.silent ? 0 : telemetry.vuRatioLeft;
+  const rightRatio = telemetry.silent ? 0 : telemetry.vuRatioRight;
+  const leftLit = computeVuLitSegmentCount(leftRatio, VU_LED_SEGMENT_COUNT);
+  const rightLit = computeVuLitSegmentCount(rightRatio, VU_LED_SEGMENT_COUNT);
+  const leftPct = Math.round(leftRatio * 100);
+  const rightPct = Math.round(rightRatio * 100);
+
+  return (
+    <div
+      role="img"
+      data-testid={`mixer-vu-meter-${stripId}`}
+      data-vu-left-lit={leftLit}
+      data-vu-right-lit={rightLit}
+      data-vu-left-pct={leftPct}
+      data-vu-right-pct={rightPct}
+      data-silent={telemetry.silent ? "true" : "false"}
+      data-clipping={telemetry.clipping ? "true" : "false"}
+      aria-label={`${stripId} ステレオ VU メーター L ${leftPct}% R ${rightPct}%`}
+      className={`flex flex-col items-center rounded-[2px] border border-[var(--border-subtle)] bg-[#101216] p-[3px] ${
+        wide ? "w-[30px]" : "w-[22px]"
+      }`}
+    >
+      {/* Clip LED cap */}
+      <div
+        data-testid={`mixer-clip-led-${stripId}`}
+        data-clip-active={telemetry.clipping ? "true" : "false"}
+        className={`mb-[3px] h-[4px] w-full rounded-[1px] ${
+          telemetry.clipping ? "bg-[#e05a5a] shadow-[0_0_6px_#e05a5a]" : "bg-[#242830]"
+        }`}
+      />
+      {/* Stereo L / R LED columns */}
+      <div className={`flex w-full gap-[2px] ${heightClassName}`}>
+        {(
+          [
+            { channel: "L", litCount: leftLit },
+            { channel: "R", litCount: rightLit },
+          ] as const
+        ).map(({ channel, litCount }) => (
+          <div
+            key={channel}
+            data-vu-channel={channel}
+            className="flex flex-1 flex-col-reverse justify-between gap-[1.5px]"
+          >
+            {LED_SEGMENT_INDICES.map((segIdx) => {
+              const isLit = segIdx < litCount;
+              const litColor = getLedSegmentZoneColor(segIdx, VU_LED_SEGMENT_COUNT);
+              return (
+                <span
+                  key={segIdx}
+                  data-led-lit={isLit ? "true" : "false"}
+                  className="block w-full flex-1 rounded-[0.5px] transition-opacity duration-75"
+                  style={{
+                    backgroundColor: isLit ? litColor : "#1b1e24",
+                    opacity: isLit ? 1 : 0.72,
+                  }}
+                />
+              );
+            })}
+          </div>
+        ))}
+      </div>
+      <div className="mt-[2px] flex w-full justify-between px-[1px] text-[8px] font-semibold text-[var(--text-muted)]">
+        <span>L</span>
+        <span>R</span>
+      </div>
+    </div>
+  );
+}
+
+interface PanRotaryDialProps {
+  stripId: string;
+  label: string;
+  pan: number;
+  onChange: (nextPan: number) => void;
+}
+
+function PanRotaryDial({ stripId, label, pan, onChange }: PanRotaryDialProps) {
+  const dragOriginRef = useRef<{ x: number; y: number; startPan: number } | null>(null);
+  const clamped = clampMixerPan(pan);
+  const angleDeg = (clamped / 100) * 135;
+
+  const cx = 18;
+  const cy = 18;
+  const r = 13;
+  const pointerRad = ((angleDeg - 90) * Math.PI) / 180;
+  const px = cx + Math.cos(pointerRad) * (r - 2.5);
+  const py = cy + Math.sin(pointerRad) * (r - 2.5);
+
+  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    dragOriginRef.current = { x: event.clientX, y: event.clientY, startPan: clamped };
+  };
+
+  const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const origin = dragOriginRef.current;
+    if (!origin) return;
+    const nextPan = computePanFromPointerDelta(
+      origin.startPan,
+      event.clientX - origin.x,
+      event.clientY - origin.y,
+    );
+    onChange(nextPan);
+  };
+
+  const handlePointerUp = () => {
+    dragOriginRef.current = null;
+  };
+
+  const handleWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const step = event.deltaY < 0 ? 5 : -5;
+    onChange(clampMixerPan(clamped + step));
+  };
+
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "ArrowRight" || event.key === "ArrowUp") {
+      event.preventDefault();
+      onChange(clampMixerPan(clamped + (event.shiftKey ? 10 : 5)));
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowDown") {
+      event.preventDefault();
+      onChange(clampMixerPan(clamped - (event.shiftKey ? 10 : 5)));
+    } else if (event.key === "0" || event.key === "Home") {
+      event.preventDefault();
+      onChange(0);
+    }
+  };
+
+  // Arc from 12 o'clock (0 pan) to current pan angle
+  const startRad = -Math.PI * 0.5;
+  const endRad = pointerRad;
+  const arcStartX = cx + Math.cos(startRad) * r;
+  const arcStartY = cy + Math.sin(startRad) * r;
+  const arcEndX = cx + Math.cos(endRad) * r;
+  const arcEndY = cy + Math.sin(endRad) * r;
+  const sweepFlag = clamped >= 0 ? 1 : 0;
+
+  return (
+    <div className="flex flex-col items-center gap-0.5">
+      <div
+        role="slider"
+        tabIndex={0}
+        aria-label={`${label} パン (${formatMixerPan(clamped)})`}
+        aria-valuemin={-100}
+        aria-valuemax={100}
+        aria-valuenow={clamped}
+        data-testid={`mixer-pan-dial-${stripId}`}
+        data-pan-value={clamped}
+        title="ドラッグまたはホイールでパン調整 / ダブルクリックで中央(C)へリセット"
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onWheel={handleWheel}
+        onKeyDown={handleKeyDown}
+        onDoubleClick={() => onChange(0)}
+        className="flex cursor-ew-resize items-center justify-center rounded-full focus:outline-none focus:ring-1 focus:ring-[var(--accent-focus)]"
+      >
+        <svg width={36} height={36} viewBox="0 0 36 36" aria-hidden="true">
+          <circle cx={cx} cy={cy} r={r} fill="#14161a" stroke="#343841" strokeWidth={1.6} />
+          {clamped !== 0 && (
+            <path
+              d={`M ${arcStartX.toFixed(2)} ${arcStartY.toFixed(2)} A ${r} ${r} 0 0 ${sweepFlag} ${arcEndX.toFixed(2)} ${arcEndY.toFixed(2)}`}
+              fill="none"
+              stroke="#4b8df8"
+              strokeWidth={2.2}
+              strokeLinecap="round"
+            />
+          )}
+          <circle cx={cx} cy={cy} r={8.5} fill="#25282e" stroke="#3c424d" strokeWidth={1} />
+          <line
+            x1={cx}
+            y1={cy}
+            x2={px}
+            y2={py}
+            stroke={clamped === 0 ? "#9aa0ad" : "#e6e8ec"}
+            strokeWidth={1.8}
+            strokeLinecap="round"
+          />
+        </svg>
+      </div>
+      <span className="font-timecode text-[9px] text-[var(--text-secondary)]">
+        {formatMixerPan(clamped)}
+      </span>
+    </div>
+  );
+}
+
+interface VerticalDbFaderProps {
+  stripId: string;
+  label: string;
+  gainDb: number;
+  accentColor: string;
+  heightClassName: string;
+  onChange: (nextGainDb: number) => void;
+  onResetUnity: () => void;
+}
+
+function VerticalDbFader({
+  stripId,
+  label,
+  gainDb,
+  accentColor,
+  heightClassName,
+  onChange,
+  onResetUnity,
+}: VerticalDbFaderProps) {
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const draggingRef = useRef(false);
+
+  const ratio = dbToFaderRatio(gainDb);
+  const thumbTopPct = (1 - ratio) * 100;
+  const zeroTopPct = (1 - dbToFaderRatio(0)) * 100;
+
+  const updateFromClientY = (clientY: number) => {
+    const el = trackRef.current;
+    if (!el) return;
+    const nextDb = computeFaderGainFromPointerY(clientY, el.getBoundingClientRect(), true);
+    onChange(nextDb);
+  };
+
+  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    draggingRef.current = true;
+    updateFromClientY(event.clientY);
+  };
+
+  const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!draggingRef.current) return;
+    updateFromClientY(event.clientY);
+  };
+
+  const handlePointerUp = () => {
+    draggingRef.current = false;
+  };
+
+  const handleWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const step = event.deltaY < 0 ? 1 : -1;
+    onChange(snapMixerGainDb(gainDb + step));
+  };
+
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "ArrowUp" || event.key === "ArrowRight") {
+      event.preventDefault();
+      onChange(snapMixerGainDb(gainDb + (event.shiftKey ? 3 : 0.5)));
+    } else if (event.key === "ArrowDown" || event.key === "ArrowLeft") {
+      event.preventDefault();
+      onChange(snapMixerGainDb(gainDb - (event.shiftKey ? 3 : 0.5)));
+    } else if (event.key === "0") {
+      event.preventDefault();
+      onResetUnity();
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      onChange(MAX_MIXER_GAIN_DB);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      onChange(MIN_MIXER_GAIN_DB);
+    }
+  };
+
+  return (
+    <div className={`relative flex items-stretch gap-1 ${heightClassName}`}>
+      {/* dB Scale markings */}
+      <div
+        aria-hidden="true"
+        className="relative w-[18px] select-none font-timecode text-[8px] text-[var(--text-muted)]"
+      >
+        {FADER_SCALE_TICKS.map((tick) => {
+          const topPct = (1 - dbToFaderRatio(tick.db)) * 100;
+          return (
+            <span
+              key={tick.db}
+              className={`absolute right-0 -translate-y-1/2 leading-none ${
+                tick.db === 0 ? "font-bold text-[var(--text-primary)]" : ""
+              }`}
+              style={{ top: `${topPct}%` }}
+            >
+              {tick.label}
+            </span>
+          );
+        })}
+      </div>
+
+      {/* Vertical fader slot & metallic cap */}
+      <div
+        ref={trackRef}
+        role="slider"
+        tabIndex={0}
+        aria-label={`${label} フェーダー (${formatMixerGainDb(gainDb)} dB)`}
+        aria-valuemin={MIN_MIXER_GAIN_DB}
+        aria-valuemax={MAX_MIXER_GAIN_DB}
+        aria-valuenow={gainDb}
+        data-testid={`mixer-fader-${stripId}`}
+        data-gain-db={gainDb}
+        title="ドラッグで音量調整 (0 dB スナップ) / ダブルクリックで 0.0 dB リセット"
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        onWheel={handleWheel}
+        onKeyDown={handleKeyDown}
+        onDoubleClick={onResetUnity}
+        className="relative flex w-[28px] cursor-ns-resize justify-center rounded-[2px] bg-[#121418] px-1 focus:outline-none focus:ring-1 focus:ring-[var(--accent-focus)]"
+      >
+        {/* 0 dB unity detent guideline */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0.5 h-[1px] bg-[var(--text-secondary)]/55"
+          style={{ top: `${zeroTopPct}%` }}
+        />
+
+        {/* Recessed fader rail */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none relative my-1.5 w-[4px] overflow-hidden rounded-full bg-[#090a0d] ring-1 ring-[#2a2e36]"
+        >
+          <div
+            className="absolute inset-x-0 bottom-0 rounded-full opacity-75"
+            style={{
+              height: `${Math.round(ratio * 100)}%`,
+              backgroundColor: accentColor,
+            }}
+          />
+        </div>
+
+        {/* Fairlight-style fader cap */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute left-1/2 flex h-[22px] w-[22px] -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-[2px] border border-[#565d6c] bg-gradient-to-b from-[#454b57] via-[#2e323b] to-[#1e2128] shadow-[0_2px_4px_rgba(0,0,0,0.65)]"
+          style={{ top: `${thumbTopPct}%` }}
+        >
+          <span
+            className={`block h-[1.5px] w-[14px] ${
+              Math.abs(gainDb) < 0.05 ? "bg-[#4b8df8]" : "bg-[#e6e8ec]"
+            }`}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface TrackStripCardProps {
+  track: MixerChannelStripState;
+  evaluated: EvaluatedTrackStrip;
+  selected: boolean;
+  compact: boolean;
+  onSelect: () => void;
+  onGainChange: (nextGainDb: number) => void;
+  onResetUnity: () => void;
+  onPanChange: (nextPan: number) => void;
+  onToggleMute: () => void;
+  onToggleSolo: () => void;
+  onOutputBusChange: (bus: MixerBusId) => void;
+  onToggleDspBypass: () => void;
+  onReverbSendChange: (value: number) => void;
+  onDelaySendChange: (value: number) => void;
+}
+
+function TrackStripCard({
+  track,
+  evaluated,
+  selected,
+  compact,
+  onSelect,
+  onGainChange,
+  onResetUnity,
+  onPanChange,
+  onToggleMute,
+  onToggleSolo,
+  onOutputBusChange,
+  onToggleDspBypass,
+  onReverbSendChange,
+  onDelaySendChange,
+}: TrackStripCardProps) {
+  const isSoloMuted = evaluated.muteReason === "solo_other";
+  const faderHeightClass = compact ? "h-[124px]" : "h-[164px]";
+
+  return (
+    <div
+      data-testid={`mixer-track-strip-${track.id}`}
+      data-strip-kind="track"
+      data-track-id={track.id}
+      data-output-bus={track.outputBus}
+      data-effective-muted={evaluated.effectiveMuted ? "true" : "false"}
+      data-solo-muted={isSoloMuted ? "true" : "false"}
+      className={`flex w-[108px] shrink-0 flex-col rounded-[3px] border bg-[var(--bg-panel)] transition-colors ${
+        selected
+          ? "border-[var(--accent-focus)] shadow-[inset_0_0_0_1px_rgba(75,141,248,0.35)]"
+          : "border-[var(--border-default)]"
+      }`}
+    >
+      {/* Track color accent bar + header */}
+      <div className="h-[3px] w-full rounded-t-[2px]" style={{ backgroundColor: track.colorHex }} />
+      <button
+        type="button"
+        onClick={onSelect}
+        aria-pressed={selected}
+        className="flex w-full items-center justify-between gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 text-left hover:bg-[var(--bg-hover)]"
+      >
+        <span className="font-timecode text-[10px] font-bold text-[var(--text-primary)]">
+          {track.shortLabel}
+        </span>
+        <span className="truncate text-[9px] text-[var(--text-secondary)]" title={track.name}>
+          {track.name.replace(new RegExp(`^${track.shortLabel}\\s*`), "")}
+        </span>
+      </button>
+
+      {/* Output Bus selector + DSP Bypass */}
+      <div className="flex flex-col gap-1 border-b border-[var(--border-subtle)] px-1.5 py-1.5">
+        <label className="flex flex-col gap-0.5">
+          <span className="text-[8px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)]">
+            BUS OUT
+          </span>
+          <select
+            aria-label={`${track.name} 出力バス`}
+            data-testid={`mixer-bus-select-${track.id}`}
+            value={track.outputBus}
+            onChange={(e) => onOutputBusChange(e.target.value as MixerBusId)}
+            className="h-[20px] w-full rounded-[2px] border border-[var(--border-default)] bg-[#14161a] px-1 text-[10px] font-medium text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+          >
+            {MIXER_BUS_OPTIONS.map((busOpt) => (
+              <option key={busOpt.id} value={busOpt.id}>
+                {busOpt.label}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <button
+          type="button"
+          data-testid={`mixer-dsp-bypass-${track.id}`}
+          aria-label={`${track.name} DSP バイパス`}
+          aria-pressed={track.dspBypassed}
+          onClick={onToggleDspBypass}
+          className={`flex h-[18px] w-full items-center justify-center gap-1 rounded-[2px] border text-[9px] font-semibold transition-colors ${
+            track.dspBypassed
+              ? "border-[#d9a441]/70 bg-[#d9a441]/15 text-[#d9a441]"
+              : "border-[var(--border-subtle)] bg-[#17191e] text-[#3fb97a] hover:bg-[var(--bg-hover)]"
+          }`}
+        >
+          <Power className="h-2.5 w-2.5" />
+          <span>{track.dspBypassed ? "DSP BYP" : "DSP ON"}</span>
+        </button>
+      </div>
+
+      {/* FX Sends (Reverb / Delay) */}
+      <div className="flex flex-col gap-1 border-b border-[var(--border-subtle)] px-1.5 py-1.5">
+        <div className="flex items-center justify-between text-[8px] text-[var(--text-muted)]">
+          <span>REV</span>
+          <span className="font-timecode text-[var(--text-secondary)]">
+            {Math.round(track.fxSends.reverb * 100)}%
+          </span>
+        </div>
+        <input
+          type="range"
+          min={0}
+          max={100}
+          step={1}
+          aria-label={`${track.name} Reverb Send`}
+          data-testid={`mixer-send-reverb-${track.id}`}
+          value={Math.round(track.fxSends.reverb * 100)}
+          onChange={(e) => onReverbSendChange(Number(e.target.value) / 100)}
+          className="st-range h-[10px] w-full"
+        />
+        <div className="flex items-center justify-between text-[8px] text-[var(--text-muted)]">
+          <span>DLY</span>
+          <span className="font-timecode text-[var(--text-secondary)]">
+            {Math.round(track.fxSends.delay * 100)}%
+          </span>
+        </div>
+        <input
+          type="range"
+          min={0}
+          max={100}
+          step={1}
+          aria-label={`${track.name} Delay Send`}
+          data-testid={`mixer-send-delay-${track.id}`}
+          value={Math.round(track.fxSends.delay * 100)}
+          onChange={(e) => onDelaySendChange(Number(e.target.value) / 100)}
+          className="st-range h-[10px] w-full"
+        />
+      </div>
+
+      {/* Pan Dial + Mute / Solo */}
+      <div className="flex flex-col items-center gap-1.5 border-b border-[var(--border-subtle)] px-1.5 py-1.5">
+        <PanRotaryDial
+          stripId={track.id}
+          label={track.name}
+          pan={track.pan}
+          onChange={onPanChange}
+        />
+        <div className="grid w-full grid-cols-2 gap-1">
+          <button
+            type="button"
+            data-testid={`mixer-mute-${track.id}`}
+            aria-label={`${track.name} ミュート`}
+            aria-pressed={track.muted}
+            onClick={onToggleMute}
+            className={`h-[20px] rounded-[2px] border text-[10px] font-bold transition-colors ${
+              track.muted
+                ? "border-[#e05a5a] bg-[#e05a5a] text-[#141518]"
+                : isSoloMuted
+                  ? "border-[#e05a5a]/50 bg-[#e05a5a]/15 text-[#e05a5a]"
+                  : "border-[var(--border-default)] bg-[#191b20] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            M
+          </button>
+          <button
+            type="button"
+            data-testid={`mixer-solo-${track.id}`}
+            aria-label={`${track.name} ソロ`}
+            aria-pressed={track.solo}
+            onClick={onToggleSolo}
+            className={`h-[20px] rounded-[2px] border text-[10px] font-bold transition-colors ${
+              track.solo
+                ? "border-[#d9a441] bg-[#d9a441] text-[#141518]"
+                : "border-[var(--border-default)] bg-[#191b20] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            S
+          </button>
+        </div>
+      </div>
+
+      {/* Vertical Fader + Stereo L/R LED VU Meter */}
+      <div className="flex items-center justify-center gap-1.5 px-1.5 py-2">
+        <VerticalDbFader
+          stripId={track.id}
+          label={track.name}
+          gainDb={track.gainDb}
+          accentColor={track.colorHex}
+          heightClassName={faderHeightClass}
+          onChange={onGainChange}
+          onResetUnity={onResetUnity}
+        />
+        <StereoLedVuMeter
+          stripId={track.id}
+          telemetry={evaluated.telemetry}
+          heightClassName={faderHeightClass}
+        />
+      </div>
+
+      {/* Digital dB Readout */}
+      <div className="mt-auto border-t border-[var(--border-subtle)] bg-[#16181d] px-1.5 py-1 text-center">
+        <button
+          type="button"
+          onDoubleClick={onResetUnity}
+          title="ダブルクリックで 0.0 dB リセット"
+          className="w-full font-timecode text-[10px] font-semibold text-[var(--text-primary)] hover:text-[var(--accent-focus)]"
+        >
+          {formatMixerGainDb(track.gainDb)} dB
+        </button>
+        <div className="font-timecode text-[8px] text-[var(--text-muted)]">
+          PK {formatMeterDb(evaluated.telemetry.truePeakDb)}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface BusStripCardProps {
+  bus: MixerBusStripState;
+  evaluated: EvaluatedBusStrip;
+  isMaster: boolean;
+  selected: boolean;
+  compact: boolean;
+  onSelect: () => void;
+  onGainChange: (nextGainDb: number) => void;
+  onResetUnity: () => void;
+  onPanChange: (nextPan: number) => void;
+  onToggleMute: () => void;
+  onToggleSolo: () => void;
+  onToggleDspBypass: () => void;
+}
+
+function BusStripCard({
+  bus,
+  evaluated,
+  isMaster,
+  selected,
+  compact,
+  onSelect,
+  onGainChange,
+  onResetUnity,
+  onPanChange,
+  onToggleMute,
+  onToggleSolo,
+  onToggleDspBypass,
+}: BusStripCardProps) {
+  const faderHeightClass = compact ? "h-[136px]" : "h-[180px]";
+
+  return (
+    <div
+      data-testid={`mixer-bus-strip-${bus.id}`}
+      data-strip-kind={isMaster ? "master" : "sub-bus"}
+      data-bus-id={bus.id}
+      data-effective-muted={evaluated.effectiveMuted ? "true" : "false"}
+      data-ducking-active={evaluated.duckingActive ? "true" : "false"}
+      data-ducking-gr-db={evaluated.duckingGainReductionDb}
+      className={`flex shrink-0 flex-col rounded-[3px] border transition-colors ${
+        isMaster
+          ? "w-[132px] border-[#3fb97a]/55 bg-[#1b1f24]"
+          : "w-[112px] border-[var(--border-default)] bg-[#1c1f25]"
+      } ${selected ? "ring-1 ring-[var(--accent-focus)]" : ""}`}
+    >
+      <div className="h-[3px] w-full rounded-t-[2px]" style={{ backgroundColor: bus.colorHex }} />
+      <button
+        type="button"
+        onClick={onSelect}
+        aria-pressed={selected}
+        className="flex w-full items-center justify-between gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 text-left hover:bg-[var(--bg-hover)]"
+      >
+        <span className="font-timecode text-[10px] font-bold text-[var(--text-primary)]">
+          {bus.name}
+        </span>
+        <span className="rounded-[2px] bg-[#14161a] px-1 text-[8px] font-semibold text-[var(--text-secondary)]">
+          {isMaster ? "MAIN" : `${evaluated.routedTrackIds.length}ch`}
+        </span>
+      </button>
+
+      {/* Bus role & Sidechain Ducking live badge */}
+      <div className="flex flex-col gap-1 border-b border-[var(--border-subtle)] px-1.5 py-1.5">
+        <div className="flex items-center justify-between text-[9px] text-[var(--text-muted)]">
+          <span>{bus.labelJa}バス</span>
+          <span className="font-timecode text-[8px] text-[var(--text-secondary)]">
+            {isMaster ? "OUT 1-2" : "→ MST"}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          data-testid={`mixer-dsp-bypass-${bus.id}`}
+          aria-label={`${bus.name} バス DSP バイパス`}
+          aria-pressed={bus.dspBypassed}
+          onClick={onToggleDspBypass}
+          className={`flex h-[18px] w-full items-center justify-center gap-1 rounded-[2px] border text-[9px] font-semibold transition-colors ${
+            bus.dspBypassed
+              ? "border-[#d9a441]/70 bg-[#d9a441]/15 text-[#d9a441]"
+              : "border-[var(--border-subtle)] bg-[#17191e] text-[#3fb97a] hover:bg-[var(--bg-hover)]"
+          }`}
+        >
+          <Power className="h-2.5 w-2.5" />
+          <span>{bus.dspBypassed ? "BUS BYP" : "BUS DSP"}</span>
+        </button>
+
+        {!isMaster && evaluated.duckingActive && (
+          <div
+            data-testid={`mixer-bus-ducking-badge-${bus.id}`}
+            className="rounded-[2px] border border-[#d9a441]/60 bg-[#d9a441]/15 px-1 py-0.5 text-center font-timecode text-[9px] font-bold text-[#d9a441]"
+          >
+            DUCK -{evaluated.duckingGainReductionDb.toFixed(1)} dB
+          </div>
+        )}
+      </div>
+
+      {/* Pan Dial + Mute / Solo */}
+      <div className="flex flex-col items-center gap-1.5 border-b border-[var(--border-subtle)] px-1.5 py-1.5">
+        <PanRotaryDial
+          stripId={bus.id}
+          label={`${bus.name} バス`}
+          pan={bus.pan}
+          onChange={onPanChange}
+        />
+        <div className={`grid w-full gap-1 ${isMaster ? "grid-cols-1" : "grid-cols-2"}`}>
+          <button
+            type="button"
+            data-testid={`mixer-mute-${bus.id}`}
+            aria-label={`${bus.name} バス ミュート`}
+            aria-pressed={bus.muted}
+            onClick={onToggleMute}
+            className={`flex h-[20px] items-center justify-center gap-1 rounded-[2px] border text-[10px] font-bold transition-colors ${
+              bus.muted
+                ? "border-[#e05a5a] bg-[#e05a5a] text-[#141518]"
+                : "border-[var(--border-default)] bg-[#191b20] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            {isMaster ? (
+              <>
+                {bus.muted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+                <span>{bus.muted ? "DIM/MUTE" : "MUTE"}</span>
+              </>
+            ) : (
+              "M"
+            )}
+          </button>
+          {!isMaster && (
+            <button
+              type="button"
+              data-testid={`mixer-solo-${bus.id}`}
+              aria-label={`${bus.name} バス ソロ`}
+              aria-pressed={bus.solo}
+              onClick={onToggleSolo}
+              className={`h-[20px] rounded-[2px] border text-[10px] font-bold transition-colors ${
+                bus.solo
+                  ? "border-[#d9a441] bg-[#d9a441] text-[#141518]"
+                  : "border-[var(--border-default)] bg-[#191b20] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              S
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Vertical Fader + Stereo L/R LED VU Meter */}
+      <div className="flex items-center justify-center gap-2 px-1.5 py-2">
+        <VerticalDbFader
+          stripId={bus.id}
+          label={`${bus.name} バス`}
+          gainDb={bus.gainDb}
+          accentColor={bus.colorHex}
+          heightClassName={faderHeightClass}
+          onChange={onGainChange}
+          onResetUnity={onResetUnity}
+        />
+        <StereoLedVuMeter
+          stripId={bus.id}
+          telemetry={evaluated.telemetry}
+          heightClassName={faderHeightClass}
+          wide={isMaster}
+        />
+      </div>
+
+      {/* Digital dB & LUFS Readout */}
+      <div className="mt-auto border-t border-[var(--border-subtle)] bg-[#14161a] px-1.5 py-1 text-center">
+        <button
+          type="button"
+          onDoubleClick={onResetUnity}
+          title="ダブルクリックで 0.0 dB リセット"
+          className="w-full font-timecode text-[10px] font-semibold text-[var(--text-primary)] hover:text-[var(--accent-focus)]"
+        >
+          {formatMixerGainDb(bus.gainDb)} dB
+        </button>
+        {isMaster ? (
+          <div
+            data-testid="mixer-master-lufs"
+            className="mt-0.5 grid grid-cols-2 gap-x-1 font-timecode text-[8px] text-[var(--text-muted)]"
+          >
+            <span>M {formatMeterDb(evaluated.telemetry.momentaryLufs)}</span>
+            <span>TP {formatMeterDb(evaluated.telemetry.truePeakDb)}</span>
+            <span>S {formatMeterDb(evaluated.telemetry.shortTermLufs)}</span>
+            <span>I {formatMeterDb(evaluated.telemetry.integratedLufs)}</span>
+          </div>
+        ) : (
+          <div className="font-timecode text-[8px] text-[var(--text-muted)]">
+            LUFS {formatMeterDb(evaluated.telemetry.momentaryLufs)}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * DaVinci Resolve Fairlight-grade Multi-Track Mixer Console & Sub-Bus Routing UI.
+ */
+export function FairlightMixerConsole({
+  state,
+  onChange,
+  trackInputLevelsDb,
+  isPlaying = false,
+  selectedStripId = null,
+  onSelectStrip,
+  compact = false,
+}: FairlightMixerConsoleProps) {
+  const [internalState, setInternalState] = useState<FairlightMixerState>(() =>
+    createDefaultFairlightMixerState(),
+  );
+  const [internalSelectedId, setInternalSelectedId] = useState<string | null>(null);
+
+  const mixerState = state ?? internalState;
+  const activeSelectedId = selectedStripId ?? internalSelectedId;
+
+  const commitState = (next: FairlightMixerState) => {
+    if (!state) {
+      setInternalState(next);
+    }
+    onChange?.(next);
+  };
+
+  const handleSelectStrip = (stripId: string) => {
+    setInternalSelectedId(stripId);
+    onSelectStrip?.(stripId);
+  };
+
+  const evaluation = useMemo(
+    () =>
+      evaluateFairlightMixer(mixerState, {
+        isPlaying,
+        trackInputLevelsDb,
+      }),
+    [mixerState, isPlaying, trackInputLevelsDb],
+  );
+
+  const anySoloActive = evaluation.hasSoloedTrack || evaluation.hasSoloedSubBus;
+  const anyMuteActive =
+    mixerState.tracks.some((t) => t.muted) ||
+    MIXER_SUB_BUS_IDS.some((id) => mixerState.buses[id].muted) ||
+    mixerState.buses.master.muted;
+
+  return (
+    <section
+      data-testid="fairlight-mixer-console"
+      data-playing={isPlaying ? "true" : "false"}
+      data-ducking-enabled={mixerState.ducking.enabled ? "true" : "false"}
+      data-ducking-active={evaluation.ducking.active ? "true" : "false"}
+      aria-label="Fairlight マルチトラック・ミキサーコンソール"
+      className="flex flex-col overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[#16181c] text-[var(--text-primary)]"
+    >
+      {/* Top Studio Console Header */}
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1.5">
+        <div className="flex items-center gap-2">
+          <SlidersVertical className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
+          <span className="text-[11px] font-bold tracking-[0.06em] text-[var(--text-primary)]">
+            FAIRLIGHT MIXER
+          </span>
+          <span
+            data-testid="fairlight-mixer-transport-badge"
+            className={`rounded-[2px] px-1.5 py-0.5 text-[9px] font-semibold ${
+              isPlaying
+                ? "bg-[#3fb97a]/15 text-[#3fb97a] ring-1 ring-inset ring-[#3fb97a]/40"
+                : "bg-[#25282e] text-[var(--text-muted)]"
+            }`}
+          >
+            {isPlaying ? "再生中" : "停止中・無音"}
+          </span>
+          <span className="font-timecode text-[10px] text-[var(--text-secondary)]">
+            {mixerState.tracks.length} TRK / {MIXER_SUB_BUS_IDS.length} BUS + MASTER
+          </span>
+        </div>
+
+        {/* Sidechain Auto-Ducking Switch & Console Global Actions */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="fairlight-mixer-ducking-toggle"
+            aria-label="Dialogue バスから BGM バスへの自動サイドチェインダッキング切替"
+            aria-pressed={mixerState.ducking.enabled}
+            onClick={() =>
+              commitState(
+                updateSidechainDucking(mixerState, {
+                  enabled: !mixerState.ducking.enabled,
+                }),
+              )
+            }
+            className={`flex h-[22px] items-center gap-1.5 rounded-[2px] border px-2 text-[10px] font-semibold transition-colors ${
+              mixerState.ducking.enabled
+                ? evaluation.ducking.active
+                  ? "border-[#d9a441] bg-[#d9a441]/20 text-[#d9a441]"
+                  : "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <ArrowRightLeft className="h-3 w-3" />
+            <span>ダッキング DLG→BGM</span>
+            <span className="font-timecode text-[9px]">
+              {!mixerState.ducking.enabled
+                ? "OFF"
+                : evaluation.ducking.active
+                  ? `-${evaluation.ducking.gainReductionDb.toFixed(1)}dB`
+                  : "待機"}
+            </span>
+          </button>
+
+          {mixerState.ducking.enabled && (
+            <div className="flex items-center gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[#14161a] px-2 py-0.5 text-[9px] text-[var(--text-secondary)]">
+              <label className="flex items-center gap-1">
+                <span>閾値</span>
+                <input
+                  type="range"
+                  min={-48}
+                  max={-6}
+                  step={1}
+                  aria-label="ダッキング閾値 (dB)"
+                  data-testid="fairlight-mixer-ducking-threshold"
+                  value={mixerState.ducking.thresholdDb}
+                  onChange={(e) =>
+                    commitState(
+                      updateSidechainDucking(mixerState, {
+                        thresholdDb: Number(e.target.value),
+                      }),
+                    )
+                  }
+                  className="st-range w-[48px]"
+                />
+                <span className="font-timecode w-[30px] text-right">
+                  {mixerState.ducking.thresholdDb}dB
+                </span>
+              </label>
+              <label className="flex items-center gap-1">
+                <span>最大減衰</span>
+                <input
+                  type="range"
+                  min={3}
+                  max={24}
+                  step={1}
+                  aria-label="ダッキング最大減衰 (dB)"
+                  data-testid="fairlight-mixer-ducking-depth"
+                  value={mixerState.ducking.maxReductionDb}
+                  onChange={(e) =>
+                    commitState(
+                      updateSidechainDucking(mixerState, {
+                        maxReductionDb: Number(e.target.value),
+                      }),
+                    )
+                  }
+                  className="st-range w-[44px]"
+                />
+                <span className="font-timecode w-[28px] text-right">
+                  -{mixerState.ducking.maxReductionDb}dB
+                </span>
+              </label>
+            </div>
+          )}
+
+          <button
+            type="button"
+            data-testid="fairlight-mixer-clear-solos"
+            disabled={!anySoloActive}
+            onClick={() => commitState(clearAllMixerSolos(mixerState))}
+            className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-semibold transition-colors ${
+              anySoloActive
+                ? "border-[#d9a441] bg-[#d9a441]/20 text-[#d9a441]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] opacity-50"
+            }`}
+          >
+            Solo解除
+          </button>
+
+          <button
+            type="button"
+            data-testid="fairlight-mixer-clear-mutes"
+            disabled={!anyMuteActive}
+            onClick={() => commitState(clearAllMixerMutes(mixerState))}
+            className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-semibold transition-colors ${
+              anyMuteActive
+                ? "border-[#e05a5a] bg-[#e05a5a]/20 text-[#e05a5a]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] opacity-50"
+            }`}
+          >
+            Mute解除
+          </button>
+
+          <button
+            type="button"
+            data-testid="fairlight-mixer-reset-unity"
+            onClick={() => commitState(resetAllMixerGainsToUnity(mixerState))}
+            className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            <RotateCcw className="h-2.5 w-2.5" />
+            <span>0dB初期化</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Main Mixer Console Strip Bay */}
+      <div className="flex items-stretch gap-3 overflow-x-auto p-2.5">
+        {/* Section 1: Audio Track Channel Strips */}
+        <div data-testid="fairlight-mixer-tracks-section" className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between px-0.5 text-[9px] font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
+            <span>AUDIO TRACKS</span>
+            <span className="font-timecode">
+              FX REV {formatMeterDb(evaluation.fxSends.reverbDb)} / DLY{" "}
+              {formatMeterDb(evaluation.fxSends.delayDb)}
+            </span>
+          </div>
+          <div className="flex items-stretch gap-1.5">
+            {mixerState.tracks.map((track) => (
+              <TrackStripCard
+                key={track.id}
+                track={track}
+                evaluated={evaluation.tracks[track.id]}
+                selected={activeSelectedId === track.id}
+                compact={compact}
+                onSelect={() => handleSelectStrip(track.id)}
+                onGainChange={(nextGainDb) =>
+                  commitState(updateTrackStrip(mixerState, track.id, { gainDb: nextGainDb }))
+                }
+                onResetUnity={() => commitState(resetTrackGainToUnity(mixerState, track.id))}
+                onPanChange={(nextPan) =>
+                  commitState(updateTrackStrip(mixerState, track.id, { pan: nextPan }))
+                }
+                onToggleMute={() => commitState(toggleTrackMute(mixerState, track.id))}
+                onToggleSolo={() => commitState(toggleTrackSolo(mixerState, track.id))}
+                onOutputBusChange={(outputBus) =>
+                  commitState(updateTrackStrip(mixerState, track.id, { outputBus }))
+                }
+                onToggleDspBypass={() =>
+                  commitState(
+                    updateTrackStrip(mixerState, track.id, { dspBypassed: !track.dspBypassed }),
+                  )
+                }
+                onReverbSendChange={(reverb) =>
+                  commitState(updateTrackStrip(mixerState, track.id, { fxSends: { reverb } }))
+                }
+                onDelaySendChange={(delay) =>
+                  commitState(updateTrackStrip(mixerState, track.id, { fxSends: { delay } }))
+                }
+              />
+            ))}
+          </div>
+        </div>
+
+        {/* Vertical Console Divider */}
+        <div aria-hidden="true" className="w-[1px] shrink-0 bg-[var(--border-default)]" />
+
+        {/* Section 2: Sub-Bus Strips (Dialogue / BGM / SFX) */}
+        <div data-testid="fairlight-mixer-subbuses-section" className="flex flex-col gap-1.5">
+          <div className="px-0.5 text-[9px] font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
+            SUB BUSES (DIALOGUE / BGM / SFX)
+          </div>
+          <div className="flex items-stretch gap-1.5">
+            {MIXER_SUB_BUS_IDS.map((busId) => {
+              const bus = mixerState.buses[busId];
+              return (
+                <BusStripCard
+                  key={busId}
+                  bus={bus}
+                  evaluated={evaluation.buses[busId]}
+                  isMaster={false}
+                  selected={activeSelectedId === busId}
+                  compact={compact}
+                  onSelect={() => handleSelectStrip(busId)}
+                  onGainChange={(nextGainDb) =>
+                    commitState(updateBusStrip(mixerState, busId, { gainDb: nextGainDb }))
+                  }
+                  onResetUnity={() => commitState(resetBusGainToUnity(mixerState, busId))}
+                  onPanChange={(nextPan) =>
+                    commitState(updateBusStrip(mixerState, busId, { pan: nextPan }))
+                  }
+                  onToggleMute={() => commitState(toggleBusMute(mixerState, busId))}
+                  onToggleSolo={() => commitState(toggleBusSolo(mixerState, busId))}
+                  onToggleDspBypass={() =>
+                    commitState(
+                      updateBusStrip(mixerState, busId, { dspBypassed: !bus.dspBypassed }),
+                    )
+                  }
+                />
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Vertical Console Divider */}
+        <div aria-hidden="true" className="w-[1px] shrink-0 bg-[#3fb97a]/40" />
+
+        {/* Section 3: Master Bus Strip */}
+        <div data-testid="fairlight-mixer-master-section" className="flex flex-col gap-1.5">
+          <div className="px-0.5 text-[9px] font-semibold uppercase tracking-[0.08em] text-[#3fb97a]">
+            MASTER BUS
+          </div>
+          <BusStripCard
+            bus={mixerState.buses.master}
+            evaluated={evaluation.buses.master}
+            isMaster
+            selected={activeSelectedId === "master"}
+            compact={compact}
+            onSelect={() => handleSelectStrip("master")}
+            onGainChange={(nextGainDb) =>
+              commitState(updateBusStrip(mixerState, "master", { gainDb: nextGainDb }))
+            }
+            onResetUnity={() => commitState(resetBusGainToUnity(mixerState, "master"))}
+            onPanChange={(nextPan) =>
+              commitState(updateBusStrip(mixerState, "master", { pan: nextPan }))
+            }
+            onToggleMute={() => commitState(toggleBusMute(mixerState, "master"))}
+            onToggleSolo={() => {}}
+            onToggleDspBypass={() =>
+              commitState(
+                updateBusStrip(mixerState, "master", {
+                  dspBypassed: !mixerState.buses.master.dspBypassed,
+                }),
+              )
+            }
+          />
+        </div>
+      </div>
+    </section>
+  );
+}

@@ -228,6 +228,9 @@ shitateya cli render-frame ./reel.sht 2500 ./preview_2500ms.png --max-width 540
 # 8. 同一プロジェクトから full_mix（本編）と music_only（音楽のみ別版）を書き出し
 shitateya cli export-video ./reel.sht ./out_full_mix.mp4 --preset full_mix
 shitateya cli export-video ./reel.sht ./out_music_only.mp4 --preset music_only --no-subtitles
+
+# 9. SNS 投稿用に、20fps 前後の素材のカクつきを抑え、音の大きさを -14 LUFS・真のピーク -1 dBTP にそろえて書き出し
+shitateya cli export-video ./reel.sht ./out_sns.mp4 --frame-rate-mode blend --loudness social
 ```
 
 #### MCP `batch_edit` 版（1 回のツール呼び出しで一括構築）
@@ -309,6 +312,24 @@ shitateya cli apply ./poster.sht get_photo_histogram '{}'
 shitateya cli export-image ./poster.sht ./poster.png --format png
 ```
 
+### 4.3 作品一式を別のフォルダ・別の端末へ持ち運ぶ（CLI 例）
+
+`.sht` は、プロジェクトのフォルダの中にある素材を相対的な場所で記録します。素材をまとめてからフォルダごと移せば、移した先でもそのまま開いて書き出せます。
+
+```bash
+shitateya cli apply ./作品/sakuhin.sht collect_project_assets      # 素材を ./作品/sakuhin_assets/ へまとめる
+mv ./作品 /media/usb/作品                                          # フォルダごと移す
+shitateya cli apply /media/usb/作品/sakuhin.sht list_missing_assets # 見つからない素材が 0 件か確かめる
+shitateya cli export-video /media/usb/作品/sakuhin.sht ./out.mp4
+```
+
+素材フォルダを移してしまった場合は、`list_missing_assets` で欠けた素材と使っている箇所を確かめ、`relink_missing_assets` でつなぎ直します（`inspect` の `missing_assets` にも出ます）。同じ名前が複数ある素材や、記録した大きさと違う素材は自動ではつながず候補として返すので、`replacements` で明示して付け替えます。
+
+```bash
+shitateya cli apply ./sakuhin.sht relink_missing_assets '{"search_dir": "/media/usb/素材"}'
+shitateya cli apply ./sakuhin.sht relink_missing_assets '{"replacements": [{"from": "/old/stills/photo.png", "to": "/media/usb/素材/stills/photo.png"}]}'
+```
+
 ---
 
 ## 5. MCP ツール一覧（全 47 ツール）
@@ -321,9 +342,10 @@ shitateya cli export-image ./poster.sht ./poster.png --format png
 | **Photo 変形・効果・補正** | `set_layer_transform`, `add_layer_effect`, `remove_layer_effect`, `apply_adjustment`, `apply_crop`, `get_photo_histogram` | 自由変形、ブラー／ドロップシャドウ／枠線／角丸マスク、マスター色調補正、クロップ、256 階調 RGB/輝度ヒストグラム |
 | **タイムライン・衝突防止配置** | `add_timeline_track`, `set_track_state`, `add_timeline_clip`, `append_media_clips`, `move_timeline_clip`, `trim_timeline_clip`, `split_timeline_clip`, `remove_timeline_clip` | トラック追加・ミュート／ソロ／音量・表示切替、`append`/`overlay`/`exact` 衝突防止配置、移動・トリム・分割・削除 |
 | **クリップ演出・キーフレーム** | `update_clip_transform`, `update_clip_adjustment`, `set_clip_transition`, `upsert_clip_keyframe`, `remove_clip_keyframe`, `add_clip_effect`, `remove_clip_effect` | クロップ・ズーム・パン・回転・不透明度、クリップ色調補正、トランジション、汎用キーフレーム補間、スタック可能なエフェクト（`gaussian_blur`, `glow`, `drop_shadow`, `border`, `vignette`, `speed`, `chroma_key`） |
-| **マルチトラック音声** | `upsert_ducking_rule`, `set_audio_mix_preset` | 声トラックに連動した BGM 自動ダッキング、`full_mix` / `music_only` / `voice_only` 非破壊切替 |
+| **マルチトラック音声** | `upsert_ducking_rule`, `set_audio_mix_preset`, `set_clip_audio_mix` | 声トラックに連動した BGM 自動ダッキング、`full_mix` / `music_only` / `voice_only` 非破壊切替、クリップ単位の音量・フェード・消音（`muted: true` は音だけ消し映像は残す。映像トラックの `set_track_state` 消音は映像も消える） |
 | **汎用字幕・SRT** | `upsert_subtitle_cue`, `remove_subtitle_cue`, `import_subtitles_srt`, `export_subtitles_srt` | スタイル＆アニメーション付き日本語字幕キュー管理、標準 `.srt` 双方向入出力 |
 | **プレビュー・書き出し** | `render_timeline_frame`, `export_image`, `export_psd`, `export_video` | 任意時刻のタイムライン PNG プレビュー、PNG/JPEG/WebP 静止画書き出し、Photoshop 互換マルチレイヤー `.psd` 書き出し、FFmpeg MP4 動画書き出し |
+| **素材の持ち運び** | `list_missing_assets`, `collect_project_assets`, `relink_missing_assets` | 見つからない素材と使っている箇所の一覧、素材を `<プロジェクト名>_assets/` へまとめて相対参照で保存、同じ名前で探す／明示指定でのつなぎ直し |
 
 ---
 
@@ -342,13 +364,16 @@ shitateya cli export-image ./poster.sht ./poster.png --format png
 | `shitateya cli render-frame <project.sht> <time_ms> <output.png> [--max-width <px>]` | 指定時刻の合成フレーム PNG を書き出し |
 | `shitateya cli export-image <project.sht> <output> [--format png\|jpeg\|webp]` | Photo 合成結果を静止画書き出し |
 | `shitateya cli export-psd <project.sht> <output.psd>` | Photo レイヤー構成を Photoshop 互換マルチレイヤー `.psd` で書き出し |
-| `shitateya cli export-video <project.sht> <output.mp4> [--preset full_mix\|music_only\|voice_only] [--width <w>] [--height <h>] [--fps <fps>] [--no-subtitles]` | タイムライン動画を MP4 書き出し |
+| `shitateya cli export-video <project.sht> <output.mp4> [--preset full_mix\|music_only\|voice_only] [--width <w>] [--height <h>] [--fps <fps>] [--no-subtitles] [--quality social_high\|balanced\|draft] [--crf <0-51>] [--encoder-preset <x264 preset>] [--video-bitrate <kbps>] [--frame-rate-mode project\|match_source\|blend] [--loudness off\|social] [--loudness-target <LUFS>] [--true-peak <dBTP>]` | タイムライン動画を MP4 書き出し（仕上げの指定は MCP `export_video` の同名項目と同じ） |
 
 ---
 
 ## 7. トラブルシューティング・実践ヒント
 
 - **9:16 動画に横長素材を置いたとき黒帯が出ないか？**: `v1` ベース映像は書き出し時に自動でカバーフィット（`force_original_aspect_ratio=increase` + 中央クロップ）されるため、黒帯は出ません。顔の位置を微調整したい場合は `update_clip_transform` の `pan_x` / `pan_y` を使います。
-- **日本語字幕が環境依存で消えないか？**: Shitateya は FFmpeg に `drawtext` が無いビルドでも日本語字幕を映像ピクセルへ焼き込みできる経路を備えています。必ず `render_timeline_frame` または書き出し後フレームで目視確認してください。
+- **確認用静止画と書き出しで字幕は同じか？**: 字幕はアプリに組み込んだ描画で 1 通りに画素化され、`render_timeline_frame` の静止画と書き出した MP4 のコマに同じ書体・大きさ・位置・折り返しで入ります（`rsvg-convert` や FFmpeg の `drawtext` には頼りません）。大きさは画面の短い辺 1080px を基準にするため、縦長と横長で同じ見た目になります。焼き込みのみで、文字だけの字幕トラックは MP4 に入れません（必要なら `export_subtitles_srt`）。指定した書体が無い端末では日本語を持つ標準の書体で描き、描けないときはエラーになります。
 - **同じトラック上でクリップが重なって壊れないか？**: `append_media_clips` や `add_timeline_clip` で `placement_mode: "append"`（直列連結）または `"overlay"`（空き上位トラックへ自動割り当て）を使えば、重複のないタイムラインを安全に構築できます。
+- **書き出しの画質・色・コマ数・音の大きさは？**: 既定は SNS 投稿向けの高画質（x264 `slow`・CRF 17）で、色は常に BT.709・通常レンジ（`tv`）として変換・記録します。急ぎの確認は `quality: "draft"`、投稿先の上限があるときは `video_bitrate_kbps`（映像の平均がこの値を超えない）を使います。20fps 前後の素材は既定（`frame_rate_mode: "project"`）では同じコマを繰り返して作品のフレームレートにするため、`match_source`（素材のフレームレートで書き出す）か `blend`（前後のコマを混ぜる）を選べます。`loudness: "social"` か `loudness_target_lufs` / `true_peak_dbtp` を付けると、完成ミックスを 1 回測ってから 2 回目でそろえ、書き出したファイルを測り直した値と目標に届いたかを結果の `encoding.loudness` に返します（真のピーク優先）。指定はその回の書き出しだけに効き、`.sht` には残りません。
+- **既定の書き出しが遅い・ファイルが大きい**: 既定の `social_high` は画質を優先するため、以前の固定設定（`veryfast`・CRF 20）より CPU 時間が数倍かかり、ファイルも大きくなります（粒状感の強い素材では 20 秒で 100MB を超えることもあります）。何度も確かめる途中は `quality: "draft"` を使い、投稿先にファイルの大きさの上限があるときは `video_bitrate_kbps` で映像の平均を抑えてください。`loudness` を付けると、書き出しの前に音を測るための処理が 1 回増えます。
+- **書き出し先に `.<名前>.shitateya-partial-…` という隠しファイルがある**: 書き出しは出力先と同じフォルダの一時ファイルへ行い、完成したときだけ置き換えます。書き出し中にアプリを強制終了したときだけ、この一時ファイルが残ります。不要なら削除してかまいません（出力先の元のファイルは変わっていません）。
 - **GUI で開きながら MCP / CLI で編集できるか？**: `.sht` ファイルは原子的書き込み＋更新検知に対応しているため、エージェントが `shitateya mcp` / `shitateya cli` で保存した内容は開いている GUI へ自動で反映されます。

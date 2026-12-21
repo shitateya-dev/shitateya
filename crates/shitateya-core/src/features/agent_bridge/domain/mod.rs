@@ -1,17 +1,29 @@
 pub mod batch_plan;
 pub mod editing_recipes;
+pub mod error_hints;
 pub mod mcp_protocol;
+pub mod preflight;
 pub use batch_plan::{
-    validate_batch_plan, BatchOperationPlan, BatchStepSpec, ValidatedBatchPlan, ValidatedBatchStep,
+    execute_atomic_batch, format_batch_step_entry, summarize_step_result, validate_batch_plan,
+    AtomicBatchFailure, AtomicBatchOutcome, AtomicStepResult, BatchOperationPlan,
+    BatchResponseMode, BatchStepSpec, CompactStepSummary, ValidatedBatchPlan, ValidatedBatchStep,
     MAX_BATCH_STEPS,
 };
 pub use editing_recipes::{
     build_editing_recipes, EditingRecipe, EditingRecipeCategory, RecipeCanvasPreset, RecipeStep,
 };
+pub use error_hints::{
+    format_missing_id_hint, format_out_of_range_hint, levenshtein_distance, suggest_candidates,
+};
 pub use mcp_protocol::{
     build_initialize_response, build_tool_call_error, build_tool_call_success,
     build_tools_list_response, jsonrpc_error, jsonrpc_result, parse_mcp_message, FileFingerprint,
     McpRequestKind, ParsedMcpMessage, MCP_PROTOCOL_VERSION,
+};
+pub use preflight::{
+    run_preflight, PreflightClip, PreflightIssue, PreflightIssueCode, PreflightLayer,
+    PreflightMediaAsset, PreflightProject, PreflightReport, PreflightSeverity,
+    PreflightSubtitleCue, PreflightTrack, PreflightTrackKind,
 };
 
 use serde::{Deserialize, Serialize};
@@ -237,14 +249,14 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "id": { "type": "string" },
                     "enabled": { "type": "boolean", "default": true },
                     "type": { "type": "string", "enum": ["blur", "drop_shadow", "stroke", "rounded_mask"] },
-                    "radius": { "type": "number" },
-                    "offset_x": { "type": "number" },
-                    "offset_y": { "type": "number" },
-                    "blur_radius": { "type": "number" },
-                    "width": { "type": "number" },
-                    "corner_radius": { "type": "number" },
-                    "color_hex": { "type": "string" },
-                    "opacity": { "type": "number" }
+                    "radius": { "type": "number", "description": "Blur radius in pixels for type='blur' (alias: blur_radius)" },
+                    "offset_x": { "type": "number", "description": "Horizontal shadow offset in pixels for type='drop_shadow'" },
+                    "offset_y": { "type": "number", "description": "Vertical shadow offset in pixels for type='drop_shadow'" },
+                    "blur_radius": { "type": "number", "description": "Shadow blur radius in pixels for type='drop_shadow'; also accepted as an alias for 'radius' when type='blur'" },
+                    "width": { "type": "number", "description": "Border width in pixels for type='stroke'" },
+                    "corner_radius": { "type": "number", "description": "Corner radius in pixels for type='rounded_mask'" },
+                    "color_hex": { "type": "string", "description": "Hex color (e.g. '#000000') for type='drop_shadow' or type='stroke'" },
+                    "opacity": { "type": "number", "description": "Effect opacity (0.0..=1.0) for type='drop_shadow' or type='stroke'" }
                 }
             }),
         ),
@@ -377,7 +389,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "set_track_state",
-            "Toggle mute, solo, visible, or volume_db on a timeline track",
+            "Toggle mute, solo, visible, volume_db, or default_fit_mode (video tracks only) on a timeline track. Muting a video track hides its picture as well; to silence only a clip's sound, use set_clip_audio_mix with muted: true",
             json!({
                 "type": "object",
                 "required": ["project_path", "track_id"],
@@ -387,7 +399,8 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "muted": { "type": "boolean" },
                     "solo": { "type": "boolean" },
                     "visible": { "type": "boolean" },
-                    "volume_db": { "type": "number" }
+                    "volume_db": { "type": "number" },
+                    "default_fit_mode": { "type": "string", "enum": ["cover", "contain", "auto"], "description": "Video tracks only. cover = fill the frame without bars (the picture is cropped; rotated clips still reach every corner), contain = show the whole picture with bars, auto = automatic rules (only the bottom, unrotated, unshrunk clip on a portrait canvas covers). A clip's own fit_mode wins over this" }
                 }
             }),
         ),
@@ -408,10 +421,11 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "duration_ms": { "type": "integer" },
                     "source_in_ms": { "type": "integer", "default": 0 },
                     "volume_db": { "type": "number", "default": 0.0 },
-                    "muted": { "type": "boolean", "default": false },
+                    "muted": { "type": "boolean", "default": false, "description": "Silence only this clip's sound; the picture stays visible" },
                     "transform": { "type": "object" },
                     "adjustment": { "type": "object" },
-                    "transition_in": { "type": "object" }
+                    "transition_in": { "type": "object" },
+                    "fit_mode": { "type": "string", "enum": ["cover", "contain", "auto"], "default": "auto", "description": "cover = fill the frame without bars, contain = whole picture with bars, auto = track default then automatic rules" }
                 }
             }),
         ),
@@ -741,7 +755,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "export_video",
-            "Export the project timeline to MP4 via FFmpeg with keyframes, effects, audio ducking, mix preset, and subtitles",
+            "Export the project timeline to MP4 via FFmpeg with keyframes, effects, audio ducking, mix preset, and subtitles. The output is H.264 recorded as BT.709 limited range; quality, encoder speed, bitrate cap, frame-rate handling and loudness normalization can be chosen per export without changing the project",
             json!({
                 "type": "object",
                 "required": ["project_path", "output_path"],
@@ -752,7 +766,15 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "height": { "type": "integer" },
                     "fps": { "type": "integer" },
                     "mix_preset": { "type": "string", "enum": ["full_mix", "music_only", "voice_only"] },
-                    "include_subtitles": { "type": "boolean", "default": true }
+                    "include_subtitles": { "type": "boolean", "default": true },
+                    "quality": { "type": "string", "enum": ["social_high", "balanced", "draft"], "default": "social_high", "description": "social_high = x264 slow CRF 17 (SNS upload), balanced = medium CRF 21, draft = veryfast CRF 26 (quick check)" },
+                    "crf": { "type": "integer", "minimum": 0, "maximum": 51, "description": "Overrides the CRF chosen by quality (lower = finer)" },
+                    "encoder_preset": { "type": "string", "enum": ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"], "description": "Overrides the x264 speed chosen by quality" },
+                    "video_bitrate_kbps": { "type": "integer", "minimum": 100, "maximum": 200000, "description": "Use a bitrate cap instead of CRF; the average video bitrate stays at or below this value" },
+                    "frame_rate_mode": { "type": "string", "enum": ["project", "match_source", "blend"], "default": "project", "description": "project = timeline fps (repeats frames for slower sources), match_source = output at the highest video source fps, blend = render at source fps and blend neighbouring frames up to the timeline fps" },
+                    "loudness": { "type": "string", "enum": ["off", "social"], "default": "off", "description": "social = two-pass loudness normalization to -14 LUFS integrated with -1 dBTP true peak" },
+                    "loudness_target_lufs": { "type": "number", "minimum": -70, "maximum": -5, "description": "Custom integrated loudness target; enables normalization even when loudness is off" },
+                    "true_peak_dbtp": { "type": "number", "minimum": -9, "maximum": 0, "description": "Custom true-peak ceiling; enables normalization even when loudness is off" }
                 }
             }),
         ),
@@ -776,6 +798,12 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                         "type": "boolean",
                         "default": true,
                         "description": "When true, abort immediately when any step fails during execution"
+                    },
+                    "response_mode": {
+                        "type": "string",
+                        "enum": ["full", "compact"],
+                        "default": "full",
+                        "description": "Use 'compact' to return concise per-step summaries without duplicating full project payloads"
                     },
                     "steps": {
                         "type": "array",
@@ -1058,7 +1086,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "set_clip_audio_mix",
-            "Set clip-level audio_gain_db ([-60.0, 24.0]) and fade_in_ms / fade_out_ms on a timeline clip",
+            "Set clip-level audio_gain_db ([-60.0, 24.0]), fade_in_ms / fade_out_ms, and/or muted on a timeline clip. muted: true silences only the clip's sound (including J/L and detached split audio); the picture stays visible. Omitted fields keep their current values",
             json!({
                 "type": "object",
                 "required": ["project_path", "clip_id"],
@@ -1067,7 +1095,8 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "clip_id": { "type": "string" },
                     "audio_gain_db": { "type": "number" },
                     "fade_in_ms": { "type": "integer" },
-                    "fade_out_ms": { "type": "integer" }
+                    "fade_out_ms": { "type": "integer" },
+                    "muted": { "type": "boolean", "description": "Silence only this clip's sound; the picture stays visible" }
                 }
             }),
         ),
@@ -1286,6 +1315,64 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "sensitivity": { "type": "number", "default": 1.5 },
                     "marker_color_hex": { "type": "string", "default": "#38bdf8" },
                     "replace_existing_beats": { "type": "boolean", "default": true }
+                }
+            }),
+        ),
+        tool(
+            "set_clip_fit_mode",
+            "Choose how one video/photo clip fits the frame: cover (fill without bars; the picture is cropped, and a rotated clip is enlarged so it still reaches every corner; with zoom < 1 the shrunken frame is covered), contain (whole picture with bars), or auto (track default_fit_mode, then automatic rules). Overrides the track default",
+            json!({
+                "type": "object",
+                "required": ["project_path", "clip_id", "fit_mode"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "clip_id": { "type": "string" },
+                    "fit_mode": { "type": "string", "enum": ["cover", "contain", "auto"] }
+                }
+            }),
+        ),
+        tool(
+            "list_missing_assets",
+            "List asset files (images, videos, audio, PSD) the project uses that cannot be found, with every layer, media pool asset, timeline clip, and separate audio that uses each one",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
+            "collect_project_assets",
+            "Copy every asset file the project uses into the '<project name>_assets' folder next to the .sht, then record them relative to the project so the folder can be moved or handed to another machine. Files with the same name are kept under different names; a failed copy changes nothing",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
+            "relink_missing_assets",
+            "Reconnect missing asset files: explicit replacements (from = missing path as listed by list_missing_assets, to = existing file) and/or a search_dir scanned recursively for files with the same name. Ambiguous names and size mismatches are returned for confirmation instead of being linked",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "search_dir": { "type": "string" },
+                    "replacements": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["from", "to"],
+                            "properties": {
+                                "from": { "type": "string" },
+                                "to": { "type": "string" }
+                            }
+                        }
+                    }
                 }
             }),
         ),

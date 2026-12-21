@@ -8,14 +8,52 @@ import type {
   ShapeLayerSpecDto_Serialize,
   TextLayerSpecDto_Serialize,
 } from "../../generated/bindings";
+import {
+  applyHslMixerToRgb,
+  applyLevelsToRgb,
+  type HslMixerState,
+  isHslMixerNeutral,
+  isLevelsStateNeutral,
+  type LevelsState,
+} from "../inspector/PhotoLevelsHslPanel";
 import { buildCompositeToneCurveLuts, type ToneCurveState } from "../inspector/toneCurveMath";
-import { type BrushStrokeRecord, hexToRgba, type SelectionRegion } from "./selectionGeometry";
+import {
+  type CloneStampStrokeRecord,
+  getPhotoProState,
+  type RetouchPoint,
+  resolveProjectSmartFilters,
+  type SpotHealingPatchRecord,
+} from "./photoProStore";
+import {
+  type BrushStrokeRecord,
+  hexToRgba,
+  isPointInSelection,
+  type SelectionRegion,
+} from "./selectionGeometry";
+import {
+  applySmartFilterStack,
+  hasActiveSmartFilters,
+  type SmartFilterStack,
+} from "./smartFilterMath";
+
+export interface PixelBufferLike {
+  width: number;
+  height: number;
+  data: Uint8ClampedArray;
+}
 
 export interface PhotoProRenderOptions {
   bypassAdjustment: boolean;
   toneCurve: ToneCurveState;
+  levels?: LevelsState | null;
+  hslMixer?: HslMixerState | null;
+  smartFilters?: SmartFilterStack | null;
   strokes: readonly BrushStrokeRecord[];
   activeStroke?: BrushStrokeRecord | null;
+  healingPatches?: readonly SpotHealingPatchRecord[];
+  activeHealingPatch?: SpotHealingPatchRecord | null;
+  cloneStrokes?: readonly CloneStampStrokeRecord[];
+  activeCloneStroke?: CloneStampStrokeRecord | null;
   /** When running inside Tauri, draw the Rust-rendered composite image instead of browser fallback layers. */
   tauriPreviewImage?: HTMLImageElement | null;
   /** When true (Tauri mode while preview image is still loading), keep canvas transparent so the underlying <img> remains visible. */
@@ -402,6 +440,385 @@ function drawBrushStroke(
   ctx.restore();
 }
 
+function computeSoftBrushFeather(dist: number, radius: number, hardness: number): number {
+  if (radius <= 0) return 0;
+  const t = dist / radius;
+  if (t >= 1) return 0;
+  const clampedHardness = Math.max(0, Math.min(1, hardness));
+  const inner = clampedHardness * 0.85;
+  if (t <= inner) return 1;
+  const u = (t - inner) / Math.max(1e-4, 1 - inner);
+  return 1 - u * u * (3 - 2 * u);
+}
+
+function interpolateDabCenters(
+  points: readonly RetouchPoint[],
+  scaleX: number,
+  scaleY: number,
+  stepPx: number,
+): RetouchPoint[] {
+  if (points.length === 0) return [];
+  const dabs: RetouchPoint[] = [{ x: points[0].x * scaleX, y: points[0].y * scaleY }];
+  const safeStep = Math.max(1, stepPx);
+
+  for (let i = 1; i < points.length; i += 1) {
+    const prev = { x: points[i - 1].x * scaleX, y: points[i - 1].y * scaleY };
+    const curr = { x: points[i].x * scaleX, y: points[i].y * scaleY };
+    const dist = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+    if (dist < 0.5) continue;
+    const steps = Math.max(1, Math.ceil(dist / safeStep));
+    for (let s = 1; s <= steps; s += 1) {
+      const f = s / steps;
+      dabs.push({
+        x: prev.x + (curr.x - prev.x) * f,
+        y: prev.y + (curr.y - prev.y) * f,
+      });
+    }
+  }
+  return dabs;
+}
+
+function sampleBilinearRgba(
+  srcData: Uint8ClampedArray,
+  w: number,
+  h: number,
+  sx: number,
+  sy: number,
+): [number, number, number, number] {
+  const x0 = Math.max(0, Math.min(w - 1, Math.floor(sx)));
+  const y0 = Math.max(0, Math.min(h - 1, Math.floor(sy)));
+  const x1 = Math.min(w - 1, x0 + 1);
+  const y1 = Math.min(h - 1, y0 + 1);
+  const fx = Math.max(0, Math.min(1, sx - x0));
+  const fy = Math.max(0, Math.min(1, sy - y0));
+
+  const i00 = (y0 * w + x0) * 4;
+  const i10 = (y0 * w + x1) * 4;
+  const i01 = (y1 * w + x0) * 4;
+  const i11 = (y1 * w + x1) * 4;
+
+  const w00 = (1 - fx) * (1 - fy);
+  const w10 = fx * (1 - fy);
+  const w01 = (1 - fx) * fy;
+  const w11 = fx * fy;
+
+  return [
+    srcData[i00] * w00 + srcData[i10] * w10 + srcData[i01] * w01 + srcData[i11] * w11,
+    srcData[i00 + 1] * w00 +
+      srcData[i10 + 1] * w10 +
+      srcData[i01 + 1] * w01 +
+      srcData[i11 + 1] * w11,
+    srcData[i00 + 2] * w00 +
+      srcData[i10 + 2] * w10 +
+      srcData[i01 + 2] * w01 +
+      srcData[i11 + 2] * w11,
+    srcData[i00 + 3] * w00 +
+      srcData[i10 + 3] * w10 +
+      srcData[i01 + 3] * w01 +
+      srcData[i11 + 3] * w11,
+  ];
+}
+
+export function applySpotHealingToImageData(
+  imageData: PixelBufferLike,
+  patches: readonly SpotHealingPatchRecord[],
+  docWidth: number,
+  docHeight: number,
+): void {
+  if (patches.length === 0) return;
+  const { width: w, height: h, data } = imageData;
+  if (w <= 0 || h <= 0) return;
+
+  const scaleX = w / Math.max(1, docWidth);
+  const scaleY = h / Math.max(1, docHeight);
+  const scaleAvg = Math.min(scaleX, scaleY);
+
+  for (const patch of patches) {
+    if (patch.points.length === 0) continue;
+    const rPx = Math.max(1.5, patch.radiusPx * scaleAvg);
+    const opacity = Math.max(0.01, Math.min(1, patch.opacity));
+    const ringMult = Math.max(1.35, Math.min(3, patch.sampleRingMultiplier ?? 1.75));
+    const rInner = Math.max(rPx + 1.5, rPx * 1.15);
+    const rOuter = Math.max(rInner + 2, rPx * ringMult);
+    const rInnerSq = rInner * rInner;
+    const rOuterSq = rOuter * rOuter;
+    const rPxSq = rPx * rPx;
+
+    const dabs = interpolateDabCenters(patch.points, scaleX, scaleY, Math.max(1.5, rPx * 0.35));
+    const srcData = new Uint8ClampedArray(data);
+    const patchMask = new Uint8Array(w * h);
+
+    // Mark all pixels covered by this healing stroke so ring sampling excludes the blemish stroke itself
+    for (const dab of dabs) {
+      const minX = Math.max(0, Math.floor(dab.x - rPx));
+      const maxX = Math.min(w - 1, Math.ceil(dab.x + rPx));
+      const minY = Math.max(0, Math.floor(dab.y - rPx));
+      const maxY = Math.min(h - 1, Math.ceil(dab.y + rPx));
+      for (let py = minY; py <= maxY; py += 1) {
+        const dy = py - dab.y;
+        for (let px = minX; px <= maxX; px += 1) {
+          const dx = px - dab.x;
+          if (dx * dx + dy * dy <= rPxSq) {
+            patchMask[py * w + px] = 1;
+          }
+        }
+      }
+    }
+
+    const appliedMask = new Float32Array(w * h);
+
+    for (const dab of dabs) {
+      const ringMinX = Math.max(0, Math.floor(dab.x - rOuter));
+      const ringMaxX = Math.min(w - 1, Math.ceil(dab.x + rOuter));
+      const ringMinY = Math.max(0, Math.floor(dab.y - rOuter));
+      const ringMaxY = Math.min(h - 1, Math.ceil(dab.y + rOuter));
+
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+      let sumA = 0;
+      let weightSum = 0;
+
+      for (let sy = ringMinY; sy <= ringMaxY; sy += 1) {
+        const dy = sy - dab.y;
+        for (let sx = ringMinX; sx <= ringMaxX; sx += 1) {
+          if (patchMask[sy * w + sx] === 1) continue;
+          const dx = sx - dab.x;
+          const dSq = dx * dx + dy * dy;
+          if (dSq < rInnerSq || dSq > rOuterSq) continue;
+          const idx = (sy * w + sx) * 4;
+          const alphaWeight = srcData[idx + 3] / 255;
+          if (alphaWeight <= 0) continue;
+          sumR += srcData[idx] * alphaWeight;
+          sumG += srcData[idx + 1] * alphaWeight;
+          sumB += srcData[idx + 2] * alphaWeight;
+          sumA += srcData[idx + 3];
+          weightSum += alphaWeight;
+        }
+      }
+
+      if (weightSum <= 0) continue;
+      const avgR = sumR / weightSum;
+      const avgG = sumG / weightSum;
+      const avgB = sumB / weightSum;
+      const avgA = Math.min(255, sumA / weightSum);
+
+      const minX = Math.max(0, Math.floor(dab.x - rPx));
+      const maxX = Math.min(w - 1, Math.ceil(dab.x + rPx));
+      const minY = Math.max(0, Math.floor(dab.y - rPx));
+      const maxY = Math.min(h - 1, Math.ceil(dab.y + rPx));
+      const dirSampleRadius = (rInner + rOuter) * 0.5;
+
+      for (let py = minY; py <= maxY; py += 1) {
+        const dy = py - dab.y;
+        for (let px = minX; px <= maxX; px += 1) {
+          const dx = px - dab.x;
+          const dist = Math.hypot(dx, dy);
+          if (dist > rPx) continue;
+
+          if (patch.clipSelection) {
+            const docX = px / Math.max(1e-6, scaleX);
+            const docY = py / Math.max(1e-6, scaleY);
+            if (!isPointInSelection(docX, docY, patch.clipSelection)) continue;
+          }
+
+          const feather = computeSoftBrushFeather(dist, rPx, patch.hardness);
+          const alpha = feather * opacity;
+          const pixelIndex = py * w + px;
+          if (alpha <= appliedMask[pixelIndex]) continue;
+          appliedMask[pixelIndex] = alpha;
+
+          let targetR = avgR;
+          let targetG = avgG;
+          let targetB = avgB;
+          let targetA = avgA;
+
+          // Blend slightly toward directional ring color near boundary to preserve natural gradients
+          if (dist > 0.5) {
+            const sampleX = dab.x + (dx / dist) * dirSampleRadius;
+            const sampleY = dab.y + (dy / dist) * dirSampleRadius;
+            if (sampleX >= 0 && sampleX <= w - 1 && sampleY >= 0 && sampleY <= h - 1) {
+              const sxi = Math.round(sampleX);
+              const syi = Math.round(sampleY);
+              if (patchMask[syi * w + sxi] === 0) {
+                const [dr, dg, db, da] = sampleBilinearRgba(srcData, w, h, sampleX, sampleY);
+                const dirBlend = 0.35 * (dist / rPx);
+                targetR = avgR * (1 - dirBlend) + dr * dirBlend;
+                targetG = avgG * (1 - dirBlend) + dg * dirBlend;
+                targetB = avgB * (1 - dirBlend) + db * dirBlend;
+                targetA = avgA * (1 - dirBlend) + da * dirBlend;
+              }
+            }
+          }
+
+          const idx = pixelIndex * 4;
+          const inv = 1 - alpha;
+          data[idx] = Math.round(srcData[idx] * inv + targetR * alpha);
+          data[idx + 1] = Math.round(srcData[idx + 1] * inv + targetG * alpha);
+          data[idx + 2] = Math.round(srcData[idx + 2] * inv + targetB * alpha);
+          data[idx + 3] = Math.round(srcData[idx + 3] * inv + targetA * alpha);
+        }
+      }
+    }
+  }
+}
+
+export function applyCloneStampToImageData(
+  imageData: PixelBufferLike,
+  strokes: readonly CloneStampStrokeRecord[],
+  docWidth: number,
+  docHeight: number,
+): void {
+  if (strokes.length === 0) return;
+  const { width: w, height: h, data } = imageData;
+  if (w <= 0 || h <= 0) return;
+
+  const scaleX = w / Math.max(1, docWidth);
+  const scaleY = h / Math.max(1, docHeight);
+  const scaleAvg = Math.min(scaleX, scaleY);
+
+  for (const stroke of strokes) {
+    if (stroke.points.length === 0) continue;
+    const rPx = Math.max(1.5, stroke.radiusPx * scaleAvg);
+    const opacity = Math.max(0.01, Math.min(1, stroke.opacity));
+    const offsetX = (stroke.sourceOrigin.x - stroke.destOrigin.x) * scaleX;
+    const offsetY = (stroke.sourceOrigin.y - stroke.destOrigin.y) * scaleY;
+
+    const dabs = interpolateDabCenters(stroke.points, scaleX, scaleY, Math.max(1, rPx * 0.3));
+    const srcData = new Uint8ClampedArray(data);
+    const appliedMask = new Float32Array(w * h);
+
+    for (const dab of dabs) {
+      const minX = Math.max(0, Math.floor(dab.x - rPx));
+      const maxX = Math.min(w - 1, Math.ceil(dab.x + rPx));
+      const minY = Math.max(0, Math.floor(dab.y - rPx));
+      const maxY = Math.min(h - 1, Math.ceil(dab.y + rPx));
+
+      for (let py = minY; py <= maxY; py += 1) {
+        const dy = py - dab.y;
+        for (let px = minX; px <= maxX; px += 1) {
+          const dx = px - dab.x;
+          const dist = Math.hypot(dx, dy);
+          if (dist > rPx) continue;
+
+          if (stroke.clipSelection) {
+            const docX = px / Math.max(1e-6, scaleX);
+            const docY = py / Math.max(1e-6, scaleY);
+            if (!isPointInSelection(docX, docY, stroke.clipSelection)) continue;
+          }
+
+          const sx = px + offsetX;
+          const sy = py + offsetY;
+          if (sx < 0 || sx > w - 1 || sy < 0 || sy > h - 1) continue;
+
+          const feather = computeSoftBrushFeather(dist, rPx, stroke.hardness);
+          const alpha = feather * opacity;
+          const pixelIndex = py * w + px;
+          if (alpha <= appliedMask[pixelIndex]) continue;
+          appliedMask[pixelIndex] = alpha;
+
+          const [sr, sg, sb, sa] = sampleBilinearRgba(srcData, w, h, sx, sy);
+          const idx = pixelIndex * 4;
+          const inv = 1 - alpha;
+          data[idx] = Math.round(srcData[idx] * inv + sr * alpha);
+          data[idx + 1] = Math.round(srcData[idx + 1] * inv + sg * alpha);
+          data[idx + 2] = Math.round(srcData[idx + 2] * inv + sb * alpha);
+          data[idx + 3] = Math.round(srcData[idx + 3] * inv + sa * alpha);
+        }
+      }
+    }
+  }
+}
+
+export function applyLevelsAndHslToImageData(
+  imageData: PixelBufferLike,
+  levels?: LevelsState | null,
+  hslMixer?: HslMixerState | null,
+): HistogramBuckets {
+  const applyLevels = Boolean(levels && !isLevelsStateNeutral(levels));
+  const applyHsl = Boolean(hslMixer && !isHslMixerNeutral(hslMixer));
+
+  let levelsLutR: Uint8Array | null = null;
+  let levelsLutG: Uint8Array | null = null;
+  let levelsLutB: Uint8Array | null = null;
+  if (applyLevels && levels) {
+    levelsLutR = new Uint8Array(256);
+    levelsLutG = new Uint8Array(256);
+    levelsLutB = new Uint8Array(256);
+    for (let i = 0; i < 256; i += 1) {
+      const v = i / 255;
+      const [lr, lg, lb] = applyLevelsToRgb([v, v, v], levels);
+      levelsLutR[i] = Math.max(0, Math.min(255, Math.round(lr * 255)));
+      levelsLutG[i] = Math.max(0, Math.min(255, Math.round(lg * 255)));
+      levelsLutB[i] = Math.max(0, Math.min(255, Math.round(lb * 255)));
+    }
+  }
+
+  const data = imageData.data;
+  const pixelCount = Math.max(1, imageData.width * imageData.height);
+  const rHist = new Uint32Array(256);
+  const gHist = new Uint32Array(256);
+  const bHist = new Uint32Array(256);
+  const lumaHist = new Uint32Array(256);
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+
+  for (let i = 0; i < data.length; i += 4) {
+    let cr = data[i];
+    let cg = data[i + 1];
+    let cb = data[i + 2];
+
+    if (levelsLutR && levelsLutG && levelsLutB) {
+      cr = levelsLutR[cr];
+      cg = levelsLutG[cg];
+      cb = levelsLutB[cb];
+    }
+
+    if (applyHsl && hslMixer) {
+      const [hr, hg, hb] = applyHslMixerToRgb([cr / 255, cg / 255, cb / 255], hslMixer);
+      cr = Math.max(0, Math.min(255, Math.round(hr * 255)));
+      cg = Math.max(0, Math.min(255, Math.round(hg * 255)));
+      cb = Math.max(0, Math.min(255, Math.round(hb * 255)));
+    }
+
+    if (applyLevels || applyHsl) {
+      data[i] = cr;
+      data[i + 1] = cg;
+      data[i + 2] = cb;
+    }
+
+    const cl = Math.max(0, Math.min(255, Math.round(0.2126 * cr + 0.7152 * cg + 0.0722 * cb)));
+    rHist[cr] += 1;
+    gHist[cg] += 1;
+    bHist[cb] += 1;
+    lumaHist[cl] += 1;
+    sumR += cr;
+    sumG += cg;
+    sumB += cb;
+  }
+
+  let maxCount = 1;
+  for (let i = 4; i < 252; i += 1) {
+    maxCount = Math.max(maxCount, rHist[i], gHist[i], bHist[i], lumaHist[i]);
+  }
+
+  return {
+    r: rHist,
+    g: gHist,
+    b: bHist,
+    luma: lumaHist,
+    maxCount,
+    shadowClipped: lumaHist[0] + lumaHist[1] > pixelCount * 0.015,
+    highlightClipped: lumaHist[254] + lumaHist[255] > pixelCount * 0.015,
+    meanRgb: [
+      Math.round(sumR / pixelCount),
+      Math.round(sumG / pixelCount),
+      Math.round(sumB / pixelCount),
+    ],
+  };
+}
+
 export function applyToneCurveToImageData(
   imageData: ImageData,
   toneCurve: ToneCurveState,
@@ -458,6 +875,71 @@ export function applyToneCurveToImageData(
   };
 }
 
+function computeHistogramFromRgba(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+): HistogramBuckets {
+  const pixelCount = Math.max(1, width * height);
+  const rHist = new Uint32Array(256);
+  const gHist = new Uint32Array(256);
+  const bHist = new Uint32Array(256);
+  const lumaHist = new Uint32Array(256);
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+
+  for (let i = 0; i < data.length; i += 4) {
+    const cr = data[i];
+    const cg = data[i + 1];
+    const cb = data[i + 2];
+    const cl = Math.max(0, Math.min(255, Math.round(0.2126 * cr + 0.7152 * cg + 0.0722 * cb)));
+    rHist[cr] += 1;
+    gHist[cg] += 1;
+    bHist[cb] += 1;
+    lumaHist[cl] += 1;
+    sumR += cr;
+    sumG += cg;
+    sumB += cb;
+  }
+
+  let maxCount = 1;
+  for (let i = 4; i < 252; i += 1) {
+    maxCount = Math.max(maxCount, rHist[i], gHist[i], bHist[i], lumaHist[i]);
+  }
+
+  return {
+    r: rHist,
+    g: gHist,
+    b: bHist,
+    luma: lumaHist,
+    maxCount,
+    shadowClipped: lumaHist[0] + lumaHist[1] > pixelCount * 0.015,
+    highlightClipped: lumaHist[254] + lumaHist[255] > pixelCount * 0.015,
+    meanRgb: [
+      Math.round(sumR / pixelCount),
+      Math.round(sumG / pixelCount),
+      Math.round(sumB / pixelCount),
+    ],
+  };
+}
+
+export function applySmartFiltersToImageData(
+  imageData: PixelBufferLike,
+  stack?: SmartFilterStack | null,
+): HistogramBuckets {
+  if (stack && hasActiveSmartFilters(stack)) {
+    const filtered = applySmartFilterStack(
+      imageData.data,
+      imageData.width,
+      imageData.height,
+      stack,
+    );
+    imageData.data.set(filtered);
+  }
+  return computeHistogramFromRgba(imageData.data, imageData.width, imageData.height);
+}
+
 export function renderPhotoProToCanvas(
   canvas: HTMLCanvasElement,
   project: ProjectSnapshotDto_Serialize,
@@ -475,6 +957,26 @@ export function renderPhotoProToCanvas(
 
   const scaleX = w / docW;
   const scaleY = h / docH;
+
+  const effectiveHealingPatches: SpotHealingPatchRecord[] = [
+    ...(options.healingPatches ?? []),
+    ...(options.activeHealingPatch ? [options.activeHealingPatch] : []),
+  ];
+  const effectiveCloneStrokes: CloneStampStrokeRecord[] = [
+    ...(options.cloneStrokes ?? []),
+    ...(options.activeCloneStroke ? [options.activeCloneStroke] : []),
+  ];
+  const hasRetouchOps = effectiveHealingPatches.length > 0 || effectiveCloneStrokes.length > 0;
+  const hasLevelsOrHsl =
+    Boolean(options.levels && !isLevelsStateNeutral(options.levels)) ||
+    Boolean(options.hslMixer && !isHslMixerNeutral(options.hslMixer));
+  const effectiveSmartFilters: SmartFilterStack | null =
+    options.smartFilters !== undefined
+      ? options.smartFilters
+      : resolveProjectSmartFilters(getPhotoProState(), project.id);
+  const hasSmartFilters = Boolean(
+    effectiveSmartFilters && hasActiveSmartFilters(effectiveSmartFilters),
+  );
 
   const hasLocalBrowserImage = project.layers.some((layer) =>
     Boolean(layer.sourcePath && loadedImages.has(layer.sourcePath)),
@@ -503,6 +1005,17 @@ export function renderPhotoProToCanvas(
       ctx.drawImage(previewImg, (w - dw) / 2, (h - dh) / 2, dw, dh);
     }
 
+    if (hasRetouchOps && !options.bypassAdjustment) {
+      try {
+        const retouchData = ctx.getImageData(0, 0, w, h);
+        applySpotHealingToImageData(retouchData, effectiveHealingPatches, docW, docH);
+        applyCloneStampToImageData(retouchData, effectiveCloneStrokes, docW, docH);
+        ctx.putImageData(retouchData, 0, 0);
+      } catch {
+        // Ignore tainted canvas on strict WebKit builds.
+      }
+    }
+
     for (const stroke of options.strokes) {
       drawBrushStroke(ctx, stroke, scaleX, scaleY);
     }
@@ -513,7 +1026,13 @@ export function renderPhotoProToCanvas(
     if (!options.bypassAdjustment) {
       try {
         const imageData = ctx.getImageData(0, 0, w, h);
-        const hist = applyToneCurveToImageData(imageData, options.toneCurve);
+        let hist = applyToneCurveToImageData(imageData, options.toneCurve);
+        if (hasLevelsOrHsl) {
+          hist = applyLevelsAndHslToImageData(imageData, options.levels, options.hslMixer);
+        }
+        if (hasSmartFilters && effectiveSmartFilters) {
+          hist = applySmartFiltersToImageData(imageData, effectiveSmartFilters);
+        }
         ctx.putImageData(imageData, 0, 0);
         return hist;
       } catch {
@@ -530,6 +1049,13 @@ export function renderPhotoProToCanvas(
   for (const layer of project.layers) {
     if (!layer.visible) continue;
     renderLayerWithEffects(ctx, layer, w, h, docW, docH, loadedImages);
+  }
+
+  if (hasRetouchOps && !options.bypassAdjustment) {
+    const retouchData = ctx.getImageData(0, 0, w, h);
+    applySpotHealingToImageData(retouchData, effectiveHealingPatches, docW, docH);
+    applyCloneStampToImageData(retouchData, effectiveCloneStrokes, docW, docH);
+    ctx.putImageData(retouchData, 0, 0);
   }
 
   for (const stroke of options.strokes) {
@@ -555,9 +1081,15 @@ export function renderPhotoProToCanvas(
     : project.masterAdjustment;
 
   const baseHist = applyColorGradeToImageData(imageData, activeAdj);
-  const finalHist = options.bypassAdjustment
+  let finalHist = options.bypassAdjustment
     ? baseHist
     : applyToneCurveToImageData(imageData, options.toneCurve);
+  if (!options.bypassAdjustment && hasLevelsOrHsl) {
+    finalHist = applyLevelsAndHslToImageData(imageData, options.levels, options.hslMixer);
+  }
+  if (!options.bypassAdjustment && hasSmartFilters && effectiveSmartFilters) {
+    finalHist = applySmartFiltersToImageData(imageData, effectiveSmartFilters);
+  }
 
   ctx.putImageData(imageData, 0, 0);
   return finalHist;

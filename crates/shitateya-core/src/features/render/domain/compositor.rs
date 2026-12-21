@@ -18,9 +18,13 @@ use crate::features::render::domain::selection::{
     SelectionSpec,
 };
 use crate::features::render::domain::transform::{transform_layer_to_canvas, LayerTransformSpec};
+use crate::features::render::domain::vector_layer::{
+    paint_text_layer, render_shape_layer, TextCoverageMask, VectorContentSpec, VectorLayerSpec,
+    VectorPlacement,
+};
 use crate::features::render::domain::{
     DecodedLayerImage, ProRenderRequest, RenderAdjustment, RenderBlendMode, RenderCropBounds,
-    RenderError, RenderRequest, RetouchRenderRequest,
+    RenderError, RenderRequest, RetouchLayerSpec, RetouchRenderRequest,
 };
 
 /// Linear-light `f32` RGBA pixel buffer owned purely by the render domain.
@@ -599,13 +603,44 @@ pub fn composite_pro_scene(
     composite_retouch_scene(&retouch_request, decoded_layers)
 }
 
+/// Source content of one retouch layer handed to the compositor.
+#[derive(Debug, Clone, Copy)]
+pub enum RetouchLayerSource<'a> {
+    /// No external content: shape layers draw themselves, text layers stay empty, and
+    /// other layers fall back to a neutral placeholder card.
+    Empty,
+    /// Decoded raster image placed through the layer's free transform.
+    Raster(&'a DecodedLayerImage),
+    /// Glyph coverage already laid out through the layer's placement on the canvas grid.
+    Text(&'a TextCoverageMask),
+}
+
+impl<'a> From<Option<&'a DecodedLayerImage>> for RetouchLayerSource<'a> {
+    fn from(decoded: Option<&'a DecodedLayerImage>) -> Self {
+        decoded.map_or(Self::Empty, Self::Raster)
+    }
+}
+
 /// Evaluates the full retouching scene graph in linear `f32` space, unifying tone curves,
 /// soft brush/mask strokes, feathered selections, free transforms, ordered effects, and crop.
 pub fn composite_retouch_scene(
     request: &RetouchRenderRequest,
     decoded_layers: &[Option<DecodedLayerImage>],
 ) -> Result<LinearCanvas, RenderError> {
-    if decoded_layers.len() != request.layers.len() {
+    let sources: Vec<RetouchLayerSource<'_>> = decoded_layers
+        .iter()
+        .map(|decoded| RetouchLayerSource::from(decoded.as_ref()))
+        .collect();
+    composite_retouch_layers(request, &sources)
+}
+
+/// Evaluates the full retouching scene graph from per-layer sources (raster images, laid-out text
+/// coverage, or self-drawn shapes) in linear `f32` space.
+pub fn composite_retouch_layers(
+    request: &RetouchRenderRequest,
+    sources: &[RetouchLayerSource<'_>],
+) -> Result<LinearCanvas, RenderError> {
+    if sources.len() != request.layers.len() {
         return Err(RenderError::InvalidRequest(
             "Decoded layer count does not match retouch render request layer count".to_string(),
         ));
@@ -614,98 +649,13 @@ pub fn composite_retouch_scene(
     let background = parse_hex_rgba(&request.background_hex);
     let mut canvas = LinearCanvas::solid(request.width, request.height, background)?;
 
-    for (index, (spec, decoded)) in request.layers.iter().zip(decoded_layers.iter()).enumerate() {
+    for (index, (spec, source)) in request.layers.iter().zip(sources.iter()).enumerate() {
         let base = &spec.base;
         if !base.visible || base.opacity <= 0.0 {
             continue;
         }
-
-        let mut source_canvas = match decoded {
-            Some(img) => LinearCanvas::from_decoded(img)?,
-            None => LinearCanvas::color_card(request.width, request.height, &base.id, index)?,
-        };
-        let (src_w, src_h) = (source_canvas.width(), source_canvas.height());
-
-        let mut layer_canvas = if let Some(ref layer_selection) = spec.selection {
-            // Selection coordinates live in canvas pixel space, so transform first then apply
-            // selection-scoped color grading and tone curves cleanly on the canvas grid.
-            let mut transformed = source_canvas.transform_to_canvas(
-                request.width,
-                request.height,
-                &base.transform,
-            )?;
-            apply_grade_and_curve(
-                &mut transformed,
-                base.color_preset,
-                &base.adjustment,
-                spec.tone_curve.as_ref(),
-                Some(layer_selection),
-            )?;
-            transformed
-        } else {
-            apply_grade_and_curve(
-                &mut source_canvas,
-                base.color_preset,
-                &base.adjustment,
-                spec.tone_curve.as_ref(),
-                None,
-            )?;
-            source_canvas.transform_to_canvas(request.width, request.height, &base.transform)?
-        };
-
-        if !spec.brush_strokes.is_empty() {
-            layer_canvas
-                .apply_brush_strokes_in_selection(&spec.brush_strokes, spec.selection.as_ref())?;
-        }
-
-        for effect in &base.effects {
-            match effect {
-                LayerEffectSpec::GaussianBlur { radius } => {
-                    layer_canvas.apply_gaussian_blur(*radius)?;
-                }
-                LayerEffectSpec::DropShadow {
-                    offset_x,
-                    offset_y,
-                    blur_radius,
-                    color_hex,
-                    opacity,
-                } => {
-                    layer_canvas.apply_drop_shadow(
-                        *offset_x,
-                        *offset_y,
-                        *blur_radius,
-                        color_hex,
-                        *opacity,
-                    )?;
-                }
-                LayerEffectSpec::StrokeBorder {
-                    width_px,
-                    color_hex,
-                    opacity,
-                } => {
-                    layer_canvas.apply_stroke_border(*width_px, color_hex, *opacity)?;
-                }
-                LayerEffectSpec::RoundedMask { radius_px } => {
-                    apply_rounded_mask_in_transform(
-                        &mut layer_canvas,
-                        src_w,
-                        src_h,
-                        &base.transform,
-                        *radius_px,
-                    )?;
-                }
-                LayerEffectSpec::AlphaMask(mask) => {
-                    layer_canvas.apply_alpha_mask(mask)?;
-                }
-                LayerEffectSpec::ToneCurve(curve) => {
-                    layer_canvas.apply_tone_curve(curve)?;
-                }
-                LayerEffectSpec::BrushStroke(stroke) => {
-                    apply_brush_stroke(&mut layer_canvas, stroke)?;
-                }
-            }
-        }
-
+        let layer_canvas =
+            render_retouch_layer(request.width, request.height, spec, *source, index)?;
         let blend_mode = RenderBlendMode::from_key(&base.blend_mode_key)?;
         canvas.blend_over(&layer_canvas, base.opacity as f32, blend_mode);
     }
@@ -725,7 +675,159 @@ pub fn composite_retouch_scene(
     Ok(canvas)
 }
 
-fn apply_grade_and_curve(
+/// Renders one retouch layer onto a `canvas_width x canvas_height` grid: places its content
+/// (raster through the free transform, or text/shapes drawn directly at the transformed position),
+/// applies grade, tone curve, brush strokes, and ordered effects, ready for blending.
+pub(crate) fn render_retouch_layer(
+    canvas_width: u32,
+    canvas_height: u32,
+    spec: &RetouchLayerSpec,
+    source: RetouchLayerSource<'_>,
+    index: usize,
+) -> Result<LinearCanvas, RenderError> {
+    let base = &spec.base;
+    let (mut layer_canvas, (src_w, src_h)) = match (&spec.vector, source) {
+        (Some(vector), RetouchLayerSource::Empty | RetouchLayerSource::Text(_)) => {
+            let mut placed =
+                place_vector_content(canvas_width, canvas_height, spec, vector, source)?;
+            apply_grade_and_curve(
+                &mut placed,
+                base.color_preset,
+                &base.adjustment,
+                spec.tone_curve.as_ref(),
+                spec.selection.as_ref(),
+            )?;
+            (placed, (vector.layout_width, vector.layout_height))
+        }
+        _ => place_raster_content(canvas_width, canvas_height, spec, source, index)?,
+    };
+
+    if !spec.brush_strokes.is_empty() {
+        layer_canvas
+            .apply_brush_strokes_in_selection(&spec.brush_strokes, spec.selection.as_ref())?;
+    }
+
+    for effect in &base.effects {
+        match effect {
+            LayerEffectSpec::GaussianBlur { radius } => {
+                layer_canvas.apply_gaussian_blur(*radius)?;
+            }
+            LayerEffectSpec::DropShadow {
+                offset_x,
+                offset_y,
+                blur_radius,
+                color_hex,
+                opacity,
+            } => {
+                layer_canvas.apply_drop_shadow(
+                    *offset_x,
+                    *offset_y,
+                    *blur_radius,
+                    color_hex,
+                    *opacity,
+                )?;
+            }
+            LayerEffectSpec::StrokeBorder {
+                width_px,
+                color_hex,
+                opacity,
+            } => {
+                layer_canvas.apply_stroke_border(*width_px, color_hex, *opacity)?;
+            }
+            LayerEffectSpec::RoundedMask { radius_px } => {
+                apply_rounded_mask_in_transform(
+                    &mut layer_canvas,
+                    src_w,
+                    src_h,
+                    &base.transform,
+                    *radius_px,
+                )?;
+            }
+            LayerEffectSpec::AlphaMask(mask) => {
+                layer_canvas.apply_alpha_mask(mask)?;
+            }
+            LayerEffectSpec::ToneCurve(curve) => {
+                layer_canvas.apply_tone_curve(curve)?;
+            }
+            LayerEffectSpec::BrushStroke(stroke) => {
+                apply_brush_stroke(&mut layer_canvas, stroke)?;
+            }
+        }
+    }
+
+    Ok(layer_canvas)
+}
+
+/// Draws text coverage or a shape at its transformed position on the canvas grid.
+fn place_vector_content(
+    canvas_width: u32,
+    canvas_height: u32,
+    spec: &RetouchLayerSpec,
+    vector: &VectorLayerSpec,
+    source: RetouchLayerSource<'_>,
+) -> Result<LinearCanvas, RenderError> {
+    let placement = VectorPlacement::new(
+        vector.layout_width,
+        vector.layout_height,
+        canvas_width,
+        canvas_height,
+        &spec.base.transform,
+    );
+    match (&vector.content, source) {
+        (VectorContentSpec::Shape(shape), _) => render_shape_layer(shape, &placement),
+        (VectorContentSpec::Text(text), RetouchLayerSource::Text(mask)) => {
+            paint_text_layer(mask, text, &placement)
+        }
+        // Text without laid-out glyphs has nothing to draw; never show a placeholder card.
+        (VectorContentSpec::Text(_), _) => {
+            LinearCanvas::solid(canvas_width, canvas_height, LinearRgba::TRANSPARENT)
+        }
+    }
+}
+
+/// Places a raster image (or the neutral placeholder card) through the layer's free transform,
+/// returning the canvas and the source dimensions used by transform-aware effects.
+fn place_raster_content(
+    canvas_width: u32,
+    canvas_height: u32,
+    spec: &RetouchLayerSpec,
+    source: RetouchLayerSource<'_>,
+    index: usize,
+) -> Result<(LinearCanvas, (u32, u32)), RenderError> {
+    let base = &spec.base;
+    let mut source_canvas = match source {
+        RetouchLayerSource::Raster(img) => LinearCanvas::from_decoded(img)?,
+        _ => LinearCanvas::color_card(canvas_width, canvas_height, &base.id, index)?,
+    };
+    let source_size = (source_canvas.width(), source_canvas.height());
+
+    let layer_canvas = if let Some(ref layer_selection) = spec.selection {
+        // Selection coordinates live in canvas pixel space, so transform first then apply
+        // selection-scoped color grading and tone curves cleanly on the canvas grid.
+        let mut transformed =
+            source_canvas.transform_to_canvas(canvas_width, canvas_height, &base.transform)?;
+        apply_grade_and_curve(
+            &mut transformed,
+            base.color_preset,
+            &base.adjustment,
+            spec.tone_curve.as_ref(),
+            Some(layer_selection),
+        )?;
+        transformed
+    } else {
+        apply_grade_and_curve(
+            &mut source_canvas,
+            base.color_preset,
+            &base.adjustment,
+            spec.tone_curve.as_ref(),
+            None,
+        )?;
+        source_canvas.transform_to_canvas(canvas_width, canvas_height, &base.transform)?
+    };
+    Ok((layer_canvas, source_size))
+}
+
+pub(crate) fn apply_grade_and_curve(
     canvas: &mut LinearCanvas,
     preset: Option<ColorGradePreset>,
     adjustment: &RenderAdjustment,

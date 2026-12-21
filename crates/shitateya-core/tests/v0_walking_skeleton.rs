@@ -97,7 +97,7 @@ fn build_minimal_psd_bytes(width: u32, height: u32, layers: &[PsdLayerFixture<'_
             layer_info.extend_from_slice(layer.blend_key);
             layer_info.push(layer.opacity);
             layer_info.push(0); // clipping base
-            layer_info.push(if layer.visible { 1 << 1 } else { 0 }); // flags
+            layer_info.push(if layer.visible { 0 } else { 1 << 1 }); // flags (Adobe PSD spec: bit 1 = 1 means hidden)
             layer_info.push(0); // filler
 
             let name_bytes = layer.name.as_bytes();
@@ -258,8 +258,10 @@ fn walking_skeleton_end_to_end_photo_timeline_and_agent_sync() {
     assert_eq!(with_psd.document.layers.len(), 3);
     assert_eq!(with_psd.document.layers[1].name, "Sky Backdrop");
     assert_eq!(with_psd.document.layers[1].blend_mode, BlendMode::Normal);
+    assert!(with_psd.document.layers[1].visible);
     assert_eq!(with_psd.document.layers[2].name, "Warm Title Glow");
     assert_eq!(with_psd.document.layers[2].blend_mode, BlendMode::Multiply);
+    assert!(with_psd.document.layers[2].visible);
     assert!((with_psd.document.layers[2].opacity - (128.0 / 255.0)).abs() < 0.01);
 
     // Extracted PSD layer PNG assets must exist on disk and decode cleanly
@@ -528,6 +530,7 @@ fn walking_skeleton_end_to_end_photo_timeline_and_agent_sync() {
             fade_in_ms: 0,
             fade_out_ms: 0,
             muted: false,
+            fit_mode: None,
         },
         ClipPlacementMode::Append,
         "agent:mcp",

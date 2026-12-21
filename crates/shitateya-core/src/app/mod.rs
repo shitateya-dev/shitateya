@@ -4,6 +4,8 @@
 //! translate bounded-context types across `project`, `render`, `timeline`,
 //! `presets`, and `agent_bridge`.
 
+mod project_assets;
+
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -21,8 +23,8 @@ use crate::features::presets::domain::{
     CreativePreset, CustomMacroInput, PresetError, PresetTuningOverrides,
 };
 use crate::features::project::adapters::{
-    HostMediaProbeAdapter, InMemoryProjectRepository, SequentialIdGenerator, SystemClock,
-    WalkingSkeletonPsdImporter,
+    HostMediaProbeAdapter, InMemoryProjectRepository, LocalAssetFileStore, SequentialIdGenerator,
+    SystemClock, WalkingSkeletonPsdImporter,
 };
 use crate::features::project::application::flows::{LayerPatch, ProjectFlows, ProjectSnapshot};
 use crate::features::project::application::ports::{ClockPort, IdGeneratorPort};
@@ -30,30 +32,32 @@ use crate::features::project::domain::{
     BlendMode, BrushStrokeMode, CanvasSelection, CanvasSpec, ColorAdjustment, ColorWheelsSpec,
     CropRect, LayerBrushStroke, LayerEffectEntry, LayerEffectKind, LayerKind, LayerTransform,
     MediaAsset, MediaAssetKind, ProjectDocument, ProjectError, ProjectToneCurve,
-    SelectionShape as ProjectSelectionShape, ShapeLayerSpec, TextLayerSpec, WorkspaceMode,
+    SelectionShape as ProjectSelectionShape, ShapeKind, ShapeLayerSpec, TextAlign, TextLayerSpec,
+    WorkspaceMode,
 };
-use crate::features::render::adapters::WalkingSkeletonRenderer;
+use crate::features::render::adapters::{SystemFontTextRasterizer, WalkingSkeletonRenderer};
 use crate::features::render::application::flows::RenderFlows;
 use crate::features::render::domain::{
     build_channel_lut, BrushPoint, BrushStrokeSpec, BrushTarget, CurvePoint, ImageExportFormat,
     ImageExportResult, LayerEffectSpec, LayerTransformSpec, ProLayerSpec, PsdExportResult,
     RenderAdjustment, RenderCropBounds, RenderError, RenderedPreview, RetouchLayerSpec,
     RetouchRenderRequest, RgbHistogram, SelectionShape as RenderSelectionShape, SelectionSpec,
-    ToneCurveSpec,
+    ShapeKindSpec, ShapeRenderSpec, TextAlignSpec, TextRenderSpec, ToneCurveSpec,
+    VectorContentSpec, VectorLayerSpec,
 };
 use crate::features::timeline::adapters::{
-    BeatDetectionAdapter, InMemoryTimelineRepository, RealTimelineFrameRenderer,
-    WalkingSkeletonVideoExporter,
+    BeatDetectionAdapter, FfprobeFrameRateProbe, InMemoryTimelineRepository,
+    RealTimelineFrameRenderer, WalkingSkeletonVideoExporter,
 };
 use crate::features::timeline::application::flows::{
     BatchClipDraft, TimelineFlows, TrackStatePatch,
 };
 use crate::features::timeline::domain::{
     AdjustmentClip, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipColorAdjustment,
-    ClipPlacementMode, ClipTransform, DetectedBeats, DuckingRule, EffectSpec, KeyframeSpec,
-    RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue, TimelineClip,
-    TimelineError, TimelineMarker, TimelineSequence, TrackKind, TransitionSpec, VideoExportOutcome,
-    VideoExportSpec,
+    ClipFitMode, ClipPlacementMode, ClipTransform, DetectedBeats, DuckingRule, EffectSpec,
+    KeyframeSpec, RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue,
+    TimelineClip, TimelineError, TimelineMarker, TimelineSequence, TrackKind, TransitionSpec,
+    VideoEncodingSettings, VideoExportOutcome, VideoExportSpec,
 };
 
 const SHT_FORMAT_MAGIC: &str = "shitateya-project";
@@ -149,12 +153,15 @@ pub struct ShitateyaApp {
     project_repo: InMemoryProjectRepository,
     psd_importer: WalkingSkeletonPsdImporter,
     media_probe: HostMediaProbeAdapter,
+    asset_files: LocalAssetFileStore,
     clock: SystemClock,
     id_gen: SequentialIdGenerator,
     renderer: WalkingSkeletonRenderer,
+    text_rasterizer: SystemFontTextRasterizer,
     timeline_repo: InMemoryTimelineRepository,
     video_exporter: WalkingSkeletonVideoExporter,
     frame_renderer: RealTimelineFrameRenderer,
+    frame_rate_probe: FfprobeFrameRateProbe,
     beat_detector: BeatDetectionAdapter,
     preset_store: Box<dyn PresetStorePort>,
     sync_bus: InMemorySyncEventBus,
@@ -184,12 +191,15 @@ impl ShitateyaApp {
             project_repo: InMemoryProjectRepository::default(),
             psd_importer: WalkingSkeletonPsdImporter::default(),
             media_probe: HostMediaProbeAdapter,
+            asset_files: LocalAssetFileStore::default(),
             clock: SystemClock,
             id_gen: SequentialIdGenerator::default(),
             renderer: WalkingSkeletonRenderer,
+            text_rasterizer: SystemFontTextRasterizer::default(),
             timeline_repo: InMemoryTimelineRepository::default(),
             video_exporter: WalkingSkeletonVideoExporter,
             frame_renderer: RealTimelineFrameRenderer,
+            frame_rate_probe: FfprobeFrameRateProbe,
             beat_detector: BeatDetectionAdapter,
             preset_store,
             sync_bus: InMemorySyncEventBus::default(),
@@ -207,7 +217,7 @@ impl ShitateyaApp {
     }
 
     pub fn render_flows(&self) -> RenderFlows<'_> {
-        RenderFlows::new(&self.renderer)
+        RenderFlows::new(&self.renderer, &self.text_rasterizer)
     }
 
     pub fn timeline_flows(&self) -> TimelineFlows<'_> {
@@ -216,6 +226,7 @@ impl ShitateyaApp {
             &self.video_exporter,
             &self.frame_renderer,
         )
+        .with_frame_rate_probe(&self.frame_rate_probe)
     }
 
     pub fn preset_flows(&self) -> PresetLibraryFlows<'_> {
@@ -256,11 +267,12 @@ impl ShitateyaApp {
         source: &str,
     ) -> Result<ProjectSnapshot, CoreError> {
         let raw = self.project_flows().load_raw_bundle(path)?;
-        let bundle: ShtProjectBundle = serde_json::from_str(&raw).map_err(|err| {
+        let mut bundle: ShtProjectBundle = serde_json::from_str(&raw).map_err(|err| {
             CoreError::Project(ProjectError::Storage(format!(
                 "Deserialize '{path}' failed: {err}"
             )))
         })?;
+        self.resolve_bundle_assets(&mut bundle, path)?;
 
         let snapshot = self
             .project_flows()
@@ -297,12 +309,13 @@ impl ShitateyaApp {
         let snapshot = self.project_flows().get_project(project_id)?;
         let timeline = self.timeline_flows().get_timeline(project_id)?;
 
-        let bundle = ShtProjectBundle {
+        let mut bundle = ShtProjectBundle {
             format: SHT_FORMAT_MAGIC.to_string(),
             format_version: SHT_FORMAT_VERSION,
             document: snapshot.document,
             timeline: Some(timeline),
         };
+        self.make_bundle_assets_portable(&mut bundle, path)?;
         let serialized = serde_json::to_string_pretty(&bundle).map_err(|err| {
             CoreError::Project(ProjectError::Storage(format!("Serialize failed: {err}")))
         })?;
@@ -914,6 +927,53 @@ impl ShitateyaApp {
         Ok(seq)
     }
 
+    pub fn set_clip_fit_mode(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        fit_mode: Option<ClipFitMode>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self
+            .timeline_flows()
+            .set_clip_fit_mode(project_id, clip_id, fit_mode)?;
+        self.record_sync(project_id, seq.revision, source, "Clip fit mode updated")?;
+        Ok(seq)
+    }
+
+    pub fn set_track_default_fit_mode(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        fit_mode: Option<ClipFitMode>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self
+            .timeline_flows()
+            .set_track_default_fit_mode(project_id, track_id, fit_mode)?;
+        self.record_sync(project_id, seq.revision, source, "Track fit mode updated")?;
+        Ok(seq)
+    }
+
+    pub fn set_clip_muted(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        muted: bool,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self
+            .timeline_flows()
+            .set_clip_muted(project_id, clip_id, muted)?;
+        let summary = if muted {
+            "Clip sound muted"
+        } else {
+            "Clip sound unmuted"
+        };
+        self.record_sync(project_id, seq.revision, source, summary)?;
+        Ok(seq)
+    }
+
     pub fn add_timeline_clip(
         &self,
         project_id: &str,
@@ -1311,6 +1371,18 @@ impl ShitateyaApp {
         Ok(self.timeline_flows().export_video(project_id, spec)?)
     }
 
+    /// 画質・コマ数の扱い・音の大きさなど、書き出しの仕上げの指定を付けて書き出す（MCP / CLI の入口）。
+    pub fn export_video_with_encoding(
+        &self,
+        project_id: &str,
+        spec: &VideoExportSpec,
+        settings: &VideoEncodingSettings,
+    ) -> Result<VideoExportOutcome, CoreError> {
+        Ok(self
+            .timeline_flows()
+            .export_video_with_encoding(project_id, spec, settings)?)
+    }
+
     pub fn upsert_adjustment_clip(
         &self,
         project_id: &str,
@@ -1619,6 +1691,12 @@ fn to_retouch_render_request(doc: &ProjectDocument) -> RetouchRenderRequest {
                     .map(to_brush_stroke_spec)
                     .collect(),
                 selection: None,
+                vector: to_vector_layer_spec(layer.text_spec.as_ref(), layer.shape_spec.as_ref())
+                    .map(|content| VectorLayerSpec {
+                        layout_width: doc.canvas.width,
+                        layout_height: doc.canvas.height,
+                        content,
+                    }),
             })
             .collect(),
         master_adjustment: to_render_adjustment(&doc.master_adjustment),
@@ -1632,6 +1710,42 @@ fn to_retouch_render_request(doc: &ProjectDocument) -> RetouchRenderRequest {
             height: crop.height,
         }),
     }
+}
+
+fn to_vector_layer_spec(
+    text: Option<&TextLayerSpec>,
+    shape: Option<&ShapeLayerSpec>,
+) -> Option<VectorContentSpec> {
+    if let Some(text) = text {
+        return Some(VectorContentSpec::Text(TextRenderSpec {
+            text: text.text.clone(),
+            font_family: text.font_family.clone(),
+            font_size: text.font_size,
+            color_hex: text.color_hex.clone(),
+            align: match text.align {
+                TextAlign::Left => TextAlignSpec::Left,
+                TextAlign::Center => TextAlignSpec::Center,
+                TextAlign::Right => TextAlignSpec::Right,
+            },
+            line_height: text.line_height,
+            outline_color_hex: text.outline_color_hex.clone(),
+            outline_width: text.outline_width,
+        }));
+    }
+    shape.map(|shape| {
+        VectorContentSpec::Shape(ShapeRenderSpec {
+            kind: match shape.kind {
+                ShapeKind::Rectangle => ShapeKindSpec::Rectangle,
+                ShapeKind::Ellipse => ShapeKindSpec::Ellipse,
+                ShapeKind::RoundedRect => ShapeKindSpec::RoundedRect,
+                ShapeKind::Line => ShapeKindSpec::Line,
+            },
+            fill_hex: shape.fill_hex.clone(),
+            stroke_hex: shape.stroke_hex.clone(),
+            stroke_width: shape.stroke_width,
+            corner_radius: shape.corner_radius,
+        })
+    })
 }
 
 fn compose_document_tone_curve(

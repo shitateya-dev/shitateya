@@ -1,14 +1,31 @@
-import { Diamond, Plus, Trash2 } from "lucide-react";
+import { Crosshair, Diamond, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
-import { EASING_OPTIONS, KEYFRAME_PROPERTIES } from "../../app/studioTypes";
+import { KEYFRAME_PROPERTIES } from "../../app/studioTypes";
 import { formatRulerLabel } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
   EasingKindDto,
   KeyframePropertyDto,
+  KeyframeSpecDto,
   TimelineClipDto_Serialize,
 } from "../../generated/bindings";
+import { KeyframeGraphEditor } from "./KeyframeGraphEditor";
+import {
+  clampKeyframePropertyValue,
+  clampKeyframeTimeMs,
+  detectSplinePresetId,
+  easingKindToBezierHandles,
+  getKeyframePropertyColor,
+  getKeyframePropertyMeta,
+  getSplinePresetById,
+  inferClosestEasingKind,
+  type KeyframeBezierHandles,
+  keyframeCurveStoreActions,
+  SPLINE_CURVE_PRESETS,
+  type SplinePresetId,
+  useClipKeyframeHandles,
+} from "./keyframeCurveMath";
 
 export interface KeyframeInspectorTabProps {
   studio: StudioStateController;
@@ -44,11 +61,13 @@ function readClipPropertyValue(
 
 export function KeyframeInspectorTab({ studio, selectedClip }: KeyframeInspectorTabProps) {
   const [property, setProperty] = useState<KeyframePropertyDto>("zoom");
-  const [easing, setEasing] = useState<EasingKindDto>("ease_in_out");
+  const [presetId, setPresetId] = useState<SplinePresetId>("smooth_s");
   const [draftValue, setDraftValue] = useState<number>(1.15);
+  const [selectedKeyframeId, setSelectedKeyframeId] = useState<string | null>(null);
+  const [filterByProperty, setFilterByProperty] = useState<boolean>(false);
 
-  const propMeta =
-    KEYFRAME_PROPERTIES.find((item) => item.id === property) ?? KEYFRAME_PROPERTIES[0];
+  const customHandlesById = useClipKeyframeHandles(selectedClip?.id ?? null);
+  const propMeta = getKeyframePropertyMeta(property);
 
   if (!selectedClip) {
     return (
@@ -62,28 +81,101 @@ export function KeyframeInspectorTab({ studio, selectedClip }: KeyframeInspector
     0,
     Math.min(selectedClip.durationMs, Math.round(studio.playheadMs - selectedClip.startMs)),
   );
+  const fallbackValue = readClipPropertyValue(selectedClip, property);
 
   const handlePropertyChange = (nextProp: KeyframePropertyDto) => {
     setProperty(nextProp);
     setDraftValue(readClipPropertyValue(selectedClip, nextProp));
+    const firstForProp = selectedClip.keyframes
+      .filter((kf) => kf.property === nextProp)
+      .sort((a, b) => a.timeMs - b.timeMs)[0];
+    setSelectedKeyframeId(firstForProp?.id ?? null);
   };
 
   const handleAddKeyframe = () => {
+    const preset = getSplinePresetById(presetId);
+    const id = `kf_${property}_${clipLocalMs}_${Date.now().toString(36).slice(-3)}`;
+    keyframeCurveStoreActions.setKeyframeHandles(selectedClip.id, id, preset.handles);
+    setSelectedKeyframeId(id);
     void studio.upsertClipKeyframe({
-      id: `kf_${property}_${clipLocalMs}_${Date.now().toString(36).slice(-3)}`,
+      id,
       property,
       timeMs: clipLocalMs,
-      value: draftValue,
-      easing,
+      value: clampKeyframePropertyValue(property, draftValue),
+      easing: preset.easing,
     });
+  };
+
+  const handleDirectKeyframeUpdate = (nextKeyframe: KeyframeSpecDto) => {
+    const sanitized: KeyframeSpecDto = {
+      ...nextKeyframe,
+      timeMs: clampKeyframeTimeMs(nextKeyframe.timeMs, selectedClip.durationMs),
+      value: clampKeyframePropertyValue(
+        nextKeyframe.property,
+        nextKeyframe.value ?? getKeyframePropertyMeta(nextKeyframe.property).defaultValue,
+      ),
+    };
+    void studio.upsertClipKeyframe(sanitized);
+  };
+
+  const handleUpdateSegmentHandles = (keyframeId: string, handles: KeyframeBezierHandles) => {
+    const clamped = keyframeCurveStoreActions.setKeyframeHandles(
+      selectedClip.id,
+      keyframeId,
+      handles,
+    );
+    const target = selectedClip.keyframes.find((kf) => kf.id === keyframeId);
+    if (!target) return;
+    const nextEasing: EasingKindDto = inferClosestEasingKind(clamped);
+    if (target.easing !== nextEasing) {
+      handleDirectKeyframeUpdate({ ...target, easing: nextEasing });
+    }
+  };
+
+  const handleApplySplinePreset = (keyframeId: string, nextPresetId: SplinePresetId) => {
+    const preset = getSplinePresetById(nextPresetId);
+    keyframeCurveStoreActions.setKeyframeHandles(selectedClip.id, keyframeId, preset.handles);
+    const target = selectedClip.keyframes.find((kf) => kf.id === keyframeId);
+    if (!target) return;
+    handleDirectKeyframeUpdate({ ...target, easing: preset.easing });
+  };
+
+  const handleRemoveKeyframe = (keyframeId: string) => {
+    keyframeCurveStoreActions.clearKeyframeHandles(selectedClip.id, keyframeId);
+    if (selectedKeyframeId === keyframeId) {
+      setSelectedKeyframeId(null);
+    }
+    void studio.removeClipKeyframe(keyframeId);
   };
 
   const sortedKeyframes = selectedClip.keyframes
     .slice()
     .sort((a, b) => a.timeMs - b.timeMs || a.property.localeCompare(b.property));
 
+  const visibleKeyframes = filterByProperty
+    ? sortedKeyframes.filter((kf) => kf.property === property)
+    : sortedKeyframes;
+
   return (
-    <div className="space-y-2.5 p-2.5">
+    <div data-testid="keyframe-inspector-tab" className="space-y-2.5 p-2.5">
+      {/* DaVinci Resolve-style Interactive Spline Graph Editor */}
+      <KeyframeGraphEditor
+        clip={selectedClip}
+        property={property}
+        playheadLocalMs={clipLocalMs}
+        fallbackValue={fallbackValue}
+        selectedKeyframeId={selectedKeyframeId}
+        customHandlesById={customHandlesById}
+        onSelectProperty={handlePropertyChange}
+        onSelectKeyframe={setSelectedKeyframeId}
+        onSeekLocalMs={(localMs) => studio.setPlayheadMs(selectedClip.startMs + localMs)}
+        onUpdateKeyframe={handleDirectKeyframeUpdate}
+        onUpdateSegmentHandles={handleUpdateSegmentHandles}
+        onApplySplinePreset={handleApplySplinePreset}
+        onQuickAddAtPlayhead={handleAddKeyframe}
+      />
+
+      {/* Quick Add Keyframe Box */}
       <div className="space-y-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2">
         <div className="flex items-center justify-between text-[10px]">
           <span className="flex items-center gap-1 font-semibold text-[var(--text-secondary)]">
@@ -113,16 +205,16 @@ export function KeyframeInspectorTab({ studio, selectedClip }: KeyframeInspector
           </label>
 
           <label className="space-y-0.5">
-            <span className="text-[10px] text-[var(--text-secondary)]">イージング</span>
+            <span className="text-[10px] text-[var(--text-secondary)]">カーブ / イージング</span>
             <select
               aria-label="キーフレームイージング"
-              value={easing}
-              onChange={(e) => setEasing(e.target.value as EasingKindDto)}
+              value={presetId}
+              onChange={(e) => setPresetId(e.target.value as SplinePresetId)}
               className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none"
             >
-              {EASING_OPTIONS.map((opt) => (
+              {SPLINE_CURVE_PRESETS.map((opt) => (
                 <option key={opt.id} value={opt.id}>
-                  {opt.label}
+                  {opt.label} ({opt.jpLabel})
                 </option>
               ))}
             </select>
@@ -152,53 +244,168 @@ export function KeyframeInspectorTab({ studio, selectedClip }: KeyframeInspector
         </button>
       </div>
 
-      {/* Keyframe List */}
-      <div className="space-y-1">
-        <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
-          <span>登録済みキーフレーム</span>
-          <span className="tabular-nums">{sortedKeyframes.length} 点</span>
+      {/* Registered Keyframes — Direct Inline Editing (Time / Value / Easing) */}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-secondary)]">
+          <span>登録済みキーフレーム（直接編集可）</span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              aria-pressed={filterByProperty}
+              onClick={() => setFilterByProperty((v) => !v)}
+              className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] ${
+                filterByProperty
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              {filterByProperty ? `${propMeta.label}のみ` : "すべて表示"}
+            </button>
+            <span className="tabular-nums">{visibleKeyframes.length} 点</span>
+          </div>
         </div>
 
-        {sortedKeyframes.length === 0 ? (
+        {visibleKeyframes.length === 0 ? (
           <p className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 py-2.5 text-center text-[10px] text-[var(--text-muted)]">
             キーフレームはまだありません。ズームや位置の開始点・終了点を追加してください。
           </p>
         ) : (
-          sortedKeyframes.map((kf) => {
-            const meta = KEYFRAME_PROPERTIES.find((p) => p.id === kf.property);
-            const easeLabel = EASING_OPTIONS.find((e) => e.id === kf.easing)?.label ?? kf.easing;
+          visibleKeyframes.map((kf) => {
+            const meta = getKeyframePropertyMeta(kf.property);
+            const rowColor = getKeyframePropertyColor(kf.property);
+            const isSelected = kf.id === selectedKeyframeId;
+            const kfHandles = customHandlesById[kf.id] ?? easingKindToBezierHandles(kf.easing);
+            const detectedPreset = detectSplinePresetId(kfHandles);
+            const currentValue = kf.value ?? meta.defaultValue;
+            const precision = meta.step >= 1 ? 0 : 2;
+
             return (
               <div
                 key={kf.id}
-                className="flex items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px]"
+                data-keyframe-row={kf.id}
+                className={`space-y-1.5 rounded-[2px] border px-2 py-1.5 text-[11px] transition-colors ${
+                  isSelected
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]/35"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                }`}
               >
-                <button
-                  type="button"
-                  onClick={() => studio.setPlayheadMs(selectedClip.startMs + kf.timeMs)}
-                  className="min-w-0 flex-1 text-left"
-                >
-                  <div className="flex items-center gap-1.5">
-                    <Diamond className="h-2.5 w-2.5 shrink-0 text-[#f0c05a]" />
-                    <span className="font-medium text-[var(--text-primary)]">
-                      {meta?.label ?? kf.property}
+                {/* Top Row: Property + Select + Seek + Delete */}
+                <div className="flex items-center justify-between gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProperty(kf.property);
+                      setSelectedKeyframeId(kf.id);
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                  >
+                    <Diamond className="h-2.5 w-2.5 shrink-0" style={{ color: rowColor }} />
+                    <span className="truncate font-medium text-[var(--text-primary)]">
+                      {meta.label}
                     </span>
-                    <span className="text-[var(--accent-focus)] tabular-nums">
-                      {kf.value ?? 0}
-                      {meta?.unit ?? ""}
+                    <span className="text-[9px] text-[var(--text-muted)] tabular-nums">
+                      +{formatRulerLabel(kf.timeMs)}
                     </span>
+                  </button>
+
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      title="このキーフレーム時刻へ再生ヘッドを移動"
+                      aria-label={`キーフレーム ${kf.id} の時刻へ移動`}
+                      onClick={() => {
+                        setProperty(kf.property);
+                        setSelectedKeyframeId(kf.id);
+                        studio.setPlayheadMs(selectedClip.startMs + kf.timeMs);
+                      }}
+                      className="flex h-5 w-5 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)]"
+                    >
+                      <Crosshair className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`キーフレーム ${kf.id} を削除`}
+                      onClick={() => handleRemoveKeyframe(kf.id)}
+                      className="flex h-5 w-5 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-canvas)] hover:text-[var(--status-danger)]"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
                   </div>
-                  <div className="text-[9px] text-[var(--text-muted)] tabular-nums">
-                    +{formatRulerLabel(kf.timeMs)} ({kf.timeMs}ms) · {easeLabel}
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  aria-label={`キーフレーム ${kf.id} を削除`}
-                  onClick={() => void studio.removeClipKeyframe(kf.id)}
-                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-canvas)] hover:text-[var(--status-danger)]"
-                >
-                  <Trash2 className="h-3 w-3" />
-                </button>
+                </div>
+
+                {/* Inline Direct Edit Controls: Time (ms), Value, Curve / Easing */}
+                <div className="grid grid-cols-3 gap-1">
+                  <label className="space-y-0.5">
+                    <span className="block text-[9px] text-[var(--text-muted)]">時刻 (ms)</span>
+                    <input
+                      type="number"
+                      aria-label={`キーフレーム ${kf.id} の時刻 (ms)`}
+                      min={0}
+                      max={selectedClip.durationMs}
+                      step={50}
+                      value={kf.timeMs}
+                      onFocus={() => {
+                        setProperty(kf.property);
+                        setSelectedKeyframeId(kf.id);
+                      }}
+                      onChange={(e) => {
+                        const parsed = Number.parseInt(e.target.value, 10);
+                        if (!Number.isFinite(parsed)) return;
+                        handleDirectKeyframeUpdate({ ...kf, timeMs: parsed });
+                      }}
+                      className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
+                    />
+                  </label>
+
+                  <label className="space-y-0.5">
+                    <span className="block text-[9px] text-[var(--text-muted)]">
+                      値{meta.unit ? ` (${meta.unit})` : ""}
+                    </span>
+                    <input
+                      type="number"
+                      aria-label={`キーフレーム ${kf.id} の値`}
+                      min={meta.min}
+                      max={meta.max}
+                      step={meta.step}
+                      value={Number(currentValue.toFixed(precision))}
+                      onFocus={() => {
+                        setProperty(kf.property);
+                        setSelectedKeyframeId(kf.id);
+                      }}
+                      onChange={(e) => {
+                        const parsed = Number.parseFloat(e.target.value);
+                        if (!Number.isFinite(parsed)) return;
+                        handleDirectKeyframeUpdate({ ...kf, value: parsed });
+                      }}
+                      className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-right text-[10px] text-[var(--accent-focus)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
+                    />
+                  </label>
+
+                  <label className="space-y-0.5">
+                    <span className="block text-[9px] text-[var(--text-muted)]">イージング</span>
+                    <select
+                      aria-label={`キーフレーム ${kf.id} のイージング`}
+                      value={detectedPreset}
+                      onFocus={() => {
+                        setProperty(kf.property);
+                        setSelectedKeyframeId(kf.id);
+                      }}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        if (nextVal === "custom") return;
+                        handleApplySplinePreset(kf.id, nextVal as SplinePresetId);
+                      }}
+                      className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                    >
+                      {SPLINE_CURVE_PRESETS.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                      {detectedPreset === "custom" && <option value="custom">Custom</option>}
+                    </select>
+                  </label>
+                </div>
               </div>
             );
           })

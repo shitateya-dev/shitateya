@@ -1,0 +1,1715 @@
+import {
+  AlertCircle,
+  Box,
+  Camera,
+  CheckCircle2,
+  Circle,
+  Compass,
+  Copy,
+  Cylinder,
+  Diamond,
+  Download,
+  Eye,
+  EyeOff,
+  Film,
+  FolderOpen,
+  Grid3x3,
+  Image as ImageIcon,
+  Layers,
+  Lightbulb,
+  Loader2,
+  Lock,
+  Maximize2,
+  Pause,
+  Play,
+  Repeat,
+  RotateCcw,
+  ScanSearch,
+  SkipBack,
+  Square,
+  Sun,
+  Trash2,
+  Type,
+  Unlock,
+  Upload,
+} from "lucide-react";
+import {
+  type ChangeEvent,
+  type PointerEvent as ReactPointerEvent,
+  type WheelEvent as ReactWheelEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  type Audio3dIpcBridge,
+  formatAudio3dIpcError,
+  getDefaultAudio3dIpcBridge,
+  runScene3DAnimationVideoExportWorkflow,
+  runScene3DFramePngExportWorkflow,
+  runScene3DMeshInspectWorkflow,
+} from "../audio/audio3dIpcBridge";
+import { computeFitCameraForObjects } from "./scene3dMath";
+import { renderScene3DToCanvas, type Scene3DRenderStats } from "./scene3dRenderer";
+import {
+  evaluateScene3DAtTime,
+  getScene3DState,
+  type Scene3DBackgroundMode,
+  type Scene3DCameraPreset,
+  type Scene3DObject,
+  scene3dActions,
+  useScene3DState,
+} from "./scene3dStore";
+
+const JP_TEXT3D_PRESETS: readonly string[] = ["仕立て屋", "東京", "新作公開", "SHITATEYA"];
+
+const SCENE3D_EXPORT_RESOLUTIONS = [
+  { id: "1280x720", label: "720p (1280×720)", width: 1280, height: 720 },
+  { id: "1920x1080", label: "1080p (1920×1080)", width: 1920, height: 1080 },
+  { id: "640x360", label: "軽量 (640×360)", width: 640, height: 360 },
+] as const;
+
+type Scene3DExportResolutionId = (typeof SCENE3D_EXPORT_RESOLUTIONS)[number]["id"];
+
+export interface Scene3DStudioPanelProps {
+  /** 背景写真/動画フレーム URL（指定時は透過合成の背景プレビューとして描画可能） */
+  backgroundImageUrl?: string | null;
+  className?: string;
+  /** 将来の統合フェーズで 3D ビューポートの透過合成スナップショットを受け取るフック */
+  onCaptureCompositeFrame?: (dataUrl: string) => void;
+  /** Rust Tauri IPC ブリッジ（未指定時は自動判定） */
+  ipcBridge?: Audio3dIpcBridge;
+  defaultMeshInspectPath?: string;
+  defaultPngOutputPath?: string;
+  defaultVideoOutputPath?: string;
+}
+
+type InspectorTabId = "object" | "camera" | "lighting";
+
+function formatTimecode(ms: number): string {
+  const safe = Math.max(0, Math.round(ms));
+  const totalSec = Math.floor(safe / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  const centis = Math.floor((safe % 1000) / 10);
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${String(centis).padStart(2, "0")}`;
+}
+
+interface CompactAxisRowProps {
+  label: string;
+  x: number;
+  y: number;
+  z: number;
+  min: number;
+  max: number;
+  step: number;
+  disabled?: boolean;
+  onChange: (axis: "x" | "y" | "z", next: number) => void;
+}
+
+function CompactAxisRow({
+  label,
+  x,
+  y,
+  z,
+  min,
+  max,
+  step,
+  disabled = false,
+  onChange,
+}: CompactAxisRowProps) {
+  const axes: ReadonlyArray<{ key: "x" | "y" | "z"; value: number; badgeColor: string }> = [
+    { key: "x", value: x, badgeColor: "#e05a5a" },
+    { key: "y", value: y, badgeColor: "#3fb97a" },
+    { key: "z", value: z, badgeColor: "#4b8df8" },
+  ];
+
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="text-[10px] font-medium text-[var(--text-secondary)]">{label}</span>
+      <div className="grid grid-cols-3 gap-1">
+        {axes.map((item) => (
+          <label
+            key={item.key}
+            className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 py-0.5"
+          >
+            <span className="text-[9px] font-bold uppercase" style={{ color: item.badgeColor }}>
+              {item.key}
+            </span>
+            <input
+              type="number"
+              disabled={disabled}
+              min={min}
+              max={max}
+              step={step}
+              value={Number(item.value.toFixed(2))}
+              onChange={(e) => {
+                const parsed = Number.parseFloat(e.target.value);
+                if (Number.isFinite(parsed)) {
+                  onChange(item.key, parsed);
+                }
+              }}
+              aria-label={`${label} ${item.key.toUpperCase()}`}
+              className="w-full min-w-0 bg-transparent text-right font-mono text-[10px] tabular-nums text-[var(--text-primary)] outline-none"
+            />
+          </label>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+interface CompactRangeFieldProps {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  unit?: string;
+  precision?: number;
+  disabled?: boolean;
+  onChange: (next: number) => void;
+}
+
+function CompactRangeField({
+  label,
+  value,
+  min,
+  max,
+  step,
+  unit = "",
+  precision = 2,
+  disabled = false,
+  onChange,
+}: CompactRangeFieldProps) {
+  return (
+    <label className="flex flex-col gap-0.5">
+      <div className="flex items-center justify-between text-[10px]">
+        <span className="text-[var(--text-secondary)]">{label}</span>
+        <span className="font-mono tabular-nums text-[var(--text-primary)]">
+          {value.toFixed(precision)}
+          {unit}
+        </span>
+      </div>
+      <input
+        type="range"
+        disabled={disabled}
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => {
+          const parsed = Number.parseFloat(e.target.value);
+          if (Number.isFinite(parsed)) {
+            onChange(parsed);
+          }
+        }}
+        className="st-range w-full"
+      />
+    </label>
+  );
+}
+
+function renderObjectKindIcon(obj: Scene3DObject) {
+  if (obj.kind === "text3d") return <Type className="h-3.5 w-3.5 text-[#e6b450]" />;
+  if (obj.kind === "imported_obj" || obj.kind === "imported_glb") {
+    return <Layers className="h-3.5 w-3.5 text-[#6ec99b]" />;
+  }
+  if (obj.primitiveKind === "sphere") return <Circle className="h-3.5 w-3.5 text-[#6da4f8]" />;
+  if (obj.primitiveKind === "plane") return <Square className="h-3.5 w-3.5 text-[#8a94a8]" />;
+  if (obj.primitiveKind === "cylinder") return <Cylinder className="h-3.5 w-3.5 text-[#8c7df0]" />;
+  return <Box className="h-3.5 w-3.5 text-[#4b8df8]" />;
+}
+
+/**
+ * DaVinci Fusion 級 3D 空間編集スタジオパネル（独立フロントエンド Feature）。
+ * オービット/パン/ズーム可能なリアルタイム 3D ビューポート、.obj/.glb 読込、3D 立体文字、
+ * シーンツリー、マテリアル/照明/カメラ インスペクタ、キーフレーム再生バーを提供する。
+ */
+export function Scene3DStudioPanel({
+  backgroundImageUrl = null,
+  className = "",
+  onCaptureCompositeFrame,
+  ipcBridge,
+  defaultMeshInspectPath = "",
+  defaultPngOutputPath = "",
+  defaultVideoOutputPath = "",
+}: Scene3DStudioPanelProps) {
+  const scene = useScene3DState();
+  const [inspectorTab, setInspectorTab] = useState<InspectorTabId>("object");
+  const [ipcMeshPath, setIpcMeshPath] = useState<string>(defaultMeshInspectPath);
+  const [ipcPngOutputPath, setIpcPngOutputPath] = useState<string>(defaultPngOutputPath);
+  const [ipcVideoOutputPath, setIpcVideoOutputPath] = useState<string>(defaultVideoOutputPath);
+  const [ipcResolutionId, setIpcResolutionId] = useState<Scene3DExportResolutionId>("1280x720");
+  const [ipcVideoFps, setIpcVideoFps] = useState<number>(30);
+  const [ipcBusyAction, setIpcBusyAction] = useState<"inspect" | "png" | "mp4" | null>(null);
+  const [ipcResultSummary, setIpcResultSummary] = useState<string | null>(null);
+  const [ipcError, setIpcError] = useState<string | null>(null);
+  const [renderStats, setRenderStats] = useState<Scene3DRenderStats>({
+    totalTriangles: 0,
+    drawnTriangles: 0,
+    culledTriangles: 0,
+    visibleObjects: 0,
+    averageLuminance: 0,
+  });
+
+  const resolvedIpcBridge = useMemo(() => ipcBridge ?? getDefaultAudio3dIpcBridge(), [ipcBridge]);
+  const activeExportResolution = useMemo(
+    () =>
+      SCENE3D_EXPORT_RESOLUTIONS.find((item) => item.id === ipcResolutionId) ??
+      SCENE3D_EXPORT_RESOLUTIONS[0],
+    [ipcResolutionId],
+  );
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const viewportBoxRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [bgImage, setBgImage] = useState<HTMLImageElement | null>(null);
+  const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>({
+    width: 720,
+    height: 440,
+  });
+
+  const dragModeRef = useRef<{
+    mode: "orbit" | "pan";
+    lastX: number;
+    lastY: number;
+  } | null>(null);
+
+  const effectiveBgUrl = scene.backgroundImageUrl ?? backgroundImageUrl;
+  const evaluatedFrame = useMemo(() => evaluateScene3DAtTime(scene), [scene]);
+
+  const selectedObject = useMemo(
+    () => scene.objects.find((obj) => obj.id === scene.selectedObjectId) ?? null,
+    [scene.objects, scene.selectedObjectId],
+  );
+
+  // 背景合成プレビュー用の画像ロード
+  useEffect(() => {
+    if (!effectiveBgUrl || typeof Image === "undefined") {
+      setBgImage(null);
+      return;
+    }
+    let cancelled = false;
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      if (!cancelled) {
+        setBgImage(img);
+      }
+    };
+    img.onerror = () => {
+      if (!cancelled) {
+        setBgImage(null);
+      }
+    };
+    img.src = effectiveBgUrl;
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveBgUrl]);
+
+  // ビューポートのサイズ追従
+  useEffect(() => {
+    const el = viewportBoxRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect) return;
+      const w = Math.max(320, Math.round(rect.width));
+      const h = Math.max(240, Math.round(rect.height));
+      setViewportSize((prev) =>
+        prev.width === w && prev.height === h ? prev : { width: w, height: h },
+      );
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // キーフレーム再生ループ
+  useEffect(() => {
+    if (!scene.isPlaying || typeof requestAnimationFrame === "undefined") return;
+    let rafId = 0;
+    let prevTs = performance.now();
+
+    const tick = (now: number) => {
+      const delta = Math.max(0, Math.min(100, now - prevTs));
+      prevTs = now;
+      const latestState = getScene3DState();
+      if (!latestState.isPlaying) {
+        return;
+      }
+      const nextTime = latestState.currentTimeMs + delta;
+      if (nextTime >= latestState.timelineDurationMs) {
+        if (latestState.loopPlayback) {
+          scene3dActions.setCurrentTimeMs(0);
+        } else {
+          scene3dActions.setCurrentTimeMs(latestState.timelineDurationMs);
+          scene3dActions.setPlaying(false);
+          return;
+        }
+      } else {
+        scene3dActions.setCurrentTimeMs(nextTime);
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [scene.isPlaying]);
+
+  // 3D Canvas 2D リアルタイム描画
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const dpr = typeof window !== "undefined" ? Math.min(2, window.devicePixelRatio || 1) : 1;
+    const targetW = Math.round(viewportSize.width * dpr);
+    const targetH = Math.round(viewportSize.height * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    const plan = renderScene3DToCanvas(ctx, {
+      width: viewportSize.width,
+      height: viewportSize.height,
+      camera: evaluatedFrame.camera,
+      lighting: evaluatedFrame.lighting,
+      objects: evaluatedFrame.renderObjects,
+      showGrid: scene.showGrid,
+      showGizmo: scene.showGizmo,
+      showWireframeOverlay: scene.showWireframe,
+      background: {
+        mode: scene.backgroundMode,
+        imageSource: bgImage,
+      },
+    });
+    ctx.restore();
+    setRenderStats(plan.stats);
+  }, [
+    evaluatedFrame,
+    viewportSize,
+    scene.showGrid,
+    scene.showGizmo,
+    scene.showWireframe,
+    scene.backgroundMode,
+    bgImage,
+  ]);
+
+  const handleViewportPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const isPan = e.shiftKey || e.button === 1 || e.button === 2;
+    dragModeRef.current = {
+      mode: isPan ? "pan" : "orbit",
+      lastX: e.clientX,
+      lastY: e.clientY,
+    };
+  };
+
+  const handleViewportPointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    const active = dragModeRef.current;
+    if (!active) return;
+    const dx = e.clientX - active.lastX;
+    const dy = e.clientY - active.lastY;
+    active.lastX = e.clientX;
+    active.lastY = e.clientY;
+
+    if (active.mode === "orbit") {
+      scene3dActions.orbitCamera(-dx * 0.45, dy * 0.35);
+    } else {
+      scene3dActions.panCamera(-dx, dy);
+    }
+  };
+
+  const handleViewportPointerUp = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    dragModeRef.current = null;
+  };
+
+  const handleViewportWheel = (e: ReactWheelEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    const factor = e.deltaY > 0 ? 0.1 : -0.1;
+    scene3dActions.zoomCamera(factor);
+  };
+
+  const handleImportFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const lower = file.name.toLowerCase();
+    try {
+      if (lower.endsWith(".glb")) {
+        const buffer = await file.arrayBuffer();
+        scene3dActions.importGlbBytes(buffer, file.name);
+      } else {
+        const text = await file.text();
+        scene3dActions.importObjText(text, file.name);
+      }
+    } catch {
+      // エラー表示は scene3dStore.lastError 経由でバナーへ反映される
+    }
+  };
+
+  const handleFitCamera = () => {
+    const latest = evaluateScene3DAtTime(getScene3DState());
+    const aspect = viewportSize.width / Math.max(1, viewportSize.height);
+    const fitted = computeFitCameraForObjects(latest.renderObjects, latest.camera, aspect);
+    scene3dActions.updateCamera({
+      target: fitted.target,
+      distance: fitted.distance,
+    });
+  };
+
+  const handleInsertJapanesePresetText = (presetText = "仕立て屋") => {
+    scene3dActions.addText3D(presetText);
+    handleFitCamera();
+  };
+
+  const handleCaptureComposite = () => {
+    const canvas = canvasRef.current;
+    if (!canvas || !onCaptureCompositeFrame) return;
+    try {
+      onCaptureCompositeFrame(canvas.toDataURL("image/png"));
+    } catch {
+      // セキュリティ制限環境では無視
+    }
+  };
+
+  const handleInspectMeshRust = async () => {
+    if (ipcBusyAction !== null) return;
+    setIpcError(null);
+    let targetPath = ipcMeshPath.trim();
+
+    try {
+      if (!targetPath && resolvedIpcBridge.pickOpenFilePath) {
+        const picked = await resolvedIpcBridge.pickOpenFilePath({
+          title: "Rust 3D エンジンで検査する .obj / .glb ファイルを選択",
+          filters: [{ name: "3D Model", extensions: ["obj", "glb"] }],
+        });
+        if (!picked) return;
+        targetPath = picked;
+        setIpcMeshPath(picked);
+      } else if (!targetPath && resolvedIpcBridge.mode === "browser") {
+        targetPath = "model.obj";
+      }
+
+      setIpcBusyAction("inspect");
+      const info = await runScene3DMeshInspectWorkflow({
+        bridge: resolvedIpcBridge,
+        path: targetPath,
+      });
+      const sizeSummary = info.boundingBox
+        ? ` · 境界 ${(info.boundingBox.size.x ?? 0).toFixed(2)}×${(info.boundingBox.size.y ?? 0).toFixed(2)}×${(info.boundingBox.size.z ?? 0).toFixed(2)}`
+        : "";
+      setIpcResultSummary(
+        `メッシュ検査完了: ${info.name}（頂点 ${info.vertexCount} / 三角形 ${info.triangleCount}${sizeSummary}）`,
+      );
+    } catch (error) {
+      setIpcError(formatAudio3dIpcError(error));
+    } finally {
+      setIpcBusyAction(null);
+    }
+  };
+
+  const handleExportPngRust = async () => {
+    if (ipcBusyAction !== null) return;
+    setIpcError(null);
+    let outputPath = ipcPngOutputPath.trim();
+
+    try {
+      if (!outputPath && resolvedIpcBridge.pickSaveFilePath) {
+        const picked = await resolvedIpcBridge.pickSaveFilePath({
+          title: "3D 透過 PNG の書き出し先を選択",
+          defaultName: "scene3d_frame.png",
+          filters: [{ name: "PNG Image", extensions: ["png"] }],
+        });
+        if (!picked) return;
+        outputPath = picked;
+        setIpcPngOutputPath(picked);
+      } else if (!outputPath && resolvedIpcBridge.mode === "browser") {
+        outputPath = "scene3d_frame.png";
+      }
+
+      setIpcBusyAction("png");
+      const result = await runScene3DFramePngExportWorkflow({
+        bridge: resolvedIpcBridge,
+        scene: getScene3DState(),
+        outputPath,
+        timeSecs: scene.currentTimeMs / 1000,
+        width: activeExportResolution.width,
+        height: activeExportResolution.height,
+        supersample: 1,
+      });
+      setIpcResultSummary(
+        `透過 PNG 書き出し完了: ${result.outputPath}（${result.width}×${result.height} / 不透明ピクセル ${result.opaquePixels.toLocaleString()}）`,
+      );
+    } catch (error) {
+      setIpcError(formatAudio3dIpcError(error));
+    } finally {
+      setIpcBusyAction(null);
+    }
+  };
+
+  const handleExportMp4Rust = async () => {
+    if (ipcBusyAction !== null) return;
+    setIpcError(null);
+    let outputPath = ipcVideoOutputPath.trim();
+
+    try {
+      if (!outputPath && resolvedIpcBridge.pickSaveFilePath) {
+        const picked = await resolvedIpcBridge.pickSaveFilePath({
+          title: "3D アニメーション動画 MP4 の書き出し先を選択",
+          defaultName: "scene3d_animation.mp4",
+          filters: [
+            { name: "MP4 Video", extensions: ["mp4"] },
+            { name: "WebM Alpha", extensions: ["webm"] },
+          ],
+        });
+        if (!picked) return;
+        outputPath = picked;
+        setIpcVideoOutputPath(picked);
+      } else if (!outputPath && resolvedIpcBridge.mode === "browser") {
+        outputPath = "scene3d_animation.mp4";
+      }
+
+      setIpcBusyAction("mp4");
+      const format = outputPath.toLowerCase().endsWith(".webm") ? "webm_vp9_alpha" : "mp4_h264";
+      const result = await runScene3DAnimationVideoExportWorkflow({
+        bridge: resolvedIpcBridge,
+        scene: getScene3DState(),
+        outputPath,
+        startSecs: 0,
+        durationSecs: scene.timelineDurationMs / 1000,
+        fps: ipcVideoFps,
+        format,
+        width: activeExportResolution.width,
+        height: activeExportResolution.height,
+        supersample: 1,
+      });
+      const durLabel = result.durationSecs !== null ? `${result.durationSecs.toFixed(1)}s` : "";
+      setIpcResultSummary(
+        `3D 動画書き出し完了: ${result.outputPath}（${result.width}×${result.height} · ${result.frameCount} フレーム @ ${result.fps}fps ${durLabel}）`,
+      );
+    } catch (error) {
+      setIpcError(formatAudio3dIpcError(error));
+    } finally {
+      setIpcBusyAction(null);
+    }
+  };
+
+  const cameraPresets: ReadonlyArray<{ id: Scene3DCameraPreset; label: string }> = [
+    { id: "perspective", label: "斜め" },
+    { id: "front", label: "正面" },
+    { id: "top", label: "上面" },
+    { id: "side", label: "側面" },
+    { id: "hero", label: "煽り" },
+  ];
+
+  const backgroundModes: ReadonlyArray<{ id: Scene3DBackgroundMode; label: string }> = [
+    { id: "studio", label: "スタジオ" },
+    { id: "checker", label: "透過確認" },
+    { id: "transparent", label: "完全透過" },
+    { id: "image", label: "背景合成" },
+  ];
+
+  return (
+    <section
+      data-scene3d-studio-panel="true"
+      aria-label="3D 空間合成スタジオ"
+      className={`flex h-full min-h-[540px] w-full flex-col overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-primary)] ${className}`}
+    >
+      {/* 上部ツールバー：プリミティブ追加・3D文字・OBJ/GLB読込・視点プリセット・表示トグル */}
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="mr-1 flex items-center gap-1.5 border-r border-[var(--border-subtle)] pr-2.5">
+            <Box className="h-4 w-4 text-[var(--accent-focus)]" />
+            <span className="text-[11px] font-semibold tracking-[0.02em]">3D 空間スタジオ</span>
+            <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-0.5 text-[9px] text-[var(--text-secondary)]">
+              Fusion 3D
+            </span>
+          </div>
+
+          <button
+            type="button"
+            data-scene3d-add="cube"
+            onClick={() => scene3dActions.addPrimitive("cube")}
+            className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
+          >
+            <Box className="h-3 w-3 text-[#4b8df8]" />
+            <span>立方体</span>
+          </button>
+          <button
+            type="button"
+            data-scene3d-add="sphere"
+            onClick={() => scene3dActions.addPrimitive("sphere")}
+            className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
+          >
+            <Circle className="h-3 w-3 text-[#6da4f8]" />
+            <span>球体</span>
+          </button>
+          <button
+            type="button"
+            data-scene3d-add="plane"
+            onClick={() => scene3dActions.addPrimitive("plane")}
+            className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
+          >
+            <Square className="h-3 w-3 text-[#9aa0ad]" />
+            <span>平面</span>
+          </button>
+          <button
+            type="button"
+            data-scene3d-add="cylinder"
+            onClick={() => scene3dActions.addPrimitive("cylinder")}
+            className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] hover:bg-[var(--bg-hover)]"
+          >
+            <Cylinder className="h-3 w-3 text-[#8c7df0]" />
+            <span>円柱</span>
+          </button>
+          <button
+            type="button"
+            data-scene3d-add="text3d"
+            onClick={() => scene3dActions.addText3D("3D TITLE")}
+            className="flex items-center gap-1 rounded-[2px] border border-[#5b4d2b] bg-[#2f291c] px-2 py-1 text-[11px] text-[#f3cf78] hover:bg-[#3c3423]"
+          >
+            <Type className="h-3 w-3" />
+            <span>3D 立体文字</span>
+          </button>
+          <button
+            type="button"
+            data-scene3d-add="text3d-jp"
+            onClick={() => handleInsertJapanesePresetText("仕立て屋")}
+            title="日本語の立体文字プリセット「仕立て屋」をワンクリックで追加"
+            className="flex items-center gap-1 rounded-[2px] border border-[#6a4e26] bg-[#362816] px-2 py-1 text-[11px] text-[#f7d98c] hover:bg-[#46341d]"
+          >
+            <Type className="h-3 w-3" />
+            <span>日本語: 仕立て屋</span>
+          </button>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".obj,.glb"
+            data-scene3d-file-input="true"
+            onChange={(e) => void handleImportFile(e)}
+            className="hidden"
+          />
+          <button
+            type="button"
+            data-scene3d-import-trigger="true"
+            onClick={() => fileInputRef.current?.click()}
+            className="flex items-center gap-1 rounded-[2px] border border-[#2f5746] bg-[#1d3129] px-2 py-1 text-[11px] text-[#7ed9ac] hover:bg-[#253f34]"
+          >
+            <Upload className="h-3 w-3" />
+            <span>.obj / .glb 読込</span>
+          </button>
+        </div>
+
+        {/* 右側：視点プリセット＋表示切り替え */}
+        <div className="flex flex-wrap items-center gap-1">
+          <div className="flex items-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5">
+            {cameraPresets.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => scene3dActions.applyCameraPreset(preset.id)}
+                className="rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                {preset.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              data-scene3d-fit-camera="true"
+              onClick={handleFitCamera}
+              title="全オブジェクトを画面内へ収める (Fit Camera)"
+              aria-label="全体収め (Fit Camera)"
+              className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <Maximize2 className="h-3 w-3" />
+              <span>全体収め</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => scene3dActions.resetCamera()}
+              title="カメラ視点リセット"
+              aria-label="カメラ視点リセット"
+              className="rounded-[2px] px-1 py-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <RotateCcw className="h-3 w-3" />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => scene3dActions.setViewportFlags({ showGrid: !scene.showGrid })}
+            title="3D グリッド床の表示切替"
+            className={`flex items-center gap-1 rounded-[2px] border px-1.5 py-1 text-[10px] ${
+              scene.showGrid
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+            }`}
+          >
+            <Grid3x3 className="h-3 w-3" />
+            <span>床</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => scene3dActions.setViewportFlags({ showGizmo: !scene.showGizmo })}
+            title="XYZ ギズモ表示切替"
+            className={`flex items-center gap-1 rounded-[2px] border px-1.5 py-1 text-[10px] ${
+              scene.showGizmo
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+            }`}
+          >
+            <Compass className="h-3 w-3" />
+            <span>軸</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => scene3dActions.setViewportFlags({ showWireframe: !scene.showWireframe })}
+            title="ワイヤーフレーム切替"
+            className={`rounded-[2px] border px-1.5 py-1 text-[10px] ${
+              scene.showWireframe
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+            }`}
+          >
+            Wire
+          </button>
+
+          <select
+            aria-label="背景合成モード"
+            value={scene.backgroundMode}
+            onChange={(e) =>
+              scene3dActions.setBackgroundMode(e.target.value as Scene3DBackgroundMode)
+            }
+            className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] text-[var(--text-primary)] outline-none"
+          >
+            {backgroundModes.map((mode) => (
+              <option key={mode.id} value={mode.id}>
+                背景: {mode.label}
+              </option>
+            ))}
+          </select>
+
+          {onCaptureCompositeFrame && (
+            <button
+              type="button"
+              onClick={handleCaptureComposite}
+              className="flex items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-1 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <ImageIcon className="h-3 w-3" />
+              <span>合成出力</span>
+            </button>
+          )}
+        </div>
+      </header>
+
+      {/* Rust 3D エンジン実接続バー：.obj/.glb メッシュ検査・透過 PNG・MP4 動画書き出し */}
+      <div
+        data-scene3d-ipc-bar="true"
+        data-testid="scene3d-rust-ipc-bar"
+        data-ipc-mode={resolvedIpcBridge.mode}
+        data-ipc-busy={ipcBusyAction ?? "idle"}
+        className="flex flex-col gap-1 border-b border-[var(--border-subtle)] bg-[#14161b] px-2.5 py-1.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="flex items-center gap-1 text-[10px] font-semibold text-[var(--text-secondary)]">
+              <Download className="h-3 w-3 text-[var(--accent-focus)]" />
+              <span>Rust 3D 実出力・検査</span>
+            </span>
+            <select
+              aria-label="Rust 3D 書き出し解像度"
+              data-testid="scene3d-ipc-resolution"
+              value={ipcResolutionId}
+              disabled={ipcBusyAction !== null}
+              onChange={(e) => setIpcResolutionId(e.target.value as Scene3DExportResolutionId)}
+              className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none disabled:opacity-50"
+            >
+              {SCENE3D_EXPORT_RESOLUTIONS.map((res) => (
+                <option key={res.id} value={res.id}>
+                  {res.label}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="3D 動画書き出し FPS"
+              data-testid="scene3d-ipc-fps"
+              value={ipcVideoFps}
+              disabled={ipcBusyAction !== null}
+              onChange={(e) => setIpcVideoFps(Number(e.target.value))}
+              className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none disabled:opacity-50"
+            >
+              <option value={24}>24 fps</option>
+              <option value={30}>30 fps</option>
+              <option value={60}>60 fps</option>
+            </select>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center gap-1">
+              <input
+                type="text"
+                data-testid="scene3d-ipc-mesh-path"
+                aria-label="検査対象 .obj/.glb パス"
+                placeholder="検査パス (.obj/.glb)"
+                value={ipcMeshPath}
+                disabled={ipcBusyAction !== null}
+                onChange={(e) => setIpcMeshPath(e.target.value)}
+                className="h-[22px] w-[132px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-50"
+              />
+              {resolvedIpcBridge.pickOpenFilePath && (
+                <button
+                  type="button"
+                  data-testid="scene3d-ipc-pick-mesh"
+                  aria-label="検査対象 3D モデルを参照"
+                  disabled={ipcBusyAction !== null}
+                  onClick={async () => {
+                    const picked = await resolvedIpcBridge.pickOpenFilePath?.({
+                      title: "検査する .obj / .glb モデルを選択",
+                      filters: [{ name: "3D Model", extensions: ["obj", "glb"] }],
+                    });
+                    if (picked) {
+                      setIpcMeshPath(picked);
+                      setIpcError(null);
+                    }
+                  }}
+                  className="flex h-[22px] items-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                >
+                  <FolderOpen className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              data-testid="scene3d-ipc-inspect-btn"
+              disabled={ipcBusyAction !== null}
+              onClick={() => void handleInspectMeshRust()}
+              className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[#2f5746] bg-[#1d3129] px-2 text-[10px] font-medium text-[#7ed9ac] hover:bg-[#253f34] disabled:opacity-45"
+            >
+              {ipcBusyAction === "inspect" ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <ScanSearch className="h-3 w-3" />
+              )}
+              <span>
+                {ipcBusyAction === "inspect" ? "検査中..." : ".obj/.glb メッシュ検査 (Rust)"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="scene3d-ipc-png-btn"
+              disabled={ipcBusyAction !== null}
+              onClick={() => void handleExportPngRust()}
+              className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[#2f4d78] bg-[#1c2b42] px-2 text-[10px] font-medium text-[#8cc0ff] hover:bg-[#243857] disabled:opacity-45"
+            >
+              {ipcBusyAction === "png" ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <ImageIcon className="h-3 w-3" />
+              )}
+              <span>
+                {ipcBusyAction === "png" ? "PNG 書き出し中..." : "透過 PNG 書き出し (Rust)"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="scene3d-ipc-mp4-btn"
+              disabled={ipcBusyAction !== null}
+              onClick={() => void handleExportMp4Rust()}
+              className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[#6e5628] bg-[#362c19] px-2 text-[10px] font-medium text-[#f2c96c] hover:bg-[#473a22] disabled:opacity-45"
+            >
+              {ipcBusyAction === "mp4" ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Film className="h-3 w-3" />
+              )}
+              <span>
+                {ipcBusyAction === "mp4" ? "MP4 書き出し中..." : "3D 動画 MP4 書き出し (Rust)"}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {ipcResultSummary && (
+          <div
+            data-testid="scene3d-ipc-result"
+            className="flex items-center justify-between gap-2 rounded-[2px] border border-[#2a4a3b] bg-[#14231c] px-2 py-0.5 text-[10px] text-[#9be5be]"
+          >
+            <span className="flex items-center gap-1.5">
+              <CheckCircle2 className="h-3 w-3 shrink-0 text-[#3fb97a]" />
+              <span>{ipcResultSummary}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setIpcResultSummary(null)}
+              className="rounded-[2px] border border-[#34614c] px-1.5 py-0.5 text-[9px] hover:bg-[#1e352a]"
+            >
+              閉じる
+            </button>
+          </div>
+        )}
+
+        {ipcError && (
+          <div
+            role="alert"
+            data-testid="scene3d-ipc-error"
+            className="flex items-center justify-between gap-2 rounded-[2px] border border-[#693232] bg-[#361c1c] px-2 py-0.5 text-[10px] text-[#f5b4b4]"
+          >
+            <span className="flex items-center gap-1.5">
+              <AlertCircle className="h-3 w-3 shrink-0" />
+              <span>{ipcError}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setIpcError(null)}
+              className="rounded-[2px] border border-[#7c3d3d] px-1.5 py-0.5 text-[9px] hover:bg-[#4a2525]"
+            >
+              閉じる
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* エラー通知バー */}
+      {scene.lastError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between border-b border-[#693232] bg-[#361c1c] px-3 py-1 text-[11px] text-[#f5b4b4]"
+        >
+          <span>{scene.lastError}</span>
+          <button
+            type="button"
+            onClick={() => scene3dActions.clearError()}
+            className="rounded-[2px] border border-[#7c3d3d] px-1.5 py-0.5 text-[10px] hover:bg-[#4a2525]"
+          >
+            閉じる
+          </button>
+        </div>
+      )}
+
+      {/* メイン 3 ペイン：左シーンツリー / 中央 3D ビューポート / 右インスペクタ */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[220px_minmax(0,1fr)_272px]">
+        {/* 左ペイン：シーンツリー */}
+        <aside
+          data-scene3d-tree="true"
+          className="flex min-h-0 flex-col border-b border-[var(--border-default)] bg-[var(--bg-panel)] lg:border-r lg:border-b-0"
+        >
+          <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-2.5 py-1.5">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
+              シーンツリー ({scene.objects.length})
+            </span>
+          </div>
+
+          <div className="flex-1 space-y-0.5 overflow-y-auto p-1.5">
+            {scene.objects.map((obj) => {
+              const isSelected = obj.id === scene.selectedObjectId;
+              return (
+                <div
+                  key={obj.id}
+                  data-scene3d-object-row={obj.id}
+                  className={`flex items-center gap-1 rounded-[2px] border px-1.5 py-1 ${
+                    isSelected
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
+                      : "border-transparent bg-[var(--bg-surface)]/55 hover:bg-[var(--bg-hover)]"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      scene3dActions.selectObject(obj.id);
+                      setInspectorTab("object");
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                  >
+                    {renderObjectKindIcon(obj)}
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[11px] font-medium text-[var(--text-primary)]">
+                        {obj.name}
+                      </div>
+                      <div className="flex items-center gap-1.5 text-[9px] text-[var(--text-muted)]">
+                        <span className="tabular-nums">{obj.mesh.triangles.length} tri</span>
+                        {obj.keyframes.length > 0 && (
+                          <span className="text-[#e6b450]">{obj.keyframes.length} KF</span>
+                        )}
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => scene3dActions.toggleObjectVisibility(obj.id)}
+                    aria-label={`${obj.name} の表示切替`}
+                    className="rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)]"
+                  >
+                    {obj.visible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => scene3dActions.toggleObjectLocked(obj.id)}
+                    aria-label={`${obj.name} のロック切替`}
+                    className="rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)]"
+                  >
+                    {obj.locked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => scene3dActions.duplicateObject(obj.id)}
+                    aria-label={`${obj.name} を複製`}
+                    className="rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)]"
+                  >
+                    <Copy className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={obj.locked}
+                    onClick={() => scene3dActions.removeObject(obj.id)}
+                    aria-label={`${obj.name} を削除`}
+                    className="rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:bg-[#492525] hover:text-[#f29595] disabled:opacity-30"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* カメラ・照明クイック選択 */}
+          <div className="border-t border-[var(--border-subtle)] p-1.5 text-[10px]">
+            <button
+              type="button"
+              onClick={() => setInspectorTab("camera")}
+              className={`mb-1 flex w-full items-center justify-between rounded-[2px] px-2 py-1 ${
+                inspectorTab === "camera"
+                  ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                  : "bg-[var(--bg-surface)]/50 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <span className="flex items-center gap-1.5">
+                <Camera className="h-3 w-3 text-[#4b8df8]" />
+                <span>メインカメラ</span>
+              </span>
+              <span className="font-mono text-[9px] tabular-nums">
+                FOV {evaluatedFrame.camera.fovDeg.toFixed(0)}°
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setInspectorTab("lighting")}
+              className={`flex w-full items-center justify-between rounded-[2px] px-2 py-1 ${
+                inspectorTab === "lighting"
+                  ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                  : "bg-[var(--bg-surface)]/50 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <span className="flex items-center gap-1.5">
+                <Sun className="h-3 w-3 text-[#e8b85a]" />
+                <span>3点照明リグ</span>
+              </span>
+              <span className="font-mono text-[9px] tabular-nums">
+                {scene.lighting.directional.intensity.toFixed(2)}
+              </span>
+            </button>
+          </div>
+        </aside>
+
+        {/* 中央ペイン：リアルタイム 3D ビューポート */}
+        <div
+          ref={viewportBoxRef}
+          data-scene3d-viewport="true"
+          className="relative min-h-[280px] flex-1 overflow-hidden bg-[var(--bg-canvas)]"
+        >
+          <canvas
+            ref={canvasRef}
+            width={viewportSize.width}
+            height={viewportSize.height}
+            data-scene3d-canvas="true"
+            onPointerDown={handleViewportPointerDown}
+            onPointerMove={handleViewportPointerMove}
+            onPointerUp={handleViewportPointerUp}
+            onWheel={handleViewportWheel}
+            onDoubleClick={() => scene3dActions.resetCamera()}
+            onContextMenu={(e) => e.preventDefault()}
+            className="block h-full w-full cursor-grab touch-none active:cursor-grabbing"
+          />
+
+          {/* ビューポート左上 HUD */}
+          <div className="pointer-events-none absolute top-2 left-2 flex flex-col gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[#141518]/80 px-2 py-1 text-[10px] text-[var(--text-secondary)]">
+            <div className="flex items-center gap-2 font-mono tabular-nums">
+              <span>
+                Yaw {evaluatedFrame.camera.yawDeg.toFixed(1)}° / Pitch{" "}
+                {evaluatedFrame.camera.pitchDeg.toFixed(1)}°
+              </span>
+              <span>Dist {evaluatedFrame.camera.distance.toFixed(2)}</span>
+              <span>FOV {evaluatedFrame.camera.fovDeg.toFixed(0)}°</span>
+            </div>
+            <div className="text-[9px] text-[var(--text-muted)]">
+              描画ポリゴン: {renderStats.drawnTriangles} / {renderStats.totalTriangles} |
+              左ドラッグ: オービット / Shift+ドラッグ: パン / ホイール: ズーム
+            </div>
+          </div>
+
+          {/* ステータス通知 */}
+          <div className="pointer-events-none absolute bottom-2 left-2 rounded-[2px] border border-[var(--border-subtle)] bg-[#141518]/80 px-2 py-0.5 text-[10px] text-[var(--text-secondary)]">
+            {scene.statusMessage}
+          </div>
+        </div>
+
+        {/* 右ペイン：インスペクタ（オブジェクト / カメラ / 照明） */}
+        <aside
+          data-scene3d-inspector="true"
+          className="flex min-h-0 flex-col border-t border-[var(--border-default)] bg-[var(--bg-panel)] lg:border-t-0 lg:border-l"
+        >
+          <div className="grid grid-cols-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[10px]">
+            {(
+              [
+                { id: "object", label: "オブジェクト", icon: Box },
+                { id: "camera", label: "カメラ", icon: Camera },
+                { id: "lighting", label: "照明", icon: Lightbulb },
+              ] as const
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const active = inspectorTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setInspectorTab(tab.id)}
+                  className={`flex items-center justify-center gap-1 border-b-2 py-1.5 font-medium ${
+                    active
+                      ? "border-[var(--accent-focus)] bg-[var(--bg-panel)] text-[var(--text-primary)]"
+                      : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <Icon className="h-3 w-3" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex-1 space-y-3 overflow-y-auto p-2.5">
+            {inspectorTab === "object" && selectedObject && (
+              <>
+                <div className="flex items-center justify-between gap-1.5">
+                  <input
+                    type="text"
+                    aria-label="オブジェクト名"
+                    disabled={selectedObject.locked}
+                    value={selectedObject.name}
+                    onChange={(e) => scene3dActions.renameObject(selectedObject.id, e.target.value)}
+                    className="min-w-0 flex-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                  />
+                  <button
+                    type="button"
+                    disabled={selectedObject.locked}
+                    onClick={() => scene3dActions.resetObjectTransform(selectedObject.id)}
+                    title="変形を初期化"
+                    className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                {/* 3D 立体文字オプション */}
+                {selectedObject.kind === "text3d" && selectedObject.textOptions && (
+                  <div className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[10px] font-semibold text-[#f3cf78]">
+                        3D 立体文字設定
+                      </span>
+                      <button
+                        type="button"
+                        data-scene3d-inspector-fit-camera="true"
+                        onClick={handleFitCamera}
+                        className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+                      >
+                        <Maximize2 className="h-2.5 w-2.5" />
+                        <span>全体収め</span>
+                      </button>
+                    </div>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[10px] text-[var(--text-secondary)]">表示テキスト</span>
+                      <input
+                        type="text"
+                        disabled={selectedObject.locked}
+                        value={selectedObject.textOptions.text}
+                        onChange={(e) =>
+                          scene3dActions.updateText3D(selectedObject.id, { text: e.target.value })
+                        }
+                        className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                      />
+                    </label>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {JP_TEXT3D_PRESETS.map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          disabled={selectedObject.locked}
+                          data-scene3d-text-preset={preset}
+                          onClick={() => {
+                            scene3dActions.updateText3D(selectedObject.id, { text: preset });
+                            handleFitCamera();
+                          }}
+                          className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+                    <CompactRangeField
+                      label="押し出し厚み (Z Depth)"
+                      value={selectedObject.textOptions.depth}
+                      min={0.05}
+                      max={1.8}
+                      step={0.02}
+                      disabled={selectedObject.locked}
+                      onChange={(depth) =>
+                        scene3dActions.updateText3D(selectedObject.id, { depth })
+                      }
+                    />
+                    <CompactRangeField
+                      label="文字高さ"
+                      value={selectedObject.textOptions.height}
+                      min={0.35}
+                      max={2.4}
+                      step={0.05}
+                      disabled={selectedObject.locked}
+                      onChange={(height) =>
+                        scene3dActions.updateText3D(selectedObject.id, { height })
+                      }
+                    />
+                  </div>
+                )}
+
+                {/* 3D 空間トランスフォーム */}
+                <div className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-semibold text-[var(--text-primary)]">
+                      3D 空間変形
+                    </span>
+                    <button
+                      type="button"
+                      data-scene3d-stamp-object-kf="true"
+                      onClick={() => scene3dActions.recordObjectKeyframe(selectedObject.id)}
+                      className="flex items-center gap-1 rounded-[2px] border border-[#6e5628] bg-[#362c19] px-1.5 py-0.5 text-[10px] text-[#f2c96c] hover:bg-[#473a22]"
+                    >
+                      <Diamond className="h-2.5 w-2.5" />
+                      <span>KF 打刻</span>
+                    </button>
+                  </div>
+
+                  <CompactAxisRow
+                    label="位置 (Position)"
+                    x={selectedObject.transform.position.x}
+                    y={selectedObject.transform.position.y}
+                    z={selectedObject.transform.position.z}
+                    min={-25}
+                    max={25}
+                    step={0.1}
+                    disabled={selectedObject.locked}
+                    onChange={(axis, val) =>
+                      scene3dActions.updateObjectTransform(selectedObject.id, {
+                        position: { [axis]: val },
+                      })
+                    }
+                  />
+                  <CompactAxisRow
+                    label="回転 (Rotation °)"
+                    x={selectedObject.transform.rotationDeg.x}
+                    y={selectedObject.transform.rotationDeg.y}
+                    z={selectedObject.transform.rotationDeg.z}
+                    min={-360}
+                    max={360}
+                    step={1}
+                    disabled={selectedObject.locked}
+                    onChange={(axis, val) =>
+                      scene3dActions.updateObjectTransform(selectedObject.id, {
+                        rotationDeg: { [axis]: val },
+                      })
+                    }
+                  />
+                  <CompactAxisRow
+                    label="拡大縮小 (Scale)"
+                    x={selectedObject.transform.scale.x}
+                    y={selectedObject.transform.scale.y}
+                    z={selectedObject.transform.scale.z}
+                    min={0.05}
+                    max={10}
+                    step={0.05}
+                    disabled={selectedObject.locked}
+                    onChange={(axis, val) =>
+                      scene3dActions.updateObjectTransform(selectedObject.id, {
+                        scale: { [axis]: val },
+                      })
+                    }
+                  />
+                </div>
+
+                {/* マテリアル PBR / Blinn-Phong */}
+                <div className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2">
+                  <div className="text-[10px] font-semibold text-[var(--text-primary)]">
+                    マテリアル・質感
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] text-[var(--text-secondary)]">ベースカラー</span>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="color"
+                        aria-label="マテリアルカラー"
+                        disabled={selectedObject.locked}
+                        value={selectedObject.material.baseColorHex}
+                        onChange={(e) =>
+                          scene3dActions.updateObjectMaterial(selectedObject.id, {
+                            baseColorHex: e.target.value,
+                          })
+                        }
+                        className="h-5 w-7 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
+                      />
+                      <span className="font-mono text-[10px] text-[var(--text-secondary)]">
+                        {selectedObject.material.baseColorHex}
+                      </span>
+                    </div>
+                  </div>
+
+                  <CompactRangeField
+                    label="粗さ (Roughness)"
+                    value={selectedObject.material.roughness}
+                    min={0.04}
+                    max={1}
+                    step={0.02}
+                    disabled={selectedObject.locked}
+                    onChange={(roughness) =>
+                      scene3dActions.updateObjectMaterial(selectedObject.id, { roughness })
+                    }
+                  />
+                  <CompactRangeField
+                    label="金属度 (Metallic)"
+                    value={selectedObject.material.metallic}
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    disabled={selectedObject.locked}
+                    onChange={(metallic) =>
+                      scene3dActions.updateObjectMaterial(selectedObject.id, { metallic })
+                    }
+                  />
+                  <CompactRangeField
+                    label="不透明度 (Opacity)"
+                    value={selectedObject.material.opacity}
+                    min={0.05}
+                    max={1}
+                    step={0.02}
+                    disabled={selectedObject.locked}
+                    onChange={(opacity) =>
+                      scene3dActions.updateObjectMaterial(selectedObject.id, { opacity })
+                    }
+                  />
+                </div>
+              </>
+            )}
+
+            {inspectorTab === "object" && !selectedObject && (
+              <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50 p-3 text-center text-[11px] text-[var(--text-secondary)]">
+                シーンツリーから 3D オブジェクトを選択するか、上部ボタンから追加してください。
+              </div>
+            )}
+
+            {inspectorTab === "camera" && (
+              <div className="space-y-2.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-semibold text-[var(--text-primary)]">
+                    3D カメラ制御
+                  </span>
+                  <button
+                    type="button"
+                    data-scene3d-stamp-camera-kf="true"
+                    onClick={() => scene3dActions.recordCameraKeyframe()}
+                    className="flex items-center gap-1 rounded-[2px] border border-[#2f4d78] bg-[#1c2b42] px-1.5 py-0.5 text-[10px] text-[#7bb2ff] hover:bg-[#243857]"
+                  >
+                    <Diamond className="h-2.5 w-2.5" />
+                    <span>カメラ KF</span>
+                  </button>
+                </div>
+
+                <CompactRangeField
+                  label="視野角 (FOV)"
+                  value={scene.camera.fovDeg}
+                  min={15}
+                  max={110}
+                  step={1}
+                  unit="°"
+                  precision={0}
+                  onChange={(fovDeg) => scene3dActions.updateCamera({ fovDeg })}
+                />
+                <CompactRangeField
+                  label="カメラ距離 (Distance)"
+                  value={scene.camera.distance}
+                  min={1.0}
+                  max={25}
+                  step={0.1}
+                  onChange={(distance) => scene3dActions.updateCamera({ distance })}
+                />
+                <CompactRangeField
+                  label="水平角 (Yaw)"
+                  value={scene.camera.yawDeg}
+                  min={-180}
+                  max={180}
+                  step={1}
+                  unit="°"
+                  precision={1}
+                  onChange={(yawDeg) => scene3dActions.updateCamera({ yawDeg })}
+                />
+                <CompactRangeField
+                  label="仰角 (Pitch)"
+                  value={scene.camera.pitchDeg}
+                  min={-85}
+                  max={85}
+                  step={1}
+                  unit="°"
+                  precision={1}
+                  onChange={(pitchDeg) => scene3dActions.updateCamera({ pitchDeg })}
+                />
+                <CompactAxisRow
+                  label="注視点 (Target)"
+                  x={scene.camera.target.x}
+                  y={scene.camera.target.y}
+                  z={scene.camera.target.z}
+                  min={-20}
+                  max={20}
+                  step={0.1}
+                  onChange={(axis, val) => scene3dActions.updateCamera({ target: { [axis]: val } })}
+                />
+              </div>
+            )}
+
+            {inspectorTab === "lighting" && (
+              <div className="space-y-2.5">
+                <div className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-semibold text-[var(--text-primary)]">
+                      平行光 (Directional Key)
+                    </span>
+                    <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                      <input
+                        type="checkbox"
+                        checked={scene.lighting.directional.enabled}
+                        onChange={(e) =>
+                          scene3dActions.updateDirectionalLight({ enabled: e.target.checked })
+                        }
+                      />
+                      <span>有効</span>
+                    </label>
+                  </div>
+                  <CompactRangeField
+                    label="光量 (Intensity)"
+                    value={scene.lighting.directional.intensity}
+                    min={0}
+                    max={3.5}
+                    step={0.05}
+                    onChange={(intensity) => scene3dActions.updateDirectionalLight({ intensity })}
+                  />
+                  <CompactAxisRow
+                    label="入射方向ベクトル"
+                    x={scene.lighting.directional.direction.x}
+                    y={scene.lighting.directional.direction.y}
+                    z={scene.lighting.directional.direction.z}
+                    min={-5}
+                    max={5}
+                    step={0.1}
+                    onChange={(axis, val) =>
+                      scene3dActions.updateDirectionalLight({ direction: { [axis]: val } })
+                    }
+                  />
+                </div>
+
+                <div className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2">
+                  <div className="text-[10px] font-semibold text-[var(--text-primary)]">
+                    環境光 (Ambient)
+                  </div>
+                  <CompactRangeField
+                    label="環境光強度"
+                    value={scene.lighting.ambient.intensity}
+                    min={0}
+                    max={1.8}
+                    step={0.02}
+                    onChange={(intensity) => scene3dActions.updateAmbientLight({ intensity })}
+                  />
+                </div>
+
+                <div className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-semibold text-[var(--text-primary)]">
+                      ポイントライト (Rim / Accent)
+                    </span>
+                    <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                      <input
+                        type="checkbox"
+                        checked={scene.lighting.point.enabled}
+                        onChange={(e) =>
+                          scene3dActions.updatePointLight({ enabled: e.target.checked })
+                        }
+                      />
+                      <span>有効</span>
+                    </label>
+                  </div>
+                  <CompactRangeField
+                    label="ポイント光量"
+                    value={scene.lighting.point.intensity}
+                    min={0}
+                    max={4}
+                    step={0.05}
+                    onChange={(intensity) => scene3dActions.updatePointLight({ intensity })}
+                  />
+                  <CompactAxisRow
+                    label="光源位置"
+                    x={scene.lighting.point.position.x}
+                    y={scene.lighting.point.position.y}
+                    z={scene.lighting.point.position.z}
+                    min={-15}
+                    max={15}
+                    step={0.2}
+                    onChange={(axis, val) =>
+                      scene3dActions.updatePointLight({ position: { [axis]: val } })
+                    }
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        </aside>
+      </div>
+
+      {/* 下部キーフレーム＆タイムライン再生バー */}
+      <footer
+        data-scene3d-timeline="true"
+        className="flex flex-col gap-1.5 border-t border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-2"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                scene3dActions.setPlaying(false);
+                scene3dActions.setCurrentTimeMs(0);
+              }}
+              aria-label="先頭へ戻る"
+              className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <SkipBack className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              data-scene3d-play-toggle="true"
+              onClick={() => scene3dActions.togglePlaying()}
+              aria-label={scene.isPlaying ? "一時停止" : "再生"}
+              className="flex items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              {scene.isPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+              <span>{scene.isPlaying ? "停止" : "再生"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => scene3dActions.setLoopPlayback(!scene.loopPlayback)}
+              aria-label="ループ再生切替"
+              className={`rounded-[2px] border p-1 ${
+                scene.loopPlayback
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+              }`}
+            >
+              <Repeat className="h-3.5 w-3.5" />
+            </button>
+            <span className="font-timecode ml-1 text-[11px] text-[var(--text-primary)]">
+              {formatTimecode(scene.currentTimeMs)} / {formatTimecode(scene.timelineDurationMs)}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={!selectedObject}
+              onClick={() => {
+                if (selectedObject) {
+                  scene3dActions.recordObjectKeyframe(selectedObject.id);
+                }
+              }}
+              className="flex items-center gap-1 rounded-[2px] border border-[#6e5628] bg-[#362c19] px-2 py-0.5 text-[10px] text-[#f2c96c] hover:bg-[#473a22] disabled:opacity-40"
+            >
+              <Diamond className="h-2.5 w-2.5" />
+              <span>選択オブジェクト KF</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => scene3dActions.recordCameraKeyframe()}
+              className="flex items-center gap-1 rounded-[2px] border border-[#2f4d78] bg-[#1c2b42] px-2 py-0.5 text-[10px] text-[#7bb2ff] hover:bg-[#243857]"
+            >
+              <Diamond className="h-2.5 w-2.5" />
+              <span>カメラ KF ({scene.cameraKeyframes.length})</span>
+            </button>
+          </div>
+        </div>
+
+        {/* タイムラインスクラバー＋キーフレームマーカー */}
+        <div className="relative flex flex-col gap-1">
+          <input
+            type="range"
+            aria-label="3D アニメーション時刻"
+            min={0}
+            max={scene.timelineDurationMs}
+            step={20}
+            value={scene.currentTimeMs}
+            onChange={(e) => {
+              const parsed = Number.parseFloat(e.target.value);
+              if (Number.isFinite(parsed)) {
+                scene3dActions.setCurrentTimeMs(parsed);
+              }
+            }}
+            className="st-range w-full"
+          />
+          <div className="relative h-3.5 w-full rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+            {scene.cameraKeyframes.map((kf) => {
+              const leftPct = (kf.timeMs / Math.max(1, scene.timelineDurationMs)) * 100;
+              return (
+                <button
+                  key={`cam-${kf.timeMs}`}
+                  type="button"
+                  title={`カメラ KF: ${formatTimecode(kf.timeMs)}`}
+                  onClick={() => scene3dActions.setCurrentTimeMs(kf.timeMs)}
+                  style={{ left: `${leftPct}%` }}
+                  className="absolute top-0.5 h-2 w-2 -translate-x-1/2 rotate-45 bg-[#4b8df8]"
+                />
+              );
+            })}
+            {(selectedObject?.keyframes ?? []).map((kf) => {
+              const leftPct = (kf.timeMs / Math.max(1, scene.timelineDurationMs)) * 100;
+              return (
+                <button
+                  key={`obj-${kf.timeMs}`}
+                  type="button"
+                  title={`オブジェクト KF: ${formatTimecode(kf.timeMs)}`}
+                  onClick={() => scene3dActions.setCurrentTimeMs(kf.timeMs)}
+                  style={{ left: `${leftPct}%` }}
+                  className="absolute top-1 h-2 w-2 -translate-x-1/2 rotate-45 bg-[#e6b450]"
+                />
+              );
+            })}
+          </div>
+        </div>
+      </footer>
+    </section>
+  );
+}

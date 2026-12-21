@@ -24,3 +24,6 @@ thiserror = { workspace = true }
 specta = { version = "=2.0.0-rc.28", features = ["derive"] }
 specta-typescript = "=0.0.15"
 tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }

@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
-use std::process::Command;
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
@@ -34,14 +33,17 @@ use shitateya_core::features::project::domain::{
 };
 use shitateya_core::features::render::domain::ImageExportFormat;
 use shitateya_core::features::timeline::application::flows::TrackStatePatch;
+use shitateya_core::features::timeline::domain::export_encoding::MAX_CRF;
 use shitateya_core::features::timeline::domain::{
     AdjustmentClip, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipColorAdjustment,
-    ClipPlacementMode, ClipTransform, DuckingRule, EasingKind, EffectKind, EffectSpec,
-    KeyframeProperty, KeyframeSpec, SpeedKeyframe, SpeedRampSegment, SpeedRampSpec,
-    StyledTransitionSpec, SubtitleAnimation, SubtitleCue, SubtitlePosition, SubtitleStyle,
-    TimelineClip, TimelineMarker, TimelineMarkerKind, TimelineSequence, TrackKind, TransitionKind,
-    TransitionSpec, TransitionStyle, VideoExportSpec,
+    ClipFitMode, ClipPlacementMode, ClipTransform, DuckingRule, EasingKind, EffectKind, EffectSpec,
+    EncoderSpeed, ExportQuality, FrameRateMode, KeyframeProperty, KeyframeSpec, LoudnessPreset,
+    SpeedKeyframe, SpeedRampSegment, SpeedRampSpec, StyledTransitionSpec, SubtitleAnimation,
+    SubtitleCue, SubtitlePosition, SubtitleStyle, TimelineClip, TimelineMarker, TimelineMarkerKind,
+    TimelineSequence, TrackKind, TransitionKind, TransitionSpec, TransitionStyle,
+    VideoEncodingSettings, VideoExportSpec,
 };
+use shitateya_core::media_binaries::{is_media_binary_available, MediaBinary};
 
 pub fn version_line() -> String {
     format!("shitateya {}", env!("CARGO_PKG_VERSION"))
@@ -296,9 +298,13 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
             "add_timeline_marker" => self.tool_add_timeline_marker(project_path, args),
             "remove_timeline_marker" => self.tool_remove_timeline_marker(project_path, args),
             "snap_to_nearest_marker" => self.tool_snap_to_nearest_marker(project_path, args),
+            "set_clip_fit_mode" => self.tool_set_clip_fit_mode(project_path, args),
             "detect_audio_beats_to_markers" => {
                 self.tool_detect_audio_beats_to_markers(project_path, args)
             }
+            "list_missing_assets" => self.tool_list_missing_assets(project_path),
+            "collect_project_assets" => self.tool_collect_project_assets(project_path),
+            "relink_missing_assets" => self.tool_relink_missing_assets(project_path, args),
             other => Err(AgentBridgeError::InvalidRequest(format!(
                 "Unsupported tool: {other}"
             ))),
@@ -342,7 +348,13 @@ impl ShitateyaMcpExecutor<'_> {
             .app
             .get_timeline(&project_id)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
-        Ok(project_bundle_response(project_path, &snapshot, &timeline))
+        let missing_assets = self
+            .app
+            .list_missing_assets(&project_id)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let mut response = project_bundle_response(project_path, &snapshot, &timeline);
+        response["missing_assets"] = json!(missing_assets);
+        Ok(response)
     }
 
     fn tool_add_media_assets(
@@ -845,15 +857,26 @@ impl ShitateyaMcpExecutor<'_> {
     ) -> Result<Value, AgentBridgeError> {
         let project_id = self.ensure_loaded(project_path)?;
         let track_id = required_str(args, "track_id")?;
+        let default_fit_mode = optional_fit_choice(args, "default_fit_mode")?;
         let patch = TrackStatePatch {
             muted: optional_bool(args, "muted"),
             solo: optional_bool(args, "solo"),
             visible: optional_bool(args, "visible"),
             volume_db: optional_f64(args, "volume_db"),
         };
-        self.app
-            .set_track_state(&project_id, track_id, patch, &self.source)
-            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let changes_state = ["muted", "solo", "visible", "volume_db"]
+            .iter()
+            .any(|key| args.contains_key(*key));
+        if changes_state || default_fit_mode.is_none() {
+            self.app
+                .set_track_state(&project_id, track_id, patch, &self.source)
+                .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        }
+        if let Some(fit_mode) = default_fit_mode {
+            self.app
+                .set_track_default_fit_mode(&project_id, track_id, fit_mode, &self.source)
+                .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        }
         let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
         Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
     }
@@ -901,6 +924,7 @@ impl ShitateyaMcpExecutor<'_> {
             fade_in_ms: optional_u32(clip_map, "fade_in_ms").unwrap_or(0),
             fade_out_ms: optional_u32(clip_map, "fade_out_ms").unwrap_or(0),
             muted: optional_bool(clip_map, "muted").unwrap_or(false),
+            fit_mode: optional_fit_choice(clip_map, "fit_mode")?.flatten(),
         };
 
         self.app
@@ -1454,9 +1478,10 @@ impl ShitateyaMcpExecutor<'_> {
             mix_preset,
             include_subtitles: optional_bool(args, "include_subtitles").unwrap_or(true),
         };
+        let settings = parse_video_encoding_settings(args)?;
         let outcome = self
             .app
-            .export_video(&project_id, &spec)
+            .export_video_with_encoding(&project_id, &spec, &settings)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
         serde_json::to_value(outcome).map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))
     }
@@ -1973,17 +1998,37 @@ impl ShitateyaMcpExecutor<'_> {
             optional_f64(args, "audio_gain_db").unwrap_or(existing_clip.audio_gain_db);
         let fade_in_ms = optional_u32(args, "fade_in_ms").unwrap_or(existing_clip.fade_in_ms);
         let fade_out_ms = optional_u32(args, "fade_out_ms").unwrap_or(existing_clip.fade_out_ms);
+        let muted = match args.get("muted") {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(flag)) => Some(*flag),
+            Some(other) => {
+                return Err(AgentBridgeError::InvalidRequest(format!(
+                    "'muted' must be true or false, got {other}"
+                )));
+            }
+        };
+        let changes_mix = ["audio_gain_db", "fade_in_ms", "fade_out_ms"]
+            .iter()
+            .any(|key| args.contains_key(*key));
 
-        self.app
-            .set_clip_audio_mix(
-                &project_id,
-                clip_id,
-                audio_gain_db,
-                fade_in_ms,
-                fade_out_ms,
-                &self.source,
-            )
-            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        // A call that only flips `muted` must not record an unchanged gain/fade revision.
+        if changes_mix || muted.is_none() {
+            self.app
+                .set_clip_audio_mix(
+                    &project_id,
+                    clip_id,
+                    audio_gain_db,
+                    fade_in_ms,
+                    fade_out_ms,
+                    &self.source,
+                )
+                .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        }
+        if let Some(muted) = muted {
+            self.app
+                .set_clip_muted(&project_id, clip_id, muted, &self.source)
+                .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        }
         let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
         Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
     }
@@ -2282,6 +2327,42 @@ impl ShitateyaMcpExecutor<'_> {
     }
 }
 
+impl ShitateyaMcpExecutor<'_> {
+    /// Chooses cover / contain / auto (= defer to the track and automatic rules) for one clip.
+    fn tool_set_clip_fit_mode(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let clip_id = required_str(args, "clip_id")?;
+        let fit_mode = optional_fit_choice(args, "fit_mode")?.ok_or_else(|| {
+            AgentBridgeError::InvalidRequest(
+                "Missing required string argument 'fit_mode' (cover, contain, auto)".to_string(),
+            )
+        })?;
+        self.app
+            .set_clip_fit_mode(&project_id, clip_id, fit_mode, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+}
+
+/// Reads an optional fit choice: absent → `None`, `"auto"` → `Some(None)`,
+/// `"cover"`/`"contain"` → `Some(Some(mode))`; anything else is rejected before any edit.
+fn optional_fit_choice(
+    args: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<Option<ClipFitMode>>, AgentBridgeError> {
+    optional_str(args, key)
+        .map(|raw| {
+            ClipFitMode::parse_choice(raw)
+                .map_err(|err| AgentBridgeError::InvalidRequest(format!("{key}: {err}")))
+        })
+        .transpose()
+}
+
 /// Stateful MCP JSON-RPC 2.0 session keeping Undo/Redo history across calls.
 pub struct McpSession<'a> {
     executor: ShitateyaMcpExecutor<'a>,
@@ -2329,24 +2410,131 @@ pub fn handle_mcp_json_line(app: &ShitateyaApp, raw: &str) -> Value {
     session.handle_line(raw).unwrap_or(Value::Null)
 }
 
+struct CliSubcommandSpec {
+    name: &'static str,
+    usage: &'static str,
+    positional_args: &'static [(usize, &'static str)],
+}
+
+const CLI_SUBCOMMANDS: &[CliSubcommandSpec] = &[
+    CliSubcommandSpec {
+        name: "info",
+        usage: "Usage: shitateya cli info\n  Print engine capabilities as JSON",
+        positional_args: &[],
+    },
+    CliSubcommandSpec {
+        name: "tools",
+        usage: "Usage: shitateya cli tools\n  List available MCP tool descriptors as JSON",
+        positional_args: &[],
+    },
+    CliSubcommandSpec {
+        name: "init",
+        usage: "Usage: shitateya cli init <project.sht> [--name <name>] [--width <w>] [--height <h>] [--fps <fps>]",
+        positional_args: &[(0, "<project.sht>")],
+    },
+    CliSubcommandSpec {
+        name: "inspect",
+        usage: "Usage: shitateya cli inspect <project.sht>",
+        positional_args: &[(0, "<project.sht>")],
+    },
+    CliSubcommandSpec {
+        name: "apply",
+        usage: "Usage: shitateya cli apply <project.sht> <operation> ['{\"key\":\"value\"}' | -]",
+        positional_args: &[(0, "<project.sht>"), (1, "<operation>")],
+    },
+    CliSubcommandSpec {
+        name: "render-frame",
+        usage: "Usage: shitateya cli render-frame <project.sht> <time_ms> <output.png> [--max-width <px>]",
+        positional_args: &[(0, "<project.sht>"), (2, "<output.png>")],
+    },
+    CliSubcommandSpec {
+        name: "export-image",
+        usage: "Usage: shitateya cli export-image <project.sht> <output_path> [--format png|jpeg|webp]",
+        positional_args: &[(0, "<project.sht>"), (1, "<output_path>")],
+    },
+    CliSubcommandSpec {
+        name: "export-psd",
+        usage: "Usage: shitateya cli export-psd <project.sht> <output.psd>",
+        positional_args: &[(0, "<project.sht>"), (1, "<output.psd>")],
+    },
+    CliSubcommandSpec {
+        name: "export-video",
+        usage: "Usage: shitateya cli export-video <project.sht> <output.mp4> [--preset full_mix|music_only|voice_only] [--width <w>] [--height <h>] [--fps <fps>] [--no-subtitles] [--quality social_high|balanced|draft] [--crf <0-51>] [--encoder-preset <x264 preset>] [--video-bitrate <kbps>] [--frame-rate-mode project|match_source|blend] [--loudness off|social] [--loudness-target <LUFS>] [--true-peak <dBTP>]",
+        positional_args: &[(0, "<project.sht>"), (1, "<output.mp4>")],
+    },
+];
+
+fn find_cli_subcommand(name: &str) -> Option<&'static CliSubcommandSpec> {
+    CLI_SUBCOMMANDS.iter().find(|spec| spec.name == name)
+}
+
+fn is_help_flag(arg: &str) -> bool {
+    arg == "--help" || arg == "-h"
+}
+
 pub fn run_cli(args: &[String]) -> i32 {
+    match args.first().map(String::as_str) {
+        None | Some("--help") | Some("-h") => {
+            print!("{}", usage_text());
+            return 0;
+        }
+        Some("help") => {
+            if let Some(target) = args.get(1).map(String::as_str) {
+                if let Some(spec) = find_cli_subcommand(target) {
+                    println!("{}", spec.usage);
+                    return 0;
+                }
+                eprintln!(
+                    "Error: unknown cli subcommand '{target}'.\n\n{}",
+                    usage_text()
+                );
+                return 2;
+            }
+            print!("{}", usage_text());
+            return 0;
+        }
+        _ => {}
+    }
+
+    let subcommand = args[0].as_str();
+    let Some(spec) = find_cli_subcommand(subcommand) else {
+        eprintln!(
+            "Error: unknown cli subcommand '{subcommand}'.\n\n{}",
+            usage_text()
+        );
+        return 2;
+    };
+
+    let sub_args = &args[1..];
+    if sub_args.iter().any(|arg| is_help_flag(arg)) {
+        println!("{}", spec.usage);
+        return 0;
+    }
+
+    for &(index, label) in spec.positional_args {
+        match sub_args.get(index) {
+            Some(arg) if arg.starts_with('-') => {
+                eprintln!(
+                    "Error: missing {label} (got option '{arg}' where {label} is expected).\n{}",
+                    spec.usage
+                );
+                return 2;
+            }
+            None => {
+                eprintln!("Error: missing {label}.\n{}", spec.usage);
+                return 2;
+            }
+            Some(_) => {}
+        }
+    }
+
     let app = ShitateyaApp::new();
     let executor = ShitateyaMcpExecutor::new(&app, "headless:cli");
 
-    match args.first().map(String::as_str) {
-        None | Some("--help") | Some("-h") | Some("help") => {
-            print!("{}", usage_text());
-            0
-        }
-        Some("info") => {
-            let ffmpeg_available = Command::new("ffmpeg")
-                .arg("-version")
-                .output()
-                .is_ok_and(|out| out.status.success());
-            let ffprobe_available = Command::new("ffprobe")
-                .arg("-version")
-                .output()
-                .is_ok_and(|out| out.status.success());
+    match subcommand {
+        "info" => {
+            let ffmpeg_available = is_media_binary_available(MediaBinary::Ffmpeg);
+            let ffprobe_available = is_media_binary_available(MediaBinary::Ffprobe);
             let payload = json!({
                 "name": "Shitateya",
                 "version": env!("CARGO_PKG_VERSION"),
@@ -2361,34 +2549,23 @@ pub fn run_cli(args: &[String]) -> i32 {
             println!("{payload}");
             0
         }
-        Some("tools") => {
+        "tools" => {
             let tools = app.list_mcp_tools();
             print_pretty_json(&json!(tools))
         }
-        Some("init") => run_cli_init(&executor, &args[1..]),
-        Some("inspect") => run_cli_inspect(&executor, &args[1..]),
-        Some("apply") => run_cli_apply(&executor, &args[1..]),
-        Some("render-frame") => run_cli_render_frame(&executor, &args[1..]),
-        Some("export-image") => run_cli_export_image(&executor, &args[1..]),
-        Some("export-psd") => run_cli_export_psd(&executor, &args[1..]),
-        Some("export-video") => run_cli_export_video(&executor, &args[1..]),
-        Some(other) => {
-            eprintln!(
-                "Error: unknown cli subcommand '{other}'.\n\n{}",
-                usage_text()
-            );
-            2
-        }
+        "init" => run_cli_init(&executor, sub_args),
+        "inspect" => run_cli_inspect(&executor, sub_args),
+        "apply" => run_cli_apply(&executor, sub_args),
+        "render-frame" => run_cli_render_frame(&executor, sub_args),
+        "export-image" => run_cli_export_image(&executor, sub_args),
+        "export-psd" => run_cli_export_psd(&executor, sub_args, spec.usage),
+        "export-video" => run_cli_export_video(&executor, sub_args),
+        _ => unreachable!("subcommand validated against CLI_SUBCOMMANDS"),
     }
 }
 
 fn run_cli_init(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
-    let Some(path) = args.first() else {
-        eprintln!(
-            "Error: missing output path. Usage: shitateya cli init <project.sht> [--name <name>] [--width <w>] [--height <h>] [--fps <fps>]"
-        );
-        return 2;
-    };
+    let path = &args[0];
     let mut payload = Map::new();
     payload.insert("project_path".to_string(), Value::String(path.clone()));
     let mut idx = 1;
@@ -2435,20 +2612,11 @@ fn run_cli_init(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
 }
 
 fn run_cli_inspect(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
-    let Some(path) = args.first() else {
-        eprintln!("Error: missing project path. Usage: shitateya cli inspect <project.sht>");
-        return 2;
-    };
+    let path = &args[0];
     execute_cli_tool(executor, "inspect_project", json!({ "project_path": path }))
 }
 
 fn run_cli_apply(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
-    if args.len() < 2 {
-        eprintln!(
-            "Error: Usage: shitateya cli apply <project.sht> <operation> ['{{\"key\":\"value\"}}' | -]"
-        );
-        return 2;
-    }
     let project_path = &args[0];
     let operation = &args[1];
     let raw_json = match args.get(2).map(String::as_str) {
@@ -2487,12 +2655,6 @@ fn run_cli_apply(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
 }
 
 fn run_cli_render_frame(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
-    if args.len() < 3 {
-        eprintln!(
-            "Error: Usage: shitateya cli render-frame <project.sht> <time_ms> <output.png> [--max-width <px>]"
-        );
-        return 2;
-    }
     let Ok(time_ms) = args[1].parse::<u32>() else {
         eprintln!("Error: invalid time_ms value '{}'", args[1]);
         return 2;
@@ -2524,12 +2686,6 @@ fn run_cli_render_frame(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) ->
 }
 
 fn run_cli_export_image(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
-    if args.len() < 2 {
-        eprintln!(
-            "Error: Usage: shitateya cli export-image <project.sht> <output_path> [--format png|jpeg|webp]"
-        );
-        return 2;
-    }
     let mut payload = Map::new();
     payload.insert("project_path".to_string(), Value::String(args[0].clone()));
     payload.insert("output_path".to_string(), Value::String(args[1].clone()));
@@ -2550,9 +2706,9 @@ fn run_cli_export_image(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) ->
     execute_cli_tool(executor, "export_image", Value::Object(payload))
 }
 
-fn run_cli_export_psd(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
+fn run_cli_export_psd(executor: &ShitateyaMcpExecutor<'_>, args: &[String], usage: &str) -> i32 {
     if args.len() != 2 {
-        eprintln!("Error: Usage: shitateya cli export-psd <project.sht> <output.psd>");
+        eprintln!("Error: unexpected extra arguments for export-psd.\n{usage}");
         return 2;
     }
     let mut payload = Map::new();
@@ -2562,12 +2718,6 @@ fn run_cli_export_psd(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i
 }
 
 fn run_cli_export_video(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
-    if args.len() < 2 {
-        eprintln!(
-            "Error: Usage: shitateya cli export-video <project.sht> <output.mp4> [--preset full_mix|music_only|voice_only] [--width <w>] [--height <h>] [--fps <fps>] [--no-subtitles]"
-        );
-        return 2;
-    }
     let mut payload = Map::new();
     payload.insert("project_path".to_string(), Value::String(args[0].clone()));
     payload.insert("output_path".to_string(), Value::String(args[1].clone()));
@@ -2613,6 +2763,33 @@ fn run_cli_export_video(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) ->
                 payload.insert("include_subtitles".to_string(), Value::Bool(false));
                 idx += 1;
             }
+            flag if idx + 1 < args.len() && export_encoding_flag_key(flag).is_some() => {
+                let (key, kind) = export_encoding_flag_key(flag).expect("checked above");
+                let raw = &args[idx + 1];
+                let value = match kind {
+                    CliValueKind::Text => Value::String(raw.clone()),
+                    CliValueKind::Unsigned => match raw.parse::<u64>() {
+                        Ok(v) => json!(v),
+                        Err(_) => {
+                            eprintln!("Error: {flag} expects a non-negative integer (got '{raw}')");
+                            return 2;
+                        }
+                    },
+                    CliValueKind::Number => match raw.parse::<f64>() {
+                        Ok(v) if v.is_finite() => json!(v),
+                        _ => {
+                            eprintln!("Error: {flag} expects a number (got '{raw}')");
+                            return 2;
+                        }
+                    },
+                };
+                payload.insert(key.to_string(), value);
+                idx += 2;
+            }
+            flag if export_encoding_flag_key(flag).is_some() => {
+                eprintln!("Error: {flag} needs a value");
+                return 2;
+            }
             flag => {
                 eprintln!("Error: unrecognized option '{flag}' for export-video");
                 return 2;
@@ -2620,6 +2797,28 @@ fn run_cli_export_video(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) ->
         }
     }
     execute_cli_tool(executor, "export_video", Value::Object(payload))
+}
+
+#[derive(Clone, Copy)]
+enum CliValueKind {
+    Text,
+    Unsigned,
+    Number,
+}
+
+/// `export-video` の仕上げの引数と、MCP `export_video` の項目名・値の型の対応。
+fn export_encoding_flag_key(flag: &str) -> Option<(&'static str, CliValueKind)> {
+    Some(match flag {
+        "--quality" => ("quality", CliValueKind::Text),
+        "--crf" => ("crf", CliValueKind::Unsigned),
+        "--encoder-preset" => ("encoder_preset", CliValueKind::Text),
+        "--video-bitrate" => ("video_bitrate_kbps", CliValueKind::Unsigned),
+        "--frame-rate-mode" => ("frame_rate_mode", CliValueKind::Text),
+        "--loudness" => ("loudness", CliValueKind::Text),
+        "--loudness-target" => ("loudness_target_lufs", CliValueKind::Number),
+        "--true-peak" => ("true_peak_dbtp", CliValueKind::Number),
+        _ => return None,
+    })
 }
 
 fn execute_cli_tool(executor: &ShitateyaMcpExecutor<'_>, name: &str, payload: Value) -> i32 {
@@ -2678,6 +2877,79 @@ fn find_clip<'a>(
         .iter()
         .find(|c| c.id == clip_id)
         .ok_or_else(|| AgentBridgeError::SyncFailure(format!("Clip not found: {clip_id}")))
+}
+
+/// `export_video` の仕上げの指定を読む。指定された項目は型と値を厳密に検査し、
+/// 黙って既定値に戻さない（文字列の数値・小数・負の数・未知の名前はすべて理由付きで断る）。
+fn parse_video_encoding_settings(
+    args: &Map<String, Value>,
+) -> Result<VideoEncodingSettings, AgentBridgeError> {
+    let mut settings = VideoEncodingSettings::default();
+    if let Some(key) = strict_choice(args, "quality", ExportQuality::KEYS)? {
+        settings.quality = ExportQuality::parse_key(key).expect("checked against KEYS");
+    }
+    if let Some(crf) = strict_unsigned(args, "crf")? {
+        settings.crf = Some(u8::try_from(crf).map_err(|_| {
+            AgentBridgeError::InvalidRequest(format!(
+                "crf must be an integer within 0..={MAX_CRF} (got {crf})"
+            ))
+        })?);
+    }
+    if let Some(key) = strict_choice(args, "encoder_preset", EncoderSpeed::KEYS)? {
+        settings.encoder_preset = EncoderSpeed::parse_key(key);
+    }
+    if let Some(kbps) = strict_unsigned(args, "video_bitrate_kbps")? {
+        settings.video_bitrate_kbps = Some(u32::try_from(kbps).unwrap_or(u32::MAX));
+    }
+    if let Some(key) = strict_choice(args, "frame_rate_mode", FrameRateMode::KEYS)? {
+        settings.frame_rate_mode = FrameRateMode::parse_key(key).expect("checked against KEYS");
+    }
+    if let Some(key) = strict_choice(args, "loudness", LoudnessPreset::KEYS)? {
+        settings.loudness = LoudnessPreset::parse_key(key).expect("checked against KEYS");
+    }
+    settings.loudness_target_lufs = strict_number(args, "loudness_target_lufs")?;
+    settings.true_peak_dbtp = strict_number(args, "true_peak_dbtp")?;
+    settings
+        .validate()
+        .map_err(|err| AgentBridgeError::InvalidRequest(err.to_string()))?;
+    Ok(settings)
+}
+
+fn strict_choice<'a>(
+    map: &'a Map<String, Value>,
+    key: &str,
+    allowed: &[&str],
+) -> Result<Option<&'a str>, AgentBridgeError> {
+    let Some(value) = map.get(key) else {
+        return Ok(None);
+    };
+    match value.as_str() {
+        Some(text) if allowed.contains(&text) => Ok(Some(text)),
+        _ => Err(AgentBridgeError::InvalidRequest(format!(
+            "Invalid {key} {value}; expected one of: {}",
+            allowed.join(", ")
+        ))),
+    }
+}
+
+fn strict_unsigned(map: &Map<String, Value>, key: &str) -> Result<Option<u64>, AgentBridgeError> {
+    let Some(value) = map.get(key) else {
+        return Ok(None);
+    };
+    value.as_u64().map(Some).ok_or_else(|| {
+        AgentBridgeError::InvalidRequest(format!(
+            "{key} must be a non-negative integer (got {value})"
+        ))
+    })
+}
+
+fn strict_number(map: &Map<String, Value>, key: &str) -> Result<Option<f64>, AgentBridgeError> {
+    let Some(value) = map.get(key) else {
+        return Ok(None);
+    };
+    value.as_f64().map(Some).ok_or_else(|| {
+        AgentBridgeError::InvalidRequest(format!("{key} must be a number (got {value})"))
+    })
 }
 
 fn required_str<'a>(map: &'a Map<String, Value>, key: &str) -> Result<&'a str, AgentBridgeError> {
@@ -2775,9 +3047,29 @@ fn parse_layer_effect_kind(map: &Map<String, Value>) -> Result<LayerEffectKind, 
             AgentBridgeError::InvalidRequest("Missing required string argument 'type'".to_string())
         })?;
     match kind_key {
-        "blur" | "gaussian_blur" => Ok(LayerEffectKind::Blur {
-            radius: required_f64(map, "radius")?,
-        }),
+        "blur" | "gaussian_blur" => {
+            let radius = match (map.get("radius"), map.get("blur_radius")) {
+                (Some(val), _) => val.as_f64().ok_or_else(|| {
+                    AgentBridgeError::InvalidRequest(
+                        "Numeric argument 'radius' (or 'blur_radius') must be a number for blur effect"
+                            .to_string(),
+                    )
+                })?,
+                (None, Some(val)) => val.as_f64().ok_or_else(|| {
+                    AgentBridgeError::InvalidRequest(
+                        "Numeric argument 'blur_radius' (or 'radius') must be a number for blur effect"
+                            .to_string(),
+                    )
+                })?,
+                (None, None) => {
+                    return Err(AgentBridgeError::InvalidRequest(
+                        "Missing required numeric argument 'radius' (or 'blur_radius') for blur effect"
+                            .to_string(),
+                    ));
+                }
+            };
+            Ok(LayerEffectKind::Blur { radius })
+        }
         "drop_shadow" => Ok(LayerEffectKind::DropShadow {
             offset_x: optional_f64(map, "offset_x").unwrap_or(0.0),
             offset_y: optional_f64(map, "offset_y").unwrap_or(8.0),
@@ -3403,6 +3695,54 @@ fn parse_brush_points(value: &Value) -> Result<Vec<(f64, f64)>, AgentBridgeError
         }
     }
     Ok(out)
+}
+
+/// 素材ごと持ち運べるプロジェクト（Issue #59）: 見つからない素材の一覧・まとめ・つなぎ直し。
+impl ShitateyaMcpExecutor<'_> {
+    fn tool_list_missing_assets(&self, project_path: &str) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let missing = self
+            .app
+            .list_missing_assets(&project_id)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        Ok(json!({
+            "project_path": project_path,
+            "missing_count": missing.len(),
+            "missing": missing,
+        }))
+    }
+
+    fn tool_collect_project_assets(&self, project_path: &str) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let report = self
+            .app
+            .collect_project_assets(&project_id, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (_, _, saved_path) = self.persist_session(project_path, &project_id)?;
+        let mut response = json!(report);
+        response["project_path"] = json!(saved_path);
+        Ok(response)
+    }
+
+    fn tool_relink_missing_assets(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let request: shitateya_core::features::project::domain::asset_links::AssetRelinkRequest =
+            serde_json::from_value(Value::Object(args.clone())).map_err(|err| {
+                AgentBridgeError::InvalidRequest(format!("Invalid relink request: {err}"))
+            })?;
+        let project_id = self.ensure_loaded(project_path)?;
+        let report = self
+            .app
+            .relink_missing_assets(&project_id, &request, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (_, _, saved_path) = self.persist_session(project_path, &project_id)?;
+        let mut response = json!(report);
+        response["project_path"] = json!(saved_path);
+        Ok(response)
+    }
 }
 
 #[cfg(test)]
@@ -4288,5 +4628,378 @@ mod photo_pro_mcp_tests {
         let _ = std::fs::remove_file(&mcp_psd);
         let _ = std::fs::remove_file(&cli_apply_psd);
         let _ = std::fs::remove_file(&cli_subcmd_psd);
+    }
+}
+
+/// 利用者シナリオ: SNS 投稿用の書き出しの仕上げ（docs/system/scenarios/sns-export-finish.md）の
+/// MCP `export_video` と CLI `export-video` の入口。書き出したファイルの実測で確かめる。
+#[cfg(test)]
+mod sns_export_finish_entry_tests {
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    use serde_json::{json, Value};
+    use shitateya_core::app::ShitateyaApp;
+    use shitateya_core::media_binaries::{
+        is_media_binary_available, resolve_media_binary, MediaBinary,
+    };
+
+    use super::McpSession;
+
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "shitateya_sns_entry_{label}_{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("temp dir");
+            Self(dir)
+        }
+
+        fn path(&self, name: &str) -> String {
+            self.0.join(name).to_string_lossy().to_string()
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn tools_available() -> bool {
+        is_media_binary_available(MediaBinary::Ffmpeg)
+            && is_media_binary_available(MediaBinary::Ffprobe)
+    }
+
+    fn ffmpeg(args: &[&str]) {
+        let status = Command::new(resolve_media_binary(MediaBinary::Ffmpeg).unwrap().path)
+            .args(["-y", "-hide_banner", "-loglevel", "error"])
+            .args(args)
+            .status()
+            .expect("ffmpeg runs");
+        assert!(status.success(), "ffmpeg {args:?}");
+    }
+
+    fn probe(path: &str, selector: &str, key: &str) -> String {
+        let out = Command::new(resolve_media_binary(MediaBinary::Ffprobe).unwrap().path)
+            .args(["-v", "error", "-select_streams", selector, "-show_entries"])
+            .arg(format!("stream={key}"))
+            .args(["-of", "default=nw=1:nk=1", path])
+            .output()
+            .expect("ffprobe runs");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// 書き出したファイルの統合ラウドネス（LUFS）と真のピーク（dBTP）。
+    fn loudness(path: &str) -> (f64, f64) {
+        let ffmpeg = resolve_media_binary(MediaBinary::Ffmpeg).expect("ffmpeg");
+        let out = Command::new(&ffmpeg.path)
+            .args(["-hide_banner", "-nostats", "-i", path])
+            .args(["-map", "0:a", "-af", "ebur128=peak=true", "-f", "null", "-"])
+            .output()
+            .expect("ebur128");
+        let text = String::from_utf8_lossy(&out.stderr);
+        let summary = &text[text.rfind("Summary:").expect("summary")..];
+        let read = |label: &str| -> f64 {
+            let rest = &summary[summary.find(label).expect(label) + label.len()..];
+            rest.split_whitespace().next().unwrap().parse().unwrap()
+        };
+        (read("I:"), read("Peak:"))
+    }
+
+    fn call(session: &McpSession<'_>, name: &str, args: Value) -> Value {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": args }
+        });
+        session.handle_line(&req.to_string()).expect("MCP responds")["result"].clone()
+    }
+
+    /// 20fps の試験映像と小さな正弦波を置いた 30fps の縦長の作品を MCP で作る。
+    fn build_project(session: &McpSession<'_>, dir: &Dir) -> String {
+        let video = dir.path("motion20.mp4");
+        ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=180x320:rate=20:duration=4",
+            "-pix_fmt",
+            "yuv420p",
+            &video,
+        ]);
+        let tone = dir.path("tone.wav");
+        ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=4",
+            "-af",
+            "volume=0.05",
+            "-ac",
+            "2",
+            &tone,
+        ]);
+        let project = dir.path("reel.sht");
+        let created = call(
+            session,
+            "create_project",
+            json!({ "project_path": project, "name": "SNS reel", "width": 180, "height": 320, "fps": 30 }),
+        );
+        assert_eq!(created["isError"], false, "{created}");
+        for (track, id, source) in [("v1", "motion", &video), ("a_bgm", "tone", &tone)] {
+            let added = call(
+                session,
+                "add_timeline_clip",
+                json!({
+                    "project_path": project,
+                    "track_id": track,
+                    "id": id,
+                    "name": id,
+                    "source_path": source,
+                    "start_ms": 0,
+                    "duration_ms": 4000
+                }),
+            );
+            assert_eq!(added["isError"], false, "{added}");
+        }
+        project
+    }
+
+    #[test]
+    fn mcp_export_video_rejects_unknown_or_wrongly_typed_settings_without_touching_files() {
+        if !tools_available() {
+            return;
+        }
+        let dir = Dir::new("mcp_invalid");
+        let app = ShitateyaApp::new();
+        let session = McpSession::new(&app);
+        let project = build_project(&session, &dir);
+        let existing = dir.path("existing.mp4");
+        std::fs::write(&existing, b"previous export").unwrap();
+        let fresh = dir.path("fresh.mp4");
+
+        let cases = [
+            json!({ "quality": "ultra" }),
+            json!({ "encoder_preset": "turbo" }),
+            json!({ "frame_rate_mode": "smooth" }),
+            json!({ "loudness": "broadcast" }),
+            json!({ "crf": "18" }),
+            json!({ "crf": 3.5 }),
+            json!({ "crf": -5 }),
+            json!({ "crf": 52 }),
+            json!({ "video_bitrate_kbps": 0 }),
+            json!({ "loudness_target_lufs": "-14" }),
+            json!({ "true_peak_dbtp": 1.0 }),
+        ];
+        for extra in cases {
+            for output in [&existing, &fresh] {
+                let mut args = json!({ "project_path": project, "output_path": output });
+                args.as_object_mut()
+                    .unwrap()
+                    .extend(extra.as_object().unwrap().clone());
+                let result = call(&session, "export_video", args);
+                assert_eq!(
+                    result["isError"], true,
+                    "{extra} must be rejected: {result}"
+                );
+                let message = result["content"][0]["text"].as_str().unwrap_or_default();
+                assert!(
+                    message.contains("expected one of") || message.contains("must be"),
+                    "{extra}: reason should list what is accepted: {message}"
+                );
+            }
+        }
+        assert_eq!(std::fs::read(&existing).unwrap(), b"previous export");
+        assert!(
+            !Path::new(&fresh).exists(),
+            "rejected export must not create a file"
+        );
+    }
+
+    #[test]
+    fn mcp_export_video_applies_settings_once_and_keeps_the_project_file() {
+        if !tools_available() {
+            return;
+        }
+        let dir = Dir::new("mcp_apply");
+        let app = ShitateyaApp::new();
+        let session = McpSession::new(&app);
+        let project = build_project(&session, &dir);
+        let project_bytes = std::fs::read(&project).unwrap();
+
+        let out = dir.path("match_social.mp4");
+        let result = call(
+            &session,
+            "export_video",
+            json!({
+                "project_path": project,
+                "output_path": out,
+                "quality": "draft",
+                "frame_rate_mode": "match_source",
+                "loudness": "social"
+            }),
+        );
+        assert_eq!(result["isError"], false, "{result}");
+        let encoding = &result["structuredContent"]["encoding"];
+        assert_eq!(encoding["quality"], "draft");
+        assert_eq!(encoding["encoder_preset"], "veryfast");
+        assert_eq!(encoding["frame_rate"]["output_fps"], 20);
+        assert_eq!(encoding["color"]["matrix"], "bt709");
+        assert_eq!(encoding["loudness"]["status"], "normalized");
+        assert_eq!(encoding["loudness"]["target"]["integrated_lufs"], -14.0);
+
+        assert_eq!(probe(&out, "v:0", "avg_frame_rate"), "20/1");
+        assert_eq!(probe(&out, "v:0", "color_space"), "bt709");
+        assert_eq!(probe(&out, "v:0", "color_range"), "tv");
+        assert_eq!(
+            std::fs::read(&project).unwrap(),
+            project_bytes,
+            "export settings must not be written into the .sht"
+        );
+
+        // 数値の目標（loudness は指定しない）: 書き出したファイルで -16 LUFS ±1・-2 dBTP 以下。
+        let custom = dir.path("custom_target.mp4");
+        let result = call(
+            &session,
+            "export_video",
+            json!({
+                "project_path": project,
+                "output_path": custom,
+                "quality": "draft",
+                "loudness_target_lufs": -16,
+                "true_peak_dbtp": -2
+            }),
+        );
+        assert_eq!(result["isError"], false, "{result}");
+        let (integrated, peak) = loudness(&custom);
+        assert!((integrated + 16.0).abs() <= 1.0, "{integrated} LUFS");
+        assert!(peak <= -2.0, "{peak} dBTP");
+    }
+
+    #[test]
+    fn cli_export_video_accepts_finishing_flags_and_rejects_bad_values() {
+        if !tools_available() {
+            return;
+        }
+        let dir = Dir::new("cli");
+        let app = ShitateyaApp::new();
+        let session = McpSession::new(&app);
+        let project = build_project(&session, &dir);
+        let out = dir.path("cli_blend.mp4");
+        let cli = |extra: &[&str]| -> i32 {
+            let mut args = vec!["export-video".to_string(), project.clone(), out.clone()];
+            args.extend(extra.iter().map(|s| s.to_string()));
+            super::run_cli(&args)
+        };
+
+        assert_eq!(
+            cli(&[
+                "--quality",
+                "draft",
+                "--frame-rate-mode",
+                "blend",
+                "--loudness-target",
+                "-16",
+                "--true-peak",
+                "-2",
+                "--video-bitrate",
+                "100",
+                "--encoder-preset",
+                "veryfast"
+            ]),
+            0
+        );
+        assert_eq!(probe(&out, "v:0", "avg_frame_rate"), "30/1");
+        assert_eq!(probe(&out, "v:0", "color_primaries"), "bt709");
+        // 指定が効いたことを書き出したファイルで測る（この素材は上限なしだと約 170kbps になる）。
+        let kbps = probe(&out, "v:0", "bit_rate").parse::<f64>().unwrap() / 1000.0;
+        assert!(
+            (70.0..=105.0).contains(&kbps),
+            "--video-bitrate 100 gave {kbps}kbps"
+        );
+        let (integrated, peak) = loudness(&out);
+        assert!((integrated + 16.0).abs() <= 1.0, "{integrated} LUFS");
+        assert!(peak <= -2.0, "{peak} dBTP");
+
+        // 不正な値: 既存の同名ファイルは変わらない。
+        std::fs::write(&out, b"previous export").unwrap();
+        assert_eq!(cli(&["--crf", "abc"]), 2);
+        assert_eq!(cli(&["--loudness-target", "loud"]), 2);
+        assert_ne!(cli(&["--quality", "ultra"]), 0);
+        assert_ne!(cli(&["--crf", "60"]), 0);
+        assert_eq!(
+            cli(&["--quality"]),
+            2,
+            "a flag without its value is refused"
+        );
+        assert_eq!(
+            std::fs::read(&out).unwrap(),
+            b"previous export",
+            "rejected CLI export must not touch the existing file"
+        );
+    }
+
+    /// エージェントが読む道具一覧の選択肢・範囲が、実際に受け付ける値と食い違わないこと。
+    #[test]
+    fn export_video_schema_matches_the_accepted_settings() {
+        use shitateya_core::features::agent_bridge::domain::default_mcp_tools;
+        use shitateya_core::features::timeline::domain::export_encoding::{
+            MAX_CRF, MAX_LOUDNESS_TARGET_LUFS, MAX_TRUE_PEAK_DBTP, MAX_VIDEO_BITRATE_KBPS,
+            MIN_LOUDNESS_TARGET_LUFS, MIN_TRUE_PEAK_DBTP, MIN_VIDEO_BITRATE_KBPS,
+        };
+        use shitateya_core::features::timeline::domain::{
+            EncoderSpeed, ExportQuality, FrameRateMode, LoudnessPreset,
+        };
+
+        let tool = default_mcp_tools()
+            .into_iter()
+            .find(|tool| tool.name == "export_video")
+            .expect("export_video tool");
+        let props = &tool.input_schema["properties"];
+        let choices = |key: &str| -> Vec<String> {
+            props[key]["enum"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{key} has enum"))
+                .iter()
+                .map(|v| v.as_str().unwrap().to_string())
+                .collect()
+        };
+        let keys = |list: &[&str]| -> Vec<String> { list.iter().map(|k| k.to_string()).collect() };
+        assert_eq!(choices("quality"), keys(ExportQuality::KEYS));
+        assert_eq!(choices("encoder_preset"), keys(EncoderSpeed::KEYS));
+        assert_eq!(choices("frame_rate_mode"), keys(FrameRateMode::KEYS));
+        assert_eq!(choices("loudness"), keys(LoudnessPreset::KEYS));
+        for key in EncoderSpeed::KEYS {
+            assert_eq!(EncoderSpeed::parse_key(key).unwrap().as_key(), *key);
+        }
+
+        let range = |key: &str| -> (f64, f64) {
+            (
+                props[key]["minimum"].as_f64().unwrap(),
+                props[key]["maximum"].as_f64().unwrap(),
+            )
+        };
+        assert_eq!(range("crf"), (0.0, f64::from(MAX_CRF)));
+        assert_eq!(
+            range("video_bitrate_kbps"),
+            (
+                f64::from(MIN_VIDEO_BITRATE_KBPS),
+                f64::from(MAX_VIDEO_BITRATE_KBPS)
+            )
+        );
+        assert_eq!(
+            range("loudness_target_lufs"),
+            (MIN_LOUDNESS_TARGET_LUFS, MAX_LOUDNESS_TARGET_LUFS)
+        );
+        assert_eq!(
+            range("true_peak_dbtp"),
+            (MIN_TRUE_PEAK_DBTP, MAX_TRUE_PEAK_DBTP)
+        );
     }
 }

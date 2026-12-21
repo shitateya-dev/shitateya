@@ -1,0 +1,791 @@
+use std::f32::consts::TAU;
+
+use serde::{Deserialize, Serialize};
+
+use crate::features::scene3d::domain::math::{Vec2, Vec3};
+use crate::features::scene3d::domain::scene::Scene3DError;
+
+/// Single 3D mesh vertex with position, surface normal, and UV coordinate.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Vertex3D {
+    pub position: Vec3,
+    pub normal: Vec3,
+    pub uv: Vec2,
+}
+
+impl Vertex3D {
+    pub const fn new(position: Vec3, normal: Vec3, uv: Vec2) -> Self {
+        Self {
+            position,
+            normal,
+            uv,
+        }
+    }
+}
+
+/// Indexed triangle mesh in local object space.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Mesh3D {
+    pub name: String,
+    pub vertices: Vec<Vertex3D>,
+    pub indices: Vec<u32>,
+}
+
+impl Mesh3D {
+    pub fn new(name: impl Into<String>, vertices: Vec<Vertex3D>, indices: Vec<u32>) -> Self {
+        Self {
+            name: name.into(),
+            vertices,
+            indices,
+        }
+    }
+
+    pub fn triangle_count(&self) -> usize {
+        self.indices.len() / 3
+    }
+
+    pub fn validate(&self) -> Result<(), Scene3DError> {
+        if self.vertices.is_empty() {
+            return Err(Scene3DError::InvalidConfig(format!(
+                "mesh '{}' has no vertices",
+                self.name
+            )));
+        }
+        if self.indices.len() < 3 || !self.indices.len().is_multiple_of(3) {
+            return Err(Scene3DError::InvalidConfig(format!(
+                "mesh '{}' index count ({}) must be a non-zero multiple of 3",
+                self.name,
+                self.indices.len()
+            )));
+        }
+        let vcount = self.vertices.len();
+        for (idx, v) in self.vertices.iter().enumerate() {
+            if !v.position.is_finite() || !v.normal.is_finite() {
+                return Err(Scene3DError::InvalidConfig(format!(
+                    "mesh '{}' vertex #{idx} contains non-finite coordinates",
+                    self.name
+                )));
+            }
+        }
+        for &i in &self.indices {
+            if (i as usize) >= vcount {
+                return Err(Scene3DError::InvalidConfig(format!(
+                    "mesh '{}' index {i} out of bounds (vertices={vcount})",
+                    self.name
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Computes axis-aligned bounding box `(min, max)`.
+    pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        let first = self.vertices.first()?.position;
+        let mut min_p = first;
+        let mut max_p = first;
+        for v in &self.vertices[1..] {
+            min_p = min_p.min(v.position);
+            max_p = max_p.max(v.position);
+        }
+        Some((min_p, max_p))
+    }
+
+    /// Centers the mesh at the origin and uniformly scales its largest extent to `target_extent`.
+    pub fn normalize_to_bounds(&self, target_extent: f32) -> Self {
+        let Some((min_p, max_p)) = self.bounds() else {
+            return self.clone();
+        };
+        let center = (min_p + max_p) * 0.5;
+        let extent = max_p - min_p;
+        let max_dim = extent.x.max(extent.y).max(extent.z);
+        let scale = if max_dim > 1e-6 && target_extent > 0.0 {
+            target_extent / max_dim
+        } else {
+            1.0
+        };
+        let vertices = self
+            .vertices
+            .iter()
+            .map(|v| Vertex3D {
+                position: (v.position - center) * scale,
+                normal: v.normal,
+                uv: v.uv,
+            })
+            .collect();
+        Self {
+            name: self.name.clone(),
+            vertices,
+            indices: self.indices.clone(),
+        }
+    }
+
+    /// Recomputes area-weighted smooth vertex normals from triangle geometry.
+    pub fn recompute_smooth_normals(&mut self) {
+        let mut accum = vec![Vec3::ZERO; self.vertices.len()];
+        for tri in self.indices.as_chunks::<3>().0 {
+            let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            if i0 >= self.vertices.len() || i1 >= self.vertices.len() || i2 >= self.vertices.len() {
+                continue;
+            }
+            let p0 = self.vertices[i0].position;
+            let p1 = self.vertices[i1].position;
+            let p2 = self.vertices[i2].position;
+            let face_n = (p1 - p0).cross(p2 - p0);
+            accum[i0] = accum[i0] + face_n;
+            accum[i1] = accum[i1] + face_n;
+            accum[i2] = accum[i2] + face_n;
+        }
+        for (v, n) in self.vertices.iter_mut().zip(accum) {
+            v.normal = n.normalize_or(Vec3::UNIT_Z);
+        }
+    }
+}
+
+/// Built-in procedural 3D primitive mesh types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrimitiveKind {
+    Cube,
+    Sphere,
+    Plane,
+    Cylinder,
+    Torus,
+}
+
+/// Parameters for generating extruded 3D text geometry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Text3DConfig {
+    pub text: String,
+    pub depth: f32,
+    pub height: f32,
+    pub letter_spacing: f32,
+}
+
+impl Default for Text3DConfig {
+    fn default() -> Self {
+        Self {
+            text: "SHITATEYA".to_string(),
+            depth: 0.35,
+            height: 1.0,
+            letter_spacing: 0.16,
+        }
+    }
+}
+
+impl Text3DConfig {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// Generates a default-sized mesh for the requested primitive kind.
+pub fn create_primitive_mesh(kind: PrimitiveKind) -> Mesh3D {
+    match kind {
+        PrimitiveKind::Cube => create_cube_mesh(1.4),
+        PrimitiveKind::Sphere => create_sphere_mesh(0.85, 28, 18),
+        PrimitiveKind::Plane => create_plane_mesh(2.4, 2.4, 4),
+        PrimitiveKind::Cylinder => create_cylinder_mesh(0.7, 1.5, 28),
+        PrimitiveKind::Torus => create_torus_mesh(0.85, 0.28, 32, 18),
+    }
+}
+
+/// Creates a centered axis-aligned cube of edge length `size` with crisp per-face outward normals.
+pub fn create_cube_mesh(size: f32) -> Mesh3D {
+    let h = size.abs().max(0.01) * 0.5;
+    let mut vertices = Vec::with_capacity(24);
+    let mut indices = Vec::with_capacity(36);
+
+    let faces: [([Vec3; 4], Vec3); 6] = [
+        // +Z front
+        (
+            [
+                Vec3::new(-h, -h, h),
+                Vec3::new(h, -h, h),
+                Vec3::new(h, h, h),
+                Vec3::new(-h, h, h),
+            ],
+            Vec3::UNIT_Z,
+        ),
+        // -Z back
+        (
+            [
+                Vec3::new(h, -h, -h),
+                Vec3::new(-h, -h, -h),
+                Vec3::new(-h, h, -h),
+                Vec3::new(h, h, -h),
+            ],
+            -Vec3::UNIT_Z,
+        ),
+        // +X right
+        (
+            [
+                Vec3::new(h, -h, h),
+                Vec3::new(h, -h, -h),
+                Vec3::new(h, h, -h),
+                Vec3::new(h, h, h),
+            ],
+            Vec3::UNIT_X,
+        ),
+        // -X left
+        (
+            [
+                Vec3::new(-h, -h, -h),
+                Vec3::new(-h, -h, h),
+                Vec3::new(-h, h, h),
+                Vec3::new(-h, h, -h),
+            ],
+            -Vec3::UNIT_X,
+        ),
+        // +Y top
+        (
+            [
+                Vec3::new(-h, h, h),
+                Vec3::new(h, h, h),
+                Vec3::new(h, h, -h),
+                Vec3::new(-h, h, -h),
+            ],
+            Vec3::UNIT_Y,
+        ),
+        // -Y bottom
+        (
+            [
+                Vec3::new(-h, -h, -h),
+                Vec3::new(h, -h, -h),
+                Vec3::new(h, -h, h),
+                Vec3::new(-h, -h, h),
+            ],
+            -Vec3::UNIT_Y,
+        ),
+    ];
+
+    for (corners, normal) in faces {
+        push_quad(&mut vertices, &mut indices, corners, normal);
+    }
+
+    Mesh3D::new("Cube", vertices, indices)
+}
+
+/// Creates a UV sphere centered at the origin with smooth outward normals.
+pub fn create_sphere_mesh(radius: f32, segments: u32, rings: u32) -> Mesh3D {
+    let r = radius.abs().max(0.01);
+    let segs = segments.max(6);
+    let rgs = rings.max(4);
+    let mut vertices = Vec::with_capacity(((rgs + 1) * (segs + 1)) as usize);
+    let mut indices = Vec::with_capacity((rgs * segs * 6) as usize);
+
+    for ring in 0..=rgs {
+        let v = ring as f32 / rgs as f32;
+        let phi = v * std::f32::consts::PI;
+        let sin_phi = phi.sin();
+        let cos_phi = phi.cos();
+
+        for seg in 0..=segs {
+            let u = seg as f32 / segs as f32;
+            let theta = u * TAU;
+            let (sin_theta, cos_theta) = theta.sin_cos();
+
+            let normal = Vec3::new(sin_phi * cos_theta, cos_phi, sin_phi * sin_theta);
+            vertices.push(Vertex3D::new(normal * r, normal, Vec2::new(u, v)));
+        }
+    }
+
+    let stride = segs + 1;
+    for ring in 0..rgs {
+        for seg in 0..segs {
+            let a = ring * stride + seg;
+            let b = a + 1;
+            let c = (ring + 1) * stride + seg;
+            let d = c + 1;
+
+            if ring > 0 {
+                indices.extend_from_slice(&[a, b, c]);
+            }
+            if ring + 1 < rgs {
+                indices.extend_from_slice(&[b, d, c]);
+            }
+        }
+    }
+
+    Mesh3D::new("Sphere", vertices, indices)
+}
+
+/// Creates a subdivided XZ plane facing `+Y` centered at the origin.
+pub fn create_plane_mesh(width: f32, depth: f32, subdivisions: u32) -> Mesh3D {
+    let w = width.abs().max(0.01);
+    let d = depth.abs().max(0.01);
+    let divs = subdivisions.max(1);
+    let mut vertices = Vec::with_capacity(((divs + 1) * (divs + 1)) as usize);
+    let mut indices = Vec::with_capacity((divs * divs * 6) as usize);
+
+    for iz in 0..=divs {
+        let v = iz as f32 / divs as f32;
+        let z = (v - 0.5) * d;
+        for ix in 0..=divs {
+            let u = ix as f32 / divs as f32;
+            let x = (u - 0.5) * w;
+            vertices.push(Vertex3D::new(
+                Vec3::new(x, 0.0, z),
+                Vec3::UNIT_Y,
+                Vec2::new(u, v),
+            ));
+        }
+    }
+
+    let stride = divs + 1;
+    for iz in 0..divs {
+        for ix in 0..divs {
+            let a = iz * stride + ix;
+            let b = a + 1;
+            let c = (iz + 1) * stride + ix;
+            let d_idx = c + 1;
+            indices.extend_from_slice(&[a, c, b, b, c, d_idx]);
+        }
+    }
+
+    Mesh3D::new("Plane", vertices, indices)
+}
+
+/// Creates a closed cylinder aligned along the Y axis with top and bottom caps.
+pub fn create_cylinder_mesh(radius: f32, height: f32, segments: u32) -> Mesh3D {
+    let r = radius.abs().max(0.01);
+    let half_h = height.abs().max(0.01) * 0.5;
+    let segs = segments.max(6);
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+
+    // Side wall
+    let side_base = vertices.len() as u32;
+    for s in 0..=segs {
+        let u = s as f32 / segs as f32;
+        let theta = u * TAU;
+        let (sin_t, cos_t) = theta.sin_cos();
+        let normal = Vec3::new(cos_t, 0.0, sin_t);
+        vertices.push(Vertex3D::new(
+            Vec3::new(cos_t * r, -half_h, sin_t * r),
+            normal,
+            Vec2::new(u, 0.0),
+        ));
+        vertices.push(Vertex3D::new(
+            Vec3::new(cos_t * r, half_h, sin_t * r),
+            normal,
+            Vec2::new(u, 1.0),
+        ));
+    }
+    for s in 0..segs {
+        let i0 = side_base + s * 2;
+        let i1 = i0 + 1;
+        let i2 = i0 + 2;
+        let i3 = i0 + 3;
+        indices.extend_from_slice(&[i0, i1, i2, i2, i1, i3]);
+    }
+
+    // Top cap (+Y)
+    let top_center = vertices.len() as u32;
+    vertices.push(Vertex3D::new(
+        Vec3::new(0.0, half_h, 0.0),
+        Vec3::UNIT_Y,
+        Vec2::new(0.5, 0.5),
+    ));
+    let top_ring = vertices.len() as u32;
+    for s in 0..=segs {
+        let theta = (s as f32 / segs as f32) * TAU;
+        let (sin_t, cos_t) = theta.sin_cos();
+        vertices.push(Vertex3D::new(
+            Vec3::new(cos_t * r, half_h, sin_t * r),
+            Vec3::UNIT_Y,
+            Vec2::new(0.5 + 0.5 * cos_t, 0.5 + 0.5 * sin_t),
+        ));
+    }
+    for s in 0..segs {
+        indices.extend_from_slice(&[top_center, top_ring + s + 1, top_ring + s]);
+    }
+
+    // Bottom cap (-Y)
+    let bot_center = vertices.len() as u32;
+    vertices.push(Vertex3D::new(
+        Vec3::new(0.0, -half_h, 0.0),
+        -Vec3::UNIT_Y,
+        Vec2::new(0.5, 0.5),
+    ));
+    let bot_ring = vertices.len() as u32;
+    for s in 0..=segs {
+        let theta = (s as f32 / segs as f32) * TAU;
+        let (sin_t, cos_t) = theta.sin_cos();
+        vertices.push(Vertex3D::new(
+            Vec3::new(cos_t * r, -half_h, sin_t * r),
+            -Vec3::UNIT_Y,
+            Vec2::new(0.5 + 0.5 * cos_t, 0.5 + 0.5 * sin_t),
+        ));
+    }
+    for s in 0..segs {
+        indices.extend_from_slice(&[bot_center, bot_ring + s, bot_ring + s + 1]);
+    }
+
+    Mesh3D::new("Cylinder", vertices, indices)
+}
+
+/// Creates a torus centered at the origin lying in the XY plane (ring visible from +Z).
+pub fn create_torus_mesh(
+    major_radius: f32,
+    minor_radius: f32,
+    major_segments: u32,
+    minor_segments: u32,
+) -> Mesh3D {
+    let big_r = major_radius.abs().max(0.05);
+    let small_r = minor_radius.abs().max(0.01);
+    let maj = major_segments.max(8);
+    let min = minor_segments.max(6);
+
+    let mut vertices = Vec::with_capacity(((maj + 1) * (min + 1)) as usize);
+    let mut indices = Vec::with_capacity((maj * min * 6) as usize);
+
+    for i in 0..=maj {
+        let u = i as f32 / maj as f32;
+        let phi = u * TAU;
+        let (sin_phi, cos_phi) = phi.sin_cos();
+
+        for j in 0..=min {
+            let v = j as f32 / min as f32;
+            let theta = v * TAU;
+            let (sin_theta, cos_theta) = theta.sin_cos();
+
+            let radial = big_r + small_r * cos_theta;
+            let pos = Vec3::new(radial * cos_phi, radial * sin_phi, small_r * sin_theta);
+            let normal = Vec3::new(cos_theta * cos_phi, cos_theta * sin_phi, sin_theta)
+                .normalize_or(Vec3::UNIT_Z);
+            vertices.push(Vertex3D::new(pos, normal, Vec2::new(u, v)));
+        }
+    }
+
+    let stride = min + 1;
+    for i in 0..maj {
+        for j in 0..min {
+            let a = i * stride + j;
+            let b = (i + 1) * stride + j;
+            let c = a + 1;
+            let d = b + 1;
+            indices.extend_from_slice(&[a, b, c, b, d, c]);
+        }
+    }
+
+    Mesh3D::new("Torus", vertices, indices)
+}
+
+/// Generates a 3D extruded solid mesh for an arbitrary text string.
+///
+/// The resulting geometry is centered around the origin with front faces oriented
+/// toward `+Z` and clean outward-facing normals on front, back, and perimeter side walls.
+pub fn create_extruded_text_mesh(config: &Text3DConfig) -> Result<Mesh3D, Scene3DError> {
+    if !config.depth.is_finite() || config.depth <= 0.0 {
+        return Err(Scene3DError::InvalidConfig(format!(
+            "3D text depth ({}) must be finite and > 0",
+            config.depth
+        )));
+    }
+    if !config.height.is_finite() || config.height <= 0.0 {
+        return Err(Scene3DError::InvalidConfig(format!(
+            "3D text height ({}) must be finite and > 0",
+            config.height
+        )));
+    }
+    if !config.letter_spacing.is_finite() || config.letter_spacing < 0.0 {
+        return Err(Scene3DError::InvalidConfig(format!(
+            "3D text letter_spacing ({}) must be finite and >= 0",
+            config.letter_spacing
+        )));
+    }
+
+    let trimmed = config.text.trim();
+    if trimmed.is_empty() {
+        return Err(Scene3DError::InvalidConfig(
+            "3D text string must not be empty".to_string(),
+        ));
+    }
+
+    let chars: Vec<char> = trimmed.chars().collect();
+    let glyph_cols = 5_usize;
+    let glyph_rows = 7_usize;
+    let cell = config.height / glyph_rows as f32;
+    let glyph_width = cell * glyph_cols as f32;
+    let advance = glyph_width + config.letter_spacing * config.height;
+    let total_width = glyph_width + advance * (chars.len().saturating_sub(1) as f32);
+    let half_w = total_width * 0.5;
+    let half_h = config.height * 0.5;
+    let half_d = config.depth * 0.5;
+
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+
+    for (char_idx, &ch) in chars.iter().enumerate() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        let pattern = glyph_5x7(ch.to_ascii_uppercase());
+        let origin_x = -half_w + char_idx as f32 * advance;
+
+        let is_filled = |r: isize, c: isize| -> bool {
+            if r < 0 || c < 0 || r >= glyph_rows as isize || c >= glyph_cols as isize {
+                return false;
+            }
+            let row_bits = pattern[r as usize];
+            (row_bits >> (glyph_cols - 1 - c as usize)) & 1 == 1
+        };
+
+        for r in 0..glyph_rows {
+            for c in 0..glyph_cols {
+                if !is_filled(r as isize, c as isize) {
+                    continue;
+                }
+                let x0 = origin_x + c as f32 * cell;
+                let x1 = x0 + cell;
+                let y1 = half_h - r as f32 * cell;
+                let y0 = y1 - cell;
+
+                // Front face (+Z)
+                push_quad(
+                    &mut vertices,
+                    &mut indices,
+                    [
+                        Vec3::new(x0, y0, half_d),
+                        Vec3::new(x1, y0, half_d),
+                        Vec3::new(x1, y1, half_d),
+                        Vec3::new(x0, y1, half_d),
+                    ],
+                    Vec3::UNIT_Z,
+                );
+                // Back face (-Z)
+                push_quad(
+                    &mut vertices,
+                    &mut indices,
+                    [
+                        Vec3::new(x1, y0, -half_d),
+                        Vec3::new(x0, y0, -half_d),
+                        Vec3::new(x0, y1, -half_d),
+                        Vec3::new(x1, y1, -half_d),
+                    ],
+                    -Vec3::UNIT_Z,
+                );
+                // Exposed left wall (-X)
+                if !is_filled(r as isize, c as isize - 1) {
+                    push_quad(
+                        &mut vertices,
+                        &mut indices,
+                        [
+                            Vec3::new(x0, y0, -half_d),
+                            Vec3::new(x0, y0, half_d),
+                            Vec3::new(x0, y1, half_d),
+                            Vec3::new(x0, y1, -half_d),
+                        ],
+                        -Vec3::UNIT_X,
+                    );
+                }
+                // Exposed right wall (+X)
+                if !is_filled(r as isize, c as isize + 1) {
+                    push_quad(
+                        &mut vertices,
+                        &mut indices,
+                        [
+                            Vec3::new(x1, y0, half_d),
+                            Vec3::new(x1, y0, -half_d),
+                            Vec3::new(x1, y1, -half_d),
+                            Vec3::new(x1, y1, half_d),
+                        ],
+                        Vec3::UNIT_X,
+                    );
+                }
+                // Exposed top wall (+Y)
+                if !is_filled(r as isize - 1, c as isize) {
+                    push_quad(
+                        &mut vertices,
+                        &mut indices,
+                        [
+                            Vec3::new(x0, y1, half_d),
+                            Vec3::new(x1, y1, half_d),
+                            Vec3::new(x1, y1, -half_d),
+                            Vec3::new(x0, y1, -half_d),
+                        ],
+                        Vec3::UNIT_Y,
+                    );
+                }
+                // Exposed bottom wall (-Y)
+                if !is_filled(r as isize + 1, c as isize) {
+                    push_quad(
+                        &mut vertices,
+                        &mut indices,
+                        [
+                            Vec3::new(x0, y0, -half_d),
+                            Vec3::new(x1, y0, -half_d),
+                            Vec3::new(x1, y0, half_d),
+                            Vec3::new(x0, y0, half_d),
+                        ],
+                        -Vec3::UNIT_Y,
+                    );
+                }
+            }
+        }
+    }
+
+    if vertices.is_empty() {
+        return Err(Scene3DError::InvalidConfig(
+            "3D text produced no visible glyph geometry".to_string(),
+        ));
+    }
+
+    Ok(Mesh3D::new(format!("Text3D({trimmed})"), vertices, indices))
+}
+
+fn push_quad(vertices: &mut Vec<Vertex3D>, indices: &mut Vec<u32>, corners: [Vec3; 4], n: Vec3) {
+    let base = vertices.len() as u32;
+    let uvs = [
+        Vec2::new(0.0, 0.0),
+        Vec2::new(1.0, 0.0),
+        Vec2::new(1.0, 1.0),
+        Vec2::new(0.0, 1.0),
+    ];
+    for (pos, uv) in corners.into_iter().zip(uvs) {
+        vertices.push(Vertex3D::new(pos, n, uv));
+    }
+    indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+}
+
+/// Compact 5x7 bitmapped glyph patterns (MSB = leftmost column).
+fn glyph_5x7(ch: char) -> [u8; 7] {
+    match ch {
+        'A' => [
+            0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        'B' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110,
+        ],
+        'C' => [
+            0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110,
+        ],
+        'D' => [
+            0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110,
+        ],
+        'E' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111,
+        ],
+        'F' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'G' => [
+            0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01111,
+        ],
+        'H' => [
+            0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        'I' => [
+            0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b11111,
+        ],
+        'J' => [
+            0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100,
+        ],
+        'K' => [
+            0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001,
+        ],
+        'L' => [
+            0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111,
+        ],
+        'M' => [
+            0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001,
+        ],
+        'N' => [
+            0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001,
+        ],
+        'O' => [
+            0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'P' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'Q' => [
+            0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101,
+        ],
+        'R' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001,
+        ],
+        'S' => [
+            0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
+        'T' => [
+            0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        'U' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'V' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100,
+        ],
+        'W' => [
+            0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001,
+        ],
+        'X' => [
+            0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001,
+        ],
+        'Y' => [
+            0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        'Z' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111,
+        ],
+        '0' => [
+            0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110,
+        ],
+        '1' => [
+            0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        '2' => [
+            0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111,
+        ],
+        '3' => [
+            0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
+        '4' => [
+            0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
+        ],
+        '5' => [
+            0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
+        ],
+        '6' => [
+            0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        '7' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
+        ],
+        '8' => [
+            0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+        ],
+        '9' => [
+            0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110,
+        ],
+        '-' => [
+            0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000,
+        ],
+        '+' => [
+            0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000,
+        ],
+        '!' => [
+            0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100,
+        ],
+        '.' => [
+            0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100,
+        ],
+        ':' => [
+            0b00000, 0b01100, 0b01100, 0b00000, 0b01100, 0b01100, 0b00000,
+        ],
+        '#' => [
+            0b01010, 0b11111, 0b01010, 0b01010, 0b11111, 0b01010, 0b00000,
+        ],
+        '/' => [
+            0b00001, 0b00010, 0b00100, 0b00100, 0b01000, 0b10000, 0b00000,
+        ],
+        _ => [
+            // Solid stylized emblem block for unsupported Unicode / Japanese glyphs
+            0b11111, 0b10001, 0b10101, 0b10101, 0b10101, 0b10001, 0b11111,
+        ],
+    }
+}
