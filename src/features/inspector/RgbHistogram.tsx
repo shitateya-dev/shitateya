@@ -1,10 +1,14 @@
+import { AlertTriangle, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { HistogramBuckets } from "../../app/studioTypes";
 import type { PhotoHistogramDto } from "../../generated/bindings";
+import type { PhotoErrorDiagnostic } from "../photo/photoErrorDiagnostics";
 
 export interface RgbHistogramProps {
   histogram: HistogramBuckets | null;
   compact?: boolean;
+  diagnostic?: PhotoErrorDiagnostic | null;
+  onRetry?: () => void;
 }
 
 type HistogramViewMode = "rgb" | "luma";
@@ -67,7 +71,12 @@ export function convertPhotoHistogramDto(dto: PhotoHistogramDto): HistogramBucke
   };
 }
 
-export function RgbHistogram({ histogram, compact = false }: RgbHistogramProps) {
+export function RgbHistogram({
+  histogram,
+  compact = false,
+  diagnostic = null,
+  onRetry,
+}: RgbHistogramProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [viewMode, setViewMode] = useState<HistogramViewMode>("rgb");
   const [scaleMode, setScaleMode] = useState<HistogramScaleMode>("linear");
@@ -189,6 +198,41 @@ export function RgbHistogram({ histogram, compact = false }: RgbHistogramProps) 
         height={compact ? 56 : 74}
         className="block w-full rounded-[2px] border border-[var(--border-subtle)]"
       />
+
+      {diagnostic && (
+        <div
+          role="alert"
+          data-testid="histogram-error-diagnostic"
+          data-diagnostic-category={diagnostic.category}
+          className="mt-1.5 space-y-1 rounded-[3px] border border-[var(--status-danger)]/70 bg-[#27191b] px-2 py-1.5 text-[10px] leading-relaxed text-[var(--text-primary)]"
+        >
+          <div className="flex items-start gap-1.5">
+            <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-[var(--status-danger)]" />
+            <div className="min-w-0 flex-1">
+              <div className="font-semibold text-[#fecaca]">{diagnostic.title}</div>
+              <p className="mt-0.5 break-words text-[var(--text-primary)]/90">
+                {diagnostic.reason}
+              </p>
+              <p className="mt-0.5 break-words text-[var(--text-secondary)]">
+                {diagnostic.remediation}
+              </p>
+            </div>
+          </div>
+          {diagnostic.canRetry && onRetry && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                data-testid="histogram-retry-btn"
+                onClick={onRetry}
+                className="inline-flex h-[20px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[#111318] hover:brightness-110"
+              >
+                <RefreshCw className="h-2.5 w-2.5" />
+                <span>再読み込み</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="mt-1 flex items-center justify-between text-[10px] text-[var(--text-muted)] tabular-nums">
         <span>

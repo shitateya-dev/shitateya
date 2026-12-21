@@ -5,6 +5,7 @@ import {
   Film,
   Image as ImageIcon,
   Layers,
+  RefreshCw,
   SlidersHorizontal,
   Sparkles,
   Volume2,
@@ -20,6 +21,13 @@ import {
 import { audioMixPresetLabel, formatTimecode } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { AudioMixPresetDto, ImageExportFormatDto } from "../../generated/bindings";
+import {
+  classifyPhotoError,
+  formatPhotoDiagnosticSummary,
+  type PhotoErrorDiagnostic,
+  photoErrorCategoryLabel,
+} from "../photo/photoErrorDiagnostics";
+import { getPhotoProState, photoProActions, usePhotoProState } from "../photo/photoProStore";
 import {
   type AudioSampleRateHz,
   type ComplianceStatus,
@@ -55,6 +63,7 @@ export interface ExportModalProps {
   ioRangeMs?: { inPointMs: number | null; outPointMs: number | null } | null;
   initialLoudnessTarget?: LoudnessTargetId;
   exportProgress?: ExportProgressState | null;
+  exportDiagnostic?: PhotoErrorDiagnostic | null;
   onCancelExport?: () => void;
   onOpenProjectSettings?: () => void;
 }
@@ -139,9 +148,11 @@ export function ExportModal({
   ioRangeMs = null,
   initialLoudnessTarget = "lufs_14",
   exportProgress = null,
+  exportDiagnostic,
   onCancelExport,
   onOpenProjectSettings,
 }: ExportModalProps) {
+  const proState = usePhotoProState();
   const initialSnsSpec = initialSnsPresetId ? getSnsDeliveryPreset(initialSnsPresetId) : null;
   const hasInitialIo =
     ioRangeMs != null &&
@@ -200,6 +211,9 @@ export function ExportModal({
   const [fileName, setFileName] = useState<string>(studio.project?.name ?? "shitateya_export");
   const [busy, setBusy] = useState(false);
   const [localProgress, setLocalProgress] = useState<ExportProgressState | null>(null);
+  const [localExportDiagnostic, setLocalExportDiagnostic] = useState<PhotoErrorDiagnostic | null>(
+    null,
+  );
   const cancelRequestedRef = useRef(false);
 
   useEffect(() => {
@@ -212,6 +226,7 @@ export function ExportModal({
     setMixPreset(studio.timeline?.activeMixPreset ?? "full_mix");
     setFileName(studio.project?.name ?? "shitateya_export");
     setLocalProgress(null);
+    setLocalExportDiagnostic(null);
     cancelRequestedRef.current = false;
     if (ioRangeMs?.inPointMs != null) {
       setInPointSec(Math.max(0, ioRangeMs.inPointMs / 1000));
@@ -299,6 +314,10 @@ export function ExportModal({
   }
 
   const displayedProgress = exportProgress ?? localProgress;
+  const activeExportDiagnostic =
+    exportDiagnostic !== undefined
+      ? exportDiagnostic
+      : (localExportDiagnostic ?? (target === "photo" ? proState.exportDiagnostic : null));
   const isExportRunning = busy || displayedProgress?.status === "running";
 
   const handleApplySnsPreset = (presetId: SnsDeliveryPresetId) => {
@@ -334,6 +353,8 @@ export function ExportModal({
 
   const handleRunExport = async () => {
     cancelRequestedRef.current = false;
+    setLocalExportDiagnostic(null);
+    photoProActions.setExportDiagnostic(null);
     setBusy(true);
     setLocalProgress({
       status: "running",
@@ -349,7 +370,23 @@ export function ExportModal({
       const safeName = fileName.trim() || studio.project?.name || "shitateya_export";
       if (target === "photo") {
         const succeeded = await executePhotoExportAction(studio, photoFormat, safeName);
-        if (!succeeded || cancelRequestedRef.current) return;
+        if (cancelRequestedRef.current) return;
+        if (!succeeded) {
+          const storeDiag = getPhotoProState().exportDiagnostic;
+          if (storeDiag) {
+            setLocalExportDiagnostic(storeDiag);
+            setLocalProgress({
+              status: "error",
+              percent: 100,
+              stageLabel: storeDiag.title,
+              etaSeconds: null,
+              errorMessage: formatPhotoDiagnosticSummary(storeDiag),
+            });
+          } else {
+            setLocalProgress(null);
+          }
+          return;
+        }
       } else {
         await studio.exportTimelineVideo({
           outputName:
@@ -372,6 +409,18 @@ export function ExportModal({
         etaSeconds: 0,
       });
       studio.setExportModalOpen(false);
+    } catch (err) {
+      if (cancelRequestedRef.current) return;
+      const diagnostic = classifyPhotoError(err, "export");
+      photoProActions.setExportDiagnostic(diagnostic);
+      setLocalExportDiagnostic(diagnostic);
+      setLocalProgress({
+        status: "error",
+        percent: 100,
+        stageLabel: diagnostic.title,
+        etaSeconds: null,
+        errorMessage: formatPhotoDiagnosticSummary(diagnostic),
+      });
     } finally {
       setBusy(false);
     }
@@ -954,8 +1003,8 @@ export function ExportModal({
                   }}
                 />
               </div>
-              {displayedProgress.errorMessage && (
-                <p className="text-[10px] text-[var(--status-danger)]">
+              {displayedProgress.errorMessage && !activeExportDiagnostic && (
+                <p className="whitespace-pre-wrap break-words text-[10px] text-[var(--status-danger)]">
                   {displayedProgress.errorMessage}
                 </p>
               )}
@@ -968,6 +1017,52 @@ export function ExportModal({
                     className="rounded-[3px] border border-[var(--status-danger)]/50 bg-[var(--status-danger)]/10 px-2.5 py-0.5 text-[10px] font-medium text-[var(--status-danger)] hover:bg-[var(--status-danger)]/20"
                   >
                     書き出しを中止
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Actionable Photo Export Diagnostic Card */}
+          {activeExportDiagnostic && (
+            <div
+              role="alert"
+              data-testid="export-error-diagnostic"
+              data-diagnostic-category={activeExportDiagnostic.category}
+              className="space-y-2 rounded-[4px] border border-[var(--status-danger)]/80 bg-[#27191b] p-3 text-[11px] text-[var(--text-primary)]"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-danger)]" />
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="rounded-[2px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/20 px-1.5 py-0 text-[9px] font-semibold text-[#fecaca]">
+                      {photoErrorCategoryLabel(activeExportDiagnostic.category)}
+                    </span>
+                    <span className="font-semibold text-[#fecaca]">
+                      {activeExportDiagnostic.title}
+                    </span>
+                  </div>
+                  <p className="m-0 whitespace-pre-wrap break-words leading-relaxed text-[var(--text-primary)]/95">
+                    <strong className="font-semibold text-[#fecaca]">原因: </strong>
+                    {activeExportDiagnostic.reason}
+                  </p>
+                  <p className="m-0 whitespace-pre-wrap break-words leading-relaxed text-[var(--text-secondary)]">
+                    <strong className="font-semibold text-[var(--accent-focus)]">直し方: </strong>
+                    {activeExportDiagnostic.remediation}
+                  </p>
+                </div>
+              </div>
+              {activeExportDiagnostic.canRetry && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    data-testid="export-retry-btn"
+                    disabled={isExportRunning}
+                    onClick={() => void handleRunExport()}
+                    className="inline-flex h-[24px] items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[#111318] hover:brightness-110 disabled:opacity-50"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    <span>再試行</span>
                   </button>
                 </div>
               )}

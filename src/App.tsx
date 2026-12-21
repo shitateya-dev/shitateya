@@ -42,8 +42,13 @@ import { LayersPanel } from "./features/layers/LayersPanel";
 import { PhotoOptionBar } from "./features/photo/PhotoOptionBar";
 import { PhotoToolBar } from "./features/photo/PhotoToolBar";
 import { PhotoViewport } from "./features/photo/PhotoViewport";
+import { formatPhotoDiagnosticSummary } from "./features/photo/photoErrorDiagnostics";
 import { createTauriPhotoRetouchBridge } from "./features/photo/photoLayerCommands";
-import { photoProActions } from "./features/photo/photoProStore";
+import {
+  getPhotoProState,
+  photoProActions,
+  usePhotoProState,
+} from "./features/photo/photoProStore";
 import { PresetsStudioPanel } from "./features/presets/PresetsStudioPanel";
 import { presetStoreActions } from "./features/presets/presetStore";
 import { createTauriPresetIpcBridge } from "./features/presets/tauriPresetBridge";
@@ -805,6 +810,7 @@ export function App({
   const detectedWindowChrome = useDesktopWindowChrome(isTauriRuntime());
   const activeWindowChrome = windowChrome ?? detectedWindowChrome;
   const recovery = useRecoveryState();
+  const photoProState = usePhotoProState();
   const timelineEditing = useTimelineEditingSession();
 
   const [compactPhotoTab, setCompactPhotoTab] = useState<"adjust" | "layers">("adjust");
@@ -1336,12 +1342,22 @@ export function App({
   useEffect(() => {
     if (studio.lastError && studio.lastError !== lastSurfacedErrorRef.current) {
       lastSurfacedErrorRef.current = studio.lastError;
-      recoveryStoreActions.pushToast({
-        severity: "error",
-        title: "操作エラー",
-        message: studio.lastError,
-        autoDismissMs: null,
-      });
+      const exportDiag = getPhotoProState().exportDiagnostic;
+      if (exportDiag && studio.lastError.includes(exportDiag.title)) {
+        recoveryStoreActions.pushToast({
+          severity: "error",
+          title: exportDiag.title,
+          message: formatPhotoDiagnosticSummary(exportDiag),
+          autoDismissMs: null,
+        });
+      } else {
+        recoveryStoreActions.pushToast({
+          severity: "error",
+          title: "操作エラー",
+          message: studio.lastError,
+          autoDismissMs: null,
+        });
+      }
     } else if (!studio.lastError) {
       lastSurfacedErrorRef.current = null;
     }
@@ -1554,7 +1570,12 @@ export function App({
                       </div>
                       {compactPhotoTab === "adjust" ? (
                         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                          <RgbHistogram histogram={studio.histogram} compact />
+                          <RgbHistogram
+                            histogram={studio.histogram}
+                            compact
+                            diagnostic={photoProState.histogramDiagnostic}
+                            onRetry={() => photoProActions.requestPreviewReload()}
+                          />
                           <PhotoInspector studio={studio} />
                         </div>
                       ) : (
@@ -1566,6 +1587,8 @@ export function App({
                       <RgbHistogram
                         histogram={studio.histogram}
                         compact={studio.density === "laptop"}
+                        diagnostic={photoProState.histogramDiagnostic}
+                        onRetry={() => photoProActions.requestPreviewReload()}
                       />
                       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                         <div className="flex min-h-0 flex-[52] flex-col overflow-hidden">

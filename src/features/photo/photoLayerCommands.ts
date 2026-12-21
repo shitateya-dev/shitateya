@@ -11,6 +11,7 @@ import {
   type LayerEffectEntryDto,
   type LayerTransformDto,
   type PhotoHistogramDto,
+  type PreviewMetaDto,
   type ProjectSnapshotDto_Serialize,
   type ProjectToneCurveDto,
   type SampledPixelDto,
@@ -25,6 +26,12 @@ import {
   normalizeCurvePoints,
   type ToneCurveState,
 } from "../inspector/toneCurveMath";
+import { recoveryStoreActions } from "../recovery/recoveryStore";
+import {
+  classifyPhotoError,
+  formatPhotoDiagnosticSummary,
+  type PhotoErrorDiagnostic,
+} from "./photoErrorDiagnostics";
 import {
   getPhotoProState,
   type PhotoRetouchIpcBridge,
@@ -384,14 +391,83 @@ export async function executeRemoveLayerEffect(
   }
 }
 
+export interface PhotoDiagnosticsBackend {
+  getPreviewMeta: (projectId: string) => Promise<PreviewMetaDto>;
+  getPhotoHistogram: (projectId: string) => Promise<PhotoHistogramDto>;
+  samplePhotoPixel: (input: SamplePhotoPixelInput) => Promise<SampledPixelDto>;
+}
+
+export type PhotoPreviewProbeResult =
+  { ok: true; meta: PreviewMetaDto } | { ok: false; diagnostic: PhotoErrorDiagnostic };
+
+export type PhotoHistogramFetchResult =
+  { ok: true; histogram: PhotoHistogramDto } | { ok: false; diagnostic: PhotoErrorDiagnostic };
+
+export type PhotoEyedropperSampleResult =
+  { ok: true; color: SampledPixelColor } | { ok: false; diagnostic: PhotoErrorDiagnostic };
+
+function notifyPhotoDiagnosticToast(diagnostic: PhotoErrorDiagnostic): void {
+  recoveryStoreActions.pushToast({
+    severity: "error",
+    title: diagnostic.title,
+    message: formatPhotoDiagnosticSummary(diagnostic),
+    autoDismissMs: null,
+  });
+}
+
+export async function probeTauriPhotoPreview(
+  projectId: string,
+  backend: Pick<PhotoDiagnosticsBackend, "getPreviewMeta"> = commands,
+): Promise<PhotoPreviewProbeResult> {
+  try {
+    const meta = await backend.getPreviewMeta(projectId);
+    photoProActions.setPreviewDiagnostic(null);
+    return { ok: true, meta };
+  } catch (err) {
+    const diagnostic = classifyPhotoError(err, "preview");
+    photoProActions.setPreviewDiagnostic(diagnostic);
+    return { ok: false, diagnostic };
+  }
+}
+
+export async function retryTauriPhotoPreview(
+  projectId: string,
+  backend: Pick<PhotoDiagnosticsBackend, "getPreviewMeta"> = commands,
+): Promise<PhotoPreviewProbeResult> {
+  const probed = await probeTauriPhotoPreview(projectId, backend);
+  if (probed.ok) {
+    photoProActions.requestPreviewReload();
+  }
+  return probed;
+}
+
+export async function fetchTauriPhotoHistogramWithDiagnostic(
+  projectId: string,
+  backend: Pick<PhotoDiagnosticsBackend, "getPhotoHistogram"> = commands,
+  options?: { notifyToast?: boolean },
+): Promise<PhotoHistogramFetchResult> {
+  try {
+    const histogram = await backend.getPhotoHistogram(projectId);
+    photoProActions.setHistogramDiagnostic(null);
+    return { ok: true, histogram };
+  } catch (err) {
+    const diagnostic = classifyPhotoError(err, "histogram");
+    photoProActions.setHistogramDiagnostic(diagnostic);
+    if (options?.notifyToast !== false) {
+      notifyPhotoDiagnosticToast(diagnostic);
+    }
+    return { ok: false, diagnostic };
+  }
+}
+
 export async function fetchTauriPhotoHistogram(
   projectId: string,
+  backend: Pick<PhotoDiagnosticsBackend, "getPhotoHistogram"> = commands,
 ): Promise<PhotoHistogramDto | null> {
-  try {
-    return await commands.getPhotoHistogram(projectId);
-  } catch {
-    return null;
-  }
+  const result = await fetchTauriPhotoHistogramWithDiagnostic(projectId, backend, {
+    notifyToast: false,
+  });
+  return result.ok ? result.histogram : null;
 }
 
 export interface PhotoRetouchCommandsBackend {
@@ -553,6 +629,32 @@ export async function executeClearLayerBrushStrokes(
   }
 }
 
+export async function executeSamplePhotoPixelWithDiagnostic(
+  projectId: string,
+  x: number,
+  y: number,
+  backend: Pick<PhotoRetouchCommandsBackend, "samplePhotoPixel"> = commands,
+  options?: { notifyToast?: boolean },
+): Promise<PhotoEyedropperSampleResult> {
+  try {
+    const dto = await backend.samplePhotoPixel({
+      projectId,
+      x: Math.max(0, Math.round(x)),
+      y: Math.max(0, Math.round(y)),
+    });
+    const color = createSampledColor(dto.x, dto.y, dto.r, dto.g, dto.b, dto.a);
+    photoProActions.setEyedropperDiagnostic(null);
+    return { ok: true, color };
+  } catch (err) {
+    const diagnostic = classifyPhotoError(err, "eyedropper");
+    photoProActions.setEyedropperDiagnostic(diagnostic);
+    if (options?.notifyToast !== false) {
+      notifyPhotoDiagnosticToast(diagnostic);
+    }
+    return { ok: false, diagnostic };
+  }
+}
+
 export async function executeSamplePhotoPixel(
   projectId: string,
   x: number,
@@ -565,8 +667,15 @@ export async function executeSamplePhotoPixel(
       x: Math.max(0, Math.round(x)),
       y: Math.max(0, Math.round(y)),
     });
-    return createSampledColor(dto.x, dto.y, dto.r, dto.g, dto.b, dto.a);
-  } catch {
+    const color = createSampledColor(dto.x, dto.y, dto.r, dto.g, dto.b, dto.a);
+    if (getPhotoProState().eyedropperDiagnostic !== null) {
+      photoProActions.setEyedropperDiagnostic(null);
+    }
+    return color;
+  } catch (err) {
+    const diagnostic = classifyPhotoError(err, "eyedropper");
+    photoProActions.setEyedropperDiagnostic(diagnostic);
+    notifyPhotoDiagnosticToast(diagnostic);
     return null;
   }
 }
