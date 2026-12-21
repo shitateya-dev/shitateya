@@ -9,6 +9,7 @@ import {
   Minus,
   Plus,
   RotateCcw,
+  RotateCw,
   Upload,
   X,
 } from "lucide-react";
@@ -25,6 +26,7 @@ import {
 } from "react";
 import { type PhotoToolId, PROJECT_ASPECT_PRESETS } from "../../app/studioTypes";
 import type { StudioStateController } from "../../app/useStudioState";
+import type { LayerTransformDto } from "../../generated/bindings";
 import { convertPhotoHistogramDto } from "../inspector/RgbHistogram";
 import {
   type CropBox,
@@ -37,17 +39,40 @@ import {
 import {
   executeAddShapeLayer,
   executeAddTextLayer,
+  executeSetLayerTransform,
   fetchTauriPhotoHistogram,
 } from "./photoLayerCommands";
 import { renderPhotoProToCanvas } from "./photoProRenderer";
 import {
+  type CloneStampSource,
+  type CloneStampStrokeRecord,
   getPhotoProState,
   photoProActions,
+  type RulerGuideAxis,
+  resolveEffectiveLayerTransform,
   resolveEffectiveProject,
+  resolveProjectHslMixer,
+  resolveProjectLevels,
+  type SpotHealingPatchRecord,
   useEffectivePhotoTool,
   usePhotoProState,
   useSyncPendingLayerAttachment,
 } from "./photoProStore";
+import {
+  computeBrushCursorDiameterPx,
+  computeLayerBoundingBox,
+  computeLayerResizeTransform,
+  computeLayerRotationTransform,
+  estimateLayerBaseExtent,
+  executeClearSelection,
+  executeInvertSelection,
+  type ResizeHandleId,
+  resolvePhotoCanvasShortcut,
+  type SmartGuideLine,
+  setSelectionInverted,
+  snapLayerTranslationWithGuides,
+  useSelectionInverted,
+} from "./photoTransformHandles";
 import {
   type BrushStrokeRecord,
   computeSelectionFromDrag,
@@ -127,6 +152,150 @@ const CROP_HANDLES: readonly {
   },
 ];
 
+const TRANSFORM_HANDLES: readonly {
+  id: ResizeHandleId;
+  label: string;
+  className: string;
+}[] = [
+  {
+    id: "nw",
+    label: "左上リサイズハンドル (Shift で縦横比固定)",
+    className: "-left-1.5 -top-1.5 h-2.5 w-2.5 cursor-nwse-resize",
+  },
+  {
+    id: "n",
+    label: "上辺リサイズハンドル",
+    className: "-top-1.5 left-1/2 h-2.5 w-2.5 -translate-x-1/2 cursor-ns-resize",
+  },
+  {
+    id: "ne",
+    label: "右上リサイズハンドル (Shift で縦横比固定)",
+    className: "-right-1.5 -top-1.5 h-2.5 w-2.5 cursor-nesw-resize",
+  },
+  {
+    id: "e",
+    label: "右辺リサイズハンドル",
+    className: "-right-1.5 top-1/2 h-2.5 w-2.5 -translate-y-1/2 cursor-ew-resize",
+  },
+  {
+    id: "se",
+    label: "右下リサイズハンドル (Shift で縦横比固定)",
+    className: "-bottom-1.5 -right-1.5 h-2.5 w-2.5 cursor-nwse-resize",
+  },
+  {
+    id: "s",
+    label: "下辺リサイズハンドル",
+    className: "-bottom-1.5 left-1/2 h-2.5 w-2.5 -translate-x-1/2 cursor-ns-resize",
+  },
+  {
+    id: "sw",
+    label: "左下リサイズハンドル (Shift で縦横比固定)",
+    className: "-bottom-1.5 -left-1.5 h-2.5 w-2.5 cursor-nesw-resize",
+  },
+  {
+    id: "w",
+    label: "左辺リサイズハンドル",
+    className: "-left-1.5 top-1/2 h-2.5 w-2.5 -translate-y-1/2 cursor-ew-resize",
+  },
+];
+
+export const RULER_THICKNESS_PX = 18;
+
+const NICE_RULER_MAJOR_STEPS = [
+  5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000, 10000,
+] as const;
+
+export interface RulerTickMark {
+  docPx: number;
+  screenPx: number;
+  major: boolean;
+  label?: string;
+}
+
+export interface RulerMetricsInput {
+  rulerLengthPx: number;
+  originInRulerPx: number;
+  scalePxPerDoc: number;
+}
+
+export function computeRulerOriginPx(
+  containerLengthPx: number,
+  stageDisplayLengthPx: number,
+  panOffsetPx: number,
+  rulerThicknessPx = RULER_THICKNESS_PX,
+): number {
+  return (containerLengthPx - stageDisplayLengthPx) / 2 + panOffsetPx - rulerThicknessPx;
+}
+
+export function computeRulerTicks(input: RulerMetricsInput): RulerTickMark[] {
+  const { rulerLengthPx, originInRulerPx, scalePxPerDoc } = input;
+  if (
+    !Number.isFinite(rulerLengthPx) ||
+    !Number.isFinite(originInRulerPx) ||
+    !Number.isFinite(scalePxPerDoc) ||
+    rulerLengthPx <= 0 ||
+    scalePxPerDoc <= 0
+  ) {
+    return [];
+  }
+
+  let majorStep: number = NICE_RULER_MAJOR_STEPS[NICE_RULER_MAJOR_STEPS.length - 1];
+  for (const candidate of NICE_RULER_MAJOR_STEPS) {
+    if (candidate * scalePxPerDoc >= 64) {
+      majorStep = candidate;
+      break;
+    }
+  }
+
+  let subdivisions = majorStep % 4 === 0 && majorStep < 100 ? 4 : 5;
+  while (subdivisions > 1 && (majorStep / subdivisions) * scalePxPerDoc < 8) {
+    subdivisions = subdivisions === 5 ? 2 : 1;
+  }
+  const minorStep = majorStep / subdivisions;
+
+  const minDoc = (0 - originInRulerPx) / scalePxPerDoc;
+  const maxDoc = (rulerLengthPx - originInRulerPx) / scalePxPerDoc;
+  const startIndex = Math.floor(minDoc / minorStep);
+  const endIndex = Math.ceil(maxDoc / minorStep);
+  const ticks: RulerTickMark[] = [];
+  const maxCount = 500;
+
+  for (let idx = startIndex; idx <= endIndex && ticks.length < maxCount; idx += 1) {
+    const docPx = idx * minorStep;
+    const screenPx = originInRulerPx + docPx * scalePxPerDoc;
+    if (screenPx < -2 || screenPx > rulerLengthPx + 2) continue;
+    const roundedDoc = Math.round(docPx);
+    const major = ((idx % subdivisions) + subdivisions) % subdivisions === 0;
+    ticks.push({
+      docPx: roundedDoc,
+      screenPx,
+      major,
+      ...(major ? { label: String(roundedDoc) } : {}),
+    });
+  }
+
+  return ticks;
+}
+
+export function clientCoordToGuideDocPx(
+  clientCoord: number,
+  stageStartClient: number,
+  stageDisplayLength: number,
+  docLength: number,
+): number {
+  const safeDisplay = Math.max(1, stageDisplayLength);
+  const ratio = (clientCoord - stageStartClient) / safeDisplay;
+  return Math.round(ratio * docLength);
+}
+
+export function isPointerOverRulerTrack(
+  clientCoord: number,
+  containerStartClient: number,
+  rulerThicknessPx = RULER_THICKNESS_PX,
+): boolean {
+  return clientCoord <= containerStartClient + rulerThicknessPx;
+}
+
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
@@ -161,7 +330,26 @@ export function PhotoViewport({
   const [containerSize, setContainerSize] = useState({ width: 960, height: 600 });
   const [draftCrop, setDraftCrop] = useState<CropBox | null>(null);
   const [activeStroke, setActiveStroke] = useState<BrushStrokeRecord | null>(null);
+  const [activeHealingPatch, setActiveHealingPatch] = useState<SpotHealingPatchRecord | null>(null);
+  const [activeCloneStroke, setActiveCloneStroke] = useState<CloneStampStrokeRecord | null>(null);
+  const [activeCloneSourcePreview, setActiveCloneSourcePreview] = useState<CloneStampSource | null>(
+    null,
+  );
+  const [cloneHintHud, setCloneHintHud] = useState<string | null>(null);
+  const cloneHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [draggingGuide, setDraggingGuide] = useState<{
+    id: string | null;
+    axis: RulerGuideAxis;
+    positionPx: number;
+    overRuler: boolean;
+  } | null>(null);
   const [tauriPreviewImage, setTauriPreviewImage] = useState<HTMLImageElement | null>(null);
+  const [draftTransform, setDraftTransform] = useState<LayerTransformDto | null>(null);
+  const [activeSmartGuides, setActiveSmartGuides] = useState<SmartGuideLine[]>([]);
+  const [transformHudText, setTransformHudText] = useState<string | null>(null);
+  const [brushCursorPos, setBrushCursorPos] = useState<Point2D | null>(null);
+  const [brushRadiusHudPx, setBrushRadiusHudPx] = useState<number | null>(null);
+  const brushHudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const lastSyncedStudioZoomRef = useRef<number>(studio.zoom);
   const lastSyncedFitModeRef = useRef<boolean>(studio.fitMode);
@@ -187,6 +375,27 @@ export function PhotoViewport({
   const hasProject = Boolean(project);
   const hasLayers = (project?.layers.length ?? 0) > 0;
   const setHistogram = studio.setHistogram;
+  const isSelectionInverted = useSelectionInverted(Boolean(proState.selection));
+
+  const selectedLayer = useMemo(() => {
+    if (!project || project.layers.length === 0) return null;
+    if (studio.selectedLayerId) {
+      const found = project.layers.find((layer) => layer.id === studio.selectedLayerId);
+      if (found) return found;
+    }
+    return project.layers[project.layers.length - 1] ?? null;
+  }, [project, studio.selectedLayerId]);
+
+  const canvasWidth = project?.canvas.width ?? 1920;
+  const canvasHeight = project?.canvas.height ?? 1080;
+  const activeLevels = useMemo(
+    () => resolveProjectLevels(proState, projectId),
+    [proState, projectId],
+  );
+  const activeHslMixer = useMemo(
+    () => resolveProjectHslMixer(proState, projectId),
+    [proState, projectId],
+  );
 
   const applyViewportZoom = useCallback(
     (nextZoom: number, nextPan?: Point2D) => {
@@ -360,6 +569,62 @@ export function PhotoViewport({
     selectTool("select");
   }, [selectTool]);
 
+  // Direct Photo canvas shortcuts: [ / ] brush radius, Cmd/Ctrl+D deselect, Cmd/Ctrl+Shift+I invert
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (studio.workspace !== "photo") return;
+      if (isEditableElement(e.target)) return;
+
+      const action = resolvePhotoCanvasShortcut(e, getPhotoProState().brushRadiusPx);
+      if (!action) return;
+
+      e.preventDefault();
+      if (action.type === "brush_decrease" || action.type === "brush_increase") {
+        photoProActions.setBrushSettings({ radiusPx: action.radiusPx });
+        setBrushRadiusHudPx(action.radiusPx);
+        if (brushHudTimerRef.current) {
+          clearTimeout(brushHudTimerRef.current);
+        }
+        brushHudTimerRef.current = setTimeout(() => {
+          setBrushRadiusHudPx(null);
+        }, 900);
+      } else if (action.type === "selection_clear") {
+        void executeClearSelection(studio);
+      } else if (action.type === "selection_invert") {
+        void executeInvertSelection(studio, canvasWidth, canvasHeight);
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (brushHudTimerRef.current) {
+        clearTimeout(brushHudTimerRef.current);
+      }
+    };
+  }, [studio, canvasWidth, canvasHeight]);
+
+  // Clear floating brush cursor when leaving brush/mask/healing/clone tool
+  useEffect(() => {
+    if (
+      activeTool !== "brush" &&
+      activeTool !== "mask" &&
+      activeTool !== "healing" &&
+      activeTool !== "clone"
+    ) {
+      setBrushCursorPos(null);
+    }
+  }, [activeTool]);
+
+  useEffect(() => {
+    return () => {
+      if (cloneHintTimerRef.current) {
+        clearTimeout(cloneHintTimerRef.current);
+      }
+    };
+  }, []);
+
   // Enter to confirm / Escape to cancel while Crop tool is active
   useEffect(() => {
     if (activeTool !== "crop") return;
@@ -427,8 +692,14 @@ export function PhotoViewport({
     const hist = renderPhotoProToCanvas(canvas, project, studio.loadedImages, {
       bypassAdjustment: false,
       toneCurve: proState.toneCurve,
+      levels: activeLevels,
+      hslMixer: activeHslMixer,
       strokes: proState.strokes,
       activeStroke,
+      healingPatches: proState.healingPatches,
+      activeHealingPatch,
+      cloneStrokes: proState.cloneStrokes,
+      activeCloneStroke,
       isTauriMode: isTauri,
       tauriPreviewImage: isTauri ? tauriPreviewImage : null,
     });
@@ -445,7 +716,11 @@ export function PhotoViewport({
       renderPhotoProToCanvas(beforeCanvas, project, studio.loadedImages, {
         bypassAdjustment: true,
         toneCurve: proState.toneCurve,
+        levels: null,
+        hslMixer: null,
         strokes: [],
+        healingPatches: [],
+        cloneStrokes: [],
         isTauriMode: isTauri,
         tauriPreviewImage: isTauri ? tauriPreviewImage : null,
       });
@@ -459,8 +734,14 @@ export function PhotoViewport({
     tauriPreviewImage,
     setHistogram,
     proState.toneCurve,
+    activeLevels,
+    activeHslMixer,
     proState.strokes,
     activeStroke,
+    proState.healingPatches,
+    activeHealingPatch,
+    proState.cloneStrokes,
+    activeCloneStroke,
   ]);
 
   // Fetch real 256-bin Rust RGB histogram once per (projectId, revision) in Tauri desktop app
@@ -604,6 +885,7 @@ export function PhotoViewport({
   const beginMarqueeDrag = (startClientX: number, startClientY: number) => {
     const startPt = clientToDocumentPoint(startClientX, startClientY);
     if (!startPt) return;
+    setSelectionInverted(false);
     const currentState = getPhotoProState();
     const shape = currentState.marqueeShape;
     const featherPx = currentState.marqueeFeatherPx;
@@ -673,6 +955,410 @@ export function PhotoViewport({
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
+  };
+
+  const showTemporaryCloneHint = (message: string) => {
+    setCloneHintHud(message);
+    if (cloneHintTimerRef.current) {
+      clearTimeout(cloneHintTimerRef.current);
+    }
+    cloneHintTimerRef.current = setTimeout(() => {
+      setCloneHintHud(null);
+    }, 1800);
+  };
+
+  const beginHealingDrag = (startClientX: number, startClientY: number) => {
+    const startPt = clientToDocumentPoint(startClientX, startClientY);
+    if (!startPt) return;
+    const currentState = getPhotoProState();
+    const patch: SpotHealingPatchRecord = {
+      id: `heal_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      points: [startPt],
+      radiusPx: currentState.brushRadiusPx,
+      opacity: currentState.brushOpacity,
+      hardness: currentState.brushHardness,
+      clipSelection: currentState.selection ? { ...currentState.selection } : null,
+    };
+    let latestPatch = patch;
+    setActiveHealingPatch(patch);
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      const pt = clientToDocumentPoint(ev.clientX, ev.clientY);
+      if (!pt) return;
+      const last = latestPatch.points[latestPatch.points.length - 1];
+      if (last && Math.hypot(pt.x - last.x, pt.y - last.y) < 2) return;
+      latestPatch = {
+        ...latestPatch,
+        points: [...latestPatch.points, pt],
+      };
+      setActiveHealingPatch(latestPatch);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      setActiveHealingPatch(null);
+      photoProActions.appendHealingPatch(latestPatch);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const beginCloneStampDrag = (
+    startClientX: number,
+    startClientY: number,
+    source: CloneStampSource,
+  ) => {
+    const startPt = clientToDocumentPoint(startClientX, startClientY);
+    if (!startPt) return;
+    const currentState = getPhotoProState();
+    const stroke: CloneStampStrokeRecord = {
+      id: `clone_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      sourceOrigin: { x: source.x, y: source.y },
+      destOrigin: { x: startPt.x, y: startPt.y },
+      points: [startPt],
+      radiusPx: currentState.brushRadiusPx,
+      opacity: currentState.brushOpacity,
+      hardness: currentState.brushHardness,
+      clipSelection: currentState.selection ? { ...currentState.selection } : null,
+    };
+    let latestStroke = stroke;
+    setActiveCloneStroke(stroke);
+    setActiveCloneSourcePreview({ x: source.x, y: source.y });
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      const pt = clientToDocumentPoint(ev.clientX, ev.clientY);
+      if (!pt) return;
+      setActiveCloneSourcePreview({
+        x: Math.round(source.x + (pt.x - startPt.x)),
+        y: Math.round(source.y + (pt.y - startPt.y)),
+      });
+      const last = latestStroke.points[latestStroke.points.length - 1];
+      if (last && Math.hypot(pt.x - last.x, pt.y - last.y) < 2) return;
+      latestStroke = {
+        ...latestStroke,
+        points: [...latestStroke.points, pt],
+      };
+      setActiveCloneStroke(latestStroke);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      setActiveCloneStroke(null);
+      setActiveCloneSourcePreview(null);
+      photoProActions.appendCloneStroke(latestStroke);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const beginRulerGuideDrag = (
+    e: MouseEvent,
+    axis: RulerGuideAxis,
+    existingGuideId: string | null,
+  ) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const containerEl = containerRef.current;
+    if (!containerEl) return;
+
+    const computeGuideSample = (clientX: number, clientY: number) => {
+      const containerRect = containerEl.getBoundingClientRect();
+      const stageEl = stageRef.current;
+      const stageRect = stageEl?.getBoundingClientRect();
+      const stageLeft =
+        stageRect?.left ?? containerRect.left + (containerSize.width - displayW) / 2 + panOffset.x;
+      const stageTop =
+        stageRect?.top ?? containerRect.top + (containerSize.height - displayH) / 2 + panOffset.y;
+      const stageW = stageRect?.width ?? displayW;
+      const stageH = stageRect?.height ?? displayH;
+
+      const overRuler =
+        axis === "h"
+          ? isPointerOverRulerTrack(clientY, containerRect.top)
+          : isPointerOverRulerTrack(clientX, containerRect.left);
+      const positionPx =
+        axis === "h"
+          ? clientCoordToGuideDocPx(clientY, stageTop, stageH, project.canvas.height)
+          : clientCoordToGuideDocPx(clientX, stageLeft, stageW, project.canvas.width);
+      return { positionPx, overRuler };
+    };
+
+    let latest = computeGuideSample(e.clientX, e.clientY);
+    setDraggingGuide({
+      id: existingGuideId,
+      axis,
+      positionPx: latest.positionPx,
+      overRuler: latest.overRuler,
+    });
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      latest = computeGuideSample(ev.clientX, ev.clientY);
+      setDraggingGuide({
+        id: existingGuideId,
+        axis,
+        positionPx: latest.positionPx,
+        overRuler: latest.overRuler,
+      });
+      if (existingGuideId) {
+        photoProActions.moveGuide(existingGuideId, latest.positionPx);
+      }
+    };
+
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      setDraggingGuide(null);
+      if (existingGuideId) {
+        if (latest.overRuler) {
+          photoProActions.removeGuide(existingGuideId);
+        } else {
+          photoProActions.moveGuide(existingGuideId, latest.positionPx);
+        }
+      } else if (!latest.overRuler) {
+        photoProActions.addGuide(axis, latest.positionPx);
+      }
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const resolveSelectedLayerBaseExtent = () => {
+    if (!selectedLayer) {
+      return { width: project.canvas.width, height: project.canvas.height };
+    }
+    const img = selectedLayer.sourcePath ? studio.loadedImages.get(selectedLayer.sourcePath) : null;
+    const imgSize =
+      img?.complete && img.naturalWidth > 0 && img.naturalHeight > 0
+        ? { width: img.naturalWidth, height: img.naturalHeight }
+        : null;
+    return estimateLayerBaseExtent(
+      selectedLayer,
+      project.canvas.width,
+      project.canvas.height,
+      imgSize,
+    );
+  };
+
+  const beginLayerMoveDrag = (startClientX: number, startClientY: number) => {
+    if (!selectedLayer || selectedLayer.locked) return;
+    const stageEl = stageRef.current;
+    if (!stageEl) return;
+    const rect = stageEl.getBoundingClientRect();
+    const stageW = Math.max(1, rect.width);
+    const stageH = Math.max(1, rect.height);
+    const startTransform = resolveEffectiveLayerTransform(selectedLayer, getPhotoProState());
+    const baseExtent = resolveSelectedLayerBaseExtent();
+    const snapThresholdDocPx = Math.max(6, Math.round(8 / Math.max(0.1, effectiveScale)));
+
+    let latestTransform = startTransform;
+    let moved = false;
+    let cancelled = false;
+
+    const cleanup = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("keydown", onKeyDown);
+      setDraftTransform(null);
+      setActiveSmartGuides([]);
+      setTransformHudText(null);
+    };
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        cancelled = true;
+        photoProActions.setLayerTransformOverride(selectedLayer.id, startTransform);
+        cleanup();
+      }
+    };
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      const dxScreen = ev.clientX - startClientX;
+      const dyScreen = ev.clientY - startClientY;
+      if (!moved && Math.hypot(dxScreen, dyScreen) < 2) return;
+      moved = true;
+
+      const deltaDocX = (dxScreen / stageW) * project.canvas.width;
+      const deltaDocY = (dyScreen / stageH) * project.canvas.height;
+      const result = snapLayerTranslationWithGuides(
+        baseExtent,
+        startTransform,
+        deltaDocX,
+        deltaDocY,
+        project.canvas.width,
+        project.canvas.height,
+        {
+          snapEnabled: !ev.altKey,
+          thresholdDocPx: snapThresholdDocPx,
+          lockAxis: ev.shiftKey,
+        },
+      );
+      latestTransform = result.transform;
+      setDraftTransform(result.transform);
+      setActiveSmartGuides(result.guides);
+      setTransformHudText(
+        `X:${Math.round(result.transform.offsetX ?? 0)} Y:${Math.round(result.transform.offsetY ?? 0)}`,
+      );
+      photoProActions.setLayerTransformOverride(selectedLayer.id, result.transform);
+    };
+
+    const onUp = () => {
+      cleanup();
+      if (!cancelled && moved) {
+        void executeSetLayerTransform(studio, selectedLayer, latestTransform);
+      }
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    window.addEventListener("keydown", onKeyDown);
+  };
+
+  const beginTransformResizeDrag = (e: MouseEvent, handle: ResizeHandleId) => {
+    if (!selectedLayer || selectedLayer.locked) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const stageEl = stageRef.current;
+    if (!stageEl) return;
+    const rect = stageEl.getBoundingClientRect();
+    const stageW = Math.max(1, rect.width);
+    const stageH = Math.max(1, rect.height);
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    const startTransform = resolveEffectiveLayerTransform(selectedLayer, getPhotoProState());
+    const baseExtent = resolveSelectedLayerBaseExtent();
+    const snapThresholdDocPx = Math.max(6, Math.round(8 / Math.max(0.1, effectiveScale)));
+
+    let latestTransform = startTransform;
+    let moved = false;
+    let cancelled = false;
+
+    const cleanup = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("keydown", onKeyDown);
+      setDraftTransform(null);
+      setActiveSmartGuides([]);
+      setTransformHudText(null);
+    };
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        cancelled = true;
+        photoProActions.setLayerTransformOverride(selectedLayer.id, startTransform);
+        cleanup();
+      }
+    };
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      moved = true;
+      const deltaDocX = ((ev.clientX - startClientX) / stageW) * project.canvas.width;
+      const deltaDocY = ((ev.clientY - startClientY) / stageH) * project.canvas.height;
+      const result = computeLayerResizeTransform(
+        baseExtent,
+        startTransform,
+        handle,
+        deltaDocX,
+        deltaDocY,
+        project.canvas.width,
+        project.canvas.height,
+        {
+          preserveAspect: ev.shiftKey,
+          snapEnabled: !ev.altKey,
+          thresholdDocPx: snapThresholdDocPx,
+        },
+      );
+      latestTransform = result.transform;
+      setDraftTransform(result.transform);
+      setActiveSmartGuides(result.guides);
+      const sxPct = Math.round((result.transform.scaleX ?? 1) * 100);
+      const syPct = Math.round((result.transform.scaleY ?? 1) * 100);
+      setTransformHudText(`${sxPct}% × ${syPct}%${ev.shiftKey ? " (比率固定)" : ""}`);
+      photoProActions.setLayerTransformOverride(selectedLayer.id, result.transform);
+    };
+
+    const onUp = () => {
+      cleanup();
+      if (!cancelled && moved) {
+        void executeSetLayerTransform(studio, selectedLayer, latestTransform);
+      }
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    window.addEventListener("keydown", onKeyDown);
+  };
+
+  const beginTransformRotateDrag = (e: MouseEvent) => {
+    if (!selectedLayer || selectedLayer.locked) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const stageEl = stageRef.current;
+    if (!stageEl) return;
+    const rect = stageEl.getBoundingClientRect();
+    const stageW = Math.max(1, rect.width);
+    const stageH = Math.max(1, rect.height);
+    const startTransform = resolveEffectiveLayerTransform(selectedLayer, getPhotoProState());
+    const centerDoc: Point2D = {
+      x: project.canvas.width / 2 + (startTransform.offsetX ?? 0),
+      y: project.canvas.height / 2 + (startTransform.offsetY ?? 0),
+    };
+    const toDocUnclamped = (clientX: number, clientY: number): Point2D => ({
+      x: ((clientX - rect.left) / stageW) * project.canvas.width,
+      y: ((clientY - rect.top) / stageH) * project.canvas.height,
+    });
+    const startPointerDoc = toDocUnclamped(e.clientX, e.clientY);
+
+    let latestTransform = startTransform;
+    let moved = false;
+    let cancelled = false;
+
+    const cleanup = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("keydown", onKeyDown);
+      setDraftTransform(null);
+      setActiveSmartGuides([]);
+      setTransformHudText(null);
+    };
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        cancelled = true;
+        photoProActions.setLayerTransformOverride(selectedLayer.id, startTransform);
+        cleanup();
+      }
+    };
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      moved = true;
+      const currentPointerDoc = toDocUnclamped(ev.clientX, ev.clientY);
+      const next = computeLayerRotationTransform(
+        centerDoc,
+        startPointerDoc,
+        currentPointerDoc,
+        startTransform,
+        { snapTo15Deg: ev.shiftKey },
+      );
+      latestTransform = next;
+      setDraftTransform(next);
+      setTransformHudText(`${Math.round(next.rotationDeg ?? 0)}°${ev.shiftKey ? " (15°)" : ""}`);
+      photoProActions.setLayerTransformOverride(selectedLayer.id, next);
+    };
+
+    const onUp = () => {
+      cleanup();
+      if (!cancelled && moved) {
+        void executeSetLayerTransform(studio, selectedLayer, latestTransform);
+      }
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    window.addEventListener("keydown", onKeyDown);
   };
 
   const beginCropHandleDrag = (e: MouseEvent, handle: CropHandle) => {
@@ -797,6 +1483,31 @@ export function PhotoViewport({
       return;
     }
 
+    if (activeTool === "healing") {
+      e.preventDefault();
+      beginHealingDrag(e.clientX, e.clientY);
+      return;
+    }
+
+    if (activeTool === "clone") {
+      e.preventDefault();
+      if (e.altKey) {
+        const docPt = clientToDocumentPoint(e.clientX, e.clientY);
+        if (docPt) {
+          photoProActions.setCloneSource(docPt);
+          showTemporaryCloneHint(`コピー元を設定: X:${docPt.x} Y:${docPt.y}`);
+        }
+        return;
+      }
+      const source = getPhotoProState().cloneSource;
+      if (!source) {
+        showTemporaryCloneHint("Alt+クリックで参照元を設定してください");
+        return;
+      }
+      beginCloneStampDrag(e.clientX, e.clientY, source);
+      return;
+    }
+
     if (activeTool === "text") {
       const docPt = clientToDocumentPoint(e.clientX, e.clientY);
       if (docPt) {
@@ -822,6 +1533,21 @@ export function PhotoViewport({
           offsetY,
         });
       }
+      return;
+    }
+
+    if (
+      (activeTool === "select" || activeTool === "move") &&
+      selectedLayer &&
+      selectedLayer.visible &&
+      !selectedLayer.locked &&
+      !studio.compareBefore
+    ) {
+      const stageEl = stageRef.current;
+      if (stageEl && target && stageEl.contains(target)) {
+        e.preventDefault();
+        beginLayerMoveDrag(e.clientX, e.clientY);
+      }
     }
   };
 
@@ -830,6 +1556,8 @@ export function PhotoViewport({
       activeTool === "crop" ||
       activeTool === "brush" ||
       activeTool === "mask" ||
+      activeTool === "healing" ||
+      activeTool === "clone" ||
       activeTool === "marquee" ||
       activeTool === "eyedropper"
     ) {
@@ -842,6 +1570,31 @@ export function PhotoViewport({
 
   const handleMouseMove = (e: MouseEvent<HTMLDivElement>) => {
     if (isPanning || !hasLayers) return;
+
+    if (
+      activeTool === "brush" ||
+      activeTool === "mask" ||
+      activeTool === "healing" ||
+      activeTool === "clone"
+    ) {
+      const stageEl = stageRef.current;
+      if (stageEl) {
+        const stageRect = stageEl.getBoundingClientRect();
+        if (
+          e.clientX >= stageRect.left &&
+          e.clientX <= stageRect.right &&
+          e.clientY >= stageRect.top &&
+          e.clientY <= stageRect.bottom
+        ) {
+          setBrushCursorPos({
+            x: e.clientX - stageRect.left,
+            y: e.clientY - stageRect.top,
+          });
+        } else {
+          setBrushCursorPos(null);
+        }
+      }
+    }
 
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -973,28 +1726,89 @@ export function PhotoViewport({
     e.target.value = "";
   };
 
+  const isBrushLikeTool =
+    activeTool === "brush" ||
+    activeTool === "mask" ||
+    activeTool === "healing" ||
+    activeTool === "clone";
+
   const cursorStyle = isPanning
     ? "cursor-grabbing"
     : activeTool === "hand" || isSpacePanning
       ? "cursor-grab"
       : activeTool === "zoom"
         ? "cursor-zoom-in"
-        : activeTool === "crop" ||
-            activeTool === "marquee" ||
-            activeTool === "eyedropper" ||
-            activeTool === "brush" ||
-            activeTool === "mask" ||
-            activeTool === "shape"
-          ? "cursor-crosshair"
-          : activeTool === "text"
-            ? "cursor-text"
-            : "cursor-default";
+        : isBrushLikeTool && brushCursorPos
+          ? "cursor-none"
+          : activeTool === "crop" ||
+              activeTool === "marquee" ||
+              activeTool === "eyedropper" ||
+              isBrushLikeTool ||
+              activeTool === "shape"
+            ? "cursor-crosshair"
+            : activeTool === "text"
+              ? "cursor-text"
+              : "cursor-default";
 
   const hasExactZoomPreset = VIEWPORT_ZOOM_PRESETS.some(
     (preset) => Math.abs(preset - effectiveZoom) < 0.005,
   );
 
+  const stageLeftInContainer = (containerSize.width - displayW) / 2 + panOffset.x;
+  const stageTopInContainer = (containerSize.height - displayH) / 2 + panOffset.y;
+  const pxPerDocX = displayW / Math.max(1, project.canvas.width);
+  const pxPerDocY = displayH / Math.max(1, project.canvas.height);
+  const horizontalRulerLengthPx = Math.max(1, containerSize.width - RULER_THICKNESS_PX);
+  const verticalRulerLengthPx = Math.max(1, containerSize.height - RULER_THICKNESS_PX);
+  const horizontalRulerOriginPx = computeRulerOriginPx(
+    containerSize.width,
+    displayW,
+    panOffset.x,
+    RULER_THICKNESS_PX,
+  );
+  const verticalRulerOriginPx = computeRulerOriginPx(
+    containerSize.height,
+    displayH,
+    panOffset.y,
+    RULER_THICKNESS_PX,
+  );
+  const horizontalRulerTicks = computeRulerTicks({
+    rulerLengthPx: horizontalRulerLengthPx,
+    originInRulerPx: horizontalRulerOriginPx,
+    scalePxPerDoc: pxPerDocX,
+  });
+  const verticalRulerTicks = computeRulerTicks({
+    rulerLengthPx: verticalRulerLengthPx,
+    originInRulerPx: verticalRulerOriginPx,
+    scalePxPerDoc: pxPerDocY,
+  });
+  const displayedCloneSource = activeCloneSourcePreview ?? proState.cloneSource;
+
   const selection = proState.selection;
+  const brushCursorDiameterPx = computeBrushCursorDiameterPx(
+    proState.brushRadiusPx,
+    displayW,
+    project.canvas.width,
+  );
+  const showTransformOverlay =
+    hasLayers &&
+    Boolean(selectedLayer) &&
+    Boolean(selectedLayer?.visible) &&
+    (activeTool === "select" || activeTool === "move") &&
+    !isSpacePanning &&
+    !studio.compareBefore;
+  const effectiveSelectedTransform = selectedLayer
+    ? (draftTransform ?? resolveEffectiveLayerTransform(selectedLayer, proState))
+    : null;
+  const selectedLayerBox =
+    showTransformOverlay && selectedLayer && effectiveSelectedTransform
+      ? computeLayerBoundingBox(
+          resolveSelectedLayerBaseExtent(),
+          effectiveSelectedTransform,
+          project.canvas.width,
+          project.canvas.height,
+        )
+      : null;
 
   return (
     <div
@@ -1003,6 +1817,7 @@ export function PhotoViewport({
       aria-label="Photo 編集ビューポート"
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
+      onMouseLeave={() => setBrushCursorPos(null)}
       onDoubleClick={handleDoubleClick}
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
@@ -1026,23 +1841,242 @@ export function PhotoViewport({
         onChange={handlePsdFilePicked}
       />
 
-      {/* Top & Left 18px Pixel Rulers */}
+      {/* Top & Left 18px Zoom/Pan-Synced Pixel Rulers (drag out to create guides) */}
       {studio.showRulers && (
         <>
-          <div className="pointer-events-none absolute left-[18px] right-0 top-0 z-10 flex h-[18px] items-end justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 text-[9px] text-[var(--text-muted)] tabular-nums">
-            <span>0</span>
-            <span>{Math.round(project.canvas.width * 0.25)}</span>
-            <span>{Math.round(project.canvas.width * 0.5)}</span>
-            <span>{Math.round(project.canvas.width * 0.75)}</span>
-            <span>{project.canvas.width}px</span>
+          <button
+            type="button"
+            data-testid="photo-ruler-horizontal"
+            data-viewport-control="true"
+            data-ruler-scale={pxPerDocX.toFixed(4)}
+            data-ruler-origin={horizontalRulerOriginPx.toFixed(1)}
+            aria-label="水平ルーラー（下へドラッグして水平ガイド線を追加）"
+            title="下へドラッグして水平ガイド線を追加"
+            onMouseDown={(e) => beginRulerGuideDrag(e, "h", null)}
+            className="absolute left-[18px] right-0 top-0 z-20 block h-[18px] cursor-ns-resize select-none overflow-hidden border-0 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] p-0 text-left"
+          >
+            <svg
+              aria-hidden="true"
+              width={horizontalRulerLengthPx}
+              height={RULER_THICKNESS_PX}
+              className="block h-full w-full"
+            >
+              {horizontalRulerTicks.map((tick) => {
+                const x = Number(tick.screenPx.toFixed(1));
+                const tickTop = tick.major ? 2 : 11;
+                return (
+                  <g key={`h-tick-${tick.docPx}`}>
+                    <line
+                      x1={x}
+                      y1={tickTop}
+                      x2={x}
+                      y2={RULER_THICKNESS_PX}
+                      stroke="currentColor"
+                      strokeOpacity={tick.major ? 0.55 : 0.3}
+                      strokeWidth={1}
+                    />
+                    {tick.major && tick.label !== undefined && (
+                      <text
+                        x={x + 2.5}
+                        y={9.5}
+                        fill="currentColor"
+                        fontSize={8.5}
+                        className="fill-[var(--text-muted)] tabular-nums"
+                      >
+                        {tick.label}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+            </svg>
+          </button>
+          <button
+            type="button"
+            data-testid="photo-ruler-vertical"
+            data-viewport-control="true"
+            data-ruler-scale={pxPerDocY.toFixed(4)}
+            data-ruler-origin={verticalRulerOriginPx.toFixed(1)}
+            aria-label="垂直ルーラー（右へドラッグして垂直ガイド線を追加）"
+            title="右へドラッグして垂直ガイド線を追加"
+            onMouseDown={(e) => beginRulerGuideDrag(e, "v", null)}
+            className="absolute bottom-0 left-0 top-[18px] z-20 block w-[18px] cursor-ew-resize select-none overflow-hidden border-0 border-r border-[var(--border-subtle)] bg-[var(--bg-panel)] p-0 text-left"
+          >
+            <svg
+              aria-hidden="true"
+              width={RULER_THICKNESS_PX}
+              height={verticalRulerLengthPx}
+              className="block h-full w-full"
+            >
+              {verticalRulerTicks.map((tick) => {
+                const y = Number(tick.screenPx.toFixed(1));
+                const tickLeft = tick.major ? 2 : 11;
+                return (
+                  <g key={`v-tick-${tick.docPx}`}>
+                    <line
+                      x1={tickLeft}
+                      y1={y}
+                      x2={RULER_THICKNESS_PX}
+                      y2={y}
+                      stroke="currentColor"
+                      strokeOpacity={tick.major ? 0.55 : 0.3}
+                      strokeWidth={1}
+                    />
+                    {tick.major && tick.label !== undefined && (
+                      <text
+                        x={9}
+                        y={y + 3}
+                        fill="currentColor"
+                        fontSize={8}
+                        transform={`rotate(-90 9 ${y + 3})`}
+                        className="fill-[var(--text-muted)] tabular-nums"
+                      >
+                        {tick.label}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+            </svg>
+          </button>
+          <div
+            data-viewport-control="true"
+            title="定規単位: px（定規からドラッグしてガイド線を追加・定規へ戻して削除）"
+            className="absolute left-0 top-0 z-30 flex h-[18px] w-[18px] items-center justify-center border-b border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[8px] font-medium text-[var(--text-muted)] select-none"
+          >
+            px
           </div>
-          <div className="pointer-events-none absolute bottom-0 left-0 top-[18px] z-10 flex w-[18px] flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-panel)] py-4 text-[9px] text-[var(--text-muted)] tabular-nums">
-            <span>0</span>
-            <span>{Math.round(project.canvas.height * 0.5)}</span>
-            <span>{project.canvas.height}</span>
-          </div>
-          <div className="pointer-events-none absolute left-0 top-0 z-20 h-[18px] w-[18px] border-b border-r border-[var(--border-subtle)] bg-[var(--bg-surface)]" />
         </>
+      )}
+
+      {/* Draggable User Guide Lines (Horizontal & Vertical, synced to Zoom/Pan) */}
+      {(proState.guides.length > 0 || draggingGuide) && (
+        <div
+          data-testid="photo-guides-overlay"
+          className="pointer-events-none absolute inset-0 z-20 overflow-hidden"
+        >
+          {proState.guides.map((guide) => {
+            const isHorizontal = guide.axis === "h";
+            const screenPos = isHorizontal
+              ? stageTopInContainer + guide.positionPx * pxPerDocY
+              : stageLeftInContainer + guide.positionPx * pxPerDocX;
+            const isBeingDragged = draggingGuide?.id === guide.id;
+            const overRuler = isBeingDragged && Boolean(draggingGuide?.overRuler);
+            return (
+              <button
+                key={guide.id}
+                type="button"
+                data-testid="photo-guide-line"
+                data-guide-id={guide.id}
+                data-guide-axis={guide.axis}
+                data-guide-position={guide.positionPx}
+                data-viewport-control="true"
+                aria-label={
+                  isHorizontal
+                    ? `水平ガイド ${guide.positionPx}px`
+                    : `垂直ガイド ${guide.positionPx}px`
+                }
+                title={
+                  isHorizontal
+                    ? `水平ガイド ${guide.positionPx}px（ドラッグで移動・上ルーラーへ戻すかダブルクリックで削除）`
+                    : `垂直ガイド ${guide.positionPx}px（ドラッグで移動・左ルーラーへ戻すかダブルクリックで削除）`
+                }
+                onMouseDown={(e) => beginRulerGuideDrag(e, guide.axis, guide.id)}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  photoProActions.removeGuide(guide.id);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Delete" || e.key === "Backspace") {
+                    e.preventDefault();
+                    photoProActions.removeGuide(guide.id);
+                  } else if (isHorizontal && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+                    e.preventDefault();
+                    const step = e.shiftKey ? 10 : 1;
+                    photoProActions.moveGuide(
+                      guide.id,
+                      guide.positionPx + (e.key === "ArrowDown" ? step : -step),
+                    );
+                  } else if (!isHorizontal && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+                    e.preventDefault();
+                    const step = e.shiftKey ? 10 : 1;
+                    photoProActions.moveGuide(
+                      guide.id,
+                      guide.positionPx + (e.key === "ArrowRight" ? step : -step),
+                    );
+                  }
+                }}
+                className={
+                  isHorizontal
+                    ? "pointer-events-auto absolute left-[18px] right-0 h-[9px] -translate-y-1/2 cursor-ns-resize border-0 bg-transparent p-0"
+                    : "pointer-events-auto absolute bottom-0 top-[18px] w-[9px] -translate-x-1/2 cursor-ew-resize border-0 bg-transparent p-0"
+                }
+                style={isHorizontal ? { top: `${screenPos}px` } : { left: `${screenPos}px` }}
+              >
+                <span
+                  className={
+                    isHorizontal
+                      ? `pointer-events-none absolute left-0 right-0 top-1/2 h-[1px] -translate-y-1/2 ${
+                          overRuler
+                            ? "bg-[#f87171] shadow-[0_0_4px_rgba(248,113,113,0.85)]"
+                            : "bg-[#22d3ee] shadow-[0_0_4px_rgba(34,211,238,0.75)]"
+                        }`
+                      : `pointer-events-none absolute bottom-0 left-1/2 top-0 w-[1px] -translate-x-1/2 ${
+                          overRuler
+                            ? "bg-[#f87171] shadow-[0_0_4px_rgba(248,113,113,0.85)]"
+                            : "bg-[#22d3ee] shadow-[0_0_4px_rgba(34,211,238,0.75)]"
+                        }`
+                  }
+                />
+                {isBeingDragged && (
+                  <span
+                    className={`pointer-events-none absolute whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[9px] font-semibold tabular-nums shadow ${
+                      overRuler ? "bg-[#ef4444] text-white" : "bg-[#06b6d4] text-[#0b1120]"
+                    } ${isHorizontal ? "left-2 -top-5" : "left-2 top-2"}`}
+                  >
+                    {overRuler
+                      ? "ルーラーへ戻して削除"
+                      : `${isHorizontal ? "Y" : "X"}: ${guide.positionPx}px`}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+
+          {draggingGuide && draggingGuide.id === null && (
+            <div
+              data-testid="photo-guide-draft"
+              className={
+                draggingGuide.axis === "h"
+                  ? "pointer-events-none absolute left-[18px] right-0 h-[1px] bg-[#22d3ee] shadow-[0_0_5px_rgba(34,211,238,0.9)]"
+                  : "pointer-events-none absolute bottom-0 top-[18px] w-[1px] bg-[#22d3ee] shadow-[0_0_5px_rgba(34,211,238,0.9)]"
+              }
+              style={
+                draggingGuide.axis === "h"
+                  ? {
+                      top: `${stageTopInContainer + draggingGuide.positionPx * pxPerDocY}px`,
+                      opacity: draggingGuide.overRuler ? 0.35 : 0.95,
+                    }
+                  : {
+                      left: `${stageLeftInContainer + draggingGuide.positionPx * pxPerDocX}px`,
+                      opacity: draggingGuide.overRuler ? 0.35 : 0.95,
+                    }
+              }
+            >
+              <span
+                className={`absolute whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[9px] font-semibold tabular-nums shadow ${
+                  draggingGuide.overRuler
+                    ? "bg-[#ef4444] text-white"
+                    : "bg-[#06b6d4] text-[#0b1120]"
+                } ${draggingGuide.axis === "h" ? "left-2 -top-5" : "left-2 top-2"}`}
+              >
+                {draggingGuide.overRuler
+                  ? "キャンセル"
+                  : `${draggingGuide.axis === "h" ? "Y" : "X"}: ${draggingGuide.positionPx}px`}
+              </span>
+            </div>
+          )}
+        </div>
       )}
 
       {/* Empty Canvas Guidance (0 Layers: no synthetic sample imagery) */}
@@ -1096,6 +2130,7 @@ export function PhotoViewport({
         /* Document Stage with Checkerboard Transparency */
         <div
           ref={stageRef}
+          data-brush-cursor-diameter={isBrushLikeTool ? brushCursorDiameterPx : undefined}
           className="checkerboard-bg relative border border-[var(--border-default)] shadow-md"
           style={{
             width: `${displayW}px`,
@@ -1129,15 +2164,56 @@ export function PhotoViewport({
             />
           )}
 
-          {/* Selection Marquee Marching-Ants SVG Overlay */}
+          {/* Selection Marquee Marching-Ants SVG Overlay (supports normal & inverted modes) */}
           {selection && (
             <svg
               data-testid="selection-marquee-overlay"
+              data-selection-inverted={isSelectionInverted ? "true" : "false"}
               viewBox={`0 0 ${project.canvas.width} ${project.canvas.height}`}
               preserveAspectRatio="none"
-              aria-label="選択範囲オーバーレイ"
+              aria-label={isSelectionInverted ? "反転選択範囲オーバーレイ" : "選択範囲オーバーレイ"}
               className="pointer-events-none absolute inset-0 z-20 h-full w-full"
             >
+              {isSelectionInverted && (
+                <>
+                  <path
+                    fillRule="evenodd"
+                    fill="rgba(75, 141, 248, 0.14)"
+                    d={
+                      selection.shape === "ellipse"
+                        ? `M 0 0 H ${project.canvas.width} V ${project.canvas.height} H 0 Z M ${selection.x + selection.width / 2} ${selection.y} a ${selection.width / 2} ${selection.height / 2} 0 1 0 0 ${selection.height} a ${selection.width / 2} ${selection.height / 2} 0 1 0 0 ${-selection.height} Z`
+                        : `M 0 0 H ${project.canvas.width} V ${project.canvas.height} H 0 Z M ${selection.x} ${selection.y} H ${selection.x + selection.width} V ${selection.y + selection.height} H ${selection.x} Z`
+                    }
+                  />
+                  <rect
+                    x={0}
+                    y={0}
+                    width={project.canvas.width}
+                    height={project.canvas.height}
+                    fill="none"
+                    stroke="#000000"
+                    strokeWidth={Math.max(1.5, project.canvas.width / 420)}
+                  />
+                  <rect
+                    x={0}
+                    y={0}
+                    width={project.canvas.width}
+                    height={project.canvas.height}
+                    fill="none"
+                    stroke="#ffffff"
+                    strokeWidth={Math.max(1.5, project.canvas.width / 420)}
+                    strokeDasharray={`${Math.max(6, project.canvas.width / 120)} ${Math.max(6, project.canvas.width / 120)}`}
+                  >
+                    <animate
+                      attributeName="stroke-dashoffset"
+                      from="0"
+                      to={String(Math.max(12, project.canvas.width / 60))}
+                      dur="0.65s"
+                      repeatCount="indefinite"
+                    />
+                  </rect>
+                </>
+              )}
               {selection.shape === "ellipse" ? (
                 <>
                   <ellipse
@@ -1145,7 +2221,7 @@ export function PhotoViewport({
                     cy={selection.y + selection.height / 2}
                     rx={selection.width / 2}
                     ry={selection.height / 2}
-                    fill="rgba(75, 141, 248, 0.08)"
+                    fill={isSelectionInverted ? "none" : "rgba(75, 141, 248, 0.08)"}
                     stroke="#000000"
                     strokeWidth={Math.max(1.5, project.canvas.width / 420)}
                   />
@@ -1175,7 +2251,7 @@ export function PhotoViewport({
                     y={selection.y}
                     width={selection.width}
                     height={selection.height}
-                    fill="rgba(75, 141, 248, 0.08)"
+                    fill={isSelectionInverted ? "none" : "rgba(75, 141, 248, 0.08)"}
                     stroke="#000000"
                     strokeWidth={Math.max(1.5, project.canvas.width / 420)}
                   />
@@ -1200,6 +2276,199 @@ export function PhotoViewport({
                 </>
               )}
             </svg>
+          )}
+
+          {/* Direct Layer Free Transform Bounding Box, 8-Way Resize Handles & Rotation Handle */}
+          {selectedLayerBox && selectedLayer && (
+            <div
+              data-testid="layer-transform-overlay"
+              className="pointer-events-none absolute inset-0 z-20"
+            >
+              <div
+                data-testid="layer-transform-box"
+                data-layer-id={selectedLayer.id}
+                data-layer-locked={selectedLayer.locked ? "true" : "false"}
+                className={`absolute border ${
+                  selectedLayer.locked
+                    ? "border-dashed border-[var(--status-warn)]/80"
+                    : "border-[#4b8df8] shadow-[0_0_0_1px_rgba(0,0,0,0.45)]"
+                }`}
+                style={{
+                  left: `${(selectedLayerBox.left / Math.max(1, project.canvas.width)) * 100}%`,
+                  top: `${(selectedLayerBox.top / Math.max(1, project.canvas.height)) * 100}%`,
+                  width: `${(selectedLayerBox.width / Math.max(1, project.canvas.width)) * 100}%`,
+                  height: `${(selectedLayerBox.height / Math.max(1, project.canvas.height)) * 100}%`,
+                  transform:
+                    selectedLayerBox.rotationDeg !== 0
+                      ? `rotate(${selectedLayerBox.rotationDeg}deg)`
+                      : undefined,
+                  transformOrigin: "center center",
+                }}
+              >
+                {!selectedLayer.locked && (
+                  <>
+                    {/* Direct Move Drag Surface */}
+                    <button
+                      type="button"
+                      aria-label={`${selectedLayer.name} をドラッグ移動`}
+                      onMouseDown={(e) => {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        beginLayerMoveDrag(e.clientX, e.clientY);
+                      }}
+                      className="pointer-events-auto absolute inset-0 cursor-move border-0 bg-transparent p-0"
+                    />
+
+                    {/* Rotation Stem & Handle */}
+                    <div className="pointer-events-none absolute -top-6 left-1/2 h-6 w-[1px] -translate-x-1/2 bg-[#4b8df8]" />
+                    <button
+                      type="button"
+                      data-transform-handle="rotate"
+                      data-viewport-control="true"
+                      aria-label="レイヤーを回転 (Shift で15°スナップ)"
+                      title="ドラッグで回転 (Shift キーで 15° スナップ)"
+                      onMouseDown={beginTransformRotateDrag}
+                      className="pointer-events-auto absolute -top-9 left-1/2 flex h-5 w-5 -translate-x-1/2 cursor-grab items-center justify-center rounded-full border border-[#4b8df8] bg-[var(--bg-surface)] text-[#4b8df8] shadow hover:bg-[#4b8df8] hover:text-[#111318]"
+                    >
+                      <RotateCw className="h-2.5 w-2.5" strokeWidth={2.1} />
+                    </button>
+
+                    {/* 8-Way Resize Handles */}
+                    {TRANSFORM_HANDLES.map((handle) => (
+                      <button
+                        key={handle.id}
+                        type="button"
+                        data-transform-handle={handle.id}
+                        data-viewport-control="true"
+                        aria-label={handle.label}
+                        title={handle.label}
+                        onMouseDown={(e) => beginTransformResizeDrag(e, handle.id)}
+                        className={`pointer-events-auto absolute border border-[#4b8df8] bg-white p-0 shadow-[0_0_2px_rgba(0,0,0,0.7)] hover:bg-[#4b8df8] ${handle.className}`}
+                      />
+                    ))}
+
+                    {/* Center Pivot Indicator */}
+                    <span className="pointer-events-none absolute left-1/2 top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-[#4b8df8] bg-white/80" />
+                  </>
+                )}
+
+                {transformHudText && (
+                  <div
+                    data-testid="transform-live-hud"
+                    className="pointer-events-none absolute -bottom-7 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-[2px] border border-[#4b8df8]/70 bg-[var(--bg-canvas)]/90 px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] tabular-nums shadow"
+                  >
+                    {transformHudText}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Smart Guides Blue Snap Lines */}
+          {activeSmartGuides.length > 0 && (
+            <div
+              data-testid="smart-guides-overlay"
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-30"
+            >
+              {activeSmartGuides.map((guide) =>
+                guide.axis === "vertical" ? (
+                  <div
+                    key={`v-${guide.positionDoc}-${guide.label}`}
+                    data-smart-guide-axis="vertical"
+                    className="absolute bottom-0 top-0 w-[1px] bg-[#38bdf8] shadow-[0_0_4px_rgba(56,189,248,0.85)]"
+                    style={{
+                      left: `${(guide.positionDoc / Math.max(1, project.canvas.width)) * 100}%`,
+                    }}
+                  >
+                    <span className="absolute left-1 top-1.5 whitespace-nowrap rounded-[2px] bg-[#0ea5e9] px-1 py-0 text-[9px] font-semibold text-[#0b1120]">
+                      {guide.label}
+                    </span>
+                  </div>
+                ) : (
+                  <div
+                    key={`h-${guide.positionDoc}-${guide.label}`}
+                    data-smart-guide-axis="horizontal"
+                    className="absolute left-0 right-0 h-[1px] bg-[#38bdf8] shadow-[0_0_4px_rgba(56,189,248,0.85)]"
+                    style={{
+                      top: `${(guide.positionDoc / Math.max(1, project.canvas.height)) * 100}%`,
+                    }}
+                  >
+                    <span className="absolute left-1.5 top-1 whitespace-nowrap rounded-[2px] bg-[#0ea5e9] px-1 py-0 text-[9px] font-semibold text-[#0b1120]">
+                      {guide.label}
+                    </span>
+                  </div>
+                ),
+              )}
+            </div>
+          )}
+
+          {/* Real-Size Circular Brush / Mask / Healing / Clone Cursor Ring */}
+          {isBrushLikeTool && brushCursorPos && (
+            <div
+              data-testid="brush-cursor-ring"
+              data-brush-radius-px={proState.brushRadiusPx}
+              className="pointer-events-none absolute z-30 -translate-x-1/2 -translate-y-1/2 rounded-full"
+              style={{
+                left: `${brushCursorPos.x}px`,
+                top: `${brushCursorPos.y}px`,
+                width: `${brushCursorDiameterPx}px`,
+                height: `${brushCursorDiameterPx}px`,
+                border:
+                  activeTool === "mask"
+                    ? proState.maskMode === "mask_hide"
+                      ? "1.5px solid rgba(239, 68, 68, 0.95)"
+                      : "1.5px solid rgba(248, 250, 252, 0.95)"
+                    : activeTool === "healing"
+                      ? "1.5px solid rgba(52, 211, 153, 0.95)"
+                      : activeTool === "clone"
+                        ? "1.5px solid rgba(56, 189, 248, 0.95)"
+                        : "1.5px solid rgba(255, 255, 255, 0.95)",
+                boxShadow: "0 0 0 1px rgba(0, 0, 0, 0.8), inset 0 0 0 1px rgba(0, 0, 0, 0.65)",
+              }}
+            >
+              <span className="absolute left-1/2 top-1/2 h-1 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_0_2px_rgba(0,0,0,0.9)]" />
+            </div>
+          )}
+
+          {/* Clone Stamp Source Crosshair Marker (Alt+Click reference point) */}
+          {activeTool === "clone" && displayedCloneSource && (
+            <div
+              role="img"
+              data-testid="clone-source-marker"
+              data-clone-source-x={displayedCloneSource.x}
+              data-clone-source-y={displayedCloneSource.y}
+              aria-label={`コピースタンプ参照元 X:${displayedCloneSource.x} Y:${displayedCloneSource.y}`}
+              className="pointer-events-none absolute z-30 h-5 w-5 -translate-x-1/2 -translate-y-1/2"
+              style={{
+                left: `${(displayedCloneSource.x / Math.max(1, project.canvas.width)) * 100}%`,
+                top: `${(displayedCloneSource.y / Math.max(1, project.canvas.height)) * 100}%`,
+              }}
+            >
+              <span className="absolute inset-0 rounded-full border border-[#38bdf8] shadow-[0_0_0_1px_rgba(0,0,0,0.8)]" />
+              <span className="absolute left-1/2 top-0 bottom-0 w-[1px] -translate-x-1/2 bg-[#38bdf8] shadow-[0_0_2px_rgba(0,0,0,0.9)]" />
+              <span className="absolute top-1/2 left-0 right-0 h-[1px] -translate-y-1/2 bg-[#38bdf8] shadow-[0_0_2px_rgba(0,0,0,0.9)]" />
+            </div>
+          )}
+
+          {/* Clone Stamp Source Status / Hint HUD */}
+          {activeTool === "clone" && (cloneHintHud || !proState.cloneSource) && (
+            <div
+              data-testid="clone-source-hint"
+              className="pointer-events-none absolute bottom-2 left-2 z-30 rounded-[2px] border border-[#38bdf8]/70 bg-[var(--bg-canvas)]/90 px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] tabular-nums shadow"
+            >
+              {cloneHintHud ?? "Alt+クリックで参照元を指定"}
+            </div>
+          )}
+
+          {/* Brush Size Live Adjustment HUD ([ / ]) */}
+          {brushRadiusHudPx !== null && (
+            <div
+              data-testid="brush-radius-hud"
+              className="pointer-events-none absolute bottom-2 left-2 z-30 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)]/90 px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] tabular-nums shadow"
+            >
+              ブラシ半径 {brushRadiusHudPx}px ([ / ])
+            </div>
           )}
 
           {/* Eyedropper Sampled Marker */}

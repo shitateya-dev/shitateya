@@ -1,17 +1,29 @@
 pub mod batch_plan;
 pub mod editing_recipes;
+pub mod error_hints;
 pub mod mcp_protocol;
+pub mod preflight;
 pub use batch_plan::{
-    validate_batch_plan, BatchOperationPlan, BatchStepSpec, ValidatedBatchPlan, ValidatedBatchStep,
+    execute_atomic_batch, format_batch_step_entry, summarize_step_result, validate_batch_plan,
+    AtomicBatchFailure, AtomicBatchOutcome, AtomicStepResult, BatchOperationPlan,
+    BatchResponseMode, BatchStepSpec, CompactStepSummary, ValidatedBatchPlan, ValidatedBatchStep,
     MAX_BATCH_STEPS,
 };
 pub use editing_recipes::{
     build_editing_recipes, EditingRecipe, EditingRecipeCategory, RecipeCanvasPreset, RecipeStep,
 };
+pub use error_hints::{
+    format_missing_id_hint, format_out_of_range_hint, levenshtein_distance, suggest_candidates,
+};
 pub use mcp_protocol::{
     build_initialize_response, build_tool_call_error, build_tool_call_success,
     build_tools_list_response, jsonrpc_error, jsonrpc_result, parse_mcp_message, FileFingerprint,
     McpRequestKind, ParsedMcpMessage, MCP_PROTOCOL_VERSION,
+};
+pub use preflight::{
+    run_preflight, PreflightClip, PreflightIssue, PreflightIssueCode, PreflightLayer,
+    PreflightMediaAsset, PreflightProject, PreflightReport, PreflightSeverity,
+    PreflightSubtitleCue, PreflightTrack, PreflightTrackKind,
 };
 
 use serde::{Deserialize, Serialize};
@@ -377,7 +389,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "set_track_state",
-            "Toggle mute, solo, visible, or volume_db on a timeline track, and choose how clips on a video track fit the frame (default_fit_mode)",
+            "Toggle mute, solo, visible, volume_db, or default_fit_mode (video tracks only) on a timeline track. Muting a video track hides its picture as well; to silence only a clip's sound, use set_clip_audio_mix with muted: true",
             json!({
                 "type": "object",
                 "required": ["project_path", "track_id"],
@@ -409,7 +421,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "duration_ms": { "type": "integer" },
                     "source_in_ms": { "type": "integer", "default": 0 },
                     "volume_db": { "type": "number", "default": 0.0 },
-                    "muted": { "type": "boolean", "default": false },
+                    "muted": { "type": "boolean", "default": false, "description": "Silence only this clip's sound; the picture stays visible" },
                     "transform": { "type": "object" },
                     "adjustment": { "type": "object" },
                     "transition_in": { "type": "object" },
@@ -743,7 +755,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "export_video",
-            "Export the project timeline to MP4 via FFmpeg with keyframes, effects, audio ducking, mix preset, and subtitles",
+            "Export the project timeline to MP4 via FFmpeg with keyframes, effects, audio ducking, mix preset, and subtitles. The output is H.264 recorded as BT.709 limited range; quality, encoder speed, bitrate cap, frame-rate handling and loudness normalization can be chosen per export without changing the project",
             json!({
                 "type": "object",
                 "required": ["project_path", "output_path"],
@@ -754,7 +766,15 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "height": { "type": "integer" },
                     "fps": { "type": "integer" },
                     "mix_preset": { "type": "string", "enum": ["full_mix", "music_only", "voice_only"] },
-                    "include_subtitles": { "type": "boolean", "default": true }
+                    "include_subtitles": { "type": "boolean", "default": true },
+                    "quality": { "type": "string", "enum": ["social_high", "balanced", "draft"], "default": "social_high", "description": "social_high = x264 slow CRF 17 (SNS upload), balanced = medium CRF 21, draft = veryfast CRF 26 (quick check)" },
+                    "crf": { "type": "integer", "minimum": 0, "maximum": 51, "description": "Overrides the CRF chosen by quality (lower = finer)" },
+                    "encoder_preset": { "type": "string", "enum": ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"], "description": "Overrides the x264 speed chosen by quality" },
+                    "video_bitrate_kbps": { "type": "integer", "minimum": 100, "maximum": 200000, "description": "Use a bitrate cap instead of CRF; the average video bitrate stays at or below this value" },
+                    "frame_rate_mode": { "type": "string", "enum": ["project", "match_source", "blend"], "default": "project", "description": "project = timeline fps (repeats frames for slower sources), match_source = output at the highest video source fps, blend = render at source fps and blend neighbouring frames up to the timeline fps" },
+                    "loudness": { "type": "string", "enum": ["off", "social"], "default": "off", "description": "social = two-pass loudness normalization to -14 LUFS integrated with -1 dBTP true peak" },
+                    "loudness_target_lufs": { "type": "number", "minimum": -70, "maximum": -5, "description": "Custom integrated loudness target; enables normalization even when loudness is off" },
+                    "true_peak_dbtp": { "type": "number", "minimum": -9, "maximum": 0, "description": "Custom true-peak ceiling; enables normalization even when loudness is off" }
                 }
             }),
         ),
@@ -778,6 +798,12 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                         "type": "boolean",
                         "default": true,
                         "description": "When true, abort immediately when any step fails during execution"
+                    },
+                    "response_mode": {
+                        "type": "string",
+                        "enum": ["full", "compact"],
+                        "default": "full",
+                        "description": "Use 'compact' to return concise per-step summaries without duplicating full project payloads"
                     },
                     "steps": {
                         "type": "array",
@@ -1060,7 +1086,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "set_clip_audio_mix",
-            "Set clip-level audio_gain_db ([-60.0, 24.0]) and fade_in_ms / fade_out_ms on a timeline clip",
+            "Set clip-level audio_gain_db ([-60.0, 24.0]), fade_in_ms / fade_out_ms, and/or muted on a timeline clip. muted: true silences only the clip's sound (including J/L and detached split audio); the picture stays visible. Omitted fields keep their current values",
             json!({
                 "type": "object",
                 "required": ["project_path", "clip_id"],
@@ -1069,7 +1095,8 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "clip_id": { "type": "string" },
                     "audio_gain_db": { "type": "number" },
                     "fade_in_ms": { "type": "integer" },
-                    "fade_out_ms": { "type": "integer" }
+                    "fade_out_ms": { "type": "integer" },
+                    "muted": { "type": "boolean", "description": "Silence only this clip's sound; the picture stays visible" }
                 }
             }),
         ),

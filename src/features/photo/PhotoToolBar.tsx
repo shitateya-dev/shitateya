@@ -1,5 +1,6 @@
 import {
   ArrowLeftRight,
+  Bandage,
   BoxSelect,
   CircleDashed,
   Contrast,
@@ -10,6 +11,7 @@ import {
   Pipette,
   Search,
   Shapes,
+  Stamp,
   Type,
 } from "lucide-react";
 import { useEffect } from "react";
@@ -37,7 +39,8 @@ export function PhotoToolBar({ studio }: PhotoToolBarProps) {
   const { activeTool, selectTool } = useEffectivePhotoTool(studio);
   const widthClass = studio.density === "compact" ? "w-[36px]" : "w-[44px]";
 
-  // Register extended single-key shortcuts (B, M, S, U, V, [, ], X, D) in Photo workspace
+  // Register extended single-key shortcuts (B, J, S, M, R, U, V, X, D, Esc) in Photo workspace
+  // Note: [ / ], Cmd/Ctrl+D, Cmd/Ctrl+Shift+I are handled centrally in PhotoViewport to avoid duplicate triggers.
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -49,10 +52,22 @@ export function PhotoToolBar({ studio }: PhotoToolBarProps) {
       if (key === "b") {
         event.preventDefault();
         selectTool("brush");
+      } else if (key === "j") {
+        event.preventDefault();
+        selectTool("healing");
       } else if (key === "m") {
         event.preventDefault();
         selectTool("mask");
       } else if (key === "s") {
+        event.preventDefault();
+        if (event.shiftKey && getPhotoProState().extendedTool === "marquee") {
+          photoProActions.setMarqueeShape(
+            getPhotoProState().marqueeShape === "rect" ? "ellipse" : "rect",
+          );
+        } else {
+          selectTool("clone");
+        }
+      } else if (key === "r") {
         event.preventDefault();
         if (event.shiftKey && getPhotoProState().extendedTool === "marquee") {
           photoProActions.setMarqueeShape(
@@ -66,16 +81,6 @@ export function PhotoToolBar({ studio }: PhotoToolBarProps) {
         selectTool("shape");
       } else if (key === "v") {
         photoProActions.setExtendedTool(null);
-      } else if (key === "[") {
-        event.preventDefault();
-        photoProActions.setBrushSettings({
-          radiusPx: Math.max(1, getPhotoProState().brushRadiusPx - 4),
-        });
-      } else if (key === "]") {
-        event.preventDefault();
-        photoProActions.setBrushSettings({
-          radiusPx: Math.min(200, getPhotoProState().brushRadiusPx + 4),
-        });
       } else if (key === "x") {
         event.preventDefault();
         photoProActions.swapFgBgColors();
@@ -98,19 +103,106 @@ export function PhotoToolBar({ studio }: PhotoToolBarProps) {
     id: ExtendedPhotoToolId;
     label: string;
     shortcut: string;
+    hint: string;
     icon: typeof MousePointer2;
     group: number;
   }[] = [
-    { id: "select", label: "選択", shortcut: "V", icon: MousePointer2, group: 0 },
-    { id: "marquee", label: marqueeLabel, shortcut: "S", icon: MarqueeIcon, group: 0 },
-    { id: "crop", label: "クロップ", shortcut: "C", icon: Crop, group: 0 },
-    { id: "brush", label: "ブラシ", shortcut: "B", icon: Paintbrush, group: 1 },
-    { id: "mask", label: "マスク塗り", shortcut: "M", icon: Contrast, group: 1 },
-    { id: "eyedropper", label: "スポイト", shortcut: "I", icon: Pipette, group: 1 },
-    { id: "text", label: "テキスト", shortcut: "T", icon: Type, group: 2 },
-    { id: "shape", label: "シェイプ", shortcut: "U", icon: Shapes, group: 2 },
-    { id: "hand", label: "手のひら", shortcut: "H", icon: Hand, group: 3 },
-    { id: "zoom", label: "ズーム", shortcut: "Z", icon: Search, group: 3 },
+    {
+      id: "select",
+      label: "選択",
+      shortcut: "V",
+      hint: "ドラッグ移動・8方向リサイズ・Shift縦横比固定・回転15°スナップ",
+      icon: MousePointer2,
+      group: 0,
+    },
+    {
+      id: "marquee",
+      label: marqueeLabel,
+      shortcut: "R",
+      hint: "再クリック/Shift+Rで矩形・楕円切替・Cmd/Ctrl+D解除・Cmd/Ctrl+Shift+I反転",
+      icon: MarqueeIcon,
+      group: 0,
+    },
+    {
+      id: "crop",
+      label: "クロップ",
+      shortcut: "C",
+      hint: "Enterで確定・Escでキャンセル",
+      icon: Crop,
+      group: 0,
+    },
+    {
+      id: "healing",
+      label: "スポット修復ブラシ",
+      shortcut: "J",
+      hint: "ドラッグでゴミ・シミを周囲の質感へ自然になじませて非破壊消去 ([ / ] でサイズ変更)",
+      icon: Bandage,
+      group: 1,
+    },
+    {
+      id: "clone",
+      label: "コピースタンプ",
+      shortcut: "S",
+      hint: "Alt+クリックで参照元を指定し、ドラッグで質感をソフト転写 ([ / ] でサイズ変更)",
+      icon: Stamp,
+      group: 1,
+    },
+    {
+      id: "brush",
+      label: "ブラシ",
+      shortcut: "B",
+      hint: "[ / ] キーでブラシサイズ即時変更 (Shift併用で大きく変更)",
+      icon: Paintbrush,
+      group: 1,
+    },
+    {
+      id: "mask",
+      label: "マスク塗り",
+      shortcut: "M",
+      hint: "[ / ] キーでサイズ変更・Xで白黒切替",
+      icon: Contrast,
+      group: 1,
+    },
+    {
+      id: "eyedropper",
+      label: "スポイト",
+      shortcut: "I",
+      hint: "クリックで実ピクセル色 (HEX/RGB) を採取",
+      icon: Pipette,
+      group: 1,
+    },
+    {
+      id: "text",
+      label: "テキスト",
+      shortcut: "T",
+      hint: "キャンバスクリックでテキストレイヤーを配置",
+      icon: Type,
+      group: 2,
+    },
+    {
+      id: "shape",
+      label: "シェイプ",
+      shortcut: "U",
+      hint: "キャンバスクリックでシェイプレイヤーを配置",
+      icon: Shapes,
+      group: 2,
+    },
+    {
+      id: "hand",
+      label: "手のひら",
+      shortcut: "H",
+      hint: "ドラッグでパン移動 (Space長押しで一時パン)",
+      icon: Hand,
+      group: 3,
+    },
+    {
+      id: "zoom",
+      label: "ズーム",
+      shortcut: "Z",
+      hint: "クリック拡大・Alt+クリック縮小・ダブルクリックでFit",
+      icon: Search,
+      group: 3,
+    },
   ];
 
   return (
@@ -131,13 +223,10 @@ export function PhotoToolBar({ studio }: PhotoToolBarProps) {
               <button
                 type="button"
                 data-photo-tool={tool.id}
+                data-tool-shortcut={tool.shortcut}
                 aria-label={`${tool.label} (${tool.shortcut})`}
                 aria-pressed={active}
-                title={
-                  tool.id === "marquee"
-                    ? `${tool.label} (${tool.shortcut} / クリック再押下で矩形・楕円切替)`
-                    : `${tool.label} (${tool.shortcut})`
-                }
+                title={`${tool.label} (${tool.shortcut}) — ${tool.hint}`}
                 onClick={() => {
                   if (tool.id === "marquee" && activeTool === "marquee") {
                     photoProActions.setMarqueeShape(

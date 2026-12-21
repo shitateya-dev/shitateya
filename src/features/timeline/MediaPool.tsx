@@ -1,4 +1,5 @@
 import {
+  ArrowDownUp,
   CheckSquare,
   Film,
   Image as ImageIcon,
@@ -30,6 +31,66 @@ import type { StudioStateController } from "../../app/useStudioState";
 
 export interface MediaPoolProps {
   studio: StudioStateController;
+}
+
+export type MediaPoolSortKey = "name" | "duration" | "kind";
+export type MediaPoolSortDirection = "asc" | "desc";
+
+const MEDIA_KIND_SORT_ORDER: Record<MediaAssetKind, number> = {
+  video: 0,
+  photo: 1,
+  composite: 2,
+  audio: 3,
+  transition: 4,
+};
+
+const MEDIA_KIND_BADGE_META: Record<MediaAssetKind, { label: string; className: string }> = {
+  video: {
+    label: "動画",
+    className: "border-[#63a8eb]/55 bg-[#63a8eb]/15 text-[#93c5fd]",
+  },
+  photo: {
+    label: "写真",
+    className: "border-[#ab87e3]/55 bg-[#ab87e3]/15 text-[#d8b4fe]",
+  },
+  composite: {
+    label: "合成",
+    className: "border-[#c4a7ff]/55 bg-[#7c4dff]/20 text-[#e9d5ff]",
+  },
+  audio: {
+    label: "音声",
+    className: "border-[#59bf8f]/55 bg-[#59bf8f]/15 text-[#86efac]",
+  },
+  transition: {
+    label: "切替",
+    className: "border-[#4b8df8]/55 bg-[#4b8df8]/15 text-[#93c5fd]",
+  },
+};
+
+const SORT_OPTIONS: readonly { id: MediaPoolSortKey; label: string }[] = [
+  { id: "name", label: "名前順" },
+  { id: "duration", label: "長さ順" },
+  { id: "kind", label: "種類順" },
+];
+
+export function sortMediaPoolItems(
+  items: readonly MediaPoolItem[],
+  sortBy: MediaPoolSortKey,
+  direction: MediaPoolSortDirection = "asc",
+): MediaPoolItem[] {
+  const factor = direction === "desc" ? -1 : 1;
+  return items.slice().sort((a, b) => {
+    let cmp = 0;
+    if (sortBy === "duration") {
+      cmp = (a.durationMs ?? 0) - (b.durationMs ?? 0);
+    } else if (sortBy === "kind") {
+      cmp = (MEDIA_KIND_SORT_ORDER[a.kind] ?? 99) - (MEDIA_KIND_SORT_ORDER[b.kind] ?? 99);
+    }
+    if (cmp === 0) {
+      cmp = a.name.localeCompare(b.name, "ja", { numeric: true, sensitivity: "base" });
+    }
+    return cmp * factor;
+  });
 }
 
 const CATEGORIES: { id: "all" | MediaAssetKind; label: string; title?: string }[] = [
@@ -103,6 +164,8 @@ function AssetThumbnail({ item, isTauri }: { item: MediaPoolItem; isTauri: boole
 export function MediaPool({ studio }: MediaPoolProps) {
   const [category, setCategory] = useState<"all" | MediaAssetKind>("all");
   const [query, setQuery] = useState("");
+  const [sortBy, setSortBy] = useState<MediaPoolSortKey>("name");
+  const [sortDir, setSortDir] = useState<MediaPoolSortDirection>("asc");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -117,7 +180,7 @@ export function MediaPool({ studio }: MediaPoolProps) {
   const filtered = useMemo(() => {
     const sourceList = isTransitionTab ? [...BUILTIN_TRANSITION_PRESETS] : studio.mediaPool;
     const normalizedQuery = query.trim().toLowerCase();
-    return sourceList.filter((item) => {
+    const matched = sourceList.filter((item) => {
       const matchCat =
         isTransitionTab ||
         category === "all" ||
@@ -127,7 +190,8 @@ export function MediaPool({ studio }: MediaPoolProps) {
         normalizedQuery === "" || item.name.toLowerCase().includes(normalizedQuery);
       return matchCat && matchQuery;
     });
-  }, [category, isTransitionTab, query, studio.mediaPool]);
+    return sortMediaPoolItems(matched, sortBy, sortDir);
+  }, [category, isTransitionTab, query, sortBy, sortDir, studio.mediaPool]);
 
   const widthClass =
     studio.density === "desktop"
@@ -257,8 +321,8 @@ export function MediaPool({ studio }: MediaPoolProps) {
         ))}
       </div>
 
-      {/* Search */}
-      <div className="shrink-0 border-b border-[var(--border-subtle)] p-1.5">
+      {/* Search + Sort Bar */}
+      <div className="shrink-0 space-y-1 border-b border-[var(--border-subtle)] p-1.5">
         <div className="flex h-[24px] items-center gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2">
           <Search className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
           <input
@@ -269,6 +333,46 @@ export function MediaPool({ studio }: MediaPoolProps) {
             aria-label="メディアプール検索"
             className="min-w-0 flex-1 bg-transparent text-[11px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none"
           />
+        </div>
+        <div
+          data-testid="media-pool-sort-bar"
+          className="flex items-center justify-between gap-1 text-[9px]"
+        >
+          <fieldset
+            className="m-0 flex items-center gap-0.5 border-0 p-0"
+            aria-label="メディアプール並び替え"
+          >
+            {SORT_OPTIONS.map((opt) => {
+              const active = sortBy === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`media-sort-${opt.id}`}
+                  aria-pressed={active}
+                  onClick={() => setSortBy(opt.id)}
+                  className={`rounded-[2px] border px-1.5 py-0.5 font-medium transition-colors ${
+                    active
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                      : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </fieldset>
+          <button
+            type="button"
+            data-testid="media-sort-dir-toggle"
+            onClick={() => setSortDir((prev) => (prev === "asc" ? "desc" : "asc"))}
+            title={sortDir === "asc" ? "昇順（クリックで降順）" : "降順（クリックで昇順）"}
+            aria-label={sortDir === "asc" ? "昇順" : "降順"}
+            className="flex h-[18px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            <ArrowDownUp className="h-2.5 w-2.5" />
+            <span>{sortDir === "asc" ? "昇順" : "降順"}</span>
+          </button>
         </div>
       </div>
 
@@ -333,10 +437,18 @@ export function MediaPool({ studio }: MediaPoolProps) {
                 >
                   <AssetThumbnail item={item} isTauri={studio.clientMode === "tauri"} />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-[11px] font-medium text-[var(--text-primary)]">
-                      {item.name}
+                    <div className="flex items-center gap-1">
+                      <span
+                        data-testid={`media-kind-badge-${item.id}`}
+                        className={`shrink-0 rounded-[2px] border px-1 py-[0.5px] text-[8px] font-semibold leading-tight ${MEDIA_KIND_BADGE_META[item.kind].className}`}
+                      >
+                        {MEDIA_KIND_BADGE_META[item.kind].label}
+                      </span>
+                      <span className="truncate text-[11px] font-medium text-[var(--text-primary)]">
+                        {item.name}
+                      </span>
                     </div>
-                    <div className="flex items-center gap-1 text-[10px] text-[var(--text-muted)] tabular-nums">
+                    <div className="mt-0.5 flex items-center gap-1 text-[10px] text-[var(--text-muted)] tabular-nums">
                       <span>{formatRulerLabel(item.durationMs)}</span>
                       {item.resolution && (
                         <>

@@ -1,0 +1,608 @@
+//! Vector text and shape layer content drawn straight into the transformed canvas.
+//!
+//! Text and shapes are laid out in the document (layout) canvas and mapped through the layer's
+//! free transform before rasterization, so scaling, rotation and flips stay crisp and content that
+//! overflows the layout canvas is never clipped before the transform brings it back into view.
+
+use serde::{Deserialize, Serialize};
+
+use crate::features::render::domain::color_space::{parse_hex_rgba, LinearRgba};
+use crate::features::render::domain::effects::squared_distance_to_mask;
+use crate::features::render::domain::transform::LayerTransformSpec;
+use crate::features::render::domain::{LinearCanvas, RenderError};
+
+/// Horizontal text anchors as a ratio of the layout width (left / center / right alignment).
+const TEXT_ANCHOR_LEFT: f32 = 0.10;
+const TEXT_ANCHOR_CENTER: f32 = 0.50;
+const TEXT_ANCHOR_RIGHT: f32 = 0.90;
+/// Shapes are drawn inside a centered box spanning this ratio of the layout width and height.
+const SHAPE_BOX_RATIO: f32 = 0.36;
+/// Line shapes without an explicit stroke width are drawn with this width.
+const DEFAULT_LINE_WIDTH: f32 = 2.0;
+
+/// Text or shape content of a layer together with the layout canvas it is positioned in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VectorLayerSpec {
+    pub layout_width: u32,
+    pub layout_height: u32,
+    pub content: VectorContentSpec,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum VectorContentSpec {
+    Text(TextRenderSpec),
+    Shape(ShapeRenderSpec),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextAlignSpec {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextRenderSpec {
+    pub text: String,
+    pub font_family: String,
+    pub font_size: f64,
+    pub color_hex: String,
+    #[serde(default)]
+    pub align: TextAlignSpec,
+    pub line_height: f64,
+    #[serde(default)]
+    pub outline_color_hex: Option<String>,
+    #[serde(default)]
+    pub outline_width: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShapeKindSpec {
+    #[default]
+    Rectangle,
+    Ellipse,
+    RoundedRect,
+    Line,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShapeRenderSpec {
+    #[serde(default)]
+    pub kind: ShapeKindSpec,
+    #[serde(default)]
+    pub fill_hex: Option<String>,
+    #[serde(default)]
+    pub stroke_hex: Option<String>,
+    #[serde(default)]
+    pub stroke_width: f64,
+    #[serde(default)]
+    pub corner_radius: f64,
+}
+
+impl VectorLayerSpec {
+    pub fn validate(&self) -> Result<(), RenderError> {
+        if self.layout_width == 0 || self.layout_height == 0 {
+            return Err(RenderError::InvalidRequest(
+                "Vector layer layout dimensions must be positive".to_string(),
+            ));
+        }
+        match &self.content {
+            VectorContentSpec::Text(text) => {
+                let sizes_valid = text.font_size.is_finite()
+                    && text.font_size > 0.0
+                    && text.line_height.is_finite()
+                    && text.line_height > 0.0
+                    && text.outline_width.is_finite()
+                    && text.outline_width >= 0.0;
+                if !sizes_valid {
+                    return Err(RenderError::InvalidRequest(
+                        "Text font_size and line_height must be positive and outline_width non-negative"
+                            .to_string(),
+                    ));
+                }
+            }
+            VectorContentSpec::Shape(shape) => {
+                let sizes_valid = shape.stroke_width.is_finite()
+                    && shape.stroke_width >= 0.0
+                    && shape.corner_radius.is_finite()
+                    && shape.corner_radius >= 0.0;
+                if !sizes_valid {
+                    return Err(RenderError::InvalidRequest(
+                        "Shape stroke_width and corner_radius must be finite and non-negative"
+                            .to_string(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Affine mapping from layout (document) coordinates into target canvas coordinates, matching the
+/// free transform semantics of raster layers (centered translation, scale, flip, then rotation).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VectorPlacement {
+    layout_width: u32,
+    layout_height: u32,
+    canvas_width: u32,
+    canvas_height: u32,
+    // Forward linear part: [a b; c d] applied to layout coordinates relative to the layout center.
+    a: f32,
+    b: f32,
+    c: f32,
+    d: f32,
+    dst_cx: f32,
+    dst_cy: f32,
+}
+
+impl VectorPlacement {
+    pub fn new(
+        layout_width: u32,
+        layout_height: u32,
+        canvas_width: u32,
+        canvas_height: u32,
+        transform: &LayerTransformSpec,
+    ) -> Self {
+        let sx = transform.scale_x as f32 * if transform.flip_x { -1.0 } else { 1.0 };
+        let sy = transform.scale_y as f32 * if transform.flip_y { -1.0 } else { 1.0 };
+        let (sin_t, cos_t) = (transform.rotation_deg as f32).to_radians().sin_cos();
+        Self {
+            layout_width,
+            layout_height,
+            canvas_width,
+            canvas_height,
+            a: cos_t * sx,
+            b: -sin_t * sy,
+            c: sin_t * sx,
+            d: cos_t * sy,
+            dst_cx: canvas_width as f32 * 0.5 + transform.offset_x as f32,
+            dst_cy: canvas_height as f32 * 0.5 + transform.offset_y as f32,
+        }
+    }
+
+    pub fn layout_size(&self) -> (u32, u32) {
+        (self.layout_width, self.layout_height)
+    }
+
+    pub fn canvas_size(&self) -> (u32, u32) {
+        (self.canvas_width, self.canvas_height)
+    }
+
+    /// Maps a continuous layout point (corner origin) into continuous canvas coordinates.
+    pub fn map(&self, x: f32, y: f32) -> (f32, f32) {
+        let u = x - self.layout_width as f32 * 0.5;
+        let v = y - self.layout_height as f32 * 0.5;
+        (
+            self.a * u + self.b * v + self.dst_cx,
+            self.c * u + self.d * v + self.dst_cy,
+        )
+    }
+
+    /// Maps a continuous canvas point back into continuous layout coordinates.
+    fn unmap(&self, x: f32, y: f32) -> (f32, f32) {
+        let det = self.a * self.d - self.b * self.c;
+        let dx = x - self.dst_cx;
+        let dy = y - self.dst_cy;
+        let u = (self.d * dx - self.b * dy) / det;
+        let v = (-self.c * dx + self.a * dy) / det;
+        (
+            u + self.layout_width as f32 * 0.5,
+            v + self.layout_height as f32 * 0.5,
+        )
+    }
+
+    /// Geometric mean scale of the placement, used for isotropic widths such as text outlines.
+    pub fn mean_scale(&self) -> f32 {
+        (self.a * self.d - self.b * self.c).abs().sqrt()
+    }
+
+    /// Converts a layout-space distance measured along the unit normal `(nx, ny)` into canvas pixels.
+    fn canvas_distance(&self, layout_distance: f32, nx: f32, ny: f32) -> f32 {
+        // For dst = A * src, a level-set distance scales by 1 / |A^-T n|.
+        let det = self.a * self.d - self.b * self.c;
+        let tx = (self.d * nx - self.c * ny) / det;
+        let ty = (-self.b * nx + self.a * ny) / det;
+        let norm = (tx * tx + ty * ty).sqrt();
+        if norm <= 1e-9 {
+            layout_distance * self.mean_scale()
+        } else {
+            layout_distance / norm
+        }
+    }
+
+    /// Canvas-space pixel bounds `(x0, y0, x1, y1)` covering the layout rectangle expanded by
+    /// `margin` layout pixels, clamped to the target canvas. `None` when fully outside.
+    fn canvas_bounds(
+        &self,
+        min: (f32, f32),
+        max: (f32, f32),
+        margin: f32,
+    ) -> Option<(u32, u32, u32, u32)> {
+        let corners = [
+            self.map(min.0 - margin, min.1 - margin),
+            self.map(max.0 + margin, min.1 - margin),
+            self.map(min.0 - margin, max.1 + margin),
+            self.map(max.0 + margin, max.1 + margin),
+        ];
+        let min_x = corners.iter().map(|p| p.0).fold(f32::INFINITY, f32::min) - 2.0;
+        let max_x = corners
+            .iter()
+            .map(|p| p.0)
+            .fold(f32::NEG_INFINITY, f32::max)
+            + 2.0;
+        let min_y = corners.iter().map(|p| p.1).fold(f32::INFINITY, f32::min) - 2.0;
+        let max_y = corners
+            .iter()
+            .map(|p| p.1)
+            .fold(f32::NEG_INFINITY, f32::max)
+            + 2.0;
+        let x0 = min_x.floor().max(0.0) as u32;
+        let y0 = min_y.floor().max(0.0) as u32;
+        let x1 = (max_x.ceil().max(0.0) as u32).min(self.canvas_width);
+        let y1 = (max_y.ceil().max(0.0) as u32).min(self.canvas_height);
+        (x0 < x1 && y0 < y1).then_some((x0, y0, x1, y1))
+    }
+}
+
+/// Anti-aliased glyph coverage in `[0.0, 1.0]` laid out on the target canvas grid.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextCoverageMask {
+    pub width: u32,
+    pub height: u32,
+    pub coverage: Vec<f32>,
+}
+
+/// Left edge and baseline of one laid-out text line in layout coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextLinePlacement {
+    pub origin_x: f32,
+    pub baseline_y: f32,
+}
+
+/// Splits text into display lines on `\n` (also accepting `\r\n`).
+pub fn split_text_lines(text: &str) -> Vec<&str> {
+    text.split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+        .collect()
+}
+
+/// Places text lines in the layout canvas: the block is vertically centered, each line advances by
+/// `font_size * line_height`, the em box middle of a line sits on its line center, and lines align
+/// to 10% / 50% / 90% of the layout width.
+///
+/// `line_widths` are measured advances in layout pixels, `ascent`/`descent` are the em-scaled
+/// vertical metrics of the primary face (descent negative).
+pub fn plan_text_lines(
+    spec: &TextRenderSpec,
+    layout_width: u32,
+    layout_height: u32,
+    line_widths: &[f32],
+    ascent: f32,
+    descent: f32,
+) -> Vec<TextLinePlacement> {
+    let font_size = spec.font_size as f32;
+    let advance = font_size * spec.line_height as f32;
+    let anchor_x = layout_width as f32
+        * match spec.align {
+            TextAlignSpec::Left => TEXT_ANCHOR_LEFT,
+            TextAlignSpec::Center => TEXT_ANCHOR_CENTER,
+            TextAlignSpec::Right => TEXT_ANCHOR_RIGHT,
+        };
+    let block_height = advance * line_widths.len() as f32;
+    let first_center_y = layout_height as f32 * 0.5 - block_height * 0.5 + advance * 0.5;
+    let middle_to_baseline = (ascent + descent) * 0.5;
+
+    line_widths
+        .iter()
+        .enumerate()
+        .map(|(index, &width)| TextLinePlacement {
+            origin_x: match spec.align {
+                TextAlignSpec::Left => anchor_x,
+                TextAlignSpec::Center => anchor_x - width * 0.5,
+                TextAlignSpec::Right => anchor_x - width,
+            },
+            baseline_y: first_center_y + advance * index as f32 + middle_to_baseline,
+        })
+        .collect()
+}
+
+/// Paints glyph coverage with the text color over an outline that grows outward from the glyph
+/// silhouette by `outline_width` (scaled by the placement).
+pub fn paint_text_layer(
+    mask: &TextCoverageMask,
+    spec: &TextRenderSpec,
+    placement: &VectorPlacement,
+) -> Result<LinearCanvas, RenderError> {
+    let (width, height) = placement.canvas_size();
+    if mask.width != width || mask.height != height {
+        return Err(RenderError::InvalidRequest(format!(
+            "Text coverage {}x{} does not match canvas {}x{}",
+            mask.width, mask.height, width, height
+        )));
+    }
+    let fill = parse_hex_rgba(&spec.color_hex);
+    let outline = spec
+        .outline_color_hex
+        .as_deref()
+        .filter(|_| spec.outline_width > 0.0)
+        .map(parse_hex_rgba);
+    let outline_coverage = match outline {
+        Some(_) => dilate_coverage(mask, spec.outline_width as f32 * placement.mean_scale()),
+        None => Vec::new(),
+    };
+
+    let mut pixels = vec![LinearRgba::TRANSPARENT; mask.coverage.len()];
+    for (index, pixel) in pixels.iter_mut().enumerate() {
+        let top = with_alpha(fill, mask.coverage[index]);
+        *pixel = match outline {
+            Some(color) => over(top, with_alpha(color, outline_coverage[index])),
+            None => top,
+        };
+    }
+    LinearCanvas::from_pixels(width, height, pixels)
+}
+
+/// Draws a filled and/or stroked shape inside the centered shape box, evaluated per canvas pixel
+/// through the placement with signed distance fields so edges stay crisp under any transform.
+pub fn render_shape_layer(
+    spec: &ShapeRenderSpec,
+    placement: &VectorPlacement,
+) -> Result<LinearCanvas, RenderError> {
+    let (canvas_w, canvas_h) = placement.canvas_size();
+    let mut canvas = LinearCanvas::solid(canvas_w, canvas_h, LinearRgba::TRANSPARENT)?;
+    let geometry = ShapeGeometry::new(spec, placement.layout_size());
+    let paint = ShapePaint::new(spec);
+    if paint.is_empty() {
+        return Ok(canvas);
+    }
+
+    let margin = paint.stroke_half_width + 2.0;
+    let Some((x0, y0, x1, y1)) = placement.canvas_bounds(geometry.min(), geometry.max(), margin)
+    else {
+        return Ok(canvas);
+    };
+
+    let pixels = canvas.pixels_mut();
+    for y in y0..y1 {
+        let row = (y as usize) * (canvas_w as usize);
+        for x in x0..x1 {
+            let (u, v) = placement.unmap(x as f32 + 0.5, y as f32 + 0.5);
+            let distance = geometry.signed_distance(u, v);
+            let (nx, ny) = geometry.normal(u, v);
+            let to_canvas =
+                |layout_distance: f32| placement.canvas_distance(layout_distance, nx, ny);
+
+            let fill_alpha = paint
+                .fill
+                .map_or(0.0, |_| (0.5 - to_canvas(distance)).clamp(0.0, 1.0));
+            let stroke_alpha = paint.stroke.map_or(0.0, |_| {
+                (0.5 - to_canvas(distance.abs() - paint.stroke_half_width)).clamp(0.0, 1.0)
+            });
+            if fill_alpha <= 0.0 && stroke_alpha <= 0.0 {
+                continue;
+            }
+            let fill = paint
+                .fill
+                .map_or(LinearRgba::TRANSPARENT, |c| with_alpha(c, fill_alpha));
+            let stroke = paint
+                .stroke
+                .map_or(LinearRgba::TRANSPARENT, |c| with_alpha(c, stroke_alpha));
+            pixels[row + x as usize] = over(stroke, fill);
+        }
+    }
+    Ok(canvas)
+}
+
+/// Fill and centered stroke colors of a shape. Lines are a stroke-only shape.
+struct ShapePaint {
+    fill: Option<LinearRgba>,
+    stroke: Option<LinearRgba>,
+    stroke_half_width: f32,
+}
+
+impl ShapePaint {
+    fn new(spec: &ShapeRenderSpec) -> Self {
+        if spec.kind == ShapeKindSpec::Line {
+            // A line is a capsule filled with the stroke color (fill color when no stroke color).
+            return Self {
+                fill: spec
+                    .stroke_hex
+                    .as_deref()
+                    .or(spec.fill_hex.as_deref())
+                    .map(parse_hex_rgba),
+                stroke: None,
+                stroke_half_width: 0.0,
+            };
+        }
+        let stroke_width = spec.stroke_width as f32;
+        Self {
+            fill: spec.fill_hex.as_deref().map(parse_hex_rgba),
+            stroke: spec
+                .stroke_hex
+                .as_deref()
+                .filter(|_| stroke_width > 0.0)
+                .map(parse_hex_rgba),
+            stroke_half_width: stroke_width * 0.5,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.fill.is_none() && self.stroke.is_none()
+    }
+}
+
+/// Signed distance geometry of a shape in layout coordinates (negative inside).
+struct ShapeGeometry {
+    kind: ShapeKindSpec,
+    center: (f32, f32),
+    half: (f32, f32),
+    corner_radius: f32,
+    line_half_width: f32,
+}
+
+impl ShapeGeometry {
+    fn new(spec: &ShapeRenderSpec, (layout_w, layout_h): (u32, u32)) -> Self {
+        let half = (
+            layout_w as f32 * SHAPE_BOX_RATIO * 0.5,
+            layout_h as f32 * SHAPE_BOX_RATIO * 0.5,
+        );
+        let line_width = if spec.stroke_width > 0.0 {
+            spec.stroke_width as f32
+        } else {
+            DEFAULT_LINE_WIDTH
+        };
+        Self {
+            kind: spec.kind,
+            center: (layout_w as f32 * 0.5, layout_h as f32 * 0.5),
+            half,
+            corner_radius: (spec.corner_radius as f32).min(half.0.min(half.1)),
+            line_half_width: line_width * 0.5,
+        }
+    }
+
+    fn min(&self) -> (f32, f32) {
+        let pad = self.line_half_width;
+        (
+            self.center.0 - self.half.0 - pad,
+            self.center.1 - self.half.1 - pad,
+        )
+    }
+
+    fn max(&self) -> (f32, f32) {
+        let pad = self.line_half_width;
+        (
+            self.center.0 + self.half.0 + pad,
+            self.center.1 + self.half.1 + pad,
+        )
+    }
+
+    fn signed_distance(&self, x: f32, y: f32) -> f32 {
+        let px = x - self.center.0;
+        let py = y - self.center.1;
+        let (hw, hh) = self.half;
+        match self.kind {
+            ShapeKindSpec::Rectangle => rounded_box_distance(px, py, hw, hh, 0.0),
+            ShapeKindSpec::RoundedRect => rounded_box_distance(px, py, hw, hh, self.corner_radius),
+            ShapeKindSpec::Ellipse => ellipse_distance(px, py, hw, hh),
+            ShapeKindSpec::Line => {
+                let along = px.clamp(-hw, hw);
+                ((px - along).powi(2) + py * py).sqrt() - self.line_half_width
+            }
+        }
+    }
+
+    /// Unit outward normal estimated by central differences of the distance field.
+    fn normal(&self, x: f32, y: f32) -> (f32, f32) {
+        const EPS: f32 = 0.5;
+        let gx = self.signed_distance(x + EPS, y) - self.signed_distance(x - EPS, y);
+        let gy = self.signed_distance(x, y + EPS) - self.signed_distance(x, y - EPS);
+        let len = (gx * gx + gy * gy).sqrt();
+        if len <= 1e-9 {
+            (1.0, 0.0)
+        } else {
+            (gx / len, gy / len)
+        }
+    }
+}
+
+fn rounded_box_distance(px: f32, py: f32, hw: f32, hh: f32, radius: f32) -> f32 {
+    let qx = px.abs() - hw + radius;
+    let qy = py.abs() - hh + radius;
+    let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+    outside + qx.max(qy).min(0.0) - radius
+}
+
+/// First-order ellipse distance `f / |grad f|`, exact on the boundary where anti-aliasing and
+/// strokes are evaluated.
+fn ellipse_distance(px: f32, py: f32, rx: f32, ry: f32) -> f32 {
+    let rx = rx.max(1e-3);
+    let ry = ry.max(1e-3);
+    let k = (px / rx).powi(2) + (py / ry).powi(2);
+    let gx = 2.0 * px / (rx * rx);
+    let gy = 2.0 * py / (ry * ry);
+    let grad = (gx * gx + gy * gy).sqrt();
+    if grad <= 1e-9 {
+        -rx.min(ry)
+    } else {
+        (k - 1.0) / grad
+    }
+}
+
+/// Outline coverage that grows `radius` canvas pixels outward from the glyph silhouette,
+/// evaluated only around the glyphs' bounding box.
+fn dilate_coverage(mask: &TextCoverageMask, radius: f32) -> Vec<f32> {
+    let width = mask.width as usize;
+    let height = mask.height as usize;
+    let mut out = vec![0.0_f32; mask.coverage.len()];
+    let Some((gx0, gy0, gx1, gy1)) = coverage_bounds(mask) else {
+        return out;
+    };
+    let pad = radius.ceil() as usize + 2;
+    let x0 = gx0.saturating_sub(pad);
+    let y0 = gy0.saturating_sub(pad);
+    let x1 = (gx1 + pad).min(width);
+    let y1 = (gy1 + pad).min(height);
+    let region_w = x1 - x0;
+    let region_h = y1 - y0;
+
+    let mut inside = vec![false; region_w * region_h];
+    for y in 0..region_h {
+        for x in 0..region_w {
+            inside[y * region_w + x] = mask.coverage[(y0 + y) * width + x0 + x] >= 0.5;
+        }
+    }
+    let squared = squared_distance_to_mask(&inside, region_w, region_h);
+    for y in 0..region_h {
+        for x in 0..region_w {
+            let distance = squared[y * region_w + x].sqrt() as f32;
+            out[(y0 + y) * width + x0 + x] = (radius + 1.0 - distance).clamp(0.0, 1.0);
+        }
+    }
+    out
+}
+
+fn coverage_bounds(mask: &TextCoverageMask) -> Option<(usize, usize, usize, usize)> {
+    let width = mask.width as usize;
+    let mut bounds: Option<(usize, usize, usize, usize)> = None;
+    for (index, &value) in mask.coverage.iter().enumerate() {
+        if value <= 0.0 {
+            continue;
+        }
+        let (x, y) = (index % width, index / width);
+        bounds = Some(match bounds {
+            None => (x, y, x + 1, y + 1),
+            Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1)),
+        });
+    }
+    bounds
+}
+
+#[inline]
+fn with_alpha(color: LinearRgba, coverage: f32) -> LinearRgba {
+    LinearRgba::new(
+        color.r,
+        color.g,
+        color.b,
+        (color.a * coverage).clamp(0.0, 1.0),
+    )
+}
+
+/// Straight-alpha "source over" of `top` onto `bottom`.
+#[inline]
+fn over(top: LinearRgba, bottom: LinearRgba) -> LinearRgba {
+    let out_a = top.a + bottom.a * (1.0 - top.a);
+    if out_a <= 1e-6 {
+        return LinearRgba::TRANSPARENT;
+    }
+    let mix = |t: f32, b: f32| (t * top.a + b * bottom.a * (1.0 - top.a)) / out_a;
+    LinearRgba::new(
+        mix(top.r, bottom.r),
+        mix(top.g, bottom.g),
+        mix(top.b, bottom.b),
+        out_a,
+    )
+}

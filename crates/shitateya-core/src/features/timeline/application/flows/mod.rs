@@ -1,13 +1,14 @@
 use crate::features::timeline::application::ports::{
-    BeatDetectionPort, TimelineFrameRendererPort, TimelineRepositoryPort, VideoExporterPort,
+    BeatDetectionPort, SourceFrameRateProbePort, TimelineFrameRendererPort, TimelineRepositoryPort,
+    VideoExporterPort,
 };
 use crate::features::timeline::domain::{
     export_cues_to_srt, import_cues_from_srt, AdjustmentClip, AudioMixPreset, AudioSplitEdit,
     BeatDetectionOptions, ClipColorAdjustment, ClipFitMode, ClipPlacementMode, ClipTransform,
-    DetectedBeats, DuckingRule, EffectSpec, KeyframeSpec, RenderedTimelineFrame, SpeedRampSpec,
-    StyledTransitionSpec, SubtitleCue, TimelineClip, TimelineError, TimelineMarker,
+    DetectedBeats, DuckingRule, EffectSpec, FrameRateMode, KeyframeSpec, RenderedTimelineFrame,
+    SpeedRampSpec, StyledTransitionSpec, SubtitleCue, TimelineClip, TimelineError, TimelineMarker,
     TimelineMarkerKind, TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind,
-    TransitionSpec, VideoExportOutcome, VideoExportSpec,
+    TransitionSpec, VideoEncodingSettings, VideoExportOutcome, VideoExportSpec,
 };
 
 #[derive(Debug, Clone)]
@@ -31,6 +32,7 @@ pub struct TimelineFlows<'a> {
     repository: &'a dyn TimelineRepositoryPort,
     exporter: &'a dyn VideoExporterPort,
     frame_renderer: &'a dyn TimelineFrameRendererPort,
+    frame_rate_probe: Option<&'a dyn SourceFrameRateProbePort>,
 }
 
 impl<'a> TimelineFlows<'a> {
@@ -43,7 +45,15 @@ impl<'a> TimelineFlows<'a> {
             repository,
             exporter,
             frame_renderer,
+            frame_rate_probe: None,
         }
+    }
+
+    /// 書き出しで「素材に合わせる」「コマを混ぜる」を使うために、素材のフレームレートを調べる手段をつなぐ。
+    /// つながない場合、素材のフレームレートは不明として作品のフレームレートで書き出す。
+    pub fn with_frame_rate_probe(mut self, probe: &'a dyn SourceFrameRateProbePort) -> Self {
+        self.frame_rate_probe = Some(probe);
+        self
     }
 
     pub fn initialize_timeline(
@@ -223,6 +233,18 @@ impl<'a> TimelineFlows<'a> {
     ) -> Result<TimelineSequence, TimelineError> {
         self.mutate_timeline(project_id, |sequence| {
             sequence.set_track_default_fit_mode(track_id, fit_mode)
+        })
+    }
+
+    /// Silences or restores only the sound of a clip (picture, gain and fades stay).
+    pub fn set_clip_muted(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        muted: bool,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.set_clip_muted(clip_id, muted)
         })
     }
 
@@ -657,13 +679,60 @@ impl<'a> TimelineFlows<'a> {
         sequence.build_render_plan(spec)
     }
 
+    /// 既定の仕上げ（SNS 投稿向けの高画質・作品のフレームレート・音はミックスどおり）で書き出す。
     pub fn export_video(
         &self,
         project_id: &str,
         spec: &VideoExportSpec,
     ) -> Result<VideoExportOutcome, TimelineError> {
-        let plan = self.plan_video_export(project_id, spec)?;
-        self.exporter.export_video(&plan)
+        self.export_video_with_encoding(project_id, spec, &VideoEncodingSettings::default())
+    }
+
+    /// 書き出しの仕上げの指定（画質・書き出し速度・目標ビットレート・コマ数の扱い・音の大きさ）を付けて書き出す。
+    ///
+    /// 1. 指定と書き出し先を検査する（不正なら何も書き出さない）。
+    /// 2. 作品の合成の計画を組み、コマ数の扱いが作品どおりでなければ動画素材の平均フレームレートを調べる。
+    /// 3. 指定と素材から、合成するフレームレートと書き出すフレームレートを決める。
+    /// 4. 合成するフレームレートが作品と違えば、その値で計画を組み直す。
+    /// 5. 決めた仕上げで書き出す。指定は作品には保存しない。
+    pub fn export_video_with_encoding(
+        &self,
+        project_id: &str,
+        spec: &VideoExportSpec,
+        settings: &VideoEncodingSettings,
+    ) -> Result<VideoExportOutcome, TimelineError> {
+        spec.validate()?;
+        settings.validate()?;
+        let sequence = self.repository.load(project_id)?;
+        let mut plan = sequence.build_render_plan(spec)?;
+
+        let source_fps = match settings.frame_rate_mode {
+            FrameRateMode::Project => None,
+            FrameRateMode::MatchSource | FrameRateMode::Blend => {
+                self.highest_source_frame_rate(&plan)
+            }
+        };
+        let encoding = settings.resolve(spec.fps, source_fps);
+        if encoding.frame_rate.render_fps != plan.fps {
+            let render_spec = VideoExportSpec {
+                fps: encoding.frame_rate.render_fps,
+                ..spec.clone()
+            };
+            plan = sequence.build_render_plan(&render_spec)?;
+        }
+        self.exporter.export_video_encoded(&plan, &encoding)
+    }
+
+    /// 動画素材（静止画を除く入力）の平均フレームレートのうち最も高いもの。調べる手段がなければ `None`。
+    fn highest_source_frame_rate(&self, plan: &TimelineRenderPlan) -> Option<f64> {
+        let probe = self.frame_rate_probe?;
+        plan.inputs
+            .iter()
+            .filter(|input| !input.is_still_image)
+            .filter_map(|input| probe.average_frame_rate(&input.source_path))
+            .fold(None, |best: Option<f64>, fps| {
+                Some(best.map_or(fps, |b| b.max(fps)))
+            })
     }
 
     /// Places or updates a global adjustment clip across arbitrary cut boundaries.

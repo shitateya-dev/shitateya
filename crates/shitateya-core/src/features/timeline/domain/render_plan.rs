@@ -374,7 +374,8 @@ pub(crate) fn collect_video_layers(
         if track.kind != TrackKind::Video || track.muted || !track.visible {
             continue;
         }
-        let mut clips: Vec<_> = track.clips.iter().filter(|clip| !clip.muted).collect();
+        // A muted clip only loses its sound; its picture is still composited.
+        let mut clips: Vec<_> = track.clips.iter().collect();
         clips.sort_by_key(|clip| clip.start_ms);
 
         for clip in clips {
@@ -520,7 +521,10 @@ fn collect_audio_tracks(
             if track.kind != TrackKind::Video {
                 continue;
             }
-            if !edit.detached && (track.muted || clip.muted) {
+            // Clip mute silences all of that clip's sound, detached split audio included.
+            // Detached audio has left the video track, so only an attached split follows
+            // the video track's mute.
+            if clip.muted || (!edit.detached && track.muted) {
                 continue;
             }
             let source_path = edit
