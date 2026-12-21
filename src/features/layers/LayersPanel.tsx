@@ -1,6 +1,8 @@
 import {
   ArrowDown,
   ArrowUp,
+  Brush,
+  Contrast,
   Copy,
   Eye,
   EyeOff,
@@ -9,12 +11,14 @@ import {
   Image as ImageIcon,
   Lock,
   Plus,
+  Search,
   Shapes,
   SlidersHorizontal,
   Square,
   Trash2,
   Type,
   Unlock,
+  X,
 } from "lucide-react";
 import { type ChangeEvent, type DragEvent, useEffect, useMemo, useRef, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
@@ -38,10 +42,134 @@ import {
   usePhotoProState,
   useSyncPendingLayerAttachment,
 } from "../photo/photoProStore";
+import type { BrushStrokeRecord } from "../photo/selectionGeometry";
 import { computeReorderedLayerIds, type LayerDropEdge } from "./layerOrder";
+
+export type LayerFilterKind = "all" | "image" | "text" | "shape" | "adjustment";
+
+export const LAYER_FILTER_OPTIONS: readonly { id: LayerFilterKind; label: string }[] = [
+  { id: "all", label: "すべて" },
+  { id: "image", label: "画像" },
+  { id: "text", label: "テキスト" },
+  { id: "shape", label: "シェイプ" },
+  { id: "adjustment", label: "調整" },
+];
+
+const LAYER_KIND_SEARCH_KEYWORDS: Record<Exclude<LayerFilterKind, "all">, string> = {
+  image: "画像 image photo",
+  text: "テキスト 文字 text",
+  shape: "シェイプ 図形 shape solid_fill",
+  adjustment: "調整 色調 adjustment",
+};
+
+export interface LayerStrokeCounts {
+  paintCount: number;
+  maskCount: number;
+  totalCount: number;
+}
+
+export function classifyLayerFilterKind(
+  layer: LayerDto_Serialize,
+): Exclude<LayerFilterKind, "all"> {
+  if (layer.shapeSpec || layer.kind === "solid_fill") {
+    return "shape";
+  }
+  if (layer.kind === "text" || layer.textSpec) {
+    return "text";
+  }
+  if (layer.kind === "adjustment") {
+    return "adjustment";
+  }
+  return "image";
+}
+
+export function filterLayersForPanel(
+  layers: readonly LayerDto_Serialize[],
+  query: string,
+  kindFilter: LayerFilterKind,
+): LayerDto_Serialize[] {
+  const normalizedQuery = query.trim().toLowerCase();
+  return layers.filter((layer) => {
+    const classified = classifyLayerFilterKind(layer);
+    if (kindFilter !== "all" && classified !== kindFilter) {
+      return false;
+    }
+    if (!normalizedQuery) return true;
+    const haystack = [
+      layer.name,
+      layer.blendMode,
+      layer.textSpec?.text ?? "",
+      LAYER_KIND_SEARCH_KEYWORDS[classified],
+    ]
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(normalizedQuery);
+  });
+}
+
+export function countLayerBrushAndMaskStrokes(
+  layer: LayerDto_Serialize,
+  localStrokes: readonly BrushStrokeRecord[] = [],
+  includeLocalStrokes = false,
+): LayerStrokeCounts {
+  const seenIds = new Set<string>();
+  let paintCount = 0;
+  let maskCount = 0;
+
+  for (const stroke of layer.brushStrokes ?? []) {
+    if (seenIds.has(stroke.id)) continue;
+    seenIds.add(stroke.id);
+    if (stroke.mode === "paint") {
+      paintCount += 1;
+    } else if (stroke.mode === "mask_hide" || stroke.mode === "mask_reveal") {
+      maskCount += 1;
+    }
+  }
+
+  if (includeLocalStrokes) {
+    for (const stroke of localStrokes) {
+      if (seenIds.has(stroke.id)) continue;
+      seenIds.add(stroke.id);
+      if (stroke.mode === "brush") {
+        paintCount += 1;
+      } else if (stroke.mode === "mask_hide" || stroke.mode === "mask_reveal") {
+        maskCount += 1;
+      }
+    }
+  }
+
+  return {
+    paintCount,
+    maskCount,
+    totalCount: paintCount + maskCount,
+  };
+}
+
+export function resolveLayerThumbnailUrl(
+  layer: LayerDto_Serialize,
+  studio: Pick<StudioStateController, "mediaThumbUrls" | "loadedImages" | "mediaAssets">,
+): string | null {
+  if (!layer.sourcePath) return null;
+  const fromThumbMap = studio.mediaThumbUrls.get(layer.sourcePath);
+  if (fromThumbMap) return fromThumbMap;
+  const loadedSrc = studio.loadedImages.get(layer.sourcePath)?.src;
+  if (loadedSrc) return loadedSrc;
+  const matchedAsset = studio.mediaAssets.find((asset) => asset.path === layer.sourcePath);
+  if (matchedAsset?.thumbnailUri) return matchedAsset.thumbnailUri;
+  return null;
+}
+
+export function resolveLayerColorChipHex(layer: LayerDto_Serialize): string | null {
+  if (layer.shapeSpec?.fillHex) return layer.shapeSpec.fillHex;
+  if (layer.textSpec?.colorHex) return layer.textSpec.colorHex;
+  if (layer.kind === "solid_fill") return "#4b8df8";
+  return null;
+}
 
 export interface LayersPanelProps {
   studio: StudioStateController;
+  initialSearchQuery?: string;
+  initialKindFilter?: LayerFilterKind;
   onReorderLayers?: (orderedLayerIds: string[]) => void | Promise<void>;
   onDuplicateLayer?: (layerId: string) => void | Promise<void>;
   onRemoveLayer?: (layerId: string) => void | Promise<void>;
@@ -74,8 +202,119 @@ function LayerKindIcon({ layer }: { layer: LayerDto_Serialize }) {
   }
 }
 
+function LayerThumbnailPreview({
+  layer,
+  thumbnailUrl,
+}: {
+  layer: LayerDto_Serialize;
+  thumbnailUrl: string | null;
+}) {
+  const colorChipHex = resolveLayerColorChipHex(layer);
+
+  if (thumbnailUrl && classifyLayerFilterKind(layer) === "image") {
+    return (
+      <div
+        data-layer-thumbnail={layer.id}
+        className="checkerboard-bg relative flex h-[24px] w-[24px] shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-[var(--border-default)]"
+      >
+        <img src={thumbnailUrl} alt="" className="h-full w-full object-cover" />
+      </div>
+    );
+  }
+
+  if (layer.shapeSpec) {
+    const fillHex = layer.shapeSpec.fillHex || "#4b8df8";
+    const strokeHex = layer.shapeSpec.strokeHex || "#e6e8ec";
+    const isEllipse = layer.shapeSpec.kind === "ellipse";
+    const isRounded = layer.shapeSpec.kind === "rounded_rect";
+    const isLine = layer.shapeSpec.kind === "line";
+
+    return (
+      <div
+        data-layer-thumbnail={layer.id}
+        data-layer-color-chip={fillHex}
+        title={`シェイプ色 ${fillHex}`}
+        className="checkerboard-bg relative flex h-[24px] w-[24px] shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-[var(--border-default)]"
+      >
+        {isLine ? (
+          <span
+            className="block h-[2px] w-4 -rotate-45 rounded-full"
+            style={{ backgroundColor: strokeHex }}
+          />
+        ) : (
+          <span
+            className={`block h-3.5 w-3.5 border ${
+              isEllipse ? "rounded-full" : isRounded ? "rounded-[3px]" : "rounded-[1px]"
+            }`}
+            style={{ backgroundColor: fillHex, borderColor: strokeHex }}
+          />
+        )}
+      </div>
+    );
+  }
+
+  if (layer.kind === "text" || layer.textSpec) {
+    const textColor = colorChipHex ?? "#e0a84f";
+    return (
+      <div
+        data-layer-thumbnail={layer.id}
+        data-layer-color-chip={textColor}
+        title={`テキスト色 ${textColor}`}
+        className="checkerboard-bg relative flex h-[24px] w-[24px] shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-[var(--border-default)]"
+      >
+        <span className="text-[12px] font-bold leading-none" style={{ color: textColor }}>
+          T
+        </span>
+        <span
+          aria-hidden="true"
+          className="absolute bottom-0.5 right-0.5 h-1.5 w-1.5 rounded-full border border-[#141518]"
+          style={{ backgroundColor: textColor }}
+        />
+      </div>
+    );
+  }
+
+  if (layer.kind === "solid_fill" && colorChipHex) {
+    return (
+      <div
+        data-layer-thumbnail={layer.id}
+        data-layer-color-chip={colorChipHex}
+        title={`塗りつぶし色 ${colorChipHex}`}
+        className="checkerboard-bg relative flex h-[24px] w-[24px] shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-[var(--border-default)]"
+      >
+        <span
+          className="block h-3.5 w-3.5 rounded-[2px] border border-white/25"
+          style={{ backgroundColor: colorChipHex }}
+        />
+      </div>
+    );
+  }
+
+  if (layer.kind === "adjustment") {
+    return (
+      <div
+        data-layer-thumbnail={layer.id}
+        className="relative flex h-[24px] w-[24px] shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-gradient-to-br from-[#232b3a] to-[#141518]"
+      >
+        <SlidersHorizontal className="h-3.5 w-3.5 text-[#4b8df8]" strokeWidth={1.6} />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-layer-thumbnail={layer.id}
+      className="checkerboard-bg flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)]"
+    >
+      <LayerKindIcon layer={layer} />
+    </div>
+  );
+}
+
 export function LayersPanel({
   studio,
+  initialSearchQuery = "",
+  initialKindFilter = "all",
   onReorderLayers,
   onDuplicateLayer,
   onRemoveLayer,
@@ -88,6 +327,8 @@ export function LayersPanel({
   const psdInputRef = useRef<HTMLInputElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
 
+  const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
+  const [kindFilter, setKindFilter] = useState<LayerFilterKind>(initialKindFilter);
   const [draggingLayerId, setDraggingLayerId] = useState<string | null>(null);
   const [dropIndicator, setDropIndicator] = useState<{
     targetId: string;
@@ -107,7 +348,12 @@ export function LayersPanel({
   );
   const layers = project?.layers ?? [];
   // Display top-most layer first (Photoshop convention: last in array = top)
-  const displayLayers = layers.slice().reverse();
+  const displayLayers = useMemo(() => layers.slice().reverse(), [layers]);
+  const filteredLayers = useMemo(
+    () => filterLayersForPanel(displayLayers, searchQuery, kindFilter),
+    [displayLayers, searchQuery, kindFilter],
+  );
+  const isFilterActive = searchQuery.trim().length > 0 || kindFilter !== "all";
   const selectedLayer =
     layers.find((item) => item.id === studio.selectedLayerId) ?? layers[layers.length - 1] ?? null;
 
@@ -277,7 +523,7 @@ export function LayersPanel({
       {/* Panel Header */}
       <div className="flex h-[28px] shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5">
         <span className="text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)]">
-          レイヤー ({layers.length})
+          レイヤー ({isFilterActive ? `${filteredLayers.length}/${layers.length}` : layers.length})
         </span>
         <div className="flex items-center gap-0.5">
           <button
@@ -370,6 +616,71 @@ export function LayersPanel({
         />
       </div>
 
+      {/* Photoshop-grade Search & Layer Kind Filter Bar */}
+      <div
+        data-testid="layers-filter-bar"
+        className="shrink-0 space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 px-2 py-1.5"
+      >
+        <div className="relative flex items-center">
+          <Search
+            aria-hidden="true"
+            className="pointer-events-none absolute left-1.5 h-3 w-3 text-[var(--text-muted)]"
+          />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === "Escape") {
+                setSearchQuery("");
+              }
+            }}
+            placeholder="レイヤーを検索..."
+            aria-label="レイヤー検索"
+            className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pl-5 pr-5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)]"
+          />
+          {searchQuery.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery("")}
+              aria-label="レイヤー検索をクリア"
+              title="検索をクリア"
+              className="absolute right-1 flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-2.5 w-2.5" />
+            </button>
+          )}
+        </div>
+
+        <div
+          role="tablist"
+          aria-label="レイヤー種類フィルタ"
+          className="grid grid-cols-5 gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
+        >
+          {LAYER_FILTER_OPTIONS.map((opt) => {
+            const active = kindFilter === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                data-layer-filter={opt.id}
+                onClick={() => setKindFilter(opt.id)}
+                className={`h-[19px] truncate rounded-[2px] px-1 text-[9px] font-medium transition-colors ${
+                  active
+                    ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                    : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Layer Rows (HTML5 Drag & Drop Reorderable) */}
       <ul
         aria-label="レイヤー一覧"
@@ -384,14 +695,30 @@ export function LayersPanel({
           <li className="px-3 py-6 text-center text-[11px] text-[var(--text-muted)]">
             レイヤーがありません
           </li>
+        ) : filteredLayers.length === 0 ? (
+          <li className="space-y-1.5 px-3 py-5 text-center text-[10px] text-[var(--text-muted)]">
+            <div>条件に一致するレイヤーがありません</div>
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery("");
+                setKindFilter("all");
+              }}
+              className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+            >
+              フィルタをクリア
+            </button>
+          </li>
         ) : (
-          displayLayers.map((layer) => {
+          filteredLayers.map((layer) => {
             const isSelected = selectedLayer?.id === layer.id;
             const isDragging = draggingLayerId === layer.id;
             const isEditing = editingLayerId === layer.id;
             const activeEffectCount = resolveEffectiveLayerEffects(layer, proState).filter(
               (fx) => fx.enabled,
             ).length;
+            const strokeCounts = countLayerBrushAndMaskStrokes(layer, proState.strokes, isSelected);
+            const thumbnailUrl = resolveLayerThumbnailUrl(layer, studio);
             const showTopLine =
               dropIndicator?.targetId === layer.id &&
               dropIndicator.edge === "above" &&
@@ -459,9 +786,7 @@ export function LayersPanel({
 
                 {isEditing ? (
                   <div className="flex min-w-0 flex-1 items-center gap-2">
-                    <div className="checkerboard-bg flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)]">
-                      <LayerKindIcon layer={layer} />
-                    </div>
+                    <LayerThumbnailPreview layer={layer} thumbnailUrl={thumbnailUrl} />
                     <input
                       ref={renameInputRef}
                       type="text"
@@ -495,10 +820,8 @@ export function LayersPanel({
                     }
                     className="flex min-w-0 flex-1 items-center gap-2 text-left"
                   >
-                    {/* 24x24 Checkerboard Thumbnail */}
-                    <div className="checkerboard-bg flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)]">
-                      <LayerKindIcon layer={layer} />
-                    </div>
+                    {/* 24x24 Mini Thumbnail or Color Chip */}
+                    <LayerThumbnailPreview layer={layer} thumbnailUrl={thumbnailUrl} />
 
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1">
@@ -511,6 +834,26 @@ export function LayersPanel({
                             className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] font-semibold italic text-[var(--accent-focus)]"
                           >
                             fx
+                          </span>
+                        )}
+                        {strokeCounts.maskCount > 0 && (
+                          <span
+                            data-layer-mask-badge={layer.id}
+                            title={`マスク ${strokeCounts.maskCount} ストローク`}
+                            className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[#38adc4]/50 bg-[#19282e] px-1 text-[9px] font-semibold tabular-nums text-[#5fd4e8]"
+                          >
+                            <Contrast className="h-2.5 w-2.5" strokeWidth={1.8} />
+                            <span>M{strokeCounts.maskCount}</span>
+                          </span>
+                        )}
+                        {strokeCounts.paintCount > 0 && (
+                          <span
+                            data-layer-brush-badge={layer.id}
+                            title={`ブラシ描画 ${strokeCounts.paintCount} ストローク`}
+                            className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[#e0a84f]/50 bg-[#2b2318] px-1 text-[9px] font-semibold tabular-nums text-[#f0be6a]"
+                          >
+                            <Brush className="h-2.5 w-2.5" strokeWidth={1.8} />
+                            <span>B{strokeCounts.paintCount}</span>
                           </span>
                         )}
                       </div>

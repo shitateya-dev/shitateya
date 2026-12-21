@@ -6,6 +6,7 @@ import type {
   ColorAdjustmentDto,
   LayerEffectEntryDto,
   LayerTransformDto,
+  SetColorWheelsInput,
 } from "../../generated/bindings";
 import { resolveEffectiveProject, usePhotoProState } from "../photo/photoProStore";
 import {
@@ -16,6 +17,11 @@ import {
 } from "./colorPresets";
 import { InspectorSlider } from "./InspectorSlider";
 import { LayerTransformEffectsPanel } from "./LayerTransformEffectsPanel";
+import {
+  fromColorWheelsSpecDto,
+  isPhotoColorWheelsNeutral,
+  PhotoColorWheelsPanel,
+} from "./PhotoColorWheelsPanel";
 import { ToneCurveEditor } from "./ToneCurveEditor";
 
 export interface PhotoInspectorProps {
@@ -24,6 +30,7 @@ export interface PhotoInspectorProps {
   onSetLayerTransform?: (layerId: string, transform: LayerTransformDto) => void | Promise<void>;
   onAddLayerEffect?: (layerId: string, effect: LayerEffectEntryDto) => void | Promise<void>;
   onRemoveLayerEffect?: (layerId: string, effectId: string) => void | Promise<void>;
+  onSyncColorWheels?: (input: SetColorWheelsInput) => void | Promise<void>;
 }
 
 type CropFieldKey = "x" | "y" | "width" | "height";
@@ -34,10 +41,12 @@ export function PhotoInspector({
   onSetLayerTransform,
   onAddLayerEffect,
   onRemoveLayerEffect,
+  onSyncColorWheels,
 }: PhotoInspectorProps) {
   const proState = usePhotoProState();
-  const [gradeOpen, setGradeOpen] = useState(true);
   const [curveOpen, setCurveOpen] = useState(true);
+  const [wheelsOpen, setWheelsOpen] = useState(true);
+  const [gradeOpen, setGradeOpen] = useState(true);
   const [transformOpen, setTransformOpen] = useState(true);
   const [cropOpen, setCropOpen] = useState(false);
   const [editingCropField, setEditingCropField] = useState<CropFieldKey | null>(null);
@@ -49,6 +58,7 @@ export function PhotoInspector({
   );
   const adj = project?.masterAdjustment ?? ZERO_COLOR_ADJUSTMENT;
   const activePresetId = detectActiveColorPreset(adj);
+  const wheelsModified = !isPhotoColorWheelsNeutral(fromColorWheelsSpecDto(project?.colorWheels));
 
   const layers = project?.layers ?? [];
   const selectedLayer =
@@ -127,6 +137,7 @@ export function PhotoInspector({
         <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
           <button
             type="button"
+            aria-expanded={curveOpen}
             onClick={() => setCurveOpen((o) => !o)}
             className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
@@ -141,29 +152,34 @@ export function PhotoInspector({
         {curveOpen && <ToneCurveEditor histogram={studio.histogram} />}
       </div>
 
-      {/* Per-Layer Free Transform & Effects Section */}
+      {/* 3-Way Color Wheels Section (Lift / Gamma / Gain) */}
       <div className="border-b border-[var(--border-subtle)]">
         <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
           <button
             type="button"
-            onClick={() => setTransformOpen((o) => !o)}
+            aria-expanded={wheelsOpen}
+            onClick={() => setWheelsOpen((o) => !o)}
             className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
-            {transformOpen ? (
+            {wheelsOpen ? (
               <ChevronDown className="h-3.5 w-3.5" />
             ) : (
               <ChevronRight className="h-3.5 w-3.5" />
             )}
-            <span>レイヤー変形・エフェクト</span>
+            <span>カラーホイール (Lift / Gamma / Gain)</span>
+            {wheelsModified && (
+              <span
+                aria-hidden="true"
+                className="ml-0.5 inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
           </button>
         </div>
-        {transformOpen && (
-          <LayerTransformEffectsPanel
+        {wheelsOpen && (
+          <PhotoColorWheelsPanel
             studio={studio}
-            layer={selectedLayer}
-            onSetLayerTransform={onSetLayerTransform}
-            onAddLayerEffect={onAddLayerEffect}
-            onRemoveLayerEffect={onRemoveLayerEffect}
+            project={project}
+            onSyncColorWheels={onSyncColorWheels}
           />
         )}
       </div>
@@ -173,6 +189,7 @@ export function PhotoInspector({
         <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
           <button
             type="button"
+            aria-expanded={gradeOpen}
             onClick={() => setGradeOpen((o) => !o)}
             className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
@@ -321,11 +338,40 @@ export function PhotoInspector({
         )}
       </div>
 
+      {/* Per-Layer Free Transform & Effects Section */}
+      <div className="border-b border-[var(--border-subtle)]">
+        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+          <button
+            type="button"
+            aria-expanded={transformOpen}
+            onClick={() => setTransformOpen((o) => !o)}
+            className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            {transformOpen ? (
+              <ChevronDown className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
+            <span>レイヤー変形・エフェクト</span>
+          </button>
+        </div>
+        {transformOpen && (
+          <LayerTransformEffectsPanel
+            studio={studio}
+            layer={selectedLayer}
+            onSetLayerTransform={onSetLayerTransform}
+            onAddLayerEffect={onAddLayerEffect}
+            onRemoveLayerEffect={onRemoveLayerEffect}
+          />
+        )}
+      </div>
+
       {/* Crop Section */}
       <div>
         <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
           <button
             type="button"
+            aria-expanded={cropOpen}
             onClick={() => setCropOpen((o) => !o)}
             className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
