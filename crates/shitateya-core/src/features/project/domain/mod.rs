@@ -1,10 +1,12 @@
 pub mod asset_links;
+pub mod color_adjust;
 pub mod layer_specs;
 pub mod retouch;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub use color_adjust::{HslAdjustment, HslBandAdjustment, LevelsAdjustment, LevelsChannel};
 pub use layer_specs::{
     validate_hex_color, LayerEffectEntry, LayerEffectKind, LayerTransform, ShapeKind,
     ShapeLayerSpec, TextAlign, TextLayerSpec,
@@ -170,6 +172,19 @@ pub enum BlendMode {
     Overlay,
     Darken,
     Lighten,
+    SoftLight,
+    HardLight,
+    ColorDodge,
+    ColorBurn,
+    #[serde(alias = "add")]
+    LinearDodge,
+    LinearBurn,
+    Difference,
+    Exclusion,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -183,6 +198,10 @@ pub struct ColorAdjustment {
     pub tint: f64,
     pub sharpness: f64,
     pub vignette: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub levels: Option<LevelsAdjustment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hsl: Option<HslAdjustment>,
 }
 
 impl Default for ColorAdjustment {
@@ -197,6 +216,8 @@ impl Default for ColorAdjustment {
             tint: 0.0,
             sharpness: 0.0,
             vignette: 0.0,
+            levels: None,
+            hsl: None,
         }
     }
 }
@@ -220,6 +241,12 @@ impl ColorAdjustment {
                     "{name} must be finite and within [{min}, {max}]"
                 )));
             }
+        }
+        if let Some(ref levels) = self.levels {
+            levels.validate()?;
+        }
+        if let Some(ref hsl) = self.hsl {
+            hsl.validate()?;
         }
         Ok(())
     }
@@ -275,6 +302,7 @@ pub struct Layer {
     pub opacity: f64,
     pub blend_mode: BlendMode,
     pub source_path: Option<String>,
+    #[serde(default, alias = "color_adjust")]
     pub adjustment: ColorAdjustment,
     pub locked: bool,
     #[serde(default)]

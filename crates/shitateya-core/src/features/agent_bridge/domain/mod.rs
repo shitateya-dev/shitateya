@@ -308,7 +308,29 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "name": { "type": "string" },
                     "visible": { "type": "boolean" },
                     "opacity": { "type": "number" },
-                    "blend_mode": { "type": "string", "enum": ["normal", "multiply", "screen", "overlay", "darken", "lighten"] },
+                    "blend_mode": {
+                        "type": "string",
+                        "enum": [
+                            "normal",
+                            "multiply",
+                            "screen",
+                            "overlay",
+                            "darken",
+                            "lighten",
+                            "soft_light",
+                            "hard_light",
+                            "color_dodge",
+                            "color_burn",
+                            "linear_dodge",
+                            "linear_burn",
+                            "difference",
+                            "exclusion",
+                            "hue",
+                            "saturation",
+                            "color",
+                            "luminosity"
+                        ]
+                    },
                     "locked": { "type": "boolean" },
                     "adjustment": { "type": "object" }
                 }
@@ -316,7 +338,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "apply_adjustment",
-            "Apply master non-destructive color adjustments (exposure, contrast, highlights, shadows, saturation, temperature, tint, sharpness, vignette)",
+            "Apply master non-destructive color adjustments (exposure, contrast, highlights, shadows, saturation, temperature, tint, sharpness, vignette, levels, hsl)",
             json!({
                 "type": "object",
                 "required": ["project_path"],
@@ -330,7 +352,9 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "temperature": { "type": "number" },
                     "tint": { "type": "number" },
                     "sharpness": { "type": "number" },
-                    "vignette": { "type": "number" }
+                    "vignette": { "type": "number" },
+                    "levels": { "type": "object" },
+                    "hsl": { "type": "object" }
                 }
             }),
         ),

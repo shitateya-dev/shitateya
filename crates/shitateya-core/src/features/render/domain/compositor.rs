@@ -1,7 +1,9 @@
 //! Pure linear `f32` non-destructive canvas compositing, color grading, blending, and cropping.
 
+use crate::features::render::domain::blend_modes::blend_linear_rgb;
 use crate::features::render::domain::brush::{
     apply_brush_stroke, apply_brush_strokes, apply_brush_strokes_in_selection, BrushStrokeSpec,
+    BrushTarget,
 };
 use crate::features::render::domain::color_space::{
     linear_luminance, linear_to_srgb, parse_hex_rgba, LinearRgba,
@@ -12,6 +14,7 @@ use crate::features::render::domain::effects::{
     apply_stroke_border, AlphaMaskSpec, LayerEffectSpec,
 };
 use crate::features::render::domain::histogram::{compute_rgb_histogram, RgbHistogram};
+use crate::features::render::domain::levels_hsl::{apply_hsl_to_canvas, apply_levels_to_canvas};
 use crate::features::render::domain::presets::ColorGradePreset;
 use crate::features::render::domain::selection::{
     apply_adjustment_in_selection, apply_tone_curve_in_selection, apply_with_selection,
@@ -368,6 +371,14 @@ impl LinearCanvas {
             px.b = b;
         }
 
+        if let Some(ref levels) = adj.levels {
+            apply_levels_to_canvas(self, levels);
+        }
+
+        if let Some(ref hsl) = adj.hsl {
+            apply_hsl_to_canvas(self, hsl);
+        }
+
         if adj.sharpness > 1e-6 {
             self.apply_unsharp_mask((adj.sharpness as f32) * 1.5);
         }
@@ -398,10 +409,52 @@ impl LinearCanvas {
                 continue;
             }
 
-            let out_r = composite_channel(dst.r, src.r, da, sa, out_a, mode);
-            let out_g = composite_channel(dst.g, src.g, da, sa, out_a, mode);
-            let out_b = composite_channel(dst.b, src.b, da, sa, out_a, mode);
+            let [br, bg, bb] = blend_linear_rgb(mode, [dst.r, dst.g, dst.b], [src.r, src.g, src.b]);
+            let out_r = composite_blended_channel(dst.r, src.r, br, da, sa, out_a);
+            let out_g = composite_blended_channel(dst.g, src.g, bg, da, sa, out_a);
+            let out_b = composite_blended_channel(dst.b, src.b, bb, da, sa, out_a);
             *dst = LinearRgba::new(out_r, out_g, out_b, out_a);
+        }
+    }
+
+    /// Blends an evaluated non-destructive Adjustment layer (`adjusted`) back onto `self`,
+    /// modulated by `opacity` and an optional per-pixel alpha `mask`, without altering canvas alpha.
+    pub fn blend_adjustment_over(
+        &mut self,
+        adjusted: &Self,
+        mask: Option<&Self>,
+        opacity: f32,
+        mode: RenderBlendMode,
+    ) {
+        debug_assert_eq!(self.width, adjusted.width);
+        debug_assert_eq!(self.height, adjusted.height);
+        let layer_opacity = opacity.clamp(0.0, 1.0);
+        if layer_opacity <= 0.0 {
+            return;
+        }
+
+        let mask_pixels = mask.map(Self::pixels);
+        for (idx, (dst, adj)) in self
+            .pixels
+            .iter_mut()
+            .zip(adjusted.pixels.iter())
+            .enumerate()
+        {
+            if dst.a <= 1e-6 {
+                continue;
+            }
+            let mask_alpha = mask_pixels
+                .and_then(|mp| mp.get(idx))
+                .map_or(1.0, |m| m.a.clamp(0.0, 1.0));
+            let weight = (layer_opacity * mask_alpha).clamp(0.0, 1.0);
+            if weight <= 1e-6 {
+                continue;
+            }
+
+            let [br, bg, bb] = blend_linear_rgb(mode, [dst.r, dst.g, dst.b], [adj.r, adj.g, adj.b]);
+            dst.r = (dst.r + (br - dst.r) * weight).max(0.0);
+            dst.g = (dst.g + (bg - dst.g) * weight).max(0.0);
+            dst.b = (dst.b + (bb - dst.b) * weight).max(0.0);
         }
     }
 
@@ -654,10 +707,15 @@ pub fn composite_retouch_layers(
         if !base.visible || base.opacity <= 0.0 {
             continue;
         }
-        let layer_canvas =
-            render_retouch_layer(request.width, request.height, spec, *source, index)?;
         let blend_mode = RenderBlendMode::from_key(&base.blend_mode_key)?;
-        canvas.blend_over(&layer_canvas, base.opacity as f32, blend_mode);
+        if spec.is_adjustment {
+            let (adjusted, mask) = render_adjustment_layer(&canvas, spec)?;
+            canvas.blend_adjustment_over(&adjusted, mask.as_ref(), base.opacity as f32, blend_mode);
+        } else {
+            let layer_canvas =
+                render_retouch_layer(request.width, request.height, spec, *source, index)?;
+            canvas.blend_over(&layer_canvas, base.opacity as f32, blend_mode);
+        }
     }
 
     apply_grade_and_curve(
@@ -859,36 +917,125 @@ pub(crate) fn apply_grade_and_curve(
     }
 }
 
-#[inline]
-fn blend_channel(mode: RenderBlendMode, dst: f32, src: f32) -> f32 {
-    let d = dst.clamp(0.0, 1.0);
-    let s = src.clamp(0.0, 1.0);
-    match mode {
-        RenderBlendMode::Normal => src,
-        RenderBlendMode::Multiply => d * s,
-        RenderBlendMode::Screen => 1.0 - (1.0 - d) * (1.0 - s),
-        RenderBlendMode::Overlay => {
-            if d < 0.5 {
-                2.0 * d * s
-            } else {
-                1.0 - 2.0 * (1.0 - d) * (1.0 - s)
-            }
-        }
-        RenderBlendMode::Darken => d.min(s),
-        RenderBlendMode::Lighten => d.max(s),
+/// Evaluates a non-destructive Adjustment layer directly over the accumulated `below` canvas.
+/// Never draws a placeholder color card: grades `below` with the layer's color adjustment,
+/// tone curve, and optional mask effects/brush strokes, returning `(graded_canvas, optional_mask)`.
+pub(crate) fn render_adjustment_layer(
+    below: &LinearCanvas,
+    spec: &RetouchLayerSpec,
+) -> Result<(LinearCanvas, Option<LinearCanvas>), RenderError> {
+    let base = &spec.base;
+    let mut adjusted = below.clone();
+
+    apply_grade_and_curve(
+        &mut adjusted,
+        base.color_preset,
+        &base.adjustment,
+        spec.tone_curve.as_ref(),
+        spec.selection.as_ref(),
+    )?;
+
+    let mut mask: Option<LinearCanvas> = None;
+    let mask_strokes: Vec<BrushStrokeSpec> = spec
+        .brush_strokes
+        .iter()
+        .filter(|stroke| {
+            matches!(
+                stroke.target,
+                BrushTarget::MaskHide | BrushTarget::MaskReveal
+            )
+        })
+        .cloned()
+        .collect();
+    if !mask_strokes.is_empty() {
+        let mut mask_canvas = LinearCanvas::solid(
+            below.width(),
+            below.height(),
+            LinearRgba::new(1.0, 1.0, 1.0, 1.0),
+        )?;
+        mask_canvas.apply_brush_strokes_in_selection(&mask_strokes, spec.selection.as_ref())?;
+        mask = Some(mask_canvas);
     }
+
+    for effect in &base.effects {
+        match effect {
+            LayerEffectSpec::GaussianBlur { radius } => {
+                adjusted.apply_gaussian_blur(*radius)?;
+            }
+            LayerEffectSpec::ToneCurve(curve) => {
+                adjusted.apply_tone_curve(curve)?;
+            }
+            LayerEffectSpec::AlphaMask(alpha_mask) => {
+                let mask_canvas = match mask.as_mut() {
+                    Some(existing) => existing,
+                    None => {
+                        mask = Some(LinearCanvas::solid(
+                            below.width(),
+                            below.height(),
+                            LinearRgba::new(1.0, 1.0, 1.0, 1.0),
+                        )?);
+                        mask.as_mut().expect("mask canvas just initialized")
+                    }
+                };
+                mask_canvas.apply_alpha_mask(alpha_mask)?;
+            }
+            LayerEffectSpec::RoundedMask { radius_px } => {
+                let mask_canvas = match mask.as_mut() {
+                    Some(existing) => existing,
+                    None => {
+                        mask = Some(LinearCanvas::solid(
+                            below.width(),
+                            below.height(),
+                            LinearRgba::new(1.0, 1.0, 1.0, 1.0),
+                        )?);
+                        mask.as_mut().expect("mask canvas just initialized")
+                    }
+                };
+                apply_rounded_mask_in_transform(
+                    mask_canvas,
+                    below.width(),
+                    below.height(),
+                    &base.transform,
+                    *radius_px,
+                )?;
+            }
+            LayerEffectSpec::BrushStroke(stroke)
+                if matches!(
+                    stroke.target,
+                    BrushTarget::MaskHide | BrushTarget::MaskReveal
+                ) =>
+            {
+                let mask_canvas = match mask.as_mut() {
+                    Some(existing) => existing,
+                    None => {
+                        mask = Some(LinearCanvas::solid(
+                            below.width(),
+                            below.height(),
+                            LinearRgba::new(1.0, 1.0, 1.0, 1.0),
+                        )?);
+                        mask.as_mut().expect("mask canvas just initialized")
+                    }
+                };
+                apply_brush_stroke(mask_canvas, stroke)?;
+            }
+            LayerEffectSpec::DropShadow { .. }
+            | LayerEffectSpec::StrokeBorder { .. }
+            | LayerEffectSpec::BrushStroke(_) => {}
+        }
+    }
+
+    Ok((adjusted, mask))
 }
 
 #[inline]
-fn composite_channel(
+fn composite_blended_channel(
     dst: f32,
     src: f32,
+    blended: f32,
     da: f32,
     sa: f32,
     out_a: f32,
-    mode: RenderBlendMode,
 ) -> f32 {
-    let blended = blend_channel(mode, dst, src);
     let mixed_src = (1.0 - da) * src + da * blended;
     ((sa * mixed_src + da * (1.0 - sa) * dst) / out_a).max(0.0)
 }

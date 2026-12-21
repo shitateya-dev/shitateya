@@ -30,7 +30,7 @@ export const commands = {
 	importPsd: (input: ImportPsdInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("import_psd", { input }, options),
 	updateLayer: (input: UpdateLayerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("update_layer", { input }, options),
 	reorderLayers: (input: ReorderLayersInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("reorder_layers", { input }, options),
-	applyMasterAdjustment: (input: ApplyAdjustmentInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("apply_master_adjustment", { input }, options),
+	applyMasterAdjustment: (input: ApplyAdjustmentInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("apply_master_adjustment", { input }, options),
 	applyCrop: (input: ApplyCropInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("apply_crop", { input }, options),
 	setToneCurve: (input: SetToneCurveInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("set_tone_curve", { input }, options),
 	setColorWheels: (input: SetColorWheelsInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("set_color_wheels", { input }, options),
@@ -336,9 +336,16 @@ export type AppendMediaClipsInput_Serialize = {
 	defaultImageDurationMs: number | null,
 };
 
-export type ApplyAdjustmentInput = {
+export type ApplyAdjustmentInput = ApplyAdjustmentInput_Serialize | ApplyAdjustmentInput_Deserialize;
+
+export type ApplyAdjustmentInput_Deserialize = {
 	projectId: string,
-	adjustment: ColorAdjustmentDto,
+	adjustment: ColorAdjustmentDto_Deserialize,
+};
+
+export type ApplyAdjustmentInput_Serialize = {
+	projectId: string,
+	adjustment: ColorAdjustmentDto_Serialize,
 };
 
 export type ApplyCropInput = ApplyCropInput_Serialize | ApplyCropInput_Deserialize;
@@ -437,7 +444,7 @@ export type AudioSplitEditDto_Serialize = {
 	muted?: boolean | null,
 };
 
-export type BlendModeDto = "normal" | "multiply" | "screen" | "overlay" | "darken" | "lighten";
+export type BlendModeDto = "normal" | "multiply" | "screen" | "overlay" | "darken" | "lighten" | "soft_light" | "hard_light" | "color_dodge" | "color_burn" | "linear_dodge" | "linear_burn" | "difference" | "exclusion" | "hue" | "saturation" | "color" | "luminosity";
 
 export type BrushPointDto = {
 	x: number | null,
@@ -496,7 +503,9 @@ export type ClipTransformDto = {
 	opacity: number | null,
 };
 
-export type ColorAdjustmentDto = {
+export type ColorAdjustmentDto = ColorAdjustmentDto_Serialize | ColorAdjustmentDto_Deserialize;
+
+export type ColorAdjustmentDto_Deserialize = {
 	exposure: number | null,
 	contrast: number | null,
 	highlights: number | null,
@@ -506,6 +515,22 @@ export type ColorAdjustmentDto = {
 	tint: number | null,
 	sharpness: number | null,
 	vignette: number | null,
+	levels?: LevelsAdjustmentDto | null,
+	hsl?: HslAdjustmentDto | null,
+};
+
+export type ColorAdjustmentDto_Serialize = {
+	exposure: number | null,
+	contrast: number | null,
+	highlights: number | null,
+	shadows: number | null,
+	saturation: number | null,
+	temperature: number | null,
+	tint: number | null,
+	sharpness: number | null,
+	vignette: number | null,
+	levels?: LevelsAdjustmentDto | null,
+	hsl?: HslAdjustmentDto | null,
 };
 
 export type ColorWheelOffsetDto = {
@@ -846,6 +871,24 @@ export type FrequencyResponsePointDto = {
 	magnitudeDb: number | null,
 };
 
+export type HslAdjustmentDto = {
+	master: HslBandAdjustmentDto,
+	red: HslBandAdjustmentDto,
+	orange: HslBandAdjustmentDto,
+	yellow: HslBandAdjustmentDto,
+	green: HslBandAdjustmentDto,
+	aqua: HslBandAdjustmentDto,
+	blue: HslBandAdjustmentDto,
+	purple: HslBandAdjustmentDto,
+	magenta: HslBandAdjustmentDto,
+};
+
+export type HslBandAdjustmentDto = {
+	hue: number | null,
+	saturation: number | null,
+	lightness: number | null,
+};
+
 export type ImageExportFormatDto = "png" | "jpeg" | "webp";
 
 export type ImportPresetJsonInput = ImportPresetJsonInput_Serialize | ImportPresetJsonInput_Deserialize;
@@ -908,7 +951,7 @@ export type LayerDto_Deserialize = {
 	opacity: number | null,
 	blendMode: BlendModeDto,
 	sourcePath?: string | null,
-	adjustment: ColorAdjustmentDto,
+	adjustment: ColorAdjustmentDto_Deserialize,
 	locked: boolean,
 	transform?: LayerTransformDto | null,
 	effects?: LayerEffectEntryDto[] | null,
@@ -925,7 +968,7 @@ export type LayerDto_Serialize = {
 	opacity: number | null,
 	blendMode: BlendModeDto,
 	sourcePath: string | null,
-	adjustment: ColorAdjustmentDto,
+	adjustment: ColorAdjustmentDto_Serialize,
 	locked: boolean,
 	transform?: LayerTransformDto,
 	effects?: LayerEffectEntryDto[],
@@ -952,6 +995,21 @@ export type LayerTransformDto = {
 	rotationDeg: number | null,
 	flipX: boolean,
 	flipY: boolean,
+};
+
+export type LevelsAdjustmentDto = {
+	rgb: LevelsChannelDto,
+	r: LevelsChannelDto,
+	g: LevelsChannelDto,
+	b: LevelsChannelDto,
+};
+
+export type LevelsChannelDto = {
+	inBlack: number | null,
+	gamma: number | null,
+	inWhite: number | null,
+	outBlack: number | null,
+	outWhite: number | null,
 };
 
 export type McpToolDescriptorDto = {
@@ -1221,7 +1279,7 @@ export type ProjectSnapshotDto_Deserialize = {
 	filePath?: string | null,
 	canvas: CanvasSpecDto,
 	crop?: CropRectDto | null,
-	masterAdjustment: ColorAdjustmentDto,
+	masterAdjustment: ColorAdjustmentDto_Deserialize,
 	toneCurve?: ProjectToneCurveDto | null,
 	colorWheels?: ColorWheelsSpecDto | null,
 	selection?: CanvasSelectionDto | null,
@@ -1242,7 +1300,7 @@ export type ProjectSnapshotDto_Serialize = {
 	filePath: string | null,
 	canvas: CanvasSpecDto,
 	crop: CropRectDto | null,
-	masterAdjustment: ColorAdjustmentDto,
+	masterAdjustment: ColorAdjustmentDto_Serialize,
 	toneCurve?: ProjectToneCurveDto,
 	colorWheels?: ColorWheelsSpecDto,
 	selection?: CanvasSelectionDto,
@@ -1943,7 +2001,7 @@ export type UpdateLayerInput_Deserialize = {
 	visible?: boolean | null,
 	opacity?: number | null,
 	blendMode?: BlendModeDto | null,
-	adjustment?: ColorAdjustmentDto | null,
+	adjustment?: ColorAdjustmentDto_Deserialize | null,
 	locked?: boolean | null,
 };
 
@@ -1954,7 +2012,7 @@ export type UpdateLayerInput_Serialize = {
 	visible: boolean | null,
 	opacity: number | null,
 	blendMode: BlendModeDto | null,
-	adjustment: ColorAdjustmentDto | null,
+	adjustment: ColorAdjustmentDto_Serialize | null,
 	locked: boolean | null,
 };
 

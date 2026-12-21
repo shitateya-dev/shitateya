@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::features::render::domain::color_space::parse_hex_rgba;
 use crate::features::render::domain::compositor::{
-    apply_grade_and_curve, render_retouch_layer, LinearCanvas, RetouchLayerSource,
+    apply_grade_and_curve, render_adjustment_layer, render_retouch_layer, LinearCanvas,
+    RetouchLayerSource,
 };
 use crate::features::render::domain::{
     DecodedLayerImage, RenderBlendMode, RenderError, RetouchRenderRequest,
@@ -113,13 +114,35 @@ pub fn build_retouch_psd_document_from_sources(
     let mut psd_layers = Vec::with_capacity(request.layers.len());
 
     for (index, (spec, source)) in request.layers.iter().zip(sources.iter()).enumerate() {
-        let layer_canvas =
-            render_retouch_layer(request.width, request.height, spec, *source, index)?;
         let blend_mode = RenderBlendMode::from_key(&spec.base.blend_mode_key)?;
-
-        if spec.base.visible && spec.base.opacity > 0.0 {
-            composite.blend_over(&layer_canvas, spec.base.opacity as f32, blend_mode);
-        }
+        let layer_canvas = if spec.is_adjustment {
+            let (mut adjusted, mask) = render_adjustment_layer(&composite, spec)?;
+            if spec.base.visible && spec.base.opacity > 0.0 {
+                composite.blend_adjustment_over(
+                    &adjusted,
+                    mask.as_ref(),
+                    spec.base.opacity as f32,
+                    blend_mode,
+                );
+            }
+            if let Some(ref mask_canvas) = mask {
+                for (px, mask_px) in adjusted
+                    .pixels_mut()
+                    .iter_mut()
+                    .zip(mask_canvas.pixels().iter())
+                {
+                    px.a = (px.a * mask_px.a).clamp(0.0, 1.0);
+                }
+            }
+            adjusted
+        } else {
+            let rendered =
+                render_retouch_layer(request.width, request.height, spec, *source, index)?;
+            if spec.base.visible && spec.base.opacity > 0.0 {
+                composite.blend_over(&rendered, spec.base.opacity as f32, blend_mode);
+            }
+            rendered
+        };
 
         let exported_layer = if let Some(ref crop_bounds) = request.crop {
             layer_canvas.crop(crop_bounds)?
@@ -460,7 +483,8 @@ fn write_image_data_section(out: &mut Vec<u8>, flattened_rgba8: &[u8]) {
     out.extend_from_slice(&alpha);
 }
 
-fn psd_blend_mode_key(mode: RenderBlendMode) -> &'static [u8; 4] {
+/// Returns the exact 4-byte Adobe Photoshop PSD blend mode signature for `mode`.
+pub fn psd_blend_mode_key(mode: RenderBlendMode) -> &'static [u8; 4] {
     match mode {
         RenderBlendMode::Normal => b"norm",
         RenderBlendMode::Multiply => b"mul ",
@@ -468,6 +492,18 @@ fn psd_blend_mode_key(mode: RenderBlendMode) -> &'static [u8; 4] {
         RenderBlendMode::Overlay => b"over",
         RenderBlendMode::Darken => b"dark",
         RenderBlendMode::Lighten => b"lite",
+        RenderBlendMode::SoftLight => b"sLit",
+        RenderBlendMode::HardLight => b"hLit",
+        RenderBlendMode::ColorDodge => b"div ",
+        RenderBlendMode::ColorBurn => b"idiv",
+        RenderBlendMode::LinearDodge => b"lddg",
+        RenderBlendMode::LinearBurn => b"lbrn",
+        RenderBlendMode::Difference => b"diff",
+        RenderBlendMode::Exclusion => b"smud",
+        RenderBlendMode::Hue => b"hue ",
+        RenderBlendMode::Saturation => b"sat ",
+        RenderBlendMode::Color => b"colr",
+        RenderBlendMode::Luminosity => b"lum ",
     }
 }
 

@@ -84,7 +84,18 @@ export const COLOR_GRADE_PRESETS: readonly ColorGradePreset[] = [
   },
 ];
 
-const ADJUSTMENT_KEYS: readonly (keyof ColorAdjustmentDto)[] = [
+type NumericColorAdjustmentKey =
+  | "exposure"
+  | "contrast"
+  | "highlights"
+  | "shadows"
+  | "saturation"
+  | "temperature"
+  | "tint"
+  | "sharpness"
+  | "vignette";
+
+const ADJUSTMENT_KEYS: readonly NumericColorAdjustmentKey[] = [
   "exposure",
   "contrast",
   "highlights",

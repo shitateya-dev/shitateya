@@ -497,6 +497,18 @@ fn map_psd_blend_mode(debug_name: &str) -> BlendMode {
         "Overlay" => BlendMode::Overlay,
         "Darken" => BlendMode::Darken,
         "Lighten" => BlendMode::Lighten,
+        "SoftLight" => BlendMode::SoftLight,
+        "HardLight" => BlendMode::HardLight,
+        "ColorDodge" => BlendMode::ColorDodge,
+        "ColorBurn" => BlendMode::ColorBurn,
+        "LinearDodge" => BlendMode::LinearDodge,
+        "LinearBurn" => BlendMode::LinearBurn,
+        "Difference" => BlendMode::Difference,
+        "Exclusion" => BlendMode::Exclusion,
+        "Hue" => BlendMode::Hue,
+        "Saturation" => BlendMode::Saturation,
+        "Color" => BlendMode::Color,
+        "Luminosity" => BlendMode::Luminosity,
         _ => BlendMode::Normal,
     }
 }

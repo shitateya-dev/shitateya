@@ -327,6 +327,7 @@ fn walking_skeleton_end_to_end_photo_timeline_and_agent_sync() {
                 tint: -0.05,
                 sharpness: 0.25,
                 vignette: -0.2,
+                ..ColorAdjustment::default()
             },
             "gui",
         )

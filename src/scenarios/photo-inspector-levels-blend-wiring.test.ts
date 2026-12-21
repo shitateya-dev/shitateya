@@ -334,11 +334,9 @@ describe("Issue #92: PhotoInspector レベル補正・8色 HSL ミキサー統�
       expect(html).toContain(`${mode.label} (${mode.englishLabel})`);
     }
 
-    // 拡張モード選択中はレイヤー行のラベル表示と互換フォールバック案内が描画される
+    // バックエンドで全 17 モードがネイティブ対応済みのため、フォールバック案内は出ずに選択ラベルが表示される
     expect(html).toContain(`data-layer-blend-mode="soft_light"`);
-    expect(html).toContain('data-testid="blend-mode-fallback-hint"');
-    expect(html).toContain("拡張合成:");
-    expect(html).toContain("保存互換: オーバーレイ");
+    expect(html).not.toContain('data-testid="blend-mode-fallback-hint"');
 
     // 検索フィルタは拡張ブレンドモードの日本語名・英語識別子のどちらでも一致する
     const orderedTopFirst = withGlow.layers.slice().reverse();
@@ -368,29 +366,30 @@ describe("Issue #92: PhotoInspector レベル補正・8色 HSL ミキサー統�
     });
     const targetLayer = withLayer.layers[0];
 
-    // 全 17 モードが必ずバックエンド互換の 6 種 BlendModeDto のいずれかへ写像される
-    expect(BACKEND_SUPPORTED_BLEND_MODES).toHaveLength(6);
+    // 全 17 UI モード＋LinearBurn の 18 種すべてがバックエンド BlendModeDto としてネイティブ対応
+    expect(BACKEND_SUPPORTED_BLEND_MODES).toHaveLength(18);
     for (const def of BLEND_MODE_CATALOG) {
       const mapped = toBackendBlendModeDto(def.id);
       expect(isBackendBlendMode(mapped)).toBe(true);
     }
 
-    // グループ別の代表フォールバック検証
+    // 全 17 UI モードのネイティブ写像検証（"add" -> "linear_dodge" を含む）
     expect(toBackendBlendModeDto("multiply")).toBe("multiply");
-    expect(toBackendBlendModeDto("color_burn")).toBe("multiply");
-    expect(toBackendBlendModeDto("color_dodge")).toBe("screen");
-    expect(toBackendBlendModeDto("add")).toBe("screen");
-    expect(toBackendBlendModeDto("soft_light")).toBe("overlay");
-    expect(toBackendBlendModeDto("hard_light")).toBe("overlay");
-    expect(toBackendBlendModeDto("difference")).toBe("normal");
-    expect(toBackendBlendModeDto("exclusion")).toBe("normal");
-    expect(toBackendBlendModeDto("hue")).toBe("normal");
-    expect(toBackendBlendModeDto("saturation")).toBe("normal");
-    expect(toBackendBlendModeDto("color")).toBe("normal");
-    expect(toBackendBlendModeDto("luminosity")).toBe("normal");
+    expect(toBackendBlendModeDto("color_burn")).toBe("color_burn");
+    expect(toBackendBlendModeDto("color_dodge")).toBe("color_dodge");
+    expect(toBackendBlendModeDto("add")).toBe("linear_dodge");
+    expect(toBackendBlendModeDto("soft_light")).toBe("soft_light");
+    expect(toBackendBlendModeDto("hard_light")).toBe("hard_light");
+    expect(toBackendBlendModeDto("difference")).toBe("difference");
+    expect(toBackendBlendModeDto("exclusion")).toBe("exclusion");
+    expect(toBackendBlendModeDto("hue")).toBe("hue");
+    expect(toBackendBlendModeDto("saturation")).toBe("saturation");
+    expect(toBackendBlendModeDto("color")).toBe("color");
+    expect(toBackendBlendModeDto("luminosity")).toBe("luminosity");
     // PSD キーや未知文字列でも安全に正規化される
-    expect(toBackendBlendModeDto("sLit")).toBe("overlay");
-    expect(toBackendBlendModeDto("lddg")).toBe("screen");
+    expect(toBackendBlendModeDto("sLit")).toBe("soft_light");
+    expect(toBackendBlendModeDto("lddg")).toBe("linear_dodge");
+    expect(toBackendBlendModeDto("lbrn")).toBe("linear_burn");
     expect(toBackendBlendModeDto("unknown_future_mode")).toBe("normal");
 
     // 1. ネイティブモード（multiply）はフォールバックなしでそのままバックエンドへ送信
@@ -412,29 +411,29 @@ describe("Issue #92: PhotoInspector レベル補正・8色 HSL ミキサー統�
     expect(nativeRes?.usedFallback).toBe(false);
     expect(updateCalls[0]).toEqual({ layerId: targetLayer.id, blendMode: "multiply" });
 
-    // 2. 拡張モード（soft_light）はフォールバック（overlay）で同期しつつ UI 上は soft_light を保持
+    // 2. 拡張モード（soft_light）もフォールバックなしでネイティブ送信しつつ UI 上も soft_light を保持
     const extendedRes = await executeLayerBlendModeChange(studio, targetLayer, "soft_light", {
       onBlendModeChange: (layerId, mode, fallback) => {
         callbackCalls.push({ layerId, mode, fallback });
       },
     });
     expect(extendedRes?.mode).toBe("soft_light");
-    expect(extendedRes?.backendBlendMode).toBe("overlay");
-    expect(extendedRes?.usedFallback).toBe(true);
-    expect(updateCalls[1]).toEqual({ layerId: targetLayer.id, blendMode: "overlay" });
+    expect(extendedRes?.backendBlendMode).toBe("soft_light");
+    expect(extendedRes?.usedFallback).toBe(false);
+    expect(updateCalls[1]).toEqual({ layerId: targetLayer.id, blendMode: "soft_light" });
     expect(callbackCalls[1]).toEqual({
       layerId: targetLayer.id,
       mode: "soft_light",
-      fallback: "overlay",
+      fallback: "soft_light",
     });
 
-    // バックエンド反映前（normal）・反映後（overlay）ともに soft_light が保持され、外部 Undo（screen）時は自動で追従する
+    // バックエンド反映前（normal）・反映後（soft_light）ともに soft_light が保持され、外部 Undo（screen）時は自動で追従する
     const overrides = extendedRes ? { [targetLayer.id]: extendedRes.override } : {};
     expect(
       resolveLayerEffectiveBlendMode({ id: targetLayer.id, blendMode: "normal" }, overrides),
     ).toBe("soft_light");
     expect(
-      resolveLayerEffectiveBlendMode({ id: targetLayer.id, blendMode: "overlay" }, overrides),
+      resolveLayerEffectiveBlendMode({ id: targetLayer.id, blendMode: "soft_light" }, overrides),
     ).toBe("soft_light");
     expect(
       resolveLayerEffectiveBlendMode({ id: targetLayer.id, blendMode: "screen" }, overrides),
@@ -452,8 +451,8 @@ describe("Issue #92: PhotoInspector レベル補正・8色 HSL ミキサー統�
       "luminosity",
     );
     expect(resilientRes?.mode).toBe("luminosity");
-    expect(resilientRes?.backendBlendMode).toBe("normal");
-    expect(resilientRes?.usedFallback).toBe(true);
+    expect(resilientRes?.backendBlendMode).toBe("luminosity");
+    expect(resilientRes?.usedFallback).toBe(false);
 
     // 4. ロック中レイヤーでは変更を無視し updateLayer を呼ばない
     const lockedUpdateSpy = vi.fn(async () => {});

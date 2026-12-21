@@ -44,6 +44,8 @@ impl ColorGradePreset {
                 tint: 0.02,
                 sharpness: 0.18,
                 vignette: 0.0,
+                levels: None,
+                hsl: None,
             },
             Self::CinematicWarm => RenderAdjustment {
                 exposure: 0.15,
@@ -55,6 +57,8 @@ impl ColorGradePreset {
                 tint: -0.03,
                 sharpness: 0.12,
                 vignette: -0.18,
+                levels: None,
+                hsl: None,
             },
             Self::FilmSoft => RenderAdjustment {
                 exposure: 0.15,
@@ -66,6 +70,8 @@ impl ColorGradePreset {
                 tint: 0.06,
                 sharpness: 0.0,
                 vignette: -0.12,
+                levels: None,
+                hsl: None,
             },
             Self::Monochrome => RenderAdjustment {
                 exposure: 0.10,
@@ -77,6 +83,8 @@ impl ColorGradePreset {
                 tint: 0.0,
                 sharpness: 0.20,
                 vignette: -0.15,
+                levels: None,
+                hsl: None,
             },
         }
     }
@@ -94,6 +102,8 @@ impl ColorGradePreset {
             tint: (base.tint + offset.tint).clamp(-1.0, 1.0),
             sharpness: (base.sharpness + offset.sharpness).clamp(0.0, 1.0),
             vignette: (base.vignette + offset.vignette).clamp(-1.0, 1.0),
+            levels: offset.levels.or(base.levels),
+            hsl: offset.hsl.or(base.hsl),
         }
     }
 }
