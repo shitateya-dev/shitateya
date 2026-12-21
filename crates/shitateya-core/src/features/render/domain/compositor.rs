@@ -1,0 +1,500 @@
+//! Pure linear `f32` non-destructive canvas compositing, color grading, blending, and cropping.
+
+use crate::features::render::domain::color_space::{
+    linear_luminance, linear_to_srgb, parse_hex_rgba, LinearRgba,
+};
+use crate::features::render::domain::{
+    DecodedLayerImage, RenderAdjustment, RenderBlendMode, RenderCropBounds, RenderError,
+    RenderRequest,
+};
+
+/// Linear-light `f32` RGBA pixel buffer owned purely by the render domain.
+#[derive(Debug, Clone)]
+pub struct LinearCanvas {
+    width: u32,
+    height: u32,
+    pixels: Vec<LinearRgba>,
+}
+
+impl LinearCanvas {
+    pub fn solid(width: u32, height: u32, color: LinearRgba) -> Result<Self, RenderError> {
+        let len = checked_pixel_count(width, height)?;
+        Ok(Self {
+            width,
+            height,
+            pixels: vec![color; len],
+        })
+    }
+
+    pub fn from_decoded(decoded: &DecodedLayerImage) -> Result<Self, RenderError> {
+        let pixel_count = checked_pixel_count(decoded.width, decoded.height)?;
+        let expected_bytes = pixel_count.checked_mul(4).ok_or_else(|| {
+            RenderError::InvalidRequest("Layer byte size exceeds memory bounds".to_string())
+        })?;
+        if decoded.rgba8.len() != expected_bytes {
+            return Err(RenderError::InvalidRequest(format!(
+                "Decoded layer buffer length {} does not match {}x{} RGBA8 ({})",
+                decoded.rgba8.len(),
+                decoded.width,
+                decoded.height,
+                expected_bytes
+            )));
+        }
+
+        let mut pixels = Vec::with_capacity(pixel_count);
+        for &[r, g, b, a] in decoded.rgba8.as_chunks::<4>().0 {
+            pixels.push(LinearRgba::from_srgb_u8(r, g, b, a));
+        }
+
+        Ok(Self {
+            width: decoded.width,
+            height: decoded.height,
+            pixels,
+        })
+    }
+
+    /// Generates a deterministic neutral-toned color card when a layer has no external
+    /// image file so empty/placeholder layers still composite into valid real images.
+    pub fn color_card(
+        width: u32,
+        height: u32,
+        layer_id: &str,
+        layer_index: usize,
+    ) -> Result<Self, RenderError> {
+        let len = checked_pixel_count(width, height)?;
+        let hash = layer_id
+            .bytes()
+            .fold((layer_index as u32).wrapping_mul(31), |acc, b| {
+                acc.wrapping_mul(131).wrapping_add(u32::from(b))
+            });
+        let base_r = 46_u8.saturating_add((hash % 64) as u8);
+        let base_g = 52_u8.saturating_add(((hash >> 6) % 64) as u8);
+        let base_b = 60_u8.saturating_add(((hash >> 12) % 64) as u8);
+        let accent = LinearRgba::from_srgb_u8(
+            base_r.saturating_add(28),
+            base_g.saturating_add(24),
+            base_b.saturating_add(20),
+            210,
+        );
+        let fill = LinearRgba::from_srgb_u8(base_r, base_g, base_b, 200);
+
+        let mut pixels = vec![LinearRgba::TRANSPARENT; len];
+        let margin_x = (width / 10).max(1).min(width / 2);
+        let margin_y = (height / 10).max(1).min(height / 2);
+        let border = (width.min(height) / 80).max(1);
+
+        for y in margin_y..height.saturating_sub(margin_y) {
+            let row = (y as usize) * (width as usize);
+            let on_y_edge = y < margin_y + border || y + border >= height - margin_y;
+            for x in margin_x..width.saturating_sub(margin_x) {
+                let on_x_edge = x < margin_x + border || x + border >= width - margin_x;
+                pixels[row + x as usize] = if on_x_edge || on_y_edge { accent } else { fill };
+            }
+        }
+
+        Ok(Self {
+            width,
+            height,
+            pixels,
+        })
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    pub fn to_rgba8(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.pixels.len() * 4);
+        for pixel in &self.pixels {
+            out.extend_from_slice(&pixel.to_srgb_u8());
+        }
+        out
+    }
+
+    /// Fits this layer into `target_width x target_height` preserving aspect ratio
+    /// with bilinear sampling in linear light. Returns an exact copy on 1:1 size match.
+    pub fn fit_to_canvas(
+        &self,
+        target_width: u32,
+        target_height: u32,
+    ) -> Result<Self, RenderError> {
+        if self.width == target_width && self.height == target_height {
+            return Ok(self.clone());
+        }
+
+        let len = checked_pixel_count(target_width, target_height)?;
+        let mut pixels = vec![LinearRgba::TRANSPARENT; len];
+
+        let scale_x = target_width as f32 / self.width as f32;
+        let scale_y = target_height as f32 / self.height as f32;
+        let scale = scale_x.min(scale_y);
+        let dst_w = ((self.width as f32 * scale).round() as u32).clamp(1, target_width);
+        let dst_h = ((self.height as f32 * scale).round() as u32).clamp(1, target_height);
+        let offset_x = (target_width - dst_w) / 2;
+        let offset_y = (target_height - dst_h) / 2;
+
+        for y in 0..dst_h {
+            let src_y = ((y as f32 + 0.5) * (self.height as f32 / dst_h as f32)) - 0.5;
+            let dst_row = ((offset_y + y) as usize) * (target_width as usize);
+            for x in 0..dst_w {
+                let src_x = ((x as f32 + 0.5) * (self.width as f32 / dst_w as f32)) - 0.5;
+                pixels[dst_row + (offset_x + x) as usize] = self.sample_bilinear(src_x, src_y);
+            }
+        }
+
+        Ok(Self {
+            width: target_width,
+            height: target_height,
+            pixels,
+        })
+    }
+
+    /// Applies all 9 non-destructive color grading controls in linear `f32` space.
+    pub fn apply_adjustment(&mut self, adj: &RenderAdjustment) {
+        if adj.is_identity() {
+            return;
+        }
+
+        let exposure_gain = (adj.exposure as f32).exp2();
+        let temp = adj.temperature as f32;
+        let tint = adj.tint as f32;
+        let wb_r = (temp * 0.30 + tint * 0.10).exp2();
+        let wb_g = (-tint * 0.20).exp2();
+        let wb_b = (-temp * 0.30 + tint * 0.10).exp2();
+        let contrast_factor = (1.0 + adj.contrast as f32).max(0.05);
+        let highlights = adj.highlights as f32;
+        let shadows = adj.shadows as f32;
+        let sat_factor = (1.0 + adj.saturation as f32).max(0.0);
+
+        for px in &mut self.pixels {
+            if px.a <= 0.0 {
+                continue;
+            }
+
+            // 1. Exposure EV & white balance in linear light
+            let mut r = (px.r * exposure_gain * wb_r).max(0.0);
+            let mut g = (px.g * exposure_gain * wb_g).max(0.0);
+            let mut b = (px.b * exposure_gain * wb_b).max(0.0);
+
+            // 2. Highlights & shadows tone shaping
+            if highlights.abs() > 1e-6 || shadows.abs() > 1e-6 {
+                let lum = linear_luminance(LinearRgba::new(r, g, b, px.a));
+                let perceptual = linear_to_srgb(lum.clamp(0.0, 1.0));
+                let shadow_weight = (1.0 - perceptual).powi(2);
+                let highlight_weight = perceptual.powi(2);
+                let tone_ev = shadows * 1.25 * shadow_weight + highlights * 1.25 * highlight_weight;
+                let tone_gain = tone_ev.exp2();
+                let shadow_toe = shadows.max(0.0) * 0.025 * shadow_weight;
+
+                r = (r * tone_gain + shadow_toe).max(0.0);
+                g = (g * tone_gain + shadow_toe).max(0.0);
+                b = (b * tone_gain + shadow_toe).max(0.0);
+            }
+
+            // 3. Contrast pivoted around linear 18% mid-gray
+            if (contrast_factor - 1.0).abs() > 1e-6 {
+                const PIVOT: f32 = 0.18;
+                r = ((r - PIVOT) * contrast_factor + PIVOT).max(0.0);
+                g = ((g - PIVOT) * contrast_factor + PIVOT).max(0.0);
+                b = ((b - PIVOT) * contrast_factor + PIVOT).max(0.0);
+            }
+
+            // 4. Saturation around Rec.709 linear luminance
+            if (sat_factor - 1.0).abs() > 1e-6 {
+                let lum = linear_luminance(LinearRgba::new(r, g, b, px.a));
+                r = (lum + (r - lum) * sat_factor).max(0.0);
+                g = (lum + (g - lum) * sat_factor).max(0.0);
+                b = (lum + (b - lum) * sat_factor).max(0.0);
+            }
+
+            px.r = r;
+            px.g = g;
+            px.b = b;
+        }
+
+        if adj.sharpness > 1e-6 {
+            self.apply_unsharp_mask((adj.sharpness as f32) * 1.5);
+        }
+
+        if adj.vignette.abs() > 1e-6 {
+            self.apply_vignette(adj.vignette as f32);
+        }
+    }
+
+    /// Composites `top` over `self` using W3C straight-alpha compositing and the given blend mode.
+    pub fn blend_over(&mut self, top: &Self, opacity: f32, mode: RenderBlendMode) {
+        debug_assert_eq!(self.width, top.width);
+        debug_assert_eq!(self.height, top.height);
+        let layer_opacity = opacity.clamp(0.0, 1.0);
+        if layer_opacity <= 0.0 {
+            return;
+        }
+
+        for (dst, src) in self.pixels.iter_mut().zip(top.pixels.iter()) {
+            let sa = (src.a * layer_opacity).clamp(0.0, 1.0);
+            if sa <= 0.0 {
+                continue;
+            }
+            let da = dst.a.clamp(0.0, 1.0);
+            let out_a = sa + da * (1.0 - sa);
+            if out_a <= 1e-6 {
+                *dst = LinearRgba::TRANSPARENT;
+                continue;
+            }
+
+            let out_r = composite_channel(dst.r, src.r, da, sa, out_a, mode);
+            let out_g = composite_channel(dst.g, src.g, da, sa, out_a, mode);
+            let out_b = composite_channel(dst.b, src.b, da, sa, out_a, mode);
+            *dst = LinearRgba::new(out_r, out_g, out_b, out_a);
+        }
+    }
+
+    /// Crops the canvas to `bounds` non-destructively.
+    pub fn crop(&self, bounds: &RenderCropBounds) -> Result<Self, RenderError> {
+        if bounds.width == 0 || bounds.height == 0 {
+            return Err(RenderError::InvalidRequest(
+                "Crop width and height must be positive".to_string(),
+            ));
+        }
+        if bounds.x.saturating_add(bounds.width) > self.width
+            || bounds.y.saturating_add(bounds.height) > self.height
+        {
+            return Err(RenderError::InvalidRequest(format!(
+                "Crop bounds ({}, {}, {}x{}) exceed canvas {}x{}",
+                bounds.x, bounds.y, bounds.width, bounds.height, self.width, self.height
+            )));
+        }
+
+        let len = checked_pixel_count(bounds.width, bounds.height)?;
+        let mut pixels = Vec::with_capacity(len);
+        let src_w = self.width as usize;
+        let x0 = bounds.x as usize;
+        let w = bounds.width as usize;
+
+        for y in bounds.y..(bounds.y + bounds.height) {
+            let row_start = (y as usize) * src_w + x0;
+            pixels.extend_from_slice(&self.pixels[row_start..row_start + w]);
+        }
+
+        Ok(Self {
+            width: bounds.width,
+            height: bounds.height,
+            pixels,
+        })
+    }
+
+    fn sample_bilinear(&self, x: f32, y: f32) -> LinearRgba {
+        let max_x = (self.width - 1) as f32;
+        let max_y = (self.height - 1) as f32;
+        let cx = x.clamp(0.0, max_x);
+        let cy = y.clamp(0.0, max_y);
+
+        let x0 = cx.floor() as u32;
+        let y0 = cy.floor() as u32;
+        let x1 = (x0 + 1).min(self.width - 1);
+        let y1 = (y0 + 1).min(self.height - 1);
+        let tx = cx - x0 as f32;
+        let ty = cy - y0 as f32;
+
+        let p00 = self.pixel_at(x0, y0);
+        let p10 = self.pixel_at(x1, y0);
+        let p01 = self.pixel_at(x0, y1);
+        let p11 = self.pixel_at(x1, y1);
+
+        let top = lerp_rgba(p00, p10, tx);
+        let bottom = lerp_rgba(p01, p11, tx);
+        lerp_rgba(top, bottom, ty)
+    }
+
+    #[inline]
+    fn pixel_at(&self, x: u32, y: u32) -> LinearRgba {
+        self.pixels[(y as usize) * (self.width as usize) + (x as usize)]
+    }
+
+    fn apply_unsharp_mask(&mut self, amount: f32) {
+        if self.width < 3 || self.height < 3 {
+            return;
+        }
+        let source = self.pixels.clone();
+        let w = self.width as usize;
+        let h = self.height as usize;
+
+        for y in 0..h {
+            let ym = y.saturating_sub(1);
+            let yp = (y + 1).min(h - 1);
+            for x in 0..w {
+                let xm = x.saturating_sub(1);
+                let xp = (x + 1).min(w - 1);
+
+                let c00 = source[ym * w + xm];
+                let c10 = source[ym * w + x];
+                let c20 = source[ym * w + xp];
+                let c01 = source[y * w + xm];
+                let c11 = source[y * w + x];
+                let c21 = source[y * w + xp];
+                let c02 = source[yp * w + xm];
+                let c12 = source[yp * w + x];
+                let c22 = source[yp * w + xp];
+
+                let blur_r = (c00.r
+                    + 2.0 * c10.r
+                    + c20.r
+                    + 2.0 * c01.r
+                    + 4.0 * c11.r
+                    + 2.0 * c21.r
+                    + c02.r
+                    + 2.0 * c12.r
+                    + c22.r)
+                    / 16.0;
+                let blur_g = (c00.g
+                    + 2.0 * c10.g
+                    + c20.g
+                    + 2.0 * c01.g
+                    + 4.0 * c11.g
+                    + 2.0 * c21.g
+                    + c02.g
+                    + 2.0 * c12.g
+                    + c22.g)
+                    / 16.0;
+                let blur_b = (c00.b
+                    + 2.0 * c10.b
+                    + c20.b
+                    + 2.0 * c01.b
+                    + 4.0 * c11.b
+                    + 2.0 * c21.b
+                    + c02.b
+                    + 2.0 * c12.b
+                    + c22.b)
+                    / 16.0;
+
+                let dst = &mut self.pixels[y * w + x];
+                dst.r = (c11.r + amount * (c11.r - blur_r)).max(0.0);
+                dst.g = (c11.g + amount * (c11.g - blur_g)).max(0.0);
+                dst.b = (c11.b + amount * (c11.b - blur_b)).max(0.0);
+            }
+        }
+    }
+
+    fn apply_vignette(&mut self, vignette: f32) {
+        let w = self.width as f32;
+        let h = self.height as f32;
+        for y in 0..self.height {
+            let ny = ((y as f32 + 0.5) / h) * 2.0 - 1.0;
+            let row = (y as usize) * (self.width as usize);
+            for x in 0..self.width {
+                let nx = ((x as f32 + 0.5) / w) * 2.0 - 1.0;
+                let radius_sq = (nx * nx + ny * ny) * 0.5;
+                let falloff = smoothstep(0.20, 1.0, radius_sq);
+                let gain = (vignette * 2.0 * falloff).exp2();
+                let px = &mut self.pixels[row + x as usize];
+                px.r = (px.r * gain).max(0.0);
+                px.g = (px.g * gain).max(0.0);
+                px.b = (px.b * gain).max(0.0);
+            }
+        }
+    }
+}
+
+/// Evaluates the full non-destructive scene graph in linear `f32` space:
+/// background -> visible layers (with per-layer grading & blend mode) -> master grade -> crop.
+pub fn composite_scene(
+    request: &RenderRequest,
+    decoded_layers: &[Option<DecodedLayerImage>],
+) -> Result<LinearCanvas, RenderError> {
+    if decoded_layers.len() != request.layers.len() {
+        return Err(RenderError::InvalidRequest(
+            "Decoded layer count does not match render request layer count".to_string(),
+        ));
+    }
+
+    let background = parse_hex_rgba(&request.background_hex);
+    let mut canvas = LinearCanvas::solid(request.width, request.height, background)?;
+
+    for (index, (spec, decoded)) in request.layers.iter().zip(decoded_layers.iter()).enumerate() {
+        if !spec.visible || spec.opacity <= 0.0 {
+            continue;
+        }
+
+        let mut layer_canvas = match decoded {
+            Some(img) => {
+                LinearCanvas::from_decoded(img)?.fit_to_canvas(request.width, request.height)?
+            }
+            None => LinearCanvas::color_card(request.width, request.height, &spec.id, index)?,
+        };
+
+        layer_canvas.apply_adjustment(&spec.adjustment);
+        let blend_mode = RenderBlendMode::from_key(&spec.blend_mode_key)?;
+        canvas.blend_over(&layer_canvas, spec.opacity as f32, blend_mode);
+    }
+
+    canvas.apply_adjustment(&request.master_adjustment);
+
+    if let Some(ref crop_bounds) = request.crop {
+        canvas = canvas.crop(crop_bounds)?;
+    }
+
+    Ok(canvas)
+}
+
+#[inline]
+fn blend_channel(mode: RenderBlendMode, dst: f32, src: f32) -> f32 {
+    let d = dst.clamp(0.0, 1.0);
+    let s = src.clamp(0.0, 1.0);
+    match mode {
+        RenderBlendMode::Normal => src,
+        RenderBlendMode::Multiply => d * s,
+        RenderBlendMode::Screen => 1.0 - (1.0 - d) * (1.0 - s),
+        RenderBlendMode::Overlay => {
+            if d < 0.5 {
+                2.0 * d * s
+            } else {
+                1.0 - 2.0 * (1.0 - d) * (1.0 - s)
+            }
+        }
+        RenderBlendMode::Darken => d.min(s),
+        RenderBlendMode::Lighten => d.max(s),
+    }
+}
+
+#[inline]
+fn composite_channel(
+    dst: f32,
+    src: f32,
+    da: f32,
+    sa: f32,
+    out_a: f32,
+    mode: RenderBlendMode,
+) -> f32 {
+    let blended = blend_channel(mode, dst, src);
+    let mixed_src = (1.0 - da) * src + da * blended;
+    ((sa * mixed_src + da * (1.0 - sa) * dst) / out_a).max(0.0)
+}
+
+#[inline]
+fn lerp_rgba(a: LinearRgba, b: LinearRgba, t: f32) -> LinearRgba {
+    let inv = 1.0 - t;
+    LinearRgba {
+        r: a.r * inv + b.r * t,
+        g: a.g * inv + b.g * t,
+        b: a.b * inv + b.b * t,
+        a: a.a * inv + b.a * t,
+    }
+}
+
+#[inline]
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn checked_pixel_count(width: u32, height: u32) -> Result<usize, RenderError> {
+    (width as usize)
+        .checked_mul(height as usize)
+        .ok_or_else(|| {
+            RenderError::InvalidRequest("Canvas dimensions overflow pixel buffer size".to_string())
+        })
+}
