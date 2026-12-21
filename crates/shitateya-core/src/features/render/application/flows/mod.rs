@@ -1,4 +1,6 @@
-use crate::features::render::application::ports::{ImageRendererPort, TextRasterizerPort};
+use crate::features::render::application::ports::{
+    CompositeFrameCachePort, ImageRendererPort, TextRasterizerPort,
+};
 use crate::features::render::domain::brush::BrushStrokeSpec;
 use crate::features::render::domain::effects::LayerEffectSpec;
 use crate::features::render::domain::{
@@ -13,6 +15,7 @@ use crate::features::render::domain::{
 pub struct RenderFlows<'a> {
     renderer: &'a dyn ImageRendererPort,
     text_rasterizer: &'a dyn TextRasterizerPort,
+    composite_cache: Option<&'a dyn CompositeFrameCachePort>,
 }
 
 impl<'a> RenderFlows<'a> {
@@ -23,7 +26,13 @@ impl<'a> RenderFlows<'a> {
         Self {
             renderer,
             text_rasterizer,
+            composite_cache: None,
         }
+    }
+
+    pub fn with_composite_cache(mut self, cache: &'a dyn CompositeFrameCachePort) -> Self {
+        self.composite_cache = Some(cache);
+        self
     }
 
     pub fn render_preview(&self, request: &RenderRequest) -> Result<RenderedPreview, RenderError> {
@@ -265,22 +274,25 @@ impl<'a> RenderFlows<'a> {
         max_edge: Option<u32>,
     ) -> Result<ProRenderedPreview, RenderError> {
         request.validate()?;
-        let canvas = self.evaluate_retouch_preview_bounded(request, max_edge)?;
+        let (canvas, is_exact_full_res) =
+            self.evaluate_retouch_preview_bounded(request, max_edge)?;
         let histogram = compute_rgb_histogram(&canvas);
+        let width = canvas.width();
+        let height = canvas.height();
         let rgba8 = canvas.to_rgba8();
-        let bytes = self.renderer.encode_image(
-            canvas.width(),
-            canvas.height(),
-            &rgba8,
-            ImageExportFormat::Png,
-        )?;
+        let bytes = self
+            .renderer
+            .encode_image(width, height, &rgba8, ImageExportFormat::Png)?;
+        if is_exact_full_res {
+            self.store_full_res_frame_if_enabled(request, width, height, rgba8);
+        }
 
         Ok(ProRenderedPreview {
             preview: RenderedPreview {
                 project_id: request.project_id.clone(),
                 revision: request.revision,
-                width: canvas.width(),
-                height: canvas.height(),
+                width,
+                height,
                 mime_type: "image/png".to_string(),
                 bytes,
             },
@@ -305,19 +317,20 @@ impl<'a> RenderFlows<'a> {
 
         let canvas = self.evaluate_retouch_scene_for_export(request)?;
         let histogram = compute_rgb_histogram(&canvas);
+        let width = canvas.width();
+        let height = canvas.height();
         let rgba8 = canvas.to_rgba8();
-        let bytes = self
-            .renderer
-            .encode_image(canvas.width(), canvas.height(), &rgba8, format)?;
+        let bytes = self.renderer.encode_image(width, height, &rgba8, format)?;
         self.renderer.write_exported_bytes(output_path, &bytes)?;
+        self.store_full_res_frame_if_enabled(request, width, height, rgba8);
 
         let byte_size = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
         Ok(ProImageExportResult {
             export: ImageExportResult {
                 output_path: output_path.to_string(),
                 format,
-                width: canvas.width(),
-                height: canvas.height(),
+                width,
+                height,
                 byte_size,
             },
             histogram,
@@ -386,7 +399,7 @@ impl<'a> RenderFlows<'a> {
         max_edge: Option<u32>,
     ) -> Result<RgbHistogram, RenderError> {
         request.validate()?;
-        let canvas = self.evaluate_retouch_preview_bounded(request, max_edge)?;
+        let (canvas, _) = self.evaluate_retouch_preview_bounded(request, max_edge)?;
         Ok(compute_rgb_histogram(&canvas))
     }
 
@@ -487,7 +500,8 @@ impl<'a> RenderFlows<'a> {
     }
 
     /// Evaluates a full retouch scene and samples the exact sRGB RGBA8 color at `(x, y)`
-    /// (for non-destructive eyedropper color picking).
+    /// (for non-destructive eyedropper color picking), reusing the bounded full-resolution
+    /// composite frame cache whenever the scene inputs and external source files are unchanged.
     pub fn sample_retouch_pixel(
         &self,
         request: &RetouchRenderRequest,
@@ -495,6 +509,21 @@ impl<'a> RenderFlows<'a> {
         y: u32,
     ) -> Result<[u8; 4], RenderError> {
         request.validate()?;
+        if let Some(cache) = self.composite_cache {
+            let font_fp = self.font_fingerprint_for_request(request);
+            if let Some(cached) = cache.sample_cached_pixel(request, font_fp, x, y) {
+                return cached;
+            }
+            let canvas = self.evaluate_retouch_scene(request)?;
+            let width = canvas.width();
+            let height = canvas.height();
+            let rgba8 = canvas.to_rgba8();
+            let sampled = sample_rgba8_pixel(&rgba8, width, height, x, y);
+            let post_font_fp = self.font_fingerprint_for_request(request);
+            cache.store_full_res_frame(request, post_font_fp, width, height, rgba8);
+            return sampled;
+        }
+
         let canvas = self.evaluate_retouch_scene(request)?;
         canvas.sample_srgb_pixel(x, y).ok_or_else(|| {
             RenderError::InvalidRequest(format!(
@@ -503,6 +532,35 @@ impl<'a> RenderFlows<'a> {
                 canvas.height()
             ))
         })
+    }
+
+    fn font_fingerprint_for_request(&self, request: &RetouchRenderRequest) -> u64 {
+        let has_visible_text = request.layers.iter().any(|layer| {
+            layer.base.visible
+                && layer.base.opacity > 0.0
+                && matches!(
+                    layer.vector.as_ref().map(|v| &v.content),
+                    Some(VectorContentSpec::Text(_))
+                )
+        });
+        if has_visible_text {
+            self.text_rasterizer.font_environment_fingerprint()
+        } else {
+            0
+        }
+    }
+
+    fn store_full_res_frame_if_enabled(
+        &self,
+        request: &RetouchRenderRequest,
+        width: u32,
+        height: u32,
+        rgba8: Vec<u8>,
+    ) {
+        if let Some(cache) = self.composite_cache {
+            let font_fp = self.font_fingerprint_for_request(request);
+            cache.store_full_res_frame(request, font_fp, width, height, rgba8);
+        }
     }
 
     fn evaluate_scene(
@@ -595,9 +653,9 @@ impl<'a> RenderFlows<'a> {
         &self,
         request: &RetouchRenderRequest,
         max_edge: Option<u32>,
-    ) -> Result<LinearCanvas, RenderError> {
+    ) -> Result<(LinearCanvas, bool), RenderError> {
         if max_edge.is_none() {
-            return self.evaluate_retouch_scene(request);
+            return Ok((self.evaluate_retouch_scene(request)?, true));
         }
         let scaled = scale_retouch_request_to_max_edge(request, max_edge);
         let (mut effective, scale_x, scale_y, is_scaled) = match scaled {
@@ -606,6 +664,7 @@ impl<'a> RenderFlows<'a> {
         };
         let layer_cap = max_edge.map(|limit| limit.max(effective.width.max(effective.height)));
         let scale_avg = (scale_x + scale_y) * 0.5;
+        let mut any_raster_downscaled = false;
 
         let mut rasters = Vec::with_capacity(effective.layers.len());
         for layer in &mut effective.layers {
@@ -620,6 +679,11 @@ impl<'a> RenderFlows<'a> {
             match loaded {
                 Some(loaded_layer) => {
                     let img = loaded_layer.image;
+                    if img.width != loaded_layer.original_width
+                        || img.height != loaded_layer.original_height
+                    {
+                        any_raster_downscaled = true;
+                    }
                     let load_ratio_x =
                         f64::from(img.width) / f64::from(loaded_layer.original_width.max(1));
                     let load_ratio_y =
@@ -651,7 +715,8 @@ impl<'a> RenderFlows<'a> {
         }
 
         let texts = self.lay_out_text_layers(&effective, false)?;
-        composite_retouch_layers(&effective, &layer_sources(&rasters, &texts)?)
+        let canvas = composite_retouch_layers(&effective, &layer_sources(&rasters, &texts)?)?;
+        Ok((canvas, !is_scaled && !any_raster_downscaled))
     }
 
     /// Decodes the raster source of each layer (skipping hidden layers unless `include_hidden`).
@@ -860,6 +925,22 @@ fn layer_sources<'s>(
             (None, raster) => RetouchLayerSource::from(raster.as_ref()),
         })
         .collect())
+}
+
+fn sample_rgba8_pixel(
+    rgba8: &[u8],
+    width: u32,
+    height: u32,
+    x: u32,
+    y: u32,
+) -> Result<[u8; 4], RenderError> {
+    if x >= width || y >= height {
+        return Err(RenderError::InvalidRequest(format!(
+            "Sample coordinate ({x}, {y}) is outside rendered canvas {width}x{height}"
+        )));
+    }
+    let idx = ((y as usize) * (width as usize) + (x as usize)) * 4;
+    Ok([rgba8[idx], rgba8[idx + 1], rgba8[idx + 2], rgba8[idx + 3]])
 }
 
 fn mime_type_for(format: ImageExportFormat) -> &'static str {

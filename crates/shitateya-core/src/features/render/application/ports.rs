@@ -1,6 +1,6 @@
 use crate::features::render::domain::{
-    DecodedLayerImage, ImageExportFormat, RenderError, TextCoverageMask, TextRenderSpec,
-    VectorPlacement,
+    DecodedLayerImage, ImageExportFormat, RenderError, RetouchRenderRequest, TextCoverageMask,
+    TextRenderSpec, VectorPlacement,
 };
 
 /// Raster layer image loaded for preview rendering paired with its original on-disk dimensions.
@@ -79,4 +79,39 @@ pub trait TextRasterizerPort: Send + Sync {
         spec: &TextRenderSpec,
         placement: &VectorPlacement,
     ) -> Result<TextCoverageMask, RenderError>;
+
+    /// Lightweight fingerprint of the active font environment so composite frame caches
+    /// invalidate immediately when font directories or catalogs change.
+    fn font_environment_fingerprint(&self) -> u64 {
+        0
+    }
+}
+
+/// Bounded full-resolution composited RGBA8 frame cache shared across eyedropper sampling,
+/// full-resolution preview rendering, and export.
+pub trait CompositeFrameCachePort: Send + Sync {
+    /// Looks up a cached full-resolution frame matching `request` and `font_fingerprint`
+    /// (verifying that external raster source files have not changed on disk) and samples
+    /// the exact sRGB RGBA8 pixel at `(x, y)`.
+    ///
+    /// Returns `None` on cache miss, `Some(Ok(rgba))` on hit inside bounds, or
+    /// `Some(Err(..))` on hit when `(x, y)` is outside the cached canvas dimensions.
+    fn sample_cached_pixel(
+        &self,
+        request: &RetouchRenderRequest,
+        font_fingerprint: u64,
+        x: u32,
+        y: u32,
+    ) -> Option<Result<[u8; 4], RenderError>>;
+
+    /// Stores a full-resolution composited sRGB RGBA8 buffer keyed by `request`,
+    /// `font_fingerprint`, and the current metadata stamps of visible raster source files.
+    fn store_full_res_frame(
+        &self,
+        request: &RetouchRenderRequest,
+        font_fingerprint: u64,
+        width: u32,
+        height: u32,
+        rgba8: Vec<u8>,
+    );
 }
