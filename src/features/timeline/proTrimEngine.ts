@@ -53,7 +53,7 @@ export const TRIM_EDIT_MODE_OPTIONS: readonly TrimEditModeMeta[] = [
   },
   {
     id: "ripple",
-    shortLabel: "リップル",
+    shortLabel: "リップルトリム",
     fullLabel: "リップルトリム",
     shortcut: "T",
     descriptionJa: "クリップの尺変更に合わせて後続の全クリップを自動で詰める・押し出します",

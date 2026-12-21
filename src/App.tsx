@@ -1952,7 +1952,7 @@ export function App({
 
             {/* Lower Multi-Track Timeline */}
             <div className="flex min-h-[210px] flex-[46] flex-col overflow-hidden">
-              <MultiTrackTimeline studio={studio} />
+              <MultiTrackTimeline studio={studio} modalOpen={projectSettingsOpen} />
             </div>
           </div>
         ) : activeStudioMode === "audio" ? (
