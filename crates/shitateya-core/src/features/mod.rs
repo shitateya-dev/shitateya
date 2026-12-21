@@ -3,6 +3,7 @@
 //! wired exclusively from `crate::app`.
 
 pub mod agent_bridge;
+pub mod presets;
 pub mod project;
 pub mod render;
 pub mod timeline;
