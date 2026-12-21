@@ -1,8 +1,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use super::error_hints::suggest_candidates;
-use super::{AgentBridgeError, McpToolDescriptor};
+use super::error_hints::{
+    format_missing_id_hint, format_unknown_parameter_hint, suggest_candidates,
+};
+use super::{validate_tool_unknown_keys, AgentBridgeError, McpToolDescriptor};
 
 /// Upper bound on steps allowed in a single `batch_edit` MCP call.
 pub const MAX_BATCH_STEPS: usize = 64;
@@ -293,6 +295,128 @@ pub struct ValidatedBatchPlan {
     pub steps: Vec<ValidatedBatchStep>,
 }
 
+/// Strictly validates the top-level `batch_edit` JSON envelope (unknown keys,
+/// `response_mode` type/enum, and unknown keys on each step object) before
+/// deserializing or executing any batch step.
+pub fn validate_batch_edit_envelope(
+    arguments: &Value,
+) -> Result<BatchResponseMode, AgentBridgeError> {
+    let obj = arguments.as_object().ok_or_else(|| {
+        AgentBridgeError::InvalidRequest("Tool arguments must be a JSON object".to_string())
+    })?;
+
+    const ALLOWED_TOP_KEYS: &[&str] = &[
+        "dry_run",
+        "project_path",
+        "response_mode",
+        "steps",
+        "stop_on_error",
+    ];
+    let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    for key in keys {
+        if !ALLOWED_TOP_KEYS.contains(&key) {
+            return Err(AgentBridgeError::InvalidRequest(
+                format_unknown_parameter_hint("tool 'batch_edit'", key, ALLOWED_TOP_KEYS),
+            ));
+        }
+    }
+
+    let response_mode = match obj.get("response_mode") {
+        None | Some(Value::Null) => BatchResponseMode::Full,
+        Some(Value::String(raw)) => BatchResponseMode::parse_key(raw).ok_or_else(|| {
+            AgentBridgeError::InvalidRequest(format_missing_id_hint(
+                "response_mode",
+                raw,
+                &["full", "compact"],
+                2,
+            ))
+        })?,
+        Some(other) => {
+            return Err(AgentBridgeError::InvalidRequest(format!(
+                "parameter 'response_mode' must be a string ('full' or 'compact'), got {} {other}",
+                json_type_label(other)
+            )));
+        }
+    };
+
+    if let Some(project_path_val) = obj.get("project_path") {
+        if !project_path_val.is_null() && !project_path_val.is_string() {
+            return Err(AgentBridgeError::InvalidRequest(format!(
+                "parameter 'project_path' must be a string, got {} {project_path_val}",
+                json_type_label(project_path_val)
+            )));
+        }
+    }
+    for flag in ["dry_run", "stop_on_error"] {
+        if let Some(val) = obj.get(flag) {
+            if !val.is_null() && !val.is_boolean() {
+                return Err(AgentBridgeError::InvalidRequest(format!(
+                    "parameter '{flag}' must be a boolean (true or false), got {} {val}",
+                    json_type_label(val)
+                )));
+            }
+        }
+    }
+
+    if let Some(steps_val) = obj.get("steps") {
+        let Some(arr) = steps_val.as_array() else {
+            return Err(AgentBridgeError::InvalidRequest(format!(
+                "parameter 'steps' must be an array, got {} {steps_val}",
+                json_type_label(steps_val)
+            )));
+        };
+        const ALLOWED_STEP_KEYS: &[&str] = &["arguments", "label", "tool"];
+        for (idx, step) in arr.iter().enumerate() {
+            let Some(step_obj) = step.as_object() else {
+                return Err(AgentBridgeError::InvalidRequest(format!(
+                    "parameter 'steps[{idx}]' must be a JSON object, got {} {step}",
+                    json_type_label(step)
+                )));
+            };
+            let mut step_keys: Vec<&str> = step_obj.keys().map(String::as_str).collect();
+            step_keys.sort_unstable();
+            for key in step_keys {
+                if !ALLOWED_STEP_KEYS.contains(&key) {
+                    return Err(AgentBridgeError::InvalidRequest(
+                        format_unknown_parameter_hint(
+                            &format!("batch_edit step {idx}"),
+                            key,
+                            ALLOWED_STEP_KEYS,
+                        ),
+                    ));
+                }
+            }
+            if let Some(label_val) = step_obj.get("label") {
+                if !label_val.is_null() && !label_val.is_string() {
+                    return Err(AgentBridgeError::InvalidRequest(format!(
+                        "parameter 'steps[{idx}].label' must be a string, got {} {label_val}",
+                        json_type_label(label_val)
+                    )));
+                }
+            }
+            if let Some(tool_val) = step_obj.get("tool") {
+                if !tool_val.is_string() {
+                    return Err(AgentBridgeError::InvalidRequest(format!(
+                        "parameter 'steps[{idx}].tool' must be a string, got {} {tool_val}",
+                        json_type_label(tool_val)
+                    )));
+                }
+            }
+            if let Some(args_val) = step_obj.get("arguments") {
+                if !args_val.is_null() && !args_val.is_object() {
+                    return Err(AgentBridgeError::InvalidRequest(format!(
+                        "parameter 'steps[{idx}].arguments' must be a JSON object, got {} {args_val}",
+                        json_type_label(args_val)
+                    )));
+                }
+            }
+        }
+    }
+
+    Ok(response_mode)
+}
+
 /// Pure domain validator for `BatchOperationPlan`.
 ///
 /// Validates step count bounds, rejects empty or recursive plans, verifies every
@@ -413,6 +537,12 @@ fn validate_single_step(
         .and_then(Value::as_object);
     let mut step_issues = Vec::new();
 
+    if let Err(AgentBridgeError::InvalidRequest(msg)) =
+        validate_tool_unknown_keys(descriptor, &resolved_args)
+    {
+        step_issues.push(format!("Step {index} ({tool_name}): {msg}"));
+    }
+
     for field in &required_fields {
         let Some(value) = resolved_args.get(field) else {
             step_issues.push(format!(
@@ -478,6 +608,17 @@ fn extract_required_fields(schema: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn json_type_label(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
 fn validate_value_against_property(
     field: &str,
     value: &Value,
@@ -486,17 +627,36 @@ fn validate_value_against_property(
     if let Some(expected_type) = prop_schema.get("type").and_then(Value::as_str) {
         let valid_type = match expected_type {
             "string" => value.as_str().is_some_and(|s| !s.trim().is_empty()),
-            "integer" => value.as_i64().is_some() || value.as_u64().is_some(),
-            "number" => value.is_number(),
+            "integer" => value.as_u64().is_some(),
+            "number" => value.as_f64().is_some_and(f64::is_finite),
             "boolean" => value.is_boolean(),
             "array" => value.is_array(),
-            "object" => value.is_object(),
+            "object" => value.is_object() || (field == "curve" && value.is_string()),
             _ => true,
         };
         if !valid_type {
             return Some(format!(
-                "argument '{field}' must be a valid non-empty {expected_type}"
+                "parameter '{field}' must be a valid {expected_type}, got {} {value}",
+                json_type_label(value)
             ));
+        }
+    }
+
+    if let Some(arr) = value.as_array() {
+        if prop_schema
+            .get("items")
+            .and_then(|items| items.get("type"))
+            .and_then(Value::as_str)
+            == Some("string")
+        {
+            for (idx, item) in arr.iter().enumerate() {
+                if !item.is_string() {
+                    return Some(format!(
+                        "parameter '{field}[{idx}]' must be a string, got {} {item}",
+                        json_type_label(item)
+                    ));
+                }
+            }
         }
     }
 
@@ -507,7 +667,7 @@ fn validate_value_against_property(
                 .map(|c| c.as_str().map_or_else(|| c.to_string(), str::to_string))
                 .collect();
             return Some(format!(
-                "argument '{field}' has invalid value {value}; expected one of [{}]",
+                "parameter '{field}' has invalid value {value}; expected one of [{}]",
                 choices.join(", ")
             ));
         }
