@@ -25,9 +25,57 @@ import {
   type SelectionRegion,
   type SelectionShape,
 } from "./selectionGeometry";
+import {
+  addAnchorToPath,
+  createFreehandLassoSelection,
+  createPolygonalLassoSelection,
+  createVectorAnchor,
+  createVectorPenPath,
+  flattenVectorPenPath,
+  type LassoSelectionMode,
+  type LassoSelectionPath,
+  moveAnchorInPath,
+  type PathFillRule,
+  type Point2D,
+  polygonToSvgD,
+  rasterizePathSelectionMask,
+  removeAnchorFromPath,
+  toggleVectorPathClosed,
+  updateAnchorHandlesInPath,
+  type VectorAnchorPoint,
+  type VectorPenPath,
+  vectorPenPathToSvgD,
+} from "./vectorPathMath";
 
 export type ExtendedPhotoToolId =
-  PhotoToolId | "brush" | "mask" | "marquee" | "shape" | "healing" | "clone";
+  | PhotoToolId
+  | "brush"
+  | "mask"
+  | "marquee"
+  | "pen"
+  | "lasso"
+  | "polygonal_lasso"
+  | "shape"
+  | "healing"
+  | "clone";
+
+export type VectorPathSelectionSource = "pen" | "lasso" | "polygonal_lasso";
+
+export interface DraftLassoState {
+  mode: LassoSelectionMode;
+  points: Point2D[];
+}
+
+export interface PathSelectionMaskState {
+  source: VectorPathSelectionSource;
+  width: number;
+  height: number;
+  featherPx: number;
+  fillRule: PathFillRule;
+  alphaMask: Uint8Array;
+  svgPathD: string;
+  bounds: { x: number; y: number; width: number; height: number };
+}
 
 export interface RetouchPoint {
   x: number;
@@ -110,6 +158,13 @@ export interface PhotoProState {
   marqueeShape: SelectionShape;
   marqueeFeatherPx: number;
   selection: SelectionRegion | null;
+  draftPenPath: VectorPenPath | null;
+  committedPenPath: VectorPenPath | null;
+  draftLasso: DraftLassoState | null;
+  committedLasso: LassoSelectionPath | null;
+  pathFeatherPx: number;
+  pathFillRule: PathFillRule;
+  pathSelectionMask: PathSelectionMaskState | null;
   sampledColor: SampledPixelColor | null;
   foregroundHex: string;
   backgroundHex: string;
@@ -144,6 +199,13 @@ function createInitialState(): PhotoProState {
     marqueeShape: "rect",
     marqueeFeatherPx: 0,
     selection: null,
+    draftPenPath: null,
+    committedPenPath: null,
+    draftLasso: null,
+    committedLasso: null,
+    pathFeatherPx: 0,
+    pathFillRule: "nonzero",
+    pathSelectionMask: null,
     sampledColor: null,
     foregroundHex: "#e6e8ec",
     backgroundHex: "#141518",
@@ -325,10 +387,121 @@ export function isExtendedOnlyTool(
     tool === "brush" ||
     tool === "mask" ||
     tool === "marquee" ||
+    tool === "pen" ||
+    tool === "lasso" ||
+    tool === "polygonal_lasso" ||
     tool === "shape" ||
     tool === "healing" ||
     tool === "clone"
   );
+}
+
+export function computePointsBoundingBox(
+  points: readonly Point2D[],
+  canvasWidth: number,
+  canvasHeight: number,
+): { x: number; y: number; width: number; height: number } | null {
+  if (points.length === 0) return null;
+  const safeW = Math.max(1, Math.floor(canvasWidth));
+  const safeH = Math.max(1, Math.floor(canvasHeight));
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const pt of points) {
+    if (pt.x < minX) minX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+  const x = Math.max(0, Math.min(safeW - 1, Math.floor(minX)));
+  const y = Math.max(0, Math.min(safeH - 1, Math.floor(minY)));
+  const right = Math.max(x + 1, Math.min(safeW, Math.ceil(maxX)));
+  const bottom = Math.max(y + 1, Math.min(safeH, Math.ceil(maxY)));
+  return {
+    x,
+    y,
+    width: Math.max(1, right - x),
+    height: Math.max(1, bottom - y),
+  };
+}
+
+function isPenPathClosable(path: VectorPenPath | null): boolean {
+  if (!path) return false;
+  if (path.anchors.length >= 3) return true;
+  if (path.anchors.length === 2) {
+    return path.anchors.some((anchor) => anchor.inHandle !== null || anchor.outHandle !== null);
+  }
+  return false;
+}
+
+function buildPathSelectionMaskFromState(
+  current: PhotoProState,
+  canvasWidth: number,
+  canvasHeight: number,
+  featherPx: number,
+  fillRule: PathFillRule,
+): PathSelectionMaskState | null {
+  const safeW = Math.max(1, Math.floor(canvasWidth));
+  const safeH = Math.max(1, Math.floor(canvasHeight));
+  const clampedFeather = clampFeatherPx(featherPx);
+
+  if (current.committedPenPath?.closed) {
+    const penPath: VectorPenPath = {
+      ...current.committedPenPath,
+      fillRule,
+    };
+    const sampledPoints = flattenVectorPenPath(penPath, 0.5);
+    const bounds = computePointsBoundingBox(sampledPoints, safeW, safeH);
+    if (!bounds || sampledPoints.length < 3) return null;
+    const alphaMask = rasterizePathSelectionMask(penPath, safeW, safeH, {
+      featherPx: clampedFeather,
+      fillRule,
+    });
+    return {
+      source: "pen",
+      width: safeW,
+      height: safeH,
+      featherPx: clampedFeather,
+      fillRule,
+      alphaMask,
+      svgPathD: vectorPenPathToSvgD(penPath),
+      bounds,
+    };
+  }
+
+  if (current.committedLasso?.closed) {
+    const lasso: LassoSelectionPath = {
+      ...current.committedLasso,
+      featherPx: clampedFeather,
+      fillRule,
+    };
+    const bounds = computePointsBoundingBox(lasso.points, safeW, safeH);
+    if (!bounds || lasso.points.length < 3) return null;
+    const alphaMask = rasterizePathSelectionMask(lasso, safeW, safeH, {
+      featherPx: clampedFeather,
+      fillRule,
+    });
+    return {
+      source: lasso.mode === "freehand" ? "lasso" : "polygonal_lasso",
+      width: safeW,
+      height: safeH,
+      featherPx: clampedFeather,
+      fillRule,
+      alphaMask,
+      svgPathD: polygonToSvgD(lasso.points, true),
+      bounds,
+    };
+  }
+
+  return null;
+}
+
+let penPathCounter = 0;
+
+function nextPenPathId(): string {
+  penPathCounter += 1;
+  return `pen_path_${penPathCounter}`;
 }
 
 export function resolveProjectLevels(
@@ -534,12 +707,397 @@ export const photoProActions = {
     }
   },
   setSelection(selection: SelectionRegion | null): void {
-    setState((prev) => ({ ...prev, selection }));
+    setState((prev) => ({ ...prev, selection, pathSelectionMask: null }));
     syncSelectionToBackend(selection);
   },
   clearSelection(): void {
-    setState((prev) => ({ ...prev, selection: null }));
+    setState((prev) => ({ ...prev, selection: null, pathSelectionMask: null }));
     syncSelectionToBackend(null);
+  },
+  addPenAnchor(
+    x: number,
+    y: number,
+    options?: { id?: string; inHandle?: Point2D | null; outHandle?: Point2D | null },
+  ): VectorAnchorPoint {
+    const anchor = createVectorAnchor(x, y, options);
+    setState((prev) => {
+      const basePath =
+        prev.draftPenPath ??
+        createVectorPenPath([], {
+          id: nextPenPathId(),
+          closed: false,
+          fillRule: prev.pathFillRule,
+        });
+      return {
+        ...prev,
+        draftPenPath: addAnchorToPath(basePath, anchor),
+        committedPenPath: null,
+        draftLasso: null,
+        committedLasso: null,
+      };
+    });
+    return anchor;
+  },
+  dragPenAnchorHandle(
+    anchorId: string,
+    outHandleX: number,
+    outHandleY: number,
+    options?: { symmetric?: boolean },
+  ): void {
+    const symmetric = options?.symmetric !== false;
+    const applyDrag = (path: VectorPenPath): VectorPenPath => {
+      const target = path.anchors.find((item) => item.id === anchorId);
+      if (!target) return path;
+      const outHandle: Point2D = { x: outHandleX, y: outHandleY };
+      const inHandle: Point2D | null = symmetric
+        ? {
+            x: target.x * 2 - outHandleX,
+            y: target.y * 2 - outHandleY,
+          }
+        : target.inHandle;
+      return updateAnchorHandlesInPath(path, anchorId, { inHandle, outHandle });
+    };
+    setState((prev) => {
+      if (prev.draftPenPath?.anchors.some((item) => item.id === anchorId)) {
+        return { ...prev, draftPenPath: applyDrag(prev.draftPenPath) };
+      }
+      if (prev.committedPenPath?.anchors.some((item) => item.id === anchorId)) {
+        return { ...prev, committedPenPath: applyDrag(prev.committedPenPath) };
+      }
+      return prev;
+    });
+  },
+  updatePenAnchorHandles(
+    anchorId: string,
+    handles: { inHandle?: Point2D | null; outHandle?: Point2D | null },
+  ): void {
+    setState((prev) => {
+      if (prev.draftPenPath?.anchors.some((item) => item.id === anchorId)) {
+        return {
+          ...prev,
+          draftPenPath: updateAnchorHandlesInPath(prev.draftPenPath, anchorId, handles),
+        };
+      }
+      if (prev.committedPenPath?.anchors.some((item) => item.id === anchorId)) {
+        return {
+          ...prev,
+          committedPenPath: updateAnchorHandlesInPath(prev.committedPenPath, anchorId, handles),
+        };
+      }
+      return prev;
+    });
+  },
+  movePenAnchor(anchorId: string, dx: number, dy: number): void {
+    setState((prev) => {
+      if (prev.draftPenPath?.anchors.some((item) => item.id === anchorId)) {
+        return {
+          ...prev,
+          draftPenPath: moveAnchorInPath(prev.draftPenPath, anchorId, dx, dy),
+        };
+      }
+      if (prev.committedPenPath?.anchors.some((item) => item.id === anchorId)) {
+        return {
+          ...prev,
+          committedPenPath: moveAnchorInPath(prev.committedPenPath, anchorId, dx, dy),
+        };
+      }
+      return prev;
+    });
+  },
+  removeLastPenAnchor(): void {
+    setState((prev) => {
+      if (!prev.draftPenPath || prev.draftPenPath.anchors.length === 0) return prev;
+      const last = prev.draftPenPath.anchors[prev.draftPenPath.anchors.length - 1];
+      const next = removeAnchorFromPath(prev.draftPenPath, last.id);
+      return {
+        ...prev,
+        draftPenPath: next.anchors.length > 0 ? next : null,
+      };
+    });
+  },
+  commitPenPath(): VectorPenPath | null {
+    let committed: VectorPenPath | null = null;
+    setState((prev) => {
+      if (!isPenPathClosable(prev.draftPenPath) || !prev.draftPenPath) {
+        return prev;
+      }
+      committed = toggleVectorPathClosed(prev.draftPenPath, true);
+      return {
+        ...prev,
+        draftPenPath: null,
+        committedPenPath: committed,
+        draftLasso: null,
+        committedLasso: null,
+      };
+    });
+    return committed;
+  },
+  startFreehandLasso(point: Point2D): void {
+    setState((prev) => ({
+      ...prev,
+      draftPenPath: null,
+      committedPenPath: null,
+      draftLasso: {
+        mode: "freehand",
+        points: [{ x: point.x, y: point.y }],
+      },
+      committedLasso: null,
+    }));
+  },
+  appendLassoPoint(point: Point2D): void {
+    setState((prev) => {
+      if (!prev.draftLasso) return prev;
+      const last = prev.draftLasso.points[prev.draftLasso.points.length - 1];
+      if (last && Math.hypot(point.x - last.x, point.y - last.y) < 0.5) {
+        return prev;
+      }
+      return {
+        ...prev,
+        draftLasso: {
+          ...prev.draftLasso,
+          points: [...prev.draftLasso.points, { x: point.x, y: point.y }],
+        },
+      };
+    });
+  },
+  commitFreehandLasso(options?: { simplifyEpsilonPx?: number }): LassoSelectionPath | null {
+    let committed: LassoSelectionPath | null = null;
+    setState((prev) => {
+      if (prev.draftLasso?.mode !== "freehand") return prev;
+      const lasso = createFreehandLassoSelection(prev.draftLasso.points, {
+        simplifyEpsilonPx: options?.simplifyEpsilonPx ?? 1.5,
+        featherPx: prev.pathFeatherPx,
+        fillRule: prev.pathFillRule,
+      });
+      if (!lasso.closed) {
+        return { ...prev, draftLasso: null };
+      }
+      committed = lasso;
+      return {
+        ...prev,
+        draftPenPath: null,
+        committedPenPath: null,
+        draftLasso: null,
+        committedLasso: lasso,
+      };
+    });
+    return committed;
+  },
+  addPolygonalLassoVertex(point: Point2D): void {
+    setState((prev) => {
+      if (prev.draftLasso && prev.draftLasso.mode === "polygonal") {
+        const last = prev.draftLasso.points[prev.draftLasso.points.length - 1];
+        if (last && Math.hypot(point.x - last.x, point.y - last.y) < 1) {
+          return prev;
+        }
+        return {
+          ...prev,
+          draftLasso: {
+            mode: "polygonal",
+            points: [...prev.draftLasso.points, { x: point.x, y: point.y }],
+          },
+        };
+      }
+      return {
+        ...prev,
+        draftPenPath: null,
+        committedPenPath: null,
+        committedLasso: null,
+        draftLasso: {
+          mode: "polygonal",
+          points: [{ x: point.x, y: point.y }],
+        },
+      };
+    });
+  },
+  removeLastLassoVertex(): void {
+    setState((prev) => {
+      if (!prev.draftLasso || prev.draftLasso.points.length === 0) return prev;
+      const nextPoints = prev.draftLasso.points.slice(0, -1);
+      return {
+        ...prev,
+        draftLasso:
+          nextPoints.length > 0 ? { mode: prev.draftLasso.mode, points: nextPoints } : null,
+      };
+    });
+  },
+  commitPolygonalLasso(): LassoSelectionPath | null {
+    let committed: LassoSelectionPath | null = null;
+    setState((prev) => {
+      if (prev.draftLasso?.mode !== "polygonal") return prev;
+      const lasso = createPolygonalLassoSelection(prev.draftLasso.points, {
+        closed: true,
+        featherPx: prev.pathFeatherPx,
+        fillRule: prev.pathFillRule,
+      });
+      if (!lasso.closed) {
+        return { ...prev, draftLasso: null };
+      }
+      committed = lasso;
+      return {
+        ...prev,
+        draftPenPath: null,
+        committedPenPath: null,
+        draftLasso: null,
+        committedLasso: lasso,
+      };
+    });
+    return committed;
+  },
+  setPathFeatherPx(featherPx: number): void {
+    const clamped = clampFeatherPx(featherPx);
+    let syncedSelection: SelectionRegion | null = null;
+    let shouldSyncSelection = false;
+    setState((prev) => {
+      const nextCommittedLasso = prev.committedLasso
+        ? { ...prev.committedLasso, featherPx: clamped }
+        : null;
+      const draftState: PhotoProState = {
+        ...prev,
+        pathFeatherPx: clamped,
+        committedLasso: nextCommittedLasso,
+      };
+      let nextMask = prev.pathSelectionMask;
+      let nextSelection = prev.selection;
+      if (prev.pathSelectionMask) {
+        const rebuilt = buildPathSelectionMaskFromState(
+          draftState,
+          prev.pathSelectionMask.width,
+          prev.pathSelectionMask.height,
+          clamped,
+          prev.pathFillRule,
+        );
+        if (rebuilt) {
+          nextMask = rebuilt;
+          nextSelection = prev.selection
+            ? { ...prev.selection, featherPx: clamped }
+            : {
+                shape: "rect",
+                x: rebuilt.bounds.x,
+                y: rebuilt.bounds.y,
+                width: Math.max(2, rebuilt.bounds.width),
+                height: Math.max(2, rebuilt.bounds.height),
+                featherPx: clamped,
+              };
+          syncedSelection = nextSelection;
+          shouldSyncSelection = true;
+        }
+      }
+      return {
+        ...draftState,
+        pathSelectionMask: nextMask,
+        selection: nextSelection,
+      };
+    });
+    if (shouldSyncSelection) {
+      syncSelectionToBackend(syncedSelection);
+    }
+  },
+  setPathFillRule(fillRule: PathFillRule): void {
+    setState((prev) => {
+      const nextDraftPen = prev.draftPenPath ? { ...prev.draftPenPath, fillRule } : null;
+      const nextCommittedPen = prev.committedPenPath
+        ? { ...prev.committedPenPath, fillRule }
+        : null;
+      const nextCommittedLasso = prev.committedLasso ? { ...prev.committedLasso, fillRule } : null;
+      const draftState: PhotoProState = {
+        ...prev,
+        pathFillRule: fillRule,
+        draftPenPath: nextDraftPen,
+        committedPenPath: nextCommittedPen,
+        committedLasso: nextCommittedLasso,
+      };
+      const nextMask = prev.pathSelectionMask
+        ? buildPathSelectionMaskFromState(
+            draftState,
+            prev.pathSelectionMask.width,
+            prev.pathSelectionMask.height,
+            prev.pathFeatherPx,
+            fillRule,
+          )
+        : null;
+      return {
+        ...draftState,
+        pathSelectionMask: nextMask,
+      };
+    });
+  },
+  convertCommittedPathToSelectionMask(
+    canvasWidth: number,
+    canvasHeight: number,
+    options?: { featherPx?: number; fillRule?: PathFillRule },
+  ): PathSelectionMaskState | null {
+    let createdMask: PathSelectionMaskState | null = null;
+    let nextSelection: SelectionRegion | null = null;
+    setState((prev) => {
+      const featherPx =
+        options?.featherPx !== undefined ? clampFeatherPx(options.featherPx) : prev.pathFeatherPx;
+      const fillRule = options?.fillRule ?? prev.pathFillRule;
+      const mask = buildPathSelectionMaskFromState(
+        prev,
+        canvasWidth,
+        canvasHeight,
+        featherPx,
+        fillRule,
+      );
+      if (!mask) return prev;
+      createdMask = mask;
+      nextSelection = {
+        shape: "rect",
+        x: mask.bounds.x,
+        y: mask.bounds.y,
+        width: Math.max(2, mask.bounds.width),
+        height: Math.max(2, mask.bounds.height),
+        featherPx: mask.featherPx,
+      };
+      return {
+        ...prev,
+        pathFeatherPx: featherPx,
+        pathFillRule: fillRule,
+        committedLasso: prev.committedLasso
+          ? { ...prev.committedLasso, featherPx, fillRule }
+          : null,
+        pathSelectionMask: mask,
+        selection: nextSelection,
+      };
+    });
+    if (nextSelection) {
+      syncSelectionToBackend(nextSelection);
+    }
+    return createdMask;
+  },
+  cancelDraftPath(): void {
+    setState((prev) => ({
+      ...prev,
+      draftPenPath: null,
+      draftLasso: null,
+    }));
+  },
+  clearVectorPaths(options?: { keepSelectionMask?: boolean }): void {
+    let clearedSelection = false;
+    setState((prev) => {
+      const clearMask = options?.keepSelectionMask !== true;
+      const hadPathMask = prev.pathSelectionMask !== null;
+      if (clearMask && hadPathMask) {
+        clearedSelection = true;
+      }
+      return {
+        ...prev,
+        draftPenPath: null,
+        committedPenPath: null,
+        draftLasso: null,
+        committedLasso: null,
+        ...(clearMask
+          ? {
+              pathSelectionMask: null,
+              selection: hadPathMask ? null : prev.selection,
+            }
+          : {}),
+      };
+    });
+    if (clearedSelection) {
+      syncSelectionToBackend(null);
+    }
   },
   setSampledColor(
     sampledColor: SampledPixelColor | null,
