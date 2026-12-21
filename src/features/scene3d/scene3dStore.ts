@@ -1,5 +1,17 @@
 import { useSyncExternalStore } from "react";
 import {
+  cloneScene3DEnvironment,
+  createDefaultScene3DEnvironment,
+  createDefaultText3DExtrusionStyle,
+  DEFAULT_TEXT3D_EXTRUSION_STYLE,
+  getScene3DBackdropPreset,
+  normalizeScene3DEnvironment,
+  normalizeText3DExtrusionStyle,
+  type Scene3DBackdropPresetId,
+  type Scene3DEnvironmentConfig,
+  type Text3DExtrusionStyle,
+} from "./scene3dEnvironment";
+import {
   type AmbientLight3D,
   type Camera3D,
   type CameraKeyframe3D,
@@ -78,6 +90,9 @@ export interface Scene3DObject {
   transform: Transform3D;
   material: Material3D;
   materialPreset?: MaterialPreset3DId;
+  extrudeDepth?: number;
+  sideShade?: number;
+  rimGlow?: number;
   keyframes: ObjectKeyframe3D[];
 }
 
@@ -90,6 +105,8 @@ export interface Scene3DState {
   lighting: LightingRig3D;
   lightingRigId: StudioLightingRigId;
   useCustomLighting: boolean;
+  environment: Scene3DEnvironmentConfig;
+  defaultTextExtrusion: Text3DExtrusionStyle;
   timelineDurationMs: number;
   currentTimeMs: number;
   isPlaying: boolean;
@@ -108,6 +125,7 @@ export interface EvaluatedScene3DFrame {
   camera: Camera3D;
   lighting: LightingRig3D;
   lightingRigId?: StudioLightingRigId;
+  environment: Scene3DEnvironmentConfig;
   renderObjects: Scene3DRenderObject[];
 }
 
@@ -115,6 +133,8 @@ export interface PersistedScene3DSnapshot {
   version: 2;
   lightingRigId: StudioLightingRigId;
   useCustomLighting: boolean;
+  environment?: Scene3DEnvironmentConfig;
+  defaultTextExtrusion?: Text3DExtrusionStyle;
   camera: Camera3D;
   cameraKeyframes: CameraKeyframe3D[];
   cameraMotion: CameraMotionConfig;
@@ -141,6 +161,9 @@ export interface PersistedScene3DSnapshot {
     transform: Transform3D;
     material: Material3D;
     materialPreset?: MaterialPreset3DId;
+    extrudeDepth?: number;
+    sideShade?: number;
+    rimGlow?: number;
     keyframes: ObjectKeyframe3D[];
   }>;
 }
@@ -235,6 +258,9 @@ function createInitialScene3DState(): Scene3DState {
       metallic: 0.42,
       roughness: 0.28,
     },
+    extrudeDepth: DEFAULT_TEXT3D_EXTRUSION_STYLE.extrudeDepth,
+    sideShade: DEFAULT_TEXT3D_EXTRUSION_STYLE.sideShade,
+    rimGlow: DEFAULT_TEXT3D_EXTRUSION_STYLE.rimGlow,
     keyframes: [],
   };
 
@@ -282,6 +308,8 @@ function createInitialScene3DState(): Scene3DState {
     },
     lightingRigId: "three_point",
     useCustomLighting: false,
+    environment: createDefaultScene3DEnvironment(),
+    defaultTextExtrusion: createDefaultText3DExtrusionStyle(),
     timelineDurationMs: 6000,
     currentTimeMs: 0,
     isPlaying: false,
@@ -349,12 +377,16 @@ export function evaluateScene3DAtTime(
   const renderObjects: Scene3DRenderObject[] = sceneState.objects.map((obj) => ({
     id: obj.id,
     name: obj.name,
+    kind: obj.kind,
     visible: obj.visible,
     selected: obj.id === sceneState.selectedObjectId,
     mesh: obj.mesh,
     transform: evaluateObjectTransformAtTime(obj.transform, obj.keyframes, effectiveTime),
     material: obj.material,
     materialPreset: obj.materialPreset,
+    extrudeDepth: obj.extrudeDepth,
+    sideShade: obj.sideShade,
+    rimGlow: obj.rimGlow,
   }));
 
   return {
@@ -362,6 +394,7 @@ export function evaluateScene3DAtTime(
     camera: evaluatedCamera,
     lighting: sceneState.lighting,
     lightingRigId: sceneState.useCustomLighting ? undefined : sceneState.lightingRigId,
+    environment: cloneScene3DEnvironment(sceneState.environment),
     renderObjects,
   };
 }
@@ -376,6 +409,8 @@ export function exportScene3DStateSnapshot(
     version: 2,
     lightingRigId: sceneState.lightingRigId,
     useCustomLighting: sceneState.useCustomLighting,
+    environment: cloneScene3DEnvironment(sceneState.environment),
+    defaultTextExtrusion: normalizeText3DExtrusionStyle(sceneState.defaultTextExtrusion),
     camera: {
       ...sceneState.camera,
       target: cloneVec3(sceneState.camera.target),
@@ -422,6 +457,9 @@ export function exportScene3DStateSnapshot(
       transform: cloneTransform3D(obj.transform),
       material: { ...obj.material },
       materialPreset: obj.materialPreset,
+      extrudeDepth: obj.extrudeDepth,
+      sideShade: obj.sideShade,
+      rimGlow: obj.rimGlow,
       keyframes: obj.keyframes.map((kf) => ({
         ...kf,
         transform: cloneTransform3D(kf.transform),
@@ -483,20 +521,36 @@ export function hydrateScene3DStateSnapshot(
     timelineDurationMs,
   );
 
+  const environment = normalizeScene3DEnvironment(raw.environment);
+  const defaultTextExtrusion = normalizeText3DExtrusionStyle(raw.defaultTextExtrusion);
+
   const objects: Scene3DObject[] = Array.isArray(raw.objects)
-    ? raw.objects.map((obj) => ({
-        ...obj,
-        transform: cloneTransform3D(obj.transform),
-        material: { ...DEFAULT_MATERIAL_3D, ...obj.material },
-        materialPreset: isMaterialPreset3DId(obj.materialPreset) ? obj.materialPreset : undefined,
-        textOptions: obj.textOptions ? { ...obj.textOptions } : undefined,
-        keyframes: Array.isArray(obj.keyframes)
-          ? obj.keyframes.map((kf) => ({
-              ...kf,
-              transform: cloneTransform3D(kf.transform),
-            }))
-          : [],
-      }))
+    ? raw.objects.map((obj) => {
+        const textExt =
+          obj.kind === "text3d"
+            ? normalizeText3DExtrusionStyle({
+                extrudeDepth: obj.extrudeDepth,
+                sideShade: obj.sideShade,
+                rimGlow: obj.rimGlow,
+              })
+            : null;
+        return {
+          ...obj,
+          transform: cloneTransform3D(obj.transform),
+          material: { ...DEFAULT_MATERIAL_3D, ...obj.material },
+          materialPreset: isMaterialPreset3DId(obj.materialPreset) ? obj.materialPreset : undefined,
+          textOptions: obj.textOptions ? { ...obj.textOptions } : undefined,
+          extrudeDepth: textExt ? textExt.extrudeDepth : undefined,
+          sideShade: textExt ? textExt.sideShade : undefined,
+          rimGlow: textExt ? textExt.rimGlow : undefined,
+          keyframes: Array.isArray(obj.keyframes)
+            ? obj.keyframes.map((kf) => ({
+                ...kf,
+                transform: cloneTransform3D(kf.transform),
+              }))
+            : [],
+        };
+      })
     : base.objects;
 
   return {
@@ -539,6 +593,8 @@ export function hydrateScene3DStateSnapshot(
       : studioLightingRigToLegacyLighting(getStudioLightingRig(lightingRigId)),
     lightingRigId,
     useCustomLighting: Boolean(raw.useCustomLighting),
+    environment,
+    defaultTextExtrusion,
     timelineDurationMs,
     currentTimeMs,
     isPlaying: false,
@@ -632,6 +688,9 @@ export const scene3dActions = {
         metallic: 0.45,
         roughness: 0.26,
       },
+      extrudeDepth: state.defaultTextExtrusion.extrudeDepth,
+      sideShade: state.defaultTextExtrusion.sideShade,
+      rimGlow: state.defaultTextExtrusion.rimGlow,
       keyframes: [],
     };
     setState((prev) => ({
@@ -1288,6 +1347,61 @@ export const scene3dActions = {
       ...prev,
       backgroundMode: mode,
       backgroundImageUrl: imageUrl !== undefined ? imageUrl : prev.backgroundImageUrl,
+    }));
+  },
+
+  setEnvironmentBackdrop(backdropId: Scene3DBackdropPresetId): void {
+    const preset = getScene3DBackdropPreset(backdropId);
+    setState((prev) => ({
+      ...prev,
+      environment: {
+        ...prev.environment,
+        backdropId: preset.id,
+      },
+      backgroundMode: prev.backgroundMode === "image" ? "image" : "studio",
+      statusMessage: `環境背景を「${preset.label}」へ切り替えました`,
+    }));
+  },
+
+  updateEnvironment(patch: Partial<Scene3DEnvironmentConfig>): void {
+    setState((prev) => ({
+      ...prev,
+      environment: normalizeScene3DEnvironment({
+        ...prev.environment,
+        ...patch,
+      }),
+    }));
+  },
+
+  updateText3DExtrusion(objectId: string, patch: Partial<Text3DExtrusionStyle>): void {
+    setState((prev) => ({
+      ...prev,
+      objects: prev.objects.map((obj) => {
+        if (obj.id !== objectId || obj.kind !== "text3d" || obj.locked) {
+          return obj;
+        }
+        const nextStyle = normalizeText3DExtrusionStyle({
+          extrudeDepth: patch.extrudeDepth ?? obj.extrudeDepth,
+          sideShade: patch.sideShade ?? obj.sideShade,
+          rimGlow: patch.rimGlow ?? obj.rimGlow,
+        });
+        return {
+          ...obj,
+          extrudeDepth: nextStyle.extrudeDepth,
+          sideShade: nextStyle.sideShade,
+          rimGlow: nextStyle.rimGlow,
+        };
+      }),
+    }));
+  },
+
+  updateDefaultText3DExtrusion(patch: Partial<Text3DExtrusionStyle>): void {
+    setState((prev) => ({
+      ...prev,
+      defaultTextExtrusion: normalizeText3DExtrusionStyle({
+        ...prev.defaultTextExtrusion,
+        ...patch,
+      }),
     }));
   },
 };

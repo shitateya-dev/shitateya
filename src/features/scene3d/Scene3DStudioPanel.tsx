@@ -54,6 +54,11 @@ import {
   runScene3DMeshInspectWorkflow,
 } from "../audio/audio3dIpcBridge";
 import { getRecoveryState } from "../recovery/recoveryStore";
+import {
+  getScene3DBackdropPreset,
+  normalizeText3DExtrusionStyle,
+  SCENE3D_ENVIRONMENT_BACKDROPS,
+} from "./scene3dEnvironment";
 import { computeFitCameraForObjects } from "./scene3dMath";
 import {
   CAMERA_MOTION_DURATION_OPTIONS,
@@ -228,6 +233,7 @@ interface CompactRangeFieldProps {
   unit?: string;
   precision?: number;
   disabled?: boolean;
+  dataTestId?: string;
   onChange: (next: number) => void;
 }
 
@@ -240,6 +246,7 @@ function CompactRangeField({
   unit = "",
   precision = 2,
   disabled = false,
+  dataTestId,
   onChange,
 }: CompactRangeFieldProps) {
   return (
@@ -253,6 +260,7 @@ function CompactRangeField({
       </div>
       <input
         type="range"
+        data-testid={dataTestId}
         disabled={disabled}
         min={min}
         max={max}
@@ -357,6 +365,20 @@ export function Scene3DStudioPanel({
       CAMERA_MOTION_PRESETS[0],
     [scene.cameraMotion.presetId],
   );
+  const activeBackdropPreset = useMemo(
+    () => getScene3DBackdropPreset(scene.environment.backdropId),
+    [scene.environment.backdropId],
+  );
+  const activeTextExtrusion = useMemo(() => {
+    if (selectedObject?.kind === "text3d") {
+      return normalizeText3DExtrusionStyle({
+        extrudeDepth: selectedObject.extrudeDepth,
+        sideShade: selectedObject.sideShade,
+        rimGlow: selectedObject.rimGlow,
+      });
+    }
+    return normalizeText3DExtrusionStyle(scene.defaultTextExtrusion);
+  }, [selectedObject, scene.defaultTextExtrusion]);
 
   // 背景合成プレビュー用の画像ロード
   useEffect(() => {
@@ -466,6 +488,8 @@ export function Scene3DStudioPanel({
       lighting: evaluatedFrame.lighting,
       lightingRigId: evaluatedFrame.lightingRigId,
       objects: evaluatedFrame.renderObjects,
+      environment: scene.environment,
+      renderTarget: "viewport",
       showGrid: scene.showGrid,
       showGizmo: scene.showGizmo,
       showWireframeOverlay: scene.showWireframe,
@@ -479,6 +503,7 @@ export function Scene3DStudioPanel({
   }, [
     evaluatedFrame,
     viewportSize,
+    scene.environment,
     scene.showGrid,
     scene.showGizmo,
     scene.showWireframe,
@@ -566,6 +591,47 @@ export function Scene3DStudioPanel({
   };
 
   const captureViewportPngDataUrl = (): string | null => {
+    const latestScene = getScene3DState();
+    const latestFrame = evaluateScene3DAtTime(latestScene);
+    const width = viewportSize.width;
+    const height = viewportSize.height;
+    const dpr = typeof window !== "undefined" ? Math.min(2, window.devicePixelRatio || 1) : 1;
+
+    if (typeof document !== "undefined") {
+      try {
+        const exportCanvas = document.createElement("canvas");
+        exportCanvas.width = Math.round(width * dpr);
+        exportCanvas.height = Math.round(height * dpr);
+        const exportCtx = exportCanvas.getContext("2d");
+        if (exportCtx) {
+          exportCtx.save();
+          exportCtx.scale(dpr, dpr);
+          renderScene3DToCanvas(exportCtx, {
+            width,
+            height,
+            camera: latestFrame.camera,
+            lighting: latestFrame.lighting,
+            lightingRigId: latestFrame.lightingRigId,
+            objects: latestFrame.renderObjects,
+            environment: latestScene.environment,
+            renderTarget: "export",
+            showGrid:
+              latestScene.environment.backdropId === "transparent" ? false : latestScene.showGrid,
+            showGizmo: false,
+            showWireframeOverlay: latestScene.showWireframe,
+            background: {
+              mode: latestScene.backgroundMode,
+              imageSource: bgImage,
+            },
+          });
+          exportCtx.restore();
+          return exportCanvas.toDataURL("image/png");
+        }
+      } catch {
+        // オフスクリーン描画が不可な環境ではライブキャンバスへフォールバック
+      }
+    }
+
     const canvas = canvasRef.current;
     if (!canvas) return null;
     try {
@@ -1521,6 +1587,195 @@ export function Scene3DStudioPanel({
           </div>
 
           <div className="flex-1 space-y-3 overflow-y-auto p-2.5">
+            {/* 環境背景・接地影・立体厚み（既定折りたたみで主要操作をすっきり維持） */}
+            <details
+              data-testid="scene3d-environment-details"
+              className="group rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70"
+            >
+              <summary
+                data-testid="scene3d-environment-summary"
+                className="flex cursor-pointer list-none items-center justify-between gap-1.5 px-2 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] select-none hover:bg-[var(--bg-hover)]"
+              >
+                <span className="truncate">環境背景・接地影・立体厚み</span>
+                <span className="flex shrink-0 items-center gap-1 text-[9px] font-normal text-[var(--text-secondary)]">
+                  <span
+                    aria-hidden="true"
+                    className="h-2.5 w-2.5 shrink-0 rounded-[2px] border border-white/25"
+                    style={{ background: activeBackdropPreset.swatchStyle }}
+                  />
+                  <span className="whitespace-nowrap">{activeBackdropPreset.label}</span>
+                  <ChevronDown className="h-3 w-3 shrink-0 transition-transform group-open:rotate-180" />
+                </span>
+              </summary>
+
+              <div className="space-y-2.5 border-t border-[var(--border-subtle)] p-2">
+                {/* 6 種の環境背景プリセット */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="font-medium text-[var(--text-secondary)]">環境背景</span>
+                    <span className="text-[9px] text-[var(--text-muted)]">
+                      {activeBackdropPreset.label}
+                    </span>
+                  </div>
+                  <div data-testid="scene3d-backdrop-presets" className="grid grid-cols-2 gap-1">
+                    {SCENE3D_ENVIRONMENT_BACKDROPS.map((preset) => {
+                      const active = scene.environment.backdropId === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          data-scene3d-backdrop-preset={preset.id}
+                          aria-pressed={active}
+                          title={preset.description}
+                          onClick={() => scene3dActions.setEnvironmentBackdrop(preset.id)}
+                          className={`flex items-center gap-1.5 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-left text-[9px] font-medium transition-colors ${
+                            active
+                              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                              : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="h-3 w-3 shrink-0 rounded-[2px] border border-white/25"
+                            style={{ background: preset.swatchStyle }}
+                          />
+                          <span className="truncate">{preset.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {scene.environment.backdropId === "transparent" && (
+                    <p className="text-[9px] leading-snug text-[var(--text-muted)]">
+                      書き出し・Photo／タイムライン送出時は背景を完全透過で出力します。
+                    </p>
+                  )}
+                </div>
+
+                {/* 床の接地影・映り込み */}
+                <div
+                  data-testid="scene3d-floor-shadow-controls"
+                  className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-medium text-[var(--text-secondary)]">
+                      床の接地影・映り込み
+                    </span>
+                    <label className="flex cursor-pointer items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                      <input
+                        type="checkbox"
+                        data-testid="scene3d-contact-shadow-toggle"
+                        checked={scene.environment.contactShadowEnabled}
+                        onChange={(e) =>
+                          scene3dActions.updateEnvironment({
+                            contactShadowEnabled: e.target.checked,
+                          })
+                        }
+                      />
+                      <span>接地影</span>
+                    </label>
+                  </div>
+                  <CompactRangeField
+                    label="影の濃さ"
+                    dataTestId="scene3d-shadow-opacity-slider"
+                    value={scene.environment.shadowOpacity}
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    disabled={!scene.environment.contactShadowEnabled}
+                    onChange={(shadowOpacity) =>
+                      scene3dActions.updateEnvironment({ shadowOpacity })
+                    }
+                  />
+                  <CompactRangeField
+                    label="影の広がり"
+                    dataTestId="scene3d-shadow-blur-slider"
+                    value={scene.environment.shadowBlur}
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    disabled={!scene.environment.contactShadowEnabled}
+                    onChange={(shadowBlur) => scene3dActions.updateEnvironment({ shadowBlur })}
+                  />
+                  <CompactRangeField
+                    label="床の映り込み"
+                    dataTestId="scene3d-floor-reflection-slider"
+                    value={scene.environment.floorReflection}
+                    min={0}
+                    max={0.85}
+                    step={0.02}
+                    onChange={(floorReflection) =>
+                      scene3dActions.updateEnvironment({ floorReflection })
+                    }
+                  />
+                </div>
+
+                {/* 3D 文字の立体厚み（選択中 3D 文字または新規文字の既定値） */}
+                <div
+                  data-testid="scene3d-text-extrusion-controls"
+                  className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[10px] font-medium text-[var(--text-secondary)]">
+                      3D 文字の立体厚み
+                    </span>
+                    <span className="truncate text-[9px] text-[var(--text-muted)]">
+                      {selectedObject?.kind === "text3d" ? "選択中文字" : "新規文字の既定値"}
+                    </span>
+                  </div>
+                  <CompactRangeField
+                    label="押し出し層数"
+                    dataTestId="scene3d-text-extrude-depth-slider"
+                    value={activeTextExtrusion.extrudeDepth}
+                    min={0}
+                    max={24}
+                    step={1}
+                    precision={0}
+                    unit="層"
+                    disabled={Boolean(selectedObject?.kind === "text3d" && selectedObject.locked)}
+                    onChange={(extrudeDepth) => {
+                      if (selectedObject?.kind === "text3d") {
+                        scene3dActions.updateText3DExtrusion(selectedObject.id, { extrudeDepth });
+                      } else {
+                        scene3dActions.updateDefaultText3DExtrusion({ extrudeDepth });
+                      }
+                    }}
+                  />
+                  <CompactRangeField
+                    label="側面の陰影"
+                    dataTestId="scene3d-text-side-shade-slider"
+                    value={activeTextExtrusion.sideShade}
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    disabled={Boolean(selectedObject?.kind === "text3d" && selectedObject.locked)}
+                    onChange={(sideShade) => {
+                      if (selectedObject?.kind === "text3d") {
+                        scene3dActions.updateText3DExtrusion(selectedObject.id, { sideShade });
+                      } else {
+                        scene3dActions.updateDefaultText3DExtrusion({ sideShade });
+                      }
+                    }}
+                  />
+                  <CompactRangeField
+                    label="輪郭の光彩"
+                    dataTestId="scene3d-text-rim-glow-slider"
+                    value={activeTextExtrusion.rimGlow}
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    disabled={Boolean(selectedObject?.kind === "text3d" && selectedObject.locked)}
+                    onChange={(rimGlow) => {
+                      if (selectedObject?.kind === "text3d") {
+                        scene3dActions.updateText3DExtrusion(selectedObject.id, { rimGlow });
+                      } else {
+                        scene3dActions.updateDefaultText3DExtrusion({ rimGlow });
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+            </details>
+
             {inspectorTab === "object" && selectedObject && (
               <>
                 <div className="flex items-center justify-between gap-1.5">
