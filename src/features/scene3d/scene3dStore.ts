@@ -1000,7 +1000,7 @@ export const scene3dActions = {
         ...prev.cameraMotion,
         keyframeA: snapshotCameraPose(prev.camera),
       },
-      statusMessage: `カメラ軌道 A 地点を記憶しました (Yaw ${prev.camera.yawDeg.toFixed(0)}° / 距離 ${prev.camera.distance.toFixed(1)})`,
+      statusMessage: `カメラ軌道 始点Aを記憶しました (水平 ${prev.camera.yawDeg.toFixed(0)}° / 距離 ${prev.camera.distance.toFixed(1)})`,
     }));
   },
 
@@ -1011,7 +1011,7 @@ export const scene3dActions = {
         ...prev.cameraMotion,
         keyframeB: snapshotCameraPose(prev.camera),
       },
-      statusMessage: `カメラ軌道 B 地点を記憶しました (Yaw ${prev.camera.yawDeg.toFixed(0)}° / 距離 ${prev.camera.distance.toFixed(1)})`,
+      statusMessage: `カメラ軌道 終点Bを記憶しました (水平 ${prev.camera.yawDeg.toFixed(0)}° / 距離 ${prev.camera.distance.toFixed(1)})`,
     }));
   },
 
