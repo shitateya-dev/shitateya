@@ -2739,6 +2739,7 @@ dependencies = [
 name = "shitateya"
 version = "0.0.9"
 dependencies = [
+ "image",
  "serde",
  "serde_json",
  "shitateya-core",

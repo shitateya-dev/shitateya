@@ -1331,6 +1331,51 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                 }
             }),
         ),
+        tool(
+            "list_missing_assets",
+            "List asset files (images, videos, audio, PSD) the project uses that cannot be found, with every layer, media pool asset, timeline clip, and separate audio that uses each one",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
+            "collect_project_assets",
+            "Copy every asset file the project uses into the '<project name>_assets' folder next to the .sht, then record them relative to the project so the folder can be moved or handed to another machine. Files with the same name are kept under different names; a failed copy changes nothing",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
+            "relink_missing_assets",
+            "Reconnect missing asset files: explicit replacements (from = missing path as listed by list_missing_assets, to = existing file) and/or a search_dir scanned recursively for files with the same name. Ambiguous names and size mismatches are returned for confirmation instead of being linked",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "search_dir": { "type": "string" },
+                    "replacements": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["from", "to"],
+                            "properties": {
+                                "from": { "type": "string" },
+                                "to": { "type": "string" }
+                            }
+                        }
+                    }
+                }
+            }),
+        ),
     ]
 }
 

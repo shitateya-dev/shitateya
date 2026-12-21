@@ -302,6 +302,9 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
             "detect_audio_beats_to_markers" => {
                 self.tool_detect_audio_beats_to_markers(project_path, args)
             }
+            "list_missing_assets" => self.tool_list_missing_assets(project_path),
+            "collect_project_assets" => self.tool_collect_project_assets(project_path),
+            "relink_missing_assets" => self.tool_relink_missing_assets(project_path, args),
             other => Err(AgentBridgeError::InvalidRequest(format!(
                 "Unsupported tool: {other}"
             ))),
@@ -345,7 +348,13 @@ impl ShitateyaMcpExecutor<'_> {
             .app
             .get_timeline(&project_id)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
-        Ok(project_bundle_response(project_path, &snapshot, &timeline))
+        let missing_assets = self
+            .app
+            .list_missing_assets(&project_id)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let mut response = project_bundle_response(project_path, &snapshot, &timeline);
+        response["missing_assets"] = json!(missing_assets);
+        Ok(response)
     }
 
     fn tool_add_media_assets(
@@ -3597,6 +3606,54 @@ fn parse_brush_points(value: &Value) -> Result<Vec<(f64, f64)>, AgentBridgeError
         }
     }
     Ok(out)
+}
+
+/// 素材ごと持ち運べるプロジェクト（Issue #59）: 見つからない素材の一覧・まとめ・つなぎ直し。
+impl ShitateyaMcpExecutor<'_> {
+    fn tool_list_missing_assets(&self, project_path: &str) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let missing = self
+            .app
+            .list_missing_assets(&project_id)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        Ok(json!({
+            "project_path": project_path,
+            "missing_count": missing.len(),
+            "missing": missing,
+        }))
+    }
+
+    fn tool_collect_project_assets(&self, project_path: &str) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let report = self
+            .app
+            .collect_project_assets(&project_id, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (_, _, saved_path) = self.persist_session(project_path, &project_id)?;
+        let mut response = json!(report);
+        response["project_path"] = json!(saved_path);
+        Ok(response)
+    }
+
+    fn tool_relink_missing_assets(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let request: shitateya_core::features::project::domain::asset_links::AssetRelinkRequest =
+            serde_json::from_value(Value::Object(args.clone())).map_err(|err| {
+                AgentBridgeError::InvalidRequest(format!("Invalid relink request: {err}"))
+            })?;
+        let project_id = self.ensure_loaded(project_path)?;
+        let report = self
+            .app
+            .relink_missing_assets(&project_id, &request, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (_, _, saved_path) = self.persist_session(project_path, &project_id)?;
+        let mut response = json!(report);
+        response["project_path"] = json!(saved_path);
+        Ok(response)
+    }
 }
 
 #[cfg(test)]
