@@ -16,6 +16,7 @@ import {
   Shapes,
   Stamp,
   Type,
+  Wand2,
 } from "lucide-react";
 import { useEffect } from "react";
 import {
@@ -116,6 +117,11 @@ export function handlePhotoToolBarKeyDown(
     selectTool("shape");
     return true;
   }
+  if (key === "w" && !event.shiftKey) {
+    event.preventDefault();
+    selectTool("magic_wand");
+    return true;
+  }
   if (key === "v" && !event.shiftKey) {
     photoProActions.setExtendedTool(null);
     return true;
@@ -204,6 +210,14 @@ export function PhotoToolBar({ studio }: PhotoToolBarProps) {
       shortcut: "Shift+L",
       hint: "頂点クリックで直線選択・始点クリック/ダブルクリック/Enterで確定・Escで取消",
       icon: Pentagon,
+      group: 0,
+    },
+    {
+      id: "magic_wand",
+      label: "マジックワンド",
+      shortcut: "W",
+      hint: "写真をクリックして同色領域を自動選択・背景透過 (Escで選択ツールへ戻る)",
+      icon: Wand2,
       group: 0,
     },
     {

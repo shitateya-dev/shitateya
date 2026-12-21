@@ -1,4 +1,4 @@
-import { AlertTriangle, RefreshCw } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { HistogramBuckets } from "../../app/studioTypes";
 import type { PhotoHistogramDto } from "../../generated/bindings";
@@ -7,6 +7,8 @@ import type { PhotoErrorDiagnostic } from "../photo/photoErrorDiagnostics";
 export interface RgbHistogramProps {
   histogram: HistogramBuckets | null;
   compact?: boolean;
+  collapsible?: boolean;
+  defaultCollapsed?: boolean;
   diagnostic?: PhotoErrorDiagnostic | null;
   onRetry?: () => void;
 }
@@ -74,14 +76,19 @@ export function convertPhotoHistogramDto(dto: PhotoHistogramDto): HistogramBucke
 export function RgbHistogram({
   histogram,
   compact = false,
+  collapsible = false,
+  defaultCollapsed = false,
   diagnostic = null,
   onRetry,
 }: RgbHistogramProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [viewMode, setViewMode] = useState<HistogramViewMode>("rgb");
   const [scaleMode, setScaleMode] = useState<HistogramScaleMode>("linear");
+  const [collapsed, setCollapsed] = useState<boolean>(collapsible && defaultCollapsed);
+  const isCollapsed = collapsible && collapsed && !diagnostic;
 
   useEffect(() => {
+    if (isCollapsed) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
@@ -140,7 +147,7 @@ export function RgbHistogram({
       drawChannel(histogram.g, "rgba(78, 184, 115, 0.24)", "rgba(78, 184, 115, 0.88)");
       drawChannel(histogram.b, "rgba(75, 141, 248, 0.28)", "rgba(75, 141, 248, 0.9)");
     }
-  }, [histogram, viewMode, scaleMode]);
+  }, [histogram, viewMode, scaleMode, isCollapsed]);
 
   const mean = histogram?.meanRgb ?? [0, 0, 0];
   const meanLuma = Math.round(0.2126 * mean[0] + 0.7152 * mean[1] + 0.0722 * mean[2]);
@@ -148,33 +155,64 @@ export function RgbHistogram({
   return (
     <section
       aria-label="RGB ヒストグラム"
-      className="shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-2"
+      data-testid="rgb-histogram-section"
+      data-collapsed={isCollapsed ? "true" : "false"}
+      className={`shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 ${
+        isCollapsed ? "py-1" : "py-1.5"
+      }`}
     >
-      <div className="mb-1 flex items-center justify-between text-[11px]">
+      <div className={`flex items-center justify-between text-[11px] ${isCollapsed ? "" : "mb-1"}`}>
         <div className="flex items-center gap-1.5">
-          <span className="font-semibold tracking-[0.03em] text-[var(--text-secondary)]">
-            RGB ヒストグラム
-          </span>
-          <span className="text-[9px] text-[var(--text-muted)] tabular-nums">256bin</span>
+          {collapsible ? (
+            <button
+              type="button"
+              data-testid="rgb-histogram-collapse-toggle"
+              aria-expanded={!isCollapsed}
+              onClick={() => setCollapsed((c) => !c)}
+              className="flex items-center gap-1 font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              {isCollapsed ? (
+                <ChevronRight className="h-3 w-3 shrink-0" />
+              ) : (
+                <ChevronDown className="h-3 w-3 shrink-0" />
+              )}
+              <span>RGB ヒストグラム</span>
+            </button>
+          ) : (
+            <span className="font-semibold tracking-[0.03em] text-[var(--text-secondary)]">
+              RGB ヒストグラム
+            </span>
+          )}
+          {!isCollapsed && (
+            <span className="text-[9px] text-[var(--text-muted)] tabular-nums">256bin</span>
+          )}
         </div>
 
         <div className="flex items-center gap-1 text-[9px] tabular-nums">
-          <button
-            type="button"
-            onClick={() => setViewMode((m) => (m === "rgb" ? "luma" : "rgb"))}
-            title="RGB / 輝度 表示切替"
-            className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            {viewMode === "rgb" ? "RGB" : "輝度"}
-          </button>
-          <button
-            type="button"
-            onClick={() => setScaleMode((s) => (s === "linear" ? "log" : "linear"))}
-            title="線形 / 対数スケール切替"
-            className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            {scaleMode === "linear" ? "線形" : "対数"}
-          </button>
+          {isCollapsed ? (
+            <span className="font-mono text-[9px] text-[var(--text-muted)]">
+              R{mean[0]} G{mean[1]} B{mean[2]}
+            </span>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => setViewMode((m) => (m === "rgb" ? "luma" : "rgb"))}
+                title="RGB / 輝度 表示切替"
+                className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                {viewMode === "rgb" ? "RGB" : "輝度"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setScaleMode((s) => (s === "linear" ? "log" : "linear"))}
+                title="線形 / 対数スケール切替"
+                className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                {scaleMode === "linear" ? "線形" : "対数"}
+              </button>
+            </>
+          )}
           <span
             title="シャドウクリッピング"
             className={`inline-block h-2 w-2 rounded-[1px] ${
@@ -192,62 +230,66 @@ export function RgbHistogram({
         </div>
       </div>
 
-      <canvas
-        ref={canvasRef}
-        width={256}
-        height={compact ? 56 : 74}
-        className="block w-full rounded-[2px] border border-[var(--border-subtle)]"
-      />
+      {!isCollapsed && (
+        <>
+          <canvas
+            ref={canvasRef}
+            width={256}
+            height={compact ? 56 : 74}
+            className="block w-full rounded-[2px] border border-[var(--border-subtle)]"
+          />
 
-      {diagnostic && (
-        <div
-          role="alert"
-          data-testid="histogram-error-diagnostic"
-          data-diagnostic-category={diagnostic.category}
-          className="mt-1.5 space-y-1 rounded-[3px] border border-[var(--status-danger)]/70 bg-[#27191b] px-2 py-1.5 text-[10px] leading-relaxed text-[var(--text-primary)]"
-        >
-          <div className="flex items-start gap-1.5">
-            <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-[var(--status-danger)]" />
-            <div className="min-w-0 flex-1">
-              <div className="font-semibold text-[#fecaca]">{diagnostic.title}</div>
-              <p className="mt-0.5 break-words text-[var(--text-primary)]/90">
-                {diagnostic.reason}
-              </p>
-              <p className="mt-0.5 break-words text-[var(--text-secondary)]">
-                {diagnostic.remediation}
-              </p>
-            </div>
-          </div>
-          {diagnostic.canRetry && onRetry && (
-            <div className="flex justify-end">
-              <button
-                type="button"
-                data-testid="histogram-retry-btn"
-                onClick={onRetry}
-                className="inline-flex h-[20px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[#111318] hover:brightness-110"
-              >
-                <RefreshCw className="h-2.5 w-2.5" />
-                <span>再読み込み</span>
-              </button>
+          {diagnostic && (
+            <div
+              role="alert"
+              data-testid="histogram-error-diagnostic"
+              data-diagnostic-category={diagnostic.category}
+              className="mt-1.5 space-y-1 rounded-[3px] border border-[var(--status-danger)]/70 bg-[#27191b] px-2 py-1.5 text-[10px] leading-relaxed text-[var(--text-primary)]"
+            >
+              <div className="flex items-start gap-1.5">
+                <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-[var(--status-danger)]" />
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold text-[#fecaca]">{diagnostic.title}</div>
+                  <p className="mt-0.5 break-words text-[var(--text-primary)]/90">
+                    {diagnostic.reason}
+                  </p>
+                  <p className="mt-0.5 break-words text-[var(--text-secondary)]">
+                    {diagnostic.remediation}
+                  </p>
+                </div>
+              </div>
+              {diagnostic.canRetry && onRetry && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    data-testid="histogram-retry-btn"
+                    onClick={onRetry}
+                    className="inline-flex h-[20px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[#111318] hover:brightness-110"
+                  >
+                    <RefreshCw className="h-2.5 w-2.5" />
+                    <span>再読み込み</span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
-        </div>
-      )}
 
-      <div className="mt-1 flex items-center justify-between text-[10px] text-[var(--text-muted)] tabular-nums">
-        <span>
-          <strong className="font-medium text-[#d95b5b]">R</strong> {mean[0]}
-        </span>
-        <span>
-          <strong className="font-medium text-[#4eb873]">G</strong> {mean[1]}
-        </span>
-        <span>
-          <strong className="font-medium text-[#4b8df8]">B</strong> {mean[2]}
-        </span>
-        <span>
-          <strong className="font-medium text-[var(--text-secondary)]">L</strong> {meanLuma}
-        </span>
-      </div>
+          <div className="mt-1 flex items-center justify-between text-[10px] text-[var(--text-muted)] tabular-nums">
+            <span>
+              <strong className="font-medium text-[#d95b5b]">R</strong> {mean[0]}
+            </span>
+            <span>
+              <strong className="font-medium text-[#4eb873]">G</strong> {mean[1]}
+            </span>
+            <span>
+              <strong className="font-medium text-[#4b8df8]">B</strong> {mean[2]}
+            </span>
+            <span>
+              <strong className="font-medium text-[var(--text-secondary)]">L</strong> {meanLuma}
+            </span>
+          </div>
+        </>
+      )}
     </section>
   );
 }

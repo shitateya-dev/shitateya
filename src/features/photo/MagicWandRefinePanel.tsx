@@ -41,6 +41,7 @@ export interface MagicWandRefinePanelProps {
   sampleRgba?: Uint8ClampedArray;
   sampleWidth?: number;
   sampleHeight?: number;
+  hasLayers?: boolean;
   disabled?: boolean;
   canvasSeedPickActive?: boolean;
   onToggleCanvasSeedPick?: () => void;
@@ -126,6 +127,7 @@ export function MagicWandRefinePanel({
   sampleRgba,
   sampleWidth,
   sampleHeight,
+  hasLayers = true,
   disabled = false,
   canvasSeedPickActive = false,
   onToggleCanvasSeedPick,
@@ -198,6 +200,8 @@ export function MagicWandRefinePanel({
   }, [previewSource.width, previewSource.height, previewComputation.outputRgba]);
 
   const controlsDisabled = disabled || !safeConfig.enabled;
+  const seedPickDisabled = disabled || !hasLayers;
+  const effectiveSeedPickActive = hasLayers && canvasSeedPickActive;
   const seedXPct = Math.round(safeConfig.seedX * 100);
   const seedYPct = Math.round(safeConfig.seedY * 100);
 
@@ -263,10 +267,10 @@ export function MagicWandRefinePanel({
     <section
       data-testid="magic-wand-refine-panel"
       aria-label="自動選択・境界調整"
-      className="space-y-2 px-2.5 py-2 text-[var(--text-primary)]"
+      className="space-y-1.5 px-2 py-1.5 text-[var(--text-primary)]"
     >
-      {/* Header Bar */}
-      <div className="flex items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
+      {/* Compact Action Bar: Status + Enable/Bypass + Reset */}
+      <div className="flex items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1">
         <div className="flex min-w-0 items-center gap-1.5">
           <Wand2
             aria-hidden="true"
@@ -274,42 +278,49 @@ export function MagicWandRefinePanel({
               safeConfig.enabled ? "text-[var(--accent-focus)]" : "text-[var(--text-muted)]"
             }`}
           />
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold leading-tight">
-              <span className="truncate">選択とマスク</span>
-              <span
-                data-testid="magic-wand-status-badge"
-                className={`rounded-[2px] px-1 py-0 text-[9px] font-medium ${
-                  safeConfig.enabled
-                    ? "bg-[var(--accent-tint)] text-[var(--accent-focus)]"
-                    : "bg-[var(--bg-panel)] text-[var(--text-muted)]"
-                }`}
-              >
-                {safeConfig.enabled ? "適用中" : "バイパス"}
-              </span>
-            </div>
-            <div className="truncate text-[9px] text-[var(--text-muted)]">
-              マジックワンド / 色域選択・境界調整
-            </div>
-          </div>
+          <span className="truncate text-[11px] font-semibold leading-tight">選択とマスク</span>
+          <span
+            data-testid="magic-wand-status-badge"
+            className={`shrink-0 rounded-[2px] px-1 py-0 text-[9px] font-medium ${
+              safeConfig.enabled
+                ? "bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                : "bg-[var(--bg-panel)] text-[var(--text-muted)]"
+            }`}
+          >
+            {safeConfig.enabled ? "適用中" : "バイパス"}
+          </span>
         </div>
 
-        <button
-          type="button"
-          disabled={disabled}
-          data-testid="magic-wand-master-toggle"
-          aria-pressed={safeConfig.enabled}
-          aria-label="自動選択マスク有効切替"
-          onClick={handleToggleMaster}
-          className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
-            safeConfig.enabled
-              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-              : "border-[var(--status-warn)] bg-[rgba(217,164,65,0.14)] text-[var(--status-warn)]"
-          }`}
-        >
-          {safeConfig.enabled ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
-          <span>{safeConfig.enabled ? "有効" : "無効"}</span>
-        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="magic-wand-master-toggle"
+            aria-pressed={safeConfig.enabled}
+            aria-label="自動選択マスク有効切替"
+            onClick={handleToggleMaster}
+            className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+              safeConfig.enabled
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--status-warn)] bg-[rgba(217,164,65,0.14)] text-[var(--status-warn)]"
+            }`}
+          >
+            {safeConfig.enabled ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+            <span>{safeConfig.enabled ? "有効" : "無効"}</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="magic-wand-reset-button"
+            onClick={handleReset}
+            title="自動選択・境界設定をリセット"
+            aria-label="自動選択・境界設定をリセット"
+            className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
+          >
+            <RotateCcw className="h-2.5 w-2.5" />
+            <span>リセット</span>
+          </button>
+        </div>
       </div>
 
       {!safeConfig.enabled && (
@@ -317,7 +328,7 @@ export function MagicWandRefinePanel({
           data-testid="magic-wand-bypass-banner"
           className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] text-[var(--text-secondary)]"
         >
-          非破壊バイパス中：元画像のピクセルと不透明度はそのまま保持されます。
+          写真をクリックするかプリセットを選ぶと切り抜きが有効になります。
         </div>
       )}
 
@@ -347,11 +358,12 @@ export function MagicWandRefinePanel({
           type="button"
           disabled={disabled}
           data-testid="magic-wand-preview-stage"
+          data-preview-source={hasCustomSample ? "live-photo" : "placeholder"}
           aria-label="プレビューをクリックして選択基準点を指定"
           title="クリックで基準点（シード座標）と基準色を取得"
           onClick={handlePreviewClick}
           style={CHECKERBOARD_STYLE}
-          className="relative block h-[96px] w-full cursor-crosshair overflow-hidden rounded-[2px] border border-[var(--border-default)] p-0 disabled:cursor-not-allowed disabled:opacity-50"
+          className="relative block h-[76px] w-full cursor-crosshair overflow-hidden rounded-[2px] border border-[var(--border-default)] p-0 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <canvas
             ref={canvasRef}
@@ -372,29 +384,38 @@ export function MagicWandRefinePanel({
         </button>
 
         <div className="flex items-center justify-between text-[9px] text-[var(--text-muted)]">
-          <span>
-            {hasCustomSample ? "実キャンバス連動" : "スタジオサンプル"} ({previewSource.width}×
+          <span data-testid="magic-wand-preview-source-label">
+            {hasCustomSample ? "実画像連動" : "画像未読込（見本）"} ({previewSource.width}×
             {previewSource.height})
           </span>
-          <span>クリックで基準点を変更</span>
+          <span>クリックで基準点変更</span>
         </div>
 
         {onToggleCanvasSeedPick && (
           <button
             type="button"
-            disabled={disabled}
+            disabled={seedPickDisabled}
             data-testid="magic-wand-canvas-seed-pick-toggle"
-            aria-pressed={canvasSeedPickActive}
-            onClick={onToggleCanvasSeedPick}
-            className={`mt-1 flex h-[24px] w-full items-center justify-center gap-1.5 rounded-[2px] border px-2 text-[10px] font-medium transition-colors disabled:opacity-45 ${
-              canvasSeedPickActive
+            aria-pressed={effectiveSeedPickActive}
+            title={
+              hasLayers
+                ? "キャンバスをクリックして色・開始点を指定"
+                : "写真を読み込むと画面クリックで基準点を指定できます"
+            }
+            onClick={() => {
+              if (!seedPickDisabled) {
+                onToggleCanvasSeedPick();
+              }
+            }}
+            className={`mt-1 flex min-h-[24px] w-full items-center justify-center gap-1 rounded-[2px] border px-2 py-0.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+              effectiveSeedPickActive
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
             <Crosshair className="h-3 w-3 shrink-0" />
-            <span className="truncate">キャンバスをクリックして色・開始点を指定</span>
-            {canvasSeedPickActive && (
+            <span>写真クリックで基準点を指定</span>
+            {effectiveSeedPickActive && (
               <span
                 data-testid="magic-wand-canvas-seed-pick-active-badge"
                 className="shrink-0 rounded-[2px] bg-[var(--accent-focus)] px-1 py-0 text-[9px] font-semibold text-[#111318]"
@@ -431,75 +452,18 @@ export function MagicWandRefinePanel({
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 }`}
               >
-                <div className="truncate">{preset.label}</div>
+                <div>{preset.label}</div>
               </button>
             );
           })}
         </div>
       </div>
 
-      {/* Sample Mode */}
-      <div className="space-y-1">
-        <div className="text-[10px] font-medium text-[var(--text-secondary)]">選択モード</div>
-        <div className="grid grid-cols-1 gap-1">
-          {SAMPLE_MODE_OPTIONS.map((option) => {
-            const selected = safeConfig.sampleMode === option.id;
-            return (
-              <button
-                key={option.id}
-                type="button"
-                disabled={controlsDisabled}
-                data-testid={`magic-wand-sample-mode-${option.id}`}
-                aria-pressed={selected}
-                onClick={() => handleSampleModeChange(option.id)}
-                className={`h-[24px] rounded-[2px] border px-2 text-left text-[10px] font-medium transition-colors disabled:opacity-45 ${
-                  selected
-                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                    : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {option.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Action Mode */}
-      <div className="space-y-1">
-        <div className="text-[10px] font-medium text-[var(--text-secondary)]">マスク適用動作</div>
-        <div className="grid grid-cols-2 gap-1">
-          {ACTION_MODE_OPTIONS.map((option) => {
-            const selected = safeConfig.actionMode === option.id;
-            return (
-              <button
-                key={option.id}
-                type="button"
-                disabled={controlsDisabled}
-                data-testid={`magic-wand-action-mode-${option.id}`}
-                aria-pressed={selected}
-                onClick={() => handleActionModeChange(option.id)}
-                className={`h-[24px] rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
-                  selected
-                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                    : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {option.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Target Color Swatch, Seed Readout, Tolerance, Contiguous */}
-      <div className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
-        <div className="flex items-center justify-between gap-2 text-[11px]">
-          <span className="flex items-center gap-1 text-[var(--text-secondary)]">
-            <Pipette className="h-3 w-3" />
-            <span>基準色</span>
-          </span>
-          <label className="flex items-center gap-1.5">
+      {/* Core Controls: Color / Seed / Tolerance / Contiguous */}
+      <div className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5">
+        <div className="flex items-center justify-between gap-2 text-[10px]">
+          <label className="flex items-center gap-1 text-[var(--text-secondary)]">
+            <Pipette className="h-3 w-3 shrink-0" />
             <input
               type="color"
               data-testid="magic-wand-color-input"
@@ -512,25 +476,18 @@ export function MagicWandRefinePanel({
                   sampleMode: "color_range",
                 })
               }
-              className="h-5 w-7 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5 disabled:opacity-45"
+              className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0 disabled:opacity-45"
             />
             <span
               data-testid="magic-wand-color-hex"
-              className="w-[54px] text-right font-mono text-[10px] uppercase text-[var(--text-primary)] tabular-nums"
+              className="font-mono text-[10px] uppercase text-[var(--text-primary)] tabular-nums"
             >
               {previewComputation.effectiveHex}
             </span>
           </label>
-        </div>
-
-        <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--text-secondary)]">
-          <span className="flex items-center gap-1">
-            <Crosshair className="h-3 w-3" />
-            <span>基準点座標</span>
-          </span>
           <span
             data-testid="magic-wand-seed-readout"
-            className="font-mono text-[10px] text-[var(--text-primary)] tabular-nums"
+            className="font-mono text-[10px] text-[var(--text-secondary)] tabular-nums"
           >
             X: {seedXPct}% / Y: {seedYPct}%
           </span>
@@ -548,7 +505,7 @@ export function MagicWandRefinePanel({
           onChange={(tolerance) => updateConfig({ tolerance })}
         />
 
-        <label className="flex cursor-pointer items-center justify-between gap-2 pt-0.5 text-[11px] text-[var(--text-secondary)]">
+        <label className="flex cursor-pointer items-center justify-between gap-2 text-[10px] text-[var(--text-secondary)]">
           <span>隣接するピクセルのみ選択</span>
           <input
             type="checkbox"
@@ -562,81 +519,133 @@ export function MagicWandRefinePanel({
         </label>
       </div>
 
-      {/* Refine Edge Sliders + Invert Mask */}
-      <div className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
-        <div className="flex items-center gap-1 text-[10px] font-semibold text-[var(--text-secondary)]">
-          <Contrast className="h-3 w-3 text-[var(--accent-focus)]" />
-          <span>境界の調整 (エッジリファイン)</span>
-        </div>
-
-        <InspectorSlider
-          label="拡張 / 収縮"
-          value={safeConfig.expandContractPx}
-          min={MAGIC_WAND_EXPAND_MIN}
-          max={MAGIC_WAND_EXPAND_MAX}
-          step={1}
-          defaultValue={0}
-          unit="px"
-          bipolar={true}
-          precision={0}
-          disabled={controlsDisabled}
-          onChange={(expandContractPx) => updateConfig({ expandContractPx })}
-        />
-
-        <InspectorSlider
-          label="ぼかし (フェザー)"
-          value={safeConfig.featherPx}
-          min={MAGIC_WAND_FEATHER_MIN}
-          max={MAGIC_WAND_FEATHER_MAX}
-          step={0.5}
-          defaultValue={0}
-          unit="px"
-          precision={1}
-          disabled={controlsDisabled}
-          onChange={(featherPx) => updateConfig({ featherPx })}
-        />
-
-        <InspectorSlider
-          label="エッジコントラスト"
-          value={safeConfig.edgeContrastPct}
-          min={MAGIC_WAND_CONTRAST_MIN}
-          max={MAGIC_WAND_CONTRAST_MAX}
-          step={1}
-          defaultValue={0}
-          unit="%"
-          precision={0}
-          disabled={controlsDisabled}
-          onChange={(edgeContrastPct) => updateConfig({ edgeContrastPct })}
-        />
-
-        <button
-          type="button"
-          disabled={controlsDisabled}
-          data-testid="magic-wand-invert-toggle"
-          aria-pressed={safeConfig.invertMask}
-          onClick={() => updateConfig({ invertMask: !safeConfig.invertMask })}
-          className={`flex h-[24px] w-full items-center justify-center gap-1.5 rounded-[2px] border px-2 text-[10px] font-medium transition-colors disabled:opacity-45 ${
-            safeConfig.invertMask
-              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-              : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          }`}
-        >
-          <FlipHorizontal2 className="h-3 w-3" />
-          <span>{safeConfig.invertMask ? "選択範囲を反転中" : "選択範囲を反転"}</span>
-        </button>
-      </div>
-
-      {/* Footer Reset */}
-      <button
-        type="button"
-        disabled={disabled}
-        data-testid="magic-wand-reset-button"
-        onClick={handleReset}
-        className="flex h-[24px] w-full items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
+      {/* Collapsible Advanced Mode & Refine Edge Section */}
+      <details
+        data-testid="magic-wand-advanced-details"
+        className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
       >
-        <RotateCcw className="h-3 w-3" />
-        <span>選択・境界設定をリセット</span>
-      </button>
+        <summary className="flex cursor-pointer list-none items-center justify-between px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+          <span className="flex items-center gap-1">
+            <Contrast className="h-3 w-3 text-[var(--accent-focus)]" />
+            <span>選択方式・境界の詳細調整</span>
+          </span>
+          <span className="text-[9px] text-[var(--text-muted)]">開閉</span>
+        </summary>
+
+        <div className="space-y-1.5 border-t border-[var(--border-subtle)] p-1.5">
+          {/* Sample Mode */}
+          <div className="space-y-1">
+            <div className="text-[10px] font-medium text-[var(--text-secondary)]">選択モード</div>
+            <div className="grid grid-cols-1 gap-1">
+              {SAMPLE_MODE_OPTIONS.map((option) => {
+                const selected = safeConfig.sampleMode === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    disabled={controlsDisabled}
+                    data-testid={`magic-wand-sample-mode-${option.id}`}
+                    aria-pressed={selected}
+                    onClick={() => handleSampleModeChange(option.id)}
+                    className={`h-[22px] rounded-[2px] border px-2 text-left text-[10px] font-medium transition-colors disabled:opacity-45 ${
+                      selected
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Action Mode */}
+          <div className="space-y-1">
+            <div className="text-[10px] font-medium text-[var(--text-secondary)]">
+              マスク適用動作
+            </div>
+            <div className="grid grid-cols-2 gap-1">
+              {ACTION_MODE_OPTIONS.map((option) => {
+                const selected = safeConfig.actionMode === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    disabled={controlsDisabled}
+                    data-testid={`magic-wand-action-mode-${option.id}`}
+                    aria-pressed={selected}
+                    onClick={() => handleActionModeChange(option.id)}
+                    className={`h-[22px] rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+                      selected
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <InspectorSlider
+            label="拡張 / 収縮"
+            value={safeConfig.expandContractPx}
+            min={MAGIC_WAND_EXPAND_MIN}
+            max={MAGIC_WAND_EXPAND_MAX}
+            step={1}
+            defaultValue={0}
+            unit="px"
+            bipolar={true}
+            precision={0}
+            disabled={controlsDisabled}
+            onChange={(expandContractPx) => updateConfig({ expandContractPx })}
+          />
+
+          <InspectorSlider
+            label="ぼかし (フェザー)"
+            value={safeConfig.featherPx}
+            min={MAGIC_WAND_FEATHER_MIN}
+            max={MAGIC_WAND_FEATHER_MAX}
+            step={0.5}
+            defaultValue={0}
+            unit="px"
+            precision={1}
+            disabled={controlsDisabled}
+            onChange={(featherPx) => updateConfig({ featherPx })}
+          />
+
+          <InspectorSlider
+            label="エッジコントラスト"
+            value={safeConfig.edgeContrastPct}
+            min={MAGIC_WAND_CONTRAST_MIN}
+            max={MAGIC_WAND_CONTRAST_MAX}
+            step={1}
+            defaultValue={0}
+            unit="%"
+            precision={0}
+            disabled={controlsDisabled}
+            onChange={(edgeContrastPct) => updateConfig({ edgeContrastPct })}
+          />
+
+          <button
+            type="button"
+            disabled={controlsDisabled}
+            data-testid="magic-wand-invert-toggle"
+            aria-pressed={safeConfig.invertMask}
+            onClick={() => updateConfig({ invertMask: !safeConfig.invertMask })}
+            className={`flex h-[22px] w-full items-center justify-center gap-1.5 rounded-[2px] border px-2 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+              safeConfig.invertMask
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <FlipHorizontal2 className="h-3 w-3" />
+            <span>{safeConfig.invertMask ? "選択範囲を反転中" : "選択範囲を反転"}</span>
+          </button>
+        </div>
+      </details>
     </section>
   );
 }

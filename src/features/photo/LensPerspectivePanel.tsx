@@ -12,7 +12,6 @@ import {
   clampChromaticAberration,
   clampKeystone,
   computeAutoScaleToFillFactor,
-  createDefaultCorners,
   detectActiveLensPerspectivePreset,
   hasActiveLensPerspective,
   isIdentityLensPerspectiveConfig,
@@ -40,10 +39,10 @@ const CORNER_META: ReadonlyArray<{
   readonly label: string;
   readonly title: string;
 }> = [
-  { key: "tl", label: "TL", title: "左上コーナー" },
-  { key: "tr", label: "TR", title: "右上コーナー" },
-  { key: "bl", label: "BL", title: "左下コーナー" },
-  { key: "br", label: "BR", title: "右下コーナー" },
+  { key: "tl", label: "左上", title: "左上の位置" },
+  { key: "tr", label: "右上", title: "右上の位置" },
+  { key: "bl", label: "左下", title: "左下の位置" },
+  { key: "br", label: "右下", title: "右下の位置" },
 ];
 
 function formatSignedValue(value: number, suffix = ""): string {
@@ -155,8 +154,8 @@ export function LensPerspectivePanel({
     : buildKeystoneNormalizedQuad(config.verticalKeystone, config.horizontalKeystone);
 
   const svgWidth = 200;
-  const svgHeight = 116;
-  const padX = 16;
+  const svgHeight = 96;
+  const padX = 20;
   const padY = 12;
   const innerW = svgWidth - padX * 2;
   const innerH = svgHeight - padY * 2;
@@ -239,14 +238,17 @@ export function LensPerspectivePanel({
     onChange(updateLensPerspectiveCorner(config, corner, { [axis]: parsed }));
   };
 
+  const hasChromaticAdjustment =
+    Math.abs(config.chromaticRedCyan) > 0.05 || Math.abs(config.chromaticBlueYellow) > 0.05;
+
   return (
     <section
       data-testid="lens-perspective-panel"
       aria-label="レンズ歪み・遠近補正"
-      className="space-y-2 px-2.5 py-2 text-[var(--text-primary)]"
+      className="space-y-1.5 px-2 py-1.5 text-[var(--text-primary)]"
     >
-      {/* Header Bar: Title + Status Badge + Master Enable / Bypass Toggle */}
-      <div className="flex items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
+      {/* Compact Top Action Bar: Status + Enable/Bypass + Single Clear Reset */}
+      <div className="flex items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1">
         <div className="flex min-w-0 items-center gap-1.5">
           <span
             aria-hidden="true"
@@ -258,34 +260,48 @@ export function LensPerspectivePanel({
           >
             <Aperture className="h-2.5 w-2.5" strokeWidth={1.85} />
           </span>
-          <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-semibold leading-tight">
-            <span className="truncate">レンズ・遠近補正</span>
-            <span
-              data-testid="lens-perspective-status-badge"
-              className="rounded-[2px] bg-[var(--bg-panel)] px-1 py-0 font-mono text-[9px] text-[var(--text-secondary)]"
-            >
-              {!config.enabled ? "バイパス" : isActive ? "適用中" : "元のまま"}
-            </span>
-          </div>
+          <span
+            data-testid="lens-perspective-status-badge"
+            className="rounded-[2px] bg-[var(--bg-panel)] px-1 py-0 font-mono text-[9px] text-[var(--text-secondary)]"
+          >
+            {!config.enabled ? "バイパス" : isActive ? "適用中" : "元のまま"}
+          </span>
         </div>
 
-        <button
-          type="button"
-          disabled={disabled}
-          data-testid="lens-perspective-bypass-toggle"
-          aria-pressed={config.enabled}
-          aria-label="レンズ・遠近補正の有効切替"
-          title={config.enabled ? "補正を一時バイパスして元画像を表示" : "レンズ・遠近補正を有効化"}
-          onClick={handleToggleBypass}
-          className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
-            config.enabled
-              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-              : "border-[var(--status-warn)] bg-[rgba(217,164,65,0.14)] text-[var(--status-warn)]"
-          }`}
-        >
-          {config.enabled ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
-          <span>{config.enabled ? "有効" : "バイパス"}</span>
-        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="lens-perspective-bypass-toggle"
+            aria-pressed={config.enabled}
+            aria-label="レンズ・遠近補正の有効切替"
+            title={
+              config.enabled ? "補正を一時バイパスして元画像を表示" : "レンズ・遠近補正を有効化"
+            }
+            onClick={handleToggleBypass}
+            className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+              config.enabled
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--status-warn)] bg-[rgba(217,164,65,0.14)] text-[var(--status-warn)]"
+            }`}
+          >
+            {config.enabled ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+            <span>{config.enabled ? "有効" : "バイパス"}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={disabled || (isIdentity && config.enabled)}
+            data-testid="lens-perspective-reset-button"
+            onClick={handleReset}
+            title="レンズ歪み・色収差・パース・四隅の位置合わせをすべて初期状態へ戻す"
+            aria-label="レンズ・遠近補正をリセット"
+            className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--status-danger)] hover:text-[var(--status-danger)] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <RotateCcw className="h-2.5 w-2.5 shrink-0" />
+            <span>リセット</span>
+          </button>
+        </div>
       </div>
 
       {!config.enabled && (
@@ -298,14 +314,14 @@ export function LensPerspectivePanel({
       )}
 
       {/* Presets Strip */}
-      <div className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
+      <div className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5">
         <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
-          <span className="font-medium">レンズ・パースプリセット</span>
-          {activePresetId === null && (
+          <span className="font-medium">プリセット</span>
+          {activePresetId === null && isActive && (
             <span className="font-mono text-[9px] text-[var(--text-muted)]">カスタム</span>
           )}
         </div>
-        <div className="grid grid-cols-2 gap-1">
+        <div className="flex flex-wrap gap-1">
           {LENS_PERSPECTIVE_PRESETS.map((preset) => {
             const selected = activePresetId === preset.id && config.enabled;
             return (
@@ -317,7 +333,7 @@ export function LensPerspectivePanel({
                 aria-pressed={selected}
                 title={preset.description}
                 onClick={() => handlePreset(preset.id)}
-                className={`h-[22px] truncate rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+                className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-medium whitespace-nowrap transition-colors disabled:opacity-45 ${
                   selected
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -330,11 +346,11 @@ export function LensPerspectivePanel({
         </div>
       </div>
 
-      {/* Optical Lens Correction: Barrel Distortion + Lateral CA + Auto-Scale */}
-      <div className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
+      {/* Core Lens Distortion & Keystone Sliders */}
+      <div className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5">
         <div className="flex items-center justify-between text-[10px] font-medium text-[var(--text-secondary)]">
-          <span>光学レンズ・色収差補正</span>
-          <span className="font-mono text-[9px] text-[var(--text-muted)]">Brown-Conrady</span>
+          <span>レンズ歪み補正</span>
+          <span className="text-[9px] text-[var(--text-muted)]">歪曲・あおり</span>
         </div>
 
         <StudioBipolarSlider
@@ -351,76 +367,6 @@ export function LensPerspectivePanel({
             })
           }
         />
-
-        <StudioBipolarSlider
-          testId="lens-ca-red-cyan-slider"
-          label="色収差（赤 / シアン）"
-          value={config.chromaticRedCyan}
-          min={CHROMATIC_ABERRATION_MIN}
-          max={CHROMATIC_ABERRATION_MAX}
-          disabled={controlsDisabled}
-          trackAccentClass="bg-[#e06c75]"
-          onChange={(v) =>
-            onChange({
-              ...config,
-              chromaticRedCyan: clampChromaticAberration(v),
-            })
-          }
-        />
-
-        <StudioBipolarSlider
-          testId="lens-ca-blue-yellow-slider"
-          label="色収差（青 / 黄）"
-          value={config.chromaticBlueYellow}
-          min={CHROMATIC_ABERRATION_MIN}
-          max={CHROMATIC_ABERRATION_MAX}
-          disabled={controlsDisabled}
-          trackAccentClass="bg-[#61afef]"
-          onChange={(v) =>
-            onChange({
-              ...config,
-              chromaticBlueYellow: clampChromaticAberration(v),
-            })
-          }
-        />
-
-        <button
-          type="button"
-          disabled={controlsDisabled || config.cornerPinEnabled}
-          data-testid="lens-auto-scale-toggle"
-          aria-pressed={config.autoScaleToFill && !config.cornerPinEnabled}
-          onClick={() =>
-            onChange({
-              ...config,
-              autoScaleToFill: !config.autoScaleToFill,
-            })
-          }
-          className={`flex w-full items-center justify-between gap-1.5 rounded-[2px] border px-2 py-1 text-left text-[10px] transition-colors disabled:opacity-45 ${
-            config.autoScaleToFill && !config.cornerPinEnabled
-              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-              : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-          }`}
-        >
-          <span className="flex min-w-0 items-center gap-1.5">
-            <Maximize2 className="h-3 w-3 shrink-0" />
-            <span className="truncate">自動拡大で余白を埋める</span>
-          </span>
-          <span className="shrink-0 font-mono text-[9px] tabular-nums">
-            {config.cornerPinEnabled
-              ? "ピン優先"
-              : config.autoScaleToFill
-                ? `ON · ${autoScalePct}%`
-                : "OFF"}
-          </span>
-        </button>
-      </div>
-
-      {/* Keystone Perspective Sliders (Vertical / Horizontal) */}
-      <div className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
-        <div className="flex items-center justify-between text-[10px] font-medium text-[var(--text-secondary)]">
-          <span>パース（キーストーン）補正</span>
-          <span className="font-mono text-[9px] text-[var(--text-muted)]">±60</span>
-        </div>
 
         <StudioBipolarSlider
           testId="lens-vertical-keystone-slider"
@@ -451,11 +397,100 @@ export function LensPerspectivePanel({
             })
           }
         />
+
+        <button
+          type="button"
+          disabled={controlsDisabled || config.cornerPinEnabled}
+          data-testid="lens-auto-scale-toggle"
+          aria-pressed={config.autoScaleToFill && !config.cornerPinEnabled}
+          onClick={() =>
+            onChange({
+              ...config,
+              autoScaleToFill: !config.autoScaleToFill,
+            })
+          }
+          className={`flex w-full items-center justify-between gap-1.5 rounded-[2px] border px-2 py-1 text-left text-[10px] transition-colors disabled:opacity-45 ${
+            config.autoScaleToFill && !config.cornerPinEnabled
+              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+              : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+          }`}
+        >
+          <span className="flex min-w-0 items-center gap-1.5">
+            <Maximize2 className="h-3 w-3 shrink-0" />
+            <span className="truncate">自動拡大で余白を埋める</span>
+          </span>
+          <span className="shrink-0 font-mono text-[9px] tabular-nums">
+            {config.cornerPinEnabled
+              ? "四隅優先"
+              : config.autoScaleToFill
+                ? `ON · ${autoScalePct}%`
+                : "OFF"}
+          </span>
+        </button>
       </div>
 
-      {/* 4-Corner Homography Perspective Pin + Miniature Interactive SVG Quad Preview */}
-      <div className="space-y-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2">
-        <div className="flex items-center justify-between gap-1.5">
+      {/* Collapsible Chromatic Aberration Correction */}
+      <details
+        open={hasChromaticAdjustment || undefined}
+        data-testid="lens-chromatic-aberration-details"
+        className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+      >
+        <summary className="flex cursor-pointer list-none items-center justify-between px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+          <span>色収差補正（色フリンジ軽減）</span>
+          <span className="text-[9px] text-[var(--text-muted)]">開閉</span>
+        </summary>
+        <div className="space-y-1.5 border-t border-[var(--border-subtle)] p-1.5">
+          <StudioBipolarSlider
+            testId="lens-ca-red-cyan-slider"
+            label="色収差（赤 / シアン）"
+            value={config.chromaticRedCyan}
+            min={CHROMATIC_ABERRATION_MIN}
+            max={CHROMATIC_ABERRATION_MAX}
+            disabled={controlsDisabled}
+            trackAccentClass="bg-[#e06c75]"
+            onChange={(v) =>
+              onChange({
+                ...config,
+                chromaticRedCyan: clampChromaticAberration(v),
+              })
+            }
+          />
+
+          <StudioBipolarSlider
+            testId="lens-ca-blue-yellow-slider"
+            label="色収差（青 / 黄）"
+            value={config.chromaticBlueYellow}
+            min={CHROMATIC_ABERRATION_MIN}
+            max={CHROMATIC_ABERRATION_MAX}
+            disabled={controlsDisabled}
+            trackAccentClass="bg-[#61afef]"
+            onChange={(v) =>
+              onChange({
+                ...config,
+                chromaticBlueYellow: clampChromaticAberration(v),
+              })
+            }
+          />
+        </div>
+      </details>
+
+      {/* Collapsible 4-Corner Perspective Alignment */}
+      <details
+        open={config.cornerPinEnabled || undefined}
+        data-testid="lens-corner-pin-details"
+        className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)]"
+      >
+        <summary className="flex cursor-pointer list-none items-center justify-between px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+          <span className="flex items-center gap-1">
+            <Scan className="h-3 w-3 shrink-0" />
+            <span>四隅の位置合わせ（左上〜右下）</span>
+          </span>
+          <span className="text-[9px] text-[var(--text-muted)]">
+            {config.cornerPinEnabled ? "有効" : "開閉"}
+          </span>
+        </summary>
+
+        <div className="space-y-1.5 border-t border-[var(--border-subtle)] p-1.5">
           <button
             type="button"
             disabled={controlsDisabled}
@@ -467,181 +502,151 @@ export function LensPerspectivePanel({
                 cornerPinEnabled: !config.cornerPinEnabled,
               })
             }
-            className={`flex h-[22px] items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+            className={`flex h-[22px] w-full items-center justify-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
               config.cornerPinEnabled
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
             }`}
           >
             <Scan className="h-3 w-3 shrink-0" />
-            <span>四隅遠近変形 (コーナーピン)</span>
+            <span>
+              {config.cornerPinEnabled ? "四隅の自由変形を有効中" : "四隅の自由変形を有効にする"}
+            </span>
           </button>
 
-          {config.cornerPinEnabled && (
-            <button
-              type="button"
-              disabled={controlsDisabled}
-              data-testid="lens-corner-pin-reset-quad"
-              onClick={() =>
-                onChange({
-                  ...config,
-                  corners: createDefaultCorners(),
-                })
-              }
-              title="四隅座標を標準四角形へ戻す"
-              className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
+          {/* Interactive Miniature SVG Quad Preview */}
+          <div className="flex items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[#141517] py-1">
+            <svg
+              ref={svgRef}
+              data-testid="lens-corner-pin-svg-preview"
+              viewBox={`0 0 ${svgWidth} ${svgHeight}`}
+              width={svgWidth}
+              height={svgHeight}
+              role="img"
+              aria-label="四隅の位置合わせプレビュー"
+              onPointerMove={handleSvgPointerMove}
+              onPointerUp={handleSvgPointerUp}
+              onPointerLeave={handleSvgPointerUp}
+              className="select-none"
             >
-              四角形初期化
-            </button>
-          )}
-        </div>
-
-        {/* Interactive Miniature SVG Quad Preview */}
-        <div className="flex items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[#141517] py-1">
-          <svg
-            ref={svgRef}
-            data-testid="lens-corner-pin-svg-preview"
-            viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-            width={svgWidth}
-            height={svgHeight}
-            role="img"
-            aria-label="四隅遠近変形プレビュー"
-            onPointerMove={handleSvgPointerMove}
-            onPointerUp={handleSvgPointerUp}
-            onPointerLeave={handleSvgPointerUp}
-            className="select-none"
-          >
-            {/* Reference original frame */}
-            <rect
-              x={padX}
-              y={padY}
-              width={innerW}
-              height={innerH}
-              fill="#1b1e24"
-              stroke="rgba(255,255,255,0.2)"
-              strokeDasharray="3 2"
-              strokeWidth="1"
-            />
-            {/* Transformed perspective quad */}
-            <polygon
-              data-testid="lens-corner-pin-polygon"
-              points={polygonPoints}
-              fill={
-                config.cornerPinEnabled ? "rgba(86, 156, 214, 0.22)" : "rgba(180, 196, 220, 0.14)"
-              }
-              stroke={
-                config.cornerPinEnabled
-                  ? "var(--accent-focus, #569cd6)"
-                  : "rgba(230, 232, 236, 0.72)"
-              }
-              strokeWidth="1.4"
-            />
-            {/* Perspective interior subdivision lines */}
-            {quadGridLines.map((line) => (
-              <g key={line.t} stroke="rgba(255,255,255,0.22)" strokeWidth="0.7">
-                <line x1={line.vTop.x} y1={line.vTop.y} x2={line.vBot.x} y2={line.vBot.y} />
-                <line x1={line.hLeft.x} y1={line.hLeft.y} x2={line.hRight.x} y2={line.hRight.y} />
-              </g>
-            ))}
-            {/* Interactive corner handles */}
-            {CORNER_META.map((item) => {
-              const svgPt = toSvgPt(previewQuad[item.key]);
-              return (
-                <g key={item.key}>
-                  <circle
-                    data-testid={`lens-corner-handle-${item.key}`}
-                    cx={svgPt.x}
-                    cy={svgPt.y}
-                    r={config.cornerPinEnabled ? 4.5 : 3}
-                    fill={config.cornerPinEnabled ? "#569cd6" : "#8b949e"}
-                    stroke="#ffffff"
-                    strokeWidth="1"
-                    onPointerDown={(e) => handleCornerPointerDown(item.key, e)}
-                    className={
-                      config.cornerPinEnabled && !controlsDisabled
-                        ? "cursor-grab active:cursor-grabbing"
-                        : "cursor-default"
-                    }
-                  />
-                  <text
-                    x={svgPt.x + (item.key === "tr" || item.key === "br" ? 6 : -15)}
-                    y={svgPt.y + (item.key === "bl" || item.key === "br" ? 8 : -4)}
-                    fill="rgba(230,232,236,0.75)"
-                    fontSize="7.5"
-                    fontFamily="monospace"
-                  >
-                    {item.label}
-                  </text>
+              {/* Reference original frame */}
+              <rect
+                x={padX}
+                y={padY}
+                width={innerW}
+                height={innerH}
+                fill="#1b1e24"
+                stroke="rgba(255,255,255,0.2)"
+                strokeDasharray="3 2"
+                strokeWidth="1"
+              />
+              {/* Transformed perspective quad */}
+              <polygon
+                data-testid="lens-corner-pin-polygon"
+                points={polygonPoints}
+                fill={
+                  config.cornerPinEnabled ? "rgba(86, 156, 214, 0.22)" : "rgba(180, 196, 220, 0.14)"
+                }
+                stroke={
+                  config.cornerPinEnabled
+                    ? "var(--accent-focus, #569cd6)"
+                    : "rgba(230, 232, 236, 0.72)"
+                }
+                strokeWidth="1.4"
+              />
+              {/* Perspective interior subdivision lines */}
+              {quadGridLines.map((line) => (
+                <g key={line.t} stroke="rgba(255,255,255,0.22)" strokeWidth="0.7">
+                  <line x1={line.vTop.x} y1={line.vTop.y} x2={line.vBot.x} y2={line.vBot.y} />
+                  <line x1={line.hLeft.x} y1={line.hLeft.y} x2={line.hRight.x} y2={line.hRight.y} />
                 </g>
+              ))}
+              {/* Interactive corner handles */}
+              {CORNER_META.map((item) => {
+                const svgPt = toSvgPt(previewQuad[item.key]);
+                return (
+                  <g key={item.key}>
+                    <circle
+                      data-testid={`lens-corner-handle-${item.key}`}
+                      cx={svgPt.x}
+                      cy={svgPt.y}
+                      r={config.cornerPinEnabled ? 4.5 : 3}
+                      fill={config.cornerPinEnabled ? "#569cd6" : "#8b949e"}
+                      stroke="#ffffff"
+                      strokeWidth="1"
+                      onPointerDown={(e) => handleCornerPointerDown(item.key, e)}
+                      className={
+                        config.cornerPinEnabled && !controlsDisabled
+                          ? "cursor-grab active:cursor-grabbing"
+                          : "cursor-default"
+                      }
+                    />
+                    <text
+                      x={svgPt.x + (item.key === "tr" || item.key === "br" ? 6 : -18)}
+                      y={svgPt.y + (item.key === "bl" || item.key === "br" ? 8 : -4)}
+                      fill="rgba(230,232,236,0.75)"
+                      fontSize="7"
+                    >
+                      {item.label}
+                    </text>
+                  </g>
+                );
+              })}
+            </svg>
+          </div>
+
+          {/* Numeric Corner Coordinates (左上 / 右上 / 左下 / 右下) */}
+          <div
+            data-testid="lens-corner-coordinates-grid"
+            className="grid grid-cols-2 gap-1 text-[9px] font-mono tabular-nums"
+          >
+            {CORNER_META.map((item) => {
+              const pt = config.corners[item.key];
+              return (
+                <div
+                  key={item.key}
+                  title={item.title}
+                  className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5"
+                >
+                  <span className="shrink-0 font-sans text-[9px] font-semibold text-[var(--text-secondary)]">
+                    {item.label}
+                  </span>
+                  <label className="flex min-w-0 flex-1 items-center gap-0.5">
+                    <span className="text-[var(--text-muted)]">横</span>
+                    <input
+                      type="number"
+                      data-testid={`lens-corner-${item.key}-x`}
+                      aria-label={`${item.label} 横位置`}
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={pt.x}
+                      disabled={controlsDisabled || !config.cornerPinEnabled}
+                      onChange={(e) => handleCornerInputChange(item.key, "x", e.target.value)}
+                      className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0 text-right text-[9px] text-[var(--text-primary)] disabled:opacity-45"
+                    />
+                  </label>
+                  <label className="flex min-w-0 flex-1 items-center gap-0.5">
+                    <span className="text-[var(--text-muted)]">縦</span>
+                    <input
+                      type="number"
+                      data-testid={`lens-corner-${item.key}-y`}
+                      aria-label={`${item.label} 縦位置`}
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={pt.y}
+                      disabled={controlsDisabled || !config.cornerPinEnabled}
+                      onChange={(e) => handleCornerInputChange(item.key, "y", e.target.value)}
+                      className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0 text-right text-[9px] text-[var(--text-primary)] disabled:opacity-45"
+                    />
+                  </label>
+                </div>
               );
             })}
-          </svg>
+          </div>
         </div>
-
-        {/* Numeric Corner Coordinates (TL / TR / BL / BR) */}
-        <div
-          data-testid="lens-corner-coordinates-grid"
-          className="grid grid-cols-2 gap-1 text-[9px] font-mono tabular-nums"
-        >
-          {CORNER_META.map((item) => {
-            const pt = config.corners[item.key];
-            return (
-              <div
-                key={item.key}
-                title={item.title}
-                className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5"
-              >
-                <span className="w-4 shrink-0 font-semibold text-[var(--text-secondary)]">
-                  {item.label}
-                </span>
-                <label className="flex min-w-0 flex-1 items-center gap-0.5">
-                  <span className="text-[var(--text-muted)]">X</span>
-                  <input
-                    type="number"
-                    data-testid={`lens-corner-${item.key}-x`}
-                    aria-label={`${item.label} X座標`}
-                    min={0}
-                    max={1}
-                    step={0.01}
-                    value={pt.x}
-                    disabled={controlsDisabled || !config.cornerPinEnabled}
-                    onChange={(e) => handleCornerInputChange(item.key, "x", e.target.value)}
-                    className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0 text-right text-[9px] text-[var(--text-primary)] disabled:opacity-45"
-                  />
-                </label>
-                <label className="flex min-w-0 flex-1 items-center gap-0.5">
-                  <span className="text-[var(--text-muted)]">Y</span>
-                  <input
-                    type="number"
-                    data-testid={`lens-corner-${item.key}-y`}
-                    aria-label={`${item.label} Y座標`}
-                    min={0}
-                    max={1}
-                    step={0.01}
-                    value={pt.y}
-                    disabled={controlsDisabled || !config.cornerPinEnabled}
-                    onChange={(e) => handleCornerInputChange(item.key, "y", e.target.value)}
-                    className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0 text-right text-[9px] text-[var(--text-primary)] disabled:opacity-45"
-                  />
-                </label>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Footer Reset Action */}
-      <button
-        type="button"
-        disabled={disabled || (isIdentity && config.enabled)}
-        data-testid="lens-perspective-reset-button"
-        onClick={handleReset}
-        title="レンズ歪み・色収差・パース・四隅遠近変形をすべて初期状態へ戻す"
-        className="flex h-[26px] w-full items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--status-danger)] hover:text-[var(--status-danger)] disabled:opacity-45"
-      >
-        <RotateCcw className="h-3 w-3 shrink-0" />
-        <span>レンズ・遠近補正をリセット</span>
-      </button>
+      </details>
     </section>
   );
 }

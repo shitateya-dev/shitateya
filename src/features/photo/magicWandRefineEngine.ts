@@ -51,6 +51,14 @@ export interface MagicWandCoverageStats {
   coveragePct: number;
 }
 
+export interface MagicWandPreviewSample {
+  readonly projectId: string;
+  readonly layerId: string | null;
+  readonly width: number;
+  readonly height: number;
+  readonly rgba: Uint8ClampedArray;
+}
+
 export const MAGIC_WAND_TOLERANCE_MIN = 0;
 export const MAGIC_WAND_TOLERANCE_MAX = 255;
 export const MAGIC_WAND_FEATHER_MIN = 0;
@@ -65,7 +73,7 @@ const INV_SQRT3 = 1 / Math.sqrt(3);
 export const MAGIC_WAND_PRESETS: readonly MagicWandPresetDescriptor[] = [
   {
     id: "white_bg_cutout",
-    label: "白背景ワンクリック透過",
+    label: "白背景透過",
     description: "白・明灰の連続背景を素早く透過",
     patch: {
       enabled: true,
@@ -82,7 +90,7 @@ export const MAGIC_WAND_PRESETS: readonly MagicWandPresetDescriptor[] = [
   },
   {
     id: "chroma_key_cutout",
-    label: "グリーン/ブルー背景抜き",
+    label: "緑・青背景抜き",
     description: "画面全体の近似クロマキー色を広域透過",
     patch: {
       enabled: true,
@@ -99,7 +107,7 @@ export const MAGIC_WAND_PRESETS: readonly MagicWandPresetDescriptor[] = [
   },
   {
     id: "soft_edge_cutout",
-    label: "ソフト輪郭切り抜き",
+    label: "ソフト輪郭抜き",
     description: "人物・柔らかい輪郭をフェザー付きで残す",
     patch: {
       enabled: true,
@@ -115,7 +123,7 @@ export const MAGIC_WAND_PRESETS: readonly MagicWandPresetDescriptor[] = [
   },
   {
     id: "defringe_1px_cutout",
-    label: "フチ1px詰め抜き",
+    label: "フチ1px詰め",
     description: "背景マスクを1px拡張して白フチを除去",
     patch: {
       enabled: true,

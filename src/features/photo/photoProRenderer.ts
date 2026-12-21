@@ -30,7 +30,11 @@ import {
   isLevelsStateNeutral,
   type LevelsState,
 } from "../inspector/PhotoLevelsHslPanel";
-import { buildCompositeToneCurveLuts, type ToneCurveState } from "../inspector/toneCurveMath";
+import {
+  buildCompositeToneCurveLuts,
+  createDefaultToneCurve,
+  type ToneCurveState,
+} from "../inspector/toneCurveMath";
 import {
   applyCropStraightenToRgbaBuffer,
   type CropStraightenConfig,
@@ -47,7 +51,11 @@ import {
   hasActiveLensPerspective,
   type LensPerspectiveConfig,
 } from "./lensPerspectiveEngine";
-import { applyRefinedMaskToRgbaBuffer, type MagicWandConfig } from "./magicWandRefineEngine";
+import {
+  applyRefinedMaskToRgbaBuffer,
+  type MagicWandConfig,
+  type MagicWandPreviewSample,
+} from "./magicWandRefineEngine";
 import {
   type CloneStampStrokeRecord,
   getPhotoProState,
@@ -1596,4 +1604,92 @@ export function renderPhotoProToCanvas(
 
   ctx.putImageData(imageData, 0, 0);
   return finalHist;
+}
+
+export interface CaptureMagicWandPreviewOptions {
+  activeLayerId?: string | null;
+  isTauriMode?: boolean;
+  tauriPreviewImage?: HTMLImageElement | null;
+  maxDimension?: number;
+  createCanvas?: (width: number, height: number) => HTMLCanvasElement | null;
+}
+
+/**
+ * Renders a compact, aspect-preserving unmasked RGBA sample buffer of the active
+ * Photo project layers so MagicWandRefinePanel previews real photo pixels instead
+ * of a static fallback graphic.
+ */
+export function captureMagicWandPreviewSample(
+  project: ProjectSnapshotDto_Serialize,
+  loadedImages: Map<string, HTMLImageElement>,
+  options: CaptureMagicWandPreviewOptions = {},
+): MagicWandPreviewSample | null {
+  const visibleLayers = project.layers.filter((layer) => layer.visible);
+  if (visibleLayers.length === 0) {
+    return null;
+  }
+
+  const hasLocalBrowserImage = project.layers.some((layer) =>
+    Boolean(layer.sourcePath && loadedImages.has(layer.sourcePath)),
+  );
+  if (options.isTauriMode && !hasLocalBrowserImage) {
+    const previewImg = options.tauriPreviewImage;
+    if (!previewImg?.complete || previewImg.naturalWidth <= 0) {
+      return null;
+    }
+  }
+
+  const maxDim = Math.max(16, Math.min(256, Math.round(options.maxDimension ?? 128)));
+  const docW = Math.max(1, project.canvas.width);
+  const docH = Math.max(1, project.canvas.height);
+  const aspect = docW / docH;
+  const width = Math.max(16, aspect >= 1 ? maxDim : Math.round(maxDim * aspect));
+  const height = Math.max(16, aspect >= 1 ? Math.round(maxDim / aspect) : maxDim);
+
+  const canvas = options.createCanvas
+    ? options.createCanvas(width, height)
+    : typeof document !== "undefined"
+      ? Object.assign(document.createElement("canvas"), { width, height })
+      : null;
+  if (!canvas) {
+    return null;
+  }
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    return null;
+  }
+
+  renderPhotoProToCanvas(canvas, project, loadedImages, {
+    bypassAdjustment: false,
+    toneCurve: createDefaultToneCurve(),
+    levels: null,
+    hslMixer: null,
+    magicWand: null,
+    layerStyles: null,
+    colorMatchWipe: null,
+    lensPerspective: null,
+    cropStraighten: null,
+    activeLayerId: options.activeLayerId,
+    strokes: [],
+    healingPatches: [],
+    cloneStrokes: [],
+    isTauriMode: options.isTauriMode,
+    tauriPreviewImage: options.tauriPreviewImage,
+  });
+
+  try {
+    const imageData = ctx.getImageData(0, 0, width, height);
+    return {
+      projectId: project.id,
+      layerId: options.activeLayerId ?? visibleLayers[visibleLayers.length - 1]?.id ?? null,
+      width,
+      height,
+      rgba: new Uint8ClampedArray(imageData.data),
+    };
+  } catch {
+    return null;
+  }
 }

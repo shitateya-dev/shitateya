@@ -96,6 +96,7 @@ import {
   createDefaultMagicWandConfig,
   type MagicWandConfig,
   type MagicWandPresetId,
+  type MagicWandPreviewSample,
   resetMagicWandConfig,
   sanitizeMagicWandConfig,
 } from "./magicWandRefineEngine";
@@ -153,6 +154,7 @@ export type ExtendedPhotoToolId =
   | "pen"
   | "lasso"
   | "polygonal_lasso"
+  | "magic_wand"
   | "shape"
   | "healing"
   | "clone";
@@ -295,6 +297,7 @@ export interface PhotoProState {
   magicWand: MagicWandConfig;
   magicWandByProject: Record<string, MagicWandConfig>;
   magicWandSeedPickActive: boolean;
+  magicWandPreviewSample: MagicWandPreviewSample | null;
   colorMatchWipe: ColorMatchWipeState;
   colorMatchWipeByProject: Record<string, ColorMatchWipeState>;
   layerTransforms: Record<string, LayerTransformDto>;
@@ -1154,6 +1157,7 @@ function createInitialState(hydrateStorage = true): PhotoProState {
     magicWand: persistedMagicWand.magicWand,
     magicWandByProject: persistedMagicWand.magicWandByProject,
     magicWandSeedPickActive: false,
+    magicWandPreviewSample: null,
     colorMatchWipe: persistedColorMatchWipe.colorMatchWipe,
     colorMatchWipeByProject: persistedColorMatchWipe.colorMatchWipeByProject,
     layerTransforms: {},
@@ -1328,6 +1332,7 @@ export function isExtendedOnlyTool(
     tool === "pen" ||
     tool === "lasso" ||
     tool === "polygonal_lasso" ||
+    tool === "magic_wand" ||
     tool === "shape" ||
     tool === "healing" ||
     tool === "clone"
@@ -1531,6 +1536,16 @@ export function hasActiveMagicWandForProject(
   projectId?: string | null,
 ): boolean {
   return resolveProjectMagicWand(proState, projectId).enabled;
+}
+
+export function resolveProjectMagicWandPreviewSample(
+  proState: PhotoProState,
+  projectId?: string | null,
+): MagicWandPreviewSample | null {
+  const sample = proState.magicWandPreviewSample;
+  if (!sample) return null;
+  if (projectId && sample.projectId !== projectId) return null;
+  return sample;
 }
 
 export function resolveProjectColorMatchWipe(
@@ -2897,6 +2912,12 @@ export const photoProActions = {
     setState((prev) => ({
       ...prev,
       magicWandSeedPickActive: Boolean(active),
+    }));
+  },
+  setMagicWandPreviewSample(sample: MagicWandPreviewSample | null): void {
+    setState((prev) => ({
+      ...prev,
+      magicWandPreviewSample: sample,
     }));
   },
   toggleMagicWandSeedPickActive(): boolean {

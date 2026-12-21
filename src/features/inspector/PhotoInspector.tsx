@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, Crop, RotateCcw } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ZERO_COLOR_ADJUSTMENT } from "../../app/studioTypes";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
@@ -43,12 +43,15 @@ import {
 } from "../photo/layerStylesEngine";
 import {
   hasActiveLensPerspective,
-  isIdentityLensPerspectiveConfig,
   type LensPerspectiveConfig,
   resetLensPerspectiveConfig,
 } from "../photo/lensPerspectiveEngine";
 import { MagicWandRefinePanel } from "../photo/MagicWandRefinePanel";
-import { type MagicWandConfig, resetMagicWandConfig } from "../photo/magicWandRefineEngine";
+import {
+  type MagicWandConfig,
+  type MagicWandPreviewSample,
+  resetMagicWandConfig,
+} from "../photo/magicWandRefineEngine";
 import {
   isDefaultMagicWandConfig,
   photoProActions,
@@ -61,6 +64,7 @@ import {
   resolveProjectLevels,
   resolveProjectLutGrading,
   resolveProjectMagicWand,
+  resolveProjectMagicWandPreviewSample,
   resolveProjectSmartFilters,
   usePhotoProState,
 } from "../photo/photoProStore";
@@ -184,6 +188,7 @@ export interface PhotoInspectorProps {
   layerStyle?: LayerStyleConfig;
   copiedLayerStyle?: LayerStyleConfig | null;
   magicWand?: MagicWandConfig;
+  magicWandSample?: MagicWandPreviewSample | null;
   cropStraighten?: CropStraightenConfig;
   lensPerspective?: LensPerspectiveConfig;
   initialOpenSection?: PhotoInspectorExtendedSectionId | "crop" | "all";
@@ -246,6 +251,7 @@ export function PhotoInspector({
   layerStyle: controlledLayerStyle,
   copiedLayerStyle: controlledCopiedLayerStyle,
   magicWand: controlledMagicWand,
+  magicWandSample: controlledMagicWandSample,
   cropStraighten: controlledCropStraighten,
   lensPerspective: controlledLensPerspective,
   initialOpenSection = "grade",
@@ -697,6 +703,7 @@ export function PhotoInspector({
   };
 
   const layers = project?.layers ?? [];
+  const hasLayers = layers.length > 0;
   const selectedLayer =
     layers.find((item) => item.id === studio.selectedLayerId) ?? layers[layers.length - 1] ?? null;
 
@@ -821,7 +828,6 @@ export function PhotoInspector({
     [controlledLensPerspective, proState, project?.id],
   );
   const lensPerspectiveModified = hasActiveLensPerspective(activeLensPerspective);
-  const lensPerspectiveHasNonDefault = !isIdentityLensPerspectiveConfig(activeLensPerspective);
 
   const handleLensPerspectiveChange = (next: LensPerspectiveConfig) => {
     if (!controlledLensPerspective) {
@@ -842,8 +848,42 @@ export function PhotoInspector({
     () => controlledMagicWand ?? resolveProjectMagicWand(proState, project?.id ?? null),
     [controlledMagicWand, proState, project?.id],
   );
+  const activeMagicWandSample = useMemo(
+    () =>
+      controlledMagicWandSample !== undefined
+        ? controlledMagicWandSample
+        : resolveProjectMagicWandPreviewSample(proState, project?.id ?? null),
+    [controlledMagicWandSample, proState, project?.id],
+  );
   const magicWandModified = activeMagicWand.enabled;
   const magicWandHasNonDefault = !isDefaultMagicWandConfig(activeMagicWand);
+
+  const prevExtendedToolRef = useRef(proState.extendedTool);
+  useEffect(() => {
+    const prevTool = prevExtendedToolRef.current;
+    prevExtendedToolRef.current = proState.extendedTool;
+    if (proState.extendedTool === "magic_wand" && prevTool !== "magic_wand") {
+      lastSectionByCategoryRef.current.effects = "magicWand";
+      setActiveCategory("effects");
+      setActiveSectionId("magicWand");
+      setMagicWandOpen(true);
+      setMagicWandMounted(true);
+      if (!allSectionsMode) {
+        setGradeOpen(false);
+        setLutOpen(false);
+        setColorMatchOpen(false);
+        setLayerStylesOpen(false);
+        setCropStraightenOpen(false);
+        setLensPerspectiveOpen(false);
+        setTransformOpen(false);
+        setFiltersOpen(false);
+        setCurveOpen(false);
+        setWheelsOpen(false);
+        setLevelsHslOpen(false);
+        setScopesOpen(false);
+      }
+    }
+  }, [proState.extendedTool, allSectionsMode]);
 
   const handleMagicWandChange = (next: MagicWandConfig) => {
     if (!controlledMagicWand) {
@@ -864,7 +904,7 @@ export function PhotoInspector({
   };
 
   const handleToggleMagicWandSeedPick = () => {
-    if (!project) return;
+    if (!project || layers.length === 0) return;
     photoProActions.toggleMagicWandSeedPickActive();
   };
 
@@ -1459,26 +1499,17 @@ export function PhotoInspector({
               />
             )}
           </button>
-
-          <button
-            type="button"
-            disabled={!project || !magicWandHasNonDefault}
-            data-testid="photo-magic-wand-reset-btn"
-            onClick={handleResetMagicWand}
-            title="自動選択・境界調整をすべて初期化"
-            aria-label="自動選択・境界調整を初期化"
-            className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
-          >
-            <RotateCcw className="h-2.5 w-2.5" />
-            <span>初期化</span>
-          </button>
         </div>
         {(magicWandMounted || magicWandOpen) && (
           <div hidden={!magicWandOpen} className={magicWandOpen ? undefined : "hidden"}>
             <MagicWandRefinePanel
               config={activeMagicWand}
+              sampleRgba={activeMagicWandSample?.rgba}
+              sampleWidth={activeMagicWandSample?.width}
+              sampleHeight={activeMagicWandSample?.height}
+              hasLayers={hasLayers}
               disabled={!project}
-              canvasSeedPickActive={proState.magicWandSeedPickActive}
+              canvasSeedPickActive={hasLayers && proState.magicWandSeedPickActive}
               onToggleCanvasSeedPick={handleToggleMagicWandSeedPick}
               onChange={handleMagicWandChange}
               onReset={handleResetMagicWand}
@@ -1640,19 +1671,6 @@ export function PhotoInspector({
                 className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
               />
             )}
-          </button>
-
-          <button
-            type="button"
-            disabled={!project || (!lensPerspectiveHasNonDefault && activeLensPerspective.enabled)}
-            data-testid="photo-lens-perspective-reset-btn"
-            onClick={handleResetLensPerspective}
-            title="レンズ歪み・色収差・パース・四隅遠近変形をすべて初期化"
-            aria-label="レンズ・遠近補正を初期化"
-            className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
-          >
-            <RotateCcw className="h-2.5 w-2.5" />
-            <span>初期化</span>
           </button>
         </div>
         {(lensPerspectiveMounted || lensPerspectiveOpen) && (
