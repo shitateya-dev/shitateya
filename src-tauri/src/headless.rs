@@ -34,6 +34,7 @@ use shitateya_core::features::project::domain::{
 };
 use shitateya_core::features::render::domain::ImageExportFormat;
 use shitateya_core::features::timeline::application::flows::TrackStatePatch;
+use shitateya_core::features::timeline::domain::export_encoding::MAX_CRF;
 use shitateya_core::features::timeline::domain::{
     AdjustmentClip, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipColorAdjustment,
     ClipPlacementMode, ClipTransform, DuckingRule, EasingKind, EffectKind, EffectSpec,
@@ -2638,6 +2639,10 @@ fn run_cli_export_video(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) ->
                 payload.insert(key.to_string(), value);
                 idx += 2;
             }
+            flag if export_encoding_flag_key(flag).is_some() => {
+                eprintln!("Error: {flag} needs a value");
+                return 2;
+            }
             flag => {
                 eprintln!("Error: unrecognized option '{flag}' for export-video");
                 return 2;
@@ -2739,7 +2744,7 @@ fn parse_video_encoding_settings(
     if let Some(crf) = strict_unsigned(args, "crf")? {
         settings.crf = Some(u8::try_from(crf).map_err(|_| {
             AgentBridgeError::InvalidRequest(format!(
-                "crf must be an integer within 0..=51 (got {crf})"
+                "crf must be an integer within 0..={MAX_CRF} (got {crf})"
             ))
         })?);
     }
@@ -4668,9 +4673,72 @@ mod sns_export_finish_entry_tests {
         assert_eq!(cli(&["--loudness-target", "loud"]), 2);
         assert_ne!(cli(&["--quality", "ultra"]), 0);
         assert_ne!(cli(&["--crf", "60"]), 0);
+        assert_eq!(
+            cli(&["--quality"]),
+            2,
+            "a flag without its value is refused"
+        );
         assert!(
             !Path::new(&out).exists(),
             "rejected CLI export must not create a file"
+        );
+    }
+
+    /// エージェントが読む道具一覧の選択肢・範囲が、実際に受け付ける値と食い違わないこと。
+    #[test]
+    fn export_video_schema_matches_the_accepted_settings() {
+        use shitateya_core::features::agent_bridge::domain::default_mcp_tools;
+        use shitateya_core::features::timeline::domain::export_encoding::{
+            MAX_CRF, MAX_LOUDNESS_TARGET_LUFS, MAX_TRUE_PEAK_DBTP, MAX_VIDEO_BITRATE_KBPS,
+            MIN_LOUDNESS_TARGET_LUFS, MIN_TRUE_PEAK_DBTP, MIN_VIDEO_BITRATE_KBPS,
+        };
+        use shitateya_core::features::timeline::domain::{
+            EncoderSpeed, ExportQuality, FrameRateMode, LoudnessPreset,
+        };
+
+        let tool = default_mcp_tools()
+            .into_iter()
+            .find(|tool| tool.name == "export_video")
+            .expect("export_video tool");
+        let props = &tool.input_schema["properties"];
+        let choices = |key: &str| -> Vec<String> {
+            props[key]["enum"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{key} has enum"))
+                .iter()
+                .map(|v| v.as_str().unwrap().to_string())
+                .collect()
+        };
+        let keys = |list: &[&str]| -> Vec<String> { list.iter().map(|k| k.to_string()).collect() };
+        assert_eq!(choices("quality"), keys(ExportQuality::KEYS));
+        assert_eq!(choices("encoder_preset"), keys(EncoderSpeed::KEYS));
+        assert_eq!(choices("frame_rate_mode"), keys(FrameRateMode::KEYS));
+        assert_eq!(choices("loudness"), keys(LoudnessPreset::KEYS));
+        for key in EncoderSpeed::KEYS {
+            assert_eq!(EncoderSpeed::parse_key(key).unwrap().as_key(), *key);
+        }
+
+        let range = |key: &str| -> (f64, f64) {
+            (
+                props[key]["minimum"].as_f64().unwrap(),
+                props[key]["maximum"].as_f64().unwrap(),
+            )
+        };
+        assert_eq!(range("crf"), (0.0, f64::from(MAX_CRF)));
+        assert_eq!(
+            range("video_bitrate_kbps"),
+            (
+                f64::from(MIN_VIDEO_BITRATE_KBPS),
+                f64::from(MAX_VIDEO_BITRATE_KBPS)
+            )
+        );
+        assert_eq!(
+            range("loudness_target_lufs"),
+            (MIN_LOUDNESS_TARGET_LUFS, MAX_LOUDNESS_TARGET_LUFS)
+        );
+        assert_eq!(
+            range("true_peak_dbtp"),
+            (MIN_TRUE_PEAK_DBTP, MAX_TRUE_PEAK_DBTP)
         );
     }
 }

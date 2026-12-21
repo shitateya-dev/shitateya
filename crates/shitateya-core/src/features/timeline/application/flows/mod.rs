@@ -5,7 +5,7 @@ use crate::features::timeline::application::ports::{
 use crate::features::timeline::domain::{
     export_cues_to_srt, import_cues_from_srt, AdjustmentClip, AudioMixPreset, AudioSplitEdit,
     BeatDetectionOptions, ClipColorAdjustment, ClipPlacementMode, ClipTransform, DetectedBeats,
-    DuckingRule, EffectSpec, KeyframeSpec, RenderedTimelineFrame, SpeedRampSpec,
+    DuckingRule, EffectSpec, FrameRateMode, KeyframeSpec, RenderedTimelineFrame, SpeedRampSpec,
     StyledTransitionSpec, SubtitleCue, TimelineClip, TimelineError, TimelineMarker,
     TimelineMarkerKind, TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind,
     TransitionSpec, VideoEncodingSettings, VideoExportOutcome, VideoExportSpec,
@@ -642,19 +642,19 @@ impl<'a> TimelineFlows<'a> {
         sequence.build_render_plan(spec)
     }
 
+    /// 既定の仕上げ（SNS 投稿向けの高画質・作品のフレームレート・音はミックスどおり）で書き出す。
     pub fn export_video(
         &self,
         project_id: &str,
         spec: &VideoExportSpec,
     ) -> Result<VideoExportOutcome, TimelineError> {
-        let plan = self.plan_video_export(project_id, spec)?;
-        self.exporter.export_video(&plan)
+        self.export_video_with_encoding(project_id, spec, &VideoEncodingSettings::default())
     }
 
     /// 書き出しの仕上げの指定（画質・書き出し速度・目標ビットレート・コマ数の扱い・音の大きさ）を付けて書き出す。
     ///
     /// 1. 指定と書き出し先を検査する（不正なら何も書き出さない）。
-    /// 2. 作品の合成の計画を組み、動画素材の平均フレームレートを調べる。
+    /// 2. 作品の合成の計画を組み、コマ数の扱いが作品どおりでなければ動画素材の平均フレームレートを調べる。
     /// 3. 指定と素材から、合成するフレームレートと書き出すフレームレートを決める。
     /// 4. 合成するフレームレートが作品と違えば、その値で計画を組み直す。
     /// 5. 決めた仕上げで書き出す。指定は作品には保存しない。
@@ -664,11 +664,17 @@ impl<'a> TimelineFlows<'a> {
         spec: &VideoExportSpec,
         settings: &VideoEncodingSettings,
     ) -> Result<VideoExportOutcome, TimelineError> {
+        spec.validate()?;
         settings.validate()?;
         let sequence = self.repository.load(project_id)?;
         let mut plan = sequence.build_render_plan(spec)?;
 
-        let source_fps = self.highest_source_frame_rate(&plan);
+        let source_fps = match settings.frame_rate_mode {
+            FrameRateMode::Project => None,
+            FrameRateMode::MatchSource | FrameRateMode::Blend => {
+                self.highest_source_frame_rate(&plan)
+            }
+        };
         let encoding = settings.resolve(spec.fps, source_fps);
         if encoding.frame_rate.render_fps != plan.fps {
             let render_spec = VideoExportSpec {

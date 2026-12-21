@@ -5,14 +5,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use super::export_finishing::{
-    finishing_audio_chain, finishing_video_chain, measure_mix_loudness, measure_output_loudness,
-    partial_output_path, video_encoding_args, COMPOSED_AUDIO, FINISHED_AUDIO, FINISHED_VIDEO,
+    finishing_video_chain, prepare_loudness, video_encoding_args, PartialOutput, COMPOSED_AUDIO,
+    FINISHED_AUDIO, FINISHED_VIDEO,
 };
 use super::subtitle_renderer::{render_subtitle_cues_to_pngs, resolve_system_font_path};
 use crate::features::timeline::application::ports::VideoExporterPort;
 use crate::features::timeline::domain::{
-    cue_requires_cjk_font, AppliedLoudness, AppliedVideoEncoding, LoudnessMeasurement,
-    LoudnessTarget, ResolvedVideoEncoding, TimelineError, TimelineRenderPlan, VideoExportOutcome,
+    cue_requires_cjk_font, AppliedVideoEncoding, ResolvedVideoEncoding, TimelineError,
+    TimelineRenderPlan, VideoExportOutcome,
 };
 use crate::media_binaries::{is_media_binary_available, resolve_media_binary, MediaBinary};
 
@@ -30,7 +30,7 @@ enum SubtitleBurnInPlan {
 struct OutputFinish<'a> {
     encoding: &'a ResolvedVideoEncoding,
     /// 音の大きさをそろえる段（指定がなければ `None` で、ミックスどおり）。
-    audio_chain: Option<String>,
+    audio_chain: Option<&'a str>,
     output_path: &'a str,
 }
 
@@ -39,7 +39,13 @@ struct OutputFinish<'a> {
 /// disk and `ffmpeg` is available, renders a real H.264/AAC MP4 (with optional
 /// timed `mov_text` subtitles and styled `drawtext` burn-in when supported).
 /// When assets are virtual paths (e.g. dry-run / unit planning), safely returns
-/// the verified filter plan without failing.
+/// the verified filter plan (with the requested encoding) without failing.
+///
+/// 実際に書き出すときは次の順で進める。
+/// 1. 音の大きさの指定があれば、完成ミックスを 1 回測る（2 パスの 1 回目）。
+/// 2. 出力先と同じフォルダの一時ファイルへ、仕上げの段（色・コマ・音）を足して書き出す。
+/// 3. 一時ファイルの音を測り直し、成功したときだけ出力先へ置き換える。
+///    途中で失敗したら一時ファイルを消し、出力先の既存ファイルには触れない。
 #[derive(Default)]
 pub struct FfmpegVideoExporter;
 
@@ -80,6 +86,7 @@ impl FfmpegVideoExporter {
         plan: &TimelineRenderPlan,
         srt_path: Option<&Path>,
         enable_drawtext: bool,
+        encoding: &ResolvedVideoEncoding,
     ) -> Vec<String> {
         let burn_in = if enable_drawtext && !plan.subtitle_cues.is_empty() {
             let needs_cjk = plan.subtitle_cues.iter().any(cue_requires_cjk_font);
@@ -92,50 +99,12 @@ impl FfmpegVideoExporter {
         } else {
             SubtitleBurnInPlan::None
         };
-        let encoding = ResolvedVideoEncoding::defaults_for(plan.fps);
         let finish = OutputFinish {
-            encoding: &encoding,
+            encoding,
             audio_chain: None,
             output_path: &plan.output_path,
         };
         Self::build_ffmpeg_args_with_burn_in(plan, srt_path, &burn_in, &finish)
-    }
-
-    /// 音の大きさの指定があれば完成ミックスを 1 回測り、2 回目の書き出しでそろえる段を決める。
-    /// 音がない・ほぼ無音なら増幅せず、そろえなかった理由を残す。
-    fn prepare_loudness(
-        ffmpeg: &Path,
-        plan: &TimelineRenderPlan,
-        encoding: &ResolvedVideoEncoding,
-    ) -> Result<LoudnessStep, TimelineError> {
-        let Some(target) = encoding.loudness else {
-            return Ok(LoudnessStep::Off);
-        };
-        if !plan.has_audio_output {
-            return Ok(LoudnessStep::Skipped(AppliedLoudness::skipped(
-                target,
-                None,
-                "作品に音がないため、音の大きさはそろえていません",
-            )));
-        }
-        let measured = measure_mix_loudness(
-            ffmpeg,
-            &Self::media_input_args(plan),
-            &plan.filter_complex,
-            &target,
-        )?;
-        if measured.is_effectively_silent() {
-            return Ok(LoudnessStep::Skipped(AppliedLoudness::skipped(
-                target,
-                Some(measured),
-                "音がほぼ無音（-70 LUFS 未満）のため、増幅せずにそのまま書き出しました",
-            )));
-        }
-        Ok(LoudnessStep::Normalize {
-            chain: finishing_audio_chain(&target, &measured),
-            target,
-            measured,
-        })
     }
 
     /// 合成の計画が参照する素材の入力引数（書き出しと音の測定で同じものを使う）。
@@ -251,6 +220,7 @@ impl FfmpegVideoExporter {
 }
 
 impl VideoExporterPort for FfmpegVideoExporter {
+    /// 計画と決めた設定で書き出す。手順は [`FfmpegVideoExporter`] の説明のとおり。
     fn export_video_encoded(
         &self,
         plan: &TimelineRenderPlan,
@@ -266,7 +236,7 @@ impl VideoExporterPort for FfmpegVideoExporter {
         let all_virtual_or_empty =
             media_paths.is_empty() || missing_paths.len() == media_paths.len();
         if all_virtual_or_empty {
-            let planned_args = Self::build_ffmpeg_args(plan, None, false);
+            let planned_args = Self::build_ffmpeg_args(plan, None, false, encoding);
             return Ok(VideoExportOutcome {
                 output_path: plan.output_path.clone(),
                 mix_preset: plan.mix_preset,
@@ -290,7 +260,7 @@ impl VideoExporterPort for FfmpegVideoExporter {
         let ffmpeg = resolve_media_binary(MediaBinary::Ffmpeg)
             .map_err(|err| TimelineError::Export(err.to_string()))?;
 
-        let output_path = Path::new(&plan.output_path);
+        let output_path = resolve_output_destination(&plan.output_path)?;
         if let Some(parent) = output_path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent).map_err(|err| {
@@ -298,23 +268,26 @@ impl VideoExporterPort for FfmpegVideoExporter {
                 })?;
             }
         }
+        // 一時ファイルと字幕の作業ファイルは、以降のどの失敗経路でも片付く。
+        let partial = PartialOutput::reserve(&output_path)?;
+        let mut scratch = SubtitleScratch::default();
 
-        let loudness_step = Self::prepare_loudness(&ffmpeg.path, plan, encoding)?;
-        let partial_path = partial_output_path(output_path);
-        let partial_str = partial_path.to_string_lossy().to_string();
+        let loudness_step = prepare_loudness(
+            &ffmpeg.path,
+            &Self::media_input_args(plan),
+            &plan.filter_complex,
+            plan.has_audio_output,
+            encoding,
+        )?;
 
-        let temp_srt_path = match plan.render_srt() {
-            Some(srt_body) => {
-                let path = create_temp_srt_path(&plan.project_id);
-                fs::write(&path, srt_body).map_err(|err| {
-                    TimelineError::Export(format!("Failed to write temporary subtitle SRT: {err}"))
-                })?;
-                Some(path)
-            }
-            None => None,
-        };
+        if let Some(srt_body) = plan.render_srt() {
+            let path = create_temp_srt_path(&plan.project_id);
+            scratch.srt = Some(path.clone());
+            fs::write(&path, srt_body).map_err(|err| {
+                TimelineError::Export(format!("Failed to write temporary subtitle SRT: {err}"))
+            })?;
+        }
 
-        let mut temp_overlay_dir: Option<PathBuf> = None;
         let burn_in_plan = if plan.include_subtitles && !plan.subtitle_cues.is_empty() {
             let needs_cjk = plan.subtitle_cues.iter().any(cue_requires_cjk_font);
             let drawtext_font = plan
@@ -328,13 +301,13 @@ impl VideoExporterPort for FfmpegVideoExporter {
                 }
             } else {
                 let overlay_dir = create_temp_overlay_dir(&plan.project_id);
+                scratch.overlay_dir = Some(overlay_dir.clone());
                 let png_paths = render_subtitle_cues_to_pngs(
                     &plan.subtitle_cues,
                     plan.width,
                     plan.height,
                     &overlay_dir,
                 )?;
-                temp_overlay_dir = Some(overlay_dir);
                 SubtitleBurnInPlan::OverlayPngs { paths: png_paths }
             }
         } else {
@@ -342,6 +315,7 @@ impl VideoExporterPort for FfmpegVideoExporter {
         };
 
         let subtitles_burned_in = !matches!(burn_in_plan, SubtitleBurnInPlan::None);
+        let partial_str = partial.path().to_string_lossy().to_string();
         let finish = OutputFinish {
             encoding,
             audio_chain: loudness_step.audio_chain(),
@@ -349,36 +323,22 @@ impl VideoExporterPort for FfmpegVideoExporter {
         };
         let args = Self::build_ffmpeg_args_with_burn_in(
             plan,
-            temp_srt_path.as_deref(),
+            scratch.srt.as_deref(),
             &burn_in_plan,
             &finish,
         );
         let command_result = Command::new(&ffmpeg.path).args(&args).output();
+        drop(scratch);
 
-        if let Some(ref srt_file) = temp_srt_path {
-            let _ = fs::remove_file(srt_file);
-        }
-        if let Some(ref overlay_dir) = temp_overlay_dir {
-            let _ = fs::remove_dir_all(overlay_dir);
-        }
+        check_ffmpeg_finished(command_result, &ffmpeg.path, partial.path())?;
+        let loudness = loudness_step.into_applied(&ffmpeg.path, partial.path());
+        partial.publish(&output_path)?;
 
-        let finished =
-            check_ffmpeg_finished(command_result, &ffmpeg.path, &partial_path).and_then(|()| {
-                let loudness = loudness_step.into_applied(&ffmpeg.path, &partial_path);
-                fs::rename(&partial_path, output_path).map_err(|err| {
-                    TimelineError::Export(format!(
-                        "書き出したファイルを出力先へ置けませんでした: {err}"
-                    ))
-                })?;
-                Ok(loudness)
-            });
-        let loudness = match finished {
-            Ok(loudness) => loudness,
-            Err(err) => {
-                let _ = fs::remove_file(&partial_path);
-                return Err(err);
-            }
-        };
+        // 利用者へ返す引数は、一時ファイルではなく実際の出力先で終わる形にする（引数の最後が出力先）。
+        let mut reported_args = args;
+        if let Some(last) = reported_args.last_mut() {
+            last.clone_from(&plan.output_path);
+        }
 
         Ok(VideoExportOutcome {
             output_path: plan.output_path.clone(),
@@ -388,43 +348,54 @@ impl VideoExporterPort for FfmpegVideoExporter {
             ffmpeg_filter_summary: plan.summary.clone(),
             executed_ffmpeg: true,
             subtitles_burned_in,
-            ffmpeg_args: args,
+            ffmpeg_args: reported_args,
             encoding: Some(AppliedVideoEncoding::from_resolved(encoding, loudness)),
         })
     }
 }
 
-/// 音の大きさの処理の段取り（書き出しの前に決め、書き出し後に結果へまとめる）。
-enum LoudnessStep {
-    Off,
-    Skipped(AppliedLoudness),
-    Normalize {
-        target: LoudnessTarget,
-        measured: LoudnessMeasurement,
-        chain: String,
-    },
+/// 書き出し先を、長い処理の前に確かめて決める。
+/// - フォルダの指定（末尾の区切り・既存のフォルダ）は断る。
+/// - シンボリックリンクはリンク先の実体へ書く（リンクそのものを通常のファイルに置き換えない）。
+/// - 読み取り専用の既存ファイルは置き換えない。
+fn resolve_output_destination(output_path: &str) -> Result<PathBuf, TimelineError> {
+    let refuse = |reason: &str| {
+        TimelineError::Export(format!("出力先（{output_path}）に書き出せません: {reason}"))
+    };
+    let path = Path::new(output_path);
+    if output_path.ends_with('/') || output_path.ends_with(std::path::MAIN_SEPARATOR) {
+        return Err(refuse("フォルダではなくファイル名を指定してください"));
+    }
+    let destination = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(path)
+            .map_err(|err| refuse(&format!("リンク先をたどれません ({err})")))?,
+        _ => path.to_path_buf(),
+    };
+    match fs::metadata(&destination) {
+        Ok(meta) if meta.is_dir() => Err(refuse(
+            "同じ名前のフォルダがあります。ファイル名を指定してください",
+        )),
+        Ok(meta) if meta.permissions().readonly() => {
+            Err(refuse("既存のファイルが読み取り専用のため置き換えません"))
+        }
+        _ => Ok(destination),
+    }
 }
 
-impl LoudnessStep {
-    fn audio_chain(&self) -> Option<String> {
-        match self {
-            Self::Normalize { chain, .. } => Some(chain.clone()),
-            Self::Off | Self::Skipped(_) => None,
-        }
-    }
+/// 字幕の焼き込みのために作る作業ファイル。成功・失敗にかかわらず、書き出しの後に消す。
+#[derive(Default)]
+struct SubtitleScratch {
+    srt: Option<PathBuf>,
+    overlay_dir: Option<PathBuf>,
+}
 
-    /// 書き出したファイルを測り直し、目標に届いたかを含めて結果にまとめる。
-    fn into_applied(self, ffmpeg: &Path, written: &Path) -> AppliedLoudness {
-        match self {
-            Self::Off => AppliedLoudness::off(),
-            Self::Skipped(applied) => applied,
-            Self::Normalize {
-                target, measured, ..
-            } => AppliedLoudness::normalized(
-                target,
-                measured,
-                measure_output_loudness(ffmpeg, written),
-            ),
+impl Drop for SubtitleScratch {
+    fn drop(&mut self) {
+        if let Some(srt) = &self.srt {
+            let _ = fs::remove_file(srt);
+        }
+        if let Some(dir) = &self.overlay_dir {
+            let _ = fs::remove_dir_all(dir);
         }
     }
 }
@@ -444,7 +415,7 @@ fn check_ffmpeg_finished(
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(TimelineError::Export(format!(
-            "ffmpeg exited with status {}: {}",
+            "書き出しの ffmpeg が失敗しました（{}）: {}",
             output.status,
             if stderr.is_empty() {
                 "unknown ffmpeg error"

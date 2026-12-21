@@ -30,6 +30,8 @@ pub const LOUDNESS_RANGE_TARGET_LU: f64 = 11.0;
 pub const SILENCE_GATE_LUFS: f64 = -70.0;
 /// 書き出し後の実測が目標から何 LU 以内なら「届いた」とするか。
 pub const LOUDNESS_TOLERANCE_LU: f64 = 1.0;
+/// 書き出す映像の符号化方式（SNS 各社がそのまま受け付ける H.264）。
+pub const OUTPUT_VIDEO_CODEC: &str = "h264";
 
 /// 名前の付いた画質。書き出し速度と圧縮の細かさの組を決める。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -116,7 +118,17 @@ impl EncoderSpeed {
     }
 
     pub fn as_key(self) -> &'static str {
-        Self::KEYS[self as usize]
+        match self {
+            Self::Ultrafast => "ultrafast",
+            Self::Superfast => "superfast",
+            Self::Veryfast => "veryfast",
+            Self::Faster => "faster",
+            Self::Fast => "fast",
+            Self::Medium => "medium",
+            Self::Slow => "slow",
+            Self::Slower => "slower",
+            Self::Veryslow => "veryslow",
+        }
     }
 }
 
@@ -167,6 +179,18 @@ impl LoudnessPreset {
             _ => None,
         }
     }
+
+    /// 名前の付いた目標。`Off` は目標なし。
+    pub fn target(self) -> Option<LoudnessTarget> {
+        match self {
+            Self::Off => None,
+            Self::Social => Some(LoudnessTarget {
+                integrated_lufs: SOCIAL_LOUDNESS_LUFS,
+                true_peak_dbtp: SOCIAL_TRUE_PEAK_DBTP,
+                loudness_range_lu: LOUDNESS_RANGE_TARGET_LU,
+            }),
+        }
+    }
 }
 
 /// 利用者が 1 回の書き出しに付ける仕上げの指定。既定は SNS 投稿向けの高画質。
@@ -198,14 +222,14 @@ impl VideoEncodingSettings {
     pub fn validate(&self) -> Result<(), TimelineError> {
         if let Some(crf) = self.crf {
             if crf > MAX_CRF {
-                return Err(invalid(format!(
+                return Err(TimelineError::InvalidSpec(format!(
                     "crf must be an integer within 0..={MAX_CRF} (got {crf})"
                 )));
             }
         }
         if let Some(kbps) = self.video_bitrate_kbps {
             if !(MIN_VIDEO_BITRATE_KBPS..=MAX_VIDEO_BITRATE_KBPS).contains(&kbps) {
-                return Err(invalid(format!(
+                return Err(TimelineError::InvalidSpec(format!(
                     "video_bitrate_kbps must be within {MIN_VIDEO_BITRATE_KBPS}..={MAX_VIDEO_BITRATE_KBPS} (got {kbps})"
                 )));
             }
@@ -214,14 +238,14 @@ impl VideoEncodingSettings {
             if !lufs.is_finite()
                 || !(MIN_LOUDNESS_TARGET_LUFS..=MAX_LOUDNESS_TARGET_LUFS).contains(&lufs)
             {
-                return Err(invalid(format!(
+                return Err(TimelineError::InvalidSpec(format!(
                     "loudness_target_lufs must be within {MIN_LOUDNESS_TARGET_LUFS}..={MAX_LOUDNESS_TARGET_LUFS} (got {lufs})"
                 )));
             }
         }
         if let Some(tp) = self.true_peak_dbtp {
             if !tp.is_finite() || !(MIN_TRUE_PEAK_DBTP..=MAX_TRUE_PEAK_DBTP).contains(&tp) {
-                return Err(invalid(format!(
+                return Err(TimelineError::InvalidSpec(format!(
                     "true_peak_dbtp must be within {MIN_TRUE_PEAK_DBTP}..={MAX_TRUE_PEAK_DBTP} (got {tp})"
                 )));
             }
@@ -253,21 +277,20 @@ impl VideoEncodingSettings {
         }
     }
 
+    /// 名前の付いた目標に、数値の指定を上書きする。数値だけを指定したときは SNS 向けを土台にする。
     fn loudness_target(&self) -> Option<LoudnessTarget> {
-        let preset_enabled = self.loudness == LoudnessPreset::Social;
-        if !preset_enabled && self.loudness_target_lufs.is_none() && self.true_peak_dbtp.is_none() {
-            return None;
-        }
+        let numeric_override = self.loudness_target_lufs.is_some() || self.true_peak_dbtp.is_some();
+        let base = match self.loudness.target() {
+            Some(target) => target,
+            None if numeric_override => LoudnessPreset::Social.target()?,
+            None => return None,
+        };
         Some(LoudnessTarget {
-            integrated_lufs: self.loudness_target_lufs.unwrap_or(SOCIAL_LOUDNESS_LUFS),
-            true_peak_dbtp: self.true_peak_dbtp.unwrap_or(SOCIAL_TRUE_PEAK_DBTP),
-            loudness_range_lu: LOUDNESS_RANGE_TARGET_LU,
+            integrated_lufs: self.loudness_target_lufs.unwrap_or(base.integrated_lufs),
+            true_peak_dbtp: self.true_peak_dbtp.unwrap_or(base.true_peak_dbtp),
+            ..base
         })
     }
-}
-
-fn invalid(message: String) -> TimelineError {
-    TimelineError::InvalidSpec(message)
 }
 
 /// 書き出し器が従う具体的な設定。
@@ -337,7 +360,7 @@ fn resolve_frame_rates(
     match (mode, rounded_source) {
         (FrameRateMode::Project, _) => unchanged(None),
         (_, None) => unchanged(Some(format!(
-            "動画素材がないため、作品のフレームレート {requested_fps}fps のまま書き出しました"
+            "動画素材がない、または素材のフレームレートを調べられなかったため、作品のフレームレート {requested_fps}fps のまま書き出しました"
         ))),
         (FrameRateMode::MatchSource, Some(src)) => FrameRatePlan {
             mode,
@@ -415,6 +438,7 @@ pub struct AppliedLoudness {
     pub measured_before: Option<LoudnessMeasurement>,
     pub measured_output: Option<OutputLoudness>,
     /// 書き出し後の実測が、統合ラウドネス ±1 LU かつ真のピーク以下に収まったか。
+    /// そろえなかったとき、または書き出し後に測れなかったときは `None`（理由は `note`）。
     pub target_reached: Option<bool>,
     pub note: Option<String>,
 }
@@ -447,11 +471,16 @@ impl AppliedLoudness {
     }
 
     /// 書き出したファイルの実測から、目標に届いたかを判定して結果をまとめる。
+    /// 測れなかったときは、その理由を `note` に残す。
     pub fn normalized(
         target: LoudnessTarget,
         measured_before: LoudnessMeasurement,
-        measured_output: Option<OutputLoudness>,
+        output_measurement: Result<OutputLoudness, String>,
     ) -> Self {
+        let (measured_output, unmeasured_reason) = match output_measurement {
+            Ok(out) => (Some(out), None),
+            Err(reason) => (None, Some(reason)),
+        };
         let target_reached = measured_output.map(|out| {
             (out.integrated_lufs - target.integrated_lufs).abs() <= LOUDNESS_TOLERANCE_LU
                 && out.true_peak_dbtp <= target.true_peak_dbtp
@@ -461,7 +490,10 @@ impl AppliedLoudness {
                 "真のピークを優先したため、統合ラウドネスが目標の ±1 LU に届きませんでした（measured_output を参照）"
                     .to_string(),
             ),
-            None => Some("書き出したファイルの音の大きさを測れませんでした".to_string()),
+            None => Some(format!(
+                "書き出したファイルの音の大きさを測れませんでした: {}",
+                unmeasured_reason.unwrap_or_default()
+            )),
             Some(true) => None,
         };
         Self {
@@ -476,6 +508,7 @@ impl AppliedLoudness {
 }
 
 /// 書き出したファイルの色の記録（出力は常に SDR の BT.709・通常レンジ）。
+/// 書き出し器はこの値どおりに変換・記録し、同じ値を結果として返す。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppliedColor {
     pub pix_fmt: String,
@@ -517,7 +550,7 @@ impl AppliedVideoEncoding {
             VideoRateControl::AverageBitrateCap { kbps, .. } => (None, Some(kbps)),
         };
         Self {
-            video_codec: "h264".to_string(),
+            video_codec: OUTPUT_VIDEO_CODEC.to_string(),
             quality: encoding.quality,
             encoder_preset: encoding.rate_control.speed(),
             crf,
