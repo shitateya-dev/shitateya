@@ -1,0 +1,1119 @@
+import {
+  Activity,
+  ArrowLeftRight,
+  CheckCircle2,
+  Crop,
+  Crosshair,
+  Grid3x3,
+  Image,
+  KeyRound,
+  Lock,
+  Power,
+  RotateCcw,
+  SkipBack,
+  SkipForward,
+  Type,
+  ZoomIn,
+} from "lucide-react";
+import { useMemo, useState } from "react";
+import { PrecisionSlider } from "../../app/PrecisionSlider";
+import {
+  type BakedTrackingKeyframes,
+  buildSampleCameraShakePath,
+  buildSampleTrackingSequence,
+  type CameraMotionSample,
+  computeStabilizationPath,
+  createDefaultFollowAttachment,
+  createDefaultStabilizationConfig,
+  FOLLOW_TARGET_DEFAULTS,
+  normalizeFollowAttachment,
+  normalizeStabilizationConfig,
+  type RgbaFrame,
+  type StabilizationConfig,
+  type StabilizationMode,
+  type StabilizationResult,
+  type StabilizationSmoothingKernel,
+  type TrackingDirection,
+  type TrackingFollowAttachment,
+  type TrackingFollowTargetKind,
+  type TrackingMatchMetric,
+  type TrackingRegion,
+  type TrackRegionResult,
+  trackPathToKeyframes,
+  trackRegionAcrossFrames,
+} from "./motionTrackingMath";
+
+export type MotionTrackingPanelTab = "tracking" | "stabilization";
+
+export interface MotionTrackingPanelProps {
+  /** Controlled active tab */
+  tab?: MotionTrackingPanelTab;
+  /** Initial active tab for uncontrolled usage */
+  defaultTab?: MotionTrackingPanelTab;
+  onTabChange?: (tab: MotionTrackingPanelTab) => void;
+  /** Optional live frame sequence for interactive 2D region tracking */
+  frames?: readonly RgbaFrame[];
+  /** Controlled tracking region */
+  region?: TrackingRegion;
+  defaultRegion?: TrackingRegion;
+  onRegionChange?: (region: TrackingRegion) => void;
+  /** Controlled follow-target attachment settings */
+  attachment?: TrackingFollowAttachment;
+  defaultAttachment?: Partial<TrackingFollowAttachment>;
+  onAttachmentChange?: (attachment: TrackingFollowAttachment) => void;
+  /** Fires after a forward / backward / bidirectional tracking run completes */
+  onTrackingComplete?: (result: TrackRegionResult) => void;
+  /** Fires when user bakes the tracked path into timeline keyframes */
+  onBakeKeyframes?: (baked: BakedTrackingKeyframes) => void;
+  /** Optional camera motion samples for stabilization preview */
+  cameraSamples?: readonly CameraMotionSample[];
+  /** Controlled stabilization configuration */
+  stabilization?: StabilizationConfig;
+  defaultStabilization?: Partial<StabilizationConfig>;
+  onStabilizationChange?: (config: StabilizationConfig, result: StabilizationResult) => void;
+  onStabilizationCommit?: (config: StabilizationConfig, result: StabilizationResult) => void;
+  disabled?: boolean;
+  className?: string;
+}
+
+const STABILIZATION_MODE_OPTIONS: readonly {
+  readonly id: StabilizationMode;
+  readonly label: string;
+  readonly description: string;
+}[] = [
+  { id: "perspective", label: "パース", description: "平行移動・回転・遠近の揺れを総合補正" },
+  { id: "translation", label: "平行移動", description: "X/Y の上下左右ブレのみ補正（回転維持）" },
+  {
+    id: "camera_lock",
+    label: "カメラロック",
+    description: "三脚固定のように画面位置を基準点へロック",
+  },
+];
+
+const KERNEL_OPTIONS: readonly {
+  readonly id: StabilizationSmoothingKernel;
+  readonly label: string;
+}[] = [
+  { id: "gaussian", label: "ガウス平滑化" },
+  { id: "moving_average", label: "移動平均" },
+];
+
+const MATCH_METRIC_OPTIONS: readonly {
+  readonly id: TrackingMatchMetric;
+  readonly label: string;
+}[] = [
+  { id: "hybrid", label: "ハイブリッド (NCC+SAD)" },
+  { id: "ncc", label: "NCC (明暗耐性)" },
+  { id: "sad", label: "SAD (高速)" },
+];
+
+const FOLLOW_TARGET_OPTIONS: readonly {
+  readonly id: TrackingFollowTargetKind;
+  readonly label: string;
+  readonly shortLabel: string;
+}[] = [
+  { id: "caption", label: "テロップ", shortLabel: "テロップ" },
+  { id: "mosaic_blur", label: "モザイク・ぼかし", shortLabel: "モザイク" },
+  { id: "sticker_image", label: "画像・スタンプ", shortLabel: "スタンプ" },
+];
+
+function buildConfidenceGraphPaths(
+  result: TrackRegionResult,
+  width: number,
+  height: number,
+  padX: number,
+  padY: number,
+): {
+  readonly linePath: string;
+  readonly areaPath: string;
+  readonly points: readonly {
+    readonly x: number;
+    readonly y: number;
+    readonly frameIndex: number;
+    readonly confidence: number;
+    readonly lost: boolean;
+  }[];
+} {
+  const pts = result.points;
+  const innerW = Math.max(1, width - padX * 2);
+  const innerH = Math.max(1, height - padY * 2);
+
+  if (pts.length === 0) {
+    return { linePath: "", areaPath: "", points: [] };
+  }
+
+  const mapped = pts.map((pt, idx) => {
+    const ratioX = pts.length > 1 ? idx / (pts.length - 1) : 0.5;
+    const x = Number((padX + ratioX * innerW).toFixed(2));
+    const y = Number((padY + (1 - Math.max(0, Math.min(1, pt.confidence))) * innerH).toFixed(2));
+    return {
+      x,
+      y,
+      frameIndex: pt.frameIndex,
+      confidence: pt.confidence,
+      lost: pt.lost,
+    };
+  });
+
+  const linePath = mapped.map((pt, idx) => `${idx === 0 ? "M" : "L"}${pt.x},${pt.y}`).join(" ");
+  const baselineY = Number((padY + innerH).toFixed(2));
+  const areaPath = `${linePath} L${mapped[mapped.length - 1].x},${baselineY} L${mapped[0].x},${baselineY} Z`;
+
+  return { linePath, areaPath, points: mapped };
+}
+
+function buildStabilizationGraphPaths(
+  result: StabilizationResult,
+  width: number,
+  height: number,
+  padX: number,
+  padY: number,
+): {
+  readonly rawPath: string;
+  readonly smoothPath: string;
+  readonly zeroY: number;
+} {
+  const offsets = result.offsets;
+  const innerW = Math.max(1, width - padX * 2);
+  const innerH = Math.max(1, height - padY * 2);
+
+  if (offsets.length === 0) {
+    return { rawPath: "", smoothPath: "", zeroY: padY + innerH * 0.5 };
+  }
+
+  let minVal = Infinity;
+  let maxVal = -Infinity;
+  for (const item of offsets) {
+    if (item.rawX < minVal) minVal = item.rawX;
+    if (item.rawX > maxVal) maxVal = item.rawX;
+    if (item.smoothX < minVal) minVal = item.smoothX;
+    if (item.smoothX > maxVal) maxVal = item.smoothX;
+  }
+  const span = Math.max(8, maxVal - minVal);
+  const padSpan = span * 0.12;
+  const lo = minVal - padSpan;
+  const hi = maxVal + padSpan;
+  const totalSpan = Math.max(1, hi - lo);
+
+  const toY = (val: number) => Number((padY + (1 - (val - lo) / totalSpan) * innerH).toFixed(2));
+
+  const rawPath = offsets
+    .map((item, idx) => {
+      const rx = offsets.length > 1 ? idx / (offsets.length - 1) : 0.5;
+      const x = Number((padX + rx * innerW).toFixed(2));
+      return `${idx === 0 ? "M" : "L"}${x},${toY(item.rawX)}`;
+    })
+    .join(" ");
+
+  const smoothPath = offsets
+    .map((item, idx) => {
+      const rx = offsets.length > 1 ? idx / (offsets.length - 1) : 0.5;
+      const x = Number((padX + rx * innerW).toFixed(2));
+      return `${idx === 0 ? "M" : "L"}${x},${toY(item.smoothX)}`;
+    })
+    .join(" ");
+
+  const zeroY = toY((lo + hi) * 0.5);
+  return { rawPath, smoothPath, zeroY };
+}
+
+function renderFollowTargetIcon(kind: TrackingFollowTargetKind) {
+  switch (kind) {
+    case "caption":
+      return <Type className="h-3 w-3" strokeWidth={1.75} />;
+    case "mosaic_blur":
+      return <Grid3x3 className="h-3 w-3" strokeWidth={1.75} />;
+    case "sticker_image":
+      return <Image className="h-3 w-3" strokeWidth={1.75} />;
+  }
+}
+
+export function MotionTrackingPanel({
+  tab,
+  defaultTab = "tracking",
+  onTabChange,
+  frames,
+  region,
+  defaultRegion,
+  onRegionChange,
+  attachment,
+  defaultAttachment,
+  onAttachmentChange,
+  onTrackingComplete,
+  onBakeKeyframes,
+  cameraSamples,
+  stabilization,
+  defaultStabilization,
+  onStabilizationChange,
+  onStabilizationCommit,
+  disabled = false,
+  className = "",
+}: MotionTrackingPanelProps) {
+  const sampleSequence = useMemo(() => buildSampleTrackingSequence(), []);
+  const sampleShakePath = useMemo(() => buildSampleCameraShakePath(), []);
+
+  const activeFrames = frames && frames.length > 0 ? frames : sampleSequence.frames;
+  const activeCameraSamples =
+    cameraSamples && cameraSamples.length > 0 ? cameraSamples : sampleShakePath;
+
+  const [internalTab, setInternalTab] = useState<MotionTrackingPanelTab>(defaultTab);
+  const [internalRegion, setInternalRegion] = useState<TrackingRegion>(
+    () => defaultRegion ?? sampleSequence.initialRegion,
+  );
+  const [searchRadius, setSearchRadius] = useState<number>(18);
+  const [matchMetric, setMatchMetric] = useState<TrackingMatchMetric>("hybrid");
+  const [subpixelRefinement, setSubpixelRefinement] = useState<boolean>(true);
+  const [lastDirection, setLastDirection] = useState<TrackingDirection>("forward");
+  const [internalAttachment, setInternalAttachment] = useState<TrackingFollowAttachment>(() =>
+    normalizeFollowAttachment(defaultAttachment),
+  );
+  const [internalTrackResult, setInternalTrackResult] = useState<TrackRegionResult | null>(null);
+  const [lastBakedCount, setLastBakedCount] = useState<number | null>(null);
+
+  const [internalStabilization, setInternalStabilization] = useState<StabilizationConfig>(() =>
+    normalizeStabilizationConfig(defaultStabilization),
+  );
+
+  const activeTab = tab ?? internalTab;
+  const activeRegion = region ?? internalRegion;
+  const activeAttachment = attachment ? normalizeFollowAttachment(attachment) : internalAttachment;
+  const activeStabConfig = stabilization
+    ? normalizeStabilizationConfig(stabilization)
+    : internalStabilization;
+
+  const defaultTrackResult = useMemo(
+    () =>
+      trackRegionAcrossFrames(activeFrames, activeRegion, {
+        direction: lastDirection,
+        searchRadius,
+        metric: matchMetric,
+        subpixelRefinement,
+      }),
+    [activeFrames, activeRegion, lastDirection, searchRadius, matchMetric, subpixelRefinement],
+  );
+
+  const trackResult = internalTrackResult ?? defaultTrackResult;
+
+  const stabilizationResult = useMemo(
+    () => computeStabilizationPath(activeCameraSamples, activeStabConfig),
+    [activeCameraSamples, activeStabConfig],
+  );
+
+  const confidenceGraph = useMemo(
+    () => buildConfidenceGraphPaths(trackResult, 240, 74, 10, 8),
+    [trackResult],
+  );
+
+  const stabilizationGraph = useMemo(
+    () => buildStabilizationGraphPaths(stabilizationResult, 240, 82, 10, 8),
+    [stabilizationResult],
+  );
+
+  const handleSelectTab = (nextTab: MotionTrackingPanelTab) => {
+    if (disabled) return;
+    if (!tab) {
+      setInternalTab(nextTab);
+    }
+    onTabChange?.(nextTab);
+  };
+
+  const updateRegion = (patch: Partial<TrackingRegion>) => {
+    if (disabled) return;
+    const frameW = activeFrames[0]?.width ?? 1920;
+    const frameH = activeFrames[0]?.height ?? 1080;
+    const nextWidth = Math.max(4, Math.min(frameW, Math.round(patch.width ?? activeRegion.width)));
+    const nextHeight = Math.max(
+      4,
+      Math.min(frameH, Math.round(patch.height ?? activeRegion.height)),
+    );
+    const next: TrackingRegion = {
+      x: Math.max(0, Math.min(frameW - nextWidth, Math.round(patch.x ?? activeRegion.x))),
+      y: Math.max(0, Math.min(frameH - nextHeight, Math.round(patch.y ?? activeRegion.y))),
+      width: nextWidth,
+      height: nextHeight,
+    };
+    if (!region) {
+      setInternalRegion(next);
+    }
+    setInternalTrackResult(null);
+    onRegionChange?.(next);
+  };
+
+  const updateAttachment = (patch: Partial<TrackingFollowAttachment>) => {
+    if (disabled) return;
+    const next = normalizeFollowAttachment({ ...activeAttachment, ...patch });
+    if (!attachment) {
+      setInternalAttachment(next);
+    }
+    onAttachmentChange?.(next);
+  };
+
+  const handleSelectFollowTarget = (targetKind: TrackingFollowTargetKind) => {
+    if (disabled) return;
+    const preset = createDefaultFollowAttachment(targetKind);
+    const next = normalizeFollowAttachment({
+      ...activeAttachment,
+      targetKind,
+      offsetX: preset.offsetX,
+      offsetY: preset.offsetY,
+      scaleMultiplier: preset.scaleMultiplier,
+    });
+    if (!attachment) {
+      setInternalAttachment(next);
+    }
+    onAttachmentChange?.(next);
+  };
+
+  const handleRunTrack = (direction: TrackingDirection) => {
+    if (disabled) return;
+    setLastDirection(direction);
+    const startFrameIndex =
+      direction === "backward"
+        ? Math.max(0, activeFrames.length - 1)
+        : direction === "bidirectional"
+          ? Math.floor(activeFrames.length / 2)
+          : 0;
+    const result = trackRegionAcrossFrames(activeFrames, activeRegion, {
+      direction,
+      startFrameIndex,
+      searchRadius,
+      metric: matchMetric,
+      subpixelRefinement,
+    });
+    setInternalTrackResult(result);
+    onTrackingComplete?.(result);
+  };
+
+  const handleBakeKeyframes = () => {
+    if (disabled) return;
+    const baked = trackPathToKeyframes(trackResult.points, {
+      frameWidth: Math.max(1, trackResult.frameWidth || activeFrames[0]?.width || 1920),
+      frameHeight: Math.max(1, trackResult.frameHeight || activeFrames[0]?.height || 1080),
+      attachment: activeAttachment,
+      regionSize: {
+        width: activeRegion.width,
+        height: activeRegion.height,
+      },
+    });
+    setLastBakedCount(baked.keyframes.length);
+    onBakeKeyframes?.(baked);
+  };
+
+  const updateStabilization = (patch: Partial<StabilizationConfig>, commit = false) => {
+    if (disabled) return;
+    const nextConfig = normalizeStabilizationConfig({ ...activeStabConfig, ...patch });
+    const nextResult = computeStabilizationPath(activeCameraSamples, nextConfig);
+    if (!stabilization) {
+      setInternalStabilization(nextConfig);
+    }
+    onStabilizationChange?.(nextConfig, nextResult);
+    if (commit) {
+      onStabilizationCommit?.(nextConfig, nextResult);
+    }
+  };
+
+  const handleReset = () => {
+    if (disabled) return;
+    if (activeTab === "tracking") {
+      const nextRegion = defaultRegion ?? sampleSequence.initialRegion;
+      if (!region) setInternalRegion(nextRegion);
+      const nextAttachment = createDefaultFollowAttachment("mosaic_blur");
+      if (!attachment) setInternalAttachment(nextAttachment);
+      setSearchRadius(18);
+      setMatchMetric("hybrid");
+      setSubpixelRefinement(true);
+      setInternalTrackResult(null);
+      setLastBakedCount(null);
+      onRegionChange?.(nextRegion);
+      onAttachmentChange?.(nextAttachment);
+      return;
+    }
+    const nextStab = createDefaultStabilizationConfig();
+    const nextResult = computeStabilizationPath(activeCameraSamples, nextStab);
+    if (!stabilization) setInternalStabilization(nextStab);
+    onStabilizationChange?.(nextStab, nextResult);
+    onStabilizationCommit?.(nextStab, nextResult);
+  };
+
+  const frameMaxX = Math.max(0, (activeFrames[0]?.width ?? 1920) - activeRegion.width);
+  const frameMaxY = Math.max(0, (activeFrames[0]?.height ?? 1080) - activeRegion.height);
+  const lastTrackPoint = trackResult.points[trackResult.points.length - 1];
+
+  return (
+    <section
+      data-testid="motion-tracking-panel"
+      aria-label="モーショントラッキング・手ブレ補正パネル"
+      className={`flex flex-col gap-2.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5 text-[var(--text-primary)] ${
+        disabled ? "opacity-60" : ""
+      } ${className}`}
+    >
+      {/* Panel Header */}
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2">
+        <div className="flex items-center gap-1.5">
+          <Crosshair className="h-3.5 w-3.5 text-[var(--accent-focus)]" strokeWidth={1.75} />
+          <h3 className="m-0 text-[11px] font-semibold tracking-wide text-[var(--text-primary)]">
+            トラッキング / 手ブレ補正
+          </h3>
+          <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[9px] font-medium uppercase tracking-wider text-[var(--text-secondary)]">
+            Tracker Studio
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1">
+          {activeTab === "stabilization" ? (
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="stab-enable-toggle"
+              aria-pressed={activeStabConfig.enabled}
+              onClick={() => updateStabilization({ enabled: !activeStabConfig.enabled }, true)}
+              title={
+                activeStabConfig.enabled ? "手ブレ補正有効（クリックでバイパス）" : "バイパス中"
+              }
+              className={`flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                activeStabConfig.enabled
+                  ? "border-[var(--status-ok)] bg-[rgba(63,185,122,0.14)] text-[var(--status-ok)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+              }`}
+            >
+              <Power className="h-2.5 w-2.5" strokeWidth={2} />
+              {activeStabConfig.enabled ? "ON" : "OFF"}
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="tracking-reset-button"
+            onClick={handleReset}
+            title="現在のタブ設定を初期値へ戻す"
+            aria-label="設定をリセット"
+            className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <RotateCcw className="h-3 w-3" strokeWidth={1.75} />
+          </button>
+        </div>
+      </div>
+
+      {/* Main Feature Tab Switcher */}
+      <div
+        role="tablist"
+        aria-label="トラッキングと手ブレ補正の切替"
+        className="grid grid-cols-2 gap-1 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "tracking"}
+          data-tracking-tab="tracking"
+          disabled={disabled}
+          onClick={() => handleSelectTab("tracking")}
+          className={`flex items-center justify-center gap-1.5 rounded-[2px] px-2 py-1 text-[11px] font-medium transition-colors ${
+            activeTab === "tracking"
+              ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_-1px_0_var(--accent-focus)]"
+              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <Crosshair className="h-3 w-3" strokeWidth={1.75} />
+          モーショントラッキング
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "stabilization"}
+          data-tracking-tab="stabilization"
+          disabled={disabled}
+          onClick={() => handleSelectTab("stabilization")}
+          className={`flex items-center justify-center gap-1.5 rounded-[2px] px-2 py-1 text-[11px] font-medium transition-colors ${
+            activeTab === "stabilization"
+              ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_-1px_0_var(--accent-focus)]"
+              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <Activity className="h-3 w-3" strokeWidth={1.75} />
+          手ブレ補正
+        </button>
+      </div>
+
+      {activeTab === "tracking" ? (
+        <div data-testid="tracking-tab-content" className="flex flex-col gap-2.5">
+          {/* Tracking Region Box Coordinates */}
+          <div
+            data-testid="tracking-region-controls"
+            className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2"
+          >
+            <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
+              <span className="font-medium">追跡領域 (ポイント / 矩形)</span>
+              <span className="font-timecode text-[10px] text-[var(--text-muted)]">
+                {activeRegion.x},{activeRegion.y} · {activeRegion.width}×{activeRegion.height}px
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-x-2 gap-y-1">
+              <PrecisionSlider
+                label="領域 X"
+                value={activeRegion.x}
+                min={0}
+                max={Math.max(1, frameMaxX)}
+                step={1}
+                defaultValue={sampleSequence.initialRegion.x}
+                precision={0}
+                unit="px"
+                disabled={disabled}
+                onChange={(val) => updateRegion({ x: val })}
+              />
+              <PrecisionSlider
+                label="領域 Y"
+                value={activeRegion.y}
+                min={0}
+                max={Math.max(1, frameMaxY)}
+                step={1}
+                defaultValue={sampleSequence.initialRegion.y}
+                precision={0}
+                unit="px"
+                disabled={disabled}
+                onChange={(val) => updateRegion({ y: val })}
+              />
+              <PrecisionSlider
+                label="領域幅 W"
+                value={activeRegion.width}
+                min={4}
+                max={Math.max(8, activeFrames[0]?.width ?? 400)}
+                step={1}
+                defaultValue={sampleSequence.initialRegion.width}
+                precision={0}
+                unit="px"
+                disabled={disabled}
+                onChange={(val) => updateRegion({ width: val })}
+              />
+              <PrecisionSlider
+                label="領域高 H"
+                value={activeRegion.height}
+                min={4}
+                max={Math.max(8, activeFrames[0]?.height ?? 400)}
+                step={1}
+                defaultValue={sampleSequence.initialRegion.height}
+                precision={0}
+                unit="px"
+                disabled={disabled}
+                onChange={(val) => updateRegion({ height: val })}
+              />
+            </div>
+
+            <PrecisionSlider
+              label="探索ウィンドウ半径"
+              value={searchRadius}
+              min={4}
+              max={64}
+              step={1}
+              defaultValue={18}
+              precision={0}
+              unit="px"
+              disabled={disabled}
+              onChange={(val) => {
+                setSearchRadius(val);
+                setInternalTrackResult(null);
+              }}
+            />
+
+            <div className="flex items-center justify-between gap-2 pt-0.5">
+              <div className="flex items-center gap-1">
+                {MATCH_METRIC_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={disabled}
+                    data-tracking-metric={opt.id}
+                    aria-pressed={matchMetric === opt.id}
+                    onClick={() => {
+                      setMatchMetric(opt.id);
+                      setInternalTrackResult(null);
+                    }}
+                    className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium transition-colors ${
+                      matchMetric === opt.id
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                disabled={disabled}
+                data-testid="tracking-subpixel-toggle"
+                aria-pressed={subpixelRefinement}
+                onClick={() => {
+                  setSubpixelRefinement((prev) => !prev);
+                  setInternalTrackResult(null);
+                }}
+                className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium transition-colors ${
+                  subpixelRefinement
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+                }`}
+              >
+                サブピクセル補間
+              </button>
+            </div>
+          </div>
+
+          {/* Track Transport Buttons (Backward / Bidirectional / Forward) */}
+          <div className="grid grid-cols-3 gap-1">
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="tracking-run-backward"
+              onClick={() => handleRunTrack("backward")}
+              className="flex items-center justify-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+            >
+              <SkipBack className="h-3 w-3 text-[var(--accent-focus)]" strokeWidth={2} />
+              逆方向追跡
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="tracking-run-bidirectional"
+              onClick={() => handleRunTrack("bidirectional")}
+              className="flex items-center justify-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+            >
+              <ArrowLeftRight className="h-3 w-3 text-[var(--accent-focus)]" strokeWidth={2} />
+              双方向追跡
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="tracking-run-forward"
+              onClick={() => handleRunTrack("forward")}
+              className="flex items-center justify-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[rgba(75,141,248,0.24)]"
+            >
+              <SkipForward className="h-3 w-3 text-[var(--accent-focus)]" strokeWidth={2} />
+              順方向追跡
+            </button>
+          </div>
+
+          {/* Follow Target Selector (Caption / Mosaic-Blur / Sticker-Image) */}
+          <div
+            data-testid="tracking-follow-target-section"
+            className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2"
+          >
+            <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
+              <span className="font-medium">追従対象</span>
+              <span className="text-[9px] text-[var(--text-muted)]">
+                {FOLLOW_TARGET_DEFAULTS[activeAttachment.targetKind].description}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1">
+              {FOLLOW_TARGET_OPTIONS.map((opt) => {
+                const selected = activeAttachment.targetKind === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={disabled}
+                    data-follow-target={opt.id}
+                    aria-pressed={selected}
+                    onClick={() => handleSelectFollowTarget(opt.id)}
+                    className={`flex items-center justify-center gap-1 rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors ${
+                      selected
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {renderFollowTargetIcon(opt.id)}
+                    <span className="truncate">{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-2 gap-x-2">
+              <PrecisionSlider
+                label="追従オフセット X"
+                value={activeAttachment.offsetX}
+                min={-300}
+                max={300}
+                step={1}
+                defaultValue={FOLLOW_TARGET_DEFAULTS[activeAttachment.targetKind].defaultOffsetX}
+                bipolar
+                precision={0}
+                unit="px"
+                disabled={disabled}
+                onChange={(val) => updateAttachment({ offsetX: val })}
+              />
+              <PrecisionSlider
+                label="追従オフセット Y"
+                value={activeAttachment.offsetY}
+                min={-300}
+                max={300}
+                step={1}
+                defaultValue={FOLLOW_TARGET_DEFAULTS[activeAttachment.targetKind].defaultOffsetY}
+                bipolar
+                precision={0}
+                unit="px"
+                disabled={disabled}
+                onChange={(val) => updateAttachment({ offsetY: val })}
+              />
+            </div>
+
+            {activeAttachment.targetKind === "mosaic_blur" ? (
+              <div className="grid grid-cols-2 gap-x-2">
+                <PrecisionSlider
+                  label="モザイク粒度"
+                  value={activeAttachment.mosaicBlockPx}
+                  min={4}
+                  max={48}
+                  step={1}
+                  defaultValue={12}
+                  precision={0}
+                  unit="px"
+                  disabled={disabled}
+                  onChange={(val) => updateAttachment({ mosaicBlockPx: val })}
+                />
+                <PrecisionSlider
+                  label="マスク余白倍率"
+                  value={activeAttachment.scaleMultiplier}
+                  min={0.5}
+                  max={2.5}
+                  step={0.05}
+                  defaultValue={1.15}
+                  precision={2}
+                  unit="x"
+                  disabled={disabled}
+                  onChange={(val) => updateAttachment({ scaleMultiplier: val })}
+                />
+              </div>
+            ) : null}
+          </div>
+
+          {/* Confidence Graph SVG */}
+          <div className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
+            <div className="flex items-center justify-between text-[10px]">
+              <span className="font-medium text-[var(--text-secondary)]">
+                トラッキング信頼度グラフ
+              </span>
+              <span className="font-timecode text-[10px] text-[var(--status-ok)]">
+                平均 {(trackResult.averageConfidence * 100).toFixed(1)}% ·{" "}
+                {trackResult.points.length}F
+              </span>
+            </div>
+
+            <svg
+              data-testid="tracking-confidence-graph"
+              viewBox="0 0 240 74"
+              role="img"
+              aria-label="フレーム別トラッキング信頼度グラフ"
+              className="h-[74px] w-full rounded-[2px] border border-[var(--border-subtle)] bg-[#111317]"
+            >
+              {/* Grid lines (100%, 50%, 35% threshold) */}
+              <line x1="10" y1="8" x2="230" y2="8" stroke="#262a33" strokeWidth="1" />
+              <line x1="10" y1="37" x2="230" y2="37" stroke="#262a33" strokeWidth="1" />
+              <line
+                x1="10"
+                y1="45.7"
+                x2="230"
+                y2="45.7"
+                stroke="#d9a441"
+                strokeDasharray="3 3"
+                strokeWidth="1"
+                opacity="0.7"
+              />
+              <line x1="10" y1="66" x2="230" y2="66" stroke="#262a33" strokeWidth="1" />
+
+              {confidenceGraph.areaPath ? (
+                <path d={confidenceGraph.areaPath} fill="rgba(63, 185, 122, 0.18)" />
+              ) : null}
+              {confidenceGraph.linePath ? (
+                <path
+                  d={confidenceGraph.linePath}
+                  fill="none"
+                  stroke="#3fb97a"
+                  strokeWidth="1.75"
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                />
+              ) : null}
+
+              {confidenceGraph.points.map((pt) => (
+                <circle
+                  key={pt.frameIndex}
+                  cx={pt.x}
+                  cy={pt.y}
+                  r={pt.lost ? 3 : 2}
+                  fill={pt.lost ? "#e05a5a" : "#5be39b"}
+                />
+              ))}
+            </svg>
+
+            <div className="flex items-center justify-between text-[9px] text-[var(--text-muted)] font-timecode">
+              <span>
+                累積移動: ΔX {lastTrackPoint ? lastTrackPoint.dx.toFixed(1) : "0.0"}px / ΔY{" "}
+                {lastTrackPoint ? lastTrackPoint.dy.toFixed(1) : "0.0"}px
+              </span>
+              <span>ロスト: {trackResult.lostFrameCount}F</span>
+            </div>
+          </div>
+
+          {/* Bake to Timeline Keyframes CTA */}
+          <button
+            type="button"
+            disabled={disabled || trackResult.points.length === 0}
+            data-testid="tracking-bake-keyframes-button"
+            onClick={handleBakeKeyframes}
+            className="flex items-center justify-center gap-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-3 py-1.5 text-[11px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+          >
+            <KeyRound className="h-3.5 w-3.5" strokeWidth={2} />
+            <span>キーフレームへ焼き付け</span>
+            {lastBakedCount !== null ? (
+              <span
+                data-testid="tracking-baked-badge"
+                className="ml-1 inline-flex items-center gap-0.5 rounded-[2px] bg-black/25 px-1.5 py-0.5 text-[9px] font-medium"
+              >
+                <CheckCircle2 className="h-2.5 w-2.5" strokeWidth={2} />
+                {lastBakedCount}KF 適用済
+              </span>
+            ) : null}
+          </button>
+        </div>
+      ) : (
+        <div data-testid="stabilization-tab-content" className="flex flex-col gap-2.5">
+          {/* Stabilization Mode Selector (Perspective / Translation / Camera Lock) */}
+          <div className="flex flex-col gap-1">
+            <span className="text-[10px] font-medium text-[var(--text-secondary)]">補正モード</span>
+            <div className="grid grid-cols-3 gap-1">
+              {STABILIZATION_MODE_OPTIONS.map((opt) => {
+                const selected = activeStabConfig.mode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={disabled}
+                    data-stab-mode={opt.id}
+                    aria-pressed={selected}
+                    title={opt.description}
+                    onClick={() =>
+                      updateStabilization(
+                        {
+                          mode: opt.id,
+                          cameraLock: opt.id === "camera_lock",
+                        },
+                        true,
+                      )
+                    }
+                    className={`rounded-[2px] border px-2 py-1 text-[10px] font-medium transition-colors ${
+                      selected
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Smoothing Controls & Auto-Crop Toggles */}
+          <div className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[10px] font-medium text-[var(--text-secondary)]">
+                平滑化アルゴリズム
+              </span>
+              <div className="flex items-center gap-1">
+                {KERNEL_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={disabled}
+                    data-stab-kernel={opt.id}
+                    aria-pressed={activeStabConfig.smoothingKernel === opt.id}
+                    onClick={() => updateStabilization({ smoothingKernel: opt.id }, true)}
+                    className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium transition-colors ${
+                      activeStabConfig.smoothingKernel === opt.id
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <PrecisionSlider
+              label="平滑化強度"
+              value={activeStabConfig.strength}
+              min={0}
+              max={100}
+              step={1}
+              defaultValue={65}
+              precision={0}
+              unit="%"
+              disabled={disabled}
+              onChange={(val) => updateStabilization({ strength: val })}
+              onCommit={(val) => updateStabilization({ strength: val }, true)}
+            />
+
+            <PrecisionSlider
+              label="自動拡大ズーム上限"
+              value={activeStabConfig.maxZoom}
+              min={1.0}
+              max={2.0}
+              step={0.01}
+              defaultValue={1.25}
+              precision={2}
+              unit="x"
+              disabled={disabled}
+              onChange={(val) => updateStabilization({ maxZoom: val })}
+              onCommit={(val) => updateStabilization({ maxZoom: val }, true)}
+            />
+
+            <div className="grid grid-cols-2 gap-1.5 pt-1">
+              <button
+                type="button"
+                disabled={disabled}
+                data-testid="stab-camera-lock-toggle"
+                aria-pressed={activeStabConfig.cameraLock}
+                onClick={() =>
+                  updateStabilization(
+                    {
+                      cameraLock: !activeStabConfig.cameraLock,
+                      mode: !activeStabConfig.cameraLock
+                        ? "camera_lock"
+                        : activeStabConfig.mode === "camera_lock"
+                          ? "perspective"
+                          : activeStabConfig.mode,
+                    },
+                    true,
+                  )
+                }
+                className={`flex items-center justify-center gap-1 rounded-[2px] border px-2 py-1 text-[10px] font-medium transition-colors ${
+                  activeStabConfig.cameraLock
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                <Lock className="h-3 w-3" strokeWidth={1.75} />
+                カメラロック
+              </button>
+
+              <button
+                type="button"
+                disabled={disabled}
+                data-testid="stab-auto-crop-toggle"
+                aria-pressed={activeStabConfig.autoCrop}
+                onClick={() => updateStabilization({ autoCrop: !activeStabConfig.autoCrop }, true)}
+                className={`flex items-center justify-center gap-1 rounded-[2px] border px-2 py-1 text-[10px] font-medium transition-colors ${
+                  activeStabConfig.autoCrop
+                    ? "border-[var(--status-ok)] bg-[rgba(63,185,122,0.14)] text-[var(--status-ok)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                <Crop className="h-3 w-3" strokeWidth={1.75} />
+                黒縁自動クロップ
+              </button>
+            </div>
+          </div>
+
+          {/* Stabilization Reduction Preview Graph SVG */}
+          <div className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
+            <div className="flex items-center justify-between text-[10px]">
+              <span className="font-medium text-[var(--text-secondary)]">
+                ブレ低減プレビューグラフ
+              </span>
+              <div className="flex items-center gap-2 text-[9px]">
+                <span className="flex items-center gap-1 text-[#f08c5a]">
+                  <span className="inline-block h-0.5 w-2.5 bg-[#f08c5a]" />
+                  補正前
+                </span>
+                <span className="flex items-center gap-1 text-[#5eb3f6]">
+                  <span className="inline-block h-0.5 w-2.5 bg-[#5eb3f6]" />
+                  補正後
+                </span>
+              </div>
+            </div>
+
+            <svg
+              data-testid="stab-preview-graph"
+              viewBox="0 0 240 82"
+              role="img"
+              aria-label="手ブレ補正前後の軌跡比較グラフ"
+              className="h-[82px] w-full rounded-[2px] border border-[var(--border-subtle)] bg-[#111317]"
+            >
+              <line
+                x1="10"
+                y1={stabilizationGraph.zeroY}
+                x2="230"
+                y2={stabilizationGraph.zeroY}
+                stroke="#262a33"
+                strokeWidth="1"
+              />
+              {stabilizationGraph.rawPath ? (
+                <path
+                  d={stabilizationGraph.rawPath}
+                  fill="none"
+                  stroke="#f08c5a"
+                  strokeWidth="1.25"
+                  strokeDasharray="3 2"
+                  opacity="0.85"
+                />
+              ) : null}
+              {stabilizationGraph.smoothPath ? (
+                <path
+                  d={stabilizationGraph.smoothPath}
+                  fill="none"
+                  stroke="#5eb3f6"
+                  strokeWidth="2"
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                />
+              ) : null}
+            </svg>
+
+            {/* Telemetry Metrics */}
+            <div
+              data-testid="stab-metrics-summary"
+              className="grid grid-cols-3 gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5 text-center"
+            >
+              <div className="flex flex-col">
+                <span className="text-[9px] text-[var(--text-muted)]">変位分散低減</span>
+                <span className="font-timecode text-[11px] font-semibold text-[var(--status-ok)]">
+                  -{stabilizationResult.varianceReductionPercent.toFixed(1)}%
+                </span>
+              </div>
+              <div className="flex flex-col">
+                <span className="text-[9px] text-[var(--text-muted)]">必要ズーム</span>
+                <span className="font-timecode inline-flex items-center justify-center gap-0.5 text-[11px] font-semibold text-[var(--text-primary)]">
+                  <ZoomIn className="h-2.5 w-2.5 text-[var(--accent-focus)]" strokeWidth={2} />
+                  {stabilizationResult.requiredZoom.toFixed(2)}x
+                </span>
+              </div>
+              <div className="flex flex-col">
+                <span className="text-[9px] text-[var(--text-muted)]">適用ズーム</span>
+                <span className="font-timecode text-[11px] font-semibold text-[var(--accent-focus)]">
+                  {stabilizationResult.appliedZoom.toFixed(2)}x
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* FFmpeg vidstab Filter Preview */}
+          <div className="flex flex-col gap-1 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
+            <span className="text-[9px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+              FFmpeg vidstab フィルタ式
+            </span>
+            <code
+              data-testid="stab-ffmpeg-filter"
+              className="block break-all rounded-[2px] bg-[#111317] px-1.5 py-1 font-timecode text-[9px] text-[var(--text-secondary)]"
+            >
+              {stabilizationResult.ffmpegFilterChain}
+            </code>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
