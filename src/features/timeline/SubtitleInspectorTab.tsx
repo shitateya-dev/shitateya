@@ -37,6 +37,18 @@ import {
   type FontResolutionDiagnostic,
   useFontResolutionDiagnostic,
 } from "../inspector/fontDiagnostics";
+import { formatKaraokeSummaryBadge, KaraokeSubtitlePanel } from "./KaraokeSubtitlePanel";
+import {
+  getKaraokeStylePreset,
+  type KaraokePresetId,
+  type KaraokeSubtitleConfig,
+  presetToSubtitleStylePatch,
+} from "./karaokeSubtitleEngine";
+import {
+  karaokeSubtitleActions,
+  resolveKaraokeCueConfig,
+  useKaraokeSubtitleStore,
+} from "./karaokeSubtitleStore";
 import {
   type AudioContextDecodeLike,
   alignScriptLinesToSpeechRegions,
@@ -88,6 +100,7 @@ export interface SubtitleInspectorTabProps {
   initialTemplateCategory?: TitleTemplateCategory | "all";
   initialTemplateOverrides?: TitleTemplateOverrides;
   initialAutoCapOpen?: boolean;
+  initialKaraokeOpen?: boolean;
   initialAutoCapScript?: string;
   initialSpeechAnalysis?: SpeechRegionDetectionResult | null;
   audioContextFactory?: () => AudioContextDecodeLike | null;
@@ -544,6 +557,7 @@ export function SubtitleInspectorTab({
   initialTemplateCategory,
   initialTemplateOverrides,
   initialAutoCapOpen = false,
+  initialKaraokeOpen = false,
   initialAutoCapScript = "",
   initialSpeechAnalysis = null,
   audioContextFactory,
@@ -563,6 +577,8 @@ export function SubtitleInspectorTab({
   const [offsetInputMs, setOffsetInputMs] = useState("500");
   const [batchBusy, setBatchBusy] = useState(false);
   const [autoCapOpen, setAutoCapOpen] = useState(initialAutoCapOpen);
+  const [karaokeOpen, setKaraokeOpen] = useState(initialKaraokeOpen);
+  const [karaokeStatus, setKaraokeStatus] = useState<string | null>(null);
   const [autoCapScript, setAutoCapScript] = useState(initialAutoCapScript);
   const [thresholdDb, setThresholdDb] = useState(DEFAULT_SPEECH_THRESHOLD_DB);
   const [minSilenceMs, setMinSilenceMs] = useState(DEFAULT_MIN_SILENCE_MS);
@@ -582,10 +598,18 @@ export function SubtitleInspectorTab({
   const audioFileInputRef = useRef<HTMLInputElement>(null);
 
   const timeline = studio.timeline;
+  const projectId = studio.project?.id ?? null;
+  const karaokeStore = useKaraokeSubtitleStore();
   const subtitleTrack = timeline?.tracks.find((t) => t.kind === "subtitle") ?? null;
   const cues = subtitleTrack?.subtitleCues ?? [];
   const selectedCue: SubtitleCueDto | null =
     cues.find((c) => c.id === studio.selectedSubtitleCueId) ?? cues[0] ?? null;
+  const activeKaraokeConfig = resolveKaraokeCueConfig(
+    karaokeStore,
+    projectId,
+    selectedCue?.id ?? null,
+  );
+  const karaokeBadge = formatKaraokeSummaryBadge(activeKaraokeConfig);
   const subtitleFontDiagnostic = useFontResolutionDiagnostic(
     selectedCue?.style.fontFamily ?? null,
     selectedCue?.text ?? null,
@@ -907,6 +931,93 @@ export function SubtitleInspectorTab({
     }
   };
 
+  const handleSelectKaraokePreset = async (presetId: KaraokePresetId) => {
+    const preset = getKaraokeStylePreset(presetId);
+    if (!preset) return;
+    karaokeSubtitleActions.applyPresetToCue(projectId, selectedCue?.id ?? null, presetId);
+    const stylePatch = presetToSubtitleStylePatch(presetId);
+    if (selectedCue && stylePatch) {
+      await studio.upsertSubtitleCue({
+        ...selectedCue,
+        style: {
+          ...selectedCue.style,
+          ...stylePatch,
+        },
+      });
+    }
+    const notice = `「${preset.name}」を選択中の字幕へ適用しました`;
+    setKaraokeStatus(notice);
+  };
+
+  const handlePatchKaraokeConfig = (patch: Partial<KaraokeSubtitleConfig>) => {
+    karaokeSubtitleActions.patchCueConfig(projectId, selectedCue?.id ?? null, patch);
+    setKaraokeStatus(null);
+  };
+
+  const handleApplyKaraokeToSelected = async () => {
+    if (!selectedCue || batchBusy) return;
+    setBatchBusy(true);
+    try {
+      karaokeSubtitleActions.setCueConfig(projectId, selectedCue.id, activeKaraokeConfig);
+      if (activeKaraokeConfig.presetId) {
+        const stylePatch = presetToSubtitleStylePatch(activeKaraokeConfig.presetId);
+        if (stylePatch) {
+          await studio.upsertSubtitleCue({
+            ...selectedCue,
+            style: {
+              ...selectedCue.style,
+              ...stylePatch,
+            },
+          });
+        }
+      }
+      setKaraokeStatus("選択中の字幕へカラオケ・装飾設定を反映しました");
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleApplyKaraokeToAll = async () => {
+    if (cues.length === 0 || batchBusy) return;
+    setBatchBusy(true);
+    try {
+      const cueIds = cues.map((cue) => cue.id);
+      karaokeSubtitleActions.applyConfigToAllCues(projectId, cueIds, activeKaraokeConfig);
+      const stylePatch = activeKaraokeConfig.presetId
+        ? presetToSubtitleStylePatch(activeKaraokeConfig.presetId)
+        : null;
+      if (stylePatch) {
+        for (const cue of cues) {
+          await studio.upsertSubtitleCue({
+            ...cue,
+            style: {
+              ...cue.style,
+              ...stylePatch,
+            },
+          });
+        }
+      } else if (selectedCue) {
+        const styledCues = applyStyleToAllCues(cues, selectedCue.style);
+        for (const cue of styledCues) {
+          await studio.upsertSubtitleCue(cue);
+        }
+      }
+      if (selectedCue) {
+        studio.setSelectedSubtitleCueId(selectedCue.id);
+      }
+      const notice = `全 ${cues.length} 件の字幕へカラオケ・装飾設定を一括適用しました`;
+      setKaraokeStatus(notice);
+      setSrtStatus(notice);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleResetKaraoke = () => {
+    karaokeSubtitleActions.resetCueConfig(projectId, selectedCue?.id ?? null);
+    setKaraokeStatus("標準字幕表示へ戻しました");
+  };
+
   const canvasDimensions = resolveSubtitleCanvasDimensions(studio);
   const currentPlayheadMs = Math.max(0, Math.round(studio.playheadMs));
 
@@ -1207,6 +1318,63 @@ export function SubtitleInspectorTab({
               onTriggerAudioSelect={() => audioFileInputRef.current?.click()}
               onGenerate={() => void handleGenerateAutoAlignedSubtitles()}
             />
+
+            {/* Collapsible Karaoke Highlight & Broadcast Subtitle Style Presets (Default Collapsed) */}
+            <details
+              data-testid="karaoke-subtitle-section"
+              open={karaokeOpen}
+              onToggle={(e) => setKaraokeOpen(e.currentTarget.open)}
+              className="overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)]"
+            >
+              <summary
+                data-testid="karaoke-subtitle-summary"
+                className="flex h-[28px] cursor-pointer list-none items-center justify-between gap-1.5 px-2 select-none hover:bg-[var(--bg-hover)] [&::-webkit-details-marker]:hidden"
+              >
+                <span className="flex min-w-0 items-center gap-1.5 text-[10px] font-semibold text-[var(--text-primary)]">
+                  {karaokeOpen ? (
+                    <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
+                  ) : (
+                    <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
+                  )}
+                  <Sparkles className="h-3 w-3 shrink-0 text-[#f5b942]" />
+                  <span className="truncate whitespace-nowrap">カラオケ強調・テロップ装飾</span>
+                </span>
+                <span className="flex shrink-0 items-center gap-1">
+                  {karaokeBadge.label && (
+                    <span
+                      data-testid="karaoke-subtitle-summary-badge"
+                      className="max-w-[96px] truncate whitespace-nowrap rounded-[2px] bg-[var(--accent-tint)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--accent-focus)]"
+                    >
+                      {karaokeBadge.label}
+                    </span>
+                  )}
+                  <span className="whitespace-nowrap text-[9px] text-[var(--text-muted)]">
+                    {karaokeBadge.active ? "有効" : "標準"}
+                  </span>
+                </span>
+              </summary>
+              <div className="border-t border-[var(--border-subtle)] p-2">
+                <KaraokeSubtitlePanel
+                  config={activeKaraokeConfig}
+                  selectedCue={selectedCue}
+                  cueCount={cues.length}
+                  playheadMs={currentPlayheadMs}
+                  busy={batchBusy}
+                  statusMessage={karaokeStatus}
+                  onSelectPreset={(presetId) => {
+                    void handleSelectKaraokePreset(presetId);
+                  }}
+                  onPatchConfig={handlePatchKaraokeConfig}
+                  onApplyToSelected={() => {
+                    void handleApplyKaraokeToSelected();
+                  }}
+                  onApplyToAll={() => {
+                    void handleApplyKaraokeToAll();
+                  }}
+                  onReset={handleResetKaraoke}
+                />
+              </div>
+            </details>
 
             {/* Batch Timing Offset & Overlap Cleanup Controls */}
             <div className="space-y-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2">
