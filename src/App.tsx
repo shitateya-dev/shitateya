@@ -59,8 +59,9 @@ import { formatPhotoDiagnosticSummary } from "./features/photo/photoErrorDiagnos
 import { createTauriPhotoRetouchBridge } from "./features/photo/photoLayerCommands";
 import {
   getPhotoProState,
+  type PhotoProState,
   photoProActions,
-  usePhotoProState,
+  usePhotoProSelector,
 } from "./features/photo/photoProStore";
 import { formatPhotoStatusBarToolLabel } from "./features/photo/photoToolLabels";
 import { PresetsStudioPanel } from "./features/presets/PresetsStudioPanel";
@@ -845,6 +846,9 @@ function toHistoryWorkspaceKind(mode: ProStudioMode): HistoryWorkspaceKind {
   return mode;
 }
 
+const selectPhotoHistogramDiagnostic = (s: PhotoProState) => s.histogramDiagnostic;
+const selectPhotoExtendedTool = (s: PhotoProState) => s.extendedTool;
+
 export function App({
   client,
   windowChrome,
@@ -866,7 +870,8 @@ export function App({
   const detectedWindowChrome = useDesktopWindowChrome(isTauriRuntime());
   const activeWindowChrome = windowChrome ?? detectedWindowChrome;
   const recovery = useRecoveryState();
-  const photoProState = usePhotoProState();
+  const photoHistogramDiagnostic = usePhotoProSelector(selectPhotoHistogramDiagnostic);
+  const photoExtendedTool = usePhotoProSelector(selectPhotoExtendedTool);
   const timelineEditing = useTimelineEditingSession();
   const playbackMixerState = useAudioMixerState();
   const activeProjectId = studio.project?.id ?? null;
@@ -1859,7 +1864,7 @@ export function App({
                           <RgbHistogram
                             histogram={studio.histogram}
                             compact
-                            diagnostic={photoProState.histogramDiagnostic}
+                            diagnostic={photoHistogramDiagnostic}
                             onRetry={() => photoProActions.requestPreviewReload()}
                           />
                           <PhotoInspector studio={studio} />
@@ -1875,7 +1880,7 @@ export function App({
                         compact={studio.density === "laptop"}
                         collapsible
                         defaultCollapsed={studio.density === "laptop"}
-                        diagnostic={photoProState.histogramDiagnostic}
+                        diagnostic={photoHistogramDiagnostic}
                         onRetry={() => photoProActions.requestPreviewReload()}
                       />
                       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -2173,8 +2178,7 @@ export function App({
               </span>
               <span className="shrink-0 text-[var(--text-muted)]">|</span>
               <span data-testid="photo-statusbar-tool" className="shrink-0">
-                ツール:{" "}
-                {formatPhotoStatusBarToolLabel(photoProState.extendedTool ?? studio.activeTool)}
+                ツール: {formatPhotoStatusBarToolLabel(photoExtendedTool ?? studio.activeTool)}
               </span>
               {studio.cursorInfo && (
                 <>

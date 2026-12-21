@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { PhotoToolId } from "../../app/studioTypes";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
@@ -1384,7 +1384,9 @@ function emit(): void {
 }
 
 function setState(updater: (prev: PhotoProState) => PhotoProState): void {
-  state = updater(state);
+  const next = updater(state);
+  if (next === state) return;
+  state = next;
   emit();
 }
 
@@ -1401,6 +1403,11 @@ export function subscribePhotoProState(listener: () => void): () => void {
 
 export function usePhotoProState(): PhotoProState {
   return useSyncExternalStore(subscribePhotoProState, getPhotoProState, getPhotoProState);
+}
+
+export function usePhotoProSelector<T>(selector: (proState: PhotoProState) => T): T {
+  const getSnapshot = useCallback(() => selector(getPhotoProState()), [selector]);
+  return useSyncExternalStore(subscribePhotoProState, getSnapshot, getSnapshot);
 }
 
 export function useSyncPendingLayerAttachment(project: ProjectSnapshotDto_Serialize | null): void {
@@ -1631,6 +1638,27 @@ export function hasActiveMagicWandForProject(
   projectId?: string | null,
 ): boolean {
   return resolveProjectMagicWand(proState, projectId).enabled;
+}
+
+export function areMagicWandPreviewSamplesEqual(
+  a: MagicWandPreviewSample | null,
+  b: MagicWandPreviewSample | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (
+    a.projectId !== b.projectId ||
+    a.layerId !== b.layerId ||
+    a.width !== b.width ||
+    a.height !== b.height ||
+    a.rgba.length !== b.rgba.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.rgba.length; i += 1) {
+    if (a.rgba[i] !== b.rgba[i]) return false;
+  }
+  return true;
 }
 
 export function resolveProjectMagicWandPreviewSample(
@@ -2119,9 +2147,19 @@ function updateLayerLiquifyConfig(
   return cloneLiquifyConfig(nextConfig);
 }
 
+export type EffectivePhotoProjectSlice = Pick<
+  PhotoProState,
+  | "tauriSnapshotOverride"
+  | "removedLayerIds"
+  | "layerTransforms"
+  | "layerEffects"
+  | "layerTextSpecs"
+  | "layerShapeSpecs"
+>;
+
 export function resolveEffectiveProject(
   project: ProjectSnapshotDto_Serialize | null,
-  proState: PhotoProState,
+  proState: EffectivePhotoProjectSlice,
 ): ProjectSnapshotDto_Serialize | null {
   if (!project) return proState.tauriSnapshotOverride;
 
@@ -2132,26 +2170,73 @@ export function resolveEffectiveProject(
       ? proState.tauriSnapshotOverride
       : project;
 
-  const effectiveLayers = baseProject.layers
-    .filter((layer) => !proState.removedLayerIds[layer.id])
-    .map((layer) => {
-      const transform = proState.layerTransforms[layer.id] ?? layer.transform;
-      const effects = proState.layerEffects[layer.id] ?? layer.effects;
-      const textSpec = proState.layerTextSpecs[layer.id] ?? layer.textSpec;
-      const shapeSpec = proState.layerShapeSpecs[layer.id] ?? layer.shapeSpec;
-      return {
-        ...layer,
-        ...(transform ? { transform } : {}),
-        ...(effects ? { effects } : {}),
-        ...(textSpec ? { textSpec } : {}),
-        ...(shapeSpec ? { shapeSpec } : {}),
-      };
+  let layersChanged = false;
+  const effectiveLayers: typeof baseProject.layers = [];
+  for (const layer of baseProject.layers) {
+    if (proState.removedLayerIds[layer.id]) {
+      layersChanged = true;
+      continue;
+    }
+    const transformOverride = proState.layerTransforms[layer.id];
+    const effectsOverride = proState.layerEffects[layer.id];
+    const textSpecOverride = proState.layerTextSpecs[layer.id];
+    const shapeSpecOverride = proState.layerShapeSpecs[layer.id];
+    if (!transformOverride && !effectsOverride && !textSpecOverride && !shapeSpecOverride) {
+      effectiveLayers.push(layer);
+      continue;
+    }
+    layersChanged = true;
+    effectiveLayers.push({
+      ...layer,
+      ...(transformOverride ? { transform: transformOverride } : {}),
+      ...(effectsOverride ? { effects: effectsOverride } : {}),
+      ...(textSpecOverride ? { textSpec: textSpecOverride } : {}),
+      ...(shapeSpecOverride ? { shapeSpec: shapeSpecOverride } : {}),
     });
+  }
+
+  if (!layersChanged) {
+    return baseProject;
+  }
 
   return {
     ...baseProject,
     layers: effectiveLayers,
   };
+}
+
+export function useEffectivePhotoProject(
+  project: ProjectSnapshotDto_Serialize | null,
+  proState: PhotoProState,
+): ProjectSnapshotDto_Serialize | null {
+  const {
+    tauriSnapshotOverride,
+    removedLayerIds,
+    layerTransforms,
+    layerEffects,
+    layerTextSpecs,
+    layerShapeSpecs,
+  } = proState;
+  return useMemo(
+    () =>
+      resolveEffectiveProject(project, {
+        tauriSnapshotOverride,
+        removedLayerIds,
+        layerTransforms,
+        layerEffects,
+        layerTextSpecs,
+        layerShapeSpecs,
+      }),
+    [
+      project,
+      tauriSnapshotOverride,
+      removedLayerIds,
+      layerTransforms,
+      layerEffects,
+      layerTextSpecs,
+      layerShapeSpecs,
+    ],
+  );
 }
 
 export const photoProActions = {
@@ -2162,7 +2247,7 @@ export const photoProActions = {
     retouchIpcBridge = bridge;
   },
   setExtendedTool(tool: Exclude<ExtendedPhotoToolId, PhotoToolId> | null): void {
-    setState((prev) => ({ ...prev, extendedTool: tool }));
+    setState((prev) => (prev.extendedTool === tool ? prev : { ...prev, extendedTool: tool }));
   },
   setMarqueeShape(shape: SelectionShape): void {
     let nextSelection: SelectionRegion | null = null;
@@ -3091,12 +3176,20 @@ export const photoProActions = {
     });
   },
   setMagicWandSeedPickActive(active: boolean): void {
-    setState((prev) => ({
-      ...prev,
-      magicWandSeedPickActive: Boolean(active),
-    }));
+    const nextActive = Boolean(active);
+    setState((prev) =>
+      prev.magicWandSeedPickActive === nextActive
+        ? prev
+        : {
+            ...prev,
+            magicWandSeedPickActive: nextActive,
+          },
+    );
   },
   setMagicWandPreviewSample(sample: MagicWandPreviewSample | null): void {
+    if (areMagicWandPreviewSamplesEqual(state.magicWandPreviewSample, sample)) {
+      return;
+    }
     setState((prev) => ({
       ...prev,
       magicWandPreviewSample: sample,
