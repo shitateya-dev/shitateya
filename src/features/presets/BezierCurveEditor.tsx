@@ -385,7 +385,7 @@ export function BezierCurveEditor({
       </div>
 
       {/* Direct Numeric Coordinate Inputs (X1, Y1, X2, Y2) */}
-      <div className="grid grid-cols-4 gap-1">
+      <div data-testid="bezier-coord-grid" className="grid grid-cols-2 gap-1.5">
         {(
           [
             {
@@ -420,9 +420,9 @@ export function BezierCurveEditor({
         ).map((item) => (
           <label
             key={item.key}
-            className="flex items-center justify-between rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px]"
+            className="flex min-w-0 items-center justify-between gap-2 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[11px]"
           >
-            <span className={`font-semibold ${item.color}`}>{item.label}</span>
+            <span className={`shrink-0 font-semibold ${item.color}`}>{item.label}</span>
             <input
               type="number"
               aria-label={`ベジェ ${item.label}`}
@@ -432,7 +432,7 @@ export function BezierCurveEditor({
               step={0.05}
               value={Number(curve[item.key].toFixed(2))}
               onChange={(e) => handleNumericFieldChange(item.key, e.target.value)}
-              className="w-10 bg-transparent text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none disabled:opacity-45"
+              className="min-w-[68px] flex-1 bg-transparent text-right text-[11px] font-medium text-[var(--text-primary)] tabular-nums outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none disabled:opacity-45"
             />
           </label>
         ))}

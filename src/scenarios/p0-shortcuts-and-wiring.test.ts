@@ -449,7 +449,7 @@ describe("P0 キーボード安全ガード・実 IPC 接続・3D 合成取込�
       splitClipAtPlayhead: vi.fn(),
     };
 
-    // 1. pendingGuard 表示中は P キーが貫通しない
+    // 1. pendingGuard 表示中は Shift+P キーが貫通しない
     recoveryStoreActions.requestUnsavedGuard({
       kind: "open_project",
       title: "未保存の変更があります",
@@ -459,20 +459,26 @@ describe("P0 キーボード安全ガード・実 IPC 接続・3D 合成取込�
       onDiscardAndContinue: () => {},
     });
     expect(
-      handleStudioStateCaptureKeyDown(createKeyEvent({ key: "p", code: "KeyP" }), baseCaptureCtx),
+      handleStudioStateCaptureKeyDown(
+        createKeyEvent({ key: "P", code: "KeyP", shiftKey: true }),
+        baseCaptureCtx,
+      ),
     ).toBe(false);
     expect(togglePresetsPanel).not.toHaveBeenCalled();
     recoveryStoreActions.cancelUnsavedGuard();
 
-    // 2. shortcutsModalOpen 表示中は P キーが貫通しない
+    // 2. shortcutsModalOpen 表示中は Shift+P キーが貫通しない
     recoveryStoreActions.setShortcutsModalOpen(true);
     expect(
-      handleStudioStateCaptureKeyDown(createKeyEvent({ key: "p", code: "KeyP" }), baseCaptureCtx),
+      handleStudioStateCaptureKeyDown(
+        createKeyEvent({ key: "P", code: "KeyP", shiftKey: true }),
+        baseCaptureCtx,
+      ),
     ).toBe(false);
     expect(togglePresetsPanel).not.toHaveBeenCalled();
     recoveryStoreActions.setShortcutsModalOpen(false);
 
-    // 3. projectSettingsOpen (modalOpen: true) 表示中は P キーも Alt+2 も貫通せず、Escape で閉じる
+    // 3. projectSettingsOpen (modalOpen: true) 表示中は Shift+P キーも Alt+2 も貫通せず、Escape で閉じる
     const onCloseModal = vi.fn(() => true);
     const studio = buildMockStudio(project, timeline, {
       workspace: "photo",
@@ -481,7 +487,7 @@ describe("P0 キーボード安全ガード・実 IPC 接続・3D 合成取込�
       setExportModalOpen,
     });
     expect(
-      handleStudioStateCaptureKeyDown(createKeyEvent({ key: "p", code: "KeyP" }), {
+      handleStudioStateCaptureKeyDown(createKeyEvent({ key: "P", code: "KeyP", shiftKey: true }), {
         ...baseCaptureCtx,
         modalOpen: true,
       }),
@@ -502,13 +508,13 @@ describe("P0 キーボード安全ガード・実 IPC 接続・3D 合成取込�
     ).toBe(true);
     expect(onCloseModal).toHaveBeenCalledTimes(1);
 
-    // 4. exportModalOpen 表示中は P キーもグローバル保存も貫通せず、Escape で閉じる
+    // 4. exportModalOpen 表示中は Shift+P キーもグローバル保存も貫通せず、Escape で閉じる
     const exportOpenStudio = buildMockStudio(project, timeline, {
       exportModalOpen: true,
       setExportModalOpen,
     });
     expect(
-      handleStudioStateCaptureKeyDown(createKeyEvent({ key: "p", code: "KeyP" }), {
+      handleStudioStateCaptureKeyDown(createKeyEvent({ key: "P", code: "KeyP", shiftKey: true }), {
         ...baseCaptureCtx,
         exportModalOpen: true,
       }),

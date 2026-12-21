@@ -18,6 +18,10 @@ import {
   Type,
 } from "lucide-react";
 import { useEffect } from "react";
+import {
+  isStudioBlockingModalOpen,
+  type ShortcutKeyboardEventLike,
+} from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import {
   type ExtendedPhotoToolId,
@@ -32,9 +36,114 @@ export interface PhotoToolBarProps {
 }
 
 function isEditableKeyboardTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
+  if (typeof HTMLElement === "undefined" || !(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+}
+
+export function handlePhotoToolBarKeyDown(
+  event: Pick<
+    ShortcutKeyboardEventLike,
+    | "key"
+    | "metaKey"
+    | "ctrlKey"
+    | "shiftKey"
+    | "altKey"
+    | "defaultPrevented"
+    | "target"
+    | "preventDefault"
+  >,
+  studio: Pick<StudioStateController, "workspace" | "activeStudioMode" | "exportModalOpen">,
+  selectTool: (tool: ExtendedPhotoToolId) => void,
+): boolean {
+  if (event.defaultPrevented) return false;
+  const effectiveMode = studio.activeStudioMode ?? studio.workspace;
+  if (effectiveMode !== "photo") return false;
+  if (event.metaKey || event.ctrlKey || event.altKey) return false;
+  if (isEditableKeyboardTarget(event.target)) return false;
+  if (isStudioBlockingModalOpen(studio)) return false;
+
+  const key = event.key.toLowerCase();
+  if (key === "b" && !event.shiftKey) {
+    event.preventDefault();
+    selectTool("brush");
+    return true;
+  }
+  if (key === "j" && !event.shiftKey) {
+    event.preventDefault();
+    selectTool("healing");
+    return true;
+  }
+  if (key === "m" && !event.shiftKey) {
+    event.preventDefault();
+    selectTool("mask");
+    return true;
+  }
+  if (key === "p" && !event.shiftKey) {
+    event.preventDefault();
+    selectTool("pen");
+    return true;
+  }
+  if (key === "l") {
+    event.preventDefault();
+    if (event.shiftKey) {
+      selectTool(
+        getPhotoProState().extendedTool === "polygonal_lasso" ? "lasso" : "polygonal_lasso",
+      );
+    } else {
+      selectTool("lasso");
+    }
+    return true;
+  }
+  if (key === "s" && !event.shiftKey) {
+    event.preventDefault();
+    selectTool("clone");
+    return true;
+  }
+  if (key === "r") {
+    event.preventDefault();
+    if (event.shiftKey && getPhotoProState().extendedTool === "marquee") {
+      photoProActions.setMarqueeShape(
+        getPhotoProState().marqueeShape === "rect" ? "ellipse" : "rect",
+      );
+    } else {
+      selectTool("marquee");
+    }
+    return true;
+  }
+  if (key === "u" && !event.shiftKey) {
+    event.preventDefault();
+    selectTool("shape");
+    return true;
+  }
+  if (key === "v" && !event.shiftKey) {
+    photoProActions.setExtendedTool(null);
+    return true;
+  }
+  if (key === "x" && !event.shiftKey) {
+    event.preventDefault();
+    photoProActions.swapFgBgColors();
+    return true;
+  }
+  if (key === "d" && !event.shiftKey) {
+    event.preventDefault();
+    photoProActions.resetFgBgColors();
+    return true;
+  }
+  if (key === "escape") {
+    const current = getPhotoProState();
+    if (
+      !current.draftPenPath &&
+      !current.draftLasso &&
+      !current.committedPenPath &&
+      !current.committedLasso &&
+      current.selection
+    ) {
+      photoProActions.clearSelection();
+      return true;
+    }
+  }
+  return false;
 }
 
 export function PhotoToolBar({ studio }: PhotoToolBarProps) {
@@ -47,78 +156,12 @@ export function PhotoToolBar({ studio }: PhotoToolBarProps) {
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (studio.workspace !== "photo") return;
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (isEditableKeyboardTarget(event.target)) return;
-
-      const key = event.key.toLowerCase();
-      if (key === "b") {
-        event.preventDefault();
-        selectTool("brush");
-      } else if (key === "j") {
-        event.preventDefault();
-        selectTool("healing");
-      } else if (key === "m") {
-        event.preventDefault();
-        selectTool("mask");
-      } else if (key === "p") {
-        event.preventDefault();
-        selectTool("pen");
-      } else if (key === "l") {
-        event.preventDefault();
-        if (event.shiftKey) {
-          selectTool(
-            getPhotoProState().extendedTool === "polygonal_lasso" ? "lasso" : "polygonal_lasso",
-          );
-        } else {
-          selectTool("lasso");
-        }
-      } else if (key === "s") {
-        event.preventDefault();
-        if (event.shiftKey && getPhotoProState().extendedTool === "marquee") {
-          photoProActions.setMarqueeShape(
-            getPhotoProState().marqueeShape === "rect" ? "ellipse" : "rect",
-          );
-        } else {
-          selectTool("clone");
-        }
-      } else if (key === "r") {
-        event.preventDefault();
-        if (event.shiftKey && getPhotoProState().extendedTool === "marquee") {
-          photoProActions.setMarqueeShape(
-            getPhotoProState().marqueeShape === "rect" ? "ellipse" : "rect",
-          );
-        } else {
-          selectTool("marquee");
-        }
-      } else if (key === "u") {
-        event.preventDefault();
-        selectTool("shape");
-      } else if (key === "v") {
-        photoProActions.setExtendedTool(null);
-      } else if (key === "x") {
-        event.preventDefault();
-        photoProActions.swapFgBgColors();
-      } else if (key === "d") {
-        event.preventDefault();
-        photoProActions.resetFgBgColors();
-      } else if (key === "escape" && !event.defaultPrevented) {
-        const current = getPhotoProState();
-        if (
-          !current.draftPenPath &&
-          !current.draftLasso &&
-          !current.committedPenPath &&
-          !current.committedLasso &&
-          current.selection
-        ) {
-          photoProActions.clearSelection();
-        }
-      }
+      handlePhotoToolBarKeyDown(event, studio, selectTool);
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selectTool, studio.workspace]);
+  }, [selectTool, studio]);
 
   const MarqueeIcon = proState.marqueeShape === "ellipse" ? CircleDashed : BoxSelect;
   const marqueeLabel = proState.marqueeShape === "ellipse" ? "楕円選択範囲" : "矩形選択範囲";

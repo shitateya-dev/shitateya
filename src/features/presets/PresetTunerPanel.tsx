@@ -17,6 +17,7 @@ import { BezierCurveEditor } from "./BezierCurveEditor";
 import {
   AVAILABLE_EFFECT_KINDS,
   type CreativePreset,
+  evaluatePresetWorkspaceCompatibility,
   formatCategoryLabel,
   formatEffectKindLabel,
   formatMaskShapeLabel,
@@ -24,10 +25,12 @@ import {
   type PresetColorTemplate,
   type PresetMaskShape,
   type PresetParamValue,
+  type PresetWorkspaceMode,
 } from "./presetCatalog";
 import { presetStoreActions, usePresetLibraryState } from "./presetStore";
 
 export interface PresetTunerPanelProps {
+  activeStudioMode?: PresetWorkspaceMode;
   onApplyPreset?: (preset: CreativePreset) => void | Promise<void>;
   className?: string;
 }
@@ -116,10 +119,15 @@ function CompactRangeField({
   );
 }
 
-export function PresetTunerPanel({ onApplyPreset, className = "" }: PresetTunerPanelProps) {
+export function PresetTunerPanel({
+  activeStudioMode,
+  onApplyPreset,
+  className = "",
+}: PresetTunerPanelProps) {
   const storeState = usePresetLibraryState();
   const draft = storeState.draftPreset;
   const isBuiltinSelected = draft.is_builtin;
+  const workspaceCompat = evaluatePresetWorkspaceCompatibility(draft, activeStudioMode);
 
   const [macroNameDraft, setMacroNameDraft] = useState(`${draft.name} カスタム`);
   const [selectedNewEffectKind, setSelectedNewEffectKind] = useState(
@@ -212,6 +220,7 @@ export function PresetTunerPanel({ onApplyPreset, className = "" }: PresetTunerP
   };
 
   const handleApplyDraft = () => {
+    if (!workspaceCompat.applicable) return;
     presetStoreActions.applyPreset(draft, onApplyPreset);
   };
 
@@ -262,14 +271,27 @@ export function PresetTunerPanel({ onApplyPreset, className = "" }: PresetTunerP
           <button
             type="button"
             data-testid="tuner-apply-button"
+            data-apply-disabled-reason={workspaceCompat.reasonJa ?? undefined}
+            disabled={!workspaceCompat.applicable}
+            title={workspaceCompat.reasonJa ?? `${draft.name} を適用`}
             onClick={handleApplyDraft}
-            className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25"
+            className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25 disabled:cursor-not-allowed disabled:border-[var(--border-default)] disabled:bg-[var(--bg-surface)] disabled:text-[var(--text-muted)] disabled:opacity-50"
           >
             <Check className="h-3 w-3" />
             <span>適用</span>
           </button>
         </div>
       </div>
+
+      {/* Workspace Applicability Guard Notice */}
+      {!workspaceCompat.applicable && workspaceCompat.reasonJa && (
+        <div
+          data-testid="tuner-workspace-guard-hint"
+          className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[10px] text-[var(--text-secondary)]"
+        >
+          {workspaceCompat.reasonJa}（パラメータ調整や独自マクロ保存はこのまま行えます）
+        </div>
+      )}
 
       {/* Feedback Banner */}
       {(storeState.lastError || storeState.statusMessage) && (

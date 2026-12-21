@@ -1,5 +1,5 @@
 import { Check, Search, SlidersHorizontal, X } from "lucide-react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import {
   buildBezierCurveSvgPath,
   type CubicBezierCurve,
@@ -7,15 +7,18 @@ import {
 } from "./bezierMath";
 import {
   type CreativePreset,
+  evaluatePresetWorkspaceCompatibility,
   filterPresets,
   formatCategoryLabel,
   matchesPresetTab,
   PRESET_BROWSER_TABS,
   type PresetBrowserTabId,
+  type PresetWorkspaceMode,
 } from "./presetCatalog";
 import { listAllPresetsFromState, presetStoreActions, usePresetLibraryState } from "./presetStore";
 
 export interface PresetsBrowserPanelProps {
+  activeStudioMode?: PresetWorkspaceMode;
   onSelectPreset?: (preset: CreativePreset) => void;
   onApplyPreset?: (preset: CreativePreset) => void | Promise<void>;
   className?: string;
@@ -46,11 +49,13 @@ function MiniCurvePreview({ curve }: { curve: CubicBezierCurve }) {
 }
 
 export function PresetsBrowserPanel({
+  activeStudioMode,
   onSelectPreset,
   onApplyPreset,
   className = "",
 }: PresetsBrowserPanelProps) {
   const storeState = usePresetLibraryState();
+  const [applicableOnly, setApplicableOnly] = useState(false);
   const allPresets = useMemo(() => listAllPresetsFromState(storeState), [storeState]);
 
   const tabCounts = useMemo(() => {
@@ -74,14 +79,27 @@ export function PresetsBrowserPanel({
     return counts;
   }, [allPresets]);
 
-  const filteredPresets = useMemo(
-    () =>
-      filterPresets(allPresets, {
-        tab: storeState.activeTab,
-        text: storeState.searchText,
-      }),
-    [allPresets, storeState.activeTab, storeState.searchText],
-  );
+  const filteredPresets = useMemo(() => {
+    const base = filterPresets(allPresets, {
+      tab: storeState.activeTab,
+      text: storeState.searchText,
+    });
+    if (!applicableOnly || !activeStudioMode || activeStudioMode === "timeline") {
+      return base;
+    }
+    return base.filter(
+      (preset) => evaluatePresetWorkspaceCompatibility(preset, activeStudioMode).applicable,
+    );
+  }, [activeStudioMode, allPresets, applicableOnly, storeState.activeTab, storeState.searchText]);
+
+  const workspaceBannerMessage =
+    activeStudioMode === "audio"
+      ? "Audio 画面では「音響」プリセットのみ直接適用できます（動画切替などはタイムライン画面で適用できます）。"
+      : activeStudioMode === "scene3d"
+        ? "3D 画面では動画・写真プリセットの直接適用は対象外です（調整・独自マクロ保存は可能です）。"
+        : activeStudioMode === "photo"
+          ? "Photo 画面では色調・エフェクト・切り抜きが適用できます（動画切替・字幕・音響はタイムライン画面で適用）。"
+          : null;
 
   const handleSelect = (preset: CreativePreset) => {
     presetStoreActions.selectPreset(preset.id);
@@ -89,6 +107,8 @@ export function PresetsBrowserPanel({
   };
 
   const handleApply = (preset: CreativePreset) => {
+    const compat = evaluatePresetWorkspaceCompatibility(preset, activeStudioMode);
+    if (!compat.applicable) return;
     presetStoreActions.selectPreset(preset.id);
     presetStoreActions.applyPreset(preset, onApplyPreset);
   };
@@ -170,6 +190,31 @@ export function PresetsBrowserPanel({
         })}
       </div>
 
+      {/* Workspace Applicability Context Banner */}
+      {workspaceBannerMessage && (
+        <div
+          data-testid="presets-workspace-context-banner"
+          className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-1.5 text-[10px] text-[var(--text-secondary)]"
+        >
+          <span className="min-w-0 leading-snug">{workspaceBannerMessage}</span>
+          {(activeStudioMode === "photo" || activeStudioMode === "audio") && (
+            <button
+              type="button"
+              data-testid="presets-applicable-only-toggle"
+              aria-pressed={applicableOnly}
+              onClick={() => setApplicableOnly((prev) => !prev)}
+              className={`shrink-0 rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium transition-colors ${
+                applicableOnly
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              適用可能のみ
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Preset List */}
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {filteredPresets.length === 0 ? (
@@ -187,14 +232,18 @@ export function PresetsBrowserPanel({
               const selected = storeState.selectedPresetId === preset.id;
               const paramCount = Object.keys(preset.parameters).length;
               const effectCount = preset.effects.length;
+              const compat = evaluatePresetWorkspaceCompatibility(preset, activeStudioMode);
               return (
                 <li
                   key={preset.id}
                   data-preset-card={preset.id}
+                  data-preset-applicable={compat.applicable ? "true" : "false"}
                   className={`rounded-[2px] border p-2 transition-colors ${
                     selected
                       ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
-                      : "border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[#464c59] hover:bg-[var(--bg-hover)]"
+                      : compat.applicable
+                        ? "border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[#464c59] hover:bg-[var(--bg-hover)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)]/65 opacity-85 hover:border-[var(--border-default)]"
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -234,6 +283,15 @@ export function PresetsBrowserPanel({
                           <span>キーフレーム {preset.keyframes.length}</span>
                         )}
                       </div>
+
+                      {!compat.applicable && compat.reasonJa && (
+                        <div
+                          data-testid="preset-card-workspace-hint"
+                          className="mt-1.5 inline-flex items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)]"
+                        >
+                          {compat.reasonJa}
+                        </div>
+                      )}
                     </button>
 
                     <div className="flex shrink-0 flex-col items-end gap-1.5">
@@ -241,9 +299,16 @@ export function PresetsBrowserPanel({
                       <button
                         type="button"
                         data-apply-preset={preset.id}
-                        aria-label={`${preset.name} を適用`}
+                        data-apply-disabled-reason={compat.reasonJa ?? undefined}
+                        disabled={!compat.applicable}
+                        title={compat.reasonJa ?? `${preset.name} を適用`}
+                        aria-label={
+                          compat.applicable
+                            ? `${preset.name} を適用`
+                            : `${preset.name} (${compat.reasonJa ?? "適用不可"})`
+                        }
                         onClick={() => handleApply(preset)}
-                        className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--accent-tint)]"
+                        className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--accent-tint)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-[var(--border-default)] disabled:hover:bg-[var(--bg-panel)]"
                       >
                         <Check className="h-2.5 w-2.5" />
                         <span>適用</span>

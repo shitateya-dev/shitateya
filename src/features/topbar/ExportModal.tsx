@@ -444,7 +444,10 @@ export function ExportModal({
       aria-label="書き出し設定"
       data-testid="export-modal"
     >
-      <div className="flex max-h-[92vh] w-full max-w-[540px] flex-col rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] shadow-2xl">
+      <div
+        data-testid="export-modal-dialog"
+        className="flex max-h-[85vh] w-full max-w-[540px] flex-col overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] shadow-2xl"
+      >
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-default)] px-3.5 py-2.5">
           <div className="flex items-center gap-2 font-semibold text-[var(--text-primary)]">
@@ -474,7 +477,10 @@ export function ExportModal({
         </div>
 
         {/* Scrollable body */}
-        <div className="space-y-3 overflow-y-auto p-3.5">
+        <div
+          data-testid="export-modal-body"
+          className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3.5"
+        >
           {/* Output target switch */}
           <div className="grid grid-cols-2 gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5">
             <button
@@ -914,48 +920,6 @@ export function ExportModal({
             </div>
           )}
 
-          {/* Real-time estimated file size & SNS compliance summary */}
-          <div
-            data-testid="export-estimate-summary"
-            className="space-y-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5"
-          >
-            <div className="flex items-baseline justify-between gap-2">
-              <span className="text-[11px] text-[var(--text-secondary)]">推定ファイル容量</span>
-              <div className="flex items-baseline gap-2 tabular-nums">
-                <span
-                  data-testid="export-estimated-size"
-                  className="text-[14px] font-semibold text-[var(--text-primary)]"
-                >
-                  {estimate.formattedSize}
-                </span>
-                {estimate.isVideo && (
-                  <span className="text-[10px] text-[var(--text-muted)]">
-                    合計 {formatMbps(estimate.totalBitrateKbps)} ·{" "}
-                    {estimate.effectiveDurationSec.toFixed(1)}秒
-                  </span>
-                )}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap gap-1.5">
-              {(target === "video"
-                ? estimate.platformChecks
-                : estimate.platformChecks.filter((c) => c.platformId === "x_post")
-              ).map((check) => (
-                <span
-                  key={check.platformId}
-                  data-compliance-platform={check.platformId}
-                  data-compliance-status={check.status}
-                  title={check.reason}
-                  className={`inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] ${complianceBadgeStyle(check.status)}`}
-                >
-                  <ComplianceIcon status={check.status} />
-                  <span>{check.label}</span>
-                </span>
-              ))}
-            </div>
-          </div>
-
           {/* Export progress bar & cancel control */}
           {displayedProgress && displayedProgress.status !== "idle" && (
             <div
@@ -1076,8 +1040,55 @@ export function ExportModal({
           )}
         </div>
 
+        {/* Always-visible compact real-time estimated file size & SNS compliance strip */}
+        <div
+          data-testid="export-estimate-summary"
+          className="shrink-0 space-y-1.5 border-t border-[var(--border-default)] bg-[var(--bg-panel)] px-3.5 py-2"
+        >
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+              推定ファイル容量
+            </span>
+            <div className="flex items-baseline gap-2 tabular-nums">
+              <span
+                data-testid="export-estimated-size"
+                className="text-[13px] font-semibold text-[var(--text-primary)]"
+              >
+                {estimate.formattedSize}
+              </span>
+              {estimate.isVideo && (
+                <span className="text-[10px] text-[var(--text-muted)]">
+                  合計 {formatMbps(estimate.totalBitrateKbps)} ·{" "}
+                  {estimate.effectiveDurationSec.toFixed(1)}秒
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1">
+            {(target === "video"
+              ? estimate.platformChecks
+              : estimate.platformChecks.filter((c) => c.platformId === "x_post")
+            ).map((check) => (
+              <span
+                key={check.platformId}
+                data-compliance-platform={check.platformId}
+                data-compliance-status={check.status}
+                title={check.reason}
+                className={`inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] ${complianceBadgeStyle(check.status)}`}
+              >
+                <ComplianceIcon status={check.status} />
+                <span>{check.label}</span>
+              </span>
+            ))}
+          </div>
+        </div>
+
         {/* Footer */}
-        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[var(--border-default)] px-3.5 py-2.5">
+        <div
+          data-testid="export-modal-footer"
+          className="flex shrink-0 items-center justify-end gap-2 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 py-2"
+        >
           <button
             type="button"
             onClick={() => studio.setExportModalOpen(false)}

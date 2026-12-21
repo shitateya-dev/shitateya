@@ -867,7 +867,7 @@ export function handleStudioStateCaptureKeyDown(
   const mod = event.metaKey || event.ctrlKey;
   const key = event.key.toLowerCase();
 
-  if (!mod && !event.altKey && !event.shiftKey && key === "p") {
+  if (!mod && !event.altKey && event.shiftKey && key === "p") {
     event.preventDefault();
     event.stopImmediatePropagation();
     ctx.togglePresetsPanel();
@@ -2994,7 +2994,7 @@ export function useStudioState(
   const externalModalOpen = Boolean(options?.modalOpen);
 
   // Capture-phase shortcuts for Cmd/Ctrl+Shift+S (Save As), Cmd/Ctrl+O (Open),
-  // Presets & Macros drawer toggle (`P` / `Escape`),
+  // Presets & Macros drawer toggle (`Shift+P` / `Escape`),
   // Timeline Delete clip (excluding Shift+Delete ripple delete), and Blade split (`B` / `Cmd+B`).
   useEffect(() => {
     if (typeof window === "undefined") return;

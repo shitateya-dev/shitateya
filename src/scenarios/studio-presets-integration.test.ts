@@ -198,7 +198,7 @@ describe("スタジオ統一プリセット＆独自マクロ UI 統合配線・
     });
     const timeline = await client.getTimeline(project.id);
 
-    // 閉じた状態: ワークスペースタブ横にプロ仕様の「プリセット / マクロ」トグルとショートカット P が表示される
+    // 閉じた状態: ワークスペースタブ横にプロ仕様の「プリセット / マクロ」トグルとショートカット Shift+P が表示される
     const closedTopBarHtml = renderToStaticMarkup(
       createElement(TopBar, {
         studio: buildMockStudioController(project, timeline, {
@@ -210,7 +210,7 @@ describe("スタジオ統一プリセット＆独自マクロ UI 統合配線・
     expect(closedTopBarHtml).toContain('data-testid="topbar-presets-toggle"');
     expect(closedTopBarHtml).toContain('aria-pressed="false"');
     expect(closedTopBarHtml).toContain("プリセット / マクロ");
-    expect(closedTopBarHtml).toContain('title="プリセット / マクロ (P)"');
+    expect(closedTopBarHtml).toContain('title="プリセット / マクロ (Shift+P)"');
 
     // 開いた状態（Timeline 側でも同一の 1 クリック開閉導線が有効）
     const openTopBarHtml = renderToStaticMarkup(

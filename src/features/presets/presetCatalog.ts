@@ -30,6 +30,14 @@ export type PresetBrowserTabId =
   | "audio_mix"
   | "my_macros";
 
+export type PresetWorkspaceMode = "photo" | "timeline" | "audio" | "scene3d";
+
+export interface PresetWorkspaceCompatibility {
+  applicable: boolean;
+  requiredWorkspaceLabel: string;
+  reasonJa: string | null;
+}
+
 export type PresetParamValue =
   | {
       kind: "number";
@@ -1779,6 +1787,118 @@ export function filterPresets(
 
     return true;
   });
+}
+
+const PHOTO_COMPATIBLE_EFFECT_KINDS = new Set(["gaussian_blur", "drop_shadow", "border"]);
+
+export function evaluatePresetWorkspaceCompatibility(
+  preset: CreativePreset,
+  workspaceMode?: PresetWorkspaceMode,
+): PresetWorkspaceCompatibility {
+  if (!workspaceMode || workspaceMode === "timeline") {
+    return {
+      applicable: true,
+      requiredWorkspaceLabel: "Timeline",
+      reasonJa: null,
+    };
+  }
+
+  if (workspaceMode === "photo") {
+    if (
+      preset.category === "color_grade" ||
+      preset.category === "crop_mask" ||
+      preset.category === "effect"
+    ) {
+      return { applicable: true, requiredWorkspaceLabel: "Photo", reasonJa: null };
+    }
+    if (preset.category === "macro") {
+      const hasPhotoApplicablePart =
+        preset.color_grade !== null ||
+        preset.crop_mask !== null ||
+        preset.effects.some((fx) => fx.enabled && PHOTO_COMPATIBLE_EFFECT_KINDS.has(fx.kind));
+      if (hasPhotoApplicablePart) {
+        return { applicable: true, requiredWorkspaceLabel: "Photo", reasonJa: null };
+      }
+      return {
+        applicable: false,
+        requiredWorkspaceLabel: "Timeline",
+        reasonJa: "タイムライン画面で適用できます",
+      };
+    }
+    if (preset.category === "audio_mix") {
+      return {
+        applicable: false,
+        requiredWorkspaceLabel: "Audio / Timeline",
+        reasonJa: "音響またはタイムライン画面で適用できます",
+      };
+    }
+    return {
+      applicable: false,
+      requiredWorkspaceLabel: "Timeline",
+      reasonJa: "タイムライン画面で適用できます",
+    };
+  }
+
+  if (workspaceMode === "audio") {
+    if (preset.category === "audio_mix") {
+      return { applicable: true, requiredWorkspaceLabel: "Audio", reasonJa: null };
+    }
+    if (preset.category === "macro") {
+      const hasAudioParam =
+        "bgm_duck_db" in preset.parameters ||
+        "bgm_gain_db" in preset.parameters ||
+        "ambient_gain_db" in preset.parameters;
+      if (hasAudioParam) {
+        return { applicable: true, requiredWorkspaceLabel: "Audio", reasonJa: null };
+      }
+      return {
+        applicable: false,
+        requiredWorkspaceLabel: "Timeline",
+        reasonJa: "タイムライン画面で適用できます",
+      };
+    }
+    if (
+      preset.category === "effect" ||
+      preset.category === "color_grade" ||
+      preset.category === "crop_mask"
+    ) {
+      return {
+        applicable: false,
+        requiredWorkspaceLabel: "Photo / Timeline",
+        reasonJa: "Photo またはタイムライン画面で適用できます",
+      };
+    }
+    return {
+      applicable: false,
+      requiredWorkspaceLabel: "Timeline",
+      reasonJa: "タイムライン画面で適用できます",
+    };
+  }
+
+  // scene3d workspace: 2D timeline / photo / audio presets do not apply directly to 3D scene objects
+  if (preset.category === "audio_mix") {
+    return {
+      applicable: false,
+      requiredWorkspaceLabel: "Audio / Timeline",
+      reasonJa: "音響またはタイムライン画面で適用できます",
+    };
+  }
+  if (
+    preset.category === "effect" ||
+    preset.category === "color_grade" ||
+    preset.category === "crop_mask"
+  ) {
+    return {
+      applicable: false,
+      requiredWorkspaceLabel: "Photo / Timeline",
+      reasonJa: "Photo またはタイムライン画面で適用できます",
+    };
+  }
+  return {
+    applicable: false,
+    requiredWorkspaceLabel: "Timeline",
+    reasonJa: "タイムライン画面で適用できます",
+  };
 }
 
 export function slugifyMacroId(name: string, fallbackPrefix = "macro_custom"): string {
