@@ -1,4 +1,7 @@
-use crate::features::render::domain::{DecodedLayerImage, ImageExportFormat, RenderError};
+use crate::features::render::domain::{
+    DecodedLayerImage, ImageExportFormat, RenderError, TextCoverageMask, TextRenderSpec,
+    VectorPlacement,
+};
 
 /// External I/O boundary for loading raster layer images, encoding image formats,
 /// and persisting exported image bytes to disk.
@@ -35,4 +38,17 @@ pub trait ImageRendererPort: Send + Sync {
 
     /// Persists encoded image bytes to `output_path`, creating parent directories as needed.
     fn write_exported_bytes(&self, output_path: &str, bytes: &[u8]) -> Result<(), RenderError>;
+}
+
+/// External font boundary: resolves installed typefaces and lays out text into glyph coverage.
+pub trait TextRasterizerPort: Send + Sync {
+    /// Lays out `spec` in the placement's layout canvas (see `plan_text_lines`), maps the glyph
+    /// outlines through `placement`, and rasterizes them into canvas-sized coverage.
+    ///
+    /// Fails with a message naming the missing fonts when no usable typeface is installed.
+    fn rasterize_text(
+        &self,
+        spec: &TextRenderSpec,
+        placement: &VectorPlacement,
+    ) -> Result<TextCoverageMask, RenderError>;
 }
