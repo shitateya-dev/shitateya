@@ -54,6 +54,14 @@ import {
   runScene3DMeshInspectWorkflow,
 } from "../audio/audio3dIpcBridge";
 import { computeFitCameraForObjects } from "./scene3dMath";
+import {
+  CAMERA_MOTION_DURATION_OPTIONS,
+  CAMERA_MOTION_PRESETS,
+  type CameraMotionEasing,
+  getStudioLightingRig,
+  MATERIAL_PRESETS_3D,
+  STUDIO_LIGHTING_RIGS,
+} from "./scene3dMotionLighting";
 import { renderScene3DToCanvas, type Scene3DRenderStats } from "./scene3dRenderer";
 import {
   evaluateScene3DAtTime,
@@ -295,6 +303,16 @@ export function Scene3DStudioPanel({
     () => scene.objects.find((obj) => obj.id === scene.selectedObjectId) ?? null,
     [scene.objects, scene.selectedObjectId],
   );
+  const activeLightingRig = useMemo(
+    () => getStudioLightingRig(scene.lightingRigId),
+    [scene.lightingRigId],
+  );
+  const activeMotionPreset = useMemo(
+    () =>
+      CAMERA_MOTION_PRESETS.find((preset) => preset.id === scene.cameraMotion.presetId) ??
+      CAMERA_MOTION_PRESETS[0],
+    [scene.cameraMotion.presetId],
+  );
 
   // 背景合成プレビュー用の画像ロード
   useEffect(() => {
@@ -392,6 +410,7 @@ export function Scene3DStudioPanel({
       height: viewportSize.height,
       camera: evaluatedFrame.camera,
       lighting: evaluatedFrame.lighting,
+      lightingRigId: evaluatedFrame.lightingRigId,
       objects: evaluatedFrame.renderObjects,
       showGrid: scene.showGrid,
       showGizmo: scene.showGizmo,
@@ -414,6 +433,9 @@ export function Scene3DStudioPanel({
   ]);
 
   const handleViewportPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (scene.isPlaying) {
+      scene3dActions.setPlaying(false);
+    }
     e.currentTarget.setPointerCapture(e.pointerId);
     const isPan = e.shiftKey || e.button === 1 || e.button === 2;
     dragModeRef.current = {
@@ -1287,6 +1309,41 @@ export function Scene3DStudioPanel({
             })}
           </div>
 
+          {/* スタジオ照明クイック切替（常時アクセス可能） */}
+          <div className="border-t border-[var(--border-subtle)] px-1.5 py-1.5 text-[10px]">
+            <div className="mb-1 flex items-center justify-between px-0.5">
+              <span className="flex items-center gap-1 text-[10px] font-semibold text-[var(--text-secondary)]">
+                <Sun className="h-3 w-3 text-[#e8b85a]" />
+                <span>スタジオ照明</span>
+              </span>
+              <span className="text-[9px] text-[var(--text-muted)]">
+                {scene.useCustomLighting ? "カスタム" : activeLightingRig.shortLabel}
+              </span>
+            </div>
+            <div data-testid="scene3d-lighting-rig-pills" className="grid grid-cols-3 gap-1">
+              {STUDIO_LIGHTING_RIGS.map((rig) => {
+                const active = !scene.useCustomLighting && scene.lightingRigId === rig.id;
+                return (
+                  <button
+                    key={rig.id}
+                    type="button"
+                    data-scene3d-lighting-rig={rig.id}
+                    aria-pressed={active}
+                    title={rig.description}
+                    onClick={() => scene3dActions.setLightingRig(rig.id)}
+                    className={`truncate rounded-[2px] border px-1 py-0.5 text-[9px] font-medium transition-colors ${
+                      active
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {rig.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* カメラ・照明クイック選択 */}
           <div className="border-t border-[var(--border-subtle)] p-1.5 text-[10px]">
             <button
@@ -1317,10 +1374,10 @@ export function Scene3DStudioPanel({
             >
               <span className="flex items-center gap-1.5">
                 <Sun className="h-3 w-3 text-[#e8b85a]" />
-                <span>3点照明リグ</span>
+                <span>照明詳細設定</span>
               </span>
               <span className="font-mono text-[9px] tabular-nums">
-                {scene.lighting.directional.intensity.toFixed(2)}
+                {activeLightingRig.shortLabel}
               </span>
             </button>
           </div>
@@ -1357,8 +1414,9 @@ export function Scene3DStudioPanel({
               <span>FOV {evaluatedFrame.camera.fovDeg.toFixed(0)}°</span>
             </div>
             <div className="text-[9px] text-[var(--text-muted)]">
-              描画ポリゴン: {renderStats.drawnTriangles} / {renderStats.totalTriangles} |
-              左ドラッグ: オービット / Shift+ドラッグ: パン / ホイール: ズーム
+              照明: {scene.useCustomLighting ? "カスタム" : activeLightingRig.shortLabel} | 軌道:{" "}
+              {activeMotionPreset.label} | 描画ポリゴン: {renderStats.drawnTriangles} /{" "}
+              {renderStats.totalTriangles}
             </div>
           </div>
 
@@ -1561,8 +1619,46 @@ export function Scene3DStudioPanel({
 
                 {/* マテリアル PBR / Blinn-Phong */}
                 <div className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2">
-                  <div className="text-[10px] font-semibold text-[var(--text-primary)]">
-                    マテリアル・質感
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-semibold text-[var(--text-primary)]">
+                      マテリアル・質感
+                    </span>
+                    {selectedObject.materialPreset && (
+                      <span className="rounded-[2px] bg-[var(--accent-tint)] px-1 py-0.5 text-[9px] text-[var(--text-primary)]">
+                        {
+                          MATERIAL_PRESETS_3D.find((p) => p.id === selectedObject.materialPreset)
+                            ?.label
+                        }
+                      </span>
+                    )}
+                  </div>
+                  <div
+                    data-testid="scene3d-material-preset-pills"
+                    className="grid grid-cols-3 gap-1"
+                  >
+                    {MATERIAL_PRESETS_3D.map((preset) => {
+                      const active = selectedObject.materialPreset === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          disabled={selectedObject.locked}
+                          data-scene3d-material-preset={preset.id}
+                          aria-pressed={active}
+                          title={preset.description}
+                          onClick={() =>
+                            scene3dActions.setObjectMaterialPreset(selectedObject.id, preset.id)
+                          }
+                          className={`truncate rounded-[2px] border px-1 py-0.5 text-[9px] font-medium transition-colors disabled:opacity-40 ${
+                            active
+                              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                              : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[10px] text-[var(--text-secondary)]">ベースカラー</span>
@@ -1701,6 +1797,41 @@ export function Scene3DStudioPanel({
                 <div className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2">
                   <div className="flex items-center justify-between">
                     <span className="text-[10px] font-semibold text-[var(--text-primary)]">
+                      スタジオ照明プリセット
+                    </span>
+                    <span className="text-[9px] text-[var(--text-muted)]">
+                      {activeLightingRig.label}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    {STUDIO_LIGHTING_RIGS.map((rig) => {
+                      const active = !scene.useCustomLighting && scene.lightingRigId === rig.id;
+                      return (
+                        <button
+                          key={rig.id}
+                          type="button"
+                          aria-pressed={active}
+                          title={rig.description}
+                          onClick={() => scene3dActions.setLightingRig(rig.id)}
+                          className={`truncate rounded-[2px] border px-1.5 py-1 text-left text-[10px] font-medium ${
+                            active
+                              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                              : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {rig.shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[9px] leading-relaxed text-[var(--text-muted)]">
+                    {activeLightingRig.description}
+                  </p>
+                </div>
+
+                <div className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-semibold text-[var(--text-primary)]">
                       平行光 (Directional Key)
                     </span>
                     <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
@@ -1793,13 +1924,13 @@ export function Scene3DStudioPanel({
         </aside>
       </div>
 
-      {/* 下部キーフレーム＆タイムライン再生バー */}
+      {/* 下部カメラ軌道＆キーフレーム再生バー */}
       <footer
         data-scene3d-timeline="true"
-        className="flex flex-col gap-1.5 border-t border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-2"
+        className="flex flex-col gap-1.5 border-t border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1.5"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex flex-wrap items-center gap-1">
             <button
               type="button"
               onClick={() => {
@@ -1809,14 +1940,14 @@ export function Scene3DStudioPanel({
               aria-label="先頭へ戻る"
               className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
-              <SkipBack className="h-3.5 w-3.5" />
+              <SkipBack className="h-3 w-3" />
             </button>
             <button
               type="button"
               data-scene3d-play-toggle="true"
               onClick={() => scene3dActions.togglePlaying()}
               aria-label={scene.isPlaying ? "一時停止" : "再生"}
-              className="flex items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              className="flex items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             >
               {scene.isPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
               <span>{scene.isPlaying ? "停止" : "再生"}</span>
@@ -1831,14 +1962,118 @@ export function Scene3DStudioPanel({
                   : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
               }`}
             >
-              <Repeat className="h-3.5 w-3.5" />
+              <Repeat className="h-3 w-3" />
             </button>
-            <span className="font-timecode ml-1 text-[11px] text-[var(--text-primary)]">
-              {formatTimecode(scene.currentTimeMs)} / {formatTimecode(scene.timelineDurationMs)}
-            </span>
+
+            {/* カメラ軌道プリセット切替 */}
+            <div
+              data-testid="scene3d-camera-motion-pills"
+              className="ml-0.5 flex flex-wrap items-center gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
+            >
+              {CAMERA_MOTION_PRESETS.map((preset) => {
+                const active = scene.cameraMotion.presetId === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    data-scene3d-motion-preset={preset.id}
+                    aria-pressed={active}
+                    title={preset.description}
+                    onClick={() => scene3dActions.setCameraMotionPreset(preset.id)}
+                    className={`rounded-[2px] px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                      active
+                        ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* カスタム A→B 軌道用：A記憶 / B記憶 / イージング */}
+            {scene.cameraMotion.presetId === "custom_ab" && (
+              <div
+                data-testid="scene3d-custom-ab-controls"
+                className="flex items-center gap-1 rounded-[2px] border border-[#2f4d78] bg-[#162033] px-1.5 py-0.5"
+              >
+                <button
+                  type="button"
+                  data-scene3d-capture-kfa="true"
+                  onClick={() => scene3dActions.captureCameraMotionKeyframeA()}
+                  className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium ${
+                    scene.cameraMotion.keyframeA
+                      ? "border-[#4b8df8] bg-[#213a61] text-[#b4d4ff]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {scene.cameraMotion.keyframeA ? "A記憶済" : "A記憶"}
+                </button>
+                <button
+                  type="button"
+                  data-scene3d-capture-kfb="true"
+                  onClick={() => scene3dActions.captureCameraMotionKeyframeB()}
+                  className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium ${
+                    scene.cameraMotion.keyframeB
+                      ? "border-[#4ac782] bg-[#1a3d2d] text-[#a7f0c7]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {scene.cameraMotion.keyframeB ? "B記憶済" : "B記憶"}
+                </button>
+                <select
+                  aria-label="A→B 軌道イージング"
+                  data-testid="scene3d-motion-easing"
+                  value={scene.cameraMotion.easing}
+                  onChange={(e) =>
+                    scene3dActions.setCameraMotionEasing(e.target.value as CameraMotionEasing)
+                  }
+                  className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 py-0.5 text-[9px] text-[var(--text-primary)] outline-none"
+                >
+                  <option value="linear">直線</option>
+                  <option value="easeInOut">滑らか</option>
+                  <option value="easeOutCubic">減速</option>
+                </select>
+              </div>
+            )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {/* 再生尺（2s / 4s / 8s） */}
+            <div
+              data-testid="scene3d-duration-selector"
+              className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
+            >
+              {CAMERA_MOTION_DURATION_OPTIONS.map((sec) => {
+                const active = Math.abs(scene.timelineDurationMs - sec * 1000) < 50;
+                return (
+                  <button
+                    key={sec}
+                    type="button"
+                    data-scene3d-duration-sec={sec}
+                    aria-pressed={active}
+                    onClick={() => scene3dActions.setCameraMotionDurationSec(sec)}
+                    className={`rounded-[2px] px-1.5 py-0.5 font-mono text-[9px] tabular-nums ${
+                      active
+                        ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {sec}s
+                  </button>
+                );
+              })}
+            </div>
+
+            <span
+              data-testid="scene3d-motion-timecode"
+              className="font-timecode text-[10px] tabular-nums text-[var(--text-primary)]"
+            >
+              {(scene.currentTimeMs / 1000).toFixed(2)}s /{" "}
+              {(scene.timelineDurationMs / 1000).toFixed(2)}s
+            </span>
+
             <button
               type="button"
               disabled={!selectedObject}
@@ -1847,7 +2082,7 @@ export function Scene3DStudioPanel({
                   scene3dActions.recordObjectKeyframe(selectedObject.id);
                 }
               }}
-              className="flex items-center gap-1 rounded-[2px] border border-[#6e5628] bg-[#362c19] px-2 py-0.5 text-[10px] text-[#f2c96c] hover:bg-[#473a22] disabled:opacity-40"
+              className="flex items-center gap-1 rounded-[2px] border border-[#6e5628] bg-[#362c19] px-1.5 py-0.5 text-[10px] text-[#f2c96c] hover:bg-[#473a22] disabled:opacity-40"
             >
               <Diamond className="h-2.5 w-2.5" />
               <span>選択オブジェクト KF</span>
@@ -1855,7 +2090,7 @@ export function Scene3DStudioPanel({
             <button
               type="button"
               onClick={() => scene3dActions.recordCameraKeyframe()}
-              className="flex items-center gap-1 rounded-[2px] border border-[#2f4d78] bg-[#1c2b42] px-2 py-0.5 text-[10px] text-[#7bb2ff] hover:bg-[#243857]"
+              className="flex items-center gap-1 rounded-[2px] border border-[#2f4d78] bg-[#1c2b42] px-1.5 py-0.5 text-[10px] text-[#7bb2ff] hover:bg-[#243857]"
             >
               <Diamond className="h-2.5 w-2.5" />
               <span>カメラ KF ({scene.cameraKeyframes.length})</span>
@@ -1868,9 +2103,10 @@ export function Scene3DStudioPanel({
           <input
             type="range"
             aria-label="3D アニメーション時刻"
+            data-testid="scene3d-motion-scrub"
             min={0}
             max={scene.timelineDurationMs}
-            step={20}
+            step={10}
             value={scene.currentTimeMs}
             onChange={(e) => {
               const parsed = Number.parseFloat(e.target.value);
@@ -1880,7 +2116,7 @@ export function Scene3DStudioPanel({
             }}
             className="st-range w-full"
           />
-          <div className="relative h-3.5 w-full rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+          <div className="relative h-3 w-full rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
             {scene.cameraKeyframes.map((kf) => {
               const leftPct = (kf.timeMs / Math.max(1, scene.timelineDurationMs)) * 100;
               return (
@@ -1903,7 +2139,7 @@ export function Scene3DStudioPanel({
                   title={`オブジェクト KF: ${formatTimecode(kf.timeMs)}`}
                   onClick={() => scene3dActions.setCurrentTimeMs(kf.timeMs)}
                   style={{ left: `${leftPct}%` }}
-                  className="absolute top-1 h-2 w-2 -translate-x-1/2 rotate-45 bg-[#e6b450]"
+                  className="absolute top-0.5 h-2 w-2 -translate-x-1/2 rotate-45 bg-[#e6b450]"
                 />
               );
             })}
