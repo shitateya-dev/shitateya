@@ -784,15 +784,22 @@ fn apply_visual_effects(
                     .as_deref()
                     .and_then(parse_hex_rgba)
                     .unwrap_or(Rgba([0, 255, 0, 255]));
-                let threshold = effect.intensity * 442.0;
+                let similarity = effect.intensity.clamp(0.01, 1.0);
+                let blend = effect.secondary.unwrap_or(0.08).clamp(0.0, 1.0);
+                let max_rgb_dist = (255.0_f64 * 255.0 * 3.0).sqrt();
                 for px in img.pixels_mut() {
                     let dr = f64::from(px[0]) - f64::from(key[0]);
                     let dg = f64::from(px[1]) - f64::from(key[1]);
                     let db = f64::from(px[2]) - f64::from(key[2]);
-                    let dist = (dr * dr + dg * dg + db * db).sqrt();
-                    if dist < threshold {
-                        px[3] = 0;
-                    }
+                    let diff = (dr * dr + dg * dg + db * db).sqrt() / max_rgb_dist;
+                    let key_alpha = if blend > 0.0001 {
+                        ((diff - similarity) / blend).clamp(0.0, 1.0)
+                    } else if diff > similarity {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    px[3] = (f64::from(px[3]) * key_alpha).round().clamp(0.0, 255.0) as u8;
                 }
             }
             EffectKind::Glow if effect.intensity > 0.05 => {
