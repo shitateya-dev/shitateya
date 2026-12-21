@@ -1379,10 +1379,8 @@ export function createBrowserStudioClient(options?: {
         .filter((t) => t.kind === "video" && t.visible && !t.muted)
         .flatMap((t) =>
           t.clips
-            .filter(
-              (c) =>
-                !c.muted && input.timeMs >= c.startMs && input.timeMs <= c.startMs + c.durationMs,
-            )
+            // A muted clip only loses its sound; its picture is still drawn.
+            .filter((c) => input.timeMs >= c.startMs && input.timeMs <= c.startMs + c.durationMs)
             .map((c) => c.id),
         );
       return {

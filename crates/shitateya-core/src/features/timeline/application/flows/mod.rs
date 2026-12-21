@@ -202,6 +202,16 @@ impl<'a> TimelineFlows<'a> {
         Ok(sequence)
     }
 
+    /// Silences or restores only the sound of a clip (picture, gain and fades stay).
+    pub fn set_clip_muted(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        muted: bool,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| sequence.set_clip_muted(clip_id, muted))
+    }
+
     pub fn add_clip(
         &self,
         project_id: &str,

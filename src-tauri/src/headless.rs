@@ -1973,17 +1973,28 @@ impl ShitateyaMcpExecutor<'_> {
             optional_f64(args, "audio_gain_db").unwrap_or(existing_clip.audio_gain_db);
         let fade_in_ms = optional_u32(args, "fade_in_ms").unwrap_or(existing_clip.fade_in_ms);
         let fade_out_ms = optional_u32(args, "fade_out_ms").unwrap_or(existing_clip.fade_out_ms);
+        let muted = optional_bool(args, "muted");
+        let changes_mix = ["audio_gain_db", "fade_in_ms", "fade_out_ms"]
+            .iter()
+            .any(|key| args.contains_key(*key));
 
-        self.app
-            .set_clip_audio_mix(
-                &project_id,
-                clip_id,
-                audio_gain_db,
-                fade_in_ms,
-                fade_out_ms,
-                &self.source,
-            )
-            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        if changes_mix || muted.is_none() {
+            self.app
+                .set_clip_audio_mix(
+                    &project_id,
+                    clip_id,
+                    audio_gain_db,
+                    fade_in_ms,
+                    fade_out_ms,
+                    &self.source,
+                )
+                .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        }
+        if let Some(muted) = muted {
+            self.app
+                .set_clip_muted(&project_id, clip_id, muted, &self.source)
+                .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        }
         let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
         Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
     }

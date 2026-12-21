@@ -450,6 +450,8 @@ pub struct TimelineClip {
     pub fade_in_ms: u32,
     #[serde(default)]
     pub fade_out_ms: u32,
+    /// Silences every sound taken from this clip (its own audio, J/L split audio and
+    /// detached split audio). The picture of a video/photo clip is still drawn.
     pub muted: bool,
 }
 
@@ -1159,6 +1161,19 @@ impl TimelineSequence {
         Ok(())
     }
 
+    /// Silences (or restores) the sound of a clip without touching its picture,
+    /// gain, or fades.
+    pub fn set_clip_muted(&mut self, clip_id: &str, muted: bool) -> Result<(), TimelineError> {
+        let clip = self
+            .tracks
+            .iter_mut()
+            .flat_map(|track| track.clips.iter_mut())
+            .find(|c| c.id == clip_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+        clip.muted = muted;
+        Ok(())
+    }
+
     /// Places a clip cleanly according to `placement_mode`:
     /// - `Append`: guarantees serial placement without overlapping existing clips on `track_id`
     ///   (snapping `start_ms` to the track tail whenever `start_ms < tail_ms`).
@@ -1467,7 +1482,7 @@ impl TimelineSequence {
             if track.kind != TrackKind::Video || track.muted || !track.visible {
                 continue;
             }
-            for clip in track.clips.iter().filter(|c| !c.muted) {
+            for clip in &track.clips {
                 if time_ms >= clip.start_ms && time_ms < clip.end_ms() {
                     let local_time_ms = time_ms.saturating_sub(clip.start_ms);
                     let evaluated_transform = clip.evaluate_transform_at(local_time_ms);
