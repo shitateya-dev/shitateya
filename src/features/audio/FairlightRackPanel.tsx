@@ -1,7 +1,13 @@
 import {
+  Activity,
+  AlertCircle,
   AudioWaveform,
+  CheckCircle2,
+  Download,
+  FolderOpen,
   Gauge,
   Headphones,
+  Loader2,
   Play,
   Power,
   RotateCcw,
@@ -20,6 +26,15 @@ import {
   useState,
 } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
+import type { AudioSpectrumAnalysisDto_Serialize } from "../../generated/bindings";
+import {
+  type Audio3dIpcBridge,
+  formatAudio3dIpcError,
+  getDefaultAudio3dIpcBridge,
+  runFairlightDspExportWorkflow,
+  runFairlightSpectrumMeasureWorkflow,
+  spectrumAnalysisToFairlightBars,
+} from "./audio3dIpcBridge";
 import {
   type AutomationKeyframe,
   applyFairlightPreset,
@@ -85,6 +100,9 @@ export interface FairlightRackPanelProps {
   compact?: boolean;
   audioContextFactory?: () => AudioContextLike | null;
   initialSpectrumBars?: readonly FairlightSpectrumBar[];
+  ipcBridge?: Audio3dIpcBridge;
+  defaultAudioInputPath?: string;
+  defaultAudioOutputPath?: string;
 }
 
 const EQ_SVG_WIDTH = 520;
@@ -246,6 +264,9 @@ export function FairlightRackPanel({
   compact = false,
   audioContextFactory,
   initialSpectrumBars,
+  ipcBridge,
+  defaultAudioInputPath = "",
+  defaultAudioOutputPath = "",
 }: FairlightRackPanelProps) {
   const [internalChain, setInternalChain] = useState<FairlightAudioChain>(
     createDefaultFairlightChain,
@@ -261,6 +282,15 @@ export function FairlightRackPanel({
     initialSpectrumBars ?? [],
   );
   const [liveMeter, setLiveMeter] = useState<FairlightLiveMeterReading | null>(null);
+  const [ipcInputPath, setIpcInputPath] = useState<string>(defaultAudioInputPath);
+  const [ipcOutputPath, setIpcOutputPath] = useState<string>(defaultAudioOutputPath);
+  const [ipcBusyAction, setIpcBusyAction] = useState<"export" | "measure" | null>(null);
+  const [ipcResultSummary, setIpcResultSummary] = useState<string | null>(null);
+  const [ipcMeasuredMetrics, setIpcMeasuredMetrics] =
+    useState<AudioSpectrumAnalysisDto_Serialize | null>(null);
+  const [ipcError, setIpcError] = useState<string | null>(null);
+
+  const resolvedIpcBridge = useMemo(() => ipcBridge ?? getDefaultAudio3dIpcBridge(), [ipcBridge]);
 
   const eqSvgRef = useRef<SVGSVGElement>(null);
   const draggingBandRef = useRef<number | null>(null);
@@ -371,6 +401,149 @@ export function FairlightRackPanel({
 
   const handleToggleAbBypass = () => {
     setAbBypass((prev) => !prev);
+  };
+
+  const handlePickAudioInputPath = async () => {
+    if (!resolvedIpcBridge.pickOpenFilePath) return;
+    try {
+      const picked = await resolvedIpcBridge.pickOpenFilePath({
+        title: "DSP 適用・計測する音声ファイルを選択",
+        filters: [
+          {
+            name: "Audio / Media",
+            extensions: ["wav", "mp3", "m4a", "flac", "aac", "ogg", "mp4", "mov"],
+          },
+        ],
+      });
+      if (picked) {
+        setIpcInputPath(picked);
+        setIpcError(null);
+      }
+    } catch (error) {
+      setIpcError(formatAudio3dIpcError(error));
+    }
+  };
+
+  const handlePickAudioOutputPath = async () => {
+    if (!resolvedIpcBridge.pickSaveFilePath) return;
+    try {
+      const picked = await resolvedIpcBridge.pickSaveFilePath({
+        title: "DSP 適用後の音声書き出し先を選択",
+        defaultName: "fairlight_dsp_output.wav",
+        filters: [{ name: "Audio", extensions: ["wav", "flac", "mp3", "m4a"] }],
+      });
+      if (picked) {
+        setIpcOutputPath(picked);
+        setIpcError(null);
+      }
+    } catch (error) {
+      setIpcError(formatAudio3dIpcError(error));
+    }
+  };
+
+  const handleRunAudioDspExport = async () => {
+    if (ipcBusyAction !== null) return;
+    setIpcError(null);
+    let inputPath = ipcInputPath.trim();
+    let outputPath = ipcOutputPath.trim();
+
+    try {
+      if (!inputPath && resolvedIpcBridge.pickOpenFilePath) {
+        const pickedIn = await resolvedIpcBridge.pickOpenFilePath({
+          title: "DSP を適用する入力音声ファイルを選択",
+          filters: [
+            {
+              name: "Audio / Media",
+              extensions: ["wav", "mp3", "m4a", "flac", "aac", "ogg", "mp4", "mov"],
+            },
+          ],
+        });
+        if (!pickedIn) return;
+        inputPath = pickedIn;
+        setIpcInputPath(pickedIn);
+      }
+      if (!outputPath && resolvedIpcBridge.pickSaveFilePath) {
+        const pickedOut = await resolvedIpcBridge.pickSaveFilePath({
+          title: "DSP 適用後の書き出し先を選択",
+          defaultName: "fairlight_dsp_output.wav",
+          filters: [{ name: "Audio", extensions: ["wav", "flac", "mp3", "m4a"] }],
+        });
+        if (!pickedOut) return;
+        outputPath = pickedOut;
+        setIpcOutputPath(pickedOut);
+      }
+
+      setIpcBusyAction("export");
+      const result = await runFairlightDspExportWorkflow({
+        bridge: resolvedIpcBridge,
+        chain,
+        inputPath,
+        outputPath,
+      });
+      setIpcMeasuredMetrics(result.metrics);
+      const bars = spectrumAnalysisToFairlightBars(result.metrics);
+      if (bars.length > 0) {
+        setLiveSpectrumBars(bars);
+      }
+      const rmsLabel =
+        result.metrics.rmsDb !== null ? `${result.metrics.rmsDb.toFixed(1)} dB` : "-∞ dB";
+      const peakLabel =
+        result.metrics.peakDb !== null ? `${result.metrics.peakDb.toFixed(1)} dB` : "-∞ dB";
+      setIpcResultSummary(
+        `書き出し完了: ${result.outputPath}（適用段数 ${result.activeStageCount} / RMS ${rmsLabel} / Peak ${peakLabel}）`,
+      );
+    } catch (error) {
+      setIpcError(formatAudio3dIpcError(error));
+    } finally {
+      setIpcBusyAction(null);
+    }
+  };
+
+  const handleRunSpectrumMeasure = async () => {
+    if (ipcBusyAction !== null) return;
+    setIpcError(null);
+    let inputPath = ipcInputPath.trim();
+
+    try {
+      if (!inputPath && resolvedIpcBridge.pickOpenFilePath) {
+        const pickedIn = await resolvedIpcBridge.pickOpenFilePath({
+          title: "FFT スペクトラムを計測する音声ファイルを選択",
+          filters: [
+            {
+              name: "Audio / Media",
+              extensions: ["wav", "mp3", "m4a", "flac", "aac", "ogg", "mp4", "mov"],
+            },
+          ],
+        });
+        if (!pickedIn) return;
+        inputPath = pickedIn;
+        setIpcInputPath(pickedIn);
+      }
+
+      setIpcBusyAction("measure");
+      const { analysis, spectrumBars: measuredBars } = await runFairlightSpectrumMeasureWorkflow({
+        bridge: resolvedIpcBridge,
+        chain,
+        inputPath,
+      });
+      setIpcMeasuredMetrics(analysis);
+      if (measuredBars.length > 0) {
+        setLiveSpectrumBars(measuredBars);
+      }
+      const rmsLabel = analysis.rmsDb !== null ? `${analysis.rmsDb.toFixed(1)} dB` : "-∞ dB";
+      const peakLabel = analysis.peakDb !== null ? `${analysis.peakDb.toFixed(1)} dB` : "-∞ dB";
+      const domLabel =
+        analysis.dominantFrequencyHz !== null
+          ? ` / 主成分 ${Math.round(analysis.dominantFrequencyHz)} Hz`
+          : "";
+      setIpcResultSummary(
+        `実測スペクトラム取得完了（${analysis.sampleRateHz} Hz · ${analysis.channels}ch · RMS ${rmsLabel} · Peak ${peakLabel}${domLabel}）`,
+      );
+    } catch (error) {
+      setIpcError(formatAudio3dIpcError(error));
+    } finally {
+      setIpcBusyAction(null);
+    }
   };
 
   const selectedBand: EqBandConfig = chain.eq.bands[selectedBandIndex] ?? chain.eq.bands[0];
@@ -858,6 +1031,161 @@ export function FairlightRackPanel({
             )}
           </div>
         </div>
+      </div>
+
+      {/* Rust / FFmpeg Real Audio DSP Export & Spectrum Measurement Bar */}
+      <div
+        data-testid="fairlight-rust-ipc-bar"
+        data-ipc-mode={resolvedIpcBridge.mode}
+        data-ipc-busy={ipcBusyAction ?? "idle"}
+        className="flex flex-col gap-1.5 border-b border-[var(--border-subtle)] bg-[#13151a] px-2.5 py-1.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="flex items-center gap-1 text-[9px] font-semibold tracking-[0.04em] text-[var(--text-muted)]">
+              <Download className="h-3 w-3 text-[#6ec99b]" />
+              <span>実音声 FFmpeg DSP 出力・実測</span>
+            </span>
+            <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)]">
+              {resolvedIpcBridge.mode === "tauri"
+                ? "Desktop IPC 接続済"
+                : resolvedIpcBridge.mode === "mock"
+                  ? "IPC 接続済"
+                  : "デスクトップ版専用"}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center gap-1">
+              <input
+                type="text"
+                data-testid="fairlight-ipc-input-path"
+                aria-label="入力音声ファイルパス"
+                placeholder="入力音声 (.wav/.mp3)"
+                value={ipcInputPath}
+                disabled={ipcBusyAction !== null}
+                onChange={(e) => setIpcInputPath(e.target.value)}
+                className="h-[22px] w-[148px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-50"
+              />
+              {resolvedIpcBridge.pickOpenFilePath && (
+                <button
+                  type="button"
+                  data-testid="fairlight-ipc-pick-input"
+                  aria-label="入力音声ファイルを参照"
+                  disabled={ipcBusyAction !== null}
+                  onClick={() => void handlePickAudioInputPath()}
+                  className="flex h-[22px] items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                >
+                  <FolderOpen className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1">
+              <input
+                type="text"
+                data-testid="fairlight-ipc-output-path"
+                aria-label="書き出し先音声ファイルパス"
+                placeholder="書き出し先 (.wav)"
+                value={ipcOutputPath}
+                disabled={ipcBusyAction !== null}
+                onChange={(e) => setIpcOutputPath(e.target.value)}
+                className="h-[22px] w-[148px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-50"
+              />
+              {resolvedIpcBridge.pickSaveFilePath && (
+                <button
+                  type="button"
+                  data-testid="fairlight-ipc-pick-output"
+                  aria-label="書き出し先音声ファイルを参照"
+                  disabled={ipcBusyAction !== null}
+                  onClick={() => void handlePickAudioOutputPath()}
+                  className="flex h-[22px] items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                >
+                  <FolderOpen className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              data-testid="fairlight-ipc-export-btn"
+              disabled={ipcBusyAction !== null}
+              onClick={() => void handleRunAudioDspExport()}
+              className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[#2f5746] bg-[#1d3129] px-2 text-[10px] font-semibold text-[#7ed9ac] transition-colors hover:bg-[#253f34] disabled:opacity-45"
+            >
+              {ipcBusyAction === "export" ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Download className="h-3 w-3" />
+              )}
+              <span>
+                {ipcBusyAction === "export"
+                  ? "DSP 書き出し中..."
+                  : "実音声ファイルへ DSP 適用書き出し"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="fairlight-ipc-measure-btn"
+              disabled={ipcBusyAction !== null}
+              onClick={() => void handleRunSpectrumMeasure()}
+              className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[#2f4d78] bg-[#1c2b42] px-2 text-[10px] font-semibold text-[#8cc0ff] transition-colors hover:bg-[#243857] disabled:opacity-45"
+            >
+              {ipcBusyAction === "measure" ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Activity className="h-3 w-3" />
+              )}
+              <span>
+                {ipcBusyAction === "measure" ? "スペクトラム計測中..." : "実音声スペクトラム計測"}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {ipcResultSummary && (
+          <div
+            data-testid="fairlight-ipc-result"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-[#2a4a3b] bg-[#14231c] px-2 py-1 text-[10px] text-[#9be5be]"
+          >
+            <span className="flex items-center gap-1.5">
+              <CheckCircle2 className="h-3 w-3 shrink-0 text-[#3fb97a]" />
+              <span>{ipcResultSummary}</span>
+            </span>
+            {ipcMeasuredMetrics && ipcMeasuredMetrics.spectrumBands.length > 0 && (
+              <span className="font-mono text-[9px] text-[#7bc9a2]">
+                {ipcMeasuredMetrics.spectrumBands
+                  .slice(0, 4)
+                  .map(
+                    (b) =>
+                      `${b.label} ${b.energyDb !== null ? `${b.energyDb.toFixed(0)}dB` : "-∞"}`,
+                  )
+                  .join(" · ")}
+              </span>
+            )}
+          </div>
+        )}
+
+        {ipcError && (
+          <div
+            role="alert"
+            data-testid="fairlight-ipc-error"
+            className="flex items-center justify-between gap-2 rounded-[2px] border border-[#693232] bg-[#361c1c] px-2 py-1 text-[10px] text-[#f5b4b4]"
+          >
+            <span className="flex items-center gap-1.5">
+              <AlertCircle className="h-3 w-3 shrink-0" />
+              <span>{ipcError}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setIpcError(null)}
+              className="rounded-[2px] border border-[#7c3d3d] px-1.5 py-0.5 text-[9px] hover:bg-[#4a2525]"
+            >
+              閉じる
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Preset Strip + Section Switcher */}
