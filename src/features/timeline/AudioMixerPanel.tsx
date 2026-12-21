@@ -1,0 +1,569 @@
+import { SlidersVertical, Volume2, VolumeX } from "lucide-react";
+import { type PointerEvent, useMemo, useRef } from "react";
+import { formatTrackDisplayName } from "../../app/studioTypes";
+import { isTrackExcludedByMixPreset } from "../../app/timecode";
+import type { StudioStateController } from "../../app/useStudioState";
+import { commands, type TimelineTrackDto_Serialize } from "../../generated/bindings";
+import {
+  computeLiveAudioMeters,
+  dbToFaderRatio,
+  faderRatioToDb,
+  formatMixerDb,
+  formatPanLabel,
+  isAudioTrackKind,
+  MAX_FADE_MS,
+  MIN_MIXER_DB,
+  resolveClipAudioFade,
+  resolveEffectiveTrackPan,
+  resolveEffectiveTrackVolumeDb,
+  setClipAudioFade,
+  setMixerMasterVolumeDb,
+  setMixerTrackPan,
+  setMixerTrackVolumeDb,
+  toggleMixerMasterMute,
+  useAudioMixerState,
+} from "./playbackEngine";
+
+export interface AudioMixerPanelProps {
+  studio: StudioStateController;
+  compact?: boolean;
+}
+
+const DB_SCALE_TICKS = [12, 0, -12, -24, -48] as const;
+
+function getTrackAccentColor(track: TimelineTrackDto_Serialize): string {
+  switch (track.kind) {
+    case "audio_bgm":
+      return "var(--track-bgm-bar)";
+    case "audio_ambient":
+      return "var(--track-ambient-bar)";
+    default:
+      return "var(--track-sfx-bar)";
+  }
+}
+
+function getShortTrackCode(track: TimelineTrackDto_Serialize, index: number): string {
+  if (track.id === "a_bgm" || track.id === "a1") return "A1";
+  if (track.id === "a_ambient" || track.id === "a2") return "A2";
+  if (track.id === "a_sfx" || track.id === "a3") return "A3";
+  return `A${index + 1}`;
+}
+
+interface VerticalVuBarsProps {
+  left: number;
+  right: number;
+  clipping: boolean;
+  muted: boolean;
+}
+
+function VerticalVuBars({ left, right, clipping, muted }: VerticalVuBarsProps) {
+  const leftPct = muted ? 0 : Math.round(Math.max(0, Math.min(1, left)) * 100);
+  const rightPct = muted ? 0 : Math.round(Math.max(0, Math.min(1, right)) * 100);
+
+  const barColor = (pct: number) => {
+    if (clipping || pct >= 85) return "var(--status-danger)";
+    if (pct >= 68) return "var(--status-warn)";
+    return "var(--status-ok)";
+  };
+
+  return (
+    <div className="flex h-full items-stretch gap-[2px]" aria-hidden="true">
+      <div className="relative flex w-[5px] flex-col justify-end overflow-hidden rounded-[1px] bg-[#101216]">
+        <div
+          className="w-full transition-[height] duration-75"
+          style={{
+            height: `${leftPct}%`,
+            backgroundColor: barColor(leftPct),
+          }}
+        />
+      </div>
+      <div className="relative flex w-[5px] flex-col justify-end overflow-hidden rounded-[1px] bg-[#101216]">
+        <div
+          className="w-full transition-[height] duration-75"
+          style={{
+            height: `${rightPct}%`,
+            backgroundColor: barColor(rightPct),
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
+interface VerticalFaderProps {
+  label: string;
+  valueDb: number;
+  disabled?: boolean;
+  onChange: (nextDb: number) => void;
+  onCommit?: (nextDb: number) => void;
+}
+
+function VerticalFader({ label, valueDb, disabled, onChange, onCommit }: VerticalFaderProps) {
+  const railRef = useRef<HTMLDivElement>(null);
+  const draggingRef = useRef(false);
+  const latestDbRef = useRef(valueDb);
+  latestDbRef.current = valueDb;
+
+  const ratio = dbToFaderRatio(valueDb);
+  const unityRatio = dbToFaderRatio(0); // 80% height
+
+  const computeDbFromClientY = (clientY: number): number => {
+    const rail = railRef.current;
+    if (!rail) return valueDb;
+    const rect = rail.getBoundingClientRect();
+    const fromBottom = rect.bottom - clientY;
+    const nextRatio = Math.max(0, Math.min(1, fromBottom / Math.max(1, rect.height)));
+    return faderRatioToDb(nextRatio);
+  };
+
+  const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if (disabled) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    draggingRef.current = true;
+    const next = computeDbFromClientY(e.clientY);
+    latestDbRef.current = next;
+    onChange(next);
+  };
+
+  const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    if (!draggingRef.current || disabled) return;
+    const next = computeDbFromClientY(e.clientY);
+    latestDbRef.current = next;
+    onChange(next);
+  };
+
+  const handlePointerUp = (e: PointerEvent<HTMLDivElement>) => {
+    if (!draggingRef.current) return;
+    draggingRef.current = false;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    onCommit?.(latestDbRef.current);
+  };
+
+  const handleReset = () => {
+    if (disabled) return;
+    latestDbRef.current = 0;
+    onChange(0);
+    onCommit?.(0);
+  };
+
+  return (
+    <div
+      ref={railRef}
+      role="slider"
+      tabIndex={disabled ? -1 : 0}
+      aria-label={`${label} 音量フェーダー`}
+      aria-valuemin={MIN_MIXER_DB}
+      aria-valuemax={12}
+      aria-valuenow={valueDb}
+      aria-valuetext={formatMixerDb(valueDb)}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onDoubleClick={handleReset}
+      onKeyDown={(e) => {
+        if (disabled) return;
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          const next = faderRatioToDb(Math.min(1, ratio + 0.03));
+          onChange(next);
+          onCommit?.(next);
+        } else if (e.key === "ArrowDown") {
+          e.preventDefault();
+          const next = faderRatioToDb(Math.max(0, ratio - 0.03));
+          onChange(next);
+          onCommit?.(next);
+        } else if (e.key === "0") {
+          handleReset();
+        }
+      }}
+      title={`${label} 音量 (${formatMixerDb(valueDb)}) · ダブルクリックで 0.0 dB`}
+      className="relative flex h-full w-6 cursor-ns-resize items-center justify-center select-none outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-focus)]"
+    >
+      {/* Fader slot rail */}
+      <div className="relative h-full w-[3px] rounded-[1px] bg-[#101216]">
+        {/* 0dB unity reference tick */}
+        <span
+          style={{ bottom: `${unityRatio * 100}%` }}
+          className="absolute -left-[5px] h-[1px] w-[13px] bg-[var(--text-muted)]/70"
+        />
+        {/* Active level fill */}
+        <span
+          style={{ height: `${ratio * 100}%` }}
+          className="absolute bottom-0 left-0 right-0 rounded-[1px] bg-[var(--accent-focus)]/75"
+        />
+      </div>
+
+      {/* Pro console fader cap */}
+      <div
+        style={{ bottom: `calc(${ratio * 100}% - 6px)` }}
+        className="pointer-events-none absolute left-1/2 flex h-[12px] w-[18px] -translate-x-1/2 items-center justify-center rounded-[2px] border border-[#0d0e11] bg-[#d4d8e0] shadow-sm"
+      >
+        <span className="h-[1px] w-3 bg-[#141518]" />
+      </div>
+    </div>
+  );
+}
+
+export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProps) {
+  const mixerState = useAudioMixerState();
+  const timeline = studio.timeline;
+
+  const audioTracks = useMemo(() => {
+    if (!timeline) return [];
+    return timeline.tracks.filter((track) => isAudioTrackKind(track.kind));
+  }, [timeline]);
+
+  const meterSnapshot = useMemo(() => {
+    if (!timeline) {
+      return {
+        tracks: {},
+        master: { left: 0, right: 0, peakDb: MIN_MIXER_DB, clipping: false },
+      };
+    }
+    return computeLiveAudioMeters({
+      timeline,
+      mediaAssets: studio.mediaAssets,
+      playheadMs: studio.playheadMs,
+      isPlaying: studio.isPlaying,
+      mixerState,
+    });
+  }, [mixerState, studio.isPlaying, studio.mediaAssets, studio.playheadMs, timeline]);
+
+  // Identify selected audio clip (or currently active audio clip under playhead as fallback display)
+  const targetAudioClip = useMemo(() => {
+    if (!timeline) return null;
+    if (studio.selectedTrackId && studio.selectedClipId) {
+      const selTrack = audioTracks.find((track) => track.id === studio.selectedTrackId);
+      const selClip = selTrack?.clips.find((clip) => clip.id === studio.selectedClipId);
+      if (selClip && selTrack) {
+        return { track: selTrack, clip: selClip };
+      }
+    }
+    for (const track of audioTracks) {
+      const atPlayhead = track.clips.find(
+        (clip) =>
+          studio.playheadMs >= clip.startMs && studio.playheadMs <= clip.startMs + clip.durationMs,
+      );
+      if (atPlayhead) return { track, clip: atPlayhead };
+    }
+    for (const track of audioTracks) {
+      if (track.clips.length > 0) {
+        return { track, clip: track.clips[0] };
+      }
+    }
+    return null;
+  }, [audioTracks, studio.playheadMs, studio.selectedClipId, studio.selectedTrackId, timeline]);
+
+  if (!timeline) return null;
+
+  const persistTrackVolumeToBackend = (trackId: string, volumeDb: number) => {
+    if (studio.clientMode !== "tauri" || !studio.project) return;
+    void commands
+      .setTrackState({
+        projectId: studio.project.id,
+        trackId,
+        volumeDb,
+      })
+      .catch(() => {});
+  };
+
+  const activeFade = targetAudioClip
+    ? resolveClipAudioFade(targetAudioClip.clip.id, mixerState)
+    : { fadeInMs: 0, fadeOutMs: 0 };
+
+  const maxClipFadeMs = targetAudioClip
+    ? Math.min(MAX_FADE_MS, Math.max(0, targetAudioClip.clip.durationMs))
+    : MAX_FADE_MS;
+
+  return (
+    <aside
+      aria-label="オーディオミキサー"
+      data-testid="audio-mixer-panel"
+      className={`flex min-h-0 flex-col overflow-hidden bg-[var(--bg-panel)] ${
+        compact
+          ? "flex-1"
+          : "w-[348px] shrink-0 border-l border-[var(--border-default)] xl:w-[376px]"
+      }`}
+    >
+      {/* Mixer Header (22px, aligned with Timeline Ruler height) */}
+      <div className="flex h-[22px] shrink-0 items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px]">
+        <span className="flex items-center gap-1 font-semibold tracking-[0.03em] text-[var(--text-secondary)]">
+          <SlidersVertical className="h-3 w-3 text-[var(--accent-focus)]" />
+          <span>ミキサー</span>
+        </span>
+        <span className="font-timecode text-[9px] text-[var(--text-muted)]">
+          MASTER {formatMixerDb(mixerState.masterVolumeDb)}
+        </span>
+      </div>
+
+      {/* Fairlight Channel Strips + Master Strip */}
+      <div className="flex min-h-0 flex-1 overflow-x-auto overflow-y-hidden bg-[#181a1e] px-1.5 py-1.5">
+        <div className="flex min-h-0 flex-1 items-stretch gap-1">
+          {audioTracks.map((track, idx) => {
+            const code = getShortTrackCode(track, idx);
+            const displayName = formatTrackDisplayName(track, false);
+            const shortName = displayName.replace(/^A\d+\s*/, "");
+            const volumeDb = resolveEffectiveTrackVolumeDb(track, mixerState);
+            const pan = resolveEffectiveTrackPan(track.id, mixerState);
+            const reading = meterSnapshot.tracks[track.id];
+            const excludedByPreset = isTrackExcludedByMixPreset(track, timeline.activeMixPreset);
+            const isSilent = track.muted || excludedByPreset || (reading && !reading.audible);
+
+            return (
+              <div
+                key={track.id}
+                data-mixer-strip={track.id}
+                className={`relative flex min-w-[66px] flex-1 flex-col rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 pb-1 pt-1.5 ${
+                  excludedByPreset ? "opacity-55" : ""
+                }`}
+              >
+                {/* 2px track color top bar */}
+                <span
+                  className="absolute inset-x-0 top-0 h-[2px]"
+                  style={{ backgroundColor: getTrackAccentColor(track) }}
+                />
+
+                {/* Strip Label */}
+                <div className="mb-1 text-center">
+                  <div className="flex items-center justify-center gap-1 text-[10px] font-semibold text-[var(--text-primary)]">
+                    <span>{code}</span>
+                    {reading?.ducked && (
+                      <span
+                        title="BGM 自動ダッキング減衰中"
+                        className="rounded-[2px] bg-[#d9a441]/20 px-1 text-[8px] font-semibold text-[var(--status-warn)]"
+                      >
+                        DUCK
+                      </span>
+                    )}
+                  </div>
+                  <div className="truncate text-[9px] text-[var(--text-muted)]" title={displayName}>
+                    {shortName}
+                  </div>
+                </div>
+
+                {/* Pan Control */}
+                <div className="mb-1 flex flex-col gap-0.5 px-0.5">
+                  <div className="flex items-center justify-between text-[8px] text-[var(--text-muted)] tabular-nums">
+                    <span>PAN</span>
+                    <span className="text-[var(--text-secondary)]">{formatPanLabel(pan)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-1}
+                    max={1}
+                    step={0.05}
+                    value={pan}
+                    aria-label={`${displayName} パン`}
+                    onChange={(e) => setMixerTrackPan(track.id, Number.parseFloat(e.target.value))}
+                    onDoubleClick={() => setMixerTrackPan(track.id, 0)}
+                    title={`${displayName} パン (${formatPanLabel(pan)}) · ダブルクリックで中央`}
+                    className="st-range h-2.5 w-full"
+                  />
+                </div>
+
+                {/* Mute / Solo Buttons */}
+                <div className="mb-1.5 grid grid-cols-2 gap-1">
+                  <button
+                    type="button"
+                    aria-label={`${displayName} ミュート`}
+                    aria-pressed={track.muted}
+                    onClick={() => studio.toggleTrackMute(track.id)}
+                    className={`h-[18px] rounded-[2px] text-[9px] font-semibold ${
+                      track.muted
+                        ? "bg-[var(--status-danger)] text-white"
+                        : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    M
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`${displayName} ソロ`}
+                    aria-pressed={track.solo}
+                    onClick={() => studio.toggleTrackSolo(track.id)}
+                    className={`h-[18px] rounded-[2px] text-[9px] font-semibold ${
+                      track.solo
+                        ? "bg-[var(--status-warn)] text-[#141518]"
+                        : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    S
+                  </button>
+                </div>
+
+                {/* Vertical Fader + Live Stereo L/R VU Meter */}
+                <div className="flex min-h-[76px] flex-1 items-stretch justify-center gap-1.5 py-0.5">
+                  <VerticalFader
+                    label={displayName}
+                    valueDb={volumeDb}
+                    onChange={(nextDb) => setMixerTrackVolumeDb(track.id, nextDb)}
+                    onCommit={(nextDb) => persistTrackVolumeToBackend(track.id, nextDb)}
+                  />
+                  <VerticalVuBars
+                    left={reading?.left ?? 0}
+                    right={reading?.right ?? 0}
+                    clipping={reading?.clipping ?? false}
+                    muted={Boolean(isSilent)}
+                  />
+                </div>
+
+                {/* dB Numeric Readout */}
+                <div className="mt-1 rounded-[2px] bg-[#141518] py-0.5 text-center font-timecode text-[9px] text-[var(--text-primary)]">
+                  {formatMixerDb(volumeDb)}
+                </div>
+              </div>
+            );
+          })}
+
+          {/* Master Bus Channel Strip */}
+          <div
+            data-mixer-strip="master"
+            className="relative flex w-[84px] shrink-0 flex-col rounded-[2px] border border-[var(--border-default)] bg-[#202329] px-1.5 pb-1 pt-1.5"
+          >
+            <span className="absolute inset-x-0 top-0 h-[2px] bg-[var(--accent-focus)]" />
+
+            <div className="mb-1 text-center">
+              <div className="text-[10px] font-semibold tracking-[0.04em] text-[var(--text-primary)]">
+                MASTER
+              </div>
+              <div className="text-[9px] text-[var(--text-muted)]">出力バス</div>
+            </div>
+
+            {/* Alignment row matching track PAN height so all 0dB unity notches align horizontally */}
+            <div className="mb-1 flex flex-col gap-0.5 px-0.5">
+              <div className="flex items-center justify-between text-[8px] text-[var(--text-muted)] tabular-nums">
+                <span>PEAK</span>
+                <span
+                  className={
+                    meterSnapshot.master.clipping
+                      ? "font-semibold text-[var(--status-danger)]"
+                      : "text-[var(--text-secondary)]"
+                  }
+                >
+                  {formatMixerDb(meterSnapshot.master.peakDb)}
+                </span>
+              </div>
+              <div className="flex h-2.5 items-center justify-center rounded-[1px] bg-[#141518] font-timecode text-[8px] text-[var(--text-muted)]">
+                L / R STEREO
+              </div>
+            </div>
+
+            <div className="mb-1.5 flex items-center justify-center">
+              <button
+                type="button"
+                aria-label="マスターミュート"
+                aria-pressed={mixerState.masterMuted}
+                onClick={toggleMixerMasterMute}
+                className={`flex h-[18px] w-full items-center justify-center gap-1 rounded-[2px] text-[9px] font-semibold ${
+                  mixerState.masterMuted
+                    ? "bg-[var(--status-danger)] text-white"
+                    : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {mixerState.masterMuted ? (
+                  <VolumeX className="h-2.5 w-2.5" />
+                ) : (
+                  <Volume2 className="h-2.5 w-2.5" />
+                )}
+                <span>{mixerState.masterMuted ? "MUTE" : "ON"}</span>
+              </button>
+            </div>
+
+            {/* Fader + dB Scale + Master L/R VU Meter */}
+            <div className="flex min-h-[76px] flex-1 items-stretch justify-center gap-1 py-0.5">
+              <VerticalFader
+                label="マスター"
+                valueDb={mixerState.masterVolumeDb}
+                onChange={setMixerMasterVolumeDb}
+              />
+              {/* Compact dB scale ticks */}
+              <div
+                aria-hidden="true"
+                className="flex flex-col justify-between py-0.5 text-right font-timecode text-[7px] leading-none text-[var(--text-muted)]"
+              >
+                {DB_SCALE_TICKS.map((tick) => (
+                  <span key={tick}>{tick > 0 ? `+${tick}` : tick}</span>
+                ))}
+              </div>
+              <VerticalVuBars
+                left={meterSnapshot.master.left}
+                right={meterSnapshot.master.right}
+                clipping={meterSnapshot.master.clipping}
+                muted={mixerState.masterMuted}
+              />
+            </div>
+
+            <div className="mt-1 rounded-[2px] bg-[#141518] py-0.5 text-center font-timecode text-[9px] text-[var(--text-primary)]">
+              {formatMixerDb(mixerState.masterVolumeDb)}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Selected Audio Clip Fade-In / Fade-Out (ms) Control Bar */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5 text-[10px]">
+        <div className="min-w-0 flex-1">
+          <div className="text-[8px] text-[var(--text-muted)]">クリップフェード</div>
+          <div
+            className="truncate text-[10px] font-medium text-[var(--text-primary)]"
+            title={targetAudioClip ? targetAudioClip.clip.name : "音声クリップ未配置"}
+          >
+            {targetAudioClip ? targetAudioClip.clip.name : "音声クリップなし"}
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          <label className="flex items-center gap-1">
+            <span className="text-[9px] text-[var(--text-secondary)]">IN</span>
+            <input
+              type="number"
+              min={0}
+              max={maxClipFadeMs}
+              step={50}
+              disabled={!targetAudioClip}
+              aria-label="選択オーディオクリップのフェードイン (ms)"
+              value={activeFade.fadeInMs}
+              onChange={(e) => {
+                if (!targetAudioClip) return;
+                const parsed = Number.parseInt(e.target.value, 10);
+                setClipAudioFade(
+                  targetAudioClip.clip.id,
+                  { fadeInMs: Number.isNaN(parsed) ? 0 : parsed },
+                  maxClipFadeMs,
+                );
+              }}
+              className="w-[54px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-right font-timecode text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-45"
+            />
+            <span className="text-[9px] text-[var(--text-muted)]">ms</span>
+          </label>
+
+          <label className="flex items-center gap-1">
+            <span className="text-[9px] text-[var(--text-secondary)]">OUT</span>
+            <input
+              type="number"
+              min={0}
+              max={maxClipFadeMs}
+              step={50}
+              disabled={!targetAudioClip}
+              aria-label="選択オーディオクリップのフェードアウト (ms)"
+              value={activeFade.fadeOutMs}
+              onChange={(e) => {
+                if (!targetAudioClip) return;
+                const parsed = Number.parseInt(e.target.value, 10);
+                setClipAudioFade(
+                  targetAudioClip.clip.id,
+                  { fadeOutMs: Number.isNaN(parsed) ? 0 : parsed },
+                  maxClipFadeMs,
+                );
+              }}
+              className="w-[54px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-right font-timecode text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-45"
+            />
+            <span className="text-[9px] text-[var(--text-muted)]">ms</span>
+          </label>
+        </div>
+      </div>
+    </aside>
+  );
+}

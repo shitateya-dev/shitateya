@@ -2,6 +2,7 @@ import {
   ChevronDown,
   ChevronRight,
   Diamond,
+  Disc,
   Download,
   MessageSquareText,
   Scissors,
@@ -21,15 +22,18 @@ import type {
   ClipTransformDto,
   TransitionKindDto,
 } from "../../generated/bindings";
+import { ColorWheelsPanel } from "./ColorWheelsPanel";
+import type { ColorGradeClipboard } from "./colorWheelsModel";
 import { EffectsInspectorTab } from "./EffectsInspectorTab";
 import { KeyframeInspectorTab } from "./KeyframeInspectorTab";
 import { SubtitleInspectorTab } from "./SubtitleInspectorTab";
 
 export interface TimelineInspectorProps {
   studio: StudioStateController;
+  initialTab?: InspectorTabId;
 }
 
-type InspectorTabId = "clip" | "subtitle" | "keyframe" | "effects";
+export type InspectorTabId = "clip" | "color" | "subtitle" | "keyframe" | "effects";
 
 const MIX_PRESETS: AudioMixPresetDto[] = ["full_mix", "music_only", "voice_only"];
 
@@ -41,8 +45,9 @@ const TRANSITION_OPTIONS: { value: "" | TransitionKindDto; label: string }[] = [
   { value: "slide", label: "スライド" },
 ];
 
-export function TimelineInspector({ studio }: TimelineInspectorProps) {
-  const [activeTab, setActiveTab] = useState<InspectorTabId>("clip");
+export function TimelineInspector({ studio, initialTab = "clip" }: TimelineInspectorProps) {
+  const [activeTab, setActiveTab] = useState<InspectorTabId>(initialTab);
+  const [colorClipboard, setColorClipboard] = useState<ColorGradeClipboard | null>(null);
   const [transformOpen, setTransformOpen] = useState(true);
   const [gradeOpen, setGradeOpen] = useState(true);
   const [duckingOpen, setDuckingOpen] = useState(false);
@@ -134,25 +139,40 @@ export function TimelineInspector({ studio }: TimelineInspectorProps) {
         </fieldset>
       </div>
 
-      {/* Compact 4-Tab Pro Inspector Navigation */}
+      {/* Compact 5-Tab Pro Inspector Navigation */}
       <div
         role="tablist"
         aria-label="インスペクタセクション"
-        className="grid h-[30px] shrink-0 grid-cols-4 border-b border-[var(--border-default)] bg-[var(--bg-surface)] text-[10px]"
+        className="grid h-[30px] shrink-0 grid-cols-5 border-b border-[var(--border-default)] bg-[var(--bg-surface)] text-[10px]"
       >
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === "clip"}
           onClick={() => setActiveTab("clip")}
-          className={`flex items-center justify-center gap-1 font-medium ${
+          className={`flex items-center justify-center gap-0.5 font-medium ${
             activeTab === "clip"
               ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <SlidersHorizontal className="h-3 w-3" />
-          <span>クリップ</span>
+          <SlidersHorizontal className="h-3 w-3 shrink-0" />
+          <span className="truncate">クリップ</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "color"}
+          onClick={() => setActiveTab("color")}
+          className={`flex items-center justify-center gap-0.5 font-medium ${
+            activeTab === "color"
+              ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
+              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <Disc className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+          <span className="truncate">カラー</span>
         </button>
 
         <button
@@ -160,14 +180,14 @@ export function TimelineInspector({ studio }: TimelineInspectorProps) {
           role="tab"
           aria-selected={activeTab === "subtitle"}
           onClick={() => setActiveTab("subtitle")}
-          className={`flex items-center justify-center gap-1 font-medium ${
+          className={`flex items-center justify-center gap-0.5 font-medium ${
             activeTab === "subtitle"
               ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <MessageSquareText className="h-3 w-3 text-[#c78d36]" />
-          <span>字幕{subtitleCount > 0 ? `(${subtitleCount})` : ""}</span>
+          <MessageSquareText className="h-3 w-3 shrink-0 text-[#c78d36]" />
+          <span className="truncate">字幕{subtitleCount > 0 ? `(${subtitleCount})` : ""}</span>
         </button>
 
         <button
@@ -175,14 +195,14 @@ export function TimelineInspector({ studio }: TimelineInspectorProps) {
           role="tab"
           aria-selected={activeTab === "keyframe"}
           onClick={() => setActiveTab("keyframe")}
-          className={`flex items-center justify-center gap-1 font-medium ${
+          className={`flex items-center justify-center gap-0.5 font-medium ${
             activeTab === "keyframe"
               ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <Diamond className="h-3 w-3 text-[#f0c05a]" />
-          <span>
+          <Diamond className="h-3 w-3 shrink-0 text-[#f0c05a]" />
+          <span className="truncate">
             KF{selectedClip?.keyframes.length ? `(${selectedClip.keyframes.length})` : ""}
           </span>
         </button>
@@ -192,19 +212,30 @@ export function TimelineInspector({ studio }: TimelineInspectorProps) {
           role="tab"
           aria-selected={activeTab === "effects"}
           onClick={() => setActiveTab("effects")}
-          className={`flex items-center justify-center gap-1 font-medium ${
+          className={`flex items-center justify-center gap-0.5 font-medium ${
             activeTab === "effects"
               ? "border-b-2 border-[var(--accent-focus)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <Sparkles className="h-3 w-3 text-[#ab87e3]" />
-          <span>FX{selectedClip?.effects.length ? `(${selectedClip.effects.length})` : ""}</span>
+          <Sparkles className="h-3 w-3 shrink-0 text-[#ab87e3]" />
+          <span className="truncate">
+            FX{selectedClip?.effects.length ? `(${selectedClip.effects.length})` : ""}
+          </span>
         </button>
       </div>
 
       {/* Scrollable Active Tab Body */}
       <div className="min-h-0 flex-1 overflow-y-auto">
+        {activeTab === "color" && (
+          <ColorWheelsPanel
+            studio={studio}
+            selectedClip={selectedClip}
+            clipboard={colorClipboard}
+            onCopyClipboard={setColorClipboard}
+          />
+        )}
+
         {activeTab === "subtitle" && <SubtitleInspectorTab studio={studio} />}
 
         {activeTab === "keyframe" && (
@@ -360,7 +391,7 @@ export function TimelineInspector({ studio }: TimelineInspectorProps) {
 
                   <div className="flex items-center gap-2 pt-1.5">
                     <span className="shrink-0 text-[11px] text-[var(--text-secondary)]">
-                      イン Tr
+                      トランジション
                     </span>
                     <select
                       aria-label="クリップトランジション"
