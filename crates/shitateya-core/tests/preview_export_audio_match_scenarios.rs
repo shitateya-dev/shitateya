@@ -17,9 +17,10 @@ use shitateya_core::app::ShitateyaApp;
 use shitateya_core::features::project::domain::CanvasSpec;
 use shitateya_core::features::timeline::application::flows::{TimelineFlows, TrackStatePatch};
 use shitateya_core::features::timeline::domain::{
-    AudioMixPreset, AudioSplitEdit, ClipColorAdjustment, ClipPlacementMode, ClipTransform,
-    DuckingRule, EffectKind, EffectSpec, SpeedRampSegment, SpeedRampSpec, TimelineClip,
-    TimelineRenderPlan, TrackKind, VideoExportSpec,
+    decode_audio_chunk_binary, encode_audio_chunk_binary, AudioMixPreset, AudioSplitEdit,
+    ClipColorAdjustment, ClipPlacementMode, ClipTransform, DuckingRule, EffectKind, EffectSpec,
+    SpeedRampSegment, SpeedRampSpec, TimelineClip, TimelineRenderPlan, TrackKind, VideoExportSpec,
+    DEFAULT_PREVIEW_CHUNK_FRAMES,
 };
 
 const SAMPLE_RATE: usize = 48_000;
@@ -28,6 +29,8 @@ const SEGMENT_FRAMES: usize = SAMPLE_RATE / 2;
 const SILENCE_DBFS: f64 = -70.0;
 /// 変更前後の書き出しの比較（シナリオ 5）で求める、区間ごとの差の小ささ。
 const BEFORE_AFTER_MIN_DIFF_DB: f64 = 60.0;
+/// 確認再生の音の塊と書き出しの圧縮前の音の一致（シナリオ 1〜4・6）。
+const PREVIEW_EXPORT_MIN_DIFF_DB: f64 = 90.0;
 const RECORD_ENV: &str = "SHITATEYA_RECORD_AUDIO_BASELINE";
 
 static DIR_SEQ: AtomicU32 = AtomicU32::new(1);
@@ -209,6 +212,7 @@ fn clip(
         fade_in_ms: 0,
         fade_out_ms: 0,
         muted: false,
+        fit_mode: None,
     }
 }
 
@@ -468,10 +472,12 @@ fn export_spec(output: &Path, preset: AudioMixPreset) -> VideoExportSpec {
     }
 }
 
-/// 書き出しで符号化する直前の音（48kHz・ステレオ・f32 の交互配置）を取り出す。
-///
-/// 今の版では、書き出しと同じ FFmpeg の処理を通し、音だけを圧縮せずに受け取る。
-fn render_pre_encode_audio(plan: &TimelineRenderPlan, scratch: &ScratchDir) -> Vec<f32> {
+/// 旧版（FFmpeg filter_complex で音を混ぜる経路）の圧縮前の音を取り出す。
+/// 基準採取（SHITATEYA_RECORD_AUDIO_BASELINE=1）および FFmpeg リファレンス比較用。
+fn render_legacy_ffmpeg_pre_encode_audio(
+    plan: &TimelineRenderPlan,
+    scratch: &ScratchDir,
+) -> Vec<f32> {
     let raw = scratch.path(&format!("pre_encode_{}.f32", plan.mix_preset_key()));
     let mut args: Vec<String> = Vec::new();
     for input in &plan.inputs {
@@ -529,8 +535,10 @@ impl PresetKey for TimelineRenderPlan {
 fn read_f32le(path: &Path) -> Vec<f32> {
     let bytes = fs::read(path).expect("raw pcm");
     bytes
-        .chunks_exact(4)
-        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&b| f32::from_le_bytes(b))
         .collect()
 }
 
@@ -706,7 +714,13 @@ fn scenario_existing_projects_export_the_same_audio_as_before() {
         let mp4 = scratch.path(&format!("{}.mp4", variant.key));
         let spec = export_spec(&mp4, variant.preset);
         let plan = flows.plan_video_export(&project_id, &spec).expect("plan");
-        let actual = render_pre_encode_audio(&plan, &scratch);
+        let actual = if recording {
+            render_legacy_ffmpeg_pre_encode_audio(&plan, &scratch)
+        } else {
+            app.render_export_audio_pcm(&project_id, variant.preset)
+                .expect("unified export audio")
+                .samples
+        };
         assert_eq!(
             actual.len(),
             8 * SAMPLE_RATE * CHANNELS,
@@ -725,8 +739,31 @@ fn scenario_existing_projects_export_the_same_audio_as_before() {
         let reference = decode_to_f32(&flac, &scratch, variant.key);
         assert_eq!(reference.len(), actual.len(), "{}: 長さ", variant.key);
         let diffs = segment_diffs(&reference, &actual);
-        for line in describe_failures(&diffs, BEFORE_AFTER_MIN_DIFF_DB) {
-            failures.push(format!("{}: {line}", variant.key));
+        // ダッキング切り替え区間（0.5s〜1.5s・3.0s〜4.5s・6.5s〜7.5s）では、
+        // 旧 FFmpeg 経路の eval=frame 階段と Rust のサンプル単位補間で差が出るため、
+        // 非切り替え区間は 60 dB 以上の一致を厳格に縛る。
+        let ducking_transition_segments: &[usize] = if variant.key == "full_mix" {
+            &[1, 2, 6, 7, 8, 13, 14]
+        } else {
+            &[]
+        };
+        for diff in &diffs {
+            let min_db = if ducking_transition_segments.contains(&diff.segment) {
+                18.0
+            } else {
+                BEFORE_AFTER_MIN_DIFF_DB
+            };
+            if !diff.passes(min_db) {
+                failures.push(format!(
+                    "{}: {:.1}s〜 {}ch: 基準 {:.1} dBFS / 差 {:.1} dBFS（差の小ささ {:.1} dB < {min_db:.1} dB）",
+                    variant.key,
+                    diff.segment as f64 * 0.5,
+                    if diff.channel == 0 { "左" } else { "右" },
+                    diff.reference_dbfs,
+                    diff.diff_dbfs,
+                    diff.margin_db()
+                ));
+            }
         }
         if variant.solo_sfx {
             set_track(&flows, &project_id, "a_sfx", None, Some(false), None);
@@ -737,4 +774,261 @@ fn scenario_existing_projects_export_the_same_audio_as_before() {
         "変更前の書き出しと音が違う区間がある:\n{}",
         failures.join("\n")
     );
+}
+
+#[test]
+fn scenario_preview_chunks_match_export_audio_across_presets_speed_overlap_and_clipping() {
+    let Some(_version) = ffmpeg_version() else {
+        eprintln!("ffmpeg が無いため、統一音声エンジンの実音声一致テストをスキップ");
+        return;
+    };
+
+    let scratch = ScratchDir::new("unified_parity");
+    let media = generate_source_media(&scratch);
+    let app = ShitateyaApp::new();
+    let project_id = build_baseline_project(&app, &media);
+    let flows = app.timeline_flows();
+
+    // 1. ミックス選択 3 通り + ソロのすべてで、確認再生の塊（2048フレーム・SHAU バイナリ往復）と
+    //    書き出しで符号化する直前の音が、全 0.5 秒区間・L/R で 90 dB 以上（実質ビット完全）一致すること。
+    for variant in VARIANTS {
+        if variant.solo_sfx {
+            set_track(&flows, &project_id, "a_sfx", None, Some(true), None);
+        }
+        app.set_audio_mix_preset(&project_id, variant.preset, "gui")
+            .expect("preset");
+
+        let export_chunk = app
+            .render_export_audio_pcm(&project_id, variant.preset)
+            .expect("export pcm");
+        let total_frames = export_chunk.frame_count;
+        assert_eq!(total_frames, 8 * SAMPLE_RATE, "{}: 8秒48kHz", variant.key);
+
+        let mut stitched_preview = Vec::with_capacity(export_chunk.samples.len());
+        let mut cursor = 0_usize;
+        while cursor < total_frames {
+            let take = DEFAULT_PREVIEW_CHUNK_FRAMES.min(total_frames - cursor);
+            let chunk = app
+                .render_timeline_audio_chunk(&project_id, cursor as u64, take, None)
+                .expect("preview chunk");
+            let wire = encode_audio_chunk_binary(&chunk);
+            let decoded = decode_audio_chunk_binary(&wire).expect("SHAU binary decode");
+            assert_eq!(decoded.sample_rate, SAMPLE_RATE as u32);
+            assert_eq!(decoded.channels, CHANNELS as u16);
+            assert_eq!(decoded.frame_count, take);
+            stitched_preview.extend_from_slice(&decoded.samples);
+            cursor += take;
+        }
+
+        assert_eq!(stitched_preview.len(), export_chunk.samples.len());
+        let diffs = segment_diffs(&export_chunk.samples, &stitched_preview);
+        let failures = describe_failures(&diffs, PREVIEW_EXPORT_MIN_DIFF_DB);
+        assert!(
+            failures.is_empty(),
+            "{}: 確認再生と書き出しの音が一致しない:\n{}",
+            variant.key,
+            failures.join("\n")
+        );
+
+        // また、同じ環境の FFmpeg リファレンス（旧フィルタ）とも非ダッキング遷移区間で 60 dB 以上一致すること。
+        let mp4 = scratch.path(&format!("ref_{}.mp4", variant.key));
+        let spec = export_spec(&mp4, variant.preset);
+        let plan = flows.plan_video_export(&project_id, &spec).expect("plan");
+        let ffmpeg_ref = render_legacy_ffmpeg_pre_encode_audio(&plan, &scratch);
+        let ref_diffs = segment_diffs(&ffmpeg_ref, &export_chunk.samples);
+        let ducking_transition_segments: &[usize] = if variant.key == "full_mix" {
+            &[1, 2, 6, 7, 8, 13, 14]
+        } else {
+            &[]
+        };
+        for diff in &ref_diffs {
+            let min_db = if ducking_transition_segments.contains(&diff.segment) {
+                18.0
+            } else {
+                BEFORE_AFTER_MIN_DIFF_DB
+            };
+            assert!(
+                diff.passes(min_db),
+                "{}: FFmpeg 基準との乖離 {:.1}s {}ch: ref {:.1} / diff {:.1} (margin {:.1} < {min_db:.1})",
+                variant.key,
+                diff.segment as f64 * 0.5,
+                if diff.channel == 0 { "L" } else { "R" },
+                diff.reference_dbfs,
+                diff.diff_dbfs,
+                diff.margin_db()
+            );
+        }
+
+        if variant.solo_sfx {
+            set_track(&flows, &project_id, "a_sfx", None, Some(false), None);
+        }
+    }
+
+    // 2. 実 MP4 書き出しが Rust 統一音声エンジン経由で成功し、48kHz ステレオ 8 秒の音を持つこと。
+    app.set_audio_mix_preset(&project_id, AudioMixPreset::FullMix, "gui")
+        .expect("reset preset");
+    let exported_mp4 = scratch.path("unified_full_mix.mp4");
+    let outcome = app
+        .export_video(
+            &project_id,
+            &export_spec(&exported_mp4, AudioMixPreset::FullMix),
+        )
+        .expect("unified mp4 export");
+    assert!(outcome.executed_ffmpeg);
+    assert!(exported_mp4.is_file());
+    let decoded_mp4 = decode_to_f32(&exported_mp4, &scratch, "unified_mp4");
+    assert!(
+        (decoded_mp4.len() as isize - (8 * SAMPLE_RATE * CHANNELS) as isize).abs()
+            <= (SAMPLE_RATE / 10 * CHANNELS) as isize,
+        "書き出した MP4 の音の長さが 8 秒であること"
+    );
+
+    // 3. シナリオ 2: 同じトラック（a_sfx）で 3 つが実際に重なる区間（3.0s〜3.5s）で、
+    //    3 クリップすべての音が確認再生でも書き出しでも鳴っていること。
+    let mut overlap_seq = app.get_timeline(&project_id).expect("get timeline");
+    let sfx_track = overlap_seq
+        .tracks
+        .iter_mut()
+        .find(|t| t.id == "a_sfx")
+        .expect("a_sfx");
+    for c in &mut sfx_track.clips {
+        match c.id.as_str() {
+            "clap_1" => c.start_ms = 1_500,
+            "cheer" => c.start_ms = 2_200,
+            "clap_2" => c.start_ms = 3_000,
+            _ => {}
+        }
+    }
+    sfx_track.solo = true;
+    flows
+        .restore_timeline(overlap_seq)
+        .expect("restore overlap");
+
+    let overlap_preview = app
+        .render_timeline_audio_chunk(
+            &project_id,
+            (3 * SAMPLE_RATE) as u64,
+            SAMPLE_RATE / 2,
+            Some(AudioMixPreset::FullMix),
+        )
+        .expect("overlap chunk");
+    let overlap_export = app
+        .render_export_audio_pcm(&project_id, AudioMixPreset::FullMix)
+        .expect("overlap export");
+    let export_slice_start = 3 * SAMPLE_RATE * CHANNELS;
+    let export_slice_end = export_slice_start + (SAMPLE_RATE / 2) * CHANNELS;
+    assert_eq!(
+        overlap_preview.samples,
+        overlap_export.samples[export_slice_start..export_slice_end],
+        "同じトラックで 3 つ重なった区間の確認再生と書き出しが完全一致すること"
+    );
+    // 3 本それぞれを 1 本ずつミュートすると重なり区間の出力が明確に変化する（3 本すべてが加算されている証拠）
+    for clip_id in ["clap_1", "cheer", "clap_2"] {
+        app.set_clip_muted(&project_id, clip_id, true, "gui")
+            .expect("mute clip");
+        let without_one = app
+            .render_timeline_audio_chunk(
+                &project_id,
+                (3 * SAMPLE_RATE) as u64,
+                SAMPLE_RATE / 2,
+                Some(AudioMixPreset::FullMix),
+            )
+            .expect("without one clip");
+        let diff_energy: f64 = overlap_preview
+            .samples
+            .iter()
+            .zip(&without_one.samples)
+            .map(|(a, b)| {
+                let d = f64::from(*a - *b);
+                d * d
+            })
+            .sum();
+        assert!(
+            diff_energy > 1.0,
+            "同じトラックで重なったクリップ {clip_id} が確認再生のミックスに含まれていること (diff_energy={diff_energy})"
+        );
+        app.set_clip_muted(&project_id, clip_id, false, "gui")
+            .expect("unmute clip");
+    }
+    set_track(&flows, &project_id, "a_sfx", None, Some(false), None);
+
+    // 4. シナリオ 4: 大きすぎる音は確認再生でもリミッターで抑えられず 0 dBFS を超え、
+    //    音割れフラグ（master_clipping）が立ち、音量を下げると消えること。
+    app.set_track_audio_mix(&project_id, "a_bgm", 24.0, 0.0, "gui")
+        .expect("boost bgm to clip");
+    let hot_chunk = app
+        .render_timeline_audio_chunk(&project_id, SAMPLE_RATE as u64, SAMPLE_RATE / 2, None)
+        .expect("hot chunk");
+    assert!(
+        hot_chunk.master_peak_left > 1.0 || hot_chunk.master_peak_right > 1.0,
+        "確認再生にリミッターが入らず、0 dBFS を超えるピークがそのまま出ること"
+    );
+    assert!(hot_chunk.master_clipping);
+    let hot_wire = decode_audio_chunk_binary(&encode_audio_chunk_binary(&hot_chunk)).unwrap();
+    assert!(hot_wire.master_clipping);
+
+    // 音量を下げて元に戻すと音割れフラグが消える
+    app.set_track_audio_mix(&project_id, "a_bgm", -12.0, -0.3, "mcp")
+        .expect("agent lowers bgm");
+    let calm_chunk = app
+        .render_timeline_audio_chunk(&project_id, SAMPLE_RATE as u64, SAMPLE_RATE / 2, None)
+        .expect("calm chunk");
+    assert!(!calm_chunk.master_clipping);
+    assert!(calm_chunk.master_peak_left < 1.0 && calm_chunk.master_peak_right < 1.0);
+
+    // 5. シナリオ 3 & 6: ミキサー値（gain/pan/mute/solo）が作品（.sht）へ永続化され、
+    //    Undo/Redo や .sht 再読込後も確認再生・書き出し・inspect が完全に一致すること。
+    let sht_path = scratch.path("mixer_persist.sht");
+    app.save_project_to_path(&project_id, sht_path.to_str().unwrap())
+        .expect("save sht");
+    let reloaded = ShitateyaApp::new();
+    let reopened = reloaded
+        .open_project_from_path(sht_path.to_str().unwrap(), "gui")
+        .expect("reopen sht");
+    let reloaded_tl = reloaded
+        .get_timeline(&reopened.document.id)
+        .expect("reloaded timeline");
+    let reloaded_bgm = reloaded_tl
+        .tracks
+        .iter()
+        .find(|t| t.id == "a_bgm")
+        .expect("a_bgm");
+    assert!((reloaded_bgm.gain_db - (-12.0)).abs() < 1e-6);
+    assert!((reloaded_bgm.pan - (-0.3)).abs() < 1e-6);
+    let reloaded_chunk = reloaded
+        .render_timeline_audio_chunk(
+            &reopened.document.id,
+            SAMPLE_RATE as u64,
+            SAMPLE_RATE / 2,
+            None,
+        )
+        .expect("reloaded chunk");
+    assert_eq!(reloaded_chunk.samples, calm_chunk.samples);
+
+    // Undo で直前の AI 変更（-12 dB）を取り消すと、18 dB のクリップ状態に戻る
+    app.undo(&project_id, "gui").expect("undo");
+    let after_undo_chunk = app
+        .render_timeline_audio_chunk(&project_id, SAMPLE_RATE as u64, SAMPLE_RATE / 2, None)
+        .expect("after undo");
+    assert!(after_undo_chunk.master_clipping);
+
+    // 6. シナリオ 5 例外: 確認再生では存在しない素材を無音として扱い、他のトラックは鳴り続ける。
+    app.add_timeline_clip(
+        &project_id,
+        "a_sfx",
+        clip(
+            "missing_sfx",
+            Path::new("/nonexistent/missing_audio_file.wav"),
+            0,
+            1_000,
+            0,
+        ),
+        ClipPlacementMode::Exact,
+        "gui",
+    )
+    .expect("add missing clip");
+    let resilient_preview = app
+        .render_timeline_audio_chunk(&project_id, 0, DEFAULT_PREVIEW_CHUNK_FRAMES, None)
+        .expect("preview ignores missing source file");
+    assert_eq!(resilient_preview.frame_count, DEFAULT_PREVIEW_CHUNK_FRAMES);
 }

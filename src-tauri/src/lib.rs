@@ -12,6 +12,10 @@ use serde_json::Value;
 use shitateya_core::features::agent_bridge::application::flows::ProjectWatchFlow;
 use shitateya_core::features::agent_bridge::application::ports::FileMetadataReaderPort;
 use shitateya_core::features::agent_bridge::domain::{AgentBridgeError, FileFingerprint};
+use shitateya_core::features::timeline::domain::{
+    encode_audio_chunk_binary, AudioMixPreset, DEFAULT_PREVIEW_CHUNK_FRAMES,
+    MAX_PREVIEW_CHUNK_FRAMES,
+};
 use tauri::http::{
     header::{ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONTENT_TYPE},
     Response, StatusCode,
@@ -204,6 +208,32 @@ fn parse_query_u32(query: Option<&str>, key: &str) -> Option<u32> {
             v.parse::<u32>().ok()
         } else {
             None
+        }
+    })
+}
+
+fn parse_query_u64(query: Option<&str>, key: &str) -> Option<u64> {
+    query?.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        if k == key {
+            v.parse::<u64>().ok()
+        } else {
+            None
+        }
+    })
+}
+
+fn parse_query_mix_preset(query: Option<&str>, key: &str) -> Option<AudioMixPreset> {
+    query?.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        if k != key {
+            return None;
+        }
+        match v {
+            "full_mix" => Some(AudioMixPreset::FullMix),
+            "music_only" => Some(AudioMixPreset::MusicOnly),
+            "voice_only" => Some(AudioMixPreset::VoiceOnly),
+            _ => None,
         }
     })
 }
@@ -413,6 +443,27 @@ pub fn run_with_launch_path(launch_project_path: Option<String>) {
                                     .header(CACHE_CONTROL, "no-store")
                                     .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                                     .body(frame.bytes)
+                                    .unwrap_or_else(|_| Response::new(Vec::new()));
+                            }
+                        } else if segments.len() >= 2 && segments[0] == "timeline-audio" {
+                            let start_frame =
+                                parse_query_u64(query.as_deref(), "startFrame").unwrap_or(0);
+                            let frame_count = parse_query_u32(query.as_deref(), "frames")
+                                .map_or(DEFAULT_PREVIEW_CHUNK_FRAMES, |v| v as usize)
+                                .clamp(1, MAX_PREVIEW_CHUNK_FRAMES);
+                            let mix_preset = parse_query_mix_preset(query.as_deref(), "preset");
+                            if let Ok(chunk) = core.render_timeline_audio_chunk(
+                                segments[1],
+                                start_frame,
+                                frame_count,
+                                mix_preset,
+                            ) {
+                                return Response::builder()
+                                    .status(StatusCode::OK)
+                                    .header(CONTENT_TYPE, "application/octet-stream")
+                                    .header(CACHE_CONTROL, "no-store")
+                                    .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                                    .body(encode_audio_chunk_binary(&chunk))
                                     .unwrap_or_else(|_| Response::new(Vec::new()));
                             }
                         } else if segments.len() >= 3 && segments[0] == "media-thumb" {

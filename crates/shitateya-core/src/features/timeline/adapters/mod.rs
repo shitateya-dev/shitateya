@@ -1,3 +1,4 @@
+mod audio_decoder;
 mod beat_detector;
 mod export_finishing;
 mod ffmpeg_exporter;
@@ -6,13 +7,14 @@ mod frame_renderer;
 mod subtitle_renderer;
 
 use std::collections::HashMap;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use crate::features::timeline::application::ports::{TimelineRepositoryPort, VideoExporterPort};
 use crate::features::timeline::domain::{
     ResolvedVideoEncoding, TimelineError, TimelineRenderPlan, TimelineSequence, VideoExportOutcome,
 };
 
+pub use audio_decoder::FfmpegAudioClipDecoder;
 pub use beat_detector::BeatDetectionAdapter;
 pub use ffmpeg_exporter::FfmpegVideoExporter;
 pub use frame_rate_probe::FfprobeFrameRateProbe;
@@ -52,9 +54,18 @@ impl TimelineRepositoryPort for InMemoryTimelineRepository {
     }
 }
 
-/// Composition-root compatible unit exporter delegating to `FfmpegVideoExporter`.
+/// Composition-root compatible unit exporter delegating to `FfmpegVideoExporter`,
+/// sharing the unified `FfmpegAudioClipDecoder` cache with preview playback.
 #[derive(Default)]
-pub struct WalkingSkeletonVideoExporter;
+pub struct WalkingSkeletonVideoExporter {
+    audio_decoder: Arc<FfmpegAudioClipDecoder>,
+}
+
+impl WalkingSkeletonVideoExporter {
+    pub fn with_audio_decoder(audio_decoder: Arc<FfmpegAudioClipDecoder>) -> Self {
+        Self { audio_decoder }
+    }
+}
 
 impl VideoExporterPort for WalkingSkeletonVideoExporter {
     fn export_video_encoded(
@@ -62,6 +73,6 @@ impl VideoExporterPort for WalkingSkeletonVideoExporter {
         plan: &TimelineRenderPlan,
         encoding: &ResolvedVideoEncoding,
     ) -> Result<VideoExportOutcome, TimelineError> {
-        FfmpegVideoExporter.export_video_encoded(plan, encoding)
+        FfmpegVideoExporter.export_video_encoded_with_decoder(plan, encoding, &self.audio_decoder)
     }
 }

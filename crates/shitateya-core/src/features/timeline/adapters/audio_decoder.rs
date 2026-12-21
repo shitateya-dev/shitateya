@@ -1,0 +1,264 @@
+use std::collections::{HashMap, VecDeque};
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::sync::{Arc, RwLock};
+use std::time::UNIX_EPOCH;
+
+use crate::features::timeline::application::ports::AudioClipDecoderPort;
+use crate::features::timeline::domain::{
+    audio_clip_source_duration_ms, build_clip_audio_decode_filter, mix_audio_window, AudioClipPlan,
+    AudioMixPlan, DecodedClipAudio, RenderedAudioChunk, SpeedRampSegment, TimelineError,
+    AUDIO_SAMPLE_RATE,
+};
+use crate::media_binaries::{resolve_media_binary, MediaBinary};
+
+const MAX_CACHED_CLIPS: usize = 64;
+const MAX_CACHED_BYTES: usize = 128 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ClipDecodeCacheKey {
+    source_path: String,
+    file_len: u64,
+    mtime_nanos: u128,
+    source_in_ms: u32,
+    duration_ms: u32,
+    speed_bits: u64,
+    ramp_segments: Vec<(u32, u32, u64)>,
+}
+
+impl ClipDecodeCacheKey {
+    fn from_clip(clip: &AudioClipPlan) -> Option<Self> {
+        let meta = fs::metadata(&clip.source_path).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        let mtime_nanos = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        let ramp_segments = clip
+            .speed_ramp
+            .as_ref()
+            .map(|ramp| {
+                ramp.resolved_segments()
+                    .into_iter()
+                    .map(|seg: SpeedRampSegment| (seg.start_ms, seg.end_ms, seg.speed.to_bits()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Self {
+            source_path: clip.source_path.clone(),
+            file_len: meta.len(),
+            mtime_nanos,
+            source_in_ms: clip.source_in_ms,
+            duration_ms: clip.duration_ms,
+            speed_bits: clip.speed.to_bits(),
+            ramp_segments,
+        })
+    }
+}
+
+#[derive(Default)]
+struct DecodedClipCache {
+    entries: HashMap<ClipDecodeCacheKey, Arc<DecodedClipAudio>>,
+    order: VecDeque<ClipDecodeCacheKey>,
+    total_bytes: usize,
+}
+
+impl DecodedClipCache {
+    fn get(&mut self, key: &ClipDecodeCacheKey) -> Option<Arc<DecodedClipAudio>> {
+        let hit = self.entries.get(key).cloned()?;
+        if let Some(pos) = self.order.iter().position(|k| k == key) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(key.clone());
+        Some(hit)
+    }
+
+    fn insert(&mut self, key: ClipDecodeCacheKey, audio: Arc<DecodedClipAudio>) {
+        let entry_bytes = audio.samples.len() * std::mem::size_of::<f32>();
+        if entry_bytes > MAX_CACHED_BYTES {
+            return;
+        }
+        if let Some(prev) = self.entries.insert(key.clone(), audio) {
+            self.total_bytes = self
+                .total_bytes
+                .saturating_sub(prev.samples.len() * std::mem::size_of::<f32>());
+            if let Some(pos) = self.order.iter().position(|k| k == &key) {
+                self.order.remove(pos);
+            }
+        }
+        self.total_bytes = self.total_bytes.saturating_add(entry_bytes);
+        self.order.push_back(key);
+
+        while self.entries.len() > MAX_CACHED_CLIPS || self.total_bytes > MAX_CACHED_BYTES {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(evicted) = self.entries.remove(&oldest) {
+                self.total_bytes = self
+                    .total_bytes
+                    .saturating_sub(evicted.samples.len() * std::mem::size_of::<f32>());
+            }
+        }
+    }
+}
+
+/// FFmpeg-backed audio clip decoder with bounded in-memory LRU caching.
+///
+/// FFmpeg is used exclusively for reading media containers, resampling to 48 kHz
+/// stereo `f32`, and pitch-preserving `atempo` / speed-ramp retiming. All fades,
+/// clip/track gain, pan, ducking, overlapping clip summation, and master bus
+/// mixing happen in pure Rust (`domain::audio_mix`) so preview and export are
+/// guaranteed to produce the exact same samples.
+#[derive(Default)]
+pub struct FfmpegAudioClipDecoder {
+    cache: RwLock<DecodedClipCache>,
+}
+
+impl FfmpegAudioClipDecoder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Renders a full or windowed `AudioMixPlan` using this decoder.
+    pub fn render_plan_window(
+        &self,
+        plan: &AudioMixPlan,
+        start_frame: u64,
+        frame_count: usize,
+        strict: bool,
+    ) -> Result<RenderedAudioChunk, TimelineError> {
+        let mut decoded_clips: HashMap<String, Arc<DecodedClipAudio>> = HashMap::new();
+        for clip in plan.clips_overlapping_window(start_frame, frame_count) {
+            if decoded_clips.contains_key(&clip.clip_id) {
+                continue;
+            }
+            let audio = self.decode_clip_pcm(clip, strict)?;
+            decoded_clips.insert(clip.clip_id.clone(), audio);
+        }
+        Ok(mix_audio_window(
+            plan,
+            &decoded_clips,
+            start_frame,
+            frame_count,
+        ))
+    }
+
+    fn decode_via_ffmpeg(&self, clip: &AudioClipPlan) -> Result<DecodedClipAudio, TimelineError> {
+        if !Path::new(&clip.source_path).is_file() {
+            return Err(TimelineError::Export(format!(
+                "Missing media source file(s): {}",
+                clip.source_path
+            )));
+        }
+        let ffmpeg = resolve_media_binary(MediaBinary::Ffmpeg)
+            .map_err(|err| TimelineError::Export(err.to_string()))?;
+
+        let source_dur_sec = f64::from(audio_clip_source_duration_ms(clip)) / 1_000.0;
+        let filter = build_clip_audio_decode_filter(clip);
+
+        let mut args = vec![
+            "-hide_banner".to_string(),
+            "-loglevel".to_string(),
+            "error".to_string(),
+        ];
+        if clip.source_in_ms > 0 {
+            args.push("-ss".to_string());
+            args.push(format!("{:.3}", f64::from(clip.source_in_ms) / 1_000.0));
+        }
+        args.extend([
+            "-t".to_string(),
+            format!("{source_dur_sec:.3}"),
+            "-i".to_string(),
+            clip.source_path.clone(),
+            "-vn".to_string(),
+            "-filter_complex".to_string(),
+            filter,
+            "-map".to_string(),
+            "[clip_aout]".to_string(),
+            "-ar".to_string(),
+            AUDIO_SAMPLE_RATE.to_string(),
+            "-ac".to_string(),
+            "2".to_string(),
+            "-c:a".to_string(),
+            "pcm_f32le".to_string(),
+            "-f".to_string(),
+            "f32le".to_string(),
+            "pipe:1".to_string(),
+        ]);
+
+        let output = Command::new(&ffmpeg.path)
+            .args(&args)
+            .output()
+            .map_err(|err| {
+                TimelineError::Export(format!(
+                    "音声読み込み用 ffmpeg ({}) の起動に失敗しました: {err}",
+                    ffmpeg.path.display()
+                ))
+            })?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(TimelineError::Export(format!(
+                "音声読み込みの ffmpeg が失敗しました（{}）: {}",
+                output.status,
+                if stderr.is_empty() {
+                    "unknown ffmpeg error"
+                } else {
+                    &stderr
+                }
+            )));
+        }
+
+        let samples: Vec<f32> = output
+            .stdout
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&b| f32::from_le_bytes(b))
+            .collect();
+
+        Ok(DecodedClipAudio::from_interleaved(samples))
+    }
+}
+
+impl AudioClipDecoderPort for FfmpegAudioClipDecoder {
+    fn decode_clip_pcm(
+        &self,
+        clip: &AudioClipPlan,
+        strict: bool,
+    ) -> Result<Arc<DecodedClipAudio>, TimelineError> {
+        let cache_key = ClipDecodeCacheKey::from_clip(clip);
+        if let Some(ref key) = cache_key {
+            if let Ok(mut guard) = self.cache.write() {
+                if let Some(hit) = guard.get(key) {
+                    return Ok(hit);
+                }
+            }
+        } else if !strict {
+            return Ok(Arc::new(DecodedClipAudio::empty()));
+        }
+
+        match self.decode_via_ffmpeg(clip) {
+            Ok(decoded) => {
+                let shared = Arc::new(decoded);
+                if let Some(key) = cache_key {
+                    if let Ok(mut guard) = self.cache.write() {
+                        guard.insert(key, Arc::clone(&shared));
+                    }
+                }
+                Ok(shared)
+            }
+            Err(err) => {
+                if strict {
+                    Err(err)
+                } else {
+                    Ok(Arc::new(DecodedClipAudio::empty()))
+                }
+            }
+        }
+    }
+}

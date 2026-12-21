@@ -11,6 +11,7 @@ mod project_assets;
 pub use preset_application::{AppliedPresetItem, ClipPresetApplicationOutcome, SkippedPresetItem};
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use edit_history::{ProjectEditHistoryStore, UndoEntry};
 use preset_application::build_clip_preset_patch;
@@ -53,8 +54,8 @@ use crate::features::render::domain::{
     VectorContentSpec, VectorLayerSpec,
 };
 use crate::features::timeline::adapters::{
-    BeatDetectionAdapter, FfprobeFrameRateProbe, InMemoryTimelineRepository,
-    RealTimelineFrameRenderer, WalkingSkeletonVideoExporter,
+    BeatDetectionAdapter, FfmpegAudioClipDecoder, FfprobeFrameRateProbe,
+    InMemoryTimelineRepository, RealTimelineFrameRenderer, WalkingSkeletonVideoExporter,
 };
 use crate::features::timeline::application::flows::{
     BatchClipDraft, TimelineFlows, TrackStatePatch,
@@ -62,9 +63,9 @@ use crate::features::timeline::application::flows::{
 use crate::features::timeline::domain::{
     AdjustmentClip, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipColorAdjustment,
     ClipFitMode, ClipPlacementMode, ClipTransform, DetectedBeats, DuckingRule, EffectSpec,
-    KeyframeSpec, RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue,
-    TimelineClip, TimelineError, TimelineMarker, TimelineSequence, TrackKind, TransitionSpec,
-    VideoEncodingSettings, VideoExportOutcome, VideoExportSpec,
+    KeyframeSpec, RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec,
+    SubtitleCue, TimelineClip, TimelineError, TimelineMarker, TimelineSequence, TrackKind,
+    TransitionSpec, VideoEncodingSettings, VideoExportOutcome, VideoExportSpec,
 };
 
 const SHT_FORMAT_MAGIC: &str = "shitateya-project";
@@ -169,6 +170,7 @@ pub struct ShitateyaApp {
     video_exporter: WalkingSkeletonVideoExporter,
     frame_renderer: RealTimelineFrameRenderer,
     frame_rate_probe: FfprobeFrameRateProbe,
+    audio_decoder: Arc<FfmpegAudioClipDecoder>,
     beat_detector: BeatDetectionAdapter,
     preset_store: Box<dyn PresetStorePort>,
     sync_bus: InMemorySyncEventBus,
@@ -195,6 +197,7 @@ impl ShitateyaApp {
     }
 
     pub fn with_preset_store(preset_store: Box<dyn PresetStorePort>) -> Self {
+        let audio_decoder = Arc::new(FfmpegAudioClipDecoder::new());
         Self {
             project_repo: InMemoryProjectRepository::default(),
             psd_importer: WalkingSkeletonPsdImporter::default(),
@@ -205,9 +208,12 @@ impl ShitateyaApp {
             renderer: WalkingSkeletonRenderer,
             text_rasterizer: SystemFontTextRasterizer::default(),
             timeline_repo: InMemoryTimelineRepository::default(),
-            video_exporter: WalkingSkeletonVideoExporter,
+            video_exporter: WalkingSkeletonVideoExporter::with_audio_decoder(Arc::clone(
+                &audio_decoder,
+            )),
             frame_renderer: RealTimelineFrameRenderer,
             frame_rate_probe: FfprobeFrameRateProbe,
+            audio_decoder,
             beat_detector: BeatDetectionAdapter,
             preset_store,
             sync_bus: InMemorySyncEventBus::default(),
@@ -236,6 +242,7 @@ impl ShitateyaApp {
             &self.frame_renderer,
         )
         .with_frame_rate_probe(&self.frame_rate_probe)
+        .with_audio_decoder(self.audio_decoder.as_ref())
     }
 
     pub fn preset_flows(&self) -> PresetLibraryFlows<'_> {
@@ -1345,6 +1352,36 @@ impl ShitateyaApp {
         Ok(self
             .timeline_flows()
             .render_timeline_frame(project_id, time_ms, max_width, bg_hex)?)
+    }
+
+    /// Renders a 48 kHz stereo `f32` PCM preview chunk through the unified audio
+    /// engine (same math and cached clip decoding as video export; missing or
+    /// audio-less files play as silence so remaining tracks stay audible).
+    pub fn render_timeline_audio_chunk(
+        &self,
+        project_id: &str,
+        start_frame: u64,
+        frame_count: usize,
+        mix_preset: Option<AudioMixPreset>,
+    ) -> Result<RenderedAudioChunk, CoreError> {
+        Ok(self.timeline_flows().render_audio_chunk(
+            project_id,
+            start_frame,
+            frame_count,
+            mix_preset,
+            false,
+        )?)
+    }
+
+    /// Renders the full pre-encode export PCM through the unified audio engine.
+    pub fn render_export_audio_pcm(
+        &self,
+        project_id: &str,
+        mix_preset: AudioMixPreset,
+    ) -> Result<RenderedAudioChunk, CoreError> {
+        Ok(self
+            .timeline_flows()
+            .render_export_audio_pcm(project_id, mix_preset)?)
     }
 
     pub fn export_video(
