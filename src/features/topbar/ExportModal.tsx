@@ -6,10 +6,14 @@ import {
   Image as ImageIcon,
   Layers,
   ListVideo,
+  Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   SlidersHorizontal,
   Sparkles,
+  Square,
+  Trash2,
   Volume2,
   X,
   XCircle,
@@ -49,6 +53,7 @@ import { RenderQueuePanel } from "./RenderQueuePanel";
 import {
   computeQueueTotals,
   createCustomRenderJob,
+  formatEstimatedRenderDuration,
   inferAspectPresetFromDimensions,
   isPhotoRenderFormat,
   loudnessTargetToLufs,
@@ -724,6 +729,9 @@ export function ExportModal({
               onStartBatch={() => void handleRunRenderQueue()}
               onCancelBatch={handleCancelRenderQueue}
               onRetryFailed={handleRetryFailedInQueue}
+              hidePrimaryStartButton
+              hideSummary
+              hideSecondaryControls
             />
           ) : target === "photo" ? (
             <div className="space-y-2.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2.5">
@@ -1281,22 +1289,28 @@ export function ExportModal({
                     {queueTotals.formattedTotalSize}
                   </span>
                   <span className="text-[10px] text-[var(--text-muted)]">
-                    計 {queueTotals.totalJobs} 件 · 全体進捗 {queueTotals.overallProgressPct}%
+                    計 {queueTotals.totalJobs} 件 · 所要目安{" "}
+                    {formatEstimatedRenderDuration(queueTotals.totalEstimatedRenderSeconds)}
                   </span>
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5 text-[10px] tabular-nums">
-                <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-secondary)]">
-                  待機中 {queueTotals.queuedCount}
-                </span>
-                <span className="rounded-[2px] border border-[var(--status-ok)]/40 bg-[var(--status-ok)]/10 px-1.5 py-0.5 text-[var(--status-ok)]">
-                  完了 {queueTotals.completedCount}
-                </span>
-                {queueTotals.failedCount > 0 && (
-                  <span className="rounded-[2px] border border-[var(--status-danger)]/50 bg-[var(--status-danger)]/10 px-1.5 py-0.5 text-[var(--status-danger)]">
-                    失敗 {queueTotals.failedCount}
+              <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px] tabular-nums">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-secondary)]">
+                    待機中 {queueTotals.queuedCount}
                   </span>
-                )}
+                  <span className="rounded-[2px] border border-[var(--status-ok)]/40 bg-[var(--status-ok)]/10 px-1.5 py-0.5 text-[var(--status-ok)]">
+                    完了 {queueTotals.completedCount}
+                  </span>
+                  {queueTotals.failedCount > 0 && (
+                    <span className="rounded-[2px] border border-[var(--status-danger)]/50 bg-[var(--status-danger)]/10 px-1.5 py-0.5 text-[var(--status-danger)]">
+                      失敗 {queueTotals.failedCount}
+                    </span>
+                  )}
+                </div>
+                <span className="text-[10px] text-[var(--text-muted)]">
+                  全体進捗 {queueTotals.overallProgressPct}%
+                </span>
               </div>
             </>
           ) : (
@@ -1345,13 +1359,34 @@ export function ExportModal({
         {/* Footer */}
         <div
           data-testid="export-modal-footer"
-          className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 py-2"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 py-2"
         >
           {target === "queue" ? (
             <>
-              <span className="text-[10px] tabular-nums text-[var(--text-muted)]">
-                計 {queueTotals.totalJobs} 件 · 待機 {queueTotals.queuedCount} 件
-              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {queueTotals.failedCount > 0 && (
+                  <button
+                    type="button"
+                    data-testid="render-queue-retry-failed-btn"
+                    disabled={queueRunning}
+                    onClick={handleRetryFailedInQueue}
+                    className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--status-warn)]/60 bg-[var(--status-warn)]/15 px-2.5 py-1 text-[10px] font-semibold text-[var(--status-warn)] hover:bg-[var(--status-warn)]/25 disabled:opacity-50"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    <span>失敗分を再実行 ({queueTotals.failedCount})</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="render-queue-clear-completed-btn"
+                  disabled={queueRunning || queueTotals.completedCount === 0}
+                  onClick={() => renderQueueActions.clearCompleted()}
+                  className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  <span>完了を消去</span>
+                </button>
+              </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -1363,19 +1398,23 @@ export function ExportModal({
                 {queueRunning ? (
                   <button
                     type="button"
+                    data-testid="render-queue-cancel-btn"
                     onClick={handleCancelRenderQueue}
-                    className="rounded-[3px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 px-3 py-1 text-[11px] font-medium text-[var(--status-danger)] hover:bg-[var(--status-danger)]/25"
+                    className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 px-3 py-1 text-[11px] font-semibold text-[var(--status-danger)] hover:bg-[var(--status-danger)]/25"
                   >
-                    中止
+                    <Square className="h-3 w-3" />
+                    <span>書き出し中止</span>
                   </button>
                 ) : (
                   <button
                     type="button"
+                    data-testid="render-queue-start-btn"
                     disabled={queueTotals.queuedCount === 0}
                     onClick={() => void handleRunRenderQueue()}
-                    className="rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[#111318] hover:brightness-110 disabled:opacity-50"
+                    className="inline-flex items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-semibold text-[#111318] hover:brightness-110 disabled:opacity-50"
                   >
-                    すべて書き出し開始
+                    <Play className="h-3 w-3 fill-current" />
+                    <span>すべて書き出し開始</span>
                   </button>
                 )}
               </div>

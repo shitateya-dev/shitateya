@@ -386,6 +386,14 @@ export function estimateJobRenderSeconds(
   );
 }
 
+export function formatEstimatedRenderDuration(seconds: number): string {
+  const safe = Math.max(0, Math.round(seconds));
+  if (safe < 60) return `約 ${safe} 秒`;
+  const mins = Math.floor(safe / 60);
+  const rem = safe % 60;
+  return rem > 0 ? `約 ${mins} 分 ${rem} 秒` : `約 ${mins} 分`;
+}
+
 export function sanitizeBaseFileName(rawName: string): string {
   const cleaned = stripRenderFileExtension(rawName)
     .replace(/[\\/:*?"<>|]/g, "_")
