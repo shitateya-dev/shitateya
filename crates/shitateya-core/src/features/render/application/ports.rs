@@ -9,6 +9,9 @@ pub trait ImageRendererPort: Send + Sync {
     fn load_layer_image(&self, source_path: &str)
         -> Result<Option<DecodedLayerImage>, RenderError>;
 
+    /// Decodes in-memory encoded image bytes (PNG, JPEG, WebP) into sRGB RGBA8 pixels.
+    fn decode_image_bytes(&self, bytes: &[u8]) -> Result<DecodedLayerImage, RenderError>;
+
     /// Encodes sRGB RGBA8 pixels into PNG, JPEG, or WebP bytes.
     fn encode_image(
         &self,

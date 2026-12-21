@@ -17,7 +17,7 @@ use crate::features::project::application::ports::{
     ClockPort, IdGeneratorPort, ProjectRepositoryPort, PsdImporterPort,
 };
 use crate::features::project::domain::{
-    BlendMode, ColorAdjustment, Layer, LayerKind, ProjectDocument, ProjectError, ProjectHistory,
+    BlendMode, Layer, LayerKind, ProjectDocument, ProjectError, ProjectHistory,
 };
 
 pub struct InMemoryProjectRepository {
@@ -196,17 +196,16 @@ impl PsdImporterPort for PsdFileImporter {
             let opacity = (f64::from(psd_layer.opacity()) / 255.0).clamp(0.0, 1.0);
             let blend_mode = map_psd_blend_mode(&format!("{:?}", psd_layer.blend_mode()));
 
-            extracted_layers.push(Layer {
-                id: format!("psd_{import_seq}_layer_{}", idx + 1),
-                name: layer_name,
-                kind: LayerKind::Image,
-                visible: psd_layer.visible(),
-                opacity,
-                blend_mode,
-                source_path: Some(out_path.to_string_lossy().into_owned()),
-                adjustment: ColorAdjustment::default(),
-                locked: false,
-            });
+            let mut layer = Layer::new_basic(
+                format!("psd_{import_seq}_layer_{}", idx + 1),
+                layer_name,
+                LayerKind::Image,
+                Some(out_path.to_string_lossy().into_owned()),
+            );
+            layer.visible = psd_layer.visible();
+            layer.opacity = opacity;
+            layer.blend_mode = blend_mode;
+            extracted_layers.push(layer);
         }
 
         if !extracted_layers.is_empty() {
@@ -230,17 +229,12 @@ impl PsdImporterPort for PsdFileImporter {
             asset_dir.join(format!("flattened_{}.png", sanitize_file_segment(stem)));
         write_rgba_png(&fallback_path, width, height, flattened)?;
 
-        Ok(vec![Layer {
-            id: format!("psd_{import_seq}_flattened"),
-            name: format!("{stem} (Flattened PSD)"),
-            kind: LayerKind::Image,
-            visible: true,
-            opacity: 1.0,
-            blend_mode: BlendMode::Normal,
-            source_path: Some(fallback_path.to_string_lossy().into_owned()),
-            adjustment: ColorAdjustment::default(),
-            locked: false,
-        }])
+        Ok(vec![Layer::new_basic(
+            format!("psd_{import_seq}_flattened"),
+            format!("{stem} (Flattened PSD)"),
+            LayerKind::Image,
+            Some(fallback_path.to_string_lossy().into_owned()),
+        )])
     }
 }
 

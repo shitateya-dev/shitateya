@@ -111,6 +111,159 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
             }),
         ),
         tool(
+            "add_text_layer",
+            "Add a non-destructive text layer with font, size, color, alignment, and outline styling to the Photo canvas",
+            json!({
+                "type": "object",
+                "required": ["project_path", "name", "text"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "name": { "type": "string" },
+                    "text": { "type": "string" },
+                    "font_family": { "type": "string", "default": "Sans" },
+                    "font_size": { "type": "number", "default": 48.0 },
+                    "color_hex": { "type": "string", "default": "#ffffff" },
+                    "align": { "type": "string", "enum": ["left", "center", "right"], "default": "left" },
+                    "line_height": { "type": "number", "default": 1.2 },
+                    "outline_color_hex": { "type": "string" },
+                    "outline_width": { "type": "number", "default": 0.0 }
+                }
+            }),
+        ),
+        tool(
+            "add_shape_layer",
+            "Add a non-destructive vector shape layer (rectangle, ellipse, rounded_rect, line) with fill, stroke, and corner radius",
+            json!({
+                "type": "object",
+                "required": ["project_path", "name"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "name": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["rectangle", "ellipse", "rounded_rect", "line"], "default": "rectangle" },
+                    "fill_hex": { "type": "string" },
+                    "stroke_hex": { "type": "string" },
+                    "stroke_width": { "type": "number", "default": 0.0 },
+                    "corner_radius": { "type": "number", "default": 0.0 }
+                }
+            }),
+        ),
+        tool(
+            "duplicate_layer",
+            "Duplicate an existing Photo layer directly above the source, preserving specs, transforms, and effects",
+            json!({
+                "type": "object",
+                "required": ["project_path", "layer_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "layer_id": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
+            "remove_layer",
+            "Remove an unlocked Photo layer from the project document",
+            json!({
+                "type": "object",
+                "required": ["project_path", "layer_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "layer_id": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
+            "rename_layer",
+            "Rename an unlocked Photo layer",
+            json!({
+                "type": "object",
+                "required": ["project_path", "layer_id", "new_name"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "layer_id": { "type": "string" },
+                    "new_name": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
+            "set_layer_locked",
+            "Lock or unlock a Photo layer to protect it from accidental edits or deletion",
+            json!({
+                "type": "object",
+                "required": ["project_path", "layer_id", "locked"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "layer_id": { "type": "string" },
+                    "locked": { "type": "boolean" }
+                }
+            }),
+        ),
+        tool(
+            "set_layer_transform",
+            "Apply non-destructive 2D free transform (offset, scale, rotation, horizontal/vertical flip) to a Photo layer",
+            json!({
+                "type": "object",
+                "required": ["project_path", "layer_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "layer_id": { "type": "string" },
+                    "offset_x": { "type": "number" },
+                    "offset_y": { "type": "number" },
+                    "scale_x": { "type": "number" },
+                    "scale_y": { "type": "number" },
+                    "rotation_deg": { "type": "number" },
+                    "flip_x": { "type": "boolean" },
+                    "flip_y": { "type": "boolean" }
+                }
+            }),
+        ),
+        tool(
+            "add_layer_effect",
+            "Add or update a non-destructive layer effect (blur, drop_shadow, stroke, rounded_mask) on a Photo layer",
+            json!({
+                "type": "object",
+                "required": ["project_path", "layer_id", "id", "type"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "layer_id": { "type": "string" },
+                    "id": { "type": "string" },
+                    "enabled": { "type": "boolean", "default": true },
+                    "type": { "type": "string", "enum": ["blur", "drop_shadow", "stroke", "rounded_mask"] },
+                    "radius": { "type": "number" },
+                    "offset_x": { "type": "number" },
+                    "offset_y": { "type": "number" },
+                    "blur_radius": { "type": "number" },
+                    "width": { "type": "number" },
+                    "corner_radius": { "type": "number" },
+                    "color_hex": { "type": "string" },
+                    "opacity": { "type": "number" }
+                }
+            }),
+        ),
+        tool(
+            "remove_layer_effect",
+            "Remove a non-destructive layer effect from a Photo layer by effect_id",
+            json!({
+                "type": "object",
+                "required": ["project_path", "layer_id", "effect_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "layer_id": { "type": "string" },
+                    "effect_id": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
+            "get_photo_histogram",
+            "Compute the real 256-bin RGB and Rec.709 luminance histogram from the composited Photo canvas",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
             "import_psd",
             "Import layers from a .psd file into the project non-destructively and persist",
             json!({

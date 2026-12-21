@@ -1,19 +1,24 @@
 use shitateya_core::features::project::application::flows::{LayerPatch, ProjectSnapshot};
 use shitateya_core::features::project::domain::{
-    BlendMode, CanvasSpec, ColorAdjustment, CropRect, Layer, LayerKind, MediaAsset, MediaAssetKind,
-    WorkspaceMode,
+    BlendMode, CanvasSpec, ColorAdjustment, CropRect, Layer, LayerEffectEntry, LayerEffectKind,
+    LayerKind, LayerTransform, MediaAsset, MediaAssetKind, ShapeKind, ShapeLayerSpec, TextAlign,
+    TextLayerSpec, WorkspaceMode,
 };
-use shitateya_core::features::render::domain::ImageExportFormat;
+use shitateya_core::features::render::domain::{ImageExportFormat, RgbHistogram};
 use tauri::State;
 
 use crate::commands::AppState;
 use crate::contracts::{
-    AddLayerInput, AddMediaAssetsInput, AddMediaAssetsResultDto, AppError, ApplyAdjustmentInput,
-    ApplyCropInput, BlendModeDto, CanvasSpecDto, ColorAdjustmentDto, CreateProjectInput,
-    CropRectDto, ExportImageInput, ExportImageResultDto, ImageExportFormatDto, ImportPsdInput,
-    LayerDto, LayerKindDto, MediaAssetDto, MediaAssetKindDto, OpenProjectInput, PreviewMetaDto,
-    ProjectSnapshotDto, RemoveMediaAssetInput, ReorderLayersInput, SaveProjectInput,
-    SetWorkspaceInput, UpdateLayerInput, WorkspaceModeDto,
+    AddLayerEffectInput, AddLayerInput, AddMediaAssetsInput, AddMediaAssetsResultDto,
+    AddShapeLayerInput, AddTextLayerInput, AppError, ApplyAdjustmentInput, ApplyCropInput,
+    BlendModeDto, CanvasSpecDto, ColorAdjustmentDto, CreateProjectInput, CropRectDto,
+    DuplicateLayerInput, ExportImageInput, ExportImageResultDto, ImageExportFormatDto,
+    ImportPsdInput, LayerDto, LayerEffectEntryDto, LayerEffectKindDto, LayerKindDto,
+    LayerTransformDto, MediaAssetDto, MediaAssetKindDto, OpenProjectInput, PhotoHistogramDto,
+    PreviewMetaDto, ProjectSnapshotDto, RemoveLayerEffectInput, RemoveLayerInput,
+    RemoveMediaAssetInput, RenameLayerInput, ReorderLayersInput, SaveProjectInput,
+    SetLayerLockedInput, SetLayerTransformInput, SetWorkspaceInput, ShapeKindDto,
+    ShapeLayerSpecDto, TextAlignDto, TextLayerSpecDto, UpdateLayerInput, WorkspaceModeDto,
 };
 
 pub const MEDIA_PROTOCOL_SCHEME: &str = "shitateya-media";
@@ -121,6 +126,141 @@ pub fn add_layer(
         "gui",
     )?;
     Ok(to_project_snapshot_dto(snapshot))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn add_text_layer(
+    state: State<'_, AppState>,
+    input: AddTextLayerInput,
+) -> Result<ProjectSnapshotDto, AppError> {
+    let snapshot = state.core.add_text_layer(
+        &input.project_id,
+        input.name,
+        from_text_spec_dto(input.spec),
+        "gui",
+    )?;
+    Ok(to_project_snapshot_dto(snapshot))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn add_shape_layer(
+    state: State<'_, AppState>,
+    input: AddShapeLayerInput,
+) -> Result<ProjectSnapshotDto, AppError> {
+    let snapshot = state.core.add_shape_layer(
+        &input.project_id,
+        input.name,
+        from_shape_spec_dto(input.spec),
+        "gui",
+    )?;
+    Ok(to_project_snapshot_dto(snapshot))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn duplicate_layer(
+    state: State<'_, AppState>,
+    input: DuplicateLayerInput,
+) -> Result<ProjectSnapshotDto, AppError> {
+    let snapshot = state
+        .core
+        .duplicate_layer(&input.project_id, &input.layer_id, "gui")?;
+    Ok(to_project_snapshot_dto(snapshot))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn remove_layer(
+    state: State<'_, AppState>,
+    input: RemoveLayerInput,
+) -> Result<ProjectSnapshotDto, AppError> {
+    let snapshot = state
+        .core
+        .remove_layer(&input.project_id, &input.layer_id, "gui")?;
+    Ok(to_project_snapshot_dto(snapshot))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn rename_layer(
+    state: State<'_, AppState>,
+    input: RenameLayerInput,
+) -> Result<ProjectSnapshotDto, AppError> {
+    let snapshot =
+        state
+            .core
+            .rename_layer(&input.project_id, &input.layer_id, input.new_name, "gui")?;
+    Ok(to_project_snapshot_dto(snapshot))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_layer_locked(
+    state: State<'_, AppState>,
+    input: SetLayerLockedInput,
+) -> Result<ProjectSnapshotDto, AppError> {
+    let snapshot =
+        state
+            .core
+            .set_layer_locked(&input.project_id, &input.layer_id, input.locked, "gui")?;
+    Ok(to_project_snapshot_dto(snapshot))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_layer_transform(
+    state: State<'_, AppState>,
+    input: SetLayerTransformInput,
+) -> Result<ProjectSnapshotDto, AppError> {
+    let snapshot = state.core.set_layer_transform(
+        &input.project_id,
+        &input.layer_id,
+        from_layer_transform_dto(input.transform),
+        "gui",
+    )?;
+    Ok(to_project_snapshot_dto(snapshot))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn add_layer_effect(
+    state: State<'_, AppState>,
+    input: AddLayerEffectInput,
+) -> Result<ProjectSnapshotDto, AppError> {
+    let snapshot = state.core.add_layer_effect(
+        &input.project_id,
+        &input.layer_id,
+        from_layer_effect_entry_dto(input.effect),
+        "gui",
+    )?;
+    Ok(to_project_snapshot_dto(snapshot))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn remove_layer_effect(
+    state: State<'_, AppState>,
+    input: RemoveLayerEffectInput,
+) -> Result<ProjectSnapshotDto, AppError> {
+    let snapshot = state.core.remove_layer_effect(
+        &input.project_id,
+        &input.layer_id,
+        &input.effect_id,
+        "gui",
+    )?;
+    Ok(to_project_snapshot_dto(snapshot))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_photo_histogram(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<PhotoHistogramDto, AppError> {
+    let histogram = state.core.get_photo_histogram(&project_id)?;
+    Ok(to_histogram_dto(histogram))
 }
 
 #[tauri::command]
@@ -399,6 +539,199 @@ fn to_crop_dto(crop: CropRect) -> CropRectDto {
     }
 }
 
+fn from_text_align_dto(dto: TextAlignDto) -> TextAlign {
+    match dto {
+        TextAlignDto::Left => TextAlign::Left,
+        TextAlignDto::Center => TextAlign::Center,
+        TextAlignDto::Right => TextAlign::Right,
+    }
+}
+
+fn to_text_align_dto(align: TextAlign) -> TextAlignDto {
+    match align {
+        TextAlign::Left => TextAlignDto::Left,
+        TextAlign::Center => TextAlignDto::Center,
+        TextAlign::Right => TextAlignDto::Right,
+    }
+}
+
+fn from_text_spec_dto(dto: TextLayerSpecDto) -> TextLayerSpec {
+    TextLayerSpec {
+        text: dto.text,
+        font_family: dto.font_family,
+        font_size: dto.font_size,
+        color_hex: dto.color_hex,
+        align: from_text_align_dto(dto.align),
+        line_height: dto.line_height,
+        outline_color_hex: dto.outline_color_hex,
+        outline_width: dto.outline_width,
+    }
+}
+
+fn to_text_spec_dto(spec: TextLayerSpec) -> TextLayerSpecDto {
+    TextLayerSpecDto {
+        text: spec.text,
+        font_family: spec.font_family,
+        font_size: spec.font_size,
+        color_hex: spec.color_hex,
+        align: to_text_align_dto(spec.align),
+        line_height: spec.line_height,
+        outline_color_hex: spec.outline_color_hex,
+        outline_width: spec.outline_width,
+    }
+}
+
+fn from_shape_kind_dto(dto: ShapeKindDto) -> ShapeKind {
+    match dto {
+        ShapeKindDto::Rectangle => ShapeKind::Rectangle,
+        ShapeKindDto::Ellipse => ShapeKind::Ellipse,
+        ShapeKindDto::RoundedRect => ShapeKind::RoundedRect,
+        ShapeKindDto::Line => ShapeKind::Line,
+    }
+}
+
+fn to_shape_kind_dto(kind: ShapeKind) -> ShapeKindDto {
+    match kind {
+        ShapeKind::Rectangle => ShapeKindDto::Rectangle,
+        ShapeKind::Ellipse => ShapeKindDto::Ellipse,
+        ShapeKind::RoundedRect => ShapeKindDto::RoundedRect,
+        ShapeKind::Line => ShapeKindDto::Line,
+    }
+}
+
+fn from_shape_spec_dto(dto: ShapeLayerSpecDto) -> ShapeLayerSpec {
+    ShapeLayerSpec {
+        kind: from_shape_kind_dto(dto.kind),
+        fill_hex: dto.fill_hex,
+        stroke_hex: dto.stroke_hex,
+        stroke_width: dto.stroke_width,
+        corner_radius: dto.corner_radius,
+    }
+}
+
+fn to_shape_spec_dto(spec: ShapeLayerSpec) -> ShapeLayerSpecDto {
+    ShapeLayerSpecDto {
+        kind: to_shape_kind_dto(spec.kind),
+        fill_hex: spec.fill_hex,
+        stroke_hex: spec.stroke_hex,
+        stroke_width: spec.stroke_width,
+        corner_radius: spec.corner_radius,
+    }
+}
+
+fn from_layer_transform_dto(dto: LayerTransformDto) -> LayerTransform {
+    LayerTransform {
+        offset_x: dto.offset_x,
+        offset_y: dto.offset_y,
+        scale_x: dto.scale_x,
+        scale_y: dto.scale_y,
+        rotation_deg: dto.rotation_deg,
+        flip_x: dto.flip_x,
+        flip_y: dto.flip_y,
+    }
+}
+
+fn to_layer_transform_dto(transform: LayerTransform) -> LayerTransformDto {
+    LayerTransformDto {
+        offset_x: transform.offset_x,
+        offset_y: transform.offset_y,
+        scale_x: transform.scale_x,
+        scale_y: transform.scale_y,
+        rotation_deg: transform.rotation_deg,
+        flip_x: transform.flip_x,
+        flip_y: transform.flip_y,
+    }
+}
+
+fn from_layer_effect_kind_dto(dto: LayerEffectKindDto) -> LayerEffectKind {
+    match dto {
+        LayerEffectKindDto::Blur { radius } => LayerEffectKind::Blur { radius },
+        LayerEffectKindDto::DropShadow {
+            offset_x,
+            offset_y,
+            blur_radius,
+            color_hex,
+            opacity,
+        } => LayerEffectKind::DropShadow {
+            offset_x,
+            offset_y,
+            blur_radius,
+            color_hex,
+            opacity,
+        },
+        LayerEffectKindDto::Stroke {
+            width,
+            color_hex,
+            opacity,
+        } => LayerEffectKind::Stroke {
+            width,
+            color_hex,
+            opacity,
+        },
+        LayerEffectKindDto::RoundedMask { corner_radius } => {
+            LayerEffectKind::RoundedMask { corner_radius }
+        }
+    }
+}
+
+fn to_layer_effect_kind_dto(kind: LayerEffectKind) -> LayerEffectKindDto {
+    match kind {
+        LayerEffectKind::Blur { radius } => LayerEffectKindDto::Blur { radius },
+        LayerEffectKind::DropShadow {
+            offset_x,
+            offset_y,
+            blur_radius,
+            color_hex,
+            opacity,
+        } => LayerEffectKindDto::DropShadow {
+            offset_x,
+            offset_y,
+            blur_radius,
+            color_hex,
+            opacity,
+        },
+        LayerEffectKind::Stroke {
+            width,
+            color_hex,
+            opacity,
+        } => LayerEffectKindDto::Stroke {
+            width,
+            color_hex,
+            opacity,
+        },
+        LayerEffectKind::RoundedMask { corner_radius } => {
+            LayerEffectKindDto::RoundedMask { corner_radius }
+        }
+    }
+}
+
+fn from_layer_effect_entry_dto(dto: LayerEffectEntryDto) -> LayerEffectEntry {
+    LayerEffectEntry {
+        id: dto.id,
+        enabled: dto.enabled,
+        effect: from_layer_effect_kind_dto(dto.effect),
+    }
+}
+
+fn to_layer_effect_entry_dto(entry: LayerEffectEntry) -> LayerEffectEntryDto {
+    LayerEffectEntryDto {
+        id: entry.id,
+        enabled: entry.enabled,
+        effect: to_layer_effect_kind_dto(entry.effect),
+    }
+}
+
+fn to_histogram_dto(histogram: RgbHistogram) -> PhotoHistogramDto {
+    PhotoHistogramDto {
+        r: histogram.r.to_vec(),
+        g: histogram.g.to_vec(),
+        b: histogram.b.to_vec(),
+        luma: histogram.luma.to_vec(),
+        mean_luminance: histogram.mean_luminance,
+        pixel_count: histogram.pixel_count as f64,
+    }
+}
+
 fn to_layer_dto(layer: Layer) -> LayerDto {
     LayerDto {
         id: layer.id,
@@ -410,6 +743,16 @@ fn to_layer_dto(layer: Layer) -> LayerDto {
         source_path: layer.source_path,
         adjustment: to_adjustment_dto(layer.adjustment),
         locked: layer.locked,
+        transform: Some(to_layer_transform_dto(layer.transform)),
+        effects: Some(
+            layer
+                .effects
+                .into_iter()
+                .map(to_layer_effect_entry_dto)
+                .collect(),
+        ),
+        text_spec: layer.text_spec.map(to_text_spec_dto),
+        shape_spec: layer.shape_spec.map(to_shape_spec_dto),
     }
 }
 

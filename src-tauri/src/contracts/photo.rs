@@ -86,6 +86,93 @@ pub enum LayerKindDto {
     SolidFill,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum TextAlignDto {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TextLayerSpecDto {
+    pub text: String,
+    pub font_family: String,
+    pub font_size: f64,
+    pub color_hex: String,
+    pub align: TextAlignDto,
+    pub line_height: f64,
+    pub outline_color_hex: Option<String>,
+    pub outline_width: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ShapeKindDto {
+    Rectangle,
+    Ellipse,
+    RoundedRect,
+    Line,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ShapeLayerSpecDto {
+    pub kind: ShapeKindDto,
+    pub fill_hex: Option<String>,
+    pub stroke_hex: Option<String>,
+    pub stroke_width: f64,
+    pub corner_radius: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LayerTransformDto {
+    pub offset_x: f64,
+    pub offset_y: f64,
+    pub scale_x: f64,
+    pub scale_y: f64,
+    pub rotation_deg: f64,
+    pub flip_x: bool,
+    pub flip_y: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum LayerEffectKindDto {
+    Blur {
+        radius: f64,
+    },
+    DropShadow {
+        offset_x: f64,
+        offset_y: f64,
+        blur_radius: f64,
+        color_hex: String,
+        opacity: f64,
+    },
+    Stroke {
+        width: f64,
+        color_hex: String,
+        opacity: f64,
+    },
+    RoundedMask {
+        corner_radius: f64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LayerEffectEntryDto {
+    pub id: String,
+    pub enabled: bool,
+    pub effect: LayerEffectKindDto,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LayerDto {
@@ -98,6 +185,18 @@ pub struct LayerDto {
     pub source_path: Option<String>,
     pub adjustment: ColorAdjustmentDto,
     pub locked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub transform: Option<LayerTransformDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub effects: Option<Vec<LayerEffectEntryDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub text_spec: Option<TextLayerSpecDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub shape_spec: Option<ShapeLayerSpecDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -175,6 +274,87 @@ pub struct AddLayerInput {
     pub name: String,
     pub kind: LayerKindDto,
     pub source_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AddTextLayerInput {
+    pub project_id: String,
+    pub name: String,
+    pub spec: TextLayerSpecDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AddShapeLayerInput {
+    pub project_id: String,
+    pub name: String,
+    pub spec: ShapeLayerSpecDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateLayerInput {
+    pub project_id: String,
+    pub layer_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveLayerInput {
+    pub project_id: String,
+    pub layer_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameLayerInput {
+    pub project_id: String,
+    pub layer_id: String,
+    pub new_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetLayerLockedInput {
+    pub project_id: String,
+    pub layer_id: String,
+    pub locked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetLayerTransformInput {
+    pub project_id: String,
+    pub layer_id: String,
+    pub transform: LayerTransformDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AddLayerEffectInput {
+    pub project_id: String,
+    pub layer_id: String,
+    pub effect: LayerEffectEntryDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveLayerEffectInput {
+    pub project_id: String,
+    pub layer_id: String,
+    pub effect_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PhotoHistogramDto {
+    pub r: Vec<u32>,
+    pub g: Vec<u32>,
+    pub b: Vec<u32>,
+    pub luma: Vec<u32>,
+    pub mean_luminance: f64,
+    pub pixel_count: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

@@ -1,5 +1,5 @@
 import { Download, Film, Image as ImageIcon, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { PROJECT_ASPECT_PRESETS, type ProjectAspectPresetId } from "../../app/studioTypes";
 import { audioMixPresetLabel } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
@@ -23,6 +23,22 @@ export function ExportModal({ studio }: ExportModalProps) {
   const [fileName, setFileName] = useState<string>(studio.project?.name ?? "shitateya_export");
   const [busy, setBusy] = useState(false);
 
+  useEffect(() => {
+    if (!studio.exportModalOpen) return;
+    setTarget(studio.workspace === "timeline" ? "video" : "photo");
+    setVideoPresetId(studio.monitorAspectId);
+    setVideoFps(studio.timeline?.fps ?? 30);
+    setMixPreset(studio.timeline?.activeMixPreset ?? "full_mix");
+    setFileName(studio.project?.name ?? "shitateya_export");
+  }, [
+    studio.exportModalOpen,
+    studio.monitorAspectId,
+    studio.project?.name,
+    studio.timeline?.activeMixPreset,
+    studio.timeline?.fps,
+    studio.workspace,
+  ]);
+
   if (!studio.exportModalOpen || !studio.project) {
     return null;
   }
@@ -30,16 +46,17 @@ export function ExportModal({ studio }: ExportModalProps) {
   const handleRunExport = async () => {
     setBusy(true);
     try {
+      const safeName = fileName.trim() || studio.project?.name || "shitateya_export";
       if (target === "photo") {
-        await studio.exportPhotoImage(imageFormat, fileName);
+        await studio.exportPhotoImage(imageFormat, safeName);
       } else {
         await studio.exportTimelineVideo({
           outputName:
             mixPreset === "music_only"
-              ? `${fileName}_music_only`
+              ? `${safeName}_music_only`
               : mixPreset === "voice_only"
-                ? `${fileName}_voice_only`
-                : fileName,
+                ? `${safeName}_voice_only`
+                : safeName,
           presetId: videoPresetId,
           fps: videoFps,
           mixPreset,

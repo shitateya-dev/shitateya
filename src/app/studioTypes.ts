@@ -1,9 +1,13 @@
 import type {
+  AddClipEffectInput_Deserialize,
   AddClipInput_Deserialize,
   AddLayerInput_Deserialize,
+  AddMediaAssetsInput,
+  AddMediaAssetsResultDto_Serialize,
   AddTrackInput,
   AgentBridgeStatusDto_Serialize,
   AgentSyncEventDto,
+  AppendMediaClipsInput_Deserialize,
   AppInfoDto,
   ApplyAdjustmentInput,
   ApplyCropInput_Deserialize,
@@ -13,25 +17,47 @@ import type {
   ClipTransformDto,
   ColorAdjustmentDto,
   CreateProjectInput,
+  EasingKindDto,
+  EffectKindDto,
   ExportImageInput,
   ExportImageResultDto,
+  ExportSubtitlesSrtInput_Deserialize,
   ExportVideoInput,
   ExportVideoResultDto,
   ImportPsdInput,
+  ImportSubtitlesSrtInput,
+  KeyframePropertyDto,
+  MediaAssetKindDto,
+  MoveTimelineClipInput,
   OpenProjectInput,
   ProjectSnapshotDto_Serialize,
+  RemoveClipEffectInput,
+  RemoveClipKeyframeInput,
+  RemoveMediaAssetInput,
+  RemoveSubtitleCueInput,
+  RemoveTimelineClipInput,
+  RenderTimelineFrameInput_Deserialize,
   ReorderLayersInput,
   SaveProjectInput,
   SetAudioMixPresetInput,
+  SetTrackStateInput_Deserialize,
   SetTransitionInput_Deserialize,
   SetWorkspaceInput,
+  SplitTimelineClipInput_Deserialize,
+  SplitTimelineClipResultDto_Serialize,
+  SubtitleAnimationDto,
+  SubtitlePositionDto,
   SubtitleStyleDto,
+  TimelineFrameMetaDto,
   TimelineSnapshotDto_Serialize,
+  TimelineTrackDto_Serialize,
   TrackKindDto,
   TransitionKindDto,
+  TrimTimelineClipInput_Deserialize,
   UpdateClipAdjustmentInput,
   UpdateClipTransformInput,
   UpdateLayerInput_Deserialize,
+  UpsertClipKeyframeInput,
   UpsertDuckingRuleInput,
   UpsertSubtitleCueInput,
   WorkspaceModeDto,
@@ -89,14 +115,218 @@ export interface MediaPoolItem {
   id: string;
   name: string;
   kind: MediaAssetKind;
+  assetKind?: MediaAssetKindDto;
   sourcePath: string;
   durationMs: number;
   resolution?: string;
+  width?: number | null;
+  height?: number | null;
+  fps?: number | null;
   suggestedTrackKind: TrackKindDto;
   transitionKind?: TransitionKindDto;
   accentHex: string;
+  thumbnailUri?: string;
   previewDataUrl?: string;
+  waveformPeaks?: number[];
 }
+
+export const BUILTIN_TRANSITION_PRESETS: readonly MediaPoolItem[] = [
+  {
+    id: "preset_tr_dissolve",
+    name: "クロスディゾルブ (0.6s)",
+    kind: "transition",
+    sourcePath: "transition://cross_dissolve",
+    durationMs: 600,
+    suggestedTrackKind: "video",
+    transitionKind: "cross_dissolve",
+    accentHex: "#4b8df8",
+  },
+  {
+    id: "preset_tr_fade",
+    name: "フェードイン (0.5s)",
+    kind: "transition",
+    sourcePath: "transition://fade",
+    durationMs: 500,
+    suggestedTrackKind: "video",
+    transitionKind: "fade",
+    accentHex: "#4b8df8",
+  },
+  {
+    id: "preset_tr_black",
+    name: "黒フェード (0.7s)",
+    kind: "transition",
+    sourcePath: "transition://dip_to_black",
+    durationMs: 700,
+    suggestedTrackKind: "video",
+    transitionKind: "dip_to_black",
+    accentHex: "#4b8df8",
+  },
+  {
+    id: "preset_tr_slide",
+    name: "スライド (0.5s)",
+    kind: "transition",
+    sourcePath: "transition://slide",
+    durationMs: 500,
+    suggestedTrackKind: "video",
+    transitionKind: "slide",
+    accentHex: "#4b8df8",
+  },
+];
+
+export interface KeyframePropertyMeta {
+  id: KeyframePropertyDto;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  defaultValue: number;
+  unit: string;
+}
+
+export const KEYFRAME_PROPERTIES: readonly KeyframePropertyMeta[] = [
+  { id: "zoom", label: "ズーム", min: 0.1, max: 5, step: 0.05, defaultValue: 1, unit: "x" },
+  { id: "pan_x", label: "位置 X (パン)", min: -2, max: 2, step: 0.02, defaultValue: 0, unit: "" },
+  { id: "pan_y", label: "位置 Y (パン)", min: -2, max: 2, step: 0.02, defaultValue: 0, unit: "" },
+  { id: "rotation", label: "回転", min: -360, max: 360, step: 1, defaultValue: 0, unit: "°" },
+  { id: "opacity", label: "不透明度", min: 0, max: 1, step: 0.02, defaultValue: 1, unit: "" },
+  { id: "crop_x", label: "クロップ X", min: 0, max: 0.9, step: 0.02, defaultValue: 0, unit: "" },
+  { id: "crop_y", label: "クロップ Y", min: 0, max: 0.9, step: 0.02, defaultValue: 0, unit: "" },
+  {
+    id: "crop_width",
+    label: "クロップ幅",
+    min: 0.1,
+    max: 1,
+    step: 0.02,
+    defaultValue: 1,
+    unit: "",
+  },
+  {
+    id: "crop_height",
+    label: "クロップ高",
+    min: 0.1,
+    max: 1,
+    step: 0.02,
+    defaultValue: 1,
+    unit: "",
+  },
+];
+
+export const EASING_OPTIONS: readonly { id: EasingKindDto; label: string }[] = [
+  { id: "linear", label: "リニア" },
+  { id: "ease_in", label: "イーズイン" },
+  { id: "ease_out", label: "イーズアウト" },
+  { id: "ease_in_out", label: "イーズインアウト" },
+];
+
+export interface EffectCatalogEntry {
+  kind: EffectKindDto;
+  label: string;
+  intensityLabel: string;
+  min: number;
+  max: number;
+  step: number;
+  defaultIntensity: number;
+  unit: string;
+  hasColor: boolean;
+  defaultColorHex?: string;
+}
+
+export const EFFECT_CATALOG: readonly EffectCatalogEntry[] = [
+  {
+    kind: "gaussian_blur",
+    label: "ぼかし (Gaussian Blur)",
+    intensityLabel: "半径",
+    min: 0,
+    max: 50,
+    step: 0.5,
+    defaultIntensity: 6,
+    unit: "px",
+    hasColor: false,
+  },
+  {
+    kind: "glow",
+    label: "光漏れ / グロー",
+    intensityLabel: "強さ",
+    min: 0,
+    max: 1,
+    step: 0.05,
+    defaultIntensity: 0.45,
+    unit: "",
+    hasColor: true,
+    defaultColorHex: "#ffdfb0",
+  },
+  {
+    kind: "drop_shadow",
+    label: "ドロップシャドウ (影)",
+    intensityLabel: "濃さ",
+    min: 0,
+    max: 1,
+    step: 0.05,
+    defaultIntensity: 0.55,
+    unit: "",
+    hasColor: true,
+    defaultColorHex: "#000000",
+  },
+  {
+    kind: "border",
+    label: "枠線 (ボーダー)",
+    intensityLabel: "太さ",
+    min: 0,
+    max: 64,
+    step: 1,
+    defaultIntensity: 6,
+    unit: "px",
+    hasColor: true,
+    defaultColorHex: "#ffffff",
+  },
+  {
+    kind: "vignette",
+    label: "ビネット",
+    intensityLabel: "周辺減光",
+    min: 0,
+    max: 1,
+    step: 0.05,
+    defaultIntensity: 0.35,
+    unit: "",
+    hasColor: false,
+  },
+  {
+    kind: "speed",
+    label: "再生スピード",
+    intensityLabel: "倍率",
+    min: 0.25,
+    max: 4,
+    step: 0.05,
+    defaultIntensity: 1.5,
+    unit: "x",
+    hasColor: false,
+  },
+  {
+    kind: "chroma_key",
+    label: "クロマキー抜き",
+    intensityLabel: "許容幅",
+    min: 0.05,
+    max: 1,
+    step: 0.02,
+    defaultIntensity: 0.25,
+    unit: "",
+    hasColor: true,
+    defaultColorHex: "#00b140",
+  },
+];
+
+export const SUBTITLE_POSITION_OPTIONS: readonly { id: SubtitlePositionDto; label: string }[] = [
+  { id: "top", label: "上部" },
+  { id: "center", label: "中央" },
+  { id: "bottom", label: "下部" },
+];
+
+export const SUBTITLE_ANIMATION_OPTIONS: readonly { id: SubtitleAnimationDto; label: string }[] = [
+  { id: "none", label: "なし" },
+  { id: "fade", label: "フェード" },
+  { id: "slide_up", label: "スライドアップ" },
+  { id: "pop", label: "ポップ" },
+];
 
 export interface HistogramBuckets {
   r: Uint32Array;
@@ -112,6 +342,7 @@ export interface HistogramBuckets {
 export interface StudioClient {
   readonly mode: "tauri" | "browser";
   getAppInfo(): Promise<AppInfoDto>;
+  getLaunchProjectPath(): Promise<string | null>;
   getAgentBridgeStatus(): Promise<AgentBridgeStatusDto_Serialize>;
   listRecentSyncEvents(): Promise<AgentSyncEventDto[]>;
   createProject(input: CreateProjectInput): Promise<ProjectSnapshotDto_Serialize>;
@@ -119,6 +350,8 @@ export interface StudioClient {
   openProject(input: OpenProjectInput): Promise<ProjectSnapshotDto_Serialize>;
   saveProject(input: SaveProjectInput): Promise<ProjectSnapshotDto_Serialize>;
   setWorkspace(input: SetWorkspaceInput): Promise<ProjectSnapshotDto_Serialize>;
+  addMediaAssets(input: AddMediaAssetsInput): Promise<AddMediaAssetsResultDto_Serialize>;
+  removeMediaAsset(input: RemoveMediaAssetInput): Promise<ProjectSnapshotDto_Serialize>;
   addLayer(input: AddLayerInput_Deserialize): Promise<ProjectSnapshotDto_Serialize>;
   importPsd(input: ImportPsdInput): Promise<ProjectSnapshotDto_Serialize>;
   updateLayer(input: UpdateLayerInput_Deserialize): Promise<ProjectSnapshotDto_Serialize>;
@@ -130,13 +363,33 @@ export interface StudioClient {
   exportImage(input: ExportImageInput): Promise<ExportImageResultDto>;
   getTimeline(projectId: string): Promise<TimelineSnapshotDto_Serialize>;
   addTimelineTrack(input: AddTrackInput): Promise<TimelineSnapshotDto_Serialize>;
+  setTrackState(input: SetTrackStateInput_Deserialize): Promise<TimelineSnapshotDto_Serialize>;
   addTimelineClip(input: AddClipInput_Deserialize): Promise<TimelineSnapshotDto_Serialize>;
+  appendMediaClips(
+    input: AppendMediaClipsInput_Deserialize,
+  ): Promise<TimelineSnapshotDto_Serialize>;
+  moveTimelineClip(input: MoveTimelineClipInput): Promise<TimelineSnapshotDto_Serialize>;
+  trimTimelineClip(
+    input: TrimTimelineClipInput_Deserialize,
+  ): Promise<TimelineSnapshotDto_Serialize>;
+  splitTimelineClip(
+    input: SplitTimelineClipInput_Deserialize,
+  ): Promise<SplitTimelineClipResultDto_Serialize>;
+  removeTimelineClip(input: RemoveTimelineClipInput): Promise<TimelineSnapshotDto_Serialize>;
   updateClipTransform(input: UpdateClipTransformInput): Promise<TimelineSnapshotDto_Serialize>;
   updateClipAdjustment(input: UpdateClipAdjustmentInput): Promise<TimelineSnapshotDto_Serialize>;
   setClipTransition(input: SetTransitionInput_Deserialize): Promise<TimelineSnapshotDto_Serialize>;
+  upsertClipKeyframe(input: UpsertClipKeyframeInput): Promise<TimelineSnapshotDto_Serialize>;
+  removeClipKeyframe(input: RemoveClipKeyframeInput): Promise<TimelineSnapshotDto_Serialize>;
+  addClipEffect(input: AddClipEffectInput_Deserialize): Promise<TimelineSnapshotDto_Serialize>;
+  removeClipEffect(input: RemoveClipEffectInput): Promise<TimelineSnapshotDto_Serialize>;
   upsertDuckingRule(input: UpsertDuckingRuleInput): Promise<TimelineSnapshotDto_Serialize>;
   setAudioMixPreset(input: SetAudioMixPresetInput): Promise<TimelineSnapshotDto_Serialize>;
   upsertSubtitleCue(input: UpsertSubtitleCueInput): Promise<TimelineSnapshotDto_Serialize>;
+  removeSubtitleCue(input: RemoveSubtitleCueInput): Promise<TimelineSnapshotDto_Serialize>;
+  importSubtitlesSrt(input: ImportSubtitlesSrtInput): Promise<TimelineSnapshotDto_Serialize>;
+  exportSubtitlesSrt(input: ExportSubtitlesSrtInput_Deserialize): Promise<string>;
+  renderTimelineFrame(input: RenderTimelineFrameInput_Deserialize): Promise<TimelineFrameMetaDto>;
   exportVideo(input: ExportVideoInput): Promise<ExportVideoResultDto>;
   subscribeProjectUpdated(handler: (event: AgentSyncEventDto) => void): Promise<() => void>;
   pickFilePath(options: {
@@ -145,6 +398,10 @@ export interface StudioClient {
     defaultName?: string;
     save?: boolean;
   }): Promise<string | null>;
+  pickMultipleFilePaths(options: {
+    title: string;
+    filters?: { name: string; extensions: string[] }[];
+  }): Promise<string[]>;
 }
 
 export const ZERO_COLOR_ADJUSTMENT: ColorAdjustmentDto = {
@@ -202,3 +459,31 @@ export type ActiveWorkspaceState = {
   activeMixPreset: AudioMixPresetDto;
   canvas: CanvasSpecDto;
 };
+
+export function ensureShtExtension(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return "Untitled.sht";
+  if (trimmed.toLowerCase().endsWith(".sht")) return trimmed;
+  return `${trimmed.replace(/\.shitateya(\.json)?$/i, "").replace(/\.json$/i, "")}.sht`;
+}
+
+export function inferAspectPresetFromCanvas(width: number, height: number): ProjectAspectPresetId {
+  if (height > width) return "vertical_9_16";
+  if (Math.abs(width - height) <= 16) return "square_1_1";
+  return "landscape_16_9";
+}
+
+export function formatTrackDisplayName(track: TimelineTrackDto_Serialize, compact = false): string {
+  if (track.kind === "subtitle") {
+    const match = /(\d+)$/.exec(track.id);
+    const num = match ? match[1] : "1";
+    return compact ? `S${num}` : `S${num} 字幕`;
+  }
+  if (track.id === "v1") return compact ? "V1" : "V1 メイン映像";
+  if (track.id === "v2") return compact ? "V2" : "V2 オーバーレイ";
+  if (track.id === "a_bgm" || track.id === "a1") return compact ? "A1" : "A1 BGM";
+  if (track.id === "a_ambient" || track.id === "a2") return compact ? "A2" : "A2 現場音・声";
+  if (track.id === "a_sfx" || track.id === "a3") return compact ? "A3" : "A3 効果音";
+  if (compact) return track.id.toUpperCase().slice(0, 6);
+  return track.name.replace(/歌詞/g, "字幕");
+}

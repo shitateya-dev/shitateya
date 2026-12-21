@@ -5,6 +5,7 @@ import {
   EyeOff,
   FileImage,
   FolderInput,
+  GripVertical,
   Image as ImageIcon,
   Lock,
   Plus,
@@ -13,13 +14,15 @@ import {
   Type,
   Unlock,
 } from "lucide-react";
-import { type ChangeEvent, useRef } from "react";
+import { type ChangeEvent, type DragEvent, useEffect, useRef, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { BlendModeDto, LayerDto_Serialize } from "../../generated/bindings";
+import { computeReorderedLayerIds, type LayerDropEdge } from "./layerOrder";
 
 export interface LayersPanelProps {
   studio: StudioStateController;
+  onReorderLayers?: (orderedLayerIds: string[]) => void | Promise<void>;
 }
 
 const BLEND_MODES: { value: BlendModeDto; label: string }[] = [
@@ -44,15 +47,56 @@ function LayerKindIcon({ kind }: { kind: LayerDto_Serialize["kind"] }) {
   }
 }
 
-export function LayersPanel({ studio }: LayersPanelProps) {
+export function LayersPanel({ studio, onReorderLayers }: LayersPanelProps) {
   const psdInputRef = useRef<HTMLInputElement>(null);
-  const project = studio.project;
+  const renameInputRef = useRef<HTMLInputElement>(null);
 
+  const [draggingLayerId, setDraggingLayerId] = useState<string | null>(null);
+  const [dropIndicator, setDropIndicator] = useState<{
+    targetId: string;
+    edge: LayerDropEdge;
+  } | null>(null);
+  const [editingLayerId, setEditingLayerId] = useState<string | null>(null);
+  const [draftName, setDraftName] = useState("");
+  const [pendingStepMove, setPendingStepMove] = useState<{
+    layerId: string;
+    targetIndex: number;
+  } | null>(null);
+  const lastStepRevisionRef = useRef<number | null>(null);
+
+  const project = studio.project;
   const layers = project?.layers ?? [];
   // Display top-most layer first (Photoshop convention: last in array = top)
   const displayLayers = layers.slice().reverse();
   const selectedLayer =
     layers.find((item) => item.id === studio.selectedLayerId) ?? layers[layers.length - 1] ?? null;
+
+  useEffect(() => {
+    if (editingLayerId && renameInputRef.current) {
+      renameInputRef.current.focus();
+      renameInputRef.current.select();
+    }
+  }, [editingLayerId]);
+
+  // Step-by-step fallback when host does not supply an atomic onReorderLayers callback
+  useEffect(() => {
+    if (!pendingStepMove || !project) {
+      lastStepRevisionRef.current = null;
+      return;
+    }
+    const currentIndex = project.layers.findIndex((item) => item.id === pendingStepMove.layerId);
+    if (currentIndex < 0 || currentIndex === pendingStepMove.targetIndex) {
+      setPendingStepMove(null);
+      lastStepRevisionRef.current = null;
+      return;
+    }
+    if (lastStepRevisionRef.current === project.revision) {
+      return;
+    }
+    lastStepRevisionRef.current = project.revision;
+    const direction = currentIndex < pendingStepMove.targetIndex ? "up" : "down";
+    void studio.moveLayerOrder(pendingStepMove.layerId, direction);
+  }, [pendingStepMove, project, studio.moveLayerOrder]);
 
   const handlePsdImportClick = () => {
     if (studio.clientMode === "tauri") {
@@ -69,6 +113,90 @@ export function LayersPanel({ studio }: LayersPanelProps) {
     }
     e.target.value = "";
   };
+
+  const beginInlineRename = (layer: LayerDto_Serialize) => {
+    if (layer.locked) return;
+    setEditingLayerId(layer.id);
+    setDraftName(layer.name);
+  };
+
+  const commitInlineRename = (layer: LayerDto_Serialize) => {
+    const trimmed = draftName.trim();
+    setEditingLayerId(null);
+    if (trimmed.length > 0 && trimmed !== layer.name) {
+      void studio.updateLayer(layer.id, { name: trimmed });
+    }
+  };
+
+  const handleDragStart = (e: DragEvent<HTMLLIElement>, layer: LayerDto_Serialize) => {
+    if (editingLayerId === layer.id || layer.locked) {
+      e.preventDefault();
+      return;
+    }
+    setDraggingLayerId(layer.id);
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", layer.id);
+  };
+
+  const handleDragOverRow = (e: DragEvent<HTMLLIElement>, targetId: string) => {
+    if (!draggingLayerId || draggingLayerId === targetId) {
+      setDropIndicator(null);
+      return;
+    }
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    const rect = e.currentTarget.getBoundingClientRect();
+    const edge: LayerDropEdge = e.clientY < rect.top + rect.height / 2 ? "above" : "below";
+    if (dropIndicator?.targetId !== targetId || dropIndicator.edge !== edge) {
+      setDropIndicator({ targetId, edge });
+    }
+  };
+
+  const handleDropOnRow = (e: DragEvent<HTMLLIElement>, targetId: string) => {
+    e.preventDefault();
+    const draggedId = draggingLayerId || e.dataTransfer.getData("text/plain");
+    const rect = e.currentTarget.getBoundingClientRect();
+    const edge: LayerDropEdge =
+      dropIndicator?.targetId === targetId
+        ? dropIndicator.edge
+        : e.clientY < rect.top + rect.height / 2
+          ? "above"
+          : "below";
+
+    setDraggingLayerId(null);
+    setDropIndicator(null);
+
+    if (!draggedId || !project) return;
+    const currentIds = project.layers.map((item) => item.id);
+    const nextIds = computeReorderedLayerIds(currentIds, draggedId, targetId, edge);
+    if (!nextIds) return;
+
+    if (onReorderLayers) {
+      void onReorderLayers(nextIds);
+      return;
+    }
+
+    const studioWithReorder = studio as StudioStateController & {
+      reorderLayers?: (orderedLayerIds: string[]) => Promise<void>;
+    };
+    if (typeof studioWithReorder.reorderLayers === "function") {
+      void studioWithReorder.reorderLayers(nextIds);
+      return;
+    }
+
+    const targetIndex = nextIds.indexOf(draggedId);
+    if (targetIndex >= 0) {
+      lastStepRevisionRef.current = null;
+      setPendingStepMove({ layerId: draggedId, targetIndex });
+    }
+  };
+
+  const handleDragEnd = () => {
+    setDraggingLayerId(null);
+    setDropIndicator(null);
+  };
+
+  const controlsDisabled = !selectedLayer || selectedLayer.locked;
 
   return (
     <section
@@ -91,7 +219,7 @@ export function LayersPanel({ studio }: LayersPanelProps) {
         <div className="flex items-center gap-1">
           <button
             type="button"
-            disabled={!selectedLayer}
+            disabled={controlsDisabled}
             onClick={() => selectedLayer && void studio.moveLayerOrder(selectedLayer.id, "up")}
             title="選択レイヤーを前面へ移動"
             aria-label="レイヤーを上へ"
@@ -101,7 +229,7 @@ export function LayersPanel({ studio }: LayersPanelProps) {
           </button>
           <button
             type="button"
-            disabled={!selectedLayer}
+            disabled={controlsDisabled}
             onClick={() => selectedLayer && void studio.moveLayerOrder(selectedLayer.id, "down")}
             title="選択レイヤーを背面へ移動"
             aria-label="レイヤーを下へ"
@@ -118,15 +246,15 @@ export function LayersPanel({ studio }: LayersPanelProps) {
           <span className="shrink-0 text-[11px] text-[var(--text-secondary)]">描画</span>
           <select
             aria-label="ブレンドモード"
-            disabled={!selectedLayer}
+            disabled={controlsDisabled}
             value={selectedLayer?.blendMode ?? "normal"}
             onChange={(e) => {
-              if (!selectedLayer) return;
+              if (!selectedLayer || selectedLayer.locked) return;
               void studio.updateLayer(selectedLayer.id, {
                 blendMode: e.target.value as BlendModeDto,
               });
             }}
-            className="h-[24px] min-w-0 flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+            className="h-[24px] min-w-0 flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-50"
           >
             {BLEND_MODES.map((mode) => (
               <option key={mode.value} value={mode.value}>
@@ -145,80 +273,173 @@ export function LayersPanel({ studio }: LayersPanelProps) {
           defaultValue={100}
           precision={0}
           unit="%"
-          disabled={!selectedLayer}
+          disabled={controlsDisabled}
           onChange={(pct) => {
-            if (!selectedLayer) return;
+            if (!selectedLayer || selectedLayer.locked) return;
             void studio.updateLayer(selectedLayer.id, { opacity: pct / 100 });
           }}
         />
       </div>
 
-      {/* Layer Rows */}
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {displayLayers.map((layer) => {
-          const isSelected = selectedLayer?.id === layer.id;
-          return (
-            <div
-              key={layer.id}
-              className={`flex h-[36px] items-center gap-2 border-b border-[var(--border-subtle)] px-2 text-[11px] ${
-                isSelected
-                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-              }`}
-            >
-              <button
-                type="button"
-                aria-label={`${layer.name} の表示切替`}
-                onClick={() => void studio.updateLayer(layer.id, { visible: !layer.visible })}
-                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] hover:bg-[var(--bg-active)] ${
-                  layer.visible ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"
+      {/* Layer Rows (HTML5 Drag & Drop Reorderable) */}
+      <ul
+        aria-label="レイヤー一覧"
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setDropIndicator(null);
+          }
+        }}
+        className="m-0 min-h-0 flex-1 list-none overflow-y-auto p-0"
+      >
+        {displayLayers.length === 0 ? (
+          <li className="px-3 py-6 text-center text-[11px] text-[var(--text-muted)]">
+            レイヤーがありません
+          </li>
+        ) : (
+          displayLayers.map((layer) => {
+            const isSelected = selectedLayer?.id === layer.id;
+            const isDragging = draggingLayerId === layer.id;
+            const isEditing = editingLayerId === layer.id;
+            const showTopLine =
+              dropIndicator?.targetId === layer.id &&
+              dropIndicator.edge === "above" &&
+              draggingLayerId !== layer.id;
+            const showBottomLine =
+              dropIndicator?.targetId === layer.id &&
+              dropIndicator.edge === "below" &&
+              draggingLayerId !== layer.id;
+
+            return (
+              <li
+                key={layer.id}
+                draggable={!isEditing && !layer.locked}
+                onDragStart={(e) => handleDragStart(e, layer)}
+                onDragOver={(e) => handleDragOverRow(e, layer.id)}
+                onDrop={(e) => handleDropOnRow(e, layer.id)}
+                onDragEnd={handleDragEnd}
+                className={`relative flex h-[36px] items-center gap-1.5 border-b border-[var(--border-subtle)] px-1.5 text-[11px] transition-opacity ${
+                  isDragging ? "opacity-45" : ""
+                } ${
+                  isSelected
+                    ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                 }`}
               >
-                {layer.visible ? (
-                  <Eye className="h-3.5 w-3.5" strokeWidth={1.6} />
-                ) : (
-                  <EyeOff className="h-3.5 w-3.5" strokeWidth={1.6} />
+                {/* 2px Blue Drop Line Indicators */}
+                {showTopLine && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-0 right-0 top-0 z-10 h-[2px] bg-[var(--accent-focus)]"
+                  />
                 )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => studio.setSelectedLayerId(layer.id)}
-                className="flex min-w-0 flex-1 items-center gap-2 text-left"
-              >
-                {/* 24x24 Checkerboard Thumbnail */}
-                <div className="checkerboard-bg flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)]">
-                  <LayerKindIcon kind={layer.kind} />
-                </div>
-
-                <div className="min-w-0 flex-1">
-                  <div className="truncate font-medium text-[var(--text-primary)]">
-                    {layer.name}
-                  </div>
-                  <div className="flex items-center gap-1.5 text-[10px] text-[var(--text-muted)] tabular-nums">
-                    <span>{layer.blendMode}</span>
-                    <span>·</span>
-                    <span>{Math.round((layer.opacity ?? 1) * 100)}%</span>
-                  </div>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                aria-label={`${layer.name} のロック切替`}
-                onClick={() => void studio.updateLayer(layer.id, { locked: !layer.locked })}
-                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)]"
-              >
-                {layer.locked ? (
-                  <Lock className="h-3 w-3 text-[var(--status-warn)]" />
-                ) : (
-                  <Unlock className="h-3 w-3 opacity-40" />
+                {showBottomLine && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute bottom-0 left-0 right-0 z-10 h-[2px] bg-[var(--accent-focus)]"
+                  />
                 )}
-              </button>
-            </div>
-          );
-        })}
-      </div>
+
+                <span
+                  aria-hidden="true"
+                  title={layer.locked ? "ロック中のため移動不可" : "ドラッグして順序を並び替え"}
+                  className={`flex h-4 w-3 shrink-0 items-center justify-center text-[var(--text-muted)] ${
+                    layer.locked ? "opacity-20" : "cursor-grab opacity-55 hover:opacity-100"
+                  }`}
+                >
+                  <GripVertical className="h-3 w-3" />
+                </span>
+
+                <button
+                  type="button"
+                  aria-label={`${layer.name} の表示切替`}
+                  aria-pressed={layer.visible}
+                  onClick={() => void studio.updateLayer(layer.id, { visible: !layer.visible })}
+                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] hover:bg-[var(--bg-active)] ${
+                    layer.visible ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"
+                  }`}
+                >
+                  {layer.visible ? (
+                    <Eye className="h-3.5 w-3.5" strokeWidth={1.6} />
+                  ) : (
+                    <EyeOff className="h-3.5 w-3.5" strokeWidth={1.6} />
+                  )}
+                </button>
+
+                {isEditing ? (
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                    <div className="checkerboard-bg flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)]">
+                      <LayerKindIcon kind={layer.kind} />
+                    </div>
+                    <input
+                      ref={renameInputRef}
+                      type="text"
+                      aria-label="レイヤー名を編集"
+                      value={draftName}
+                      onChange={(e) => setDraftName(e.target.value)}
+                      onBlur={() => commitInlineRename(layer)}
+                      onClick={(e) => e.stopPropagation()}
+                      onKeyDown={(e) => {
+                        e.stopPropagation();
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          commitInlineRename(layer);
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          setEditingLayerId(null);
+                        }
+                      }}
+                      className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--bg-canvas)] px-1.5 text-[11px] font-medium text-[var(--text-primary)] outline-none"
+                    />
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => studio.setSelectedLayerId(layer.id)}
+                    onDoubleClick={() => beginInlineRename(layer)}
+                    title={
+                      layer.locked
+                        ? `${layer.name} (ロック中)`
+                        : `${layer.name}（ダブルクリックで名前変更 / ドラッグで並び替え）`
+                    }
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                  >
+                    {/* 24x24 Checkerboard Thumbnail */}
+                    <div className="checkerboard-bg flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)]">
+                      <LayerKindIcon kind={layer.kind} />
+                    </div>
+
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-medium text-[var(--text-primary)]">
+                        {layer.name}
+                      </div>
+                      <div className="flex items-center gap-1.5 text-[10px] text-[var(--text-muted)] tabular-nums">
+                        <span>{layer.blendMode}</span>
+                        <span>·</span>
+                        <span>{Math.round((layer.opacity ?? 1) * 100)}%</span>
+                      </div>
+                    </div>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  aria-label={`${layer.name} のロック切替`}
+                  aria-pressed={layer.locked}
+                  title={layer.locked ? "ロックを解除" : "レイヤーをロック"}
+                  onClick={() => void studio.updateLayer(layer.id, { locked: !layer.locked })}
+                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)]"
+                >
+                  {layer.locked ? (
+                    <Lock className="h-3 w-3 text-[var(--status-warn)]" />
+                  ) : (
+                    <Unlock className="h-3 w-3 opacity-45" />
+                  )}
+                </button>
+              </li>
+            );
+          })
+        )}
+      </ul>
 
       {/* Footer Actions */}
       <div className="flex h-[30px] shrink-0 items-center justify-between gap-1 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2">

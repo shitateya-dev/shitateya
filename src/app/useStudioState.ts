@@ -6,14 +6,18 @@ import type {
   AudioMixPresetDto,
   BlendModeDto,
   ClipColorAdjustmentDto,
+  ClipPlacementModeDto,
   ClipTransformDto,
   ColorAdjustmentDto,
   CropRectDto,
   DuckingRuleDto,
+  EffectSpecDto_Deserialize,
   ExportImageResultDto,
   ExportVideoResultDto,
   ImageExportFormatDto,
+  KeyframeSpecDto,
   LayerKindDto,
+  MediaAssetDto_Serialize,
   ProjectSnapshotDto_Serialize,
   SubtitleCueDto,
   TimelineSnapshotDto_Serialize,
@@ -24,7 +28,9 @@ import type {
 import { createDefaultStudioClient } from "./studioClient";
 import {
   DEFAULT_CLIP_TRANSFORM,
+  ensureShtExtension,
   type HistogramBuckets,
+  inferAspectPresetFromCanvas,
   type LayoutDensity,
   type MediaPoolItem,
   type PhotoToolId,
@@ -37,7 +43,7 @@ import {
   ZERO_CLIP_ADJUSTMENT,
   ZERO_COLOR_ADJUSTMENT,
 } from "./studioTypes";
-import { isTrackExcludedByMixPreset, stepTimecodeByFrames } from "./timecode";
+import { stepTimecodeByFrames } from "./timecode";
 
 const DEFAULT_APP_INFO: AppInfoDto = {
   name: "Shitateya",
@@ -45,129 +51,6 @@ const DEFAULT_APP_INFO: AppInfoDto = {
   mediaProtocolScheme: "shitateya-media",
   workspaces: ["photo", "timeline"],
 };
-
-const BUILTIN_MEDIA_POOL: MediaPoolItem[] = [
-  {
-    id: "asset_photo_comp",
-    name: "現在の Photo コンポジット",
-    kind: "composite",
-    sourcePath: "studio://composite/active",
-    durationMs: 6000,
-    resolution: "Live",
-    suggestedTrackKind: "video",
-    accentHex: "#8a63c6",
-  },
-  {
-    id: "asset_vid_street",
-    name: "street_evening_01.mp4",
-    kind: "video",
-    sourcePath: "studio://video/street_evening_01.mp4",
-    durationMs: 11800,
-    resolution: "1080×1920 · 30fps",
-    suggestedTrackKind: "video",
-    accentHex: "#3b82c4",
-  },
-  {
-    id: "asset_vid_harbor",
-    name: "harbor_sunset_02.mp4",
-    kind: "video",
-    sourcePath: "studio://video/harbor_sunset_02.mp4",
-    durationMs: 12200,
-    resolution: "1080×1920 · 30fps",
-    suggestedTrackKind: "video",
-    accentHex: "#3b82c4",
-  },
-  {
-    id: "asset_photo_portrait",
-    name: "autumn_portrait.png",
-    kind: "photo",
-    sourcePath: "studio://photo/autumn_portrait.png",
-    durationMs: 6000,
-    resolution: "2400×3200",
-    suggestedTrackKind: "video",
-    accentHex: "#8a63c6",
-  },
-  {
-    id: "asset_photo_coffee",
-    name: "coffee_table.jpg",
-    kind: "photo",
-    sourcePath: "studio://photo/coffee_table.jpg",
-    durationMs: 5500,
-    resolution: "3840×2160",
-    suggestedTrackKind: "video",
-    accentHex: "#8a63c6",
-  },
-  {
-    id: "asset_audio_bgm",
-    name: "autumn_acoustic_theme.wav",
-    kind: "audio",
-    sourcePath: "studio://audio/autumn_acoustic_theme.wav",
-    durationMs: 24000,
-    resolution: "48kHz Stereo",
-    suggestedTrackKind: "audio_bgm",
-    accentHex: "#3da072",
-  },
-  {
-    id: "asset_audio_ambient",
-    name: "street_dialogue_01.wav",
-    kind: "audio",
-    sourcePath: "studio://audio/street_dialogue_01.wav",
-    durationMs: 6200,
-    resolution: "48kHz Mono",
-    suggestedTrackKind: "audio_ambient",
-    accentHex: "#3a9cb5",
-  },
-  {
-    id: "asset_audio_sfx",
-    name: "camera_shutter_click.wav",
-    kind: "audio",
-    sourcePath: "studio://audio/camera_shutter_click.wav",
-    durationMs: 1600,
-    resolution: "48kHz Stereo",
-    suggestedTrackKind: "audio_sfx",
-    accentHex: "#cc6f3b",
-  },
-  {
-    id: "preset_tr_dissolve",
-    name: "クロスディゾルブ (0.6s)",
-    kind: "transition",
-    sourcePath: "transition://cross_dissolve",
-    durationMs: 600,
-    suggestedTrackKind: "video",
-    transitionKind: "cross_dissolve",
-    accentHex: "#4b8df8",
-  },
-  {
-    id: "preset_tr_fade",
-    name: "フェードイン (0.5s)",
-    kind: "transition",
-    sourcePath: "transition://fade",
-    durationMs: 500,
-    suggestedTrackKind: "video",
-    transitionKind: "fade",
-    accentHex: "#4b8df8",
-  },
-  {
-    id: "preset_tr_black",
-    name: "黒フェード (0.7s)",
-    kind: "transition",
-    sourcePath: "transition://dip_to_black",
-    durationMs: 700,
-    suggestedTrackKind: "video",
-    transitionKind: "dip_to_black",
-    accentHex: "#4b8df8",
-  },
-  {
-    id: "preset_tr_slide",
-    name: "スライド (0.5s)",
-    kind: "transition",
-    sourcePath: "transition://slide",
-    durationMs: 500,
-    suggestedTrackKind: "video",
-    transitionKind: "slide",
-    accentHex: "#4b8df8",
-  },
-];
 
 function computeDensity(width: number): LayoutDensity {
   if (width >= 1600) return "desktop";
@@ -181,6 +64,49 @@ function readInitialWorkspaceFromQuery(): WorkspaceModeDto {
   return params.get("workspace") === "timeline" ? "timeline" : "photo";
 }
 
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+}
+
+function mediaAssetToPoolItem(
+  asset: MediaAssetDto_Serialize,
+  localThumbUrl?: string,
+): MediaPoolItem {
+  const kind = asset.kind === "video" ? "video" : asset.kind === "audio" ? "audio" : "photo";
+  const suggestedTrackKind: TrackKindDto = asset.kind === "audio" ? "audio_bgm" : "video";
+  const accentHex =
+    asset.kind === "video" ? "#3b82c4" : asset.kind === "audio" ? "#3da072" : "#8a63c6";
+  const resolutionParts: string[] = [];
+  if (asset.width && asset.height) {
+    resolutionParts.push(`${asset.width}×${asset.height}`);
+  }
+  if (asset.fps) {
+    resolutionParts.push(`${Math.round(asset.fps)}fps`);
+  }
+  if (asset.kind === "psd") {
+    resolutionParts.push("PSD");
+  }
+  return {
+    id: asset.id,
+    name: asset.name,
+    kind,
+    assetKind: asset.kind,
+    sourcePath: asset.path,
+    durationMs: asset.durationMs ?? (asset.kind === "audio" ? 10000 : 5000),
+    resolution: resolutionParts.length > 0 ? resolutionParts.join(" · ") : undefined,
+    width: asset.width,
+    height: asset.height,
+    fps: asset.fps,
+    suggestedTrackKind,
+    accentHex,
+    thumbnailUri: asset.thumbnailUri,
+    previewDataUrl: localThumbUrl,
+    waveformPeaks: asset.waveformPeaks.filter((v): v is number => typeof v === "number"),
+  };
+}
+
 export interface StudioStateController {
   clientMode: "tauri" | "browser";
   appInfo: AppInfoDto;
@@ -191,6 +117,8 @@ export interface StudioStateController {
   viewportWidth: number;
   statusMessage: string;
   lastError: string | null;
+  isDirty: boolean;
+  projectFilePath: string | null;
   syncStatus: AgentBridgeStatusDto_Serialize;
   syncEvents: AgentSyncEventDto[];
   exportModalOpen: boolean;
@@ -249,15 +177,26 @@ export interface StudioStateController {
   selectedClipId: string | null;
   selectClip: (trackId: string, clipId: string) => void;
   clearClipSelection: () => void;
+  selectedSubtitleCueId: string | null;
+  setSelectedSubtitleCueId: (id: string | null) => void;
+  mediaAssets: MediaAssetDto_Serialize[];
   mediaPool: MediaPoolItem[];
+  mediaThumbUrls: Map<string, string>;
   compactDrawer: "inspector" | "media";
   setCompactDrawer: (drawer: "inspector" | "media") => void;
 
-  // Actions
+  // Project & Photo actions
   createNewProject: (preset: ProjectAspectPreset, customName?: string) => Promise<void>;
+  openProject: (explicitPath?: string) => Promise<void>;
   openExistingProject: () => Promise<void>;
+  saveProject: () => Promise<void>;
+  saveProjectAs: () => Promise<void>;
   saveCurrentProject: () => Promise<void>;
   switchWorkspace: (next: WorkspaceModeDto) => Promise<void>;
+  addMediaAssetsViaDialog: () => Promise<void>;
+  addMediaAssetsFromPaths: (paths: string[]) => Promise<void>;
+  addMediaAssetsFromFiles: (files: FileList | File[]) => Promise<void>;
+  removeMediaAsset: (assetId: string) => Promise<void>;
   addImageFromFile: (file: File) => Promise<void>;
   addImageViaDialog: () => Promise<void>;
   addLayerOfKind: (kind: LayerKindDto, name: string) => Promise<void>;
@@ -284,16 +223,47 @@ export interface StudioStateController {
   ) => Promise<ExportImageResultDto | null>;
 
   // Timeline actions
-  addMediaItemToTimeline: (item: MediaPoolItem) => Promise<void>;
+  addMediaItemToTimeline: (
+    item: MediaPoolItem,
+    placementMode?: ClipPlacementModeDto,
+  ) => Promise<void>;
+  appendMediaClipsToTimeline: (
+    assetIds: string[],
+    placementMode: ClipPlacementModeDto,
+    options?: { trackId?: string | null; startMs?: number | null },
+  ) => Promise<void>;
   addTrack: (kind: TrackKindDto) => Promise<void>;
   toggleTrackMute: (trackId: string) => void;
   toggleTrackSolo: (trackId: string) => void;
+  toggleTrackVisible: (trackId: string) => Promise<void>;
+  moveTimelineClip: (
+    fromTrackId: string,
+    clipId: string,
+    toTrackId: string,
+    targetStartMs: number,
+  ) => Promise<void>;
+  trimTimelineClip: (
+    trackId: string,
+    clipId: string,
+    patch: { startMs?: number | null; durationMs?: number | null; sourceInMs?: number | null },
+  ) => Promise<void>;
+  splitTimelineClip: (trackId: string, clipId: string, splitAtMs: number) => Promise<void>;
+  splitClipAtPlayhead: () => Promise<void>;
+  removeTimelineClip: (trackId: string, clipId: string) => Promise<void>;
+  removeSelectedTimelineClip: () => Promise<void>;
   updateSelectedClipTransform: (next: ClipTransformDto) => Promise<void>;
   updateSelectedClipAdjustment: (next: ClipColorAdjustmentDto) => Promise<void>;
   setSelectedClipTransition: (transition: TransitionSpecDto | null) => Promise<void>;
+  upsertClipKeyframe: (keyframe: KeyframeSpecDto) => Promise<void>;
+  removeClipKeyframe: (keyframeId: string) => Promise<void>;
+  addClipEffect: (effect: EffectSpecDto_Deserialize) => Promise<void>;
+  removeClipEffect: (effectId: string) => Promise<void>;
   upsertDuckingRule: (rule: DuckingRuleDto) => Promise<void>;
   setAudioMixPreset: (preset: AudioMixPresetDto) => Promise<void>;
   upsertSubtitleCue: (cue: SubtitleCueDto) => Promise<void>;
+  removeSubtitleCue: (cueId: string) => Promise<void>;
+  importSubtitlesSrt: (rawSrt: string, replaceExisting?: boolean) => Promise<void>;
+  exportSubtitlesSrt: () => Promise<string | null>;
   exportTimelineVideo: (options: {
     outputName: string;
     presetId: ProjectAspectPresetId;
@@ -313,8 +283,11 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== "undefined" ? window.innerWidth : 1920,
   );
-  const [statusMessage, setStatusMessage] = useState<string>("準備完了 · 非破壊パイプライン待機中");
+  const [statusMessage, setStatusMessage] = useState<string>(
+    "新規プロジェクト · メディアを追加して編集を開始",
+  );
   const [lastError, setLastError] = useState<string | null>(null);
+  const [isDirty, setIsDirty] = useState<boolean>(false);
   const [syncStatus, setSyncStatus] = useState<AgentBridgeStatusDto_Serialize>({
     mcpReady: true,
     cliReady: true,
@@ -343,25 +316,44 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     rgba: [number, number, number, number];
   } | null>(null);
   const [loadedImages, setLoadedImages] = useState<Map<string, HTMLImageElement>>(() => new Map());
+  const [mediaThumbUrls, setMediaThumbUrls] = useState<Map<string, string>>(() => new Map());
 
   // Timeline state
   const [timelineTool, setTimelineTool] = useState<TimelineToolId>("select");
   const [snapEnabled, setSnapEnabled] = useState<boolean>(true);
-  const [playheadMs, setPlayheadMs] = useState<number>(4800);
+  const [playheadMs, setPlayheadMs] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [loopPlayback, setLoopPlayback] = useState<boolean>(true);
   const [timelineZoom, setTimelineZoom] = useState<number>(1);
-  const [monitorAspectId, setMonitorAspectId] = useState<ProjectAspectPresetId>("vertical_9_16");
+  const [monitorAspectId, setMonitorAspectId] = useState<ProjectAspectPresetId>("landscape_16_9");
   const [previewScale, setPreviewScale] = useState<PreviewScaleOption>("half");
-  const [selectedTrackId, setSelectedTrackId] = useState<string | null>("v1");
-  const [selectedClipId, setSelectedClipId] = useState<string | null>("clip_v1_walk");
-  const [mediaPool, setMediaPool] = useState<MediaPoolItem[]>(BUILTIN_MEDIA_POOL);
-  const [compactDrawer, setCompactDrawer] = useState<"inspector" | "media">("inspector");
+  const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null);
+  const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
+  const [selectedSubtitleCueId, setSelectedSubtitleCueId] = useState<string | null>(null);
+  const [compactDrawer, setCompactDrawer] = useState<"inspector" | "media">("media");
 
   const projectIdRef = useRef<string | null>(null);
   projectIdRef.current = project?.id ?? null;
 
   const density = useMemo(() => computeDensity(viewportWidth), [viewportWidth]);
+
+  const mediaAssets = useMemo(() => project?.mediaPool ?? [], [project?.mediaPool]);
+
+  const mediaPool = useMemo<MediaPoolItem[]>(
+    () => mediaAssets.map((asset) => mediaAssetToPoolItem(asset, mediaThumbUrls.get(asset.path))),
+    [mediaAssets, mediaThumbUrls],
+  );
+
+  // Sync browser document title with project name + dirty indicator
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    if (!project) {
+      document.title = "Shitateya";
+      return;
+    }
+    const prefix = isDirty ? "● " : "";
+    document.title = `${prefix}${project.name} — Shitateya`;
+  }, [isDirty, project]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -370,12 +362,12 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
-  // Bootstrap starter project + timeline + bridge status
+  // Bootstrap clean empty project (or auto-open launch `.sht` project)
   useEffect(() => {
     let cancelled = false;
     const init = async () => {
       try {
-        const [info, bridgeStatus, events] = await Promise.all([
+        const [info, bridgeStatus, events, launchPath] = await Promise.all([
           client.getAppInfo().catch(() => DEFAULT_APP_INFO),
           client.getAgentBridgeStatus().catch(() => ({
             mcpReady: true,
@@ -386,6 +378,7 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
             recentEventCount: 0,
           })),
           client.listRecentSyncEvents().catch(() => [] as AgentSyncEventDto[]),
+          client.getLaunchProjectPath().catch(() => null),
         ]);
         if (cancelled) return;
         setAppInfo(info);
@@ -393,35 +386,47 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
         setSyncEvents(events);
 
         const initialWorkspace = readInitialWorkspaceFromQuery();
-        const created = await client.createProject({
-          name: "Autumn_Memories_2026",
-          canvas: {
-            width: 1920,
-            height: 1080,
-            fps: 30,
-            backgroundHex: "#141518",
-          },
-        });
-        const activeProj =
-          initialWorkspace !== created.activeWorkspace
-            ? await client.setWorkspace({ projectId: created.id, workspace: initialWorkspace })
-            : created;
+        let activeProj: ProjectSnapshotDto_Serialize;
+        if (launchPath && launchPath.trim() !== "") {
+          activeProj = await client.openProject({ path: launchPath });
+        } else {
+          const created = await client.createProject({
+            name: "Untitled",
+            canvas: {
+              width: 1920,
+              height: 1080,
+              fps: 30,
+              backgroundHex: "#141518",
+            },
+          });
+          activeProj =
+            initialWorkspace !== created.activeWorkspace
+              ? await client.setWorkspace({ projectId: created.id, workspace: initialWorkspace })
+              : created;
+        }
         const tl = await client.getTimeline(activeProj.id);
         if (cancelled) return;
 
         setProject(activeProj);
         setTimeline(tl);
         setWorkspace(activeProj.activeWorkspace);
-        if (activeProj.layers.length > 0) {
-          setSelectedLayerId(activeProj.layers[activeProj.layers.length - 1].id);
-        }
-        const firstVideoTrack = tl.tracks.find((t) => t.kind === "video" && t.clips.length > 0);
-        if (firstVideoTrack) {
-          setSelectedTrackId(firstVideoTrack.id);
-          setSelectedClipId(firstVideoTrack.clips[0].id);
-        }
+        setMonitorAspectId(
+          inferAspectPresetFromCanvas(activeProj.canvas.width, activeProj.canvas.height),
+        );
+        setSelectedLayerId(
+          activeProj.layers.length > 0 ? activeProj.layers[activeProj.layers.length - 1].id : null,
+        );
+        const firstVideoTrackWithClip = tl.tracks.find(
+          (t) => t.kind === "video" && t.clips.length > 0,
+        );
+        setSelectedTrackId(firstVideoTrackWithClip?.id ?? null);
+        setSelectedClipId(firstVideoTrackWithClip?.clips[0]?.id ?? null);
+        setPlayheadMs(0);
+        setIsDirty(false);
         setStatusMessage(
-          `${activeProj.name} · ${activeProj.canvas.width}×${activeProj.canvas.height} · 準備完了`,
+          activeProj.filePath
+            ? `開きました: ${activeProj.filePath}`
+            : `${activeProj.name} · ${activeProj.canvas.width}×${activeProj.canvas.height} · 空プロジェクト`,
         );
       } catch (err) {
         if (!cancelled) {
@@ -480,9 +485,13 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
   // Playback animation loop
   useEffect(() => {
     if (!isPlaying || !timeline) return;
+    const totalMs = timeline.totalDurationMs;
+    if (totalMs <= 0) {
+      setIsPlaying(false);
+      return;
+    }
     let frameId = 0;
     let lastTs = performance.now();
-    const totalMs = timeline.totalDurationMs;
 
     const tick = (now: number) => {
       const dt = now - lastTs;
@@ -565,46 +574,95 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
       setProject(created);
       setTimeline(tl);
       setMonitorAspectId(preset.id);
-      setSelectedLayerId(created.layers[created.layers.length - 1]?.id ?? null);
+      setSelectedLayerId(null);
+      setSelectedTrackId(null);
+      setSelectedClipId(null);
+      setSelectedSubtitleCueId(null);
       setPlayheadMs(0);
       setIsPlaying(false);
+      setIsDirty(false);
+    },
+    [client, runAction],
+  );
+
+  const openProject = useCallback(
+    async (explicitPath?: string) => {
+      const picked =
+        explicitPath ??
+        (await client.pickFilePath({
+          title: "Shitateya プロジェクトを開く (.sht)",
+          filters: [{ name: "Shitateya Project", extensions: ["sht", "json"] }],
+          defaultName: "project.sht",
+        }));
+      if (!picked) return;
+      const opened = await runAction(
+        () => client.openProject({ path: picked }),
+        `プロジェクト読込: ${picked}`,
+      );
+      if (!opened) return;
+      const tl = await client.getTimeline(opened.id);
+      setProject(opened);
+      setTimeline(tl);
+      setWorkspace(opened.activeWorkspace);
+      setMonitorAspectId(inferAspectPresetFromCanvas(opened.canvas.width, opened.canvas.height));
+      setSelectedLayerId(
+        opened.layers.length > 0 ? opened.layers[opened.layers.length - 1].id : null,
+      );
+      const firstTrackWithClip = tl.tracks.find((t) => t.kind === "video" && t.clips.length > 0);
+      setSelectedTrackId(firstTrackWithClip?.id ?? null);
+      setSelectedClipId(firstTrackWithClip?.clips[0]?.id ?? null);
+      setSelectedSubtitleCueId(null);
+      setPlayheadMs(0);
+      setIsPlaying(false);
+      setIsDirty(false);
     },
     [client, runAction],
   );
 
   const openExistingProject = useCallback(async () => {
-    const picked = await client.pickFilePath({
-      title: "Shitateya プロジェクトを開く",
-      filters: [{ name: "Shitateya Project", extensions: ["json", "shitateya"] }],
-      defaultName: "project.shitateya.json",
-    });
-    if (!picked) return;
-    const opened = await runAction(
-      () => client.openProject({ path: picked }),
-      `プロジェクト読込: ${picked}`,
-    );
-    if (!opened) return;
-    const tl = await client.getTimeline(opened.id);
-    setProject(opened);
-    setTimeline(tl);
-    setSelectedLayerId(opened.layers[opened.layers.length - 1]?.id ?? null);
-  }, [client, runAction]);
+    await openProject();
+  }, [openProject]);
 
-  const saveCurrentProject = useCallback(async () => {
+  const saveProjectAs = useCallback(async () => {
     if (!project) return;
     const picked = await client.pickFilePath({
-      title: "プロジェクトを保存",
+      title: "名前を付けてプロジェクトを保存 (.sht)",
       save: true,
-      defaultName: `${project.name}.shitateya.json`,
-      filters: [{ name: "Shitateya Project", extensions: ["json"] }],
+      defaultName: ensureShtExtension(project.filePath ?? project.name),
+      filters: [{ name: "Shitateya Project", extensions: ["sht"] }],
     });
     if (!picked) return;
+    const normalizedPath = ensureShtExtension(picked);
     const saved = await runAction(
-      () => client.saveProject({ projectId: project.id, path: picked }),
-      `保存完了: ${picked}`,
+      () => client.saveProject({ projectId: project.id, path: normalizedPath }),
+      `保存完了: ${normalizedPath}`,
     );
-    if (saved) setProject(saved);
+    if (saved) {
+      setProject(saved);
+      setIsDirty(false);
+    }
   }, [client, project, runAction]);
+
+  const saveProject = useCallback(async () => {
+    if (!project) return;
+    if (project.filePath && project.filePath.trim() !== "") {
+      const targetPath = ensureShtExtension(project.filePath);
+      const saved = await runAction(
+        () => client.saveProject({ projectId: project.id, path: targetPath }),
+        `上書き保存完了: ${targetPath}`,
+      );
+      if (saved) {
+        setProject(saved);
+        setIsDirty(false);
+      }
+      return;
+    }
+    await saveProjectAs();
+  }, [client, project, runAction, saveProjectAs]);
+
+  const saveCurrentProject = useCallback(async () => {
+    await saveProject();
+  }, [saveProject]);
 
   const switchWorkspace = useCallback(
     async (next: WorkspaceModeDto) => {
@@ -626,6 +684,12 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
   );
 
   const registerBrowserImage = useCallback((key: string, dataUrl: string) => {
+    setMediaThumbUrls((prev) => {
+      const next = new Map(prev);
+      next.set(key, dataUrl);
+      return next;
+    });
+    if (typeof Image === "undefined") return;
     const img = new Image();
     img.onload = () => {
       setLoadedImages((prev) => {
@@ -637,31 +701,115 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     img.src = dataUrl;
   }, []);
 
+  const addMediaAssetsFromPaths = useCallback(
+    async (paths: string[]) => {
+      if (!project || paths.length === 0) return;
+      const result = await runAction(
+        () => client.addMediaAssets({ projectId: project.id, paths }),
+        `メディアを追加しました (${paths.length} 件)`,
+      );
+      if (result) {
+        setProject(result.project);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction],
+  );
+
+  const addMediaAssetsViaDialog = useCallback(async () => {
+    if (!project) return;
+    const picked = await client.pickMultipleFilePaths({
+      title: "メディアを追加（写真・動画・音声・PSD）",
+      filters: [
+        {
+          name: "メディアファイル",
+          extensions: [
+            "png",
+            "jpg",
+            "jpeg",
+            "webp",
+            "bmp",
+            "tif",
+            "tiff",
+            "psd",
+            "mp4",
+            "mov",
+            "mkv",
+            "webm",
+            "m4v",
+            "wav",
+            "mp3",
+            "m4a",
+            "aac",
+            "flac",
+            "ogg",
+          ],
+        },
+      ],
+    });
+    if (picked.length === 0) return;
+    await addMediaAssetsFromPaths(picked);
+  }, [addMediaAssetsFromPaths, client, project]);
+
+  const addMediaAssetsFromFiles = useCallback(
+    async (files: FileList | File[]) => {
+      if (!project) return;
+      const list = Array.from(files);
+      if (list.length === 0) return;
+      const paths: string[] = [];
+      for (const file of list) {
+        const virtualPath = `local://${file.name}`;
+        paths.push(virtualPath);
+        if (file.type.startsWith("image/") && typeof FileReader !== "undefined") {
+          const reader = new FileReader();
+          reader.onload = () => {
+            if (typeof reader.result === "string") {
+              registerBrowserImage(virtualPath, reader.result);
+            }
+          };
+          reader.readAsDataURL(file);
+        }
+      }
+      await addMediaAssetsFromPaths(paths);
+    },
+    [addMediaAssetsFromPaths, project, registerBrowserImage],
+  );
+
+  const removeMediaAsset = useCallback(
+    async (assetId: string) => {
+      if (!project) return;
+      const updated = await runAction(
+        () => client.removeMediaAsset({ projectId: project.id, assetId }),
+        "メディアプールから削除しました",
+      );
+      if (updated) {
+        setProject(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction],
+  );
+
   const addImageFromFile = useCallback(
     async (file: File) => {
       if (!project) return;
       const sourcePath = `local://${file.name}`;
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === "string") {
-          registerBrowserImage(sourcePath, reader.result);
-          setMediaPool((prev) => [
-            {
-              id: `asset_upload_${Date.now()}`,
-              name: file.name,
-              kind: "photo",
-              sourcePath,
-              durationMs: 6000,
-              resolution: "Local Image",
-              suggestedTrackKind: "video",
-              accentHex: "#8a63c6",
-              previewDataUrl: reader.result as string,
-            },
-            ...prev,
-          ]);
-        }
-      };
-      reader.readAsDataURL(file);
+      if (typeof FileReader !== "undefined") {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === "string") {
+            registerBrowserImage(sourcePath, reader.result);
+          }
+        };
+        reader.readAsDataURL(file);
+      }
+
+      const mediaRes = await runAction(() =>
+        client.addMediaAssets({ projectId: project.id, paths: [sourcePath] }),
+      );
+      if (mediaRes) {
+        setProject(mediaRes.project);
+      }
 
       const updated = await runAction(
         () =>
@@ -676,6 +824,7 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
       if (updated) {
         setProject(updated);
         setSelectedLayerId(updated.layers[updated.layers.length - 1]?.id ?? null);
+        setIsDirty(true);
       }
     },
     [client, project, registerBrowserImage, runAction],
@@ -690,6 +839,7 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     });
     if (!picked) return;
     const name = picked.split(/[\\/]/).pop() || "Image Layer";
+    await client.addMediaAssets({ projectId: project.id, paths: [picked] }).catch(() => {});
     const updated = await runAction(
       () =>
         client.addLayer({
@@ -703,6 +853,7 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     if (updated) {
       setProject(updated);
       setSelectedLayerId(updated.layers[updated.layers.length - 1]?.id ?? null);
+      setIsDirty(true);
     }
   }, [client, project, runAction]);
 
@@ -722,6 +873,7 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
       if (updated) {
         setProject(updated);
         setSelectedLayerId(updated.layers[updated.layers.length - 1]?.id ?? null);
+        setIsDirty(true);
       }
     },
     [client, project, runAction],
@@ -742,6 +894,7 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     if (updated) {
       setProject(updated);
       setSelectedLayerId(updated.layers[updated.layers.length - 1]?.id ?? null);
+      setIsDirty(true);
     }
   }, [client, project, runAction]);
 
@@ -755,6 +908,7 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
       if (updated) {
         setProject(updated);
         setSelectedLayerId(updated.layers[updated.layers.length - 1]?.id ?? null);
+        setIsDirty(true);
       }
     },
     [client, project, runAction],
@@ -784,7 +938,10 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
           locked: patch.locked ?? null,
         }),
       );
-      if (updated) setProject(updated);
+      if (updated) {
+        setProject(updated);
+        setIsDirty(true);
+      }
     },
     [client, project, runAction],
   );
@@ -795,7 +952,6 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
       const ids = project.layers.map((layer) => layer.id);
       const index = ids.indexOf(layerId);
       if (index < 0) return;
-      // Layers array: index 0 = bottom, last = top. Moving "up" means higher index.
       const targetIndex = direction === "up" ? index + 1 : index - 1;
       if (targetIndex < 0 || targetIndex >= ids.length) return;
       const nextIds = [...ids];
@@ -806,7 +962,10 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
         () => client.reorderLayers({ projectId: project.id, orderedLayerIds: nextIds }),
         "レイヤー順序を更新しました",
       );
-      if (updated) setProject(updated);
+      if (updated) {
+        setProject(updated);
+        setIsDirty(true);
+      }
     },
     [client, project, runAction],
   );
@@ -820,7 +979,10 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
           adjustment: { ...ZERO_COLOR_ADJUSTMENT, ...next },
         }),
       );
-      if (updated) setProject(updated);
+      if (updated) {
+        setProject(updated);
+        setIsDirty(true);
+      }
     },
     [client, project, runAction],
   );
@@ -832,7 +994,10 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
         () => client.applyCrop({ projectId: project.id, crop }),
         crop ? `クロップ適用 (${crop.width}×${crop.height})` : "クロップを解除しました",
       );
-      if (updated) setProject(updated);
+      if (updated) {
+        setProject(updated);
+        setIsDirty(true);
+      }
     },
     [client, project, runAction],
   );
@@ -843,7 +1008,10 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
       () => client.undoProject(project.id),
       "直前の操作を元に戻しました (Undo)",
     );
-    if (updated) setProject(updated);
+    if (updated) {
+      setProject(updated);
+      setIsDirty(true);
+    }
   }, [client, project, runAction]);
 
   const redo = useCallback(async () => {
@@ -852,7 +1020,10 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
       () => client.redoProject(project.id),
       "操作をやり直しました (Redo)",
     );
-    if (updated) setProject(updated);
+    if (updated) {
+      setProject(updated);
+      setIsDirty(true);
+    }
   }, [client, project, runAction]);
 
   const exportPhotoImage = useCallback(
@@ -899,9 +1070,8 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     (delta: number) => {
       if (!timeline) return;
       setIsPlaying(false);
-      setPlayheadMs((prev) =>
-        stepTimecodeByFrames(prev, delta, timeline.fps, timeline.totalDurationMs),
-      );
+      const maxMs = Math.max(1000, timeline.totalDurationMs);
+      setPlayheadMs((prev) => stepTimecodeByFrames(prev, delta, timeline.fps, maxMs));
     },
     [timeline],
   );
@@ -915,8 +1085,107 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     setSelectedClipId(null);
   }, []);
 
+  const appendMediaClipsToTimeline = useCallback(
+    async (
+      assetIds: string[],
+      placementMode: ClipPlacementModeDto,
+      options?: { trackId?: string | null; startMs?: number | null },
+    ) => {
+      if (!project || !timeline || assetIds.length === 0) return;
+
+      const selectedAssets = assetIds
+        .map((id) => project.mediaPool.find((asset) => asset.id === id))
+        .filter((asset): asset is MediaAssetDto_Serialize => Boolean(asset));
+      if (selectedAssets.length === 0) return;
+
+      const visualAssets = selectedAssets.filter((asset) => asset.kind !== "audio");
+      const audioAssets = selectedAssets.filter((asset) => asset.kind === "audio");
+
+      let latestTimeline = timeline;
+      const startMs =
+        options?.startMs !== undefined
+          ? options.startMs
+          : placementMode === "overlay"
+            ? Math.round(playheadMs)
+            : null;
+
+      if (visualAssets.length > 0) {
+        const videoTracks = latestTimeline.tracks.filter((t) => t.kind === "video");
+        const defaultVideoTrack =
+          placementMode === "overlay"
+            ? (videoTracks.find((t) => t.id === "v2")?.id ??
+              videoTracks[1]?.id ??
+              videoTracks[0]?.id ??
+              "v1")
+            : (videoTracks.find((t) => t.id === "v1")?.id ?? videoTracks[0]?.id ?? "v1");
+        const updated = await runAction(
+          () =>
+            client.appendMediaClips({
+              projectId: project.id,
+              trackId: options?.trackId ?? defaultVideoTrack,
+              items: visualAssets.map((asset) => ({
+                assetId: asset.id,
+                sourcePath: asset.path,
+                name: asset.name,
+                durationMs: asset.durationMs ?? 5000,
+              })),
+              placementMode,
+              startMs,
+              defaultImageDurationMs: 5000,
+            }),
+          placementMode === "overlay"
+            ? `${visualAssets.length} 件を上位トラックへ重ねて追加`
+            : `${visualAssets.length} 件をタイムラインへ順番に追加（重なりなし）`,
+        );
+        if (updated) latestTimeline = updated;
+      }
+
+      if (audioAssets.length > 0) {
+        const audioTrack =
+          latestTimeline.tracks.find((t) => t.kind === "audio_bgm")?.id ??
+          latestTimeline.tracks.find((t) => t.kind === "audio_ambient" || t.kind === "audio_sfx")
+            ?.id ??
+          "a_bgm";
+        const updated = await runAction(
+          () =>
+            client.appendMediaClips({
+              projectId: project.id,
+              trackId: options?.trackId ?? audioTrack,
+              items: audioAssets.map((asset) => ({
+                assetId: asset.id,
+                sourcePath: asset.path,
+                name: asset.name,
+                durationMs: asset.durationMs ?? 10000,
+              })),
+              placementMode,
+              startMs,
+              defaultImageDurationMs: 5000,
+            }),
+          `${audioAssets.length} 件の音声をタイムラインへ追加`,
+        );
+        if (updated) latestTimeline = updated;
+      }
+
+      if (latestTimeline !== timeline) {
+        setTimeline(latestTimeline);
+        setIsDirty(true);
+        // Select the most recently placed clip
+        for (let i = latestTimeline.tracks.length - 1; i >= 0; i -= 1) {
+          const track = latestTimeline.tracks[i];
+          if (track.clips.length > 0) {
+            const lastClip = track.clips[track.clips.length - 1];
+            setSelectedTrackId(track.id);
+            setSelectedClipId(lastClip.id);
+            break;
+          }
+        }
+      }
+    },
+    [client, playheadMs, project, runAction, timeline],
+  );
+
   const addMediaItemToTimeline = useCallback(
-    async (item: MediaPoolItem) => {
+    async (item: MediaPoolItem, placementMode: ClipPlacementModeDto = "append") => {
       if (!project || !timeline) return;
       if (item.kind === "transition" && item.transitionKind) {
         if (selectedTrackId && selectedClipId) {
@@ -933,10 +1202,19 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
               }),
             `トランジション適用: ${item.name}`,
           );
-          if (updated) setTimeline(updated);
+          if (updated) {
+            setTimeline(updated);
+            setIsDirty(true);
+          }
         } else {
           setStatusMessage("トランジションを適用するクリップを先に選択してください");
         }
+        return;
+      }
+
+      const matchingAsset = project.mediaPool.find((asset) => asset.id === item.id);
+      if (matchingAsset) {
+        await appendMediaClipsToTimeline([matchingAsset.id], placementMode);
         return;
       }
 
@@ -950,19 +1228,19 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
           client.addTimelineClip({
             projectId: project.id,
             trackId: targetTrack.id,
+            placementMode,
             clip: {
               id: clipId,
-              name:
-                item.kind === "photo" || item.kind === "composite"
-                  ? `Photo: ${item.name}`
-                  : item.name,
+              name: item.name,
               sourcePath: item.sourcePath,
-              startMs: Math.round(playheadMs),
+              startMs: placementMode === "overlay" ? Math.round(playheadMs) : 0,
               durationMs: item.durationMs,
               sourceInMs: 0,
               transform: { ...DEFAULT_CLIP_TRANSFORM },
               adjustment: { ...ZERO_CLIP_ADJUSTMENT },
               transitionIn: null,
+              keyframes: [],
+              effects: [],
               volumeDb: 0,
               muted: false,
             },
@@ -973,75 +1251,267 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
         setTimeline(updated);
         setSelectedTrackId(targetTrack.id);
         setSelectedClipId(clipId);
+        setIsDirty(true);
       }
     },
-    [client, playheadMs, project, runAction, selectedClipId, selectedTrackId, timeline],
+    [
+      appendMediaClipsToTimeline,
+      client,
+      playheadMs,
+      project,
+      runAction,
+      selectedClipId,
+      selectedTrackId,
+      timeline,
+    ],
   );
 
   const addTrack = useCallback(
     async (kind: TrackKindDto) => {
       if (!project || !timeline) return;
       const sameKindCount = timeline.tracks.filter((t) => t.kind === kind).length;
-      const prefix =
+      const nextNum = sameKindCount + 1;
+      const id =
         kind === "video"
-          ? "V"
+          ? `v${nextNum}_${Date.now().toString(36).slice(-2)}`
           : kind === "subtitle"
-            ? "T"
+            ? `sub_${nextNum}`
+            : `${kind}_${nextNum}`;
+      const name =
+        kind === "video"
+          ? `V${nextNum} オーバーレイ`
+          : kind === "subtitle"
+            ? `S${nextNum} 字幕`
             : kind === "audio_bgm"
-              ? "A-BGM"
+              ? `A${nextNum} BGM`
               : kind === "audio_ambient"
-                ? "A-AMB"
-                : "A-SFX";
-      const id = `${kind}_${sameKindCount + 1}_${Date.now().toString(36).slice(-3)}`;
-      const name = `${prefix}${sameKindCount + 1}`;
+                ? `A${nextNum} 現場音・声`
+                : `A${nextNum} 効果音`;
       const updated = await runAction(
         () => client.addTimelineTrack({ projectId: project.id, id, name, kind }),
         `トラック追加: ${name}`,
       );
-      if (updated) setTimeline(updated);
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
     },
     [client, project, runAction, timeline],
   );
 
-  const toggleTrackMute = useCallback((trackId: string) => {
-    setTimeline((prev) => {
-      if (!prev) return prev;
-      const tracks = prev.tracks.map((track) =>
-        track.id === trackId ? { ...track, muted: !track.muted } : track,
-      );
-      const anySolo = tracks.some((t) => t.solo);
-      const audibleTrackIds = tracks
-        .filter(
-          (t) =>
-            (t.kind === "audio_bgm" || t.kind === "audio_ambient" || t.kind === "audio_sfx") &&
-            !isTrackExcludedByMixPreset(t, prev.activeMixPreset) &&
-            !t.muted &&
-            (!anySolo || t.solo),
-        )
-        .map((t) => t.id);
-      return { ...prev, tracks, audibleTrackIds };
-    });
-  }, []);
+  const toggleTrackMute = useCallback(
+    (trackId: string) => {
+      if (!project || !timeline) return;
+      const track = timeline.tracks.find((item) => item.id === trackId);
+      if (!track) return;
+      const nextMuted = !track.muted;
+      void runAction(
+        () =>
+          client.setTrackState({
+            projectId: project.id,
+            trackId,
+            muted: nextMuted,
+          }),
+        `${track.name}: ${nextMuted ? "ミュート" : "ミュート解除"}`,
+      ).then((updated) => {
+        if (updated) {
+          setTimeline(updated);
+          setIsDirty(true);
+        }
+      });
+    },
+    [client, project, runAction, timeline],
+  );
 
-  const toggleTrackSolo = useCallback((trackId: string) => {
-    setTimeline((prev) => {
-      if (!prev) return prev;
-      const tracks = prev.tracks.map((track) =>
-        track.id === trackId ? { ...track, solo: !track.solo } : track,
+  const toggleTrackSolo = useCallback(
+    (trackId: string) => {
+      if (!project || !timeline) return;
+      const track = timeline.tracks.find((item) => item.id === trackId);
+      if (!track) return;
+      const nextSolo = !track.solo;
+      void runAction(
+        () =>
+          client.setTrackState({
+            projectId: project.id,
+            trackId,
+            solo: nextSolo,
+          }),
+        `${track.name}: ${nextSolo ? "ソロ ON" : "ソロ OFF"}`,
+      ).then((updated) => {
+        if (updated) {
+          setTimeline(updated);
+          setIsDirty(true);
+        }
+      });
+    },
+    [client, project, runAction, timeline],
+  );
+
+  const toggleTrackVisible = useCallback(
+    async (trackId: string) => {
+      if (!project || !timeline) return;
+      const track = timeline.tracks.find((item) => item.id === trackId);
+      if (!track) return;
+      const nextVisible = !track.visible;
+      const updated = await runAction(
+        () =>
+          client.setTrackState({
+            projectId: project.id,
+            trackId,
+            visible: nextVisible,
+          }),
+        `${track.name}: ${nextVisible ? "表示" : "非表示"}`,
       );
-      const anySolo = tracks.some((t) => t.solo);
-      const audibleTrackIds = tracks
-        .filter(
-          (t) =>
-            (t.kind === "audio_bgm" || t.kind === "audio_ambient" || t.kind === "audio_sfx") &&
-            !isTrackExcludedByMixPreset(t, prev.activeMixPreset) &&
-            !t.muted &&
-            (!anySolo || t.solo),
-        )
-        .map((t) => t.id);
-      return { ...prev, tracks, audibleTrackIds };
-    });
-  }, []);
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction, timeline],
+  );
+
+  const moveTimelineClip = useCallback(
+    async (fromTrackId: string, clipId: string, toTrackId: string, targetStartMs: number) => {
+      if (!project) return;
+      const updated = await runAction(
+        () =>
+          client.moveTimelineClip({
+            projectId: project.id,
+            fromTrackId,
+            clipId,
+            toTrackId,
+            targetStartMs: Math.max(0, Math.round(targetStartMs)),
+          }),
+        "クリップを移動しました",
+      );
+      if (updated) {
+        setTimeline(updated);
+        setSelectedTrackId(toTrackId);
+        setSelectedClipId(clipId);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction],
+  );
+
+  const trimTimelineClip = useCallback(
+    async (
+      trackId: string,
+      clipId: string,
+      patch: { startMs?: number | null; durationMs?: number | null; sourceInMs?: number | null },
+    ) => {
+      if (!project) return;
+      const updated = await runAction(
+        () =>
+          client.trimTimelineClip({
+            projectId: project.id,
+            trackId,
+            clipId,
+            startMs:
+              patch.startMs !== undefined && patch.startMs !== null
+                ? Math.max(0, Math.round(patch.startMs))
+                : null,
+            durationMs:
+              patch.durationMs !== undefined && patch.durationMs !== null
+                ? Math.max(100, Math.round(patch.durationMs))
+                : null,
+            sourceInMs:
+              patch.sourceInMs !== undefined && patch.sourceInMs !== null
+                ? Math.max(0, Math.round(patch.sourceInMs))
+                : null,
+          }),
+        "クリップをトリムしました",
+      );
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction],
+  );
+
+  const splitTimelineClip = useCallback(
+    async (trackId: string, clipId: string, splitAtMs: number) => {
+      if (!project) return;
+      const result = await runAction(
+        () =>
+          client.splitTimelineClip({
+            projectId: project.id,
+            trackId,
+            clipId,
+            splitAtMs: Math.round(splitAtMs),
+          }),
+        "クリップを分割しました",
+      );
+      if (result) {
+        setTimeline(result.timeline);
+        setSelectedTrackId(trackId);
+        setSelectedClipId(result.rightClipId);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction],
+  );
+
+  const splitClipAtPlayhead = useCallback(async () => {
+    if (!timeline) return;
+    const targetMs = Math.round(playheadMs);
+
+    // Prefer selected clip if playhead is strictly inside it
+    if (selectedTrackId && selectedClipId) {
+      const selTrack = timeline.tracks.find((t) => t.id === selectedTrackId);
+      const selClip = selTrack?.clips.find((c) => c.id === selectedClipId);
+      if (
+        selClip &&
+        targetMs > selClip.startMs &&
+        targetMs < selClip.startMs + selClip.durationMs
+      ) {
+        await splitTimelineClip(selectedTrackId, selectedClipId, targetMs);
+        return;
+      }
+    }
+
+    // Otherwise find first visible track with a clip spanning playheadMs
+    for (const track of timeline.tracks) {
+      if (track.kind === "subtitle") continue;
+      const hit = track.clips.find(
+        (clip) => targetMs > clip.startMs && targetMs < clip.startMs + clip.durationMs,
+      );
+      if (hit) {
+        await splitTimelineClip(track.id, hit.id, targetMs);
+        return;
+      }
+    }
+    setStatusMessage("プレイヘッド位置に分割可能なクリップがありません");
+  }, [playheadMs, selectedClipId, selectedTrackId, splitTimelineClip, timeline]);
+
+  const removeTimelineClip = useCallback(
+    async (trackId: string, clipId: string) => {
+      if (!project) return;
+      const updated = await runAction(
+        () =>
+          client.removeTimelineClip({
+            projectId: project.id,
+            trackId,
+            clipId,
+          }),
+        "クリップを削除しました",
+      );
+      if (updated) {
+        setTimeline(updated);
+        if (selectedClipId === clipId) {
+          setSelectedClipId(null);
+        }
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction, selectedClipId],
+  );
+
+  const removeSelectedTimelineClip = useCallback(async () => {
+    if (!selectedTrackId || !selectedClipId) return;
+    await removeTimelineClip(selectedTrackId, selectedClipId);
+  }, [removeTimelineClip, selectedClipId, selectedTrackId]);
 
   const updateSelectedClipTransform = useCallback(
     async (next: ClipTransformDto) => {
@@ -1054,7 +1524,10 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
           transform: next,
         }),
       );
-      if (updated) setTimeline(updated);
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
     },
     [client, project, runAction, selectedClipId, selectedTrackId],
   );
@@ -1070,7 +1543,10 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
           adjustment: next,
         }),
       );
-      if (updated) setTimeline(updated);
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
     },
     [client, project, runAction, selectedClipId, selectedTrackId],
   );
@@ -1086,7 +1562,94 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
           transition,
         }),
       );
-      if (updated) setTimeline(updated);
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction, selectedClipId, selectedTrackId],
+  );
+
+  const upsertClipKeyframe = useCallback(
+    async (keyframe: KeyframeSpecDto) => {
+      if (!project || !selectedTrackId || !selectedClipId) return;
+      const updated = await runAction(
+        () =>
+          client.upsertClipKeyframe({
+            projectId: project.id,
+            trackId: selectedTrackId,
+            clipId: selectedClipId,
+            keyframe,
+          }),
+        `キーフレーム更新: ${keyframe.property} @ ${keyframe.timeMs}ms`,
+      );
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction, selectedClipId, selectedTrackId],
+  );
+
+  const removeClipKeyframe = useCallback(
+    async (keyframeId: string) => {
+      if (!project || !selectedTrackId || !selectedClipId) return;
+      const updated = await runAction(
+        () =>
+          client.removeClipKeyframe({
+            projectId: project.id,
+            trackId: selectedTrackId,
+            clipId: selectedClipId,
+            keyframeId,
+          }),
+        "キーフレームを削除しました",
+      );
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction, selectedClipId, selectedTrackId],
+  );
+
+  const addClipEffect = useCallback(
+    async (effect: EffectSpecDto_Deserialize) => {
+      if (!project || !selectedTrackId || !selectedClipId) return;
+      const updated = await runAction(
+        () =>
+          client.addClipEffect({
+            projectId: project.id,
+            trackId: selectedTrackId,
+            clipId: selectedClipId,
+            effect,
+          }),
+        `エフェクト更新: ${effect.kind}`,
+      );
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction, selectedClipId, selectedTrackId],
+  );
+
+  const removeClipEffect = useCallback(
+    async (effectId: string) => {
+      if (!project || !selectedTrackId || !selectedClipId) return;
+      const updated = await runAction(
+        () =>
+          client.removeClipEffect({
+            projectId: project.id,
+            trackId: selectedTrackId,
+            clipId: selectedClipId,
+            effectId,
+          }),
+        "エフェクトを削除しました",
+      );
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
     },
     [client, project, runAction, selectedClipId, selectedTrackId],
   );
@@ -1098,7 +1661,10 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
         () => client.upsertDuckingRule({ projectId: project.id, rule }),
         `ダッキング更新: ${rule.attenuationDb ?? -12}dB`,
       );
-      if (updated) setTimeline(updated);
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
     },
     [client, project, runAction],
   );
@@ -1110,7 +1676,10 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
         () => client.setAudioMixPreset({ projectId: project.id, preset }),
         `オーディオミックス切替: ${preset}`,
       );
-      if (updated) setTimeline(updated);
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
     },
     [client, project, runAction],
   );
@@ -1127,12 +1696,77 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
             trackId: subtitleTrack.id,
             cue,
           }),
-        `字幕キュー更新: ${cue.text.slice(0, 18)}`,
+        `字幕更新: ${cue.text.slice(0, 18)}`,
       );
-      if (updated) setTimeline(updated);
+      if (updated) {
+        setTimeline(updated);
+        setSelectedSubtitleCueId(cue.id);
+        setIsDirty(true);
+      }
     },
     [client, project, runAction, timeline],
   );
+
+  const removeSubtitleCue = useCallback(
+    async (cueId: string) => {
+      if (!project || !timeline) return;
+      const subtitleTrack = timeline.tracks.find((t) => t.kind === "subtitle");
+      if (!subtitleTrack) return;
+      const updated = await runAction(
+        () =>
+          client.removeSubtitleCue({
+            projectId: project.id,
+            trackId: subtitleTrack.id,
+            cueId,
+          }),
+        "字幕を削除しました",
+      );
+      if (updated) {
+        setTimeline(updated);
+        if (selectedSubtitleCueId === cueId) {
+          setSelectedSubtitleCueId(null);
+        }
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction, selectedSubtitleCueId, timeline],
+  );
+
+  const importSubtitlesSrt = useCallback(
+    async (rawSrt: string, replaceExisting = false) => {
+      if (!project || !timeline) return;
+      const subtitleTrack = timeline.tracks.find((t) => t.kind === "subtitle");
+      if (!subtitleTrack) return;
+      const updated = await runAction(
+        () =>
+          client.importSubtitlesSrt({
+            projectId: project.id,
+            trackId: subtitleTrack.id,
+            rawSrt,
+            replaceExisting,
+          }),
+        "SRT 字幕を読み込みました",
+      );
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction, timeline],
+  );
+
+  const exportSubtitlesSrt = useCallback(async (): Promise<string | null> => {
+    if (!project || !timeline) return null;
+    const subtitleTrack = timeline.tracks.find((t) => t.kind === "subtitle");
+    return runAction(
+      () =>
+        client.exportSubtitlesSrt({
+          projectId: project.id,
+          trackId: subtitleTrack?.id ?? null,
+        }),
+      "SRT 字幕を書き出しました",
+    );
+  }, [client, project, runAction, timeline]);
 
   const exportTimelineVideo = useCallback(
     async (options: {
@@ -1145,7 +1779,7 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
       if (!project) return null;
       const presetSpec =
         PROJECT_ASPECT_PRESETS.find((item) => item.id === options.presetId) ??
-        PROJECT_ASPECT_PRESETS[1];
+        PROJECT_ASPECT_PRESETS[0];
       const outputPath =
         client.mode === "tauri"
           ? ((await client.pickFilePath({
@@ -1177,6 +1811,75 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     [client, project, runAction],
   );
 
+  // Capture-phase shortcuts for Cmd/Ctrl+Shift+S (Save As), Cmd/Ctrl+O (Open),
+  // Timeline Delete clip, and Blade split at playhead (`B` / `Cmd+B`).
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onCaptureKeyDown = (event: KeyboardEvent) => {
+      if (isEditableKeyboardTarget(event.target)) return;
+      const mod = event.metaKey || event.ctrlKey;
+      const key = event.key.toLowerCase();
+
+      if (mod && event.shiftKey && key === "s") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        void saveProjectAs();
+        return;
+      }
+
+      if (mod && !event.shiftKey && key === "o") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        void openProject();
+        return;
+      }
+
+      if (workspace === "timeline") {
+        if ((event.key === "Delete" || event.key === "Backspace") && selectedClipId) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          void removeSelectedTimelineClip();
+          return;
+        }
+        if (mod && key === "b") {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          void splitClipAtPlayhead();
+          return;
+        }
+        if (!mod && !event.altKey && !event.shiftKey && key === "b" && timeline) {
+          const targetMs = Math.round(playheadMs);
+          const hasSplitTarget = timeline.tracks.some(
+            (track) =>
+              track.kind !== "subtitle" &&
+              track.clips.some(
+                (clip) => targetMs > clip.startMs && targetMs < clip.startMs + clip.durationMs,
+              ),
+          );
+          if (hasSplitTarget) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            void splitClipAtPlayhead();
+          }
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onCaptureKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", onCaptureKeyDown, true);
+    };
+  }, [
+    openProject,
+    playheadMs,
+    removeSelectedTimelineClip,
+    saveProjectAs,
+    selectedClipId,
+    splitClipAtPlayhead,
+    timeline,
+    workspace,
+  ]);
+
   return {
     clientMode: client.mode,
     appInfo,
@@ -1187,6 +1890,8 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     viewportWidth,
     statusMessage,
     lastError,
+    isDirty,
+    projectFilePath: project?.filePath ?? null,
     syncStatus,
     syncEvents,
     exportModalOpen,
@@ -1239,13 +1944,24 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     selectedClipId,
     selectClip,
     clearClipSelection,
+    selectedSubtitleCueId,
+    setSelectedSubtitleCueId,
+    mediaAssets,
     mediaPool,
+    mediaThumbUrls,
     compactDrawer,
     setCompactDrawer,
     createNewProject,
+    openProject,
     openExistingProject,
+    saveProject,
+    saveProjectAs,
     saveCurrentProject,
     switchWorkspace,
+    addMediaAssetsViaDialog,
+    addMediaAssetsFromPaths,
+    addMediaAssetsFromFiles,
+    removeMediaAsset,
     addImageFromFile,
     addImageViaDialog,
     addLayerOfKind,
@@ -1259,15 +1975,30 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     redo,
     exportPhotoImage,
     addMediaItemToTimeline,
+    appendMediaClipsToTimeline,
     addTrack,
     toggleTrackMute,
     toggleTrackSolo,
+    toggleTrackVisible,
+    moveTimelineClip,
+    trimTimelineClip,
+    splitTimelineClip,
+    splitClipAtPlayhead,
+    removeTimelineClip,
+    removeSelectedTimelineClip,
     updateSelectedClipTransform,
     updateSelectedClipAdjustment,
     setSelectedClipTransition,
+    upsertClipKeyframe,
+    removeClipKeyframe,
+    addClipEffect,
+    removeClipEffect,
     upsertDuckingRule,
     setAudioMixPreset,
     upsertSubtitleCue,
+    removeSubtitleCue,
+    importSubtitlesSrt,
+    exportSubtitlesSrt,
     exportTimelineVideo,
   };
 }
