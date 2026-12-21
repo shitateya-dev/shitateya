@@ -1,5 +1,15 @@
-import { Copy, Download, FileUp, Plus, Trash2 } from "lucide-react";
-import { useState } from "react";
+import {
+  Clock,
+  Copy,
+  Download,
+  FileUp,
+  FolderOpen,
+  Paintbrush,
+  Plus,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
+import { type ChangeEvent, type DragEvent, useRef, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import {
   DEFAULT_SUBTITLE_STYLE,
@@ -13,22 +23,65 @@ import type {
   SubtitleCueDto,
   SubtitlePositionDto,
 } from "../../generated/bindings";
+import {
+  applyStyleToAllCues,
+  countOverlappingSubtitlePairs,
+  exportSubtitlesToSrt,
+  exportSubtitlesToVtt,
+  parseSubtitleFile,
+  resolveSubtitleOverlaps,
+  SUBTITLE_FONT_FAMILY_OPTIONS,
+  shiftSubtitleCuesTiming,
+} from "./subtitleFileCodec";
 
 export interface SubtitleInspectorTabProps {
   studio: StudioStateController;
 }
+
+const QUICK_OFFSET_PRESETS_MS: readonly number[] = [-500, -100, 100, 500];
 
 export function SubtitleInspectorTab({ studio }: SubtitleInspectorTabProps) {
   const [newText, setNewText] = useState("");
   const [srtPanelOpen, setSrtPanelOpen] = useState(false);
   const [srtBuffer, setSrtBuffer] = useState("");
   const [srtStatus, setSrtStatus] = useState<string | null>(null);
+  const [replaceOnImport, setReplaceOnImport] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [offsetInputMs, setOffsetInputMs] = useState("500");
+  const [batchBusy, setBatchBusy] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const timeline = studio.timeline;
   const subtitleTrack = timeline?.tracks.find((t) => t.kind === "subtitle") ?? null;
   const cues = subtitleTrack?.subtitleCues ?? [];
   const selectedCue: SubtitleCueDto | null =
     cues.find((c) => c.id === studio.selectedSubtitleCueId) ?? cues[0] ?? null;
+  const overlapCount = countOverlappingSubtitlePairs(cues);
+
+  const fontOptions =
+    selectedCue &&
+    !SUBTITLE_FONT_FAMILY_OPTIONS.some((opt) => opt.id === selectedCue.style.fontFamily)
+      ? [
+          ...SUBTITLE_FONT_FAMILY_OPTIONS,
+          { id: selectedCue.style.fontFamily, label: selectedCue.style.fontFamily },
+        ]
+      : SUBTITLE_FONT_FAMILY_OPTIONS;
+
+  const triggerTextDownload = (content: string, extension: "srt" | "vtt") => {
+    if (!content.trim() || typeof Blob === "undefined" || typeof URL === "undefined") return;
+    try {
+      const mime = extension === "vtt" ? "text/vtt;charset=utf-8" : "text/plain;charset=utf-8";
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${studio.project?.name ?? "subtitles"}.${extension}`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      // Fallback: text stays visible in buffer for manual copy
+    }
+  };
 
   const handleAddCue = () => {
     const trimmed = newText.trim();
@@ -68,25 +121,79 @@ export function SubtitleInspectorTab({ studio }: SubtitleInspectorTabProps) {
     });
   };
 
+  const handleImportSubtitleText = async (
+    rawText: string,
+    fileName?: string,
+    replace = replaceOnImport,
+  ) => {
+    if (!rawText.trim()) return;
+    const parsed = parseSubtitleFile(rawText, {
+      fileName,
+      baseStyle: selectedCue?.style ?? DEFAULT_SUBTITLE_STYLE,
+    });
+    if (parsed.cues.length === 0) {
+      setSrtStatus(
+        parsed.skippedCount > 0
+          ? `有効な字幕を読み込めませんでした（無効 ${parsed.skippedCount} 件）`
+          : "有効な字幕キューが見つかりませんでした",
+      );
+      return;
+    }
+
+    const normalizedSrt = exportSubtitlesToSrt(parsed.cues);
+    await studio.importSubtitlesSrt(normalizedSrt, replace);
+    setSrtBuffer(rawText);
+    const skipNote = parsed.skippedCount > 0 ? `（スキップ ${parsed.skippedCount} 件）` : "";
+    const label = parsed.format.toUpperCase();
+    setSrtStatus(`${label} から ${parsed.cues.length} 件を読み込みました${skipNote}`);
+  };
+
+  const handleSubtitleFile = async (file: File | null | undefined) => {
+    if (!file) return;
+    try {
+      const content = await file.text();
+      await handleImportSubtitleText(content, file.name, replaceOnImport);
+    } catch {
+      setSrtStatus(`ファイルの読み込みに失敗しました: ${file.name}`);
+    }
+  };
+
+  const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    void handleSubtitleFile(file);
+  };
+
+  const handleDropSubtitleFile = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsDragOver(false);
+    const file = event.dataTransfer?.files?.[0];
+    void handleSubtitleFile(file);
+  };
+
   const handleExportSrt = async () => {
-    const srt = await studio.exportSubtitlesSrt();
-    if (srt === null) return;
+    const backendSrt = await studio.exportSubtitlesSrt();
+    const srt = backendSrt?.trim() ? backendSrt : exportSubtitlesToSrt(cues);
+    if (!srt.trim() && backendSrt === null && cues.length === 0) {
+      setSrtStatus("字幕キューがまだありません");
+      return;
+    }
     setSrtBuffer(srt);
     setSrtPanelOpen(true);
-    setSrtStatus(srt.trim() ? "SRT を生成しました" : "字幕キューがまだありません");
-    if (srt.trim() && typeof Blob !== "undefined" && typeof URL !== "undefined") {
-      try {
-        const blob = new Blob([srt], { type: "text/plain;charset=utf-8" });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = `${studio.project?.name ?? "subtitles"}.srt`;
-        link.click();
-        URL.revokeObjectURL(url);
-      } catch {
-        // Fallback: text stays visible in buffer for manual copy
-      }
+    setSrtStatus(srt.trim() ? "SRT を生成・書き出しました" : "字幕キューがまだありません");
+    triggerTextDownload(srt, "srt");
+  };
+
+  const handleExportVtt = () => {
+    const vtt = exportSubtitlesToVtt(cues);
+    setSrtBuffer(vtt);
+    setSrtPanelOpen(true);
+    if (cues.length === 0) {
+      setSrtStatus("字幕キューがまだありません");
+      return;
     }
+    setSrtStatus("WebVTT を生成・書き出しました");
+    triggerTextDownload(vtt, "vtt");
   };
 
   const handleCopySrt = async () => {
@@ -99,17 +206,98 @@ export function SubtitleInspectorTab({ studio }: SubtitleInspectorTabProps) {
     }
   };
 
+  const handleApplyStyleToAll = async () => {
+    if (!selectedCue || cues.length === 0 || batchBusy) return;
+    setBatchBusy(true);
+    try {
+      const styledCues = applyStyleToAllCues(cues, selectedCue.style);
+      for (const cue of styledCues) {
+        await studio.upsertSubtitleCue(cue);
+      }
+      studio.setSelectedSubtitleCueId(selectedCue.id);
+      setSrtStatus(`全 ${styledCues.length} 件の字幕へスタイルを一括適用しました`);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleShiftAllTiming = async (deltaMs: number) => {
+    if (cues.length === 0 || batchBusy || !Number.isFinite(deltaMs)) return;
+    const rounded = Math.round(deltaMs);
+    if (rounded === 0) return;
+    setBatchBusy(true);
+    try {
+      const shifted = shiftSubtitleCuesTiming(cues, rounded);
+      const originalById = new Map(cues.map((cue) => [cue.id, cue]));
+      for (const cue of shifted) {
+        const orig = originalById.get(cue.id);
+        if (!orig || orig.startMs !== cue.startMs || orig.endMs !== cue.endMs) {
+          await studio.upsertSubtitleCue(cue);
+        }
+      }
+      if (selectedCue) {
+        studio.setSelectedSubtitleCueId(selectedCue.id);
+      }
+      const sign = rounded > 0 ? `+${rounded}` : `${rounded}`;
+      setSrtStatus(`全 ${shifted.length} 件の字幕を ${sign}ms シフトしました`);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleResolveOverlaps = async () => {
+    if (cues.length < 2 || batchBusy) return;
+    setBatchBusy(true);
+    try {
+      const { cues: resolved, adjustedCount } = resolveSubtitleOverlaps(cues);
+      if (adjustedCount === 0) {
+        setSrtStatus("重なっている字幕はありません");
+        return;
+      }
+      const originalById = new Map(cues.map((cue) => [cue.id, cue]));
+      for (const cue of resolved) {
+        const orig = originalById.get(cue.id);
+        if (!orig || orig.startMs !== cue.startMs || orig.endMs !== cue.endMs) {
+          await studio.upsertSubtitleCue(cue);
+        }
+      }
+      if (selectedCue) {
+        studio.setSelectedSubtitleCueId(selectedCue.id);
+      }
+      setSrtStatus(`重なり字幕 ${adjustedCount} 件を自動整理しました`);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-2.5 p-2.5">
-      {/* Quick Add Subtitle Cue */}
+      {/* Hidden File Picker (.srt / .vtt / .ass / .txt) */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".srt,.vtt,.ass,.txt"
+        aria-label="字幕ファイル選択 (.srt / .vtt / .ass)"
+        onChange={handleFileInputChange}
+        className="hidden"
+      />
+
+      {/* Quick Add Subtitle Cue & File Import / Export Actions */}
       <div className="space-y-1.5">
-        <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
-          <span className="font-semibold">汎用字幕 (Subtitle)</span>
-          <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-[var(--text-secondary)]">
+          <span className="font-semibold">
+            汎用字幕 (Subtitle)
+            {cues.length > 0 && (
+              <span className="ml-1 text-[9px] font-normal text-[var(--text-muted)]">
+                ({cues.length}件)
+              </span>
+            )}
+          </span>
+          <div className="flex flex-wrap items-center gap-1">
             <button
               type="button"
               onClick={() => setSrtPanelOpen((o) => !o)}
-              title="SRT インポート / テキスト表示"
+              title="SRT / VTT / ASS テキスト貼付・表示"
               className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
               <FileUp className="h-3 w-3" />
@@ -118,14 +306,64 @@ export function SubtitleInspectorTab({ studio }: SubtitleInspectorTabProps) {
             <button
               type="button"
               onClick={() => void handleExportSrt()}
-              title="SRT 形式で書き出す"
+              title="SRT 形式でワンクリック書き出し"
               className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
             >
               <Download className="h-3 w-3 text-[var(--accent-focus)]" />
-              <span>SRT 書出</span>
+              <span>SRT 書き出し</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportVtt}
+              title="WebVTT 形式でワンクリック書き出し"
+              className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+            >
+              <Download className="h-3 w-3 text-[#65b5ff]" />
+              <span>VTT 書き出し</span>
             </button>
           </div>
         </div>
+
+        {/* File Picker & Drag-and-Drop Zone */}
+        <section
+          aria-label="字幕ファイル読み込みエリア"
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDragOver(true);
+          }}
+          onDragLeave={() => setIsDragOver(false)}
+          onDrop={handleDropSubtitleFile}
+          className={`flex items-center justify-between gap-1.5 rounded-[3px] border border-dashed px-2 py-1.5 text-[10px] transition-colors ${
+            isDragOver
+              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+              : "border-[var(--border-default)] bg-[var(--bg-canvas)]/70 text-[var(--text-secondary)]"
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-medium text-[var(--text-primary)] hover:text-[var(--accent-focus)]"
+          >
+            <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
+            <span className="truncate">字幕ファイル読込（.srt / .vtt / .ass）</span>
+          </button>
+          <label className="flex shrink-0 cursor-pointer items-center gap-1 text-[9px] text-[var(--text-muted)]">
+            <input
+              type="checkbox"
+              checked={replaceOnImport}
+              onChange={(e) => setReplaceOnImport(e.target.checked)}
+              aria-label="読込時に既存字幕を置換"
+              className="h-3 w-3 accent-[var(--accent-focus)]"
+            />
+            <span>置換</span>
+          </label>
+        </section>
+
+        {srtStatus && (
+          <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[10px] text-[var(--accent-focus)]">
+            {srtStatus}
+          </div>
+        )}
 
         <div className="flex gap-1">
           <input
@@ -150,12 +388,11 @@ export function SubtitleInspectorTab({ studio }: SubtitleInspectorTabProps) {
         </div>
       </div>
 
-      {/* SRT Import / Export Drawer */}
+      {/* SRT / VTT / ASS Text Import & Export Drawer */}
       {srtPanelOpen && (
         <div className="space-y-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2">
           <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
-            <span>SRT テキスト（読込・書出）</span>
-            {srtStatus && <span className="text-[var(--accent-focus)]">{srtStatus}</span>}
+            <span>SRT / VTT / ASS テキスト（貼付読込・書出）</span>
           </div>
           <textarea
             rows={4}
@@ -177,10 +414,7 @@ export function SubtitleInspectorTab({ studio }: SubtitleInspectorTabProps) {
             <button
               type="button"
               disabled={!srtBuffer.trim()}
-              onClick={() => {
-                void studio.importSubtitlesSrt(srtBuffer, false);
-                setSrtStatus("SRT を読み込みました");
-              }}
+              onClick={() => void handleImportSubtitleText(srtBuffer, undefined, replaceOnImport)}
               className="h-[22px] rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[#111318] hover:brightness-110 disabled:opacity-40"
             >
               SRT を読み込む
@@ -189,11 +423,73 @@ export function SubtitleInspectorTab({ studio }: SubtitleInspectorTabProps) {
         </div>
       )}
 
+      {/* Batch Timing Offset & Overlap Cleanup Controls */}
+      <div className="space-y-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2">
+        <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
+          <span className="flex items-center gap-1 font-semibold">
+            <Clock className="h-3 w-3 text-[var(--accent-focus)]" />
+            <span>全字幕の時間オフセット調整（±ms）</span>
+          </span>
+          {overlapCount > 0 && (
+            <span className="rounded-[2px] bg-[#5a3b18] px-1.5 py-0.5 text-[9px] text-[#ffd08a] tabular-nums">
+              重なり {overlapCount} 件
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1">
+          <input
+            type="number"
+            step={50}
+            value={offsetInputMs}
+            onChange={(e) => setOffsetInputMs(e.target.value)}
+            aria-label="全字幕オフセット (ms)"
+            className="w-[74px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[11px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
+          />
+          <span className="text-[10px] text-[var(--text-muted)]">ms</span>
+          <button
+            type="button"
+            disabled={cues.length === 0 || batchBusy}
+            onClick={() => {
+              const delta = Number.parseInt(offsetInputMs, 10);
+              if (!Number.isNaN(delta)) void handleShiftAllTiming(delta);
+            }}
+            className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:opacity-40"
+          >
+            オフセット適用
+          </button>
+        </div>
+
+        <div className="grid grid-cols-4 gap-1">
+          {QUICK_OFFSET_PRESETS_MS.map((delta) => (
+            <button
+              key={delta}
+              type="button"
+              disabled={cues.length === 0 || batchBusy}
+              onClick={() => void handleShiftAllTiming(delta)}
+              className="h-[20px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[9px] text-[var(--text-secondary)] tabular-nums hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            >
+              {delta > 0 ? `+${delta}ms` : `${delta}ms`}
+            </button>
+          ))}
+        </div>
+
+        <button
+          type="button"
+          disabled={cues.length < 2 || batchBusy}
+          onClick={() => void handleResolveOverlaps()}
+          className="flex h-[24px] w-full items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:opacity-40"
+        >
+          <Sparkles className="h-3 w-3 text-[#e0a84f]" />
+          <span>重なり字幕を自動整理</span>
+        </button>
+      </div>
+
       {/* Subtitle Cue List */}
       <div className="max-h-[120px] space-y-1 overflow-y-auto">
         {cues.length === 0 ? (
           <p className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 py-2.5 text-center text-[10px] text-[var(--text-muted)]">
-            字幕はまだありません。上の入力欄から追加してください。
+            字幕はまだありません。上の入力欄または字幕ファイル読込から追加してください。
           </p>
         ) : (
           cues.map((cue) => {
@@ -238,8 +534,20 @@ export function SubtitleInspectorTab({ studio }: SubtitleInspectorTabProps) {
       {/* Selected Cue Detailed Style & Timing Editor */}
       {selectedCue && (
         <div className="space-y-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2">
-          <div className="text-[10px] font-semibold text-[var(--text-secondary)]">
-            選択字幕の編集
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[10px] font-semibold text-[var(--text-secondary)]">
+              選択字幕の編集
+            </span>
+            <button
+              type="button"
+              disabled={cues.length === 0 || batchBusy}
+              onClick={() => void handleApplyStyleToAll()}
+              title="現在の書体・サイズ・色・縁取り・背景帯・配置・アニメーションを全字幕へ統一適用"
+              className="flex h-[22px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[#111318] hover:brightness-110 disabled:opacity-40"
+            >
+              <Paintbrush className="h-3 w-3" />
+              <span>このスタイルを全字幕へ一括適用</span>
+            </button>
           </div>
 
           <textarea
@@ -281,6 +589,23 @@ export function SubtitleInspectorTab({ studio }: SubtitleInspectorTabProps) {
               />
             </label>
           </div>
+
+          {/* Font Family */}
+          <label className="block space-y-0.5">
+            <span className="text-[10px] text-[var(--text-secondary)]">書体 (フォント)</span>
+            <select
+              aria-label="字幕書体"
+              value={selectedCue.style.fontFamily}
+              onChange={(e) => updateSelectedStyle({ fontFamily: e.target.value })}
+              className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none"
+            >
+              {fontOptions.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
 
           {/* Position & Animation */}
           <div className="grid grid-cols-2 gap-1.5">

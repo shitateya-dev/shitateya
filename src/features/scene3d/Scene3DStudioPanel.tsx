@@ -1,22 +1,30 @@
 import {
+  AlertCircle,
   Box,
   Camera,
+  CheckCircle2,
   Circle,
   Compass,
   Copy,
   Cylinder,
   Diamond,
+  Download,
   Eye,
   EyeOff,
+  Film,
+  FolderOpen,
   Grid3x3,
   Image as ImageIcon,
   Layers,
   Lightbulb,
+  Loader2,
   Lock,
+  Maximize2,
   Pause,
   Play,
   Repeat,
   RotateCcw,
+  ScanSearch,
   SkipBack,
   Square,
   Sun,
@@ -34,6 +42,15 @@ import {
   useRef,
   useState,
 } from "react";
+import {
+  type Audio3dIpcBridge,
+  formatAudio3dIpcError,
+  getDefaultAudio3dIpcBridge,
+  runScene3DAnimationVideoExportWorkflow,
+  runScene3DFramePngExportWorkflow,
+  runScene3DMeshInspectWorkflow,
+} from "../audio/audio3dIpcBridge";
+import { computeFitCameraForObjects } from "./scene3dMath";
 import { renderScene3DToCanvas, type Scene3DRenderStats } from "./scene3dRenderer";
 import {
   evaluateScene3DAtTime,
@@ -45,12 +62,27 @@ import {
   useScene3DState,
 } from "./scene3dStore";
 
+const JP_TEXT3D_PRESETS: readonly string[] = ["仕立て屋", "東京", "新作公開", "SHITATEYA"];
+
+const SCENE3D_EXPORT_RESOLUTIONS = [
+  { id: "1280x720", label: "720p (1280×720)", width: 1280, height: 720 },
+  { id: "1920x1080", label: "1080p (1920×1080)", width: 1920, height: 1080 },
+  { id: "640x360", label: "軽量 (640×360)", width: 640, height: 360 },
+] as const;
+
+type Scene3DExportResolutionId = (typeof SCENE3D_EXPORT_RESOLUTIONS)[number]["id"];
+
 export interface Scene3DStudioPanelProps {
   /** 背景写真/動画フレーム URL（指定時は透過合成の背景プレビューとして描画可能） */
   backgroundImageUrl?: string | null;
   className?: string;
   /** 将来の統合フェーズで 3D ビューポートの透過合成スナップショットを受け取るフック */
   onCaptureCompositeFrame?: (dataUrl: string) => void;
+  /** Rust Tauri IPC ブリッジ（未指定時は自動判定） */
+  ipcBridge?: Audio3dIpcBridge;
+  defaultMeshInspectPath?: string;
+  defaultPngOutputPath?: string;
+  defaultVideoOutputPath?: string;
 }
 
 type InspectorTabId = "object" | "camera" | "lighting";
@@ -199,9 +231,21 @@ export function Scene3DStudioPanel({
   backgroundImageUrl = null,
   className = "",
   onCaptureCompositeFrame,
+  ipcBridge,
+  defaultMeshInspectPath = "",
+  defaultPngOutputPath = "",
+  defaultVideoOutputPath = "",
 }: Scene3DStudioPanelProps) {
   const scene = useScene3DState();
   const [inspectorTab, setInspectorTab] = useState<InspectorTabId>("object");
+  const [ipcMeshPath, setIpcMeshPath] = useState<string>(defaultMeshInspectPath);
+  const [ipcPngOutputPath, setIpcPngOutputPath] = useState<string>(defaultPngOutputPath);
+  const [ipcVideoOutputPath, setIpcVideoOutputPath] = useState<string>(defaultVideoOutputPath);
+  const [ipcResolutionId, setIpcResolutionId] = useState<Scene3DExportResolutionId>("1280x720");
+  const [ipcVideoFps, setIpcVideoFps] = useState<number>(30);
+  const [ipcBusyAction, setIpcBusyAction] = useState<"inspect" | "png" | "mp4" | null>(null);
+  const [ipcResultSummary, setIpcResultSummary] = useState<string | null>(null);
+  const [ipcError, setIpcError] = useState<string | null>(null);
   const [renderStats, setRenderStats] = useState<Scene3DRenderStats>({
     totalTriangles: 0,
     drawnTriangles: 0,
@@ -209,6 +253,14 @@ export function Scene3DStudioPanel({
     visibleObjects: 0,
     averageLuminance: 0,
   });
+
+  const resolvedIpcBridge = useMemo(() => ipcBridge ?? getDefaultAudio3dIpcBridge(), [ipcBridge]);
+  const activeExportResolution = useMemo(
+    () =>
+      SCENE3D_EXPORT_RESOLUTIONS.find((item) => item.id === ipcResolutionId) ??
+      SCENE3D_EXPORT_RESOLUTIONS[0],
+    [ipcResolutionId],
+  );
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const viewportBoxRef = useRef<HTMLDivElement | null>(null);
@@ -406,6 +458,21 @@ export function Scene3DStudioPanel({
     }
   };
 
+  const handleFitCamera = () => {
+    const latest = evaluateScene3DAtTime(getScene3DState());
+    const aspect = viewportSize.width / Math.max(1, viewportSize.height);
+    const fitted = computeFitCameraForObjects(latest.renderObjects, latest.camera, aspect);
+    scene3dActions.updateCamera({
+      target: fitted.target,
+      distance: fitted.distance,
+    });
+  };
+
+  const handleInsertJapanesePresetText = (presetText = "仕立て屋") => {
+    scene3dActions.addText3D(presetText);
+    handleFitCamera();
+  };
+
   const handleCaptureComposite = () => {
     const canvas = canvasRef.current;
     if (!canvas || !onCaptureCompositeFrame) return;
@@ -413,6 +480,128 @@ export function Scene3DStudioPanel({
       onCaptureCompositeFrame(canvas.toDataURL("image/png"));
     } catch {
       // セキュリティ制限環境では無視
+    }
+  };
+
+  const handleInspectMeshRust = async () => {
+    if (ipcBusyAction !== null) return;
+    setIpcError(null);
+    let targetPath = ipcMeshPath.trim();
+
+    try {
+      if (!targetPath && resolvedIpcBridge.pickOpenFilePath) {
+        const picked = await resolvedIpcBridge.pickOpenFilePath({
+          title: "Rust 3D エンジンで検査する .obj / .glb ファイルを選択",
+          filters: [{ name: "3D Model", extensions: ["obj", "glb"] }],
+        });
+        if (!picked) return;
+        targetPath = picked;
+        setIpcMeshPath(picked);
+      } else if (!targetPath && resolvedIpcBridge.mode === "browser") {
+        targetPath = "model.obj";
+      }
+
+      setIpcBusyAction("inspect");
+      const info = await runScene3DMeshInspectWorkflow({
+        bridge: resolvedIpcBridge,
+        path: targetPath,
+      });
+      const sizeSummary = info.boundingBox
+        ? ` · 境界 ${(info.boundingBox.size.x ?? 0).toFixed(2)}×${(info.boundingBox.size.y ?? 0).toFixed(2)}×${(info.boundingBox.size.z ?? 0).toFixed(2)}`
+        : "";
+      setIpcResultSummary(
+        `メッシュ検査完了: ${info.name}（頂点 ${info.vertexCount} / 三角形 ${info.triangleCount}${sizeSummary}）`,
+      );
+    } catch (error) {
+      setIpcError(formatAudio3dIpcError(error));
+    } finally {
+      setIpcBusyAction(null);
+    }
+  };
+
+  const handleExportPngRust = async () => {
+    if (ipcBusyAction !== null) return;
+    setIpcError(null);
+    let outputPath = ipcPngOutputPath.trim();
+
+    try {
+      if (!outputPath && resolvedIpcBridge.pickSaveFilePath) {
+        const picked = await resolvedIpcBridge.pickSaveFilePath({
+          title: "3D 透過 PNG の書き出し先を選択",
+          defaultName: "scene3d_frame.png",
+          filters: [{ name: "PNG Image", extensions: ["png"] }],
+        });
+        if (!picked) return;
+        outputPath = picked;
+        setIpcPngOutputPath(picked);
+      } else if (!outputPath && resolvedIpcBridge.mode === "browser") {
+        outputPath = "scene3d_frame.png";
+      }
+
+      setIpcBusyAction("png");
+      const result = await runScene3DFramePngExportWorkflow({
+        bridge: resolvedIpcBridge,
+        scene: getScene3DState(),
+        outputPath,
+        timeSecs: scene.currentTimeMs / 1000,
+        width: activeExportResolution.width,
+        height: activeExportResolution.height,
+        supersample: 1,
+      });
+      setIpcResultSummary(
+        `透過 PNG 書き出し完了: ${result.outputPath}（${result.width}×${result.height} / 不透明ピクセル ${result.opaquePixels.toLocaleString()}）`,
+      );
+    } catch (error) {
+      setIpcError(formatAudio3dIpcError(error));
+    } finally {
+      setIpcBusyAction(null);
+    }
+  };
+
+  const handleExportMp4Rust = async () => {
+    if (ipcBusyAction !== null) return;
+    setIpcError(null);
+    let outputPath = ipcVideoOutputPath.trim();
+
+    try {
+      if (!outputPath && resolvedIpcBridge.pickSaveFilePath) {
+        const picked = await resolvedIpcBridge.pickSaveFilePath({
+          title: "3D アニメーション動画 MP4 の書き出し先を選択",
+          defaultName: "scene3d_animation.mp4",
+          filters: [
+            { name: "MP4 Video", extensions: ["mp4"] },
+            { name: "WebM Alpha", extensions: ["webm"] },
+          ],
+        });
+        if (!picked) return;
+        outputPath = picked;
+        setIpcVideoOutputPath(picked);
+      } else if (!outputPath && resolvedIpcBridge.mode === "browser") {
+        outputPath = "scene3d_animation.mp4";
+      }
+
+      setIpcBusyAction("mp4");
+      const format = outputPath.toLowerCase().endsWith(".webm") ? "webm_vp9_alpha" : "mp4_h264";
+      const result = await runScene3DAnimationVideoExportWorkflow({
+        bridge: resolvedIpcBridge,
+        scene: getScene3DState(),
+        outputPath,
+        startSecs: 0,
+        durationSecs: scene.timelineDurationMs / 1000,
+        fps: ipcVideoFps,
+        format,
+        width: activeExportResolution.width,
+        height: activeExportResolution.height,
+        supersample: 1,
+      });
+      const durLabel = result.durationSecs !== null ? `${result.durationSecs.toFixed(1)}s` : "";
+      setIpcResultSummary(
+        `3D 動画書き出し完了: ${result.outputPath}（${result.width}×${result.height} · ${result.frameCount} フレーム @ ${result.fps}fps ${durLabel}）`,
+      );
+    } catch (error) {
+      setIpcError(formatAudio3dIpcError(error));
+    } finally {
+      setIpcBusyAction(null);
     }
   };
 
@@ -493,6 +682,16 @@ export function Scene3DStudioPanel({
             <Type className="h-3 w-3" />
             <span>3D 立体文字</span>
           </button>
+          <button
+            type="button"
+            data-scene3d-add="text3d-jp"
+            onClick={() => handleInsertJapanesePresetText("仕立て屋")}
+            title="日本語の立体文字プリセット「仕立て屋」をワンクリックで追加"
+            className="flex items-center gap-1 rounded-[2px] border border-[#6a4e26] bg-[#362816] px-2 py-1 text-[11px] text-[#f7d98c] hover:bg-[#46341d]"
+          >
+            <Type className="h-3 w-3" />
+            <span>日本語: 仕立て屋</span>
+          </button>
 
           <input
             ref={fileInputRef}
@@ -526,6 +725,17 @@ export function Scene3DStudioPanel({
                 {preset.label}
               </button>
             ))}
+            <button
+              type="button"
+              data-scene3d-fit-camera="true"
+              onClick={handleFitCamera}
+              title="全オブジェクトを画面内へ収める (Fit Camera)"
+              aria-label="全体収め (Fit Camera)"
+              className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <Maximize2 className="h-3 w-3" />
+              <span>全体収め</span>
+            </button>
             <button
               type="button"
               onClick={() => scene3dActions.resetCamera()}
@@ -603,6 +813,176 @@ export function Scene3DStudioPanel({
           )}
         </div>
       </header>
+
+      {/* Rust 3D エンジン実接続バー：.obj/.glb メッシュ検査・透過 PNG・MP4 動画書き出し */}
+      <div
+        data-scene3d-ipc-bar="true"
+        data-testid="scene3d-rust-ipc-bar"
+        data-ipc-mode={resolvedIpcBridge.mode}
+        data-ipc-busy={ipcBusyAction ?? "idle"}
+        className="flex flex-col gap-1 border-b border-[var(--border-subtle)] bg-[#14161b] px-2.5 py-1.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="flex items-center gap-1 text-[10px] font-semibold text-[var(--text-secondary)]">
+              <Download className="h-3 w-3 text-[var(--accent-focus)]" />
+              <span>Rust 3D 実出力・検査</span>
+            </span>
+            <select
+              aria-label="Rust 3D 書き出し解像度"
+              data-testid="scene3d-ipc-resolution"
+              value={ipcResolutionId}
+              disabled={ipcBusyAction !== null}
+              onChange={(e) => setIpcResolutionId(e.target.value as Scene3DExportResolutionId)}
+              className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none disabled:opacity-50"
+            >
+              {SCENE3D_EXPORT_RESOLUTIONS.map((res) => (
+                <option key={res.id} value={res.id}>
+                  {res.label}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="3D 動画書き出し FPS"
+              data-testid="scene3d-ipc-fps"
+              value={ipcVideoFps}
+              disabled={ipcBusyAction !== null}
+              onChange={(e) => setIpcVideoFps(Number(e.target.value))}
+              className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none disabled:opacity-50"
+            >
+              <option value={24}>24 fps</option>
+              <option value={30}>30 fps</option>
+              <option value={60}>60 fps</option>
+            </select>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center gap-1">
+              <input
+                type="text"
+                data-testid="scene3d-ipc-mesh-path"
+                aria-label="検査対象 .obj/.glb パス"
+                placeholder="検査パス (.obj/.glb)"
+                value={ipcMeshPath}
+                disabled={ipcBusyAction !== null}
+                onChange={(e) => setIpcMeshPath(e.target.value)}
+                className="h-[22px] w-[132px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-50"
+              />
+              {resolvedIpcBridge.pickOpenFilePath && (
+                <button
+                  type="button"
+                  data-testid="scene3d-ipc-pick-mesh"
+                  aria-label="検査対象 3D モデルを参照"
+                  disabled={ipcBusyAction !== null}
+                  onClick={async () => {
+                    const picked = await resolvedIpcBridge.pickOpenFilePath?.({
+                      title: "検査する .obj / .glb モデルを選択",
+                      filters: [{ name: "3D Model", extensions: ["obj", "glb"] }],
+                    });
+                    if (picked) {
+                      setIpcMeshPath(picked);
+                      setIpcError(null);
+                    }
+                  }}
+                  className="flex h-[22px] items-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                >
+                  <FolderOpen className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              data-testid="scene3d-ipc-inspect-btn"
+              disabled={ipcBusyAction !== null}
+              onClick={() => void handleInspectMeshRust()}
+              className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[#2f5746] bg-[#1d3129] px-2 text-[10px] font-medium text-[#7ed9ac] hover:bg-[#253f34] disabled:opacity-45"
+            >
+              {ipcBusyAction === "inspect" ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <ScanSearch className="h-3 w-3" />
+              )}
+              <span>
+                {ipcBusyAction === "inspect" ? "検査中..." : ".obj/.glb メッシュ検査 (Rust)"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="scene3d-ipc-png-btn"
+              disabled={ipcBusyAction !== null}
+              onClick={() => void handleExportPngRust()}
+              className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[#2f4d78] bg-[#1c2b42] px-2 text-[10px] font-medium text-[#8cc0ff] hover:bg-[#243857] disabled:opacity-45"
+            >
+              {ipcBusyAction === "png" ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <ImageIcon className="h-3 w-3" />
+              )}
+              <span>
+                {ipcBusyAction === "png" ? "PNG 書き出し中..." : "透過 PNG 書き出し (Rust)"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="scene3d-ipc-mp4-btn"
+              disabled={ipcBusyAction !== null}
+              onClick={() => void handleExportMp4Rust()}
+              className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[#6e5628] bg-[#362c19] px-2 text-[10px] font-medium text-[#f2c96c] hover:bg-[#473a22] disabled:opacity-45"
+            >
+              {ipcBusyAction === "mp4" ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Film className="h-3 w-3" />
+              )}
+              <span>
+                {ipcBusyAction === "mp4" ? "MP4 書き出し中..." : "3D 動画 MP4 書き出し (Rust)"}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {ipcResultSummary && (
+          <div
+            data-testid="scene3d-ipc-result"
+            className="flex items-center justify-between gap-2 rounded-[2px] border border-[#2a4a3b] bg-[#14231c] px-2 py-0.5 text-[10px] text-[#9be5be]"
+          >
+            <span className="flex items-center gap-1.5">
+              <CheckCircle2 className="h-3 w-3 shrink-0 text-[#3fb97a]" />
+              <span>{ipcResultSummary}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setIpcResultSummary(null)}
+              className="rounded-[2px] border border-[#34614c] px-1.5 py-0.5 text-[9px] hover:bg-[#1e352a]"
+            >
+              閉じる
+            </button>
+          </div>
+        )}
+
+        {ipcError && (
+          <div
+            role="alert"
+            data-testid="scene3d-ipc-error"
+            className="flex items-center justify-between gap-2 rounded-[2px] border border-[#693232] bg-[#361c1c] px-2 py-0.5 text-[10px] text-[#f5b4b4]"
+          >
+            <span className="flex items-center gap-1.5">
+              <AlertCircle className="h-3 w-3 shrink-0" />
+              <span>{ipcError}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setIpcError(null)}
+              className="rounded-[2px] border border-[#7c3d3d] px-1.5 py-0.5 text-[9px] hover:bg-[#4a2525]"
+            >
+              閉じる
+            </button>
+          </div>
+        )}
+      </div>
 
       {/* エラー通知バー */}
       {scene.lastError && (
@@ -847,7 +1227,20 @@ export function Scene3DStudioPanel({
                 {/* 3D 立体文字オプション */}
                 {selectedObject.kind === "text3d" && selectedObject.textOptions && (
                   <div className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2">
-                    <div className="text-[10px] font-semibold text-[#f3cf78]">3D 立体文字設定</div>
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[10px] font-semibold text-[#f3cf78]">
+                        3D 立体文字設定
+                      </span>
+                      <button
+                        type="button"
+                        data-scene3d-inspector-fit-camera="true"
+                        onClick={handleFitCamera}
+                        className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+                      >
+                        <Maximize2 className="h-2.5 w-2.5" />
+                        <span>全体収め</span>
+                      </button>
+                    </div>
                     <label className="flex flex-col gap-1">
                       <span className="text-[10px] text-[var(--text-secondary)]">表示テキスト</span>
                       <input
@@ -860,6 +1253,23 @@ export function Scene3DStudioPanel({
                         className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
                       />
                     </label>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {JP_TEXT3D_PRESETS.map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          disabled={selectedObject.locked}
+                          data-scene3d-text-preset={preset}
+                          onClick={() => {
+                            scene3dActions.updateText3D(selectedObject.id, { text: preset });
+                            handleFitCamera();
+                          }}
+                          className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
                     <CompactRangeField
                       label="押し出し厚み (Z Depth)"
                       value={selectedObject.textOptions.depth}

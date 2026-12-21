@@ -12,16 +12,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::features::render::domain::brush::apply_brush_stroke;
 use crate::features::render::domain::color_space::parse_hex_rgba;
-use crate::features::render::domain::compositor::LinearCanvas;
-use crate::features::render::domain::curves::ToneCurveSpec;
-use crate::features::render::domain::effects::{apply_rounded_mask_in_transform, LayerEffectSpec};
-use crate::features::render::domain::presets::ColorGradePreset;
-use crate::features::render::domain::selection::{apply_with_selection, SelectionSpec};
+use crate::features::render::domain::compositor::{
+    apply_grade_and_curve, render_retouch_layer, LinearCanvas, RetouchLayerSource,
+};
 use crate::features::render::domain::{
-    DecodedLayerImage, RenderAdjustment, RenderBlendMode, RenderError, RetouchLayerSpec,
-    RetouchRenderRequest,
+    DecodedLayerImage, RenderBlendMode, RenderError, RetouchRenderRequest,
 };
 
 const PSD_MAX_DIMENSION: u32 = 30_000;
@@ -34,7 +30,9 @@ const PSD_DEPTH_8BIT: u16 = 8;
 const PSD_COLOR_MODE_RGB: u16 = 3;
 const PSD_COMPRESSION_RAW: u16 = 0;
 const PSD_RESOURCE_RESOLUTION_INFO: i16 = 1005;
-const PSD_FLAG_VISIBLE_BIT: u8 = 1 << 1;
+/// Adobe Photoshop Layer Record `flags` bit 1 (`0x02`):
+/// `0` = visible, `1` = hidden (matches Photoshop, GIMP, Photopea, and `psd-tools`).
+const PSD_FLAG_HIDDEN_BIT: u8 = 1 << 1;
 // Cap legacy Pascal name below 255 so `(name_len + 1)` never overflows u8 in strict readers;
 // full untruncated Unicode names are always stored in the `luni` tagged block.
 const MAX_PASCAL_NAME_BYTES: usize = 251;
@@ -80,8 +78,22 @@ pub fn build_retouch_psd_document(
     decoded_layers: &[Option<DecodedLayerImage>],
     layer_names: Option<&[String]>,
 ) -> Result<PsdExportDocument, RenderError> {
+    let sources: Vec<RetouchLayerSource<'_>> = decoded_layers
+        .iter()
+        .map(|decoded| RetouchLayerSource::from(decoded.as_ref()))
+        .collect();
+    build_retouch_psd_document_from_sources(request, &sources, layer_names)
+}
+
+/// Same as [`build_retouch_psd_document`], taking per-layer sources so text layers carry their
+/// laid-out glyph coverage and shape layers draw themselves.
+pub fn build_retouch_psd_document_from_sources(
+    request: &RetouchRenderRequest,
+    sources: &[RetouchLayerSource<'_>],
+    layer_names: Option<&[String]>,
+) -> Result<PsdExportDocument, RenderError> {
     request.validate()?;
-    if decoded_layers.len() != request.layers.len() {
+    if sources.len() != request.layers.len() {
         return Err(RenderError::InvalidRequest(
             "Decoded layer count does not match retouch render request layer count".to_string(),
         ));
@@ -100,14 +112,9 @@ pub fn build_retouch_psd_document(
     let mut composite = LinearCanvas::solid(request.width, request.height, background)?;
     let mut psd_layers = Vec::with_capacity(request.layers.len());
 
-    for (index, (spec, decoded)) in request.layers.iter().zip(decoded_layers.iter()).enumerate() {
-        let layer_canvas = evaluate_single_retouch_layer(
-            request.width,
-            request.height,
-            spec,
-            decoded.as_ref(),
-            index,
-        )?;
+    for (index, (spec, source)) in request.layers.iter().zip(sources.iter()).enumerate() {
+        let layer_canvas =
+            render_retouch_layer(request.width, request.height, spec, *source, index)?;
         let blend_mode = RenderBlendMode::from_key(&spec.base.blend_mode_key)?;
 
         if spec.base.visible && spec.base.opacity > 0.0 {
@@ -363,13 +370,13 @@ fn write_layer_record(out: &mut Vec<u8>, layer: &PsdExportLayer) -> Result<(), R
     out.extend_from_slice(PSD_TAG_SIGNATURE);
     out.extend_from_slice(psd_blend_mode_key(layer.blend_mode));
 
-    // Opacity, clipping (0 = base), flags, filler (0)
+    // Opacity, clipping (0 = base), flags (bit 1 = 1 means hidden per Adobe PSD spec), filler (0)
     out.push(layer.opacity);
     out.push(0);
     out.push(if layer.visible {
-        PSD_FLAG_VISIBLE_BIT
-    } else {
         0
+    } else {
+        PSD_FLAG_HIDDEN_BIT
     });
     out.push(0);
 
@@ -488,129 +495,5 @@ fn resolve_layer_name(layer_names: Option<&[String]>, index: usize, fallback_id:
         trimmed_id.to_string()
     } else {
         format!("Layer {}", index + 1)
-    }
-}
-
-fn evaluate_single_retouch_layer(
-    canvas_width: u32,
-    canvas_height: u32,
-    spec: &RetouchLayerSpec,
-    decoded: Option<&DecodedLayerImage>,
-    index: usize,
-) -> Result<LinearCanvas, RenderError> {
-    let base = &spec.base;
-    let mut source_canvas = match decoded {
-        Some(img) => LinearCanvas::from_decoded(img)?,
-        None => LinearCanvas::color_card(canvas_width, canvas_height, &base.id, index)?,
-    };
-    let (src_w, src_h) = (source_canvas.width(), source_canvas.height());
-
-    let mut layer_canvas = if let Some(ref layer_selection) = spec.selection {
-        let mut transformed =
-            source_canvas.transform_to_canvas(canvas_width, canvas_height, &base.transform)?;
-        apply_grade_and_curve(
-            &mut transformed,
-            base.color_preset,
-            &base.adjustment,
-            spec.tone_curve.as_ref(),
-            Some(layer_selection),
-        )?;
-        transformed
-    } else {
-        apply_grade_and_curve(
-            &mut source_canvas,
-            base.color_preset,
-            &base.adjustment,
-            spec.tone_curve.as_ref(),
-            None,
-        )?;
-        source_canvas.transform_to_canvas(canvas_width, canvas_height, &base.transform)?
-    };
-
-    if !spec.brush_strokes.is_empty() {
-        layer_canvas
-            .apply_brush_strokes_in_selection(&spec.brush_strokes, spec.selection.as_ref())?;
-    }
-
-    for effect in &base.effects {
-        match effect {
-            LayerEffectSpec::GaussianBlur { radius } => {
-                layer_canvas.apply_gaussian_blur(*radius)?;
-            }
-            LayerEffectSpec::DropShadow {
-                offset_x,
-                offset_y,
-                blur_radius,
-                color_hex,
-                opacity,
-            } => {
-                layer_canvas.apply_drop_shadow(
-                    *offset_x,
-                    *offset_y,
-                    *blur_radius,
-                    color_hex,
-                    *opacity,
-                )?;
-            }
-            LayerEffectSpec::StrokeBorder {
-                width_px,
-                color_hex,
-                opacity,
-            } => {
-                layer_canvas.apply_stroke_border(*width_px, color_hex, *opacity)?;
-            }
-            LayerEffectSpec::RoundedMask { radius_px } => {
-                apply_rounded_mask_in_transform(
-                    &mut layer_canvas,
-                    src_w,
-                    src_h,
-                    &base.transform,
-                    *radius_px,
-                )?;
-            }
-            LayerEffectSpec::AlphaMask(mask) => {
-                layer_canvas.apply_alpha_mask(mask)?;
-            }
-            LayerEffectSpec::ToneCurve(curve) => {
-                layer_canvas.apply_tone_curve(curve)?;
-            }
-            LayerEffectSpec::BrushStroke(stroke) => {
-                apply_brush_stroke(&mut layer_canvas, stroke)?;
-            }
-        }
-    }
-
-    Ok(layer_canvas)
-}
-
-fn apply_grade_and_curve(
-    canvas: &mut LinearCanvas,
-    preset: Option<ColorGradePreset>,
-    adjustment: &RenderAdjustment,
-    tone_curve: Option<&ToneCurveSpec>,
-    selection: Option<&SelectionSpec>,
-) -> Result<(), RenderError> {
-    let has_preset = preset.is_some();
-    let has_adj = !adjustment.is_identity();
-    let has_curve = tone_curve.is_some_and(|c| !c.is_identity());
-    if !has_preset && !has_adj && !has_curve {
-        return Ok(());
-    }
-
-    let apply_ops = |target: &mut LinearCanvas| -> Result<(), RenderError> {
-        if let Some(p) = preset {
-            target.apply_preset(p);
-        }
-        target.apply_adjustment(adjustment);
-        if let Some(curve) = tone_curve {
-            target.apply_tone_curve(curve)?;
-        }
-        Ok(())
-    };
-
-    if let Some(sel) = selection {
-        apply_with_selection(canvas, sel, apply_ops)
-    } else {
-        apply_ops(canvas)
     }
 }

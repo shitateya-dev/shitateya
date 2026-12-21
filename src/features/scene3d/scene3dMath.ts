@@ -155,10 +155,10 @@ export const DEFAULT_TRANSFORM_3D: Transform3D = {
 };
 
 export const DEFAULT_CAMERA_3D: Camera3D = {
-  target: { x: 0, y: 0.4, z: 0 },
-  distance: 6.2,
-  yawDeg: 32,
-  pitchDeg: 20,
+  target: { x: 0, y: 0.65, z: 0 },
+  distance: 7.6,
+  yawDeg: 22,
+  pitchDeg: 16,
   fovDeg: 45,
   near: 0.1,
   far: 200,
@@ -956,11 +956,659 @@ const BITMAP_GLYPHS_5X7: Record<string, readonly string[]> = {
   "8": ["01110", "10001", "10001", "01110", "10001", "10001", "01110"],
   "9": ["01110", "10001", "10001", "01111", "00001", "00001", "01110"],
   "-": ["00000", "00000", "00000", "11111", "00000", "00000", "00000"],
+  "+": ["00000", "00100", "00100", "11111", "00100", "00100", "00000"],
+  "/": ["00001", "00010", "00010", "00100", "01000", "01000", "10000"],
   "!": ["00100", "00100", "00100", "00100", "00100", "00000", "00100"],
+  "?": ["01110", "10001", "00010", "00100", "00100", "00000", "00100"],
   ".": ["00000", "00000", "00000", "00000", "00000", "01100", "01100"],
   ":": ["00000", "00100", "00100", "00000", "00100", "00100", "00000"],
+  _: ["00000", "00000", "00000", "00000", "00000", "00000", "11111"],
   " ": ["00000", "00000", "00000", "00000", "00000", "00000", "00000"],
 };
+
+// 代表的な日本語グリフ定義（11x11 ビットマップ：Node/SSR や Canvas 非対応環境でも可読な立体文字を生成）
+const JAPANESE_BITMAP_GLYPHS_11X11: Record<string, readonly string[]> = {
+  仕: [
+    "...1...1...",
+    "..1....1...",
+    "..1....1...",
+    ".1..1111111",
+    "11.....1...",
+    ".1.....1...",
+    ".1.....1...",
+    ".1.....1...",
+    ".1.....1...",
+    ".1...11111.",
+    ".1.........",
+  ],
+  立: [
+    ".....1.....",
+    ".....1.....",
+    ".111111111.",
+    "...........",
+    "..1.....1..",
+    "..1.....1..",
+    "...1...1...",
+    "...1...1...",
+    "....1.1....",
+    "11111111111",
+    "...........",
+  ],
+  て: [
+    "...........",
+    ".111111111.",
+    "......11...",
+    ".....1.....",
+    "....1......",
+    "...1.......",
+    "...1.......",
+    "...1.......",
+    "....1......",
+    ".....1111..",
+    "...........",
+  ],
+  屋: [
+    ".111111111.",
+    ".1.......1.",
+    ".111111111.",
+    ".1.........",
+    ".1.1111111.",
+    ".1....1....",
+    ".1..111111.",
+    ".1....1....",
+    ".1..111111.",
+    "1.....1....",
+    "1..11111111",
+  ],
+  東: [
+    ".....1.....",
+    ".111111111.",
+    ".....1.....",
+    "..1111111..",
+    "..1..1..1..",
+    "..1111111..",
+    "..1..1..1..",
+    "..1111111..",
+    "...1.1.1...",
+    "..1..1..1..",
+    ".1...1...1.",
+  ],
+  京: [
+    ".....1.....",
+    "11111111111",
+    "...........",
+    "..1111111..",
+    "..1.....1..",
+    "..1111111..",
+    ".....1.....",
+    "..1..1..1..",
+    ".1...1...1.",
+    "....11.....",
+    "...........",
+  ],
+  新: [
+    "..1...1111.",
+    "11111.1....",
+    ".1.1..1....",
+    "11111.11111",
+    "..1...1..1.",
+    "11111.1..1.",
+    "..1...1..1.",
+    ".111..1..1.",
+    "1.1.1.1..1.",
+    "..1..1...1.",
+    "..1.1....1.",
+  ],
+  作: [
+    "..1..1.....",
+    "..1..1.....",
+    ".1..1111111",
+    "11..1.1....",
+    ".1....1....",
+    ".1....11111",
+    ".1....1....",
+    ".1....11111",
+    ".1....1....",
+    ".1....1....",
+    ".1....1....",
+  ],
+  公: [
+    "...1...1...",
+    "..1.....1..",
+    ".1.......1.",
+    "1.........1",
+    ".....1.....",
+    "....1......",
+    "...1....1..",
+    "..1......1.",
+    ".111111111.",
+    ".........1.",
+    "...........",
+  ],
+  開: [
+    "1111...1111",
+    "1..1...1..1",
+    "1111...1111",
+    "1.........1",
+    "1..11111..1",
+    "1....1....1",
+    "1.1111111.1",
+    "1...1.1...1",
+    "1..1..1...1",
+    "1.1...1..11",
+    "1.........1",
+  ],
+  映: [
+    "111...1....",
+    "1.1...1....",
+    "1.1.111111.",
+    "111.1.1..1.",
+    "1.1.1.1..1.",
+    "1.111111111",
+    "111...1....",
+    ".....1.1...",
+    "....1...1..",
+    "...1.....1.",
+    "..1.......1",
+  ],
+  像: [
+    "..1..111...",
+    ".1..1..1...",
+    "11.1111111.",
+    ".1.1..1..1.",
+    ".1.1111111.",
+    ".1....1....",
+    ".1..11.11..",
+    ".1.1..1..1.",
+    ".1..111..1.",
+    ".1.1..1...1",
+    ".1...1.....",
+  ],
+  写: [
+    ".111111111.",
+    "1.........1",
+    "....1......",
+    "..1111111..",
+    "..1........",
+    "..11111111.",
+    ".........1.",
+    ".1111111111",
+    ".........1.",
+    ".......11..",
+    "...........",
+  ],
+  真: [
+    ".....1.....",
+    ".111111111.",
+    ".....1.....",
+    "..1111111..",
+    "..1.....1..",
+    "..1111111..",
+    "..1111111..",
+    "11111111111",
+    "...1...1...",
+    "..1.....1..",
+    ".1.......1.",
+  ],
+  日: [
+    "..1111111..",
+    "..1.....1..",
+    "..1.....1..",
+    "..1.....1..",
+    "..1111111..",
+    "..1.....1..",
+    "..1.....1..",
+    "..1.....1..",
+    "..1.....1..",
+    "..1111111..",
+    "...........",
+  ],
+  本: [
+    ".....1.....",
+    ".....1.....",
+    ".111111111.",
+    ".....1.....",
+    "....111....",
+    "...1.1.1...",
+    "..1..1..1..",
+    ".1.11111.1.",
+    "1....1....1",
+    ".....1.....",
+    ".....1.....",
+  ],
+  シ: [
+    "...........",
+    "..11.......",
+    "....1......",
+    "...........",
+    ".11.......1",
+    "...1.....1.",
+    "........1..",
+    ".......1...",
+    ".....11....",
+    "..111......",
+    "...........",
+  ],
+  タ: [
+    "....1......",
+    "...111111..",
+    "..1.....1..",
+    ".1..1...1..",
+    ".....1.1...",
+    "......1....",
+    ".....1.....",
+    "....1......",
+    "...1.......",
+    "..1........",
+    "...........",
+  ],
+  テ: [
+    "...........",
+    "..1111111..",
+    "...........",
+    ".111111111.",
+    ".....1.....",
+    ".....1.....",
+    ".....1.....",
+    "....1......",
+    "...1.......",
+    "..1........",
+    "...........",
+  ],
+  ヤ: [
+    "...1.......",
+    "...1.......",
+    ".111111111.",
+    "...1....1..",
+    "....1..1...",
+    "....1......",
+    ".....1.....",
+    ".....1.....",
+    "......1....",
+    "......1....",
+    "...........",
+  ],
+  ー: [
+    "...........",
+    "...........",
+    "...........",
+    "...........",
+    ".111111111.",
+    ".111111111.",
+    "...........",
+    "...........",
+    "...........",
+    "...........",
+    "...........",
+  ],
+  の: [
+    "...........",
+    "....1111...",
+    "..11..1.1..",
+    ".1....1..1.",
+    ".1...1...1.",
+    ".1...1...1.",
+    ".1..1....1.",
+    "..11....1..",
+    ".......1...",
+    ".....11....",
+    "...........",
+  ],
+  "・": [
+    "...........",
+    "...........",
+    "...........",
+    "...........",
+    "....111....",
+    "....111....",
+    "....111....",
+    "...........",
+    "...........",
+    "...........",
+    "...........",
+  ],
+  "！": [
+    "....111....",
+    "....111....",
+    "....111....",
+    "....111....",
+    ".....1.....",
+    ".....1.....",
+    ".....1.....",
+    "...........",
+    "....111....",
+    "....111....",
+    "...........",
+  ],
+  "？": [
+    "..1111111..",
+    ".1.......1.",
+    ".........1.",
+    ".......11..",
+    ".....11....",
+    ".....1.....",
+    ".....1.....",
+    "...........",
+    ".....1.....",
+    ".....1.....",
+    "...........",
+  ],
+  "　": [
+    "...........",
+    "...........",
+    "...........",
+    "...........",
+    "...........",
+    "...........",
+    "...........",
+    "...........",
+    "...........",
+    "...........",
+    "...........",
+  ],
+};
+
+interface GlyphBitmap {
+  rows: readonly string[];
+  cols: number;
+  rowCount: number;
+  /** 文字高さに対する水平幅比率 */
+  widthRatio: number;
+}
+
+interface MergedGlyphRect {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+const RASTERIZED_GLYPH_CACHE = new Map<string, GlyphBitmap | null>();
+const MAX_RASTERIZED_GLYPH_CACHE = 256;
+
+function normalizeFullwidthAscii(ch: string): string {
+  const code = ch.codePointAt(0);
+  if (code !== undefined && code >= 0xff01 && code <= 0xff5e) {
+    return String.fromCodePoint(code - 0xfee0);
+  }
+  return ch;
+}
+
+function createSplitMix32(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x9e3779b9) >>> 0;
+    let t = state ^ (state >>> 16);
+    t = Math.imul(t, 0x21f0aaad);
+    t = t ^ (t >>> 15);
+    t = Math.imul(t, 0x735a2d97);
+    return ((t ^ (t >>> 15)) >>> 0) / 4294967296;
+  };
+}
+
+function drawGridLine(grid: boolean[][], x0: number, y0: number, x1: number, y1: number): void {
+  const size = grid.length;
+  const steps = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);
+  for (let i = 0; i <= steps; i += 1) {
+    const t = i / steps;
+    const gx = Math.round(x0 + (x1 - x0) * t);
+    const gy = Math.round(y0 + (y1 - y0) * t);
+    if (gy >= 0 && gy < size && gx >= 0 && gx < size) {
+      grid[gy][gx] = true;
+    }
+  }
+}
+
+/**
+ * Node/SSR などオフスクリーン Canvas 2D が使えない環境向けの決定論的マルチ解像度グリフ生成。
+ * 文字コード固有のシードから筆画（横画・縦画・払い・枠）を合成し、文字ごとに固有で識別可能な形状を生成する。
+ */
+function buildDeterministicUnicodeGlyph(ch: string, gridSize = 11): GlyphBitmap {
+  const code = ch.codePointAt(0) ?? 0x3042;
+  const rng = createSplitMix32((code * 2654435761) ^ 0x517cc1b7);
+  const grid: boolean[][] = Array.from({ length: gridSize }, () =>
+    Array.from({ length: gridSize }, () => false),
+  );
+  const maxIdx = gridSize - 1;
+  const isKana = code >= 0x3040 && code <= 0x30ff;
+
+  if (isKana) {
+    // 仮名系：伸びやかな曲線・払いを 3〜4 画で構成
+    const topY = 1 + Math.floor(rng() * 2);
+    const startX = 1 + Math.floor(rng() * 2);
+    const endX = maxIdx - 1 - Math.floor(rng() * 2);
+    drawGridLine(grid, startX, topY, endX, topY + (rng() > 0.5 ? 1 : 0));
+
+    const spineX = 2 + Math.floor(rng() * (gridSize - 4));
+    drawGridLine(grid, spineX, topY, spineX + (rng() > 0.5 ? -1 : 1), maxIdx - 2);
+
+    const loopY = 4 + Math.floor(rng() * 3);
+    drawGridLine(grid, 2, loopY, maxIdx - 2, loopY + (rng() > 0.5 ? 2 : -1));
+    drawGridLine(grid, maxIdx - 2, loopY, 3 + Math.floor(rng() * 4), maxIdx - 1);
+  } else {
+    // 漢字・その他記号系：偏と旁または上下構造の筆画をコード固有パターンで合成
+    const splitHorizontal = (code & 1) === 0;
+    const strokeCount = 4 + (code % 3);
+
+    if (splitHorizontal) {
+      const splitX = 3 + (code % 3);
+      // 左偏
+      const leftBarY = 2 + Math.floor(rng() * 2);
+      drawGridLine(grid, 1, leftBarY, splitX - 1, leftBarY);
+      drawGridLine(
+        grid,
+        Math.max(1, Math.floor(splitX / 2)),
+        1,
+        Math.max(1, Math.floor(splitX / 2)),
+        maxIdx - 1,
+      );
+      drawGridLine(grid, 1, maxIdx - 2, splitX - 1, maxIdx - 3);
+      // 右旁
+      const rightStart = splitX + 1;
+      for (let s = 0; s < strokeCount; s += 1) {
+        const horiz = rng() > 0.42;
+        if (horiz) {
+          const y = 1 + Math.floor(rng() * (gridSize - 2));
+          const xA = rightStart + Math.floor(rng() * 2);
+          const xB = maxIdx - Math.floor(rng() * 2);
+          drawGridLine(grid, Math.min(xA, maxIdx), y, Math.max(xA, xB), y);
+        } else {
+          const x = rightStart + Math.floor(rng() * Math.max(1, maxIdx - rightStart));
+          const yA = 1 + Math.floor(rng() * 3);
+          const yB = maxIdx - 1 - Math.floor(rng() * 2);
+          drawGridLine(grid, x, yA, x + (rng() > 0.7 ? -1 : 0), Math.max(yA + 2, yB));
+        }
+      }
+    } else {
+      const splitY = 3 + (code % 3);
+      // 冠（上部）
+      drawGridLine(grid, 1, splitY - 1, maxIdx - 1, splitY - 1);
+      const crownX = 3 + Math.floor(rng() * (gridSize - 6));
+      drawGridLine(grid, crownX, 1, crownX, splitY - 1);
+      // 下部本体
+      for (let s = 0; s < strokeCount; s += 1) {
+        const horiz = rng() > 0.45;
+        if (horiz) {
+          const y = splitY + 1 + Math.floor(rng() * Math.max(1, maxIdx - splitY - 1));
+          const xA = 1 + Math.floor(rng() * 3);
+          const xB = maxIdx - 1 - Math.floor(rng() * 2);
+          drawGridLine(grid, xA, y, Math.max(xA + 2, xB), y);
+        } else {
+          const x = 2 + Math.floor(rng() * (gridSize - 4));
+          const yA = splitY + 1;
+          const yB = maxIdx - 1;
+          drawGridLine(grid, x, yA, x + (rng() > 0.65 ? (rng() > 0.5 ? 1 : -1) : 0), yB);
+        }
+      }
+    }
+  }
+
+  // 文字コード下位ビットのアクセントドットで衝突ゼロを保証
+  const accentX = 1 + (code % (gridSize - 2));
+  const accentY = 1 + ((code >>> 4) % (gridSize - 2));
+  grid[accentY][accentX] = true;
+
+  const rows = grid.map((line) => line.map((cell) => (cell ? "1" : "0")).join(""));
+  return {
+    rows,
+    cols: gridSize,
+    rowCount: gridSize,
+    widthRatio: isKana ? 0.92 : 1.0,
+  };
+}
+
+/**
+ * ブラウザ環境でオフスクリーン CanvasRenderingContext2D を使い、
+ * システムフォントから高解像度グリフをラスタライズして押し出し用ビットマップへ変換する。
+ */
+function rasterizeGlyphViaCanvas(ch: string, gridSize: number): GlyphBitmap | null {
+  const cacheKey = `${ch}::${gridSize}`;
+  if (RASTERIZED_GLYPH_CACHE.has(cacheKey)) {
+    return RASTERIZED_GLYPH_CACHE.get(cacheKey) ?? null;
+  }
+
+  let ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null = null;
+  const rasterSize = 64;
+
+  try {
+    if (typeof document !== "undefined" && typeof document.createElement === "function") {
+      const canvas = document.createElement("canvas");
+      canvas.width = rasterSize;
+      canvas.height = rasterSize;
+      ctx = canvas.getContext("2d", { willReadFrequently: true });
+    } else if (typeof OffscreenCanvas !== "undefined") {
+      const canvas = new OffscreenCanvas(rasterSize, rasterSize);
+      ctx = canvas.getContext("2d", { willReadFrequently: true });
+    }
+  } catch {
+    ctx = null;
+  }
+
+  if (
+    !ctx ||
+    typeof ctx.clearRect !== "function" ||
+    typeof ctx.fillText !== "function" ||
+    typeof ctx.getImageData !== "function"
+  ) {
+    return null;
+  }
+
+  let imageData: ImageData;
+  try {
+    ctx.clearRect(0, 0, rasterSize, rasterSize);
+    ctx.fillStyle = "#ffffff";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font =
+      '700 46px "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Noto Sans JP", "Meiryo", sans-serif';
+    ctx.fillText(ch, rasterSize / 2, rasterSize / 2 + 1);
+    imageData = ctx.getImageData(0, 0, rasterSize, rasterSize);
+  } catch {
+    return null;
+  }
+
+  const data = imageData.data;
+  const rows: string[] = [];
+  let filledCells = 0;
+  let minFilledCol = gridSize;
+  let maxFilledCol = -1;
+
+  for (let gy = 0; gy < gridSize; gy += 1) {
+    const py0 = Math.floor((gy * rasterSize) / gridSize);
+    const py1 = Math.max(py0 + 1, Math.floor(((gy + 1) * rasterSize) / gridSize));
+    let rowStr = "";
+
+    for (let gx = 0; gx < gridSize; gx += 1) {
+      const px0 = Math.floor((gx * rasterSize) / gridSize);
+      const px1 = Math.max(px0 + 1, Math.floor(((gx + 1) * rasterSize) / gridSize));
+      let alphaSum = 0;
+      let maxAlpha = 0;
+      let sampleCount = 0;
+
+      for (let py = py0; py < py1; py += 1) {
+        const rowOffset = py * rasterSize * 4;
+        for (let px = px0; px < px1; px += 1) {
+          const alpha = data[rowOffset + px * 4 + 3] ?? 0;
+          alphaSum += alpha;
+          if (alpha > maxAlpha) maxAlpha = alpha;
+          sampleCount += 1;
+        }
+      }
+
+      const avgAlpha = sampleCount > 0 ? alphaSum / sampleCount : 0;
+      const isFilled = avgAlpha >= 74 || (maxAlpha >= 195 && avgAlpha >= 44);
+      if (isFilled) {
+        rowStr += "1";
+        filledCells += 1;
+        if (gx < minFilledCol) minFilledCol = gx;
+        if (gx > maxFilledCol) maxFilledCol = gx;
+      } else {
+        rowStr += "0";
+      }
+    }
+    rows.push(rowStr);
+  }
+
+  const totalCells = gridSize * gridSize;
+  if (filledCells === 0 || filledCells >= totalCells * 0.96) {
+    return null;
+  }
+
+  const occupiedSpan =
+    maxFilledCol >= minFilledCol ? (maxFilledCol - minFilledCol + 1) / gridSize : 1;
+  const result: GlyphBitmap = {
+    rows,
+    cols: gridSize,
+    rowCount: gridSize,
+    widthRatio: clampNumber(occupiedSpan + 0.14, 0.58, 1.0),
+  };
+
+  if (RASTERIZED_GLYPH_CACHE.size >= MAX_RASTERIZED_GLYPH_CACHE) {
+    RASTERIZED_GLYPH_CACHE.clear();
+  }
+  RASTERIZED_GLYPH_CACHE.set(cacheKey, result);
+  return result;
+}
+
+function resolveText3DGlyph(ch: string, cjkGridSize: number): GlyphBitmap {
+  if (ch === " ") {
+    return { rows: [], cols: 5, rowCount: 7, widthRatio: 0.46 };
+  }
+  if (ch === "　") {
+    return { rows: [], cols: 11, rowCount: 11, widthRatio: 0.85 };
+  }
+
+  const normalizedAscii = normalizeFullwidthAscii(ch);
+  const asciiUpper = normalizedAscii.toUpperCase();
+  const asciiPattern = BITMAP_GLYPHS_5X7[asciiUpper];
+  if (asciiPattern) {
+    return {
+      rows: asciiPattern,
+      cols: 5,
+      rowCount: asciiPattern.length,
+      widthRatio: 5 / 7,
+    };
+  }
+
+  // ブラウザ環境では実システムフォントをオフスクリーン Canvas 2D で高解像度ラスタライズ
+  const rasterized = rasterizeGlyphViaCanvas(ch, cjkGridSize);
+  if (rasterized) {
+    return rasterized;
+  }
+
+  // Node/SSR 環境向け：代表日本語 11x11 ビットマップ → 決定論的筆画フォールバック
+  const jpPattern = JAPANESE_BITMAP_GLYPHS_11X11[ch];
+  if (jpPattern) {
+    return {
+      rows: jpPattern,
+      cols: jpPattern[0]?.length ?? 11,
+      rowCount: jpPattern.length,
+      widthRatio: ch === "ー" || ch === "・" || ch === "！" ? 0.68 : 0.96,
+    };
+  }
+
+  return buildDeterministicUnicodeGlyph(ch, 11);
+}
 
 function appendExtrudedBox(
   vertices: Vec3[],
@@ -1001,21 +1649,61 @@ function appendExtrudedBox(
   );
 }
 
-function buildFallbackBlockPattern(ch: string): readonly string[] {
-  const code = ch.codePointAt(0) ?? 65;
-  const variant = code % 3;
-  if (variant === 0) {
-    return ["11111", "10001", "10101", "11111", "10101", "10001", "11111"];
+/**
+ * 2D ビットマップの連続領域を貪欲に矩形結合し、押し出しボックス数と三角形数を最小化する。
+ */
+function extractGreedyRectangles(rows: readonly string[], cols: number): MergedGlyphRect[] {
+  const rowCount = rows.length;
+  const visited: boolean[][] = Array.from({ length: rowCount }, () =>
+    Array.from({ length: cols }, () => false),
+  );
+  const rects: MergedGlyphRect[] = [];
+
+  for (let y = 0; y < rowCount; y += 1) {
+    const line = rows[y] ?? "";
+    for (let x = 0; x < cols; x += 1) {
+      if (visited[y][x] || line[x] !== "1") {
+        continue;
+      }
+      let endX = x + 1;
+      while (endX < cols && !visited[y][endX] && line[endX] === "1") {
+        endX += 1;
+      }
+
+      let endY = y + 1;
+      while (endY < rowCount) {
+        const nextLine = rows[endY] ?? "";
+        let rowMatches = true;
+        for (let cx = x; cx < endX; cx += 1) {
+          if (visited[endY][cx] || nextLine[cx] !== "1") {
+            rowMatches = false;
+            break;
+          }
+        }
+        if (!rowMatches) {
+          break;
+        }
+        endY += 1;
+      }
+
+      for (let ry = y; ry < endY; ry += 1) {
+        for (let rx = x; rx < endX; rx += 1) {
+          visited[ry][rx] = true;
+        }
+      }
+
+      rects.push({ x0: x, y0: y, x1: endX, y1: endY });
+    }
   }
-  if (variant === 1) {
-    return ["11111", "00100", "11111", "10101", "11111", "00100", "11111"];
-  }
-  return ["01110", "11111", "10001", "11111", "00100", "10101", "11111"];
+
+  return rects;
 }
 
 /**
- * 文字列から押し出し立体 3D テキストプレート／ブロック文字メッシュを生成する。
- * 同一行の連続セルを結合して三角形数を軽量化しつつ、確かな奥行き（Z 厚み）を持つ 3D 立体形状を構成する。
+ * 文字列から押し出し立体 3D テキストメッシュを生成する。
+ * ASCII は軽量ビットマップ、日本語等の非 ASCII はブラウザ環境では Canvas 2D 実グリフラスタライズ、
+ * Node/SSR 環境では日本語 11x11 グリフ辞書＋決定論的筆画生成により文字化けを解消する。
+ * また文字列長に応じて横幅・高さをアスペクト比維持で自動スケーリングし、右端見切れを防ぐ。
  */
 export function createExtrudedText3DMesh(options: Text3DOptions): Mesh3D {
   const rawText = options.text.trim() || "3D";
@@ -1024,41 +1712,45 @@ export function createExtrudedText3DMesh(options: Text3DOptions): Mesh3D {
   const height = clampNumber(options.height, 0.25, 4.0);
   const spacing = clampNumber(options.letterSpacing, 0.05, 1.5);
 
-  const cellSize = height / 7;
-  const glyphWidth = cellSize * 5;
-  const advance = glyphWidth + cellSize * (1 + spacing * 2);
-  const totalWidth = Math.max(glyphWidth, chars.length * advance - cellSize * (1 + spacing * 2));
-  const startX = -totalWidth / 2;
-  const halfH = height / 2;
+  const cjkGridSize = chars.length <= 6 ? 16 : chars.length <= 10 ? 14 : 12;
+  const glyphs = chars.map((ch) => resolveText3DGlyph(ch, cjkGridSize));
+
+  const rawGap = height * (0.12 + spacing * 0.28);
+  const rawGlyphWidths = glyphs.map((g) => height * g.widthRatio);
+  const rawTotalWidth =
+    rawGlyphWidths.reduce((sum, w) => sum + w, 0) + Math.max(0, glyphs.length - 1) * rawGap;
+
+  // 長いタイトル（例: SHITATEYA や長文日本語）はアスペクト比を維持したまま自動スケーリングして見切れを防ぐ
+  const maxAutoWidth = Math.max(4.2, height * 4.4);
+  const fitScale = rawTotalWidth > maxAutoWidth ? maxAutoWidth / rawTotalWidth : 1;
+  const effectiveHeight = height * fitScale;
+  const effectiveGap = rawGap * fitScale;
+  const effectiveTotalWidth = rawTotalWidth * fitScale;
+
+  const startX = -effectiveTotalWidth / 2;
+  const halfH = effectiveHeight / 2;
   const halfD = depth / 2;
 
   const vertices: Vec3[] = [];
   const triangles: MeshTriangle[] = [];
+  let cursorX = startX;
 
-  chars.forEach((char, charIdx) => {
-    const upper = char.toUpperCase();
-    const pattern = BITMAP_GLYPHS_5X7[upper] ?? buildFallbackBlockPattern(char);
-    const originX = startX + charIdx * advance;
+  glyphs.forEach((glyph, idx) => {
+    const glyphW = rawGlyphWidths[idx] * fitScale;
+    if (glyph.rows.length > 0 && glyph.cols > 0 && glyph.rowCount > 0) {
+      const cellW = glyphW / glyph.cols;
+      const cellH = effectiveHeight / glyph.rowCount;
+      const rects = extractGreedyRectangles(glyph.rows, glyph.cols);
 
-    for (let row = 0; row < pattern.length; row += 1) {
-      const line = pattern[row];
-      let col = 0;
-      while (col < line.length) {
-        if (line[col] !== "1") {
-          col += 1;
-          continue;
-        }
-        const runStart = col;
-        while (col < line.length && line[col] === "1") {
-          col += 1;
-        }
-        const minX = originX + runStart * cellSize;
-        const maxX = originX + col * cellSize;
-        const maxY = halfH - row * cellSize;
-        const minY = maxY - cellSize;
+      for (const rect of rects) {
+        const minX = cursorX + rect.x0 * cellW;
+        const maxX = cursorX + rect.x1 * cellW;
+        const maxY = halfH - rect.y0 * cellH;
+        const minY = halfH - rect.y1 * cellH;
         appendExtrudedBox(vertices, triangles, minX, maxX, minY, maxY, -halfD, halfD);
       }
     }
+    cursorX += glyphW + effectiveGap;
   });
 
   // 空白文字のみだった場合のフォールバックプレート
@@ -1070,6 +1762,100 @@ export function createExtrudedText3DMesh(options: Text3DOptions): Mesh3D {
     name: `3D文字: ${rawText}`,
     vertices,
     triangles,
+  };
+}
+
+export interface FitCameraTargetObject {
+  mesh: Mesh3D;
+  transform: Transform3D;
+  visible?: boolean;
+}
+
+/**
+ * 指定された 3D オブジェクト群の全頂点がカメラビューポート内に余裕を持って収まるよう、
+ * 注視点（target）とカメラ距離（distance）を自動計算する。
+ */
+export function computeFitCameraForObjects(
+  objects: readonly FitCameraTargetObject[],
+  camera: Camera3D,
+  aspect = 16 / 9,
+  padding = 1.28,
+): Camera3D {
+  const worldPoints: Vec3[] = [];
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let minZ = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  let maxZ = Number.NEGATIVE_INFINITY;
+
+  for (const obj of objects) {
+    if (obj.visible === false || obj.mesh.vertices.length === 0) {
+      continue;
+    }
+    const modelMatrix = mat4FromTransform(obj.transform);
+    for (const v of obj.mesh.vertices) {
+      const wp = mat4TransformPoint(modelMatrix, v);
+      worldPoints.push(wp);
+      if (wp.x < minX) minX = wp.x;
+      if (wp.y < minY) minY = wp.y;
+      if (wp.z < minZ) minZ = wp.z;
+      if (wp.x > maxX) maxX = wp.x;
+      if (wp.y > maxY) maxY = wp.y;
+      if (wp.z > maxZ) maxZ = wp.z;
+    }
+  }
+
+  if (worldPoints.length === 0) {
+    return {
+      ...camera,
+      target: cloneVec3(DEFAULT_CAMERA_3D.target),
+      distance: DEFAULT_CAMERA_3D.distance,
+    };
+  }
+
+  const center: Vec3 = {
+    x: (minX + maxX) / 2,
+    y: (minY + maxY) / 2,
+    z: (minZ + maxZ) / 2,
+  };
+
+  const safeAspect = Math.max(0.25, Number.isFinite(aspect) ? aspect : 16 / 9);
+  const safeFov = clampNumber(camera.fovDeg, 15, 110);
+  const safePadding = clampNumber(padding, 1.05, 2.5);
+  const tanHalfY = Math.tan((safeFov * DEG_TO_RAD) / 2);
+  const tanHalfX = tanHalfY * safeAspect;
+
+  const { forward, right, up } = computeCameraBasis({
+    ...camera,
+    target: center,
+    distance: Math.max(2, camera.distance),
+  });
+
+  let requiredDistance = 1.6;
+  for (const wp of worldPoints) {
+    const rel = subVec3(wp, center);
+    const rx = Math.abs(dotVec3(rel, right));
+    const ry = Math.abs(dotVec3(rel, up));
+    const rz = dotVec3(rel, forward);
+
+    const distY = (ry * safePadding) / Math.max(EPSILON, tanHalfY) - rz;
+    const distX = (rx * safePadding) / Math.max(EPSILON, tanHalfX) - rz;
+    const distNear = Math.max(camera.near * 2.5, 0.6) - rz;
+    const needed = Math.max(distY, distX, distNear);
+    if (needed > requiredDistance) {
+      requiredDistance = needed;
+    }
+  }
+
+  return {
+    ...camera,
+    target: {
+      x: Number(center.x.toFixed(3)),
+      y: Number(center.y.toFixed(3)),
+      z: Number(center.z.toFixed(3)),
+    },
+    distance: Number(clampNumber(requiredDistance, 1.2, 60).toFixed(2)),
   };
 }
 

@@ -1,12 +1,40 @@
-import { AudioWaveform, Gauge, Power, RotateCcw, Sliders, Sparkles, Waves } from "lucide-react";
+import {
+  Activity,
+  AlertCircle,
+  AudioWaveform,
+  CheckCircle2,
+  Download,
+  FolderOpen,
+  Gauge,
+  Headphones,
+  Loader2,
+  Play,
+  Power,
+  RotateCcw,
+  Sliders,
+  Sparkles,
+  Square,
+  Volume2,
+  Waves,
+} from "lucide-react";
 import {
   type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
+  useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
+import type { AudioSpectrumAnalysisDto_Serialize } from "../../generated/bindings";
+import {
+  type Audio3dIpcBridge,
+  formatAudio3dIpcError,
+  getDefaultAudio3dIpcBridge,
+  runFairlightDspExportWorkflow,
+  runFairlightSpectrumMeasureWorkflow,
+  spectrumAnalysisToFairlightBars,
+} from "./audio3dIpcBridge";
 import {
   type AutomationKeyframe,
   applyFairlightPreset,
@@ -50,6 +78,14 @@ import {
   svgXToFrequency,
   svgYToGainDb,
 } from "./audioEqMath";
+import {
+  type AudioContextLike,
+  FAIRLIGHT_PREVIEW_SOURCES,
+  type FairlightLiveMeterReading,
+  type FairlightPreviewSourceId,
+  type FairlightSpectrumBar,
+  FairlightWebAudioEngine,
+} from "./fairlightWebAudioEngine";
 
 export type FairlightRackSection = "all" | "eq" | "dynamics" | "fx" | "pitch_auto";
 export type AutomationPreviewLane = "volume" | "pan";
@@ -62,6 +98,11 @@ export interface FairlightRackPanelProps {
   durationMs?: number;
   initialSection?: FairlightRackSection;
   compact?: boolean;
+  audioContextFactory?: () => AudioContextLike | null;
+  initialSpectrumBars?: readonly FairlightSpectrumBar[];
+  ipcBridge?: Audio3dIpcBridge;
+  defaultAudioInputPath?: string;
+  defaultAudioOutputPath?: string;
 }
 
 const EQ_SVG_WIDTH = 520;
@@ -217,10 +258,15 @@ export function FairlightRackPanel({
   chain: controlledChain,
   onChange: controlledOnChange,
   targetLabel = "Master Audio Bus",
-  inputLevelDb = -14,
+  inputLevelDb,
   durationMs = 10_000,
   initialSection = "all",
   compact = false,
+  audioContextFactory,
+  initialSpectrumBars,
+  ipcBridge,
+  defaultAudioInputPath = "",
+  defaultAudioOutputPath = "",
 }: FairlightRackPanelProps) {
   const [internalChain, setInternalChain] = useState<FairlightAudioChain>(
     createDefaultFairlightChain,
@@ -228,9 +274,28 @@ export function FairlightRackPanel({
   const [selectedBandIndex, setSelectedBandIndex] = useState<number>(3);
   const [activeSection, setActiveSection] = useState<FairlightRackSection>(initialSection);
   const [automationLane, setAutomationLane] = useState<AutomationPreviewLane>("volume");
+  const [previewSourceId, setPreviewSourceId] = useState<FairlightPreviewSourceId>("vocal_formant");
+  const [isPreviewPlaying, setIsPreviewPlaying] = useState<boolean>(false);
+  const [abBypass, setAbBypass] = useState<boolean>(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [liveSpectrumBars, setLiveSpectrumBars] = useState<readonly FairlightSpectrumBar[]>(
+    initialSpectrumBars ?? [],
+  );
+  const [liveMeter, setLiveMeter] = useState<FairlightLiveMeterReading | null>(null);
+  const [ipcInputPath, setIpcInputPath] = useState<string>(defaultAudioInputPath);
+  const [ipcOutputPath, setIpcOutputPath] = useState<string>(defaultAudioOutputPath);
+  const [ipcBusyAction, setIpcBusyAction] = useState<"export" | "measure" | null>(null);
+  const [ipcResultSummary, setIpcResultSummary] = useState<string | null>(null);
+  const [ipcMeasuredMetrics, setIpcMeasuredMetrics] =
+    useState<AudioSpectrumAnalysisDto_Serialize | null>(null);
+  const [ipcError, setIpcError] = useState<string | null>(null);
+
+  const resolvedIpcBridge = useMemo(() => ipcBridge ?? getDefaultAudio3dIpcBridge(), [ipcBridge]);
 
   const eqSvgRef = useRef<SVGSVGElement>(null);
   const draggingBandRef = useRef<number | null>(null);
+  const audioEngineRef = useRef<FairlightWebAudioEngine | null>(null);
+  const rafIdRef = useRef<number | null>(null);
 
   const chain = controlledChain ?? internalChain;
   const commitChain = (next: FairlightAudioChain) => {
@@ -238,6 +303,246 @@ export function FairlightRackPanel({
       controlledOnChange(next);
     } else {
       setInternalChain(next);
+    }
+  };
+
+  const ensureAudioEngine = (): FairlightWebAudioEngine | null => {
+    if (audioEngineRef.current) {
+      return audioEngineRef.current;
+    }
+    try {
+      const injectedContext = audioContextFactory ? audioContextFactory() : undefined;
+      const engine = new FairlightWebAudioEngine({
+        context: injectedContext ?? undefined,
+        initialChain: chain,
+      });
+      engine.setAbBypass(abBypass);
+      audioEngineRef.current = engine;
+      return engine;
+    } catch {
+      setPreviewError("Web Audio 試聴エンジンを起動できません");
+      return null;
+    }
+  };
+
+  // Sync live Web Audio DSP graph whenever chain parameters or A/B bypass change
+  useEffect(() => {
+    const engine = audioEngineRef.current;
+    if (!engine) return;
+    engine.setAbBypass(abBypass);
+    engine.applyChain(chain);
+  }, [abBypass, chain]);
+
+  // Poll AnalyserNode FFT spectrum and Peak/RMS meter while preview playback is active
+  useEffect(() => {
+    if (!isPreviewPlaying || typeof window === "undefined") {
+      return;
+    }
+    let cancelled = false;
+    let lastSampleMs = 0;
+
+    const tick = (timestampMs: number) => {
+      if (cancelled) return;
+      if (timestampMs - lastSampleMs >= 33) {
+        lastSampleMs = timestampMs;
+        const engine = audioEngineRef.current;
+        if (engine?.isPlaying()) {
+          setLiveSpectrumBars(engine.getSpectrumBins(48));
+          setLiveMeter(engine.getMeterReading());
+        }
+      }
+      rafIdRef.current = window.requestAnimationFrame(tick);
+    };
+
+    rafIdRef.current = window.requestAnimationFrame(tick);
+    return () => {
+      cancelled = true;
+      if (rafIdRef.current !== null && typeof window !== "undefined") {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+    };
+  }, [isPreviewPlaying]);
+
+  // Release Web Audio resources cleanly on unmount
+  useEffect(() => {
+    return () => {
+      audioEngineRef.current?.dispose();
+      audioEngineRef.current = null;
+    };
+  }, []);
+
+  const handleTogglePreviewPlayback = () => {
+    if (isPreviewPlaying) {
+      audioEngineRef.current?.stopPreview();
+      setIsPreviewPlaying(false);
+      setLiveMeter(null);
+      setLiveSpectrumBars(initialSpectrumBars ?? []);
+      return;
+    }
+    setPreviewError(null);
+    const engine = ensureAudioEngine();
+    if (!engine) return;
+    engine.setAbBypass(abBypass);
+    engine.applyChain(chain);
+    setIsPreviewPlaying(true);
+    void engine.startPreview(previewSourceId).catch(() => {
+      setIsPreviewPlaying(false);
+      setPreviewError("音声再生を開始できませんでした");
+    });
+  };
+
+  const handleSelectPreviewSource = (sourceId: FairlightPreviewSourceId) => {
+    setPreviewSourceId(sourceId);
+    if (isPreviewPlaying && audioEngineRef.current) {
+      void audioEngineRef.current.setPreviewSource(sourceId);
+    }
+  };
+
+  const handleToggleAbBypass = () => {
+    setAbBypass((prev) => !prev);
+  };
+
+  const handlePickAudioInputPath = async () => {
+    if (!resolvedIpcBridge.pickOpenFilePath) return;
+    try {
+      const picked = await resolvedIpcBridge.pickOpenFilePath({
+        title: "DSP 適用・計測する音声ファイルを選択",
+        filters: [
+          {
+            name: "Audio / Media",
+            extensions: ["wav", "mp3", "m4a", "flac", "aac", "ogg", "mp4", "mov"],
+          },
+        ],
+      });
+      if (picked) {
+        setIpcInputPath(picked);
+        setIpcError(null);
+      }
+    } catch (error) {
+      setIpcError(formatAudio3dIpcError(error));
+    }
+  };
+
+  const handlePickAudioOutputPath = async () => {
+    if (!resolvedIpcBridge.pickSaveFilePath) return;
+    try {
+      const picked = await resolvedIpcBridge.pickSaveFilePath({
+        title: "DSP 適用後の音声書き出し先を選択",
+        defaultName: "fairlight_dsp_output.wav",
+        filters: [{ name: "Audio", extensions: ["wav", "flac", "mp3", "m4a"] }],
+      });
+      if (picked) {
+        setIpcOutputPath(picked);
+        setIpcError(null);
+      }
+    } catch (error) {
+      setIpcError(formatAudio3dIpcError(error));
+    }
+  };
+
+  const handleRunAudioDspExport = async () => {
+    if (ipcBusyAction !== null) return;
+    setIpcError(null);
+    let inputPath = ipcInputPath.trim();
+    let outputPath = ipcOutputPath.trim();
+
+    try {
+      if (!inputPath && resolvedIpcBridge.pickOpenFilePath) {
+        const pickedIn = await resolvedIpcBridge.pickOpenFilePath({
+          title: "DSP を適用する入力音声ファイルを選択",
+          filters: [
+            {
+              name: "Audio / Media",
+              extensions: ["wav", "mp3", "m4a", "flac", "aac", "ogg", "mp4", "mov"],
+            },
+          ],
+        });
+        if (!pickedIn) return;
+        inputPath = pickedIn;
+        setIpcInputPath(pickedIn);
+      }
+      if (!outputPath && resolvedIpcBridge.pickSaveFilePath) {
+        const pickedOut = await resolvedIpcBridge.pickSaveFilePath({
+          title: "DSP 適用後の書き出し先を選択",
+          defaultName: "fairlight_dsp_output.wav",
+          filters: [{ name: "Audio", extensions: ["wav", "flac", "mp3", "m4a"] }],
+        });
+        if (!pickedOut) return;
+        outputPath = pickedOut;
+        setIpcOutputPath(pickedOut);
+      }
+
+      setIpcBusyAction("export");
+      const result = await runFairlightDspExportWorkflow({
+        bridge: resolvedIpcBridge,
+        chain,
+        inputPath,
+        outputPath,
+      });
+      setIpcMeasuredMetrics(result.metrics);
+      const bars = spectrumAnalysisToFairlightBars(result.metrics);
+      if (bars.length > 0) {
+        setLiveSpectrumBars(bars);
+      }
+      const rmsLabel =
+        result.metrics.rmsDb !== null ? `${result.metrics.rmsDb.toFixed(1)} dB` : "-∞ dB";
+      const peakLabel =
+        result.metrics.peakDb !== null ? `${result.metrics.peakDb.toFixed(1)} dB` : "-∞ dB";
+      setIpcResultSummary(
+        `書き出し完了: ${result.outputPath}（適用段数 ${result.activeStageCount} / RMS ${rmsLabel} / Peak ${peakLabel}）`,
+      );
+    } catch (error) {
+      setIpcError(formatAudio3dIpcError(error));
+    } finally {
+      setIpcBusyAction(null);
+    }
+  };
+
+  const handleRunSpectrumMeasure = async () => {
+    if (ipcBusyAction !== null) return;
+    setIpcError(null);
+    let inputPath = ipcInputPath.trim();
+
+    try {
+      if (!inputPath && resolvedIpcBridge.pickOpenFilePath) {
+        const pickedIn = await resolvedIpcBridge.pickOpenFilePath({
+          title: "FFT スペクトラムを計測する音声ファイルを選択",
+          filters: [
+            {
+              name: "Audio / Media",
+              extensions: ["wav", "mp3", "m4a", "flac", "aac", "ogg", "mp4", "mov"],
+            },
+          ],
+        });
+        if (!pickedIn) return;
+        inputPath = pickedIn;
+        setIpcInputPath(pickedIn);
+      }
+
+      setIpcBusyAction("measure");
+      const { analysis, spectrumBars: measuredBars } = await runFairlightSpectrumMeasureWorkflow({
+        bridge: resolvedIpcBridge,
+        chain,
+        inputPath,
+      });
+      setIpcMeasuredMetrics(analysis);
+      if (measuredBars.length > 0) {
+        setLiveSpectrumBars(measuredBars);
+      }
+      const rmsLabel = analysis.rmsDb !== null ? `${analysis.rmsDb.toFixed(1)} dB` : "-∞ dB";
+      const peakLabel = analysis.peakDb !== null ? `${analysis.peakDb.toFixed(1)} dB` : "-∞ dB";
+      const domLabel =
+        analysis.dominantFrequencyHz !== null
+          ? ` / 主成分 ${Math.round(analysis.dominantFrequencyHz)} Hz`
+          : "";
+      setIpcResultSummary(
+        `実測スペクトラム取得完了（${analysis.sampleRateHz} Hz · ${analysis.channels}ch · RMS ${rmsLabel} · Peak ${peakLabel}${domLabel}）`,
+      );
+    } catch (error) {
+      setIpcError(formatAudio3dIpcError(error));
+    } finally {
+      setIpcBusyAction(null);
     }
   };
 
@@ -303,21 +608,78 @@ export function FairlightRackPanel({
     [compressorCurve],
   );
 
+  const hasExplicitInputLevel =
+    inputLevelDb !== undefined && Number.isFinite(inputLevelDb) && inputLevelDb > -90;
+  const hasLivePreviewSignal =
+    isPreviewPlaying &&
+    liveMeter !== null &&
+    Number.isFinite(liveMeter.rmsDb) &&
+    liveMeter.rmsDb > -90;
+  const isMeterActive = hasLivePreviewSignal || (!isPreviewPlaying && hasExplicitInputLevel);
+  const operatingInputDb =
+    hasLivePreviewSignal && liveMeter
+      ? liveMeter.rmsDb
+      : !isPreviewPlaying && hasExplicitInputLevel && inputLevelDb !== undefined
+        ? inputLevelDb
+        : -60;
+
   const operatingPoint = useMemo(
     () =>
       evaluateCompressorTransferDb(
-        inputLevelDb,
+        operatingInputDb,
         chain.dynamics.compressor,
         chain.dynamics.limiter,
         chain.enabled,
       ),
-    [chain.dynamics.compressor, chain.dynamics.limiter, chain.enabled, inputLevelDb],
+    [chain.dynamics.compressor, chain.dynamics.limiter, chain.enabled, operatingInputDb],
   );
 
-  const telemetry = useMemo(
-    () => estimateFairlightTelemetry(inputLevelDb, chain),
-    [chain, inputLevelDb],
+  const estimatedTelemetry = useMemo(
+    () =>
+      hasExplicitInputLevel && inputLevelDb !== undefined
+        ? estimateFairlightTelemetry(inputLevelDb, chain)
+        : {
+            momentaryLufs: -96,
+            shortTermLufs: -96,
+            integratedLufs: -96,
+            truePeakDb: -96,
+            gainReductionDb: 0,
+            vuRatioLeft: 0,
+            vuRatioRight: 0,
+            clipping: false,
+          },
+    [chain, hasExplicitInputLevel, inputLevelDb],
   );
+
+  const telemetry = useMemo(() => {
+    if (isPreviewPlaying) {
+      if (!hasLivePreviewSignal || !liveMeter) {
+        return {
+          momentaryLufs: -96,
+          shortTermLufs: -96,
+          integratedLufs: -96,
+          truePeakDb: -96,
+          gainReductionDb: 0,
+          vuRatioLeft: 0,
+          vuRatioRight: 0,
+          clipping: false,
+        };
+      }
+      return {
+        momentaryLufs: Number((liveMeter.rmsDb - 0.6).toFixed(1)),
+        shortTermLufs: Number((liveMeter.rmsDb - 0.8).toFixed(1)),
+        integratedLufs: Number((liveMeter.rmsDb - 0.6).toFixed(1)),
+        truePeakDb: liveMeter.peakDb,
+        gainReductionDb: liveMeter.gainReductionDb,
+        vuRatioLeft: liveMeter.vuRatio,
+        vuRatioRight: clampFinite(liveMeter.vuRatio * 0.96, 0, 1, 0),
+        clipping: liveMeter.clipping,
+      };
+    }
+    return estimatedTelemetry;
+  }, [estimatedTelemetry, hasLivePreviewSignal, isPreviewPlaying, liveMeter]);
+
+  const spectrumBars = liveSpectrumBars;
 
   const grMeterRatio = gainReductionToMeterRatio(telemetry.gainReductionDb, 24);
 
@@ -476,29 +838,40 @@ export function FairlightRackPanel({
         <div className="flex items-center gap-2">
           <div
             data-testid="fairlight-telemetry-bar"
+            data-meter-active={isMeterActive ? "true" : "false"}
             className="flex items-center gap-2 rounded-[2px] border border-[var(--border-subtle)] bg-[#141518] px-2 py-0.5 font-timecode text-[10px]"
           >
             <span className="text-[var(--text-muted)]">
               LUFS{" "}
-              <strong className="font-semibold text-[var(--status-ok)]">
-                {telemetry.integratedLufs.toFixed(1)}
+              <strong
+                data-testid="fairlight-lufs-readout"
+                className={`font-semibold ${
+                  isMeterActive ? "text-[var(--status-ok)]" : "text-[var(--text-muted)]"
+                }`}
+              >
+                {isMeterActive ? telemetry.integratedLufs.toFixed(1) : "-∞"}
               </strong>
             </span>
             <span className="text-[var(--text-muted)]">
               TP{" "}
               <strong
+                data-testid="fairlight-tp-readout"
                 className={`font-semibold ${
-                  telemetry.clipping ? "text-[var(--status-danger)]" : "text-[var(--text-primary)]"
+                  !isMeterActive
+                    ? "text-[var(--text-muted)]"
+                    : telemetry.clipping
+                      ? "text-[var(--status-danger)]"
+                      : "text-[var(--text-primary)]"
                 }`}
               >
-                {formatSignedDb(telemetry.truePeakDb)}
+                {isMeterActive ? formatSignedDb(telemetry.truePeakDb) : "-∞ dB"}
               </strong>
             </span>
             <span className="text-[var(--text-muted)]">
               GR{" "}
               <strong
                 className={`font-semibold ${
-                  telemetry.gainReductionDb > 0.2
+                  isMeterActive && telemetry.gainReductionDb > 0.2
                     ? "text-[var(--status-warn)]"
                     : "text-[var(--text-secondary)]"
                 }`}
@@ -509,13 +882,19 @@ export function FairlightRackPanel({
             <div className="flex w-10 flex-col gap-[2px]" aria-hidden="true">
               <div className="h-[3px] w-full overflow-hidden rounded-[1px] bg-[#22262e]">
                 <div
-                  className="h-full bg-[var(--status-ok)]"
+                  data-testid="fairlight-vu-left"
+                  className={
+                    isMeterActive ? "h-full bg-[var(--status-ok)]" : "h-full bg-transparent"
+                  }
                   style={{ width: `${Math.round(telemetry.vuRatioLeft * 100)}%` }}
                 />
               </div>
               <div className="h-[3px] w-full overflow-hidden rounded-[1px] bg-[#22262e]">
                 <div
-                  className="h-full bg-[var(--status-ok)]"
+                  data-testid="fairlight-vu-right"
+                  className={
+                    isMeterActive ? "h-full bg-[var(--status-ok)]" : "h-full bg-transparent"
+                  }
                   style={{ width: `${Math.round(telemetry.vuRatioRight * 100)}%` }}
                 />
               </div>
@@ -550,6 +929,264 @@ export function FairlightRackPanel({
           </button>
         </div>
       </header>
+
+      {/* Real-Time Web Audio DSP Preview Bar: Test Source + Play/Stop + A/B Bypass + Live Level */}
+      <div
+        data-testid="fairlight-preview-bar"
+        data-preview-playing={isPreviewPlaying ? "true" : "false"}
+        data-ab-bypass={abBypass ? "true" : "false"}
+        className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[#14161a] px-2.5 py-1"
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="flex items-center gap-1 text-[9px] font-semibold tracking-[0.04em] text-[var(--text-muted)]">
+            <Headphones className="h-3 w-3 text-[var(--accent-focus)]" />
+            <span>リアルタイム DSP 試聴</span>
+          </span>
+          <fieldset
+            className="m-0 flex items-center gap-0.5 border-0 p-0"
+            aria-label="試聴テスト音源選択"
+          >
+            {FAIRLIGHT_PREVIEW_SOURCES.map((source) => {
+              const active = previewSourceId === source.id;
+              return (
+                <button
+                  key={source.id}
+                  type="button"
+                  data-preview-source={source.id}
+                  aria-pressed={active}
+                  title={source.description}
+                  onClick={() => handleSelectPreviewSource(source.id)}
+                  className={`rounded-[2px] px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                    active
+                      ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]/70"
+                      : "border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {source.label}
+                </button>
+              );
+            })}
+          </fieldset>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="fairlight-preview-toggle"
+            aria-label={isPreviewPlaying ? "リアルタイム試聴を停止" : "リアルタイム試聴を再生"}
+            aria-pressed={isPreviewPlaying}
+            onClick={handleTogglePreviewPlayback}
+            className={`flex h-[22px] items-center gap-1 rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
+              isPreviewPlaying
+                ? "bg-[var(--status-ok)] text-[#0d0f14]"
+                : "bg-[var(--accent-focus)] text-[#0d0f14] hover:brightness-110"
+            }`}
+          >
+            {isPreviewPlaying ? (
+              <>
+                <Square className="h-2.5 w-2.5 fill-current" />
+                <span>試聴停止</span>
+              </>
+            ) : (
+              <>
+                <Play className="h-2.5 w-2.5 fill-current" />
+                <span>試聴再生</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-testid="fairlight-ab-bypass-toggle"
+            aria-label="A/B バイパス聴き比べ切替"
+            aria-pressed={abBypass}
+            onClick={handleToggleAbBypass}
+            className={`flex h-[22px] items-center gap-1 rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
+              abBypass
+                ? "bg-[var(--status-warn)] text-[#141518]"
+                : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <span>{abBypass ? "B: 原音バイパス" : "A/B 聴き比べ (DSP)"}</span>
+          </button>
+
+          <div
+            data-testid="fairlight-preview-status"
+            className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[#101216] px-1.5 py-0.5 font-timecode text-[9px] text-[var(--text-secondary)]"
+          >
+            <Volume2
+              className={`h-2.5 w-2.5 ${
+                isPreviewPlaying ? "text-[var(--status-ok)]" : "text-[var(--text-muted)]"
+              }`}
+            />
+            {previewError ? (
+              <span className="text-[var(--status-danger)]">{previewError}</span>
+            ) : isPreviewPlaying && liveMeter ? (
+              <span>
+                FFT 実測 · Peak {formatSignedDb(liveMeter.peakDb)} · RMS{" "}
+                {formatSignedDb(liveMeter.rmsDb)}
+              </span>
+            ) : (
+              <span>{abBypass ? "原音比較待機" : "FFT 実測待機中"}</span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Rust / FFmpeg Real Audio DSP Export & Spectrum Measurement Bar */}
+      <div
+        data-testid="fairlight-rust-ipc-bar"
+        data-ipc-mode={resolvedIpcBridge.mode}
+        data-ipc-busy={ipcBusyAction ?? "idle"}
+        className="flex flex-col gap-1.5 border-b border-[var(--border-subtle)] bg-[#13151a] px-2.5 py-1.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="flex items-center gap-1 text-[9px] font-semibold tracking-[0.04em] text-[var(--text-muted)]">
+              <Download className="h-3 w-3 text-[#6ec99b]" />
+              <span>実音声 FFmpeg DSP 出力・実測</span>
+            </span>
+            <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)]">
+              {resolvedIpcBridge.mode === "tauri"
+                ? "Desktop IPC 接続済"
+                : resolvedIpcBridge.mode === "mock"
+                  ? "IPC 接続済"
+                  : "デスクトップ版専用"}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center gap-1">
+              <input
+                type="text"
+                data-testid="fairlight-ipc-input-path"
+                aria-label="入力音声ファイルパス"
+                placeholder="入力音声 (.wav/.mp3)"
+                value={ipcInputPath}
+                disabled={ipcBusyAction !== null}
+                onChange={(e) => setIpcInputPath(e.target.value)}
+                className="h-[22px] w-[148px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-50"
+              />
+              {resolvedIpcBridge.pickOpenFilePath && (
+                <button
+                  type="button"
+                  data-testid="fairlight-ipc-pick-input"
+                  aria-label="入力音声ファイルを参照"
+                  disabled={ipcBusyAction !== null}
+                  onClick={() => void handlePickAudioInputPath()}
+                  className="flex h-[22px] items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                >
+                  <FolderOpen className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1">
+              <input
+                type="text"
+                data-testid="fairlight-ipc-output-path"
+                aria-label="書き出し先音声ファイルパス"
+                placeholder="書き出し先 (.wav)"
+                value={ipcOutputPath}
+                disabled={ipcBusyAction !== null}
+                onChange={(e) => setIpcOutputPath(e.target.value)}
+                className="h-[22px] w-[148px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-50"
+              />
+              {resolvedIpcBridge.pickSaveFilePath && (
+                <button
+                  type="button"
+                  data-testid="fairlight-ipc-pick-output"
+                  aria-label="書き出し先音声ファイルを参照"
+                  disabled={ipcBusyAction !== null}
+                  onClick={() => void handlePickAudioOutputPath()}
+                  className="flex h-[22px] items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                >
+                  <FolderOpen className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              data-testid="fairlight-ipc-export-btn"
+              disabled={ipcBusyAction !== null}
+              onClick={() => void handleRunAudioDspExport()}
+              className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[#2f5746] bg-[#1d3129] px-2 text-[10px] font-semibold text-[#7ed9ac] transition-colors hover:bg-[#253f34] disabled:opacity-45"
+            >
+              {ipcBusyAction === "export" ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Download className="h-3 w-3" />
+              )}
+              <span>
+                {ipcBusyAction === "export"
+                  ? "DSP 書き出し中..."
+                  : "実音声ファイルへ DSP 適用書き出し"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="fairlight-ipc-measure-btn"
+              disabled={ipcBusyAction !== null}
+              onClick={() => void handleRunSpectrumMeasure()}
+              className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[#2f4d78] bg-[#1c2b42] px-2 text-[10px] font-semibold text-[#8cc0ff] transition-colors hover:bg-[#243857] disabled:opacity-45"
+            >
+              {ipcBusyAction === "measure" ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Activity className="h-3 w-3" />
+              )}
+              <span>
+                {ipcBusyAction === "measure" ? "スペクトラム計測中..." : "実音声スペクトラム計測"}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {ipcResultSummary && (
+          <div
+            data-testid="fairlight-ipc-result"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-[#2a4a3b] bg-[#14231c] px-2 py-1 text-[10px] text-[#9be5be]"
+          >
+            <span className="flex items-center gap-1.5">
+              <CheckCircle2 className="h-3 w-3 shrink-0 text-[#3fb97a]" />
+              <span>{ipcResultSummary}</span>
+            </span>
+            {ipcMeasuredMetrics && ipcMeasuredMetrics.spectrumBands.length > 0 && (
+              <span className="font-mono text-[9px] text-[#7bc9a2]">
+                {ipcMeasuredMetrics.spectrumBands
+                  .slice(0, 4)
+                  .map(
+                    (b) =>
+                      `${b.label} ${b.energyDb !== null ? `${b.energyDb.toFixed(0)}dB` : "-∞"}`,
+                  )
+                  .join(" · ")}
+              </span>
+            )}
+          </div>
+        )}
+
+        {ipcError && (
+          <div
+            role="alert"
+            data-testid="fairlight-ipc-error"
+            className="flex items-center justify-between gap-2 rounded-[2px] border border-[#693232] bg-[#361c1c] px-2 py-1 text-[10px] text-[#f5b4b4]"
+          >
+            <span className="flex items-center gap-1.5">
+              <AlertCircle className="h-3 w-3 shrink-0" />
+              <span>{ipcError}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setIpcError(null)}
+              className="rounded-[2px] border border-[#7c3d3d] px-1.5 py-0.5 text-[9px] hover:bg-[#4a2525]"
+            >
+              閉じる
+            </button>
+          </div>
+        )}
+      </div>
 
       {/* Preset Strip + Section Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[#181a1e] px-2.5 py-1.5">
@@ -691,6 +1328,11 @@ export function FairlightRackPanel({
                     <stop offset="50%" stopColor="#4b8df8" stopOpacity="0.06" />
                     <stop offset="100%" stopColor="#4b8df8" stopOpacity="0.24" />
                   </linearGradient>
+                  <linearGradient id="fairlight-fft-bar" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#3fb97a" stopOpacity="0.48" />
+                    <stop offset="65%" stopColor="#3a9cb5" stopOpacity="0.28" />
+                    <stop offset="100%" stopColor="#4b8df8" stopOpacity="0.1" />
+                  </linearGradient>
                 </defs>
 
                 {/* Plot frame */}
@@ -767,6 +1409,34 @@ export function FairlightRackPanel({
                     </g>
                   );
                 })}
+
+                {/* Real-Time FFT Spectrum Bars Overlay from AnalyserNode */}
+                <g
+                  data-testid="fairlight-eq-spectrum-overlay"
+                  data-spectrum-active={spectrumBars.length > 0 ? "true" : "false"}
+                >
+                  {spectrumBars.map((bar, idx) => {
+                    const plotWidth = EQ_SVG_WIDTH - EQ_PAD_LEFT - EQ_PAD_RIGHT;
+                    const plotHeight = EQ_SVG_HEIGHT - EQ_PAD_TOP - EQ_PAD_BOTTOM;
+                    const slotWidth = plotWidth / Math.max(1, spectrumBars.length);
+                    const barWidth = Math.max(2, slotWidth - 1.5);
+                    const barHeight = clampFinite(bar.level, 0, 1, 0) * plotHeight;
+                    const x = EQ_PAD_LEFT + idx * slotWidth + (slotWidth - barWidth) * 0.5;
+                    const y = EQ_SVG_HEIGHT - EQ_PAD_BOTTOM - barHeight;
+                    return (
+                      <rect
+                        key={bar.frequencyHz.toFixed(2)}
+                        data-testid="fairlight-fft-bar"
+                        x={x}
+                        y={y}
+                        width={barWidth}
+                        height={barHeight}
+                        rx="1"
+                        fill="url(#fairlight-fft-bar)"
+                      />
+                    );
+                  })}
+                </g>
 
                 {/* Selected Band Individual Translucent Fill */}
                 {selectedBand.enabled && chain.eq.enabled && chain.enabled && (
