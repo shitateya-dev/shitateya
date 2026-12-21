@@ -6,6 +6,7 @@ import {
   Diamond,
   Disc,
   Download,
+  Gauge,
   Layers,
   MessageSquareText,
   Scissors,
@@ -27,6 +28,14 @@ import type {
   ClipTransformDto,
 } from "../../generated/bindings";
 import { ColorWheelsPanel } from "./ColorWheelsPanel";
+import {
+  applyClipSpeedRampToTimeline,
+  clipSpeedRampActions,
+  computeClipPlayheadOffsetMs,
+  computeTimelinePlayheadForSourceOffset,
+  isSpeedRampConfigActive,
+  useClipSpeedRampState,
+} from "./clipSpeedRampStore";
 import { applyColorGradeClipboard, type ColorGradeClipboard } from "./colorWheelsModel";
 import { EffectsInspectorTab } from "./EffectsInspectorTab";
 import { KeyframeInspectorTab } from "./KeyframeInspectorTab";
@@ -40,7 +49,14 @@ import {
   type TransitionStyleId,
   useProEditsState,
 } from "./proEditsStore";
+import { SpeedRampPanel } from "./SpeedRampPanel";
 import { SubtitleInspectorTab } from "./SubtitleInspectorTab";
+import {
+  computeRetimedDurationMs,
+  formatDurationSeconds,
+  formatSpeedMultiplier,
+  type SpeedRampConfig,
+} from "./speedRampCurve";
 import {
   computeInOutRangeMetrics,
   computeRippleDeletePlan,
@@ -52,16 +68,24 @@ import {
 export interface TimelineInspectorProps {
   studio: StudioStateController;
   initialTab?: InspectorTabId;
+  initialSpeedRampOpen?: boolean;
+  onSpeedRampApply?: (clipId: string, config: SpeedRampConfig, retimedDurationMs: number) => void;
 }
 
 export type InspectorTabId = "clip" | "pro" | "color" | "subtitle" | "keyframe" | "effects";
 
 const MIX_PRESETS: AudioMixPresetDto[] = ["full_mix", "music_only", "voice_only"];
 
-export function TimelineInspector({ studio, initialTab = "clip" }: TimelineInspectorProps) {
+export function TimelineInspector({
+  studio,
+  initialTab = "clip",
+  initialSpeedRampOpen = true,
+  onSpeedRampApply,
+}: TimelineInspectorProps) {
   const [activeTab, setActiveTab] = useState<InspectorTabId>(initialTab);
   const [colorClipboard, setColorClipboard] = useState<ColorGradeClipboard | null>(null);
   const [transformOpen, setTransformOpen] = useState(true);
+  const [speedRampOpen, setSpeedRampOpen] = useState(initialSpeedRampOpen);
   const [gradeOpen, setGradeOpen] = useState(true);
   const [duckingOpen, setDuckingOpen] = useState(false);
   const proEdits = useProEditsState();
@@ -70,6 +94,26 @@ export function TimelineInspector({ studio, initialTab = "clip" }: TimelineInspe
   const timeline = studio.timeline;
   const selectedTrack = timeline?.tracks.find((t) => t.id === studio.selectedTrackId) ?? null;
   const selectedClip = selectedTrack?.clips.find((c) => c.id === studio.selectedClipId) ?? null;
+  const activeSpeedRamp = useClipSpeedRampState(selectedClip);
+  const clipPlayheadOffsetMs = useMemo(() => {
+    if (!selectedClip || !activeSpeedRamp) return 0;
+    return computeClipPlayheadOffsetMs(selectedClip, studio.playheadMs, activeSpeedRamp);
+  }, [selectedClip, studio.playheadMs, activeSpeedRamp]);
+  const liveSpeedRampRetimedMs = useMemo(() => {
+    if (!activeSpeedRamp) return 0;
+    return computeRetimedDurationMs(activeSpeedRamp.config, activeSpeedRamp.baseSourceDurationMs);
+  }, [activeSpeedRamp]);
+  const hasActiveSpeedRamp = Boolean(
+    activeSpeedRamp && (activeSpeedRamp.applied || isSpeedRampConfigActive(activeSpeedRamp.config)),
+  );
+  const speedRampStatusBadge =
+    !selectedClip || !activeSpeedRamp
+      ? "未選択"
+      : activeSpeedRamp.applied
+        ? `${activeSpeedRamp.config.reverse ? "逆 " : ""}${formatSpeedMultiplier(activeSpeedRamp.lastEffectiveSpeed)}`
+        : isSpeedRampConfigActive(activeSpeedRamp.config)
+          ? `${activeSpeedRamp.config.reverse ? "逆 · " : ""}${formatDurationSeconds(liveSpeedRampRetimedMs)}`
+          : "1.00x";
   const multiSelectedEntries = useMemo(() => {
     if (!timeline) return [];
     const pruned = pruneClipSelection(editingSession.selectedClips, timeline);
@@ -158,6 +202,18 @@ export function TimelineInspector({ studio, initialTab = "clip" }: TimelineInspe
 
   const updateClipGrade = (patch: Partial<ClipColorAdjustmentDto>) => {
     void studio.updateSelectedClipAdjustment({ ...clipAdj, ...patch });
+  };
+
+  const handleApplySpeedRamp = async (nextConfig: SpeedRampConfig) => {
+    if (!selectedClip || !selectedTrack || !activeSpeedRamp) return;
+    const applied = await applyClipSpeedRampToTimeline(
+      studio,
+      selectedTrack.id,
+      selectedClip,
+      nextConfig,
+      activeSpeedRamp.baseSourceDurationMs,
+    );
+    onSpeedRampApply?.(selectedClip.id, applied.config, applied.retimedDurationMs);
   };
 
   return (
@@ -780,6 +836,94 @@ export function TimelineInspector({ studio, initialTab = "clip" }: TimelineInspe
                   </div>
                 </div>
               )}
+            </div>
+
+            {/* Speed Ramp / Retime (Per-Clip Persisted) */}
+            <div
+              data-testid="clip-speed-ramp-section"
+              className="border-b border-[var(--border-subtle)]"
+            >
+              <button
+                type="button"
+                data-testid="clip-speed-ramp-toggle"
+                aria-expanded={speedRampOpen}
+                onClick={() => setSpeedRampOpen((o) => !o)}
+                className="flex h-[26px] w-full items-center justify-between bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                <span className="flex min-w-0 items-center gap-1">
+                  {speedRampOpen ? (
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <Gauge className="h-3 w-3 shrink-0 text-[#f59e0b]" />
+                  <span className="truncate">スピードランプ / リタイム</span>
+                  {hasActiveSpeedRamp && (
+                    <span
+                      aria-hidden="true"
+                      data-testid="clip-speed-ramp-active-dot"
+                      className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--status-ok)]"
+                    />
+                  )}
+                </span>
+                <span
+                  data-testid="clip-speed-ramp-status-badge"
+                  className="shrink-0 font-timecode text-[9px] font-normal text-[var(--text-muted)] tabular-nums"
+                >
+                  {speedRampStatusBadge}
+                </span>
+              </button>
+
+              {speedRampOpen &&
+                (!selectedClip || !selectedTrack || !activeSpeedRamp ? (
+                  <p
+                    data-testid="clip-speed-ramp-empty"
+                    className="px-2.5 py-2.5 text-center text-[10px] text-[var(--text-muted)]"
+                  >
+                    スピードランプを設定するクリップをタイムラインから選択してください。
+                  </p>
+                ) : (
+                  <div className="space-y-1.5 px-2 py-2">
+                    <div className="flex items-center justify-between gap-2 px-0.5 text-[10px] text-[var(--text-muted)]">
+                      <span className="truncate">対象クリップ: {selectedClip.name}</span>
+                      <span
+                        data-testid="clip-speed-ramp-clip-status"
+                        className="shrink-0 text-[9px] text-[var(--text-secondary)]"
+                      >
+                        {activeSpeedRamp.applied
+                          ? `リタイム適用済 (${formatSpeedMultiplier(activeSpeedRamp.lastEffectiveSpeed)})`
+                          : isSpeedRampConfigActive(activeSpeedRamp.config)
+                            ? "未適用（編集内容を保持中）"
+                            : "クリップ個別保存"}
+                      </span>
+                    </div>
+                    <SpeedRampPanel
+                      key={selectedClip.id}
+                      clipId={selectedClip.id}
+                      sourceDurationMs={activeSpeedRamp.baseSourceDurationMs}
+                      playheadOffsetMs={clipPlayheadOffsetMs}
+                      config={activeSpeedRamp.config}
+                      onChange={(nextConfig) => {
+                        clipSpeedRampActions.setClipConfig(
+                          selectedClip.id,
+                          nextConfig,
+                          activeSpeedRamp.baseSourceDurationMs,
+                        );
+                      }}
+                      onApply={(_clipId, nextConfig) => {
+                        void handleApplySpeedRamp(nextConfig);
+                      }}
+                      onSeekOffsetMs={(sourceTimeMs) => {
+                        const targetPlayheadMs = computeTimelinePlayheadForSourceOffset(
+                          selectedClip,
+                          activeSpeedRamp,
+                          sourceTimeMs,
+                        );
+                        studio.setPlayheadMs(targetPlayheadMs);
+                      }}
+                    />
+                  </div>
+                ))}
             </div>
 
             {/* Clip Color Grading */}
