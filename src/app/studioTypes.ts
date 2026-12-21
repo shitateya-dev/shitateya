@@ -114,7 +114,7 @@ export const PROJECT_ASPECT_PRESETS: readonly ProjectAspectPreset[] = [
   },
 ];
 
-export type MediaAssetKind = "composite" | "photo" | "video" | "audio" | "transition";
+export type MediaAssetKind = "composite" | "photo" | "video" | "audio" | "model3d" | "transition";
 
 export interface MediaPoolItem {
   id: string;
@@ -133,6 +133,7 @@ export interface MediaPoolItem {
   thumbnailUri?: string;
   previewDataUrl?: string;
   waveformPeaks?: number[];
+  isMissing?: boolean;
 }
 
 export const BUILTIN_TRANSITION_PRESETS: readonly MediaPoolItem[] = [
