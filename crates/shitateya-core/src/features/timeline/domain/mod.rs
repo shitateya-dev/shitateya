@@ -1862,8 +1862,15 @@ impl TimelineSequence {
         spec: &VideoExportSpec,
         range_start_ms: Option<u32>,
         range_end_ms: Option<u32>,
+        background_hex: Option<&str>,
     ) -> Result<TimelineRenderPlan, TimelineError> {
-        TimelineRenderPlan::from_sequence_in_range(self, spec, range_start_ms, range_end_ms)
+        TimelineRenderPlan::from_sequence_in_range(
+            self,
+            spec,
+            range_start_ms,
+            range_end_ms,
+            background_hex,
+        )
     }
 
     /// Updates sequence resolution and frame rate mid-edit.

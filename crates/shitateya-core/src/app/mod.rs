@@ -1471,17 +1471,20 @@ impl ShitateyaApp {
             .export_subtitles_srt(project_id, track_id)?)
     }
 
+    fn project_background_hex(&self, project_id: &str) -> String {
+        self.project_flows()
+            .get_project(project_id)
+            .map(|snap| snap.document.canvas.background_hex)
+            .unwrap_or_else(|_| "#141518".to_string())
+    }
+
     pub fn render_timeline_frame(
         &self,
         project_id: &str,
         time_ms: u32,
         max_width: Option<u32>,
     ) -> Result<RenderedTimelineFrame, CoreError> {
-        let bg_hex = self
-            .project_flows()
-            .get_project(project_id)
-            .map(|snap| snap.document.canvas.background_hex)
-            .unwrap_or_else(|_| "#141518".to_string());
+        let bg_hex = self.project_background_hex(project_id);
         Ok(self
             .timeline_flows()
             .render_timeline_frame(project_id, time_ms, max_width, bg_hex)?)
@@ -1522,7 +1525,13 @@ impl ShitateyaApp {
         project_id: &str,
         spec: &VideoExportSpec,
     ) -> Result<VideoExportOutcome, CoreError> {
-        Ok(self.timeline_flows().export_video(project_id, spec)?)
+        let bg_hex = self.project_background_hex(project_id);
+        Ok(self.timeline_flows().export_video_with_encoding(
+            project_id,
+            spec,
+            &VideoEncodingSettings::default(),
+            Some(&bg_hex),
+        )?)
     }
 
     /// 画質・コマ数の扱い・音の大きさなど、書き出しの仕上げの指定を付けて書き出す（MCP / CLI の入口）。
@@ -1532,9 +1541,13 @@ impl ShitateyaApp {
         spec: &VideoExportSpec,
         settings: &VideoEncodingSettings,
     ) -> Result<VideoExportOutcome, CoreError> {
-        Ok(self
-            .timeline_flows()
-            .export_video_with_encoding(project_id, spec, settings)?)
+        let bg_hex = self.project_background_hex(project_id);
+        Ok(self.timeline_flows().export_video_with_encoding(
+            project_id,
+            spec,
+            settings,
+            Some(&bg_hex),
+        )?)
     }
 
     /// 画質・I/O 範囲・音の大きさなどの仕上げ指定とリアルタイム進捗通知付きで動画を書き出す。
@@ -1545,9 +1558,16 @@ impl ShitateyaApp {
         settings: &VideoEncodingSettings,
         on_progress: &mut (dyn FnMut(VideoExportProgress) + Send),
     ) -> Result<VideoExportOutcome, CoreError> {
+        let bg_hex = self.project_background_hex(project_id);
         Ok(self
             .timeline_flows()
-            .export_video_with_encoding_and_progress(project_id, spec, settings, on_progress)?)
+            .export_video_with_encoding_and_progress(
+                project_id,
+                spec,
+                settings,
+                Some(&bg_hex),
+                on_progress,
+            )?)
     }
 
     pub fn upsert_adjustment_clip(
