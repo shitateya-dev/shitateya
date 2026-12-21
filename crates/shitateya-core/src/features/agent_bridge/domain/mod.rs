@@ -16,9 +16,9 @@ pub use error_hints::{
     format_missing_id_hint, format_out_of_range_hint, levenshtein_distance, suggest_candidates,
 };
 pub use mcp_protocol::{
-    build_initialize_response, build_tool_call_error, build_tool_call_success,
-    build_tools_list_response, jsonrpc_error, jsonrpc_result, parse_mcp_message, FileFingerprint,
-    McpRequestKind, ParsedMcpMessage, MCP_PROTOCOL_VERSION,
+    build_initialize_response, build_tool_call_error, build_tool_call_error_with_structured,
+    build_tool_call_success, build_tools_list_response, jsonrpc_error, jsonrpc_result,
+    parse_mcp_message, FileFingerprint, McpRequestKind, ParsedMcpMessage, MCP_PROTOCOL_VERSION,
 };
 pub use preflight::{
     run_preflight, PreflightClip, PreflightIssue, PreflightIssueCode, PreflightLayer,
@@ -36,6 +36,13 @@ pub enum AgentBridgeError {
     InvalidRequest(String),
     #[error("Sync channel failure: {0}")]
     SyncFailure(String),
+    #[error("Batch aborted at step {failed_step_index} ({failed_tool}) and rolled back {rolled_back_steps} step(s) (rolled_back=true): {error}")]
+    BatchRolledBack {
+        failed_step_index: usize,
+        failed_tool: String,
+        rolled_back_steps: usize,
+        error: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -780,7 +787,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "batch_edit",
-            "Validate and execute multiple Shitateya MCP edit commands sequentially in a single call (supports dry_run pre-validation and shared project_path inheritance)",
+            "Validate and execute multiple Shitateya MCP edit commands atomically in a single call (rolls back all project changes if any step fails when stop_on_error is true; supports dry_run pre-validation, response_mode='compact' concise summaries, and shared project_path inheritance)",
             json!({
                 "type": "object",
                 "required": ["steps"],
@@ -797,7 +804,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "stop_on_error": {
                         "type": "boolean",
                         "default": true,
-                        "description": "When true, abort immediately when any step fails during execution"
+                        "description": "When true, abort immediately when any step fails and roll back all project files and state to the pre-batch snapshot"
                     },
                     "response_mode": {
                         "type": "string",
@@ -1372,6 +1379,20 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                                 "to": { "type": "string" }
                             }
                         }
+                    }
+                }
+            }),
+        ),
+        tool(
+            "preflight_project",
+            "Run pre-export preflight checks on a .sht project (missing assets, clip trims exceeding source duration, invalid time ranges, overlapping subtitles, silent/all-muted audio, invisible/offscreen clips) and return structured issues with Japanese guidance",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": {
+                        "type": "string",
+                        "description": "Path to the .sht project file to inspect before export"
                     }
                 }
             }),

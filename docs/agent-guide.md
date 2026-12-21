@@ -93,10 +93,12 @@ claude mcp add shitateya -- shitateya mcp
      4. `multitrack_audio_ducking_and_variants`（マルチトラック音声ダッキング＆音楽のみ別版書き出し）
      5. `styled_japanese_subtitles`（スタイル付き日本語字幕＆SRT 往復運用）
 2. **`batch_edit` を `dry_run: true` で事前検証 → `dry_run: false` で一括実行する**
-   - 複数の編集ステップ（最大 64 ステップ）を 1 回の MCP 呼び出しでまとめて検証・逐次実行します。
+   - 複数の編集ステップ（最大 64 ステップ）を 1 回の MCP 呼び出しでまとめて検証・原子的実行します。
    - トップレベルに `"project_path"` を指定すれば、各ステップ側の `"project_path"` を省略しても自動引き継ぎされます。
-   - 不明ツール・必須引数欠落・enum 値誤りがある場合は **1 ステップも実行せずにエラーを返す**ため、プロジェクトを中途半端に壊しません。
-3. **必ずプレビュー画像で目視確認してから本書き出しする**
+   - `stop_on_error: true`（既定）では、実行途中のステップが失敗すると対象 `.sht` ファイルとメモリ状態をバッチ実行前のスナップショットへ自動ロールバックし（`rolled_back: true`）、プロジェクトを中途半端に壊しません。
+   - 長手順の連続編集では `"response_mode": "compact"` を指定すると、各手順の重複した作品全体 JSON を省き要点サマリーだけを返すためコンテキスト消費を抑えられます。
+3. **書き出し前に `preflight_project` とプレビュー画像で点検・目視確認する**
+   - `preflight_project` で素材欠損・切り出し尺超過・重なり合う字幕・無音トラック／全消音・非表示／画面外クリップを一括点検し、`ok: true` を確認してから書き出します。
    - 動画は `render_timeline_frame`（CLI: `shitateya cli render-frame`）で代表時刻の PNG を出し、顔切れ・PiP 位置・字幕の読みやすさを確認します。
    - 静止画は `get_photo_histogram` と `export_image` で階調と構図を確認します。
 4. **人間が仕上げたいときは `shitateya <project.sht>` で開く**
@@ -379,13 +381,13 @@ shitateya cli apply ./reel.sht update_clip_transform '{
 
 ---
 
-## 5. MCP ツール一覧（全 81 ツール）
+## 5. MCP ツール一覧（全 82 ツール）
 
-`shitateya mcp` の `tools/list`（および `shitateya cli tools`）が返す全 81 ツールの一覧です。この一覧と実装の同期は CI（`scripts/arch-check.py` および `src/scenarios/mcp-docs-sync.test.ts`）で自動検証されます。
+`shitateya mcp` の `tools/list`（および `shitateya cli tools`）が返す全 82 ツールの一覧です。この一覧と実装の同期は CI（`scripts/arch-check.py` および `src/scenarios/mcp-docs-sync.test.ts`）で自動検証されます。
 
 | カテゴリ | ツール名 | 主な用途 |
 | :--- | :--- | :--- |
-| **エージェント支援・バッチ** | `get_editing_recipes`, `batch_edit` | 5 つの標準レシピ JSON 取得、複数ステップの一括事前検証（`dry_run`）＆逐次実行（`response_mode: "compact"` 対応） |
+| **エージェント支援・バッチ・事前点検** | `get_editing_recipes`, `batch_edit`, `preflight_project` | 5 つの標準レシピ JSON 取得、複数ステップの一括事前検証（`dry_run`）＆原子的実行（途中失敗時の自動ロールバック・`response_mode: "compact"` 対応）、書き出し前の総合不備点検（素材欠損・トリム超過・重複字幕・無音・不可視クリップ） |
 | **プロジェクト・履歴・メディアプール** | `create_project`, `inspect_project`, `add_media_assets`, `remove_media_asset`, `undo_project`, `redo_project` | `.sht` 作成・検査（欠損素材一覧含む）、実ファイルプローブ（寸法・尺・FPS・波形ピーク）と登録／削除、Undo / Redo |
 | **素材の持ち運び・再リンク** | `list_missing_assets`, `collect_project_assets`, `relink_missing_assets` | 見つからない素材と使用箇所の一覧、素材を `<プロジェクト名>_assets/` へまとめて相対参照で保存、同名探索／明示指定での再リンク |
 | **Photo レイヤー・合成** | `add_layer`, `add_text_layer`, `add_shape_layer`, `duplicate_layer`, `remove_layer`, `rename_layer`, `set_layer_locked`, `update_layer`, `import_psd` | 画像・調整・テキスト・ベクターシェイプ追加、複製・削除・改名・ロック・ブレンドモード／可視／不透明度変更、PSD 非破壊読込 |

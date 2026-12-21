@@ -55,8 +55,8 @@ sudo apt update && sudo apt upgrade -y
 
 Codex・Antigravity（`agy`）・Claude Code などの AI エージェントから **「Shitateya を使って」** と指示するだけで、写真合成・PSD 読込・9:16 縦動画・コラージュ・音声ダッキング・日本語字幕・プレビュー目視確認・MP4 別版書き出しまで一貫して実行できます。
 
-- **MCP サーバー起動**: `shitateya mcp`（stdio JSON-RPC 2.0・全 81 ツール対応）
-  - 初回接続時に `get_editing_recipes` で 5 つの標準レシピを構造化 JSON で取得し、`batch_edit`（`dry_run` 事前検証対応）で複数ステップを一括適用できます。
+- **MCP サーバー起動**: `shitateya mcp`（stdio JSON-RPC 2.0・全 82 ツール対応）
+  - 初回接続時に `get_editing_recipes` で 5 つの標準レシピを構造化 JSON で取得し、`batch_edit`（`dry_run` 事前検証・途中失敗時の自動ロールバック・`response_mode: "compact"` 軽量応答対応）で複数ステップを一括適用し、`preflight_project` で書き出し前の不備点検を行えます。
 - **ヘッドレス CLI**: `shitateya cli init` / `inspect` / `apply` / `render-frame` / `export-image` / `export-video`
 
 **Codex / Antigravity (`agy`) / Claude Code 別の MCP 登録設定（TOML / JSON）や CLI・MCP レシピ集の詳細は [docs/agent-guide.md](docs/agent-guide.md) を参照してください。**
