@@ -90,6 +90,101 @@ pub enum ImageExportFormat {
     Webp,
 }
 
+/// Optional encoding quality and output resize settings for still image export.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+pub struct ImageExportOptions {
+    /// Lossy compression quality (`1..=100`, honored by JPEG). `None` defaults to `90`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<u8>,
+    /// Uniform output scale multiplier (e.g. `0.5`, `1.0`, `2.0`).
+    /// Ignored when explicit `output_width` or `output_height` is provided.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    /// Explicit target output width in pixels (`1..=16384`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_width: Option<u32>,
+    /// Explicit target output height in pixels (`1..=16384`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_height: Option<u32>,
+}
+
+impl ImageExportOptions {
+    pub fn validate(&self) -> Result<(), RenderError> {
+        if let Some(q) = self.quality {
+            if !(1..=100).contains(&q) {
+                return Err(RenderError::InvalidRequest(format!(
+                    "Image export quality must be between 1 and 100 (got {q})"
+                )));
+            }
+        }
+        if let Some(s) = self.scale {
+            if !s.is_finite() || !(0.05..=8.0).contains(&s) {
+                return Err(RenderError::InvalidRequest(format!(
+                    "Image export scale must be finite and within [0.05, 8.0] (got {s})"
+                )));
+            }
+        }
+        if let Some(w) = self.output_width {
+            if w == 0 || w > 16_384 {
+                return Err(RenderError::InvalidRequest(format!(
+                    "Image export output_width must be between 1 and 16384 (got {w})"
+                )));
+            }
+        }
+        if let Some(h) = self.output_height {
+            if h == 0 || h > 16_384 {
+                return Err(RenderError::InvalidRequest(format!(
+                    "Image export output_height must be between 1 and 16384 (got {h})"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolves final `(width, height)` in pixels given the composited canvas dimensions.
+    pub fn resolve_output_dimensions(
+        &self,
+        src_width: u32,
+        src_height: u32,
+    ) -> Result<(u32, u32), RenderError> {
+        self.validate()?;
+        if src_width == 0 || src_height == 0 {
+            return Err(RenderError::InvalidRequest(
+                "Source canvas dimensions must be positive".to_string(),
+            ));
+        }
+        let (target_w, target_h) = match (self.output_width, self.output_height) {
+            (Some(w), Some(h)) => (w, h),
+            (Some(w), None) => {
+                let h = ((f64::from(w) / f64::from(src_width)) * f64::from(src_height))
+                    .round()
+                    .clamp(1.0, 16_384.0) as u32;
+                (w, h)
+            }
+            (None, Some(h)) => {
+                let w = ((f64::from(h) / f64::from(src_height)) * f64::from(src_width))
+                    .round()
+                    .clamp(1.0, 16_384.0) as u32;
+                (w, h)
+            }
+            (None, None) => match self.scale {
+                Some(scale) if (scale - 1.0).abs() > 1e-6 => {
+                    let w = (f64::from(src_width) * scale).round().clamp(1.0, 16_384.0) as u32;
+                    let h = (f64::from(src_height) * scale).round().clamp(1.0, 16_384.0) as u32;
+                    (w, h)
+                }
+                _ => (src_width, src_height),
+            },
+        };
+        if target_w == 0 || target_h == 0 || target_w > 16_384 || target_h > 16_384 {
+            return Err(RenderError::InvalidRequest(format!(
+                "Resolved image export dimensions {target_w}x{target_h} exceed [1, 16384]"
+            )));
+        }
+        Ok((target_w, target_h))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderBlendMode {
     Normal,

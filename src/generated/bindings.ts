@@ -15,6 +15,7 @@ export const commands = {
 	openProject: (input: OpenProjectInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("open_project", { input }, options),
 	saveProject: (input: SaveProjectInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("save_project", { input }, options),
 	setWorkspace: (input: SetWorkspaceInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("set_workspace", { input }, options),
+	updateProjectSettings: (input: UpdateProjectSettingsInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<UpdateProjectSettingsResultDto_Serialize>("update_project_settings", { input }, options),
 	addMediaAssets: (input: AddMediaAssetsInput, options?: InvokeOptions) => __TAURI_INVOKE<AddMediaAssetsResultDto_Serialize>("add_media_assets", { input }, options),
 	removeMediaAsset: (input: RemoveMediaAssetInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("remove_media_asset", { input }, options),
 	addLayer: (input: AddLayerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("add_layer", { input }, options),
@@ -44,7 +45,7 @@ export const commands = {
 	redoProject: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("redo_project", { projectId }, options),
 	getPreviewMeta: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<PreviewMetaDto>("get_preview_meta", { projectId }, options),
 	getPhotoHistogram: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<PhotoHistogramDto>("get_photo_histogram", { projectId }, options),
-	exportImage: (input: ExportImageInput, options?: InvokeOptions) => __TAURI_INVOKE<ExportImageResultDto>("export_image", { input }, options),
+	exportImage: (input: ExportImageInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ExportImageResultDto>("export_image", { input }, options),
 	exportPsd: (input: ExportPsdInput, options?: InvokeOptions) => __TAURI_INVOKE<ExportPsdResultDto>("export_psd", { input }, options),
 	listPresets: (options?: InvokeOptions) => __TAURI_INVOKE<CreativePresetDto_Serialize[]>("list_presets", undefined, options),
 	searchPresets: (input: SearchPresetsInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CreativePresetDto_Serialize[]>("search_presets", { input }, options),
@@ -79,7 +80,7 @@ export const commands = {
 	importSubtitlesSrt: (input: ImportSubtitlesSrtInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("import_subtitles_srt", { input }, options),
 	exportSubtitlesSrt: (input: ExportSubtitlesSrtInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("export_subtitles_srt", { input }, options),
 	renderTimelineFrame: (input: RenderTimelineFrameInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineFrameMetaDto>("render_timeline_frame", { input }, options),
-	exportVideo: (input: ExportVideoInput, options?: InvokeOptions) => __TAURI_INVOKE<ExportVideoResultDto>("export_video", { input }, options),
+	exportVideo: (input: ExportVideoInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ExportVideoResultDto>("export_video", { input }, options),
 	upsertAdjustmentClip: (input: UpsertAdjustmentClipInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("upsert_adjustment_clip", { input }, options),
 	removeAdjustmentClip: (input: RemoveAdjustmentClipInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_adjustment_clip", { input }, options),
 	setAudioSplitEdit: (input: SetAudioSplitEditInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_audio_split_edit", { input }, options),
@@ -786,10 +787,26 @@ export type EvaluateAudioDspCurveInput_Serialize = {
 	numPoints: number | null,
 };
 
-export type ExportImageInput = {
+export type ExportImageInput = ExportImageInput_Serialize | ExportImageInput_Deserialize;
+
+export type ExportImageInput_Deserialize = {
 	projectId: string,
 	outputPath: string,
 	format: ImageExportFormatDto,
+	quality?: number | null,
+	scale?: number | null,
+	outputWidth?: number | null,
+	outputHeight?: number | null,
+};
+
+export type ExportImageInput_Serialize = {
+	projectId: string,
+	outputPath: string,
+	format: ImageExportFormatDto,
+	quality?: number | null,
+	scale?: number | null,
+	outputWidth?: number | null,
+	outputHeight?: number | null,
 };
 
 export type ExportImageResultDto = {
@@ -802,6 +819,26 @@ export type ExportImageResultDto = {
 
 export type ExportPresetJsonInput = {
 	id: string,
+};
+
+export type ExportProgressEventDto = ExportProgressEventDto_Serialize | ExportProgressEventDto_Deserialize;
+
+export type ExportProgressEventDto_Deserialize = {
+	projectId: string,
+	percent: number,
+	stage: string,
+	etaSeconds?: number | null,
+	outTimeMs: number,
+	totalDurationMs: number,
+};
+
+export type ExportProgressEventDto_Serialize = {
+	projectId: string,
+	percent: number,
+	stage: string,
+	etaSeconds: number | null,
+	outTimeMs: number,
+	totalDurationMs: number,
 };
 
 export type ExportPsdInput = {
@@ -867,7 +904,9 @@ export type ExportSubtitlesSrtInput_Serialize = {
 	trackId: string | null,
 };
 
-export type ExportVideoInput = {
+export type ExportVideoInput = ExportVideoInput_Serialize | ExportVideoInput_Deserialize;
+
+export type ExportVideoInput_Deserialize = {
 	projectId: string,
 	outputPath: string,
 	width: number,
@@ -875,6 +914,26 @@ export type ExportVideoInput = {
 	fps: number,
 	mixPreset: AudioMixPresetDto,
 	includeSubtitles: boolean,
+	rangeStartMs?: number | null,
+	rangeEndMs?: number | null,
+	qualityPreset?: string | null,
+	videoBitrateKbps?: number | null,
+	loudnessTargetLufs?: number | null,
+};
+
+export type ExportVideoInput_Serialize = {
+	projectId: string,
+	outputPath: string,
+	width: number,
+	height: number,
+	fps: number,
+	mixPreset: AudioMixPresetDto,
+	includeSubtitles: boolean,
+	rangeStartMs?: number | null,
+	rangeEndMs?: number | null,
+	qualityPreset?: string | null,
+	videoBitrateKbps?: number | null,
+	loudnessTargetLufs?: number | null,
 };
 
 export type ExportVideoResultDto = {
@@ -2045,6 +2104,36 @@ export type UpdateLayerInput_Serialize = {
 	blendMode: BlendModeDto | null,
 	adjustment: ColorAdjustmentDto_Serialize | null,
 	locked: boolean | null,
+};
+
+export type UpdateProjectSettingsInput = UpdateProjectSettingsInput_Serialize | UpdateProjectSettingsInput_Deserialize;
+
+export type UpdateProjectSettingsInput_Deserialize = {
+	projectId: string,
+	width: number,
+	height: number,
+	fps: number,
+	backgroundHex?: string | null,
+};
+
+export type UpdateProjectSettingsInput_Serialize = {
+	projectId: string,
+	width: number,
+	height: number,
+	fps: number,
+	backgroundHex?: string | null,
+};
+
+export type UpdateProjectSettingsResultDto = UpdateProjectSettingsResultDto_Serialize | UpdateProjectSettingsResultDto_Deserialize;
+
+export type UpdateProjectSettingsResultDto_Deserialize = {
+	project: ProjectSnapshotDto_Deserialize,
+	timeline: TimelineSnapshotDto_Deserialize,
+};
+
+export type UpdateProjectSettingsResultDto_Serialize = {
+	project: ProjectSnapshotDto_Serialize,
+	timeline: TimelineSnapshotDto_Serialize,
 };
 
 export type UpsertAdjustmentClipInput = UpsertAdjustmentClipInput_Serialize | UpsertAdjustmentClipInput_Deserialize;

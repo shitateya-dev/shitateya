@@ -18,12 +18,13 @@ import {
   type ClipPlacementModeDto,
   type CreateProjectInput,
   commands,
-  type ExportImageInput,
+  type ExportImageInput_Deserialize,
   type ExportImageResultDto,
+  type ExportProgressEventDto_Serialize,
   type ExportPsdInput,
   type ExportPsdResultDto,
   type ExportSubtitlesSrtInput_Deserialize,
-  type ExportVideoInput,
+  type ExportVideoInput_Deserialize,
   type ExportVideoResultDto,
   type ImportPsdInput,
   type ImportSubtitlesSrtInput,
@@ -59,6 +60,8 @@ import {
   type UpdateClipAdjustmentInput,
   type UpdateClipTransformInput,
   type UpdateLayerInput_Deserialize,
+  type UpdateProjectSettingsInput_Deserialize,
+  type UpdateProjectSettingsResultDto_Serialize,
   type UpsertClipKeyframeInput,
   type UpsertDuckingRuleInput,
   type UpsertSubtitleCueInput,
@@ -81,6 +84,12 @@ export interface SetClipMutedInput {
 }
 
 export interface ExtendedStudioClient extends StudioClient {
+  updateProjectSettings?: (
+    input: UpdateProjectSettingsInput_Deserialize,
+  ) => Promise<UpdateProjectSettingsResultDto_Serialize>;
+  subscribeExportProgress?: (
+    handler: (event: ExportProgressEventDto_Serialize) => void,
+  ) => Promise<() => void>;
   setTrackAudioMix?: (input: SetTrackAudioMixInput) => Promise<TimelineSnapshotDto_Serialize>;
   setClipAudioMix?: (input: SetClipAudioMixInput) => Promise<TimelineSnapshotDto_Serialize>;
   setClipMuted?: (input: SetClipMutedInput) => Promise<TimelineSnapshotDto_Serialize>;
@@ -459,6 +468,7 @@ export function createBrowserStudioClient(options?: {
   const savedBundles = new Map<string, string>();
   const syncEvents: AgentSyncEventDto[] = [];
   const listeners = new Set<(event: AgentSyncEventDto) => void>();
+  const exportProgressListeners = new Set<(event: ExportProgressEventDto_Serialize) => void>();
   let projectCounter = 1;
   let layerCounter = 1;
   let assetCounter = 1;
@@ -641,6 +651,46 @@ export function createBrowserStudioClient(options?: {
         },
         false,
       );
+    },
+
+    async updateProjectSettings(
+      input: UpdateProjectSettingsInput_Deserialize,
+    ): Promise<UpdateProjectSettingsResultDto_Serialize> {
+      if (input.width < 16 || input.width > 7680 || input.height < 16 || input.height > 7680) {
+        throw new Error("キャンバス幅・高さは 16〜7680px の範囲で指定してください");
+      }
+      if (input.fps < 1 || input.fps > 240) {
+        throw new Error("フレームレートは 1〜240fps の範囲で指定してください");
+      }
+      const record = requireRecord(input.projectId);
+      const updatedProject = commitProjectMutation(record, (next) => {
+        next.canvas = {
+          ...next.canvas,
+          width: Math.round(input.width),
+          height: Math.round(input.height),
+          fps: Math.round(input.fps),
+          backgroundHex: input.backgroundHex?.trim() || next.canvas.backgroundHex,
+        };
+        if (next.crop) {
+          if (next.crop.x >= next.canvas.width || next.crop.y >= next.canvas.height) {
+            next.crop = null;
+          } else {
+            next.crop = {
+              ...next.crop,
+              width: Math.min(next.crop.width, next.canvas.width - next.crop.x),
+              height: Math.min(next.crop.height, next.canvas.height - next.crop.y),
+            };
+          }
+        }
+      });
+      record.timeline.width = Math.round(input.width);
+      record.timeline.height = Math.round(input.height);
+      record.timeline.fps = Math.round(input.fps);
+      record.timeline.revision += 1;
+      return {
+        project: updatedProject,
+        timeline: deepClone(record.timeline),
+      };
     },
 
     async addMediaAssets(input: AddMediaAssetsInput): Promise<AddMediaAssetsResultDto_Serialize> {
@@ -835,16 +885,33 @@ export function createBrowserStudioClient(options?: {
       return deepClone(restored);
     },
 
-    async exportImage(input: ExportImageInput): Promise<ExportImageResultDto> {
+    async exportImage(input: ExportImageInput_Deserialize): Promise<ExportImageResultDto> {
       const record = requireRecord(input.projectId);
-      const width = record.snapshot.crop?.width ?? record.snapshot.canvas.width;
-      const height = record.snapshot.crop?.height ?? record.snapshot.canvas.height;
+      const baseWidth = record.snapshot.crop?.width ?? record.snapshot.canvas.width;
+      const baseHeight = record.snapshot.crop?.height ?? record.snapshot.canvas.height;
+      const scale =
+        typeof input.scale === "number" && Number.isFinite(input.scale) && input.scale > 0
+          ? input.scale
+          : 1;
+      const width =
+        typeof input.outputWidth === "number" && input.outputWidth > 0
+          ? Math.round(input.outputWidth)
+          : Math.max(1, Math.round(baseWidth * scale));
+      const height =
+        typeof input.outputHeight === "number" && input.outputHeight > 0
+          ? Math.round(input.outputHeight)
+          : Math.max(1, Math.round(baseHeight * scale));
+      const quality =
+        typeof input.quality === "number" && Number.isFinite(input.quality)
+          ? Math.max(1, Math.min(100, Math.round(input.quality)))
+          : 90;
+      const qualityFactor = input.format === "png" ? 1.4 : 0.25 + 1.15 * (quality / 100) ** 1.8;
       return {
         outputPath: input.outputPath,
         format: input.format,
         width,
         height,
-        byteSize: Math.round(width * height * 1.4),
+        byteSize: Math.max(512, Math.round(width * height * qualityFactor)),
       };
     },
 
@@ -1422,7 +1489,7 @@ export function createBrowserStudioClient(options?: {
       };
     },
 
-    async exportVideo(input: ExportVideoInput): Promise<ExportVideoResultDto> {
+    async exportVideo(input: ExportVideoInput_Deserialize): Promise<ExportVideoResultDto> {
       const record = requireRecord(input.projectId);
       const tl = record.timeline;
       const audible = computeAudibleTrackIds(tl.tracks, input.mixPreset);
@@ -1430,12 +1497,45 @@ export function createBrowserStudioClient(options?: {
         input.mixPreset === "music_only"
           ? "ducking=bypass(music_only)"
           : `ducking=${tl.duckingRules.filter((r) => r.enabled).length} rule(s)`;
+      const hasRange =
+        typeof input.rangeStartMs === "number" &&
+        typeof input.rangeEndMs === "number" &&
+        input.rangeEndMs > input.rangeStartMs;
+      const durationMs = hasRange
+        ? Math.max(1, Math.round((input.rangeEndMs ?? 0) - (input.rangeStartMs ?? 0)))
+        : tl.totalDurationMs;
+      const emitProgress = (percent: number, stage: string, outTimeMs: number) => {
+        for (const handler of exportProgressListeners) {
+          handler({
+            projectId: input.projectId,
+            percent,
+            stage,
+            etaSeconds: percent >= 100 ? 0 : 1,
+            outTimeMs,
+            totalDurationMs: durationMs,
+          });
+        }
+      };
+      emitProgress(0, "書き出し準備中...", 0);
+      emitProgress(50, "映像と音声をエンコード中...", Math.round(durationMs * 0.5));
+      emitProgress(100, "書き出し完了", durationMs);
+      const rangeSuffix = hasRange ? ` | range=${input.rangeStartMs}..${input.rangeEndMs}ms` : "";
+      const qualitySuffix = input.qualityPreset ? ` | quality=${input.qualityPreset}` : "";
       return {
         outputPath: input.outputPath,
         mixPreset: input.mixPreset,
-        durationMs: tl.totalDurationMs,
+        durationMs,
         audibleTrackIds: audible,
-        ffmpegFilterSummary: `${input.width}x${input.height}@${input.fps}fps | audio=[${audible.join(",")}] | ${duckSummary} | subtitles=${input.includeSubtitles ? "on" : "off"}`,
+        ffmpegFilterSummary: `${input.width}x${input.height}@${input.fps}fps | audio=[${audible.join(",")}] | ${duckSummary} | subtitles=${input.includeSubtitles ? "on" : "off"}${rangeSuffix}${qualitySuffix}`,
+      };
+    },
+
+    async subscribeExportProgress(
+      handler: (event: ExportProgressEventDto_Serialize) => void,
+    ): Promise<() => void> {
+      exportProgressListeners.add(handler);
+      return () => {
+        exportProgressListeners.delete(handler);
       };
     },
 
@@ -1472,6 +1572,7 @@ export function createTauriStudioClient(
     openProject: (input) => tauriCommands.openProject(input),
     saveProject: (input) => tauriCommands.saveProject(input),
     setWorkspace: (input) => tauriCommands.setWorkspace(input),
+    updateProjectSettings: (input) => tauriCommands.updateProjectSettings(input),
     addMediaAssets: (input) => tauriCommands.addMediaAssets(input),
     removeMediaAsset: (input) => tauriCommands.removeMediaAsset(input),
     addLayer: (input) => tauriCommands.addLayer(input),
@@ -1584,6 +1685,18 @@ export function createTauriStudioClient(
     exportSubtitlesSrt: (input) => tauriCommands.exportSubtitlesSrt(input),
     renderTimelineFrame: (input) => tauriCommands.renderTimelineFrame(input),
     exportVideo: (input) => tauriCommands.exportVideo(input),
+
+    async subscribeExportProgress(handler) {
+      const unlisten = await listen<ExportProgressEventDto_Serialize>(
+        "shitateya://export-progress",
+        (event) => {
+          handler(event.payload);
+        },
+      );
+      return () => {
+        unlisten();
+      };
+    },
 
     async subscribeProjectUpdated(handler) {
       const unlisten = await listen<AgentSyncEventDto>("shitateya://project-updated", (event) => {

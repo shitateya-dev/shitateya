@@ -1343,9 +1343,14 @@ export function App({
   );
 
   const handleApplyProjectSettings = useCallback(
-    (next: ProjectSettingsDraft) => {
+    async (next: ProjectSettingsDraft) => {
       setProjectSettings(next);
       setHasCustomProjectSettings(true);
+      await studio.updateProjectSettings?.({
+        width: next.width,
+        height: next.height,
+        fps: next.fps,
+      });
       studio.setMonitorAspectId(inferAspectPresetFromCanvas(next.width, next.height));
       historyStore.pushEntry({
         label: `作品設定変更 (${next.width}×${next.height} · ${next.fps}fps)`,

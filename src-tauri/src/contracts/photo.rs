@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+use super::timeline::TimelineSnapshotDto;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceModeDto {
@@ -413,6 +415,25 @@ pub struct SetWorkspaceInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct UpdateProjectSettingsInput {
+    pub project_id: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    #[serde(default)]
+    #[specta(optional)]
+    pub background_hex: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProjectSettingsResultDto {
+    pub project: ProjectSnapshotDto,
+    pub timeline: TimelineSnapshotDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct AddMediaAssetsInput {
     pub project_id: String,
     pub paths: Vec<String>,
@@ -633,6 +654,18 @@ pub struct ExportImageInput {
     pub project_id: String,
     pub output_path: String,
     pub format: ImageExportFormatDto,
+    #[serde(default)]
+    #[specta(optional)]
+    pub quality: Option<u8>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub scale: Option<f64>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub output_width: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub output_height: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

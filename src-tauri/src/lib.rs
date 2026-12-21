@@ -40,7 +40,7 @@ use crate::commands::photo::{
     redo_project, remove_layer, remove_layer_effect, remove_media_asset, rename_layer,
     reorder_layers, sample_photo_pixel, save_project, set_color_wheels, set_layer_locked,
     set_layer_transform, set_selection, set_tone_curve, set_workspace, undo_project, update_layer,
-    MEDIA_PROTOCOL_SCHEME,
+    update_project_settings, MEDIA_PROTOCOL_SCHEME,
 };
 use crate::commands::presets::{
     delete_preset, duplicate_preset, export_preset_json, import_preset_json, list_presets,
@@ -62,7 +62,7 @@ use crate::commands::timeline::{
     upsert_ducking_rule, upsert_subtitle_cue,
 };
 use crate::commands::AppState;
-use crate::contracts::AgentSyncEventDto;
+use crate::contracts::{AgentSyncEventDto, ExportProgressEventDto};
 
 pub const PROJECT_UPDATED_EVENT: &str = "shitateya://project-updated";
 const WATCH_POLL_INTERVAL: Duration = Duration::from_millis(300);
@@ -261,6 +261,7 @@ fn apply_platform_titlebar<'a, R: tauri::Runtime, M: Manager<R>>(
 pub fn build_specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
         .typ::<AgentSyncEventDto>()
+        .typ::<ExportProgressEventDto>()
         .commands(collect_commands![
             get_app_info,
             get_launch_project_path,
@@ -272,6 +273,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             open_project,
             save_project,
             set_workspace,
+            update_project_settings,
             add_media_assets,
             remove_media_asset,
             add_layer,

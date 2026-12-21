@@ -8,9 +8,12 @@ use shitateya_core::features::project::domain::{
     LevelsAdjustment, LevelsChannel, MediaAsset, MediaAssetKind, ProjectToneCurve, SelectionShape,
     ShapeKind, ShapeLayerSpec, TextAlign, TextLayerSpec, WorkspaceMode,
 };
-use shitateya_core::features::render::domain::{ImageExportFormat, RgbHistogram};
+use shitateya_core::features::render::domain::{
+    ImageExportFormat, ImageExportOptions, RgbHistogram,
+};
 use tauri::State;
 
+use crate::commands::timeline::to_timeline_snapshot_dto;
 use crate::commands::{run_blocking, AppState};
 use crate::contracts::{
     AddLayerEffectInput, AddLayerInput, AddMediaAssetsInput, AddMediaAssetsResultDto,
@@ -28,7 +31,8 @@ use crate::contracts::{
     RenameLayerInput, ReorderLayersInput, SamplePhotoPixelInput, SampledPixelDto, SaveProjectInput,
     SelectionShapeDto, SetColorWheelsInput, SetLayerLockedInput, SetLayerTransformInput,
     SetSelectionInput, SetToneCurveInput, SetWorkspaceInput, ShapeKindDto, ShapeLayerSpecDto,
-    TextAlignDto, TextLayerSpecDto, UpdateLayerInput, WorkspaceModeDto,
+    TextAlignDto, TextLayerSpecDto, UpdateLayerInput, UpdateProjectSettingsInput,
+    UpdateProjectSettingsResultDto, WorkspaceModeDto,
 };
 
 pub const MEDIA_PROTOCOL_SCHEME: &str = "shitateya-media";
@@ -95,6 +99,26 @@ pub fn set_workspace(
         "gui",
     )?;
     Ok(to_project_snapshot_dto(snapshot))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn update_project_settings(
+    state: State<'_, AppState>,
+    input: UpdateProjectSettingsInput,
+) -> Result<UpdateProjectSettingsResultDto, AppError> {
+    let (snapshot, timeline) = state.core.update_project_settings(
+        &input.project_id,
+        input.width,
+        input.height,
+        input.fps,
+        input.background_hex,
+        "gui",
+    )?;
+    Ok(UpdateProjectSettingsResultDto {
+        project: to_project_snapshot_dto(snapshot),
+        timeline: to_timeline_snapshot_dto(timeline),
+    })
 }
 
 #[tauri::command]
@@ -577,7 +601,18 @@ pub async fn export_image(
             ImageExportFormatDto::Jpeg => ImageExportFormat::Jpeg,
             ImageExportFormatDto::Webp => ImageExportFormat::Webp,
         };
-        let result = core.export_project_image(&input.project_id, &input.output_path, format)?;
+        let options = ImageExportOptions {
+            quality: input.quality,
+            scale: input.scale,
+            output_width: input.output_width,
+            output_height: input.output_height,
+        };
+        let result = core.export_project_image_with_options(
+            &input.project_id,
+            &input.output_path,
+            format,
+            &options,
+        )?;
         Ok(ExportImageResultDto {
             output_path: result.output_path,
             format: input.format,

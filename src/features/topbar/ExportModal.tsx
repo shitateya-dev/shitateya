@@ -119,16 +119,26 @@ const VIDEO_RESOLUTION_OPTIONS: readonly ResolutionOption[] = [
 
 const PHOTO_SCALE_OPTIONS = [100, 75, 50, 200] as const;
 
+export interface PhotoExportActionOptions {
+  quality?: number;
+  scale?: number;
+  outputWidth?: number;
+  outputHeight?: number;
+}
+
 export async function executePhotoExportAction(
   studio: Pick<StudioStateController, "exportPhotoImage" | "exportPhotoPsd">,
   format: PhotoExportFormatOption,
   safeName: string,
+  options?: PhotoExportActionOptions,
 ): Promise<boolean> {
   if (format === "psd") {
     const exported = await studio.exportPhotoPsd?.(safeName);
     return Boolean(exported);
   }
-  const exported = await studio.exportPhotoImage(format, safeName);
+  const exported = options
+    ? await studio.exportPhotoImage(format, safeName, options)
+    : await studio.exportPhotoImage(format, safeName);
   return Boolean(exported);
 }
 
@@ -156,7 +166,15 @@ export async function executeRenderQueueJobWithStudio(
   context?.reportProgress?.(35);
 
   if (isPhotoRenderFormat(job.format)) {
-    const succeeded = await executePhotoExportAction(studio, job.format, baseName);
+    const photoOptions: PhotoExportActionOptions | undefined =
+      job.format === "psd"
+        ? undefined
+        : {
+            quality: getExportQualityPreset(job.qualityPreset).defaultImageQuality,
+            ...(job.width > 0 ? { outputWidth: job.width } : {}),
+            ...(job.height > 0 ? { outputHeight: job.height } : {}),
+          };
+    const succeeded = await executePhotoExportAction(studio, job.format, baseName, photoOptions);
     if (!succeeded) {
       const diagnostic = getPhotoProState().exportDiagnostic;
       throw new Error(
@@ -176,9 +194,14 @@ export async function executeRenderQueueJobWithStudio(
   const result = await studio.exportTimelineVideo({
     outputName: baseName,
     presetId,
+    ...(job.width > 0 ? { width: job.width } : {}),
+    ...(job.height > 0 ? { height: job.height } : {}),
     fps,
     mixPreset,
     includeSubtitles: job.format === "audio_aac" ? false : (job.includeSubtitles ?? true),
+    qualityPreset: job.qualityPreset,
+    ...(job.customBitrateKbps != null ? { videoBitrateKbps: job.customBitrateKbps } : {}),
+    ...(job.loudnessLufs != null ? { loudnessTargetLufs: job.loudnessLufs } : {}),
   });
   if (!result) {
     throw new Error(studio.lastError ?? `${job.label} の動画書き出しに失敗しました`);
@@ -255,11 +278,40 @@ export function ExportModal({
   const [videoFormat, setVideoFormat] = useState<VideoExportFormat>(
     initialSnsSpec?.format ?? initialVideoFormat,
   );
+  const projectVideoWidth = studio.timeline?.width ?? studio.project?.canvas.width ?? 1920;
+  const projectVideoHeight = studio.timeline?.height ?? studio.project?.canvas.height ?? 1080;
+
+  const resolutionOptions = useMemo<readonly ResolutionOption[]>(() => {
+    const matchesPreset = VIDEO_RESOLUTION_OPTIONS.some(
+      (item) => item.width === projectVideoWidth && item.height === projectVideoHeight,
+    );
+    if (matchesPreset) {
+      return VIDEO_RESOLUTION_OPTIONS;
+    }
+    return [
+      {
+        id: "project_current",
+        label: `作品サイズ (${projectVideoWidth}×${projectVideoHeight})`,
+        width: projectVideoWidth,
+        height: projectVideoHeight,
+        aspectPresetId: inferAspectPresetFromDimensions(projectVideoWidth, projectVideoHeight),
+      },
+      ...VIDEO_RESOLUTION_OPTIONS,
+    ];
+  }, [projectVideoHeight, projectVideoWidth]);
+
+  const resolveProjectResolutionId = () => {
+    const exactMatch = VIDEO_RESOLUTION_OPTIONS.find(
+      (item) => item.width === projectVideoWidth && item.height === projectVideoHeight,
+    );
+    return exactMatch ? exactMatch.id : "project_current";
+  };
+
   const [videoResolutionId, setVideoResolutionId] = useState<string>(() => {
     if (initialSnsSpec) {
       return initialSnsSpec.width === 3840 ? "uhd_4k" : initialSnsSpec.aspectPresetId;
     }
-    return studio.monitorAspectId;
+    return resolveProjectResolutionId();
   });
   const [videoFps, setVideoFps] = useState<number>(
     initialSnsSpec?.fps ?? studio.timeline?.fps ?? 30,
@@ -303,8 +355,11 @@ export function ExportModal({
     if (!studio.exportModalOpen) return;
     setTarget(initialTarget ?? (studio.workspace === "timeline" ? "video" : "photo"));
     if (!initialSnsPresetId) {
-      setVideoResolutionId(studio.monitorAspectId);
-      setVideoFps(studio.timeline?.fps ?? 30);
+      const exactMatch = VIDEO_RESOLUTION_OPTIONS.find(
+        (item) => item.width === projectVideoWidth && item.height === projectVideoHeight,
+      );
+      setVideoResolutionId(exactMatch ? exactMatch.id : "project_current");
+      setVideoFps(studio.timeline?.fps ?? studio.project?.canvas.fps ?? 30);
     }
     setMixPreset(studio.timeline?.activeMixPreset ?? "full_mix");
     setFileName(studio.project?.name ?? "shitateya_export");
@@ -326,19 +381,51 @@ export function ExportModal({
     ioRangeMs?.inPointMs,
     ioRangeMs?.outPointMs,
     studio.exportModalOpen,
-    studio.monitorAspectId,
+    studio.project?.canvas.fps,
     studio.project?.name,
     studio.timeline?.activeMixPreset,
     studio.timeline?.fps,
     studio.timeline?.totalDurationMs,
     studio.workspace,
+    projectVideoHeight,
+    projectVideoWidth,
   ]);
+
+  useEffect(() => {
+    if (!studio.exportModalOpen || !studio.subscribeExportProgress) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void studio
+      .subscribeExportProgress((event) => {
+        if (!active || cancelRequestedRef.current) return;
+        if (studio.project && event.projectId !== studio.project.id) return;
+        setLocalProgress({
+          status: event.percent >= 100 ? "completed" : "running",
+          percent: Math.max(0, Math.min(100, event.percent)),
+          stageLabel: event.stage,
+          etaSeconds: event.etaSeconds ?? null,
+        });
+      })
+      .then((fn) => {
+        if (!active) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [studio.exportModalOpen, studio.project, studio.subscribeExportProgress]);
 
   const selectedResolution = useMemo(
     () =>
-      VIDEO_RESOLUTION_OPTIONS.find((item) => item.id === videoResolutionId) ??
+      resolutionOptions.find((item) => item.id === videoResolutionId) ??
+      resolutionOptions[0] ??
       VIDEO_RESOLUTION_OPTIONS[1],
-    [videoResolutionId],
+    [resolutionOptions, videoResolutionId],
   );
 
   const basePhotoWidth = studio.project?.crop?.width ?? studio.project?.canvas.width ?? 1920;
@@ -546,7 +633,21 @@ export function ExportModal({
     try {
       const safeName = fileName.trim() || studio.project?.name || "shitateya_export";
       if (target === "photo") {
-        const succeeded = await executePhotoExportAction(studio, photoFormat, safeName);
+        const photoOptions: PhotoExportActionOptions | undefined =
+          photoFormat === "psd"
+            ? undefined
+            : {
+                quality: photoQuality,
+                scale: photoScalePercent / 100,
+                outputWidth: outputPhotoWidth,
+                outputHeight: outputPhotoHeight,
+              };
+        const succeeded = await executePhotoExportAction(
+          studio,
+          photoFormat,
+          safeName,
+          photoOptions,
+        );
         if (cancelRequestedRef.current) return;
         if (!succeeded) {
           const storeDiag = getPhotoProState().exportDiagnostic;
@@ -573,9 +674,20 @@ export function ExportModal({
                 ? `${safeName}_voice_only`
                 : safeName,
           presetId: selectedResolution.aspectPresetId,
+          width: selectedResolution.width,
+          height: selectedResolution.height,
           fps: videoFps,
           mixPreset,
           includeSubtitles,
+          qualityPreset,
+          videoBitrateKbps: customBitrateKbps,
+          loudnessTargetLufs: loudnessTargetToLufs(loudnessTarget),
+          ...(rangeMode === "io_range" && estimate.isIoRangeApplied
+            ? {
+                rangeStartMs: estimate.rangeStartMs,
+                rangeEndMs: estimate.rangeEndMs,
+              }
+            : {}),
         });
         if (cancelRequestedRef.current) return;
       }
@@ -903,7 +1015,7 @@ export function ExportModal({
                     }}
                     className="w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
                   >
-                    {VIDEO_RESOLUTION_OPTIONS.map((preset) => (
+                    {resolutionOptions.map((preset) => (
                       <option key={preset.id} value={preset.id}>
                         {preset.label}
                       </option>
@@ -925,9 +1037,14 @@ export function ExportModal({
                     }}
                     className="w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)] tabular-nums outline-none"
                   >
-                    <option value={24}>24 fps</option>
-                    <option value={30}>30 fps</option>
-                    <option value={60}>60 fps</option>
+                    {[24, 25, 30, 60, 120]
+                      .concat([24, 25, 30, 60, 120].includes(videoFps) ? [] : [videoFps])
+                      .sort((a, b) => a - b)
+                      .map((fpsVal) => (
+                        <option key={fpsVal} value={fpsVal}>
+                          {fpsVal} fps
+                        </option>
+                      ))}
                   </select>
                 </label>
 

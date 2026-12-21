@@ -13,7 +13,7 @@ use crate::features::timeline::domain::{
     RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue,
     TimelineClip, TimelineError, TimelineMarker, TimelineMarkerKind, TimelineRenderPlan,
     TimelineSequence, TimelineTrack, TrackKind, TransitionSpec, VideoEncodingSettings,
-    VideoExportOutcome, VideoExportSpec, MAX_PREVIEW_CHUNK_FRAMES,
+    VideoExportOutcome, VideoExportProgress, VideoExportSpec, MAX_PREVIEW_CHUNK_FRAMES,
 };
 
 #[derive(Debug, Clone)]
@@ -83,6 +83,19 @@ impl<'a> TimelineFlows<'a> {
 
     pub fn get_timeline(&self, project_id: &str) -> Result<TimelineSequence, TimelineError> {
         self.repository.load(project_id)
+    }
+
+    /// Updates the resolution and FPS of an existing timeline sequence mid-edit.
+    pub fn update_timeline_settings(
+        &self,
+        project_id: &str,
+        width: u32,
+        height: u32,
+        fps: u32,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.update_settings(width, height, fps)
+        })
     }
 
     /// Replaces the stored timeline sequence after validating all clips, keyframes,
@@ -792,10 +805,27 @@ impl<'a> TimelineFlows<'a> {
         spec: &VideoExportSpec,
         settings: &VideoEncodingSettings,
     ) -> Result<VideoExportOutcome, TimelineError> {
+        let mut noop = |_progress: VideoExportProgress| {};
+        self.export_video_with_encoding_and_progress(project_id, spec, settings, &mut noop)
+    }
+
+    /// 書き出しの仕上げの指定（画質・I/O 範囲・コマ数の扱い・音の大きさ）を付けて書き出し、
+    /// 単調増加する進捗（0%〜100%）をコールバックへ通知する。
+    pub fn export_video_with_encoding_and_progress(
+        &self,
+        project_id: &str,
+        spec: &VideoExportSpec,
+        settings: &VideoEncodingSettings,
+        on_progress: &mut (dyn FnMut(VideoExportProgress) + Send),
+    ) -> Result<VideoExportOutcome, TimelineError> {
         spec.validate()?;
         settings.validate()?;
         let sequence = self.repository.load(project_id)?;
-        let mut plan = sequence.build_render_plan(spec)?;
+        let mut plan = sequence.build_render_plan_in_range(
+            spec,
+            settings.range_start_ms,
+            settings.range_end_ms,
+        )?;
 
         let source_fps = match settings.frame_rate_mode {
             FrameRateMode::Project => None,
@@ -809,9 +839,14 @@ impl<'a> TimelineFlows<'a> {
                 fps: encoding.frame_rate.render_fps,
                 ..spec.clone()
             };
-            plan = sequence.build_render_plan(&render_spec)?;
+            plan = sequence.build_render_plan_in_range(
+                &render_spec,
+                settings.range_start_ms,
+                settings.range_end_ms,
+            )?;
         }
-        self.exporter.export_video_encoded(&plan, &encoding)
+        self.exporter
+            .export_video_encoded_with_progress(&plan, &encoding, on_progress)
     }
 
     /// 動画素材（静止画を除く入力）の平均フレームレートのうち最も高いもの。調べる手段がなければ `None`。

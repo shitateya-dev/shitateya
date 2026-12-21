@@ -35,6 +35,7 @@ import type {
   EffectKindDto,
   EffectSpecDto_Deserialize,
   ExportImageResultDto,
+  ExportProgressEventDto_Serialize,
   ExportPsdResultDto,
   ExportVideoResultDto,
   ImageExportFormatDto,
@@ -1138,6 +1139,15 @@ export interface StudioStateController {
   saveProjectAs: () => Promise<void>;
   saveCurrentProject: () => Promise<void>;
   switchWorkspace: (next: WorkspaceModeDto) => Promise<void>;
+  updateProjectSettings?: (settings: {
+    width: number;
+    height: number;
+    fps: number;
+    backgroundHex?: string | null;
+  }) => Promise<void>;
+  subscribeExportProgress?: (
+    handler: (event: ExportProgressEventDto_Serialize) => void,
+  ) => Promise<() => void>;
   addMediaAssetsViaDialog: () => Promise<void>;
   addMediaAssetsFromPaths: (paths: string[]) => Promise<void>;
   addMediaAssetsFromFiles: (files: FileList | File[]) => Promise<void>;
@@ -1171,6 +1181,12 @@ export interface StudioStateController {
   exportPhotoImage: (
     format: ImageExportFormatDto,
     outputName: string,
+    options?: {
+      quality?: number;
+      scale?: number;
+      outputWidth?: number;
+      outputHeight?: number;
+    },
   ) => Promise<ExportImageResultDto | null>;
   exportPhotoPsd?: (outputName: string) => Promise<ExportPsdResultDto | null>;
 
@@ -1235,9 +1251,16 @@ export interface StudioStateController {
   exportTimelineVideo: (options: {
     outputName: string;
     presetId: ProjectAspectPresetId;
+    width?: number;
+    height?: number;
     fps: number;
     mixPreset: AudioMixPresetDto;
     includeSubtitles: boolean;
+    rangeStartMs?: number | null;
+    rangeEndMs?: number | null;
+    qualityPreset?: string | null;
+    videoBitrateKbps?: number | null;
+    loudnessTargetLufs?: number | null;
   }) => Promise<ExportVideoResultDto | null>;
 }
 
@@ -2144,6 +2167,12 @@ export function useStudioState(
     async (
       format: ImageExportFormatDto,
       outputName: string,
+      exportOptions?: {
+        quality?: number;
+        scale?: number;
+        outputWidth?: number;
+        outputHeight?: number;
+      },
     ): Promise<ExportImageResultDto | null> => {
       if (!project) return null;
       photoProActions.setExportDiagnostic(null);
@@ -2163,6 +2192,14 @@ export function useStudioState(
           projectId: project.id,
           outputPath,
           format,
+          ...(exportOptions?.quality != null ? { quality: Math.round(exportOptions.quality) } : {}),
+          ...(exportOptions?.scale != null ? { scale: exportOptions.scale } : {}),
+          ...(exportOptions?.outputWidth != null
+            ? { outputWidth: Math.round(exportOptions.outputWidth) }
+            : {}),
+          ...(exportOptions?.outputHeight != null
+            ? { outputHeight: Math.round(exportOptions.outputHeight) }
+            : {}),
         });
         setStatusMessage(`静止画書き出し完了: ${outputPath}`);
         setLastExportSummary(
@@ -2993,39 +3030,67 @@ export function useStudioState(
   }, [client, project, runAction, timeline]);
 
   const exportTimelineVideo = useCallback(
-    async (options: {
+    async (exportOptions: {
       outputName: string;
       presetId: ProjectAspectPresetId;
+      width?: number;
+      height?: number;
       fps: number;
       mixPreset: AudioMixPresetDto;
       includeSubtitles: boolean;
+      rangeStartMs?: number | null;
+      rangeEndMs?: number | null;
+      qualityPreset?: string | null;
+      videoBitrateKbps?: number | null;
+      loudnessTargetLufs?: number | null;
     }): Promise<ExportVideoResultDto | null> => {
       if (!project) return null;
       const presetSpec =
-        PROJECT_ASPECT_PRESETS.find((item) => item.id === options.presetId) ??
+        PROJECT_ASPECT_PRESETS.find((item) => item.id === exportOptions.presetId) ??
         PROJECT_ASPECT_PRESETS[0];
+      const targetWidth =
+        typeof exportOptions.width === "number" && exportOptions.width > 0
+          ? Math.round(exportOptions.width)
+          : presetSpec.width;
+      const targetHeight =
+        typeof exportOptions.height === "number" && exportOptions.height > 0
+          ? Math.round(exportOptions.height)
+          : presetSpec.height;
       const outputPath =
         client.mode === "tauri"
           ? ((await client.pickFilePath({
               title: "MP4 動画を書き出す",
               save: true,
-              defaultName: `${options.outputName}.mp4`,
+              defaultName: `${exportOptions.outputName}.mp4`,
               filters: [{ name: "MP4 Video", extensions: ["mp4"] }],
-            })) ?? `${options.outputName}.mp4`)
-          : `${options.outputName}.mp4`;
+            })) ?? `${exportOptions.outputName}.mp4`)
+          : `${exportOptions.outputName}.mp4`;
 
       const result = await runAction(
         () =>
           client.exportVideo({
             projectId: project.id,
             outputPath,
-            width: presetSpec.width,
-            height: presetSpec.height,
-            fps: options.fps,
-            mixPreset: options.mixPreset,
-            includeSubtitles: options.includeSubtitles,
+            width: targetWidth,
+            height: targetHeight,
+            fps: exportOptions.fps,
+            mixPreset: exportOptions.mixPreset,
+            includeSubtitles: exportOptions.includeSubtitles,
+            ...(exportOptions.rangeStartMs != null
+              ? { rangeStartMs: Math.max(0, Math.round(exportOptions.rangeStartMs)) }
+              : {}),
+            ...(exportOptions.rangeEndMs != null
+              ? { rangeEndMs: Math.max(0, Math.round(exportOptions.rangeEndMs)) }
+              : {}),
+            ...(exportOptions.qualityPreset ? { qualityPreset: exportOptions.qualityPreset } : {}),
+            ...(exportOptions.videoBitrateKbps != null
+              ? { videoBitrateKbps: Math.round(exportOptions.videoBitrateKbps) }
+              : {}),
+            ...(exportOptions.loudnessTargetLufs != null
+              ? { loudnessTargetLufs: exportOptions.loudnessTargetLufs }
+              : {}),
           }),
-        `MP4 書き出し完了: ${outputPath} (${options.mixPreset})`,
+        `MP4 書き出し完了: ${outputPath} (${exportOptions.mixPreset})`,
       );
       if (result) {
         setLastExportSummary(`${result.outputPath} · ${result.ffmpegFilterSummary}`);
@@ -3033,6 +3098,49 @@ export function useStudioState(
       return result;
     },
     [client, project, runAction],
+  );
+
+  const updateProjectSettings = useCallback(
+    async (settings: {
+      width: number;
+      height: number;
+      fps: number;
+      backgroundHex?: string | null;
+    }) => {
+      if (!project) return;
+      const updateFn = (client as ExtendedStudioClient).updateProjectSettings;
+      if (!updateFn) return;
+      const nextWidth = Math.max(16, Math.min(7680, Math.round(settings.width)));
+      const nextHeight = Math.max(16, Math.min(7680, Math.round(settings.height)));
+      const nextFps = Math.max(1, Math.min(240, Math.round(settings.fps)));
+      const updated = await runAction(
+        () =>
+          updateFn({
+            projectId: project.id,
+            width: nextWidth,
+            height: nextHeight,
+            fps: nextFps,
+            ...(settings.backgroundHex ? { backgroundHex: settings.backgroundHex } : {}),
+          }),
+        `作品設定を更新しました (${nextWidth}×${nextHeight} · ${nextFps}fps)`,
+      );
+      if (updated) {
+        setProject(updated.project);
+        setTimeline(updated.timeline);
+        setMonitorAspectId(inferAspectPresetFromCanvas(nextWidth, nextHeight));
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction],
+  );
+
+  const subscribeExportProgress = useCallback(
+    async (handler: (event: ExportProgressEventDto_Serialize) => void): Promise<() => void> => {
+      const subFn = (client as ExtendedStudioClient).subscribeExportProgress;
+      if (!subFn) return () => {};
+      return subFn(handler);
+    },
+    [client],
   );
 
   const togglePresetsPanel = useCallback(() => {
@@ -3320,6 +3428,8 @@ export function useStudioState(
     saveProjectAs,
     saveCurrentProject,
     switchWorkspace,
+    updateProjectSettings,
+    subscribeExportProgress,
     addMediaAssetsViaDialog,
     addMediaAssetsFromPaths,
     addMediaAssetsFromFiles,

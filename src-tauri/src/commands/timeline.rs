@@ -5,12 +5,12 @@ use shitateya_core::features::timeline::application::flows::TrackStatePatch;
 use shitateya_core::features::timeline::domain::{
     AdjustmentClip, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipColorAdjustment,
     ClipPlacementMode, ClipTransform, DuckingRule, EasingKind, EffectKind, EffectSpec,
-    KeyframeProperty, KeyframeSpec, SpeedRampSegment, SpeedRampSpec, StyledTransitionSpec,
-    SubtitleAnimation, SubtitleCue, SubtitlePosition, SubtitleStyle, TimelineClip, TimelineMarker,
-    TimelineMarkerKind, TimelineSequence, TimelineTrack, TrackKind, TransitionKind, TransitionSpec,
-    TransitionStyle, VideoExportSpec,
+    ExportQuality, KeyframeProperty, KeyframeSpec, LoudnessPreset, SpeedRampSegment, SpeedRampSpec,
+    StyledTransitionSpec, SubtitleAnimation, SubtitleCue, SubtitlePosition, SubtitleStyle,
+    TimelineClip, TimelineMarker, TimelineMarkerKind, TimelineSequence, TimelineTrack, TrackKind,
+    TransitionKind, TransitionSpec, TransitionStyle, VideoEncodingSettings, VideoExportSpec,
 };
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
 use crate::commands::photo::MEDIA_PROTOCOL_SCHEME;
 use crate::commands::{run_blocking, AppState};
@@ -18,21 +18,22 @@ use crate::contracts::{
     AddClipEffectInput, AddClipInput, AddTimelineMarkerInput, AddTrackInput, AdjustmentClipDto,
     AppError, AppendMediaClipsInput, AudioMixPresetDto, AudioSplitEditDto, ClipColorAdjustmentDto,
     ClipPlacementModeDto, ClipTransformDto, DetectAudioBeatsInput, DetectAudioBeatsResultDto,
-    DuckingRuleDto, EasingKindDto, EffectKindDto, EffectSpecDto, ExportSubtitlesSrtInput,
-    ExportVideoInput, ExportVideoResultDto, ImportSubtitlesSrtInput, KeyframePropertyDto,
-    KeyframeSpecDto, MoveTimelineClipInput, RemoveAdjustmentClipInput, RemoveAudioSplitEditInput,
-    RemoveClipEffectInput, RemoveClipKeyframeInput, RemoveClipSpeedRampInput,
-    RemoveStyledTransitionInput, RemoveSubtitleCueInput, RemoveTimelineClipInput,
-    RemoveTimelineMarkerInput, RenderTimelineFrameInput, SetAudioMixPresetInput,
-    SetAudioSplitEditInput, SetClipAudioMixInput, SetClipSpeedRampInput, SetStyledTransitionInput,
-    SetTrackAudioMixInput, SetTrackStateInput, SetTransitionInput, SnapToNearestMarkerInput,
-    SnapToNearestMarkerResultDto, SpeedRampSegmentDto, SpeedRampSpecDto, SplitTimelineClipInput,
-    SplitTimelineClipResultDto, StyledTransitionSpecDto, SubtitleAnimationDto, SubtitleCueDto,
-    SubtitlePositionDto, SubtitleStyleDto, TimelineClipDto, TimelineFrameMetaDto,
-    TimelineMarkerDto, TimelineMarkerKindDto, TimelineSnapshotDto, TimelineTrackDto, TrackKindDto,
-    TransitionKindDto, TransitionSpecDto, TransitionStyleDto, TrimTimelineClipInput,
-    UpdateClipAdjustmentInput, UpdateClipTransformInput, UpsertAdjustmentClipInput,
-    UpsertClipKeyframeInput, UpsertDuckingRuleInput, UpsertSubtitleCueInput,
+    DuckingRuleDto, EasingKindDto, EffectKindDto, EffectSpecDto, ExportProgressEventDto,
+    ExportSubtitlesSrtInput, ExportVideoInput, ExportVideoResultDto, ImportSubtitlesSrtInput,
+    KeyframePropertyDto, KeyframeSpecDto, MoveTimelineClipInput, RemoveAdjustmentClipInput,
+    RemoveAudioSplitEditInput, RemoveClipEffectInput, RemoveClipKeyframeInput,
+    RemoveClipSpeedRampInput, RemoveStyledTransitionInput, RemoveSubtitleCueInput,
+    RemoveTimelineClipInput, RemoveTimelineMarkerInput, RenderTimelineFrameInput,
+    SetAudioMixPresetInput, SetAudioSplitEditInput, SetClipAudioMixInput, SetClipSpeedRampInput,
+    SetStyledTransitionInput, SetTrackAudioMixInput, SetTrackStateInput, SetTransitionInput,
+    SnapToNearestMarkerInput, SnapToNearestMarkerResultDto, SpeedRampSegmentDto, SpeedRampSpecDto,
+    SplitTimelineClipInput, SplitTimelineClipResultDto, StyledTransitionSpecDto,
+    SubtitleAnimationDto, SubtitleCueDto, SubtitlePositionDto, SubtitleStyleDto, TimelineClipDto,
+    TimelineFrameMetaDto, TimelineMarkerDto, TimelineMarkerKindDto, TimelineSnapshotDto,
+    TimelineTrackDto, TrackKindDto, TransitionKindDto, TransitionSpecDto, TransitionStyleDto,
+    TrimTimelineClipInput, UpdateClipAdjustmentInput, UpdateClipTransformInput,
+    UpsertAdjustmentClipInput, UpsertClipKeyframeInput, UpsertDuckingRuleInput,
+    UpsertSubtitleCueInput,
 };
 
 #[tauri::command]
@@ -464,13 +465,17 @@ pub async fn render_timeline_frame(
     .await
 }
 
+pub const EXPORT_PROGRESS_EVENT: &str = "shitateya://export-progress";
+
 #[tauri::command]
 #[specta::specta]
 pub async fn export_video(
+    app_handle: AppHandle,
     state: State<'_, AppState>,
     input: ExportVideoInput,
 ) -> Result<ExportVideoResultDto, AppError> {
     let core = Arc::clone(&state.core);
+    let project_id = input.project_id.clone();
     run_blocking(move || {
         let spec = VideoExportSpec {
             output_path: input.output_path,
@@ -480,7 +485,43 @@ pub async fn export_video(
             mix_preset: from_mix_preset_dto(input.mix_preset),
             include_subtitles: input.include_subtitles,
         };
-        let outcome = core.export_video(&input.project_id, &spec)?;
+        let quality = match input.quality_preset.as_deref() {
+            Some(key) => ExportQuality::parse_preset_key(key).ok_or_else(|| {
+                AppError::InvalidInput(format!("Unsupported video export quality preset: {key}"))
+            })?,
+            None => ExportQuality::default(),
+        };
+        let settings = VideoEncodingSettings {
+            quality,
+            video_bitrate_kbps: input.video_bitrate_kbps,
+            loudness: if input.loudness_target_lufs.is_some() {
+                LoudnessPreset::Social
+            } else {
+                LoudnessPreset::Off
+            },
+            loudness_target_lufs: input.loudness_target_lufs,
+            range_start_ms: input.range_start_ms,
+            range_end_ms: input.range_end_ms,
+            ..VideoEncodingSettings::default()
+        };
+        let outcome = core.export_video_with_encoding_and_progress(
+            &project_id,
+            &spec,
+            &settings,
+            &mut |progress| {
+                let _ = app_handle.emit(
+                    EXPORT_PROGRESS_EVENT,
+                    ExportProgressEventDto {
+                        project_id: project_id.clone(),
+                        percent: progress.percent,
+                        stage: progress.stage,
+                        eta_seconds: progress.eta_seconds,
+                        out_time_ms: progress.out_time_ms,
+                        total_duration_ms: progress.total_duration_ms,
+                    },
+                );
+            },
+        )?;
         Ok(ExportVideoResultDto {
             output_path: outcome.output_path,
             mix_preset: to_mix_preset_dto(outcome.mix_preset),
@@ -1230,7 +1271,7 @@ fn to_timeline_marker_dto(marker: TimelineMarker) -> TimelineMarkerDto {
     }
 }
 
-fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapshotDto {
+pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapshotDto {
     let total_duration_ms = seq.total_duration_ms();
     let audible_track_ids = seq.audible_track_ids(seq.active_mix_preset);
     TimelineSnapshotDto {

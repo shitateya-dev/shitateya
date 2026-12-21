@@ -148,6 +148,21 @@ impl<'a> ProjectFlows<'a> {
         })
     }
 
+    /// Updates the canvas dimensions, FPS, and optional background color of an existing
+    /// project mid-edit, incrementing revision and recording an undoable snapshot.
+    pub fn update_project_settings(
+        &self,
+        project_id: &str,
+        width: u32,
+        height: u32,
+        fps: u32,
+        background_hex: Option<String>,
+    ) -> Result<ProjectSnapshot, ProjectError> {
+        self.mutate_project(project_id, |doc| {
+            doc.update_canvas_settings(width, height, fps, background_hex)
+        })
+    }
+
     pub fn add_media_assets(
         &self,
         project_id: &str,

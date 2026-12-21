@@ -64,6 +64,21 @@ pub trait ImageRendererPort: Send + Sync {
         format: ImageExportFormat,
     ) -> Result<Vec<u8>, RenderError>;
 
+    /// Encodes sRGB RGBA8 pixels with optional quality (`1..=100`) and target output dimensions
+    /// (scaling cleanly with Lanczos3 when `target_dimensions` differs from `(width, height)`).
+    fn encode_image_with_options(
+        &self,
+        width: u32,
+        height: u32,
+        rgba8: &[u8],
+        format: ImageExportFormat,
+        quality: Option<u8>,
+        target_dimensions: Option<(u32, u32)>,
+    ) -> Result<Vec<u8>, RenderError> {
+        let _ = (quality, target_dimensions);
+        self.encode_image(width, height, rgba8, format)
+    }
+
     /// Persists encoded image bytes to `output_path`, creating parent directories as needed.
     fn write_exported_bytes(&self, output_path: &str, bytes: &[u8]) -> Result<(), RenderError>;
 }

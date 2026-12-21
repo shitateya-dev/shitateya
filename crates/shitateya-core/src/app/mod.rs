@@ -52,11 +52,11 @@ use crate::features::render::adapters::{
 use crate::features::render::application::flows::RenderFlows;
 use crate::features::render::domain::{
     build_channel_lut, BrushPoint, BrushStrokeSpec, BrushTarget, CurvePoint, ImageExportFormat,
-    ImageExportResult, LayerEffectSpec, LayerTransformSpec, ProLayerSpec, PsdExportResult,
-    RenderAdjustment, RenderCropBounds, RenderError, RenderHslAdjustment, RenderHslBandAdjustment,
-    RenderLevelsAdjustment, RenderLevelsChannel, RenderedPreview, RetouchLayerSpec,
-    RetouchRenderRequest, RgbHistogram, SelectionShape as RenderSelectionShape, SelectionSpec,
-    ShapeKindSpec, ShapeRenderSpec, TextAlignSpec, TextRenderSpec, ToneCurveSpec,
+    ImageExportOptions, ImageExportResult, LayerEffectSpec, LayerTransformSpec, ProLayerSpec,
+    PsdExportResult, RenderAdjustment, RenderCropBounds, RenderError, RenderHslAdjustment,
+    RenderHslBandAdjustment, RenderLevelsAdjustment, RenderLevelsChannel, RenderedPreview,
+    RetouchLayerSpec, RetouchRenderRequest, RgbHistogram, SelectionShape as RenderSelectionShape,
+    SelectionSpec, ShapeKindSpec, ShapeRenderSpec, TextAlignSpec, TextRenderSpec, ToneCurveSpec,
     VectorContentSpec, VectorLayerSpec,
 };
 use crate::features::timeline::adapters::{
@@ -72,7 +72,8 @@ use crate::features::timeline::domain::{
     ClipFitMode, ClipPlacementMode, ClipTransform, DetectedBeats, DuckingRule, EffectSpec,
     KeyframeSpec, RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec,
     SubtitleCue, TimelineClip, TimelineError, TimelineMarker, TimelineSequence, TrackKind,
-    TransitionSpec, VideoEncodingSettings, VideoExportOutcome, VideoExportSpec,
+    TransitionSpec, VideoEncodingSettings, VideoExportOutcome, VideoExportProgress,
+    VideoExportSpec,
 };
 use crate::shared::font_catalog::FontResolution;
 
@@ -367,6 +368,50 @@ impl ShitateyaApp {
     ) -> Result<ProjectSnapshot, CoreError> {
         let snapshot = self.project_flows().set_workspace(project_id, workspace)?;
         self.finish_project_edit(project_id, snapshot, source, "Workspace switched")
+    }
+
+    /// Updates project canvas & timeline resolution, FPS, and optional background color mid-edit.
+    /// Both `ProjectDocument` and `TimelineSequence` are updated atomically and undo/redo restores both.
+    pub fn update_project_settings(
+        &self,
+        project_id: &str,
+        width: u32,
+        height: u32,
+        fps: u32,
+        background_hex: Option<String>,
+        source: &str,
+    ) -> Result<(ProjectSnapshot, TimelineSequence), CoreError> {
+        let before_timeline = self.timeline_flows().get_timeline(project_id)?;
+        let snapshot = self.project_flows().update_project_settings(
+            project_id,
+            width,
+            height,
+            fps,
+            background_hex,
+        )?;
+        let after_timeline = match self
+            .timeline_flows()
+            .update_timeline_settings(project_id, width, height, fps)
+        {
+            Ok(seq) => seq,
+            Err(err) => {
+                let _ = self.project_flows().undo(project_id);
+                return Err(CoreError::Timeline(err));
+            }
+        };
+        self.edit_history.record_project_and_timeline_edit(
+            project_id,
+            before_timeline,
+            after_timeline.clone(),
+        );
+        let snapshot = self.with_history_flags(project_id, snapshot);
+        self.record_sync(
+            project_id,
+            snapshot.document.revision,
+            source,
+            &format!("Project settings updated ({width}x{height} @ {fps}fps)"),
+        )?;
+        Ok((snapshot, after_timeline))
     }
 
     pub fn add_media_assets(
@@ -682,6 +727,19 @@ impl ShitateyaApp {
                 self.record_sync(project_id, restored.revision, source, "Undo applied")?;
                 Ok(snapshot)
             }
+            Some(UndoEntry::ProjectAndTimeline { before, .. }) => {
+                let snapshot = self.project_flows().undo(project_id)?;
+                let restored = self.timeline_flows().restore_timeline(*before)?;
+                self.edit_history.commit_undo(project_id);
+                let snapshot = self.with_history_flags(project_id, snapshot);
+                self.record_sync(
+                    project_id,
+                    snapshot.document.revision.max(restored.revision),
+                    source,
+                    "Undo applied",
+                )?;
+                Ok(snapshot)
+            }
             Some(UndoEntry::Project) => {
                 let snapshot = self.project_flows().undo(project_id)?;
                 self.edit_history.commit_undo(project_id);
@@ -716,6 +774,19 @@ impl ShitateyaApp {
                 let snapshot = self
                     .with_history_flags(project_id, self.project_flows().get_project(project_id)?);
                 self.record_sync(project_id, restored.revision, source, "Redo applied")?;
+                Ok(snapshot)
+            }
+            Some(UndoEntry::ProjectAndTimeline { after, .. }) => {
+                let snapshot = self.project_flows().redo(project_id)?;
+                let restored = self.timeline_flows().restore_timeline(*after)?;
+                self.edit_history.commit_redo(project_id);
+                let snapshot = self.with_history_flags(project_id, snapshot);
+                self.record_sync(
+                    project_id,
+                    snapshot.document.revision.max(restored.revision),
+                    source,
+                    "Redo applied",
+                )?;
                 Ok(snapshot)
             }
             Some(UndoEntry::Project) => {
@@ -770,11 +841,31 @@ impl ShitateyaApp {
         output_path: &str,
         format: ImageExportFormat,
     ) -> Result<ImageExportResult, CoreError> {
+        self.export_project_image_with_options(
+            project_id,
+            output_path,
+            format,
+            &ImageExportOptions::default(),
+        )
+    }
+
+    /// Exports the composited Photo scene with explicit compression quality (`1..=100`)
+    /// and optional output scale or target pixel dimensions (Lanczos3).
+    pub fn export_project_image_with_options(
+        &self,
+        project_id: &str,
+        output_path: &str,
+        format: ImageExportFormat,
+        options: &ImageExportOptions,
+    ) -> Result<ImageExportResult, CoreError> {
         let snapshot = self.project_flows().get_project(project_id)?;
         let request = to_retouch_render_request(&snapshot.document);
-        let exported = self
-            .render_flows()
-            .export_retouch_image(&request, output_path, format)?;
+        let exported = self.render_flows().export_retouch_image_with_options(
+            &request,
+            output_path,
+            format,
+            options,
+        )?;
         Ok(exported.export)
     }
 
@@ -1444,6 +1535,19 @@ impl ShitateyaApp {
         Ok(self
             .timeline_flows()
             .export_video_with_encoding(project_id, spec, settings)?)
+    }
+
+    /// 画質・I/O 範囲・音の大きさなどの仕上げ指定とリアルタイム進捗通知付きで動画を書き出す。
+    pub fn export_video_with_encoding_and_progress(
+        &self,
+        project_id: &str,
+        spec: &VideoExportSpec,
+        settings: &VideoEncodingSettings,
+        on_progress: &mut (dyn FnMut(VideoExportProgress) + Send),
+    ) -> Result<VideoExportOutcome, CoreError> {
+        Ok(self
+            .timeline_flows()
+            .export_video_with_encoding_and_progress(project_id, spec, settings, on_progress)?)
     }
 
     pub fn upsert_adjustment_clip(
