@@ -14,3 +14,7 @@ pub trait McpToolExecutorPort: Send + Sync {
 pub trait FileMetadataReaderPort: Send + Sync {
     fn read_fingerprint(&self, path: &str) -> Result<Option<FileFingerprint>, AgentBridgeError>;
 }
+
+pub trait AssetExistencePort: Send + Sync {
+    fn asset_exists(&self, path: &str) -> bool;
+}

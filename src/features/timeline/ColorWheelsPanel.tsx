@@ -1,9 +1,11 @@
-import { ClipboardPaste, Copy, RotateCcw } from "lucide-react";
-import { type PointerEvent, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, ClipboardPaste, Copy, RotateCcw } from "lucide-react";
+import { type PointerEvent, useMemo, useRef, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import { ZERO_CLIP_ADJUSTMENT } from "../../app/studioTypes";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { ClipColorAdjustmentDto, TimelineClipDto_Serialize } from "../../generated/bindings";
+import type { ScopeColorGradeParams } from "../scopes/scopeMath";
+import { type VideoScopeMode, VideoScopesPanel } from "../scopes/VideoScopesPanel";
 import {
   applyColorGradeClipboard,
   type ColorGradeClipboard,
@@ -19,11 +21,25 @@ import {
   ZERO_THREE_WAY_WHEELS,
 } from "./colorWheelsModel";
 
+export function buildClipScopeColorGrade(
+  adjustment: ClipColorAdjustmentDto | null | undefined,
+): ScopeColorGradeParams {
+  return {
+    exposure: adjustment?.exposure ?? 0,
+    contrast: adjustment?.contrast ?? 0,
+    saturation: adjustment?.saturation ?? 0,
+    temperature: adjustment?.temperature ?? 0,
+    tint: adjustment?.tint ?? 0,
+  };
+}
+
 export interface ColorWheelsPanelProps {
   studio: StudioStateController;
   selectedClip: TimelineClipDto_Serialize | null;
   clipboard?: ColorGradeClipboard | null;
   onCopyClipboard?: (clipboard: ColorGradeClipboard) => void;
+  initialScopesOpen?: boolean;
+  initialScopeMode?: VideoScopeMode;
 }
 
 interface WheelMeta {
@@ -261,13 +277,22 @@ export function ColorWheelsPanel({
   selectedClip,
   clipboard,
   onCopyClipboard,
+  initialScopesOpen = true,
+  initialScopeMode = "quad",
 }: ColorWheelsPanelProps) {
   const [internalClipboard, setInternalClipboard] = useState<ColorGradeClipboard | null>(null);
   const [wheelsByClip, setWheelsByClip] = useState<Record<string, ThreeWayColorWheels>>({});
   const [statusNote, setStatusNote] = useState<{ clipId: string; text: string } | null>(null);
+  const [scopesOpen, setScopesOpen] = useState(initialScopesOpen);
 
   const activeClipboard = clipboard !== undefined ? clipboard : internalClipboard;
   const clipAdj: ClipColorAdjustmentDto = selectedClip?.adjustment ?? ZERO_CLIP_ADJUSTMENT;
+  const scopeColorGrade = useMemo(() => buildClipScopeColorGrade(clipAdj), [clipAdj]);
+  const scopeTargetLabel = selectedClip
+    ? selectedClip.name.length > 20
+      ? `${selectedClip.name.slice(0, 19)}…`
+      : selectedClip.name
+    : "クリップ未選択";
 
   // Keep wheel vectors synchronized when clip changes or adjustment is edited externally
   const activeWheels: ThreeWayColorWheels = (() => {
@@ -503,6 +528,50 @@ export function ColorWheelsPanel({
             void studio.updateSelectedClipAdjustment({ ...clipAdj, contrast })
           }
         />
+      </div>
+
+      {/* Collapsible DaVinci Video Scopes (Live Synced with Selected Clip Grade) */}
+      <div
+        data-testid="timeline-color-scopes-section"
+        className="overflow-hidden rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50"
+      >
+        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2">
+          <button
+            type="button"
+            data-testid="timeline-scopes-toggle"
+            aria-expanded={scopesOpen}
+            onClick={() => setScopesOpen((o) => !o)}
+            className="flex min-w-0 items-center gap-1 text-[10px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            {scopesOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="truncate">映像計器 (Waveform / Parade / Vectorscope)</span>
+            {isModified && (
+              <span
+                aria-hidden="true"
+                data-testid="timeline-scopes-modified-dot"
+                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
+          </button>
+          <span className="shrink-0 font-timecode text-[9px] text-[var(--text-muted)]">
+            {selectedClip ? "LIVE" : "待機"}
+          </span>
+        </div>
+
+        {scopesOpen && (
+          <div className="border-t border-[var(--border-subtle)] p-1.5">
+            <VideoScopesPanel
+              colorGrade={scopeColorGrade}
+              initialMode={initialScopeMode}
+              targetLabel={scopeTargetLabel}
+              compact
+            />
+          </div>
+        )}
       </div>
     </div>
   );

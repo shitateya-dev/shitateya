@@ -1,20 +1,30 @@
 import {
   ArrowDown,
   ArrowUp,
+  Brush,
+  ChevronDown,
+  ChevronRight,
+  Contrast,
   Copy,
   Eye,
   EyeOff,
+  Folder,
   FolderInput,
+  FolderMinus,
+  FolderOpen,
+  FolderPlus,
   GripVertical,
   Image as ImageIcon,
   Lock,
   Plus,
+  Search,
   Shapes,
   SlidersHorizontal,
   Square,
   Trash2,
   Type,
   Unlock,
+  X,
 } from "lucide-react";
 import { type ChangeEvent, type DragEvent, useEffect, useMemo, useRef, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
@@ -25,6 +35,11 @@ import type {
   ShapeLayerSpecDto_Serialize,
   TextLayerSpecDto_Serialize,
 } from "../../generated/bindings";
+import {
+  BLEND_MODE_GROUPS,
+  type ProBlendModeId,
+  resolveBlendMode,
+} from "../inspector/blendModeCatalog";
 import {
   executeAddShapeLayer,
   executeAddTextLayer,
@@ -38,25 +53,271 @@ import {
   usePhotoProState,
   useSyncPendingLayerAttachment,
 } from "../photo/photoProStore";
+import type { BrushStrokeRecord } from "../photo/selectionGeometry";
+import {
+  buildLayerHierarchyDisplayItems,
+  type LayerGroupRecord,
+  layerGroupActions,
+  useLayerGroupState,
+} from "./layerGroupStore";
 import { computeReorderedLayerIds, type LayerDropEdge } from "./layerOrder";
+
+export type LayerFilterKind = "all" | "image" | "text" | "shape" | "adjustment";
+
+export const LAYER_FILTER_OPTIONS: readonly { id: LayerFilterKind; label: string }[] = [
+  { id: "all", label: "すべて" },
+  { id: "image", label: "画像" },
+  { id: "text", label: "テキスト" },
+  { id: "shape", label: "シェイプ" },
+  { id: "adjustment", label: "調整" },
+];
+
+const LAYER_KIND_SEARCH_KEYWORDS: Record<Exclude<LayerFilterKind, "all">, string> = {
+  image: "画像 image photo",
+  text: "テキスト 文字 text",
+  shape: "シェイプ 図形 shape solid_fill",
+  adjustment: "調整 色調 adjustment",
+};
+
+export interface LayerStrokeCounts {
+  paintCount: number;
+  maskCount: number;
+  totalCount: number;
+}
+
+export function classifyLayerFilterKind(
+  layer: LayerDto_Serialize,
+): Exclude<LayerFilterKind, "all"> {
+  if (layer.shapeSpec || layer.kind === "solid_fill") {
+    return "shape";
+  }
+  if (layer.kind === "text" || layer.textSpec) {
+    return "text";
+  }
+  if (layer.kind === "adjustment") {
+    return "adjustment";
+  }
+  return "image";
+}
+
+export function filterLayersForPanel(
+  layers: readonly LayerDto_Serialize[],
+  query: string,
+  kindFilter: LayerFilterKind,
+  blendModeOverrides: Readonly<Record<string, LayerBlendModeOverride | ProBlendModeId>> = {},
+): LayerDto_Serialize[] {
+  const normalizedQuery = query.trim().toLowerCase();
+  return layers.filter((layer) => {
+    const classified = classifyLayerFilterKind(layer);
+    if (kindFilter !== "all" && classified !== kindFilter) {
+      return false;
+    }
+    if (!normalizedQuery) return true;
+    const effectiveMode = resolveLayerEffectiveBlendMode(layer, blendModeOverrides);
+    const blendDef = resolveBlendMode(effectiveMode);
+    const haystack = [
+      layer.name,
+      layer.blendMode,
+      effectiveMode,
+      blendDef.label,
+      blendDef.englishLabel,
+      layer.textSpec?.text ?? "",
+      LAYER_KIND_SEARCH_KEYWORDS[classified],
+    ]
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(normalizedQuery);
+  });
+}
+
+export function countLayerBrushAndMaskStrokes(
+  layer: LayerDto_Serialize,
+  localStrokes: readonly BrushStrokeRecord[] = [],
+  includeLocalStrokes = false,
+): LayerStrokeCounts {
+  const seenIds = new Set<string>();
+  let paintCount = 0;
+  let maskCount = 0;
+
+  for (const stroke of layer.brushStrokes ?? []) {
+    if (seenIds.has(stroke.id)) continue;
+    seenIds.add(stroke.id);
+    if (stroke.mode === "paint") {
+      paintCount += 1;
+    } else if (stroke.mode === "mask_hide" || stroke.mode === "mask_reveal") {
+      maskCount += 1;
+    }
+  }
+
+  if (includeLocalStrokes) {
+    for (const stroke of localStrokes) {
+      if (seenIds.has(stroke.id)) continue;
+      seenIds.add(stroke.id);
+      if (stroke.mode === "brush") {
+        paintCount += 1;
+      } else if (stroke.mode === "mask_hide" || stroke.mode === "mask_reveal") {
+        maskCount += 1;
+      }
+    }
+  }
+
+  return {
+    paintCount,
+    maskCount,
+    totalCount: paintCount + maskCount,
+  };
+}
+
+export function resolveLayerThumbnailUrl(
+  layer: LayerDto_Serialize,
+  studio: Pick<StudioStateController, "mediaThumbUrls" | "loadedImages" | "mediaAssets">,
+): string | null {
+  if (!layer.sourcePath) return null;
+  const fromThumbMap = studio.mediaThumbUrls.get(layer.sourcePath);
+  if (fromThumbMap) return fromThumbMap;
+  const loadedSrc = studio.loadedImages.get(layer.sourcePath)?.src;
+  if (loadedSrc) return loadedSrc;
+  const matchedAsset = studio.mediaAssets.find((asset) => asset.path === layer.sourcePath);
+  if (matchedAsset?.thumbnailUri) return matchedAsset.thumbnailUri;
+  return null;
+}
+
+export function resolveLayerColorChipHex(layer: LayerDto_Serialize): string | null {
+  if (layer.shapeSpec?.fillHex) return layer.shapeSpec.fillHex;
+  if (layer.textSpec?.colorHex) return layer.textSpec.colorHex;
+  if (layer.kind === "solid_fill") return "#4b8df8";
+  return null;
+}
+
+export const BACKEND_SUPPORTED_BLEND_MODES: readonly BlendModeDto[] = [
+  "normal",
+  "darken",
+  "multiply",
+  "lighten",
+  "screen",
+  "overlay",
+];
+
+const BACKEND_SUPPORTED_BLEND_MODE_SET = new Set<string>(BACKEND_SUPPORTED_BLEND_MODES);
+
+export function isBackendBlendMode(mode: string): mode is BlendModeDto {
+  return BACKEND_SUPPORTED_BLEND_MODE_SET.has(mode);
+}
+
+/**
+ * Maps any of the 17 ProBlendModeId entries (or PSD key/alias) to a backend-safe BlendModeDto.
+ * Extended modes fall back to their closest visual counterpart so legacy IPC never crashes.
+ */
+export function toBackendBlendModeDto(mode: ProBlendModeId | string): BlendModeDto {
+  const resolved = resolveBlendMode(mode).id;
+  if (isBackendBlendMode(resolved)) {
+    return resolved;
+  }
+  switch (resolved) {
+    case "color_burn":
+      return "multiply";
+    case "color_dodge":
+    case "add":
+      return "screen";
+    case "soft_light":
+    case "hard_light":
+      return "overlay";
+    default:
+      return "normal";
+  }
+}
+
+export interface LayerBlendModeOverride {
+  mode: ProBlendModeId;
+  baseBackendMode: BlendModeDto;
+  syncedBackendMode: BlendModeDto;
+}
+
+export function resolveLayerEffectiveBlendMode(
+  layer: Pick<LayerDto_Serialize, "id" | "blendMode"> | null | undefined,
+  overrides: Readonly<Record<string, LayerBlendModeOverride | ProBlendModeId>> = {},
+): ProBlendModeId {
+  if (!layer) return "normal";
+  const override = overrides[layer.id];
+  if (override) {
+    if (typeof override === "string") {
+      return resolveBlendMode(override).id;
+    }
+    if (
+      layer.blendMode === override.syncedBackendMode ||
+      layer.blendMode === override.baseBackendMode
+    ) {
+      return override.mode;
+    }
+  }
+  return resolveBlendMode(layer.blendMode).id;
+}
+
+export interface LayerBlendModeChangeResult {
+  mode: ProBlendModeId;
+  backendBlendMode: BlendModeDto;
+  usedFallback: boolean;
+  override: LayerBlendModeOverride;
+}
+
+export async function executeLayerBlendModeChange(
+  studio: Pick<StudioStateController, "updateLayer">,
+  layer: Pick<LayerDto_Serialize, "id" | "blendMode" | "locked">,
+  rawMode: ProBlendModeId | string,
+  options?: {
+    onBlendModeChange?: (
+      layerId: string,
+      mode: ProBlendModeId,
+      backendFallback: BlendModeDto,
+    ) => void | Promise<void>;
+  },
+): Promise<LayerBlendModeChangeResult | null> {
+  if (layer.locked) return null;
+  const mode = resolveBlendMode(rawMode).id;
+  const backendBlendMode = toBackendBlendModeDto(mode);
+  const usedFallback = !isBackendBlendMode(mode);
+  const override: LayerBlendModeOverride = {
+    mode,
+    baseBackendMode: layer.blendMode,
+    syncedBackendMode: backendBlendMode,
+  };
+
+  try {
+    await options?.onBlendModeChange?.(layer.id, mode, backendBlendMode);
+  } catch {
+    // Keep UI responsive even if host observer fails
+  }
+
+  try {
+    await studio.updateLayer(layer.id, { blendMode: backendBlendMode });
+  } catch {
+    // Preserve selected extended mode in local UI state without crashing
+  }
+
+  return {
+    mode,
+    backendBlendMode,
+    usedFallback,
+    override,
+  };
+}
 
 export interface LayersPanelProps {
   studio: StudioStateController;
+  initialSearchQuery?: string;
+  initialKindFilter?: LayerFilterKind;
+  initialBlendModeOverrides?: Record<string, ProBlendModeId>;
+  onBlendModeChange?: (
+    layerId: string,
+    mode: ProBlendModeId,
+    backendFallback: BlendModeDto,
+  ) => void | Promise<void>;
   onReorderLayers?: (orderedLayerIds: string[]) => void | Promise<void>;
   onDuplicateLayer?: (layerId: string) => void | Promise<void>;
   onRemoveLayer?: (layerId: string) => void | Promise<void>;
   onAddTextLayer?: (name: string, spec: TextLayerSpecDto_Serialize) => void | Promise<void>;
   onAddShapeLayer?: (name: string, spec: ShapeLayerSpecDto_Serialize) => void | Promise<void>;
 }
-
-const BLEND_MODES: { value: BlendModeDto; label: string }[] = [
-  { value: "normal", label: "通常 (Normal)" },
-  { value: "multiply", label: "乗算 (Multiply)" },
-  { value: "screen", label: "スクリーン (Screen)" },
-  { value: "overlay", label: "オーバーレイ (Overlay)" },
-  { value: "darken", label: "比較(暗) (Darken)" },
-  { value: "lighten", label: "比較(明) (Lighten)" },
-];
 
 function LayerKindIcon({ layer }: { layer: LayerDto_Serialize }) {
   if (layer.shapeSpec) {
@@ -74,8 +335,121 @@ function LayerKindIcon({ layer }: { layer: LayerDto_Serialize }) {
   }
 }
 
+function LayerThumbnailPreview({
+  layer,
+  thumbnailUrl,
+}: {
+  layer: LayerDto_Serialize;
+  thumbnailUrl: string | null;
+}) {
+  const colorChipHex = resolveLayerColorChipHex(layer);
+
+  if (thumbnailUrl && classifyLayerFilterKind(layer) === "image") {
+    return (
+      <div
+        data-layer-thumbnail={layer.id}
+        className="checkerboard-bg relative flex h-[24px] w-[24px] shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-[var(--border-default)]"
+      >
+        <img src={thumbnailUrl} alt="" className="h-full w-full object-cover" />
+      </div>
+    );
+  }
+
+  if (layer.shapeSpec) {
+    const fillHex = layer.shapeSpec.fillHex || "#4b8df8";
+    const strokeHex = layer.shapeSpec.strokeHex || "#e6e8ec";
+    const isEllipse = layer.shapeSpec.kind === "ellipse";
+    const isRounded = layer.shapeSpec.kind === "rounded_rect";
+    const isLine = layer.shapeSpec.kind === "line";
+
+    return (
+      <div
+        data-layer-thumbnail={layer.id}
+        data-layer-color-chip={fillHex}
+        title={`シェイプ色 ${fillHex}`}
+        className="checkerboard-bg relative flex h-[24px] w-[24px] shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-[var(--border-default)]"
+      >
+        {isLine ? (
+          <span
+            className="block h-[2px] w-4 -rotate-45 rounded-full"
+            style={{ backgroundColor: strokeHex }}
+          />
+        ) : (
+          <span
+            className={`block h-3.5 w-3.5 border ${
+              isEllipse ? "rounded-full" : isRounded ? "rounded-[3px]" : "rounded-[1px]"
+            }`}
+            style={{ backgroundColor: fillHex, borderColor: strokeHex }}
+          />
+        )}
+      </div>
+    );
+  }
+
+  if (layer.kind === "text" || layer.textSpec) {
+    const textColor = colorChipHex ?? "#e0a84f";
+    return (
+      <div
+        data-layer-thumbnail={layer.id}
+        data-layer-color-chip={textColor}
+        title={`テキスト色 ${textColor}`}
+        className="checkerboard-bg relative flex h-[24px] w-[24px] shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-[var(--border-default)]"
+      >
+        <span className="text-[12px] font-bold leading-none" style={{ color: textColor }}>
+          T
+        </span>
+        <span
+          aria-hidden="true"
+          className="absolute bottom-0.5 right-0.5 h-1.5 w-1.5 rounded-full border border-[#141518]"
+          style={{ backgroundColor: textColor }}
+        />
+      </div>
+    );
+  }
+
+  if (layer.kind === "solid_fill" && colorChipHex) {
+    return (
+      <div
+        data-layer-thumbnail={layer.id}
+        data-layer-color-chip={colorChipHex}
+        title={`塗りつぶし色 ${colorChipHex}`}
+        className="checkerboard-bg relative flex h-[24px] w-[24px] shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-[var(--border-default)]"
+      >
+        <span
+          className="block h-3.5 w-3.5 rounded-[2px] border border-white/25"
+          style={{ backgroundColor: colorChipHex }}
+        />
+      </div>
+    );
+  }
+
+  if (layer.kind === "adjustment") {
+    return (
+      <div
+        data-layer-thumbnail={layer.id}
+        className="relative flex h-[24px] w-[24px] shrink-0 items-center justify-center overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-gradient-to-br from-[#232b3a] to-[#141518]"
+      >
+        <SlidersHorizontal className="h-3.5 w-3.5 text-[#4b8df8]" strokeWidth={1.6} />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-layer-thumbnail={layer.id}
+      className="checkerboard-bg flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)]"
+    >
+      <LayerKindIcon layer={layer} />
+    </div>
+  );
+}
+
 export function LayersPanel({
   studio,
+  initialSearchQuery = "",
+  initialKindFilter = "all",
+  initialBlendModeOverrides,
+  onBlendModeChange,
   onReorderLayers,
   onDuplicateLayer,
   onRemoveLayer,
@@ -87,14 +461,23 @@ export function LayersPanel({
 
   const psdInputRef = useRef<HTMLInputElement>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const groupRenameInputRef = useRef<HTMLInputElement>(null);
 
+  const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
+  const [kindFilter, setKindFilter] = useState<LayerFilterKind>(initialKindFilter);
+  const [blendModeOverrides, setBlendModeOverrides] = useState<
+    Record<string, LayerBlendModeOverride | ProBlendModeId>
+  >(() => ({ ...(initialBlendModeOverrides ?? {}) }));
   const [draggingLayerId, setDraggingLayerId] = useState<string | null>(null);
   const [dropIndicator, setDropIndicator] = useState<{
     targetId: string;
     edge: LayerDropEdge;
   } | null>(null);
+  const [dropTargetGroupId, setDropTargetGroupId] = useState<string | null>(null);
   const [editingLayerId, setEditingLayerId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState("");
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+  const [draftGroupName, setDraftGroupName] = useState("");
   const [pendingStepMove, setPendingStepMove] = useState<{
     layerId: string;
     targetIndex: number;
@@ -105,11 +488,37 @@ export function LayersPanel({
     () => resolveEffectiveProject(studio.project, proState),
     [studio.project, proState],
   );
+  const layerGroupState = useLayerGroupState(project?.id);
   const layers = project?.layers ?? [];
   // Display top-most layer first (Photoshop convention: last in array = top)
-  const displayLayers = layers.slice().reverse();
+  const displayLayers = useMemo(() => layers.slice().reverse(), [layers]);
+  const filteredLayers = useMemo(
+    () => filterLayersForPanel(displayLayers, searchQuery, kindFilter, blendModeOverrides),
+    [displayLayers, searchQuery, kindFilter, blendModeOverrides],
+  );
+  const isFilterActive = searchQuery.trim().length > 0 || kindFilter !== "all";
+  const hierarchyItems = useMemo(
+    () =>
+      buildLayerHierarchyDisplayItems(filteredLayers, layers, layerGroupState, {
+        isFilterActive,
+      }),
+    [filteredLayers, layers, layerGroupState, isFilterActive],
+  );
+  const layerNameById = useMemo(
+    () => new Map(layers.map((item) => [item.id, item.name])),
+    [layers],
+  );
+  const bottomMostLayerId = layers[0]?.id ?? null;
   const selectedLayer =
     layers.find((item) => item.id === studio.selectedLayerId) ?? layers[layers.length - 1] ?? null;
+  const selectedBlendMode = resolveLayerEffectiveBlendMode(selectedLayer, blendModeOverrides);
+  const selectedBlendModeDef = resolveBlendMode(selectedBlendMode);
+  const selectedBlendUsesFallback = Boolean(
+    selectedLayer && !isBackendBlendMode(selectedBlendMode),
+  );
+  const selectedBlendFallbackDef = selectedBlendUsesFallback
+    ? resolveBlendMode(toBackendBlendModeDto(selectedBlendMode))
+    : null;
 
   useEffect(() => {
     if (editingLayerId && renameInputRef.current) {
@@ -117,6 +526,13 @@ export function LayersPanel({
       renameInputRef.current.select();
     }
   }, [editingLayerId]);
+
+  useEffect(() => {
+    if (editingGroupId && groupRenameInputRef.current) {
+      groupRenameInputRef.current.focus();
+      groupRenameInputRef.current.select();
+    }
+  }, [editingGroupId]);
 
   // Step-by-step fallback when host does not supply an atomic onReorderLayers callback
   useEffect(() => {
@@ -234,6 +650,46 @@ export function LayersPanel({
   const handleDragEnd = () => {
     setDraggingLayerId(null);
     setDropIndicator(null);
+    setDropTargetGroupId(null);
+  };
+
+  const handleCreateLayerGroup = () => {
+    if (!project) return;
+    layerGroupActions.createGroup(project.id);
+  };
+
+  const beginInlineGroupRename = (group: LayerGroupRecord) => {
+    setEditingGroupId(group.id);
+    setDraftGroupName(group.name);
+  };
+
+  const commitInlineGroupRename = (group: LayerGroupRecord) => {
+    const trimmed = draftGroupName.trim();
+    setEditingGroupId(null);
+    if (project && trimmed.length > 0 && trimmed !== group.name) {
+      layerGroupActions.renameGroup(project.id, group.id, trimmed);
+    }
+  };
+
+  const handleToggleGroupVisibility = (group: LayerGroupRecord) => {
+    if (!project) return;
+    const nextVisible = layerGroupActions.toggleGroupVisibility(project.id, group.id);
+    for (const memberId of group.layerIds) {
+      const target = layers.find((item) => item.id === memberId);
+      if (target && !target.locked && target.visible !== nextVisible) {
+        void studio.updateLayer(target.id, { visible: nextVisible });
+      }
+    }
+  };
+
+  const handleDropOnGroupRow = (e: DragEvent<HTMLLIElement>, groupId: string) => {
+    e.preventDefault();
+    const draggedId = draggingLayerId || e.dataTransfer.getData("text/plain");
+    setDraggingLayerId(null);
+    setDropIndicator(null);
+    setDropTargetGroupId(null);
+    if (!draggedId || !project) return;
+    layerGroupActions.assignLayerToGroup(project.id, draggedId, groupId);
   };
 
   const handleQuickAddText = () => {
@@ -277,9 +733,21 @@ export function LayersPanel({
       {/* Panel Header */}
       <div className="flex h-[28px] shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5">
         <span className="text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)]">
-          レイヤー ({layers.length})
+          レイヤー ({isFilterActive ? `${filteredLayers.length}/${layers.length}` : layers.length})
         </span>
         <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            disabled={!project}
+            data-testid="create-layer-group-btn"
+            onClick={handleCreateLayerGroup}
+            title="新規レイヤーグループを作成"
+            aria-label="レイヤーグループを作成"
+            className="mr-0.5 flex h-5 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[9px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+          >
+            <FolderPlus className="h-2.5 w-2.5 text-[#e0a84f]" />
+            <span>＋グループ</span>
+          </button>
           <button
             type="button"
             disabled={controlsDisabled}
@@ -335,23 +803,56 @@ export function LayersPanel({
           <span className="shrink-0 text-[11px] text-[var(--text-secondary)]">描画</span>
           <select
             aria-label="ブレンドモード"
+            data-testid="layer-blend-mode-select"
             disabled={controlsDisabled}
-            value={selectedLayer?.blendMode ?? "normal"}
+            value={selectedBlendMode}
+            title={selectedBlendModeDef.description}
             onChange={(e) => {
               if (!selectedLayer || selectedLayer.locked) return;
-              void studio.updateLayer(selectedLayer.id, {
-                blendMode: e.target.value as BlendModeDto,
+              const nextMode = resolveBlendMode(e.target.value).id;
+              const syncedBackendMode = toBackendBlendModeDto(nextMode);
+              setBlendModeOverrides((prev) => ({
+                ...prev,
+                [selectedLayer.id]: {
+                  mode: nextMode,
+                  baseBackendMode: selectedLayer.blendMode,
+                  syncedBackendMode,
+                },
+              }));
+              void executeLayerBlendModeChange(studio, selectedLayer, nextMode, {
+                onBlendModeChange,
               });
             }}
             className="h-[24px] min-w-0 flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-50"
           >
-            {BLEND_MODES.map((mode) => (
-              <option key={mode.value} value={mode.value}>
-                {mode.label}
-              </option>
+            {BLEND_MODE_GROUPS.map((group) => (
+              <optgroup
+                key={group.id}
+                label={`${group.label} (${group.englishLabel})`}
+                data-blend-group={group.id}
+              >
+                {group.modes.map((mode) => (
+                  <option key={mode.id} value={mode.id}>
+                    {mode.label} ({mode.englishLabel})
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
         </div>
+
+        {selectedBlendUsesFallback && selectedBlendFallbackDef && (
+          <div
+            data-testid="blend-mode-fallback-hint"
+            className="flex items-center justify-between rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-1.5 py-0.5 text-[9px] text-[var(--text-muted)]"
+          >
+            <span className="truncate">
+              拡張合成:{" "}
+              <strong className="text-[var(--text-secondary)]">{selectedBlendModeDef.label}</strong>
+            </span>
+            <span className="shrink-0">保存互換: {selectedBlendFallbackDef.label}</span>
+          </div>
+        )}
 
         <PrecisionSlider
           label="不透明度"
@@ -370,28 +871,246 @@ export function LayersPanel({
         />
       </div>
 
-      {/* Layer Rows (HTML5 Drag & Drop Reorderable) */}
+      {/* Photoshop-grade Search & Layer Kind Filter Bar */}
+      <div
+        data-testid="layers-filter-bar"
+        className="shrink-0 space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 px-2 py-1.5"
+      >
+        <div className="relative flex items-center">
+          <Search
+            aria-hidden="true"
+            className="pointer-events-none absolute left-1.5 h-3 w-3 text-[var(--text-muted)]"
+          />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === "Escape") {
+                setSearchQuery("");
+              }
+            }}
+            placeholder="レイヤーを検索..."
+            aria-label="レイヤー検索"
+            className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pl-5 pr-5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)]"
+          />
+          {searchQuery.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery("")}
+              aria-label="レイヤー検索をクリア"
+              title="検索をクリア"
+              className="absolute right-1 flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-2.5 w-2.5" />
+            </button>
+          )}
+        </div>
+
+        <div
+          role="tablist"
+          aria-label="レイヤー種類フィルタ"
+          className="grid grid-cols-5 gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
+        >
+          {LAYER_FILTER_OPTIONS.map((opt) => {
+            const active = kindFilter === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                data-layer-filter={opt.id}
+                onClick={() => setKindFilter(opt.id)}
+                className={`h-[19px] truncate rounded-[2px] px-1 text-[9px] font-medium transition-colors ${
+                  active
+                    ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                    : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Layer Rows (HTML5 Drag & Drop Reorderable + Group Hierarchy + Clipping Masks) */}
       <ul
         aria-label="レイヤー一覧"
         onDragLeave={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
             setDropIndicator(null);
+            setDropTargetGroupId(null);
           }
         }}
         className="m-0 min-h-0 flex-1 list-none overflow-y-auto p-0"
       >
-        {displayLayers.length === 0 ? (
+        {displayLayers.length === 0 && layerGroupState.groups.length === 0 ? (
           <li className="px-3 py-6 text-center text-[11px] text-[var(--text-muted)]">
             レイヤーがありません
           </li>
+        ) : displayLayers.length > 0 && filteredLayers.length === 0 ? (
+          <li className="space-y-1.5 px-3 py-5 text-center text-[10px] text-[var(--text-muted)]">
+            <div>条件に一致するレイヤーがありません</div>
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery("");
+                setKindFilter("all");
+              }}
+              className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+            >
+              フィルタをクリア
+            </button>
+          </li>
         ) : (
-          displayLayers.map((layer) => {
+          hierarchyItems.map((item) => {
+            if (item.kind === "group") {
+              const { group } = item;
+              const isEditingGroup = editingGroupId === group.id;
+              const isDropTarget = dropTargetGroupId === group.id;
+
+              return (
+                <li
+                  key={`group:${group.id}`}
+                  data-layer-group-row={group.id}
+                  data-group-collapsed={String(group.collapsed)}
+                  data-group-visible={String(group.visible)}
+                  onDragOver={(e) => {
+                    if (!draggingLayerId) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (dropTargetGroupId !== group.id) {
+                      setDropTargetGroupId(group.id);
+                    }
+                  }}
+                  onDrop={(e) => handleDropOnGroupRow(e, group.id)}
+                  className={`flex h-[30px] items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 px-1.5 text-[11px] transition-colors ${
+                    isDropTarget
+                      ? "ring-1 ring-inset ring-[var(--accent-focus)] bg-[var(--accent-tint)]"
+                      : "hover:bg-[var(--bg-hover)]"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    aria-label={`${group.name} の折りたたみ切替`}
+                    aria-expanded={!group.collapsed}
+                    data-group-collapse-toggle={group.id}
+                    onClick={() =>
+                      project && layerGroupActions.toggleGroupCollapsed(project.id, group.id)
+                    }
+                    className="flex h-5 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)]"
+                  >
+                    {group.collapsed ? (
+                      <ChevronRight className="h-3 w-3" />
+                    ) : (
+                      <ChevronDown className="h-3 w-3" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-label={`${group.name} の表示切替`}
+                    aria-pressed={group.visible}
+                    data-group-visibility-toggle={group.id}
+                    onClick={() => handleToggleGroupVisibility(group)}
+                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] hover:bg-[var(--bg-active)] ${
+                      group.visible ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"
+                    }`}
+                  >
+                    {group.visible ? (
+                      <Eye className="h-3.5 w-3.5" strokeWidth={1.6} />
+                    ) : (
+                      <EyeOff className="h-3.5 w-3.5" strokeWidth={1.6} />
+                    )}
+                  </button>
+
+                  {isEditingGroup ? (
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[#e0a84f]" />
+                      <input
+                        ref={groupRenameInputRef}
+                        type="text"
+                        aria-label="グループ名を編集"
+                        value={draftGroupName}
+                        onChange={(e) => setDraftGroupName(e.target.value)}
+                        onBlur={() => commitInlineGroupRename(group)}
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => {
+                          e.stopPropagation();
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            commitInlineGroupRename(group);
+                          } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            setEditingGroupId(null);
+                          }
+                        }}
+                        className="h-[20px] min-w-0 flex-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--bg-canvas)] px-1 text-[10px] font-medium text-[var(--text-primary)] outline-none"
+                      />
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        project && layerGroupActions.toggleGroupCollapsed(project.id, group.id)
+                      }
+                      onDoubleClick={() => beginInlineGroupRename(group)}
+                      title={`${group.name}（クリックで開閉 / ダブルクリックで名前変更 / レイヤーをドロップして所属）`}
+                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                    >
+                      {group.collapsed ? (
+                        <Folder className="h-3.5 w-3.5 shrink-0 text-[#e0a84f]" strokeWidth={1.6} />
+                      ) : (
+                        <FolderOpen
+                          className="h-3.5 w-3.5 shrink-0 text-[#e0a84f]"
+                          strokeWidth={1.6}
+                        />
+                      )}
+                      <span className="truncate font-semibold text-[var(--text-primary)]">
+                        {group.name}
+                      </span>
+                      <span
+                        data-group-member-count={group.id}
+                        className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 text-[9px] tabular-nums text-[var(--text-muted)]"
+                      >
+                        {item.memberCount}
+                      </span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    aria-label={`${group.name} を解除`}
+                    data-group-remove-btn={group.id}
+                    title="グループを解除（レイヤーは保持）"
+                    onClick={() => project && layerGroupActions.removeGroup(project.id, group.id)}
+                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-active)] hover:text-[var(--status-danger)]"
+                  >
+                    <FolderMinus className="h-3 w-3" />
+                  </button>
+                </li>
+              );
+            }
+
+            const { layer } = item;
             const isSelected = selectedLayer?.id === layer.id;
             const isDragging = draggingLayerId === layer.id;
             const isEditing = editingLayerId === layer.id;
             const activeEffectCount = resolveEffectiveLayerEffects(layer, proState).filter(
               (fx) => fx.enabled,
             ).length;
+            const strokeCounts = countLayerBrushAndMaskStrokes(layer, proState.strokes, isSelected);
+            const thumbnailUrl = resolveLayerThumbnailUrl(layer, studio);
+            const effectiveBlendMode = resolveLayerEffectiveBlendMode(layer, blendModeOverrides);
+            const blendModeDef = resolveBlendMode(effectiveBlendMode);
+            const clipBaseName = item.clipBaseLayerId
+              ? (layerNameById.get(item.clipBaseLayerId) ?? null)
+              : null;
+            const clipDisabled =
+              layer.locked || (!item.clippedToBelow && layer.id === bottomMostLayerId);
             const showTopLine =
               dropIndicator?.targetId === layer.id &&
               dropIndicator.edge === "above" &&
@@ -404,14 +1123,18 @@ export function LayersPanel({
             return (
               <li
                 key={layer.id}
+                data-layer-row={layer.id}
+                data-layer-group-id={item.group ? item.group.id : undefined}
+                data-layer-indented={item.indented ? "true" : undefined}
+                data-layer-clipped={item.clippedToBelow ? "true" : undefined}
                 draggable={!isEditing && !layer.locked}
                 onDragStart={(e) => handleDragStart(e, layer)}
                 onDragOver={(e) => handleDragOverRow(e, layer.id)}
                 onDrop={(e) => handleDropOnRow(e, layer.id)}
                 onDragEnd={handleDragEnd}
-                className={`relative flex h-[36px] items-center gap-1.5 border-b border-[var(--border-subtle)] px-1.5 text-[11px] transition-opacity ${
-                  isDragging ? "opacity-45" : ""
-                } ${
+                className={`relative flex h-[36px] items-center gap-1 border-b border-[var(--border-subtle)] pr-1.5 text-[11px] transition-opacity ${
+                  item.indented ? "border-l-2 border-l-[var(--accent-focus)]/45 pl-5" : "pl-1.5"
+                } ${isDragging ? "opacity-45" : !item.effectivelyVisible && layer.visible ? "opacity-55" : ""} ${
                   isSelected
                     ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -459,9 +1182,7 @@ export function LayersPanel({
 
                 {isEditing ? (
                   <div className="flex min-w-0 flex-1 items-center gap-2">
-                    <div className="checkerboard-bg flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)]">
-                      <LayerKindIcon layer={layer} />
-                    </div>
+                    <LayerThumbnailPreview layer={layer} thumbnailUrl={thumbnailUrl} />
                     <input
                       ref={renameInputRef}
                       type="text"
@@ -495,13 +1216,25 @@ export function LayersPanel({
                     }
                     className="flex min-w-0 flex-1 items-center gap-2 text-left"
                   >
-                    {/* 24x24 Checkerboard Thumbnail */}
-                    <div className="checkerboard-bg flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)]">
-                      <LayerKindIcon layer={layer} />
-                    </div>
+                    {/* 24x24 Mini Thumbnail or Color Chip */}
+                    <LayerThumbnailPreview layer={layer} thumbnailUrl={thumbnailUrl} />
 
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1">
+                        {item.clippedToBelow && (
+                          <span
+                            data-layer-clip-indicator={layer.id}
+                            title={
+                              clipBaseName
+                                ? `下の「${clipBaseName}」でクリッピングマスク（型抜き）中`
+                                : "下のレイヤーでクリッピングマスク（型抜き）中"
+                            }
+                            className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[#5bbad2]/50 bg-[#152830] px-1 text-[9px] font-semibold text-[#6cd4ec]"
+                          >
+                            <span>↳</span>
+                            <span>型抜き</span>
+                          </span>
+                        )}
                         <span className="truncate font-medium text-[var(--text-primary)]">
                           {layer.name}
                         </span>
@@ -513,15 +1246,102 @@ export function LayersPanel({
                             fx
                           </span>
                         )}
+                        {strokeCounts.maskCount > 0 && (
+                          <span
+                            data-layer-mask-badge={layer.id}
+                            title={`マスク ${strokeCounts.maskCount} ストローク`}
+                            className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[#38adc4]/50 bg-[#19282e] px-1 text-[9px] font-semibold tabular-nums text-[#5fd4e8]"
+                          >
+                            <Contrast className="h-2.5 w-2.5" strokeWidth={1.8} />
+                            <span>M{strokeCounts.maskCount}</span>
+                          </span>
+                        )}
+                        {strokeCounts.paintCount > 0 && (
+                          <span
+                            data-layer-brush-badge={layer.id}
+                            title={`ブラシ描画 ${strokeCounts.paintCount} ストローク`}
+                            className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[#e0a84f]/50 bg-[#2b2318] px-1 text-[9px] font-semibold tabular-nums text-[#f0be6a]"
+                          >
+                            <Brush className="h-2.5 w-2.5" strokeWidth={1.8} />
+                            <span>B{strokeCounts.paintCount}</span>
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-1.5 text-[10px] text-[var(--text-muted)] tabular-nums">
-                        <span>{layer.blendMode}</span>
+                        <span
+                          data-layer-blend-mode={effectiveBlendMode}
+                          title={`${blendModeDef.label} (${blendModeDef.englishLabel})`}
+                        >
+                          {blendModeDef.label}
+                        </span>
                         <span>·</span>
                         <span>{Math.round((layer.opacity ?? 1) * 100)}%</span>
                       </div>
                     </div>
                   </button>
                 )}
+
+                {layerGroupState.groups.length > 0 && (
+                  <button
+                    type="button"
+                    aria-label={
+                      item.group
+                        ? `${layer.name} をグループから解除`
+                        : `${layer.name} をグループへ所属`
+                    }
+                    data-layer-group-membership-btn={layer.id}
+                    title={
+                      item.group
+                        ? `グループ「${item.group.name}」から解除`
+                        : `グループ「${layerGroupState.groups[0].name}」へ所属`
+                    }
+                    onClick={() => {
+                      if (!project) return;
+                      if (item.group) {
+                        layerGroupActions.removeLayerFromGroup(project.id, layer.id);
+                      } else {
+                        layerGroupActions.assignLayerToGroup(
+                          project.id,
+                          layer.id,
+                          layerGroupState.groups[0].id,
+                        );
+                      }
+                    }}
+                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-active)] hover:text-[#e0a84f]"
+                  >
+                    {item.group ? (
+                      <FolderMinus className="h-3 w-3" />
+                    ) : (
+                      <FolderPlus className="h-3 w-3" />
+                    )}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={clipDisabled}
+                  aria-label={`${layer.name} のクリッピングマスク切替`}
+                  aria-pressed={item.clippedToBelow}
+                  data-layer-clip-toggle={layer.id}
+                  title={
+                    clipDisabled
+                      ? "最背面レイヤーのためクリッピングマスク不可"
+                      : item.clippedToBelow
+                        ? "クリッピングマスクを解除"
+                        : "下のレイヤーでクリッピングマスク（型抜き）"
+                  }
+                  onClick={() => {
+                    if (!project || clipDisabled) return;
+                    layerGroupActions.toggleClippingMask(project.id, layer.id);
+                  }}
+                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[11px] font-bold leading-none transition-colors disabled:opacity-25 ${
+                    item.clippedToBelow
+                      ? "bg-[#152830] text-[#6cd4ec] ring-1 ring-inset ring-[#5bbad2]/60"
+                      : "text-[var(--text-muted)] hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  ↳
+                </button>
 
                 <button
                   type="button"

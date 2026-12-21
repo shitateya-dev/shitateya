@@ -477,9 +477,9 @@ export function renderTimelineFrameToCanvas(
   let activeClipAdjustment: ClipColorAdjustmentDto | null = null;
 
   for (const track of videoTracks) {
+    // A muted clip only loses its sound; its picture is still drawn.
     const activeClip = track.clips.find(
-      (clip) =>
-        !clip.muted && playheadMs >= clip.startMs && playheadMs <= clip.startMs + clip.durationMs,
+      (clip) => playheadMs >= clip.startMs && playheadMs <= clip.startMs + clip.durationMs,
     );
     if (!activeClip) continue;
     drewAnyClip = true;

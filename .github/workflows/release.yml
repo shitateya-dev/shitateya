@@ -293,8 +293,8 @@ jobs:
                 ffprobe -version | head -n 1
                 cli_info="$(shitateya cli info)"
                 echo "${cli_info}"
-                echo "${cli_info}" | grep -q '"ffmpeg_available":true'
-                echo "${cli_info}" | grep -q '"ffprobe_available":true'
+                echo "${cli_info}" | grep -Fq "\"ffmpeg_available\":true"
+                echo "${cli_info}" | grep -Fq "\"ffprobe_available\":true"
               '
           done
 
