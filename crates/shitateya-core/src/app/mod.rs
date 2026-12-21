@@ -19,14 +19,16 @@ use crate::features::project::adapters::{
 use crate::features::project::application::flows::{LayerPatch, ProjectFlows, ProjectSnapshot};
 use crate::features::project::application::ports::{ClockPort, IdGeneratorPort};
 use crate::features::project::domain::{
-    BlendMode, CanvasSpec, ColorAdjustment, CropRect, LayerKind, MediaAsset, MediaAssetKind,
-    ProjectDocument, ProjectError, WorkspaceMode,
+    BlendMode, CanvasSpec, ColorAdjustment, CropRect, LayerEffectEntry, LayerEffectKind, LayerKind,
+    LayerTransform, MediaAsset, MediaAssetKind, ProjectDocument, ProjectError, ShapeLayerSpec,
+    TextLayerSpec, WorkspaceMode,
 };
 use crate::features::render::adapters::WalkingSkeletonRenderer;
 use crate::features::render::application::flows::RenderFlows;
 use crate::features::render::domain::{
-    ImageExportFormat, ImageExportResult, RenderAdjustment, RenderCropBounds, RenderError,
-    RenderLayerSpec, RenderRequest, RenderedPreview,
+    ImageExportFormat, ImageExportResult, LayerEffectSpec, LayerTransformSpec, ProLayerSpec,
+    ProRenderRequest, RenderAdjustment, RenderCropBounds, RenderError, RenderedPreview,
+    RgbHistogram,
 };
 use crate::features::timeline::adapters::{
     InMemoryTimelineRepository, RealTimelineFrameRenderer, WalkingSkeletonVideoExporter,
@@ -333,6 +335,171 @@ impl ShitateyaApp {
         Ok(snapshot)
     }
 
+    pub fn add_text_layer(
+        &self,
+        project_id: &str,
+        name: String,
+        spec: TextLayerSpec,
+        source: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        let snapshot = self
+            .project_flows()
+            .add_text_layer(project_id, name, spec)?;
+        self.record_sync(
+            project_id,
+            snapshot.document.revision,
+            source,
+            "Text layer added",
+        )?;
+        Ok(snapshot)
+    }
+
+    pub fn add_shape_layer(
+        &self,
+        project_id: &str,
+        name: String,
+        spec: ShapeLayerSpec,
+        source: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        let snapshot = self
+            .project_flows()
+            .add_shape_layer(project_id, name, spec)?;
+        self.record_sync(
+            project_id,
+            snapshot.document.revision,
+            source,
+            "Shape layer added",
+        )?;
+        Ok(snapshot)
+    }
+
+    pub fn duplicate_layer(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+        source: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        let snapshot = self.project_flows().duplicate_layer(project_id, layer_id)?;
+        self.record_sync(
+            project_id,
+            snapshot.document.revision,
+            source,
+            "Layer duplicated",
+        )?;
+        Ok(snapshot)
+    }
+
+    pub fn remove_layer(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+        source: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        let snapshot = self.project_flows().remove_layer(project_id, layer_id)?;
+        self.record_sync(
+            project_id,
+            snapshot.document.revision,
+            source,
+            "Layer removed",
+        )?;
+        Ok(snapshot)
+    }
+
+    pub fn rename_layer(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+        new_name: String,
+        source: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        let snapshot = self
+            .project_flows()
+            .rename_layer(project_id, layer_id, new_name)?;
+        self.record_sync(
+            project_id,
+            snapshot.document.revision,
+            source,
+            "Layer renamed",
+        )?;
+        Ok(snapshot)
+    }
+
+    pub fn set_layer_locked(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+        locked: bool,
+        source: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        let snapshot = self
+            .project_flows()
+            .set_layer_locked(project_id, layer_id, locked)?;
+        self.record_sync(
+            project_id,
+            snapshot.document.revision,
+            source,
+            "Layer lock updated",
+        )?;
+        Ok(snapshot)
+    }
+
+    pub fn set_layer_transform(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+        transform: LayerTransform,
+        source: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        let snapshot = self
+            .project_flows()
+            .set_layer_transform(project_id, layer_id, transform)?;
+        self.record_sync(
+            project_id,
+            snapshot.document.revision,
+            source,
+            "Layer transform updated",
+        )?;
+        Ok(snapshot)
+    }
+
+    pub fn add_layer_effect(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+        effect: LayerEffectEntry,
+        source: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        let snapshot = self
+            .project_flows()
+            .add_layer_effect(project_id, layer_id, effect)?;
+        self.record_sync(
+            project_id,
+            snapshot.document.revision,
+            source,
+            "Layer effect added",
+        )?;
+        Ok(snapshot)
+    }
+
+    pub fn remove_layer_effect(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+        effect_id: &str,
+        source: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        let snapshot = self
+            .project_flows()
+            .remove_layer_effect(project_id, layer_id, effect_id)?;
+        self.record_sync(
+            project_id,
+            snapshot.document.revision,
+            source,
+            "Layer effect removed",
+        )?;
+        Ok(snapshot)
+    }
+
     pub fn import_psd(
         &self,
         project_id: &str,
@@ -444,8 +611,9 @@ impl ShitateyaApp {
 
     pub fn render_project_preview(&self, project_id: &str) -> Result<RenderedPreview, CoreError> {
         let snapshot = self.project_flows().get_project(project_id)?;
-        let request = to_render_request(&snapshot.document);
-        Ok(self.render_flows().render_preview(&request)?)
+        let request = to_pro_render_request(&snapshot.document);
+        let rendered = self.render_flows().render_pro_preview(&request)?;
+        Ok(rendered.preview)
     }
 
     pub fn export_project_image(
@@ -455,10 +623,17 @@ impl ShitateyaApp {
         format: ImageExportFormat,
     ) -> Result<ImageExportResult, CoreError> {
         let snapshot = self.project_flows().get_project(project_id)?;
-        let request = to_render_request(&snapshot.document);
-        Ok(self
+        let request = to_pro_render_request(&snapshot.document);
+        let exported = self
             .render_flows()
-            .export_image(&request, output_path, format)?)
+            .export_pro_image(&request, output_path, format)?;
+        Ok(exported.export)
+    }
+
+    pub fn get_photo_histogram(&self, project_id: &str) -> Result<RgbHistogram, CoreError> {
+        let snapshot = self.project_flows().get_project(project_id)?;
+        let request = to_pro_render_request(&snapshot.document);
+        Ok(self.render_flows().analyze_pro_histogram(&request)?)
     }
 
     pub fn get_timeline(&self, project_id: &str) -> Result<TimelineSequence, CoreError> {
@@ -922,8 +1097,8 @@ impl ShitateyaApp {
     }
 }
 
-fn to_render_request(doc: &ProjectDocument) -> RenderRequest {
-    RenderRequest {
+fn to_pro_render_request(doc: &ProjectDocument) -> ProRenderRequest {
+    ProRenderRequest {
         project_id: doc.id.clone(),
         revision: doc.revision,
         width: doc.canvas.width,
@@ -932,22 +1107,74 @@ fn to_render_request(doc: &ProjectDocument) -> RenderRequest {
         layers: doc
             .layers
             .iter()
-            .map(|layer| RenderLayerSpec {
+            .map(|layer| ProLayerSpec {
                 id: layer.id.clone(),
                 visible: layer.visible,
                 opacity: layer.opacity,
                 blend_mode_key: blend_mode_key(layer.blend_mode).to_string(),
                 source_path: layer.source_path.clone(),
                 adjustment: to_render_adjustment(&layer.adjustment),
+                color_preset: None,
+                transform: to_render_transform(&layer.transform),
+                effects: layer
+                    .effects
+                    .iter()
+                    .filter(|entry| entry.enabled)
+                    .map(|entry| to_render_effect(&entry.effect))
+                    .collect(),
             })
             .collect(),
         master_adjustment: to_render_adjustment(&doc.master_adjustment),
+        master_preset: None,
         crop: doc.crop.as_ref().map(|crop| RenderCropBounds {
             x: crop.x,
             y: crop.y,
             width: crop.width,
             height: crop.height,
         }),
+    }
+}
+
+fn to_render_transform(transform: &LayerTransform) -> LayerTransformSpec {
+    LayerTransformSpec {
+        offset_x: transform.offset_x,
+        offset_y: transform.offset_y,
+        scale_x: transform.scale_x,
+        scale_y: transform.scale_y,
+        rotation_deg: transform.rotation_deg,
+        flip_x: transform.flip_x,
+        flip_y: transform.flip_y,
+    }
+}
+
+fn to_render_effect(effect: &LayerEffectKind) -> LayerEffectSpec {
+    match effect {
+        LayerEffectKind::Blur { radius } => LayerEffectSpec::GaussianBlur { radius: *radius },
+        LayerEffectKind::DropShadow {
+            offset_x,
+            offset_y,
+            blur_radius,
+            color_hex,
+            opacity,
+        } => LayerEffectSpec::DropShadow {
+            offset_x: *offset_x,
+            offset_y: *offset_y,
+            blur_radius: *blur_radius,
+            color_hex: color_hex.clone(),
+            opacity: *opacity,
+        },
+        LayerEffectKind::Stroke {
+            width,
+            color_hex,
+            opacity,
+        } => LayerEffectSpec::StrokeBorder {
+            width_px: *width,
+            color_hex: color_hex.clone(),
+            opacity: *opacity,
+        },
+        LayerEffectKind::RoundedMask { corner_radius } => LayerEffectSpec::RoundedMask {
+            radius_px: *corner_radius,
+        },
     }
 }
 

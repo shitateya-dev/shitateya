@@ -18,7 +18,8 @@ use shitateya_core::features::agent_bridge::application::ports::McpToolExecutorP
 use shitateya_core::features::agent_bridge::domain::{AgentBridgeError, FileFingerprint};
 use shitateya_core::features::project::application::flows::{LayerPatch, ProjectSnapshot};
 use shitateya_core::features::project::domain::{
-    BlendMode, CanvasSpec, ColorAdjustment, CropRect, LayerKind,
+    BlendMode, CanvasSpec, ColorAdjustment, CropRect, LayerEffectEntry, LayerEffectKind, LayerKind,
+    LayerTransform, ShapeKind, ShapeLayerSpec, TextAlign, TextLayerSpec,
 };
 use shitateya_core::features::render::domain::ImageExportFormat;
 use shitateya_core::features::timeline::application::flows::TrackStatePatch;
@@ -206,6 +207,16 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
             "add_media_assets" => self.tool_add_media_assets(project_path, args),
             "remove_media_asset" => self.tool_remove_media_asset(project_path, args),
             "add_layer" => self.tool_add_layer(project_path, args),
+            "add_text_layer" => self.tool_add_text_layer(project_path, args),
+            "add_shape_layer" => self.tool_add_shape_layer(project_path, args),
+            "duplicate_layer" => self.tool_duplicate_layer(project_path, args),
+            "remove_layer" => self.tool_remove_layer(project_path, args),
+            "rename_layer" => self.tool_rename_layer(project_path, args),
+            "set_layer_locked" => self.tool_set_layer_locked(project_path, args),
+            "set_layer_transform" => self.tool_set_layer_transform(project_path, args),
+            "add_layer_effect" => self.tool_add_layer_effect(project_path, args),
+            "remove_layer_effect" => self.tool_remove_layer_effect(project_path, args),
+            "get_photo_histogram" => self.tool_get_photo_histogram(project_path),
             "import_psd" => self.tool_import_psd(project_path, args),
             "update_layer" => self.tool_update_layer(project_path, args),
             "apply_adjustment" => self.tool_apply_adjustment(project_path, args),
@@ -361,6 +372,278 @@ impl ShitateyaMcpExecutor<'_> {
             map.insert("added_layer_id".to_string(), Value::String(added_layer_id));
         }
         Ok(resp)
+    }
+
+    fn tool_add_text_layer(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let name = required_str(args, "name")?.to_string();
+        let spec_map = args.get("spec").and_then(Value::as_object).unwrap_or(args);
+        let defaults = TextLayerSpec::default();
+        let align = match optional_str(spec_map, "align") {
+            Some(key) => parse_text_align(key)?,
+            None => defaults.align,
+        };
+        let spec = TextLayerSpec {
+            text: required_str(spec_map, "text")?.to_string(),
+            font_family: optional_str(spec_map, "font_family")
+                .map(str::to_string)
+                .unwrap_or(defaults.font_family),
+            font_size: optional_f64(spec_map, "font_size").unwrap_or(defaults.font_size),
+            color_hex: optional_str(spec_map, "color_hex")
+                .map(str::to_string)
+                .unwrap_or(defaults.color_hex),
+            align,
+            line_height: optional_f64(spec_map, "line_height").unwrap_or(defaults.line_height),
+            outline_color_hex: optional_str(spec_map, "outline_color_hex").map(str::to_string),
+            outline_width: optional_f64(spec_map, "outline_width")
+                .unwrap_or(defaults.outline_width),
+        };
+        let updated = self
+            .app
+            .add_text_layer(&project_id, name, spec, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let added_layer_id = updated
+            .document
+            .layers
+            .last()
+            .map(|layer| layer.id.clone())
+            .unwrap_or_default();
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        let mut resp = project_bundle_response(&saved_path, &snapshot, &timeline);
+        if let Value::Object(ref mut map) = resp {
+            map.insert("added_layer_id".to_string(), Value::String(added_layer_id));
+        }
+        Ok(resp)
+    }
+
+    fn tool_add_shape_layer(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let name = required_str(args, "name")?.to_string();
+        let spec_map = args.get("spec").and_then(Value::as_object).unwrap_or(args);
+        let kind = match optional_str(spec_map, "kind") {
+            Some(key) => parse_shape_kind(key)?,
+            None => ShapeKind::Rectangle,
+        };
+        let explicit_fill = spec_map.contains_key("fill_hex");
+        let stroke_hex = optional_str(spec_map, "stroke_hex").map(str::to_string);
+        let fill_hex = if explicit_fill {
+            optional_str(spec_map, "fill_hex").map(str::to_string)
+        } else if stroke_hex.is_some() {
+            None
+        } else {
+            Some("#ffffff".to_string())
+        };
+        let spec = ShapeLayerSpec {
+            kind,
+            fill_hex,
+            stroke_hex,
+            stroke_width: optional_f64(spec_map, "stroke_width").unwrap_or(0.0),
+            corner_radius: optional_f64(spec_map, "corner_radius").unwrap_or(0.0),
+        };
+        let updated = self
+            .app
+            .add_shape_layer(&project_id, name, spec, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let added_layer_id = updated
+            .document
+            .layers
+            .last()
+            .map(|layer| layer.id.clone())
+            .unwrap_or_default();
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        let mut resp = project_bundle_response(&saved_path, &snapshot, &timeline);
+        if let Value::Object(ref mut map) = resp {
+            map.insert("added_layer_id".to_string(), Value::String(added_layer_id));
+        }
+        Ok(resp)
+    }
+
+    fn tool_duplicate_layer(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let layer_id = required_str(args, "layer_id")?;
+        let updated = self
+            .app
+            .duplicate_layer(&project_id, layer_id, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let duplicated_layer_id = updated
+            .document
+            .layers
+            .iter()
+            .position(|layer| layer.id == layer_id)
+            .and_then(|idx| updated.document.layers.get(idx + 1))
+            .map(|layer| layer.id.clone())
+            .unwrap_or_default();
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        let mut resp = project_bundle_response(&saved_path, &snapshot, &timeline);
+        if let Value::Object(ref mut map) = resp {
+            map.insert(
+                "duplicated_layer_id".to_string(),
+                Value::String(duplicated_layer_id),
+            );
+        }
+        Ok(resp)
+    }
+
+    fn tool_remove_layer(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let layer_id = required_str(args, "layer_id")?;
+        self.app
+            .remove_layer(&project_id, layer_id, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_rename_layer(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let layer_id = required_str(args, "layer_id")?;
+        let new_name = optional_str(args, "new_name")
+            .or_else(|| optional_str(args, "name"))
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                AgentBridgeError::InvalidRequest(
+                    "Missing required string argument 'new_name'".to_string(),
+                )
+            })?
+            .to_string();
+        self.app
+            .rename_layer(&project_id, layer_id, new_name, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_set_layer_locked(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let layer_id = required_str(args, "layer_id")?;
+        let locked = optional_bool(args, "locked").ok_or_else(|| {
+            AgentBridgeError::InvalidRequest(
+                "Missing required boolean argument 'locked'".to_string(),
+            )
+        })?;
+        self.app
+            .set_layer_locked(&project_id, layer_id, locked, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_set_layer_transform(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let layer_id = required_str(args, "layer_id")?;
+        let current = self
+            .app
+            .get_project(&project_id)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let existing_layer = current
+            .document
+            .layers
+            .iter()
+            .find(|l| l.id == layer_id)
+            .ok_or_else(|| AgentBridgeError::SyncFailure(format!("Layer not found: {layer_id}")))?;
+        let source_map = args
+            .get("transform")
+            .and_then(Value::as_object)
+            .unwrap_or(args);
+        let merged = merge_layer_transform(&existing_layer.transform, source_map);
+
+        self.app
+            .set_layer_transform(&project_id, layer_id, merged, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_add_layer_effect(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let layer_id = required_str(args, "layer_id")?;
+        let entry_map = args
+            .get("effect")
+            .and_then(Value::as_object)
+            .filter(|obj| obj.contains_key("id") || obj.contains_key("effect"))
+            .unwrap_or(args);
+        let id = required_str(entry_map, "id")?.to_string();
+        let enabled = optional_bool(entry_map, "enabled").unwrap_or(true);
+        let kind_map = entry_map
+            .get("effect")
+            .and_then(Value::as_object)
+            .unwrap_or(entry_map);
+        let effect = parse_layer_effect_kind(kind_map)?;
+
+        self.app
+            .add_layer_effect(
+                &project_id,
+                layer_id,
+                LayerEffectEntry {
+                    id,
+                    enabled,
+                    effect,
+                },
+                &self.source,
+            )
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_remove_layer_effect(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let layer_id = required_str(args, "layer_id")?;
+        let effect_id = required_str(args, "effect_id")?;
+        self.app
+            .remove_layer_effect(&project_id, layer_id, effect_id, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_get_photo_histogram(&self, project_path: &str) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let histogram = self
+            .app
+            .get_photo_histogram(&project_id)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        Ok(json!({
+            "project_path": project_path,
+            "project_id": project_id,
+            "histogram": histogram,
+        }))
     }
 
     fn tool_import_psd(
@@ -1549,6 +1832,88 @@ fn parse_blend_mode(key: &str) -> Result<BlendMode, AgentBridgeError> {
     }
 }
 
+fn parse_text_align(key: &str) -> Result<TextAlign, AgentBridgeError> {
+    match key {
+        "left" => Ok(TextAlign::Left),
+        "center" => Ok(TextAlign::Center),
+        "right" => Ok(TextAlign::Right),
+        other => Err(AgentBridgeError::InvalidRequest(format!(
+            "Invalid text align '{other}'"
+        ))),
+    }
+}
+
+fn parse_shape_kind(key: &str) -> Result<ShapeKind, AgentBridgeError> {
+    match key {
+        "rectangle" => Ok(ShapeKind::Rectangle),
+        "ellipse" => Ok(ShapeKind::Ellipse),
+        "rounded_rect" => Ok(ShapeKind::RoundedRect),
+        "line" => Ok(ShapeKind::Line),
+        other => Err(AgentBridgeError::InvalidRequest(format!(
+            "Invalid shape kind '{other}'"
+        ))),
+    }
+}
+
+fn merge_layer_transform(base: &LayerTransform, patch: &Map<String, Value>) -> LayerTransform {
+    LayerTransform {
+        offset_x: optional_f64(patch, "offset_x").unwrap_or(base.offset_x),
+        offset_y: optional_f64(patch, "offset_y").unwrap_or(base.offset_y),
+        scale_x: optional_f64(patch, "scale_x").unwrap_or(base.scale_x),
+        scale_y: optional_f64(patch, "scale_y").unwrap_or(base.scale_y),
+        rotation_deg: optional_f64(patch, "rotation_deg").unwrap_or(base.rotation_deg),
+        flip_x: optional_bool(patch, "flip_x").unwrap_or(base.flip_x),
+        flip_y: optional_bool(patch, "flip_y").unwrap_or(base.flip_y),
+    }
+}
+
+fn parse_layer_effect_kind(map: &Map<String, Value>) -> Result<LayerEffectKind, AgentBridgeError> {
+    let kind_key = optional_str(map, "type")
+        .or_else(|| optional_str(map, "kind"))
+        .ok_or_else(|| {
+            AgentBridgeError::InvalidRequest("Missing required string argument 'type'".to_string())
+        })?;
+    match kind_key {
+        "blur" | "gaussian_blur" => Ok(LayerEffectKind::Blur {
+            radius: required_f64(map, "radius")?,
+        }),
+        "drop_shadow" => Ok(LayerEffectKind::DropShadow {
+            offset_x: optional_f64(map, "offset_x").unwrap_or(0.0),
+            offset_y: optional_f64(map, "offset_y").unwrap_or(8.0),
+            blur_radius: optional_f64(map, "blur_radius").unwrap_or(12.0),
+            color_hex: optional_str(map, "color_hex")
+                .unwrap_or("#000000")
+                .to_string(),
+            opacity: optional_f64(map, "opacity").unwrap_or(0.5),
+        }),
+        "stroke" | "stroke_border" => Ok(LayerEffectKind::Stroke {
+            width: optional_f64(map, "width")
+                .or_else(|| optional_f64(map, "width_px"))
+                .ok_or_else(|| {
+                    AgentBridgeError::InvalidRequest(
+                        "Missing required numeric argument 'width'".to_string(),
+                    )
+                })?,
+            color_hex: optional_str(map, "color_hex")
+                .unwrap_or("#ffffff")
+                .to_string(),
+            opacity: optional_f64(map, "opacity").unwrap_or(1.0),
+        }),
+        "rounded_mask" => Ok(LayerEffectKind::RoundedMask {
+            corner_radius: optional_f64(map, "corner_radius")
+                .or_else(|| optional_f64(map, "radius_px"))
+                .ok_or_else(|| {
+                    AgentBridgeError::InvalidRequest(
+                        "Missing required numeric argument 'corner_radius'".to_string(),
+                    )
+                })?,
+        }),
+        other => Err(AgentBridgeError::InvalidRequest(format!(
+            "Invalid layer effect type '{other}'"
+        ))),
+    }
+}
+
 fn parse_track_kind(key: &str) -> Result<TrackKind, AgentBridgeError> {
     match key {
         "video" => Ok(TrackKind::Video),
@@ -1759,5 +2124,189 @@ fn merge_clip_adjustment(
         saturation: optional_f64(patch, "saturation").unwrap_or(base.saturation),
         temperature: optional_f64(patch, "temperature").unwrap_or(base.temperature),
         tint: optional_f64(patch, "tint").unwrap_or(base.tint),
+    }
+}
+
+#[cfg(test)]
+mod photo_pro_mcp_tests {
+    use serde_json::json;
+    use shitateya_core::app::ShitateyaApp;
+
+    use super::McpSession;
+
+    #[test]
+    fn mcp_photo_pro_layer_transform_effects_and_histogram_scenario() {
+        let app = ShitateyaApp::new();
+        let session = McpSession::new(&app);
+        let project_path = std::env::temp_dir().join(format!(
+            "shitateya_mcp_photo_pro_{}.sht",
+            std::process::id()
+        ));
+        let path_str = project_path.to_string_lossy().to_string();
+
+        let call = |id: u32, name: &str, args: serde_json::Value| {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            });
+            let resp = session
+                .handle_line(&req.to_string())
+                .expect("MCP tool responds");
+            assert_eq!(
+                resp["result"]["isError"], false,
+                "tool {name} failed: {resp}"
+            );
+            resp["result"]["structuredContent"].clone()
+        };
+
+        call(
+            1,
+            "create_project",
+            json!({
+                "project_path": path_str,
+                "name": "MCP Photo Pro",
+                "width": 120,
+                "height": 80,
+                "fps": 30
+            }),
+        );
+
+        let text_res = call(
+            2,
+            "add_text_layer",
+            json!({
+                "project_path": path_str,
+                "name": "Headline",
+                "text": "HELLO PRO",
+                "font_size": 42.0,
+                "align": "center"
+            }),
+        );
+        let text_id = text_res["added_layer_id"]
+            .as_str()
+            .expect("text layer id")
+            .to_string();
+
+        let shape_res = call(
+            3,
+            "add_shape_layer",
+            json!({
+                "project_path": path_str,
+                "name": "Card",
+                "kind": "rounded_rect",
+                "fill_hex": "#2563eb",
+                "corner_radius": 12.0
+            }),
+        );
+        let shape_id = shape_res["added_layer_id"]
+            .as_str()
+            .expect("shape layer id")
+            .to_string();
+
+        call(
+            4,
+            "set_layer_transform",
+            json!({
+                "project_path": path_str,
+                "layer_id": shape_id,
+                "offset_x": 10.0,
+                "scale_x": 0.7,
+                "scale_y": 0.7,
+                "rotation_deg": 15.0
+            }),
+        );
+        call(
+            5,
+            "add_layer_effect",
+            json!({
+                "project_path": path_str,
+                "layer_id": shape_id,
+                "id": "fx_ds",
+                "type": "drop_shadow",
+                "offset_x": 6.0,
+                "offset_y": 8.0,
+                "blur_radius": 5.0,
+                "color_hex": "#000000",
+                "opacity": 0.75
+            }),
+        );
+
+        let hist_res = call(
+            6,
+            "get_photo_histogram",
+            json!({ "project_path": path_str }),
+        );
+        assert_eq!(hist_res["histogram"]["pixel_count"], 120 * 80);
+        assert_eq!(
+            hist_res["histogram"]["r"].as_array().expect("r bins").len(),
+            256
+        );
+        assert_eq!(
+            hist_res["histogram"]["luma"]
+                .as_array()
+                .expect("luma bins")
+                .len(),
+            256
+        );
+
+        let dup_res = call(
+            7,
+            "duplicate_layer",
+            json!({
+                "project_path": path_str,
+                "layer_id": shape_id
+            }),
+        );
+        let dup_id = dup_res["duplicated_layer_id"]
+            .as_str()
+            .expect("duplicated layer id")
+            .to_string();
+
+        call(
+            8,
+            "rename_layer",
+            json!({
+                "project_path": path_str,
+                "layer_id": dup_id,
+                "new_name": "Card Secondary"
+            }),
+        );
+        call(
+            9,
+            "remove_layer_effect",
+            json!({
+                "project_path": path_str,
+                "layer_id": dup_id,
+                "effect_id": "fx_ds"
+            }),
+        );
+        call(
+            10,
+            "set_layer_locked",
+            json!({
+                "project_path": path_str,
+                "layer_id": text_id,
+                "locked": true
+            }),
+        );
+        let after_remove = call(
+            11,
+            "remove_layer",
+            json!({
+                "project_path": path_str,
+                "layer_id": dup_id
+            }),
+        );
+        assert_eq!(
+            after_remove["project"]["layers"]
+                .as_array()
+                .expect("layers")
+                .len(),
+            2
+        );
+
+        let _ = std::fs::remove_file(&project_path);
     }
 }
