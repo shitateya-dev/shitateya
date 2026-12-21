@@ -11,7 +11,7 @@ mod system_fonts;
 use crate::features::render::application::ports::{ImageRendererPort, LoadedPreviewLayer};
 
 use crate::features::render::domain::{DecodedLayerImage, ImageExportFormat, RenderError};
-pub use system_fonts::SystemFontTextRasterizer;
+pub use system_fonts::{resolve_photo_text_font, SystemFontTextRasterizer};
 
 /// Real raster I/O and encoding adapter backed by the `image` crate (PNG / JPEG / WebP / GIF / BMP / TIFF).
 #[derive(Default)]

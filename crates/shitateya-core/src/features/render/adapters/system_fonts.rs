@@ -1,91 +1,24 @@
-//! Text layout and glyph rasterization backed by installed system fonts (`fontdb` + `ab_glyph`).
+//! Text layout and glyph rasterization backed by the unified [`FontCatalog`] (`fontdb` + `ab_glyph`).
 
-use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use ab_glyph::{Font, FontVec, GlyphId, OutlineCurve};
 use ab_glyph_rasterizer::{point, Point, Rasterizer};
-use fontdb::{Database, Family, Query, Stretch, Style, Weight, ID};
 
 use crate::features::render::application::ports::TextRasterizerPort;
 use crate::features::render::domain::{
     plan_text_lines, split_text_lines, RenderError, TextCoverageMask, TextRenderSpec,
     VectorPlacement,
 };
+use crate::shared::font_catalog::{FontCatalog, FontCatalogError, FontResolution};
 
-/// Colon-separated font directories that replace system font discovery when set.
-const FONT_DIRS_ENV: &str = "SHITATEYA_FONT_DIRS";
-
-/// Japanese-capable gothic (sans-serif) families, most preferred first.
-const SANS_FAMILIES: &[&str] = &[
-    "Noto Sans CJK JP",
-    "Noto Sans JP",
-    "Source Han Sans JP",
-    "IPAexGothic",
-    "IPAGothic",
-    "TakaoGothic",
-    "VL Gothic",
-    "Hiragino Sans",
-    "Hiragino Kaku Gothic ProN",
-    "Yu Gothic",
-    "Meiryo",
-    "DejaVu Sans",
-    "Liberation Sans",
-    "Noto Sans",
-];
-
-/// Japanese-capable mincho (serif) families, most preferred first.
-const SERIF_FAMILIES: &[&str] = &[
-    "Noto Serif CJK JP",
-    "Noto Serif JP",
-    "Source Han Serif JP",
-    "IPAexMincho",
-    "IPAMincho",
-    "TakaoMincho",
-    "Hiragino Mincho ProN",
-    "Yu Mincho",
-    "DejaVu Serif",
-    "Liberation Serif",
-    "Noto Serif",
-];
-
-const MONO_FAMILIES: &[&str] = &[
-    "Noto Sans Mono CJK JP",
-    "DejaVu Sans Mono",
-    "Liberation Mono",
-    "Noto Sans Mono",
-];
-
-/// Trailing style words accepted in a family name ("Noto Sans CJK JP Bold") and their weights.
-const WEIGHT_SUFFIXES: &[(&str, u16)] = &[
-    ("thin", 100),
-    ("extralight", 200),
-    ("ultralight", 200),
-    ("light", 300),
-    ("demilight", 350),
-    ("semilight", 350),
-    ("regular", 400),
-    ("normal", 400),
-    ("book", 400),
-    ("medium", 500),
-    ("semibold", 600),
-    ("demibold", 600),
-    ("bold", 700),
-    ("extrabold", 800),
-    ("ultrabold", 800),
-    ("black", 900),
-    ("heavy", 900),
-];
-
-/// Resolves fonts from the system (or `SHITATEYA_FONT_DIRS`) and rasterizes laid-out text.
+/// Resolves fonts through the shared [`FontCatalog`] (system fonts or `SHITATEYA_FONT_DIRS`)
+/// and rasterizes laid-out text.
 ///
-/// The font index is built on first use and kept once it holds at least one face, so installing
-/// fonts after a failed attempt takes effect without restarting the app.
+/// The shared font index is built on first use and cached once it holds at least one face, so
+/// installing fonts after a failed attempt takes effect without restarting the app.
 #[derive(Default)]
-pub struct SystemFontTextRasterizer {
-    library: Mutex<Option<Arc<FontLibrary>>>,
-}
+pub struct SystemFontTextRasterizer;
 
 impl TextRasterizerPort for SystemFontTextRasterizer {
     fn rasterize_text(
@@ -93,159 +26,31 @@ impl TextRasterizerPort for SystemFontTextRasterizer {
         spec: &TextRenderSpec,
         placement: &VectorPlacement,
     ) -> Result<TextCoverageMask, RenderError> {
-        let library = self.library()?;
-        let faces = library.resolve_faces(&spec.font_family)?;
+        let catalog = FontCatalog::shared().map_err(map_catalog_error)?;
+        let resolution = catalog
+            .resolve(&spec.font_family, Some(&spec.text))
+            .map_err(map_catalog_error)?;
+        let faces = catalog
+            .load_ab_glyph_faces(resolution.face_ids())
+            .map_err(map_catalog_error)?;
         let layout = layout_text(spec, placement, &faces);
         Ok(rasterize_glyphs(&layout, spec, placement, &faces))
     }
 }
 
-impl SystemFontTextRasterizer {
-    fn library(&self) -> Result<Arc<FontLibrary>, RenderError> {
-        let mut slot = self
-            .library
-            .lock()
-            .map_err(|_| RenderError::Backend("Font library lock poisoned".to_string()))?;
-        if let Some(library) = slot.as_ref() {
-            return Ok(Arc::clone(library));
-        }
-        let library = Arc::new(FontLibrary::load()?);
-        *slot = Some(Arc::clone(&library));
-        Ok(library)
-    }
+/// Resolves a Photo text layer's font family through the unified [`FontCatalog`].
+pub fn resolve_photo_text_font(
+    font_family: &str,
+    sample_text: Option<&str>,
+) -> Result<FontResolution, RenderError> {
+    let catalog = FontCatalog::shared().map_err(map_catalog_error)?;
+    catalog
+        .resolve(font_family, sample_text)
+        .map_err(map_catalog_error)
 }
 
-struct FontLibrary {
-    db: Database,
-    loaded: Mutex<HashMap<ID, Arc<FontVec>>>,
-}
-
-impl FontLibrary {
-    fn load() -> Result<Self, RenderError> {
-        let mut db = Database::new();
-        let override_dirs = std::env::var_os(FONT_DIRS_ENV).map(|raw| {
-            std::env::split_paths(&raw)
-                .filter(|dir| !dir.as_os_str().is_empty())
-                .collect::<Vec<PathBuf>>()
-        });
-        match &override_dirs {
-            Some(dirs) => dirs.iter().for_each(|dir| db.load_fonts_dir(dir)),
-            None => db.load_system_fonts(),
-        }
-        if db.is_empty() {
-            let searched = match override_dirs {
-                Some(dirs) => format!(
-                    "{FONT_DIRS_ENV} で指定された場所（{}）",
-                    dirs.iter()
-                        .map(|dir| dir.display().to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-                None => "端末に導入された書体".to_string(),
-            };
-            return Err(RenderError::Backend(format!(
-                "文字を描くための書体が見つかりません（探した場所: {searched}）。\
-                 日本語の書体を導入してください（Ubuntu: sudo apt install fonts-noto-cjk）。"
-            )));
-        }
-        Ok(Self {
-            db,
-            loaded: Mutex::new(HashMap::new()),
-        })
-    }
-
-    /// Primary face for `family` followed by fallback faces used per character for missing glyphs.
-    fn resolve_faces(&self, family: &str) -> Result<Vec<Arc<FontVec>>, RenderError> {
-        let requested = family.trim();
-        let lowered = requested.to_lowercase();
-        let generic = match lowered.as_str() {
-            "sans" | "sans-serif" | "sans serif" | "gothic" | "ゴシック" => Some(SANS_FAMILIES),
-            "serif" | "mincho" | "明朝" => Some(SERIF_FAMILIES),
-            "mono" | "monospace" => Some(MONO_FAMILIES),
-            _ => None,
-        };
-        let serif_like = ["serif", "mincho", "明朝"]
-            .iter()
-            .any(|word| lowered.contains(word))
-            && !lowered.contains("sans");
-        let style_chain = if serif_like {
-            SERIF_FAMILIES
-        } else {
-            SANS_FAMILIES
-        };
-
-        let mut ids: Vec<ID> = Vec::new();
-        if generic.is_none() {
-            ids.extend(self.find_family(requested));
-        }
-        for name in generic
-            .unwrap_or(&[])
-            .iter()
-            .chain(style_chain)
-            .chain(SANS_FAMILIES)
-        {
-            ids.extend(self.query_family(name, 400));
-        }
-        if ids.is_empty() {
-            ids.extend(self.db.faces().next().map(|face| face.id));
-        }
-        let mut seen = Vec::new();
-        ids.retain(|id| {
-            let fresh = !seen.contains(id);
-            seen.push(*id);
-            fresh
-        });
-        ids.into_iter().map(|id| self.font(id)).collect()
-    }
-
-    /// Finds `name` as a family, or as a family plus a trailing weight word such as "Bold".
-    fn find_family(&self, name: &str) -> Option<ID> {
-        if let Some(id) = self.query_family(name, 400) {
-            return Some(id);
-        }
-        let (stem, last) = name.rsplit_once(' ')?;
-        let compact = last.to_lowercase().replace('-', "");
-        let weight = WEIGHT_SUFFIXES
-            .iter()
-            .find(|(word, _)| *word == compact)
-            .map(|(_, weight)| *weight)?;
-        self.query_family(stem.trim(), weight)
-    }
-
-    fn query_family(&self, name: &str, weight: u16) -> Option<ID> {
-        let canonical = self.db.faces().find_map(|face| {
-            face.families
-                .iter()
-                .find(|(family, _)| family.eq_ignore_ascii_case(name))
-                .map(|(family, _)| family.clone())
-        })?;
-        self.db.query(&Query {
-            families: &[Family::Name(&canonical)],
-            weight: Weight(weight),
-            stretch: Stretch::Normal,
-            style: Style::Normal,
-        })
-    }
-
-    fn font(&self, id: ID) -> Result<Arc<FontVec>, RenderError> {
-        let mut loaded = self
-            .loaded
-            .lock()
-            .map_err(|_| RenderError::Backend("Font cache lock poisoned".to_string()))?;
-        if let Some(font) = loaded.get(&id) {
-            return Ok(Arc::clone(font));
-        }
-        let font = self
-            .db
-            .with_face_data(id, |data, index| {
-                FontVec::try_from_vec_and_index(data.to_vec(), index)
-            })
-            .ok_or_else(|| RenderError::Backend("Font file could not be read".to_string()))?
-            .map_err(|err| RenderError::Backend(format!("Font file could not be parsed: {err}")))?;
-        let font = Arc::new(font);
-        loaded.insert(id, Arc::clone(&font));
-        Ok(font)
-    }
+fn map_catalog_error(err: FontCatalogError) -> RenderError {
+    RenderError::Backend(err.to_string())
 }
 
 struct LaidOutGlyph {

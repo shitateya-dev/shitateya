@@ -45,7 +45,10 @@ use crate::features::project::domain::{
     SelectionShape as ProjectSelectionShape, ShapeKind, ShapeLayerSpec, TextAlign, TextLayerSpec,
     WorkspaceMode,
 };
-use crate::features::render::adapters::{SystemFontTextRasterizer, WalkingSkeletonRenderer};
+use crate::features::render::adapters::{
+    resolve_photo_text_font as resolve_photo_text_font_adapter, SystemFontTextRasterizer,
+    WalkingSkeletonRenderer,
+};
 use crate::features::render::application::flows::RenderFlows;
 use crate::features::render::domain::{
     build_channel_lut, BrushPoint, BrushStrokeSpec, BrushTarget, CurvePoint, ImageExportFormat,
@@ -57,8 +60,9 @@ use crate::features::render::domain::{
     VectorContentSpec, VectorLayerSpec,
 };
 use crate::features::timeline::adapters::{
-    BeatDetectionAdapter, FfmpegAudioClipDecoder, FfprobeFrameRateProbe,
-    InMemoryTimelineRepository, RealTimelineFrameRenderer, WalkingSkeletonVideoExporter,
+    resolve_subtitle_font as resolve_subtitle_font_adapter, BeatDetectionAdapter,
+    FfmpegAudioClipDecoder, FfprobeFrameRateProbe, InMemoryTimelineRepository,
+    RealTimelineFrameRenderer, WalkingSkeletonVideoExporter,
 };
 use crate::features::timeline::application::flows::{
     BatchClipDraft, TimelineFlows, TrackStatePatch,
@@ -70,6 +74,7 @@ use crate::features::timeline::domain::{
     SubtitleCue, TimelineClip, TimelineError, TimelineMarker, TimelineSequence, TrackKind,
     TransitionSpec, VideoEncodingSettings, VideoExportOutcome, VideoExportSpec,
 };
+use crate::shared::font_catalog::FontResolution;
 
 const SHT_FORMAT_MAGIC: &str = "shitateya-project";
 const SHT_FORMAT_VERSION: u32 = 2;
@@ -209,7 +214,7 @@ impl ShitateyaApp {
             clock: SystemClock,
             id_gen: SequentialIdGenerator::default(),
             renderer: WalkingSkeletonRenderer,
-            text_rasterizer: SystemFontTextRasterizer::default(),
+            text_rasterizer: SystemFontTextRasterizer,
             timeline_repo: InMemoryTimelineRepository::default(),
             video_exporter: WalkingSkeletonVideoExporter::with_audio_decoder(Arc::clone(
                 &audio_decoder,
@@ -792,6 +797,24 @@ impl ShitateyaApp {
         let snapshot = self.project_flows().get_project(project_id)?;
         let request = to_retouch_render_request(&snapshot.document);
         Ok(self.render_flows().sample_retouch_pixel(&request, x, y)?)
+    }
+
+    /// Resolves a Photo text layer font through the unified shared font catalog.
+    pub fn resolve_photo_text_font(
+        &self,
+        font_family: &str,
+        sample_text: Option<&str>,
+    ) -> Result<FontResolution, CoreError> {
+        Ok(resolve_photo_text_font_adapter(font_family, sample_text)?)
+    }
+
+    /// Resolves a Timeline subtitle font through the unified shared font catalog.
+    pub fn resolve_subtitle_font(
+        &self,
+        font_family: &str,
+        sample_text: Option<&str>,
+    ) -> Result<FontResolution, CoreError> {
+        Ok(resolve_subtitle_font_adapter(font_family, sample_text)?)
     }
 
     pub fn get_timeline(&self, project_id: &str) -> Result<TimelineSequence, CoreError> {

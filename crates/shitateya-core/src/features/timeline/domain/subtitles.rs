@@ -374,6 +374,20 @@ impl SubtitleMotionPlan {
 /// the exported video both rasterize this document, at rest, and then apply
 /// [`SubtitleMotionPlan`].
 pub fn build_subtitle_overlay_svg(cue: &SubtitleCue, out_width: u32, out_height: u32) -> String {
+    let font_stack = build_svg_font_stack(&cue.style.font_family);
+    build_subtitle_overlay_svg_with_font(cue, out_width, out_height, &font_stack, 400)
+}
+
+/// Renders a pure transparent-background SVG document for `cue` at `(out_width, out_height)`
+/// pinned to a concrete `resolved_font_family` and `resolved_font_weight` selected by the shared
+/// font catalog.
+pub fn build_subtitle_overlay_svg_with_font(
+    cue: &SubtitleCue,
+    out_width: u32,
+    out_height: u32,
+    resolved_font_family: &str,
+    resolved_font_weight: u16,
+) -> String {
     let w = out_width.max(16);
     let h = out_height.max(16);
     let style = &cue.style;
@@ -411,8 +425,8 @@ pub fn build_subtitle_overlay_svg(cue: &SubtitleCue, out_width: u32, out_height:
     let outline_color = normalize_svg_hex(&style.outline_color_hex, "#000000");
     let bg_color = normalize_svg_hex(&style.background_hex, "#000000");
     let stroke_width = (style.outline_width * 2.0 * scale).clamp(0.0, 48.0);
-    let font_stack = build_svg_font_stack(&style.font_family);
     let corner_r = (font_size_f * 0.24).clamp(4.0 * scale, 24.0 * scale);
+    let weight = resolved_font_weight.clamp(100, 900);
 
     let mut svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">"#
@@ -426,18 +440,18 @@ pub fn build_subtitle_overlay_svg(cue: &SubtitleCue, out_width: u32, out_height:
     }
 
     let first_baseline_y = box_y + pad_y + font_size_f * 0.92;
-    let escaped_family = escape_xml(&font_stack);
+    let escaped_family = escape_xml(resolved_font_family);
     for (idx, line) in lines.iter().enumerate() {
         let baseline_y = first_baseline_y + (idx as f64) * line_height;
         let escaped_line = escape_xml(line);
         // Stroke first, then fill, so the outline never eats into the glyphs.
         if stroke_width > 0.1 {
             svg.push_str(&format!(
-                r#"<text x="{center_x:.1}" y="{baseline_y:.1}" text-anchor="middle" font-family="{escaped_family}" font-size="{font_size_f:.2}" font-weight="700" fill="none" stroke="{outline_color}" stroke-width="{stroke_width:.2}" stroke-linejoin="round" stroke-linecap="round">{escaped_line}</text>"#
+                r#"<text x="{center_x:.1}" y="{baseline_y:.1}" text-anchor="middle" font-family="{escaped_family}" font-size="{font_size_f:.2}" font-weight="{weight}" fill="none" stroke="{outline_color}" stroke-width="{stroke_width:.2}" stroke-linejoin="round" stroke-linecap="round">{escaped_line}</text>"#
             ));
         }
         svg.push_str(&format!(
-            r#"<text x="{center_x:.1}" y="{baseline_y:.1}" text-anchor="middle" font-family="{escaped_family}" font-size="{font_size_f:.2}" font-weight="700" fill="{text_color}">{escaped_line}</text>"#
+            r#"<text x="{center_x:.1}" y="{baseline_y:.1}" text-anchor="middle" font-family="{escaped_family}" font-size="{font_size_f:.2}" font-weight="{weight}" fill="{text_color}">{escaped_line}</text>"#
         ));
     }
 
@@ -499,12 +513,14 @@ fn normalize_svg_hex(raw: &str, fallback: &str) -> String {
     }
 }
 
-const SANS_FALLBACK_STACK: &str = "Noto Sans CJK JP, Noto Sans JP, Hiragino Sans, Hiragino Kaku Gothic ProN, YuGothic, Meiryo, sans-serif";
+const SANS_FALLBACK_STACK: &str = "Noto Sans CJK JP, Noto Sans JP, Source Han Sans JP, IPAexGothic, IPAGothic, TakaoGothic, VL Gothic, Hiragino Sans, Hiragino Kaku Gothic ProN, Yu Gothic, YuGothic, Meiryo, DejaVu Sans, Liberation Sans, Noto Sans, sans-serif";
 const SERIF_FALLBACK_STACK: &str =
-    "Noto Serif CJK JP, Noto Serif JP, Hiragino Mincho ProN, YuMincho, Yu Mincho, serif";
+    "Noto Serif CJK JP, Noto Serif JP, Source Han Serif JP, IPAexMincho, IPAMincho, TakaoMincho, Hiragino Mincho ProN, Yu Mincho, YuMincho, DejaVu Serif, Liberation Serif, Noto Serif, serif";
+const MONO_FALLBACK_STACK: &str =
+    "Noto Sans Mono CJK JP, DejaVu Sans Mono, Liberation Mono, Noto Sans Mono, Menlo, Courier New, monospace";
 
 /// The requested family first, then Japanese-capable faces of the same kind
-/// (mincho for serif requests, gothic otherwise), so a missing font degrades
+/// (mincho for serif requests, mono for monospace, gothic otherwise), so a missing font degrades
 /// to a similar look instead of tofu.
 fn build_svg_font_stack(requested: &str) -> String {
     let trimmed = requested.trim();
@@ -512,13 +528,27 @@ fn build_svg_font_stack(requested: &str) -> String {
     let wants_serif = (lower.contains("serif") && !lower.contains("sans"))
         || lower.contains("mincho")
         || trimmed.contains("明朝");
+    let wants_mono = lower.contains("mono") || lower.contains("courier") || lower.contains("menlo");
     let fallback = if wants_serif {
         SERIF_FALLBACK_STACK
+    } else if wants_mono {
+        MONO_FALLBACK_STACK
     } else {
         SANS_FALLBACK_STACK
     };
     let is_generic = trimmed.is_empty()
-        || ["sans", "sans-serif", "serif", "gothic", "mincho"].contains(&lower.as_str());
+        || [
+            "sans",
+            "sans-serif",
+            "sans serif",
+            "serif",
+            "gothic",
+            "mincho",
+            "mono",
+            "monospace",
+        ]
+        .contains(&lower.as_str())
+        || matches!(trimmed, "ゴシック" | "明朝");
     if is_generic {
         fallback.to_string()
     } else {

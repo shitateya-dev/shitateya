@@ -20,6 +20,7 @@ pub use beat_detector::BeatDetectionAdapter;
 pub use ffmpeg_exporter::FfmpegVideoExporter;
 pub use frame_rate_probe::FfprobeFrameRateProbe;
 pub use frame_renderer::RealTimelineFrameRenderer;
+pub use subtitle_renderer::resolve_subtitle_font;
 
 pub struct InMemoryTimelineRepository {
     store: RwLock<HashMap<String, TimelineSequence>>,
