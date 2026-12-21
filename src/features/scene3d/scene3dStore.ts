@@ -1,0 +1,852 @@
+import { useSyncExternalStore } from "react";
+import {
+  type AmbientLight3D,
+  type Camera3D,
+  type CameraKeyframe3D,
+  clampNumber,
+  cloneTransform3D,
+  cloneVec3,
+  createCubeMesh,
+  createCylinderMesh,
+  createExtrudedText3DMesh,
+  createPlaneMesh,
+  createSphereMesh,
+  DEFAULT_CAMERA_3D,
+  DEFAULT_LIGHTING_RIG_3D,
+  DEFAULT_MATERIAL_3D,
+  DEFAULT_TRANSFORM_3D,
+  type DirectionalLight3D,
+  type EasingKind,
+  evaluateCameraAtTime,
+  evaluateObjectTransformAtTime,
+  type LightingRig3D,
+  type Material3D,
+  type Mesh3D,
+  normalizeMeshToBounds,
+  type ObjectKeyframe3D,
+  orbitCamera as orbitCameraMath,
+  type PointLight3D,
+  type PrimitiveKind,
+  panCamera as panCameraMath,
+  parseGlbMesh,
+  parseObjMesh,
+  removeCameraKeyframe,
+  removeObjectKeyframe,
+  type Text3DOptions,
+  type Transform3D,
+  upsertCameraKeyframe,
+  upsertObjectKeyframe,
+  zoomCamera as zoomCameraMath,
+} from "./scene3dMath";
+import type { Scene3DRenderObject } from "./scene3dRenderer";
+
+export type Scene3DObjectKind = "primitive" | "text3d" | "imported_obj" | "imported_glb";
+export type Scene3DBackgroundMode = "studio" | "transparent" | "checker" | "image";
+export type Scene3DCameraPreset = "perspective" | "front" | "top" | "side" | "hero";
+
+export interface Scene3DObject {
+  id: string;
+  name: string;
+  kind: Scene3DObjectKind;
+  primitiveKind?: PrimitiveKind;
+  sourceFileName?: string;
+  textOptions?: Text3DOptions;
+  visible: boolean;
+  locked: boolean;
+  mesh: Mesh3D;
+  transform: Transform3D;
+  material: Material3D;
+  keyframes: ObjectKeyframe3D[];
+}
+
+export interface Scene3DState {
+  objects: Scene3DObject[];
+  selectedObjectId: string | null;
+  camera: Camera3D;
+  cameraKeyframes: CameraKeyframe3D[];
+  lighting: LightingRig3D;
+  timelineDurationMs: number;
+  currentTimeMs: number;
+  isPlaying: boolean;
+  loopPlayback: boolean;
+  showGrid: boolean;
+  showGizmo: boolean;
+  showWireframe: boolean;
+  backgroundMode: Scene3DBackgroundMode;
+  backgroundImageUrl: string | null;
+  lastError: string | null;
+  statusMessage: string;
+}
+
+export interface EvaluatedScene3DFrame {
+  timeMs: number;
+  camera: Camera3D;
+  lighting: LightingRig3D;
+  renderObjects: Scene3DRenderObject[];
+}
+
+const DEFAULT_TEXT3D_OPTIONS: Text3DOptions = {
+  text: "SHITATEYA",
+  depth: 0.34,
+  height: 0.95,
+  letterSpacing: 0.16,
+};
+
+let nextObjectCounter = 1;
+
+function allocateObjectId(prefix: string): string {
+  const id = `${prefix}-${nextObjectCounter}`;
+  nextObjectCounter += 1;
+  return id;
+}
+
+function createPrimitiveMesh(kind: Exclude<PrimitiveKind, "text3d">): Mesh3D {
+  if (kind === "sphere") return createSphereMesh();
+  if (kind === "plane") return createPlaneMesh();
+  if (kind === "cylinder") return createCylinderMesh();
+  return createCubeMesh();
+}
+
+function createInitialScene3DState(): Scene3DState {
+  nextObjectCounter = 1;
+
+  const titleOptions: Text3DOptions = { ...DEFAULT_TEXT3D_OPTIONS };
+  const titleObj: Scene3DObject = {
+    id: allocateObjectId("text3d"),
+    name: "3D タイトル (SHITATEYA)",
+    kind: "text3d",
+    primitiveKind: "text3d",
+    textOptions: titleOptions,
+    visible: true,
+    locked: false,
+    mesh: createExtrudedText3DMesh(titleOptions),
+    transform: {
+      position: { x: 0, y: 1.05, z: 0 },
+      rotationDeg: { x: 0, y: -8, z: 0 },
+      scale: { x: 1, y: 1, z: 1 },
+    },
+    material: {
+      ...DEFAULT_MATERIAL_3D,
+      baseColorHex: "#e8eef8",
+      metallic: 0.42,
+      roughness: 0.28,
+    },
+    keyframes: [],
+  };
+
+  const stageCube: Scene3DObject = {
+    id: allocateObjectId("mesh"),
+    name: "ステージ立方体",
+    kind: "primitive",
+    primitiveKind: "cube",
+    visible: true,
+    locked: false,
+    mesh: createCubeMesh(1.1),
+    transform: {
+      position: { x: 0, y: 0.15, z: 0 },
+      rotationDeg: { x: 0, y: 24, z: 0 },
+      scale: { x: 2.8, y: 0.28, z: 1.4 },
+    },
+    material: {
+      ...DEFAULT_MATERIAL_3D,
+      baseColorHex: "#3e649e",
+      metallic: 0.35,
+      roughness: 0.44,
+    },
+    keyframes: [],
+  };
+
+  return {
+    objects: [stageCube, titleObj],
+    selectedObjectId: titleObj.id,
+    camera: {
+      ...DEFAULT_CAMERA_3D,
+      target: cloneVec3(DEFAULT_CAMERA_3D.target),
+    },
+    cameraKeyframes: [],
+    lighting: {
+      ambient: { ...DEFAULT_LIGHTING_RIG_3D.ambient },
+      directional: {
+        ...DEFAULT_LIGHTING_RIG_3D.directional,
+        direction: cloneVec3(DEFAULT_LIGHTING_RIG_3D.directional.direction),
+      },
+      point: {
+        ...DEFAULT_LIGHTING_RIG_3D.point,
+        position: cloneVec3(DEFAULT_LIGHTING_RIG_3D.point.position),
+      },
+    },
+    timelineDurationMs: 6000,
+    currentTimeMs: 0,
+    isPlaying: false,
+    loopPlayback: true,
+    showGrid: true,
+    showGizmo: true,
+    showWireframe: false,
+    backgroundMode: "studio",
+    backgroundImageUrl: null,
+    lastError: null,
+    statusMessage: "3D 空間スタジオ準備完了",
+  };
+}
+
+let state: Scene3DState = createInitialScene3DState();
+const listeners = new Set<() => void>();
+
+function emitChange(): void {
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+function setState(updater: (prev: Scene3DState) => Scene3DState): void {
+  state = updater(state);
+  emitChange();
+}
+
+export function getScene3DState(): Scene3DState {
+  return state;
+}
+
+export function subscribeScene3D(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function useScene3DState(): Scene3DState {
+  return useSyncExternalStore(subscribeScene3D, getScene3DState, getScene3DState);
+}
+
+/**
+ * 指定時刻における 3D カメラと各 3D オブジェクトの補間済みフレーム状態を返す。
+ */
+export function evaluateScene3DAtTime(
+  sceneState: Scene3DState,
+  timeMs?: number,
+): EvaluatedScene3DFrame {
+  const effectiveTime = clampNumber(
+    timeMs ?? sceneState.currentTimeMs,
+    0,
+    Math.max(100, sceneState.timelineDurationMs),
+  );
+  const evaluatedCamera = evaluateCameraAtTime(
+    sceneState.camera,
+    sceneState.cameraKeyframes,
+    effectiveTime,
+  );
+  const renderObjects: Scene3DRenderObject[] = sceneState.objects.map((obj) => ({
+    id: obj.id,
+    name: obj.name,
+    visible: obj.visible,
+    selected: obj.id === sceneState.selectedObjectId,
+    mesh: obj.mesh,
+    transform: evaluateObjectTransformAtTime(obj.transform, obj.keyframes, effectiveTime),
+    material: obj.material,
+  }));
+
+  return {
+    timeMs: effectiveTime,
+    camera: evaluatedCamera,
+    lighting: sceneState.lighting,
+    renderObjects,
+  };
+}
+
+export const scene3dActions = {
+  reset(): void {
+    state = createInitialScene3DState();
+    emitChange();
+  },
+
+  clearError(): void {
+    setState((prev) => ({ ...prev, lastError: null }));
+  },
+
+  selectObject(objectId: string | null): void {
+    setState((prev) => ({ ...prev, selectedObjectId: objectId }));
+  },
+
+  addPrimitive(kind: Exclude<PrimitiveKind, "text3d">, customName?: string): Scene3DObject {
+    const mesh = createPrimitiveMesh(kind);
+    const id = allocateObjectId(kind);
+    const offsetIndex = state.objects.length % 5;
+    const xOffset = (offsetIndex - 2) * 0.45;
+    const created: Scene3DObject = {
+      id,
+      name: customName?.trim() || `${mesh.name} ${nextObjectCounter - 1}`,
+      kind: "primitive",
+      primitiveKind: kind,
+      visible: true,
+      locked: false,
+      mesh,
+      transform: {
+        position: { x: xOffset, y: kind === "plane" ? 0.02 : 0.75, z: 0 },
+        rotationDeg: { x: 0, y: 0, z: 0 },
+        scale: { x: 1, y: 1, z: 1 },
+      },
+      material: {
+        ...DEFAULT_MATERIAL_3D,
+        doubleSided: kind === "plane",
+      },
+      keyframes: [],
+    };
+    setState((prev) => ({
+      ...prev,
+      objects: [...prev.objects, created],
+      selectedObjectId: created.id,
+      lastError: null,
+      statusMessage: `${created.name} を 3D 空間へ追加しました`,
+    }));
+    return created;
+  },
+
+  addText3D(text = "3D TITLE", options?: Partial<Text3DOptions>): Scene3DObject {
+    const mergedOptions: Text3DOptions = {
+      text: text.trim() || "3D TITLE",
+      depth: clampNumber(options?.depth ?? 0.34, 0.05, 2.5),
+      height: clampNumber(options?.height ?? 0.9, 0.25, 4.0),
+      letterSpacing: clampNumber(options?.letterSpacing ?? 0.16, 0.05, 1.5),
+    };
+    const mesh = createExtrudedText3DMesh(mergedOptions);
+    const id = allocateObjectId("text3d");
+    const created: Scene3DObject = {
+      id,
+      name: `3D文字 (${mergedOptions.text})`,
+      kind: "text3d",
+      primitiveKind: "text3d",
+      textOptions: mergedOptions,
+      visible: true,
+      locked: false,
+      mesh,
+      transform: {
+        position: { x: 0, y: 1.0, z: 0.3 },
+        rotationDeg: { x: 0, y: 0, z: 0 },
+        scale: { x: 1, y: 1, z: 1 },
+      },
+      material: {
+        ...DEFAULT_MATERIAL_3D,
+        baseColorHex: "#f2c15a",
+        metallic: 0.45,
+        roughness: 0.26,
+      },
+      keyframes: [],
+    };
+    setState((prev) => ({
+      ...prev,
+      objects: [...prev.objects, created],
+      selectedObjectId: created.id,
+      lastError: null,
+      statusMessage: `3D 立体文字「${mergedOptions.text}」を追加しました`,
+    }));
+    return created;
+  },
+
+  updateText3D(objectId: string, patch: Partial<Text3DOptions>): void {
+    setState((prev) => ({
+      ...prev,
+      objects: prev.objects.map((obj) => {
+        if (obj.id !== objectId || obj.kind !== "text3d" || obj.locked) {
+          return obj;
+        }
+        const current = obj.textOptions ?? DEFAULT_TEXT3D_OPTIONS;
+        const nextOptions: Text3DOptions = {
+          text: patch.text !== undefined ? patch.text : current.text,
+          depth: clampNumber(patch.depth ?? current.depth, 0.05, 2.5),
+          height: clampNumber(patch.height ?? current.height, 0.25, 4.0),
+          letterSpacing: clampNumber(patch.letterSpacing ?? current.letterSpacing, 0.05, 1.5),
+        };
+        const nextMesh = createExtrudedText3DMesh(nextOptions);
+        return {
+          ...obj,
+          textOptions: nextOptions,
+          mesh: nextMesh,
+        };
+      }),
+    }));
+  },
+
+  importObjText(source: string, fileName = "model.obj"): Scene3DObject {
+    try {
+      const baseName = fileName.replace(/\.obj$/i, "") || "OBJ モデル";
+      const parsed = parseObjMesh(source, baseName);
+      const normalized = normalizeMeshToBounds(parsed, 2.2);
+      const id = allocateObjectId("obj");
+      const created: Scene3DObject = {
+        id,
+        name: normalized.name,
+        kind: "imported_obj",
+        sourceFileName: fileName,
+        visible: true,
+        locked: false,
+        mesh: normalized,
+        transform: {
+          position: { x: 0, y: 1.0, z: 0 },
+          rotationDeg: { x: 0, y: 0, z: 0 },
+          scale: { x: 1, y: 1, z: 1 },
+        },
+        material: {
+          ...DEFAULT_MATERIAL_3D,
+          baseColorHex: "#82b4f8",
+          metallic: 0.22,
+          roughness: 0.36,
+        },
+        keyframes: [],
+      };
+      setState((prev) => ({
+        ...prev,
+        objects: [...prev.objects, created],
+        selectedObjectId: created.id,
+        lastError: null,
+        statusMessage: `OBJ 読み込み完了: ${created.name}（${created.mesh.triangles.length} 三角形）`,
+      }));
+      return created;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "OBJ 読み込みに失敗しました。";
+      setState((prev) => ({ ...prev, lastError: message }));
+      throw error;
+    }
+  },
+
+  importGlbBytes(input: ArrayBuffer | Uint8Array, fileName = "model.glb"): Scene3DObject {
+    try {
+      const baseName = fileName.replace(/\.glb$/i, "") || "GLB モデル";
+      const parsed = parseGlbMesh(input, baseName);
+      const normalized = normalizeMeshToBounds(parsed, 2.2);
+      const id = allocateObjectId("glb");
+      const created: Scene3DObject = {
+        id,
+        name: normalized.name,
+        kind: "imported_glb",
+        sourceFileName: fileName,
+        visible: true,
+        locked: false,
+        mesh: normalized,
+        transform: {
+          position: { x: 0, y: 1.0, z: 0 },
+          rotationDeg: { x: 0, y: 0, z: 0 },
+          scale: { x: 1, y: 1, z: 1 },
+        },
+        material: {
+          ...DEFAULT_MATERIAL_3D,
+          baseColorHex: "#6ec99b",
+          metallic: 0.3,
+          roughness: 0.32,
+        },
+        keyframes: [],
+      };
+      setState((prev) => ({
+        ...prev,
+        objects: [...prev.objects, created],
+        selectedObjectId: created.id,
+        lastError: null,
+        statusMessage: `GLB 読み込み完了: ${created.name}（${created.mesh.triangles.length} 三角形）`,
+      }));
+      return created;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "GLB 読み込みに失敗しました。";
+      setState((prev) => ({ ...prev, lastError: message }));
+      throw error;
+    }
+  },
+
+  removeObject(objectId: string): void {
+    setState((prev) => {
+      const target = prev.objects.find((o) => o.id === objectId);
+      if (!target || target.locked) {
+        return prev;
+      }
+      const remaining = prev.objects.filter((o) => o.id !== objectId);
+      const nextSelected =
+        prev.selectedObjectId === objectId
+          ? (remaining[remaining.length - 1]?.id ?? null)
+          : prev.selectedObjectId;
+      return {
+        ...prev,
+        objects: remaining,
+        selectedObjectId: nextSelected,
+        statusMessage: `${target.name} を削除しました`,
+      };
+    });
+  },
+
+  duplicateObject(objectId: string): Scene3DObject | null {
+    const source = state.objects.find((o) => o.id === objectId);
+    if (!source) return null;
+    const cloned: Scene3DObject = {
+      ...source,
+      id: allocateObjectId("copy"),
+      name: `${source.name} コピー`,
+      locked: false,
+      transform: {
+        position: {
+          x: source.transform.position.x + 0.6,
+          y: source.transform.position.y,
+          z: source.transform.position.z,
+        },
+        rotationDeg: cloneVec3(source.transform.rotationDeg),
+        scale: cloneVec3(source.transform.scale),
+      },
+      material: { ...source.material },
+      textOptions: source.textOptions ? { ...source.textOptions } : undefined,
+      keyframes: source.keyframes.map((kf) => ({
+        ...kf,
+        transform: cloneTransform3D(kf.transform),
+      })),
+    };
+    setState((prev) => ({
+      ...prev,
+      objects: [...prev.objects, cloned],
+      selectedObjectId: cloned.id,
+      statusMessage: `${source.name} を複製しました`,
+    }));
+    return cloned;
+  },
+
+  toggleObjectVisibility(objectId: string): void {
+    setState((prev) => ({
+      ...prev,
+      objects: prev.objects.map((o) => (o.id === objectId ? { ...o, visible: !o.visible } : o)),
+    }));
+  },
+
+  toggleObjectLocked(objectId: string): void {
+    setState((prev) => ({
+      ...prev,
+      objects: prev.objects.map((o) => (o.id === objectId ? { ...o, locked: !o.locked } : o)),
+    }));
+  },
+
+  renameObject(objectId: string, name: string): void {
+    setState((prev) => ({
+      ...prev,
+      objects: prev.objects.map((o) =>
+        o.id === objectId && !o.locked ? { ...o, name: name.trim() || o.name } : o,
+      ),
+    }));
+  },
+
+  updateObjectTransform(
+    objectId: string,
+    patch: {
+      position?: Partial<Transform3D["position"]>;
+      rotationDeg?: Partial<Transform3D["rotationDeg"]>;
+      scale?: Partial<Transform3D["scale"]>;
+    },
+  ): void {
+    setState((prev) => ({
+      ...prev,
+      objects: prev.objects.map((obj) => {
+        if (obj.id !== objectId || obj.locked) return obj;
+        return {
+          ...obj,
+          transform: {
+            position: {
+              x: patch.position?.x ?? obj.transform.position.x,
+              y: patch.position?.y ?? obj.transform.position.y,
+              z: patch.position?.z ?? obj.transform.position.z,
+            },
+            rotationDeg: {
+              x: patch.rotationDeg?.x ?? obj.transform.rotationDeg.x,
+              y: patch.rotationDeg?.y ?? obj.transform.rotationDeg.y,
+              z: patch.rotationDeg?.z ?? obj.transform.rotationDeg.z,
+            },
+            scale: {
+              x: clampNumber(patch.scale?.x ?? obj.transform.scale.x, 0.05, 20),
+              y: clampNumber(patch.scale?.y ?? obj.transform.scale.y, 0.05, 20),
+              z: clampNumber(patch.scale?.z ?? obj.transform.scale.z, 0.05, 20),
+            },
+          },
+        };
+      }),
+    }));
+  },
+
+  resetObjectTransform(objectId: string): void {
+    setState((prev) => ({
+      ...prev,
+      objects: prev.objects.map((obj) =>
+        obj.id === objectId && !obj.locked
+          ? { ...obj, transform: cloneTransform3D(DEFAULT_TRANSFORM_3D) }
+          : obj,
+      ),
+    }));
+  },
+
+  updateObjectMaterial(objectId: string, patch: Partial<Material3D>): void {
+    setState((prev) => ({
+      ...prev,
+      objects: prev.objects.map((obj) => {
+        if (obj.id !== objectId || obj.locked) return obj;
+        return {
+          ...obj,
+          material: {
+            ...obj.material,
+            ...patch,
+            metallic: clampNumber(patch.metallic ?? obj.material.metallic, 0, 1),
+            roughness: clampNumber(patch.roughness ?? obj.material.roughness, 0.04, 1),
+            opacity: clampNumber(patch.opacity ?? obj.material.opacity, 0, 1),
+            emissiveIntensity: clampNumber(
+              patch.emissiveIntensity ?? obj.material.emissiveIntensity,
+              0,
+              5,
+            ),
+          },
+        };
+      }),
+    }));
+  },
+
+  orbitCamera(deltaYawDeg: number, deltaPitchDeg: number): void {
+    setState((prev) => ({
+      ...prev,
+      camera: orbitCameraMath(prev.camera, deltaYawDeg, deltaPitchDeg),
+    }));
+  },
+
+  panCamera(deltaRight: number, deltaUp: number): void {
+    setState((prev) => ({
+      ...prev,
+      camera: panCameraMath(prev.camera, deltaRight, deltaUp),
+    }));
+  },
+
+  zoomCamera(deltaFactor: number): void {
+    setState((prev) => ({
+      ...prev,
+      camera: zoomCameraMath(prev.camera, deltaFactor),
+    }));
+  },
+
+  updateCamera(
+    patch: Partial<Omit<Camera3D, "target">> & { target?: Partial<Camera3D["target"]> },
+  ): void {
+    setState((prev) => ({
+      ...prev,
+      camera: {
+        ...prev.camera,
+        ...patch,
+        target: {
+          x: patch.target?.x ?? prev.camera.target.x,
+          y: patch.target?.y ?? prev.camera.target.y,
+          z: patch.target?.z ?? prev.camera.target.z,
+        },
+        distance: clampNumber(patch.distance ?? prev.camera.distance, 0.5, 100),
+        pitchDeg: clampNumber(patch.pitchDeg ?? prev.camera.pitchDeg, -85, 85),
+        fovDeg: clampNumber(patch.fovDeg ?? prev.camera.fovDeg, 15, 110),
+      },
+    }));
+  },
+
+  resetCamera(): void {
+    setState((prev) => ({
+      ...prev,
+      camera: {
+        ...DEFAULT_CAMERA_3D,
+        target: cloneVec3(DEFAULT_CAMERA_3D.target),
+      },
+      statusMessage: "カメラ視点を初期位置へ戻しました",
+    }));
+  },
+
+  applyCameraPreset(preset: Scene3DCameraPreset): void {
+    const presets: Record<Scene3DCameraPreset, Partial<Camera3D>> = {
+      perspective: { yawDeg: 32, pitchDeg: 20, distance: 6.2, fovDeg: 45 },
+      front: { yawDeg: 0, pitchDeg: 4, distance: 5.8, fovDeg: 40 },
+      top: { yawDeg: 0, pitchDeg: 82, distance: 7.2, fovDeg: 42 },
+      side: { yawDeg: 90, pitchDeg: 10, distance: 6.0, fovDeg: 42 },
+      hero: { yawDeg: -26, pitchDeg: -8, distance: 4.8, fovDeg: 35 },
+    };
+    const spec = presets[preset];
+    setState((prev) => ({
+      ...prev,
+      camera: {
+        ...prev.camera,
+        ...spec,
+        target: cloneVec3(prev.camera.target),
+      },
+    }));
+  },
+
+  updateAmbientLight(patch: Partial<AmbientLight3D>): void {
+    setState((prev) => ({
+      ...prev,
+      lighting: {
+        ...prev.lighting,
+        ambient: {
+          ...prev.lighting.ambient,
+          ...patch,
+          intensity: clampNumber(patch.intensity ?? prev.lighting.ambient.intensity, 0, 3),
+        },
+      },
+    }));
+  },
+
+  updateDirectionalLight(
+    patch: Partial<Omit<DirectionalLight3D, "direction">> & {
+      direction?: Partial<DirectionalLight3D["direction"]>;
+    },
+  ): void {
+    setState((prev) => ({
+      ...prev,
+      lighting: {
+        ...prev.lighting,
+        directional: {
+          ...prev.lighting.directional,
+          ...patch,
+          direction: {
+            x: patch.direction?.x ?? prev.lighting.directional.direction.x,
+            y: patch.direction?.y ?? prev.lighting.directional.direction.y,
+            z: patch.direction?.z ?? prev.lighting.directional.direction.z,
+          },
+          intensity: clampNumber(patch.intensity ?? prev.lighting.directional.intensity, 0, 5),
+        },
+      },
+    }));
+  },
+
+  updatePointLight(
+    patch: Partial<Omit<PointLight3D, "position">> & {
+      position?: Partial<PointLight3D["position"]>;
+    },
+  ): void {
+    setState((prev) => ({
+      ...prev,
+      lighting: {
+        ...prev.lighting,
+        point: {
+          ...prev.lighting.point,
+          ...patch,
+          position: {
+            x: patch.position?.x ?? prev.lighting.point.position.x,
+            y: patch.position?.y ?? prev.lighting.point.position.y,
+            z: patch.position?.z ?? prev.lighting.point.position.z,
+          },
+          intensity: clampNumber(patch.intensity ?? prev.lighting.point.intensity, 0, 8),
+          range: clampNumber(patch.range ?? prev.lighting.point.range, 1, 60),
+        },
+      },
+    }));
+  },
+
+  recordObjectKeyframe(
+    objectId: string,
+    easing: EasingKind = "ease_in_out",
+    timeMs?: number,
+  ): void {
+    setState((prev) => {
+      const targetTime = clampNumber(
+        timeMs ?? prev.currentTimeMs,
+        0,
+        Math.max(100, prev.timelineDurationMs),
+      );
+      return {
+        ...prev,
+        objects: prev.objects.map((obj) => {
+          if (obj.id !== objectId) return obj;
+          return {
+            ...obj,
+            keyframes: upsertObjectKeyframe(obj.keyframes, {
+              timeMs: targetTime,
+              transform: cloneTransform3D(obj.transform),
+              easing,
+            }),
+          };
+        }),
+        statusMessage: `オブジェクトキーフレームを ${(targetTime / 1000).toFixed(2)}s へ打刻しました`,
+      };
+    });
+  },
+
+  removeObjectKeyframeAt(objectId: string, timeMs: number): void {
+    setState((prev) => ({
+      ...prev,
+      objects: prev.objects.map((obj) =>
+        obj.id === objectId
+          ? { ...obj, keyframes: removeObjectKeyframe(obj.keyframes, timeMs) }
+          : obj,
+      ),
+    }));
+  },
+
+  recordCameraKeyframe(easing: EasingKind = "ease_in_out", timeMs?: number): void {
+    setState((prev) => {
+      const targetTime = clampNumber(
+        timeMs ?? prev.currentTimeMs,
+        0,
+        Math.max(100, prev.timelineDurationMs),
+      );
+      return {
+        ...prev,
+        cameraKeyframes: upsertCameraKeyframe(prev.cameraKeyframes, {
+          timeMs: targetTime,
+          target: cloneVec3(prev.camera.target),
+          distance: prev.camera.distance,
+          yawDeg: prev.camera.yawDeg,
+          pitchDeg: prev.camera.pitchDeg,
+          fovDeg: prev.camera.fovDeg,
+          easing,
+        }),
+        statusMessage: `カメラキーフレームを ${(targetTime / 1000).toFixed(2)}s へ打刻しました`,
+      };
+    });
+  },
+
+  removeCameraKeyframeAt(timeMs: number): void {
+    setState((prev) => ({
+      ...prev,
+      cameraKeyframes: removeCameraKeyframe(prev.cameraKeyframes, timeMs),
+    }));
+  },
+
+  setCurrentTimeMs(timeMs: number): void {
+    setState((prev) => ({
+      ...prev,
+      currentTimeMs: clampNumber(Math.round(timeMs), 0, Math.max(100, prev.timelineDurationMs)),
+    }));
+  },
+
+  setTimelineDurationMs(durationMs: number): void {
+    setState((prev) => {
+      const nextDuration = clampNumber(Math.round(durationMs), 500, 120000);
+      return {
+        ...prev,
+        timelineDurationMs: nextDuration,
+        currentTimeMs: Math.min(prev.currentTimeMs, nextDuration),
+      };
+    });
+  },
+
+  setPlaying(isPlaying: boolean): void {
+    setState((prev) => ({ ...prev, isPlaying }));
+  },
+
+  togglePlaying(): void {
+    setState((prev) => ({ ...prev, isPlaying: !prev.isPlaying }));
+  },
+
+  setLoopPlayback(loopPlayback: boolean): void {
+    setState((prev) => ({ ...prev, loopPlayback }));
+  },
+
+  setViewportFlags(patch: {
+    showGrid?: boolean;
+    showGizmo?: boolean;
+    showWireframe?: boolean;
+  }): void {
+    setState((prev) => ({
+      ...prev,
+      showGrid: patch.showGrid ?? prev.showGrid,
+      showGizmo: patch.showGizmo ?? prev.showGizmo,
+      showWireframe: patch.showWireframe ?? prev.showWireframe,
+    }));
+  },
+
+  setBackgroundMode(mode: Scene3DBackgroundMode, imageUrl?: string | null): void {
+    setState((prev) => ({
+      ...prev,
+      backgroundMode: mode,
+      backgroundImageUrl: imageUrl !== undefined ? imageUrl : prev.backgroundImageUrl,
+    }));
+  },
+};
