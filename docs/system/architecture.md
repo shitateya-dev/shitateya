@@ -1,0 +1,136 @@
+# Shitateya システムアーキテクチャ正本
+
+本書は Shitateya の全体構造・依存境界・IPC 契約・バイナリ転送・ヘッドレス分岐・動画パイプラインの唯一の設計正本である。構造を変更する PR は必ず本書を同一 PR で更新する。
+
+---
+
+## 1. 全体構成図
+
+```mermaid
+flowchart TD
+    User["利用者 (GUI)"] --> WebView["Frontend (React 19 + TS + Tailwind v4)"]
+    Agent["AI エージェント / 端末利用者"] --> Headless["1バイナリ起動分岐 (src-tauri/src/main.rs)"]
+    Headless -->|"GUI 通常起動"| TauriHost["Tauri v2 Host (src-tauri)"]
+    Headless -->|"--version / cli / mcp"| HeadlessEntry["Headless Runner (src-tauri/src/headless.rs)"]
+
+    WebView -->|"型安全 JSON IPC (bindings.ts)"| Contracts["IPC 契約正本 (src-tauri/src/contracts/)"]
+    WebView -->|"生バイナリ画像 (shitateya-media://)"| MediaProto["Custom Media Protocol"]
+
+    Contracts --> AppRoot["Composition Root (shitateya-core::app::ShitateyaApp)"]
+    MediaProto --> AppRoot
+    HeadlessEntry --> AppRoot
+
+    subgraph Core["crates/shitateya-core (VSA + DDD + 3層統一)"]
+        AppRoot --> FProject["features/project\n(domain / application / adapters)"]
+        AppRoot --> FRender["features/render\n(domain / application / adapters)"]
+        AppRoot --> FTimeline["features/timeline\n(domain / application / adapters)"]
+        AppRoot --> FAgent["features/agent_bridge\n(domain / application / adapters)"]
+    end
+
+    FProject -->|"JSON / PSD"| FS["ローカルファイルシステム"]
+    FRender -->|"PNG / JPEG / WebP"| FS
+    FTimeline -->|"フィルタグラフ / パイプ"| FFmpeg["FFmpeg プロセス"]
+    FAgent -->|"stdio JSON-RPC / 監視"| Agent
+```
+
+---
+
+## 2. VSA（縦割り）＋DDD＋クリーンアーキテクチャ 3 層統一
+
+`crates/shitateya-core` は技術種別（`models/`, `services/`, `utils/`）で横に割らず、業務機能の単位で縦に切る。
+
+### 2.1 機能スライス一覧
+
+| スライス | 責務 |
+| :--- | :--- |
+| `features/project` | 非破壊プロジェクト集約、キャンバス仕様、レイヤー構成（表示・順序・不透明度・ブレンド・マスク）、色調補正、クロップ、Undo/Redo 履歴、JSON 永続化・PSD 読込 Port |
+| `features/render` | リニア `f32` 非破壊合成・色調補正・クロップ評価、プレビュー用フレーム生成、静止画書き出し（PNG / JPEG / WebP） |
+| `features/timeline` | 複数ビデオ／オーディオ／歌詞トラック、クリップ変換（クロップ・ズーム・パン）、クリップ色調補正、トランジション、ダッキング規則、音声ミックスプリセット（`FullMix` / `MusicOnly` / `VoiceOnly`）、FFmpeg 動画書き出しパイプライン |
+| `features/agent_bridge` | AI エージェント向け MCP ツール定義・コマンド変換、ヘッドレス CLI 応答整形、プロジェクト変更のライブ同期イベント管理 |
+
+### 2.2 全機能共通の 3 層構造と依存方向
+
+```text
+crates/shitateya-core/src/
+  app/
+    mod.rs                 # Composition Root（全 feature の組み立てと変換を担う唯一の地点）
+  features/
+    <feature>/
+      mod.rs               # domain / application は pub、adapters は pub(crate)
+      domain/
+        mod.rs             # 純粋な業務の型・不変条件・状態遷移（外部依存ゼロ）
+      application/
+        mod.rs
+        ports.rs           # 抽象契約（Port トレイト）
+        flows/             # 人間が読む業務手順の入口（SLAP / Stepdown Rule）
+        _steps/            # 複数 Port を跨ぐ非公開下位手続き（必要時のみ・pub(crate)）
+      adapters/
+        mod.rs             # ファイル I/O・PSD・画像エンコード・FFmpeg・MCP 等の外部接続
+```
+
+依存ルール（`scripts/arch-check.py` で機械強制）：
+
+1. **`domain/` の純粋性**: `domain/` は `adapters/`・`application/`・`app/`・`tauri`・`tokio`・`image`・`psd`・`ffmpeg`・`std::fs`・`std::process`・`std::net` へ一切依存してはならない。
+2. **`application/` の境界**: `application/` は自 feature の `domain/` と標準ライブラリ（I/O 除く）のみに依存し、`adapters/` や外部 I/O 実装へ直接依存してはならない。
+3. **`flows/` と `_steps/` の関係**: `_steps/` を設ける場合は `application/` の内部に閉じた非公開モジュールとし、`_steps/` から `flows/` への逆依存および外部からの `_steps/` 直接参照を禁止する。
+4. **機能間のカプセル化**: `features/<A>` は別の `features/<B>` の内部を直接 import してはならない。複数機能に跨る調停・型変換は **`app/`（Composition Root）** が受け持つ。
+5. **ゴミ箱命名の禁止**: `helpers`・`utils`・`common`・`misc` といった役割の曖昧なファイル・ディレクトリ名は全ソースで禁止する。
+
+---
+
+## 3. IPC 契約正本とバイナリ画像転送
+
+### 3.1 IPC 契約の単一正本（`tauri-specta`）
+
+- Rust ↔ TypeScript 間のコマンド引数・戻り値・エラー型・イベントペイロードは **`src-tauri/src/contracts/`** を唯一の正本とする。
+- `just gen-types`（`cargo test -p shitateya --lib export_bindings`）により `src/generated/bindings.ts` を自動生成する。生成ファイルの手編集は禁止し、`just check-bindings` で差分がないことを CI で強制する。
+- TypeScript との安全な相互運用を保つため、IPC 契約型では次の表現規約を統一する：
+  - 日時・タイムスタンプは ISO-8601 `String`
+  - 整数・寸法・フレーム番号・時刻ミリ秒は `u32` / `i32`（または倍精度小数 `f64`）を使用し、JS `number` 精度を超える `u64` / `i64` / `usize` を契約へ露出させない
+  - エラーはタグ付き共用体 `AppError`（`#[serde(tag = "code", content = "message", rename_all = "snake_case")]`）で統一する
+
+### 3.2 ピクセル画像の生バイナリ分離
+
+- 合成プレビュー画像や動画フレームのピクセルデータは JSON IPC（Base64 文字列等）に載せない。
+- JSON IPC はメタデータと参照 URI（例：`shitateya-media://localhost/preview/<project_id>/<revision>`）のみを返し、実際の画像バイト列は Tauri のカスタムプロトコル（`shitateya-media`）または生バイナリ応答として WebView へ転送する。これによりメモリコピーと JSON パース負荷を抑え、高解像度キャンバスでも滑らかな操作感を維持する。
+
+---
+
+## 4. 1 バイナリのヘッドレス分岐
+
+`src-tauri/src/main.rs` は Tauri ランタイムおよび WebView を初期化する前にコマンドライン引数を判定する。
+
+| 起動引数 | 実行経路 | 目的 |
+| :--- | :--- | :--- |
+| 引数なし | `shitateya_lib::run()` | Tauri デスクトップ GUI の起動 |
+| `--version` / `-V` | `headless::run_version()` | パッケージバージョン出力（APT 導入スモークテスト含む） |
+| `cli <args...>` | `headless::run_cli()` | ヘッドレス CLI 実行（プロジェクト作成・検査・編集・書き出し） |
+| `mcp` | `headless::run_mcp()` | AI エージェント向け stdio JSON-RPC MCP サーバー起動 |
+| `--help` / `-h` | `headless::print_help()` | 利用可能な起動入口とコマンドヘルプ表示 |
+
+ヘッドレス経路では GUI 依存（ディスプレイサーバー・WebKitGTK）を一切初期化せず、`shitateya-core` の Composition Root（`ShitateyaApp`）を直接呼び出す。
+
+---
+
+## 5. FFmpeg 動画パイプライン
+
+タイムライン動画書き出しは `features/timeline/` の 3 層で次のように分離する。
+
+1. **`timeline/domain`**: 複数ビデオ／オーディオ／歌詞トラック、クリップ変換（クロップ・ズーム・パン）、色調補正、トランジション、ダッキング規則、音声ミックスプリセット（`FullMix` / `MusicOnly` / `VoiceOnly`）を純粋なデータ構造と検証ルールで表現し、実効ゲインやミュート状態・トラック出力計画を計算する。
+2. **`timeline/application`**: `VideoExporterPort` を通じて検証済みタイムラインと書き出し仕様（解像度・FPS・ミックスプリセット・出力パス）を受け渡し、ビジネス手順（検証 → 出力計画確定 → 書き出し要求）を `flows/` に記述する。
+3. **`timeline/adapters`**: FFmpeg アダプタが `timeline/domain` の出力計画を FFmpeg フィルタグラフ（映像合成・クロップ・スケール・トランジション・`sidechaincompress` / 音量エンベロープによるダッキング・歌詞焼き込み・`MusicOnly` 時の現場音トラック除外）へ変換して外部 `ffmpeg` プロセスを実行する。
+
+---
+
+## 6. 配布・CI/CD アーキテクチャ
+
+```mermaid
+flowchart LR
+    PR["Pull Request / main"] --> CI["ci.yml\n(just check + check-bindings)"]
+    Tag["v* タグ Push"] --> BuildDeb["Ubuntu 24.04 .deb Build\n(amd64 / arm64)"]
+    BuildDeb --> Normalize["normalize-deb.sh\n(Package: shitateya + t64 deps)"]
+    Normalize --> AptRepo["build-apt-repo.sh\n(pool / dists / optional GPG)"]
+    AptRepo --> Smoke["Docker スモークテスト\n(ubuntu:24.04 & ubuntu:26.04\ninstall.sh + ldd + shitateya --version)"]
+    Smoke --> GHRelease["GitHub Releases\n(.deb / apt-repo.tar.gz / install.sh)"]
+    Smoke --> GHPages["GitHub Pages APT Repo\n(https://shitateya-dev.github.io/shitateya)"]
+```
