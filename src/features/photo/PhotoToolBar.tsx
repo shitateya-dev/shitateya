@@ -1,5 +1,6 @@
 import {
   ArrowLeftRight,
+  Bandage,
   BoxSelect,
   CircleDashed,
   Contrast,
@@ -10,6 +11,7 @@ import {
   Pipette,
   Search,
   Shapes,
+  Stamp,
   Type,
 } from "lucide-react";
 import { useEffect } from "react";
@@ -37,7 +39,7 @@ export function PhotoToolBar({ studio }: PhotoToolBarProps) {
   const { activeTool, selectTool } = useEffectivePhotoTool(studio);
   const widthClass = studio.density === "compact" ? "w-[36px]" : "w-[44px]";
 
-  // Register extended single-key shortcuts (B, M, S, U, V, X, D, Esc) in Photo workspace
+  // Register extended single-key shortcuts (B, J, S, M, R, U, V, X, D, Esc) in Photo workspace
   // Note: [ / ], Cmd/Ctrl+D, Cmd/Ctrl+Shift+I are handled centrally in PhotoViewport to avoid duplicate triggers.
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -50,10 +52,22 @@ export function PhotoToolBar({ studio }: PhotoToolBarProps) {
       if (key === "b") {
         event.preventDefault();
         selectTool("brush");
+      } else if (key === "j") {
+        event.preventDefault();
+        selectTool("healing");
       } else if (key === "m") {
         event.preventDefault();
         selectTool("mask");
       } else if (key === "s") {
+        event.preventDefault();
+        if (event.shiftKey && getPhotoProState().extendedTool === "marquee") {
+          photoProActions.setMarqueeShape(
+            getPhotoProState().marqueeShape === "rect" ? "ellipse" : "rect",
+          );
+        } else {
+          selectTool("clone");
+        }
+      } else if (key === "r") {
         event.preventDefault();
         if (event.shiftKey && getPhotoProState().extendedTool === "marquee") {
           photoProActions.setMarqueeShape(
@@ -104,8 +118,8 @@ export function PhotoToolBar({ studio }: PhotoToolBarProps) {
     {
       id: "marquee",
       label: marqueeLabel,
-      shortcut: "S",
-      hint: "再クリック/Shift+Sで矩形・楕円切替・Cmd/Ctrl+D解除・Cmd/Ctrl+Shift+I反転",
+      shortcut: "R",
+      hint: "再クリック/Shift+Rで矩形・楕円切替・Cmd/Ctrl+D解除・Cmd/Ctrl+Shift+I反転",
       icon: MarqueeIcon,
       group: 0,
     },
@@ -116,6 +130,22 @@ export function PhotoToolBar({ studio }: PhotoToolBarProps) {
       hint: "Enterで確定・Escでキャンセル",
       icon: Crop,
       group: 0,
+    },
+    {
+      id: "healing",
+      label: "スポット修復ブラシ",
+      shortcut: "J",
+      hint: "ドラッグでゴミ・シミを周囲の質感へ自然になじませて非破壊消去 ([ / ] でサイズ変更)",
+      icon: Bandage,
+      group: 1,
+    },
+    {
+      id: "clone",
+      label: "コピースタンプ",
+      shortcut: "S",
+      hint: "Alt+クリックで参照元を指定し、ドラッグで質感をソフト転写 ([ / ] でサイズ変更)",
+      icon: Stamp,
+      group: 1,
     },
     {
       id: "brush",
