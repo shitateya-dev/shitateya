@@ -29,6 +29,7 @@ flowchart TD
 
     FProject -->|"JSON / PSD"| FS["ローカルファイルシステム"]
     FRender -->|"PNG / JPEG / WebP"| FS
+    FRender -->|"文字の輪郭 (TextRasterizerPort)"| Fonts["システム書体 (fonts-noto-cjk 等)"]
     FTimeline -->|"フィルタグラフ / パイプ"| FFmpeg["FFmpeg プロセス"]
     FAgent -->|"stdio JSON-RPC / 監視"| Agent
 ```
@@ -44,7 +45,7 @@ flowchart TD
 | スライス | 責務 |
 | :--- | :--- |
 | `features/project` | 非破壊プロジェクト集約、キャンバス仕様、レイヤー構成（表示・順序・不透明度・ブレンド・マスク）、色調補正、クロップ、Undo/Redo 履歴、JSON 永続化・PSD 読込 Port |
-| `features/render` | リニア `f32` 非破壊合成・色調補正・クロップ評価、プレビュー用フレーム生成、静止画書き出し（PNG / JPEG / WebP） |
+| `features/render` | リニア `f32` 非破壊合成・色調補正・クロップ評価、文字・図形レイヤーの描画（図形は変形後の座標で直接描き、文字は書体を `TextRasterizerPort` 経由で輪郭化）、プレビュー用フレーム生成、静止画書き出し（PNG / JPEG / WebP） |
 | `features/timeline` | 複数ビデオ／オーディオ／汎用字幕トラック、衝突防止クリップ編集、キーフレーム＆エフェクトスタック、クリップ変換（クロップ・ズーム・パン・回転）、クリップ色調補正、トランジション、ダッキング規則、音声ミックスプリセット（`FullMix` / `MusicOnly` / `VoiceOnly`）、実フレームプレビュー＆FFmpeg 動画書き出しパイプライン |
 | `features/agent_bridge` | AI エージェント向け MCP ツール定義・コマンド変換、ヘッドレス CLI 応答整形、プロジェクト変更のライブ同期イベント管理 |
 
