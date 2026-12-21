@@ -4,11 +4,12 @@ use crate::features::timeline::application::ports::{
 };
 use crate::features::timeline::domain::{
     export_cues_to_srt, import_cues_from_srt, AdjustmentClip, AudioMixPreset, AudioSplitEdit,
-    BeatDetectionOptions, ClipColorAdjustment, ClipFitMode, ClipPlacementMode, ClipTransform,
-    DetectedBeats, DuckingRule, EffectSpec, FrameRateMode, KeyframeSpec, RenderedTimelineFrame,
-    SpeedRampSpec, StyledTransitionSpec, SubtitleCue, TimelineClip, TimelineError, TimelineMarker,
-    TimelineMarkerKind, TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind,
-    TransitionSpec, VideoEncodingSettings, VideoExportOutcome, VideoExportSpec,
+    BeatDetectionOptions, ClipColorAdjustment, ClipFitMode, ClipPlacementMode, ClipPresetPatch,
+    ClipTransform, DetectedBeats, DuckingRule, EffectSpec, FrameRateMode, KeyframeSpec,
+    RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue, TimelineClip,
+    TimelineError, TimelineMarker, TimelineMarkerKind, TimelineRenderPlan, TimelineSequence,
+    TimelineTrack, TrackKind, TransitionSpec, VideoEncodingSettings, VideoExportOutcome,
+    VideoExportSpec,
 };
 
 #[derive(Debug, Clone)]
@@ -459,6 +460,19 @@ impl<'a> TimelineFlows<'a> {
                 return Err(TimelineError::KeyframeNotFound(keyframe_id.to_string()));
             }
             Ok(())
+        })
+    }
+
+    /// Applies a decomposed preset patch to one video clip in a single atomic revision.
+    pub fn apply_clip_preset_patch(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: &str,
+        patch: ClipPresetPatch,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.apply_clip_preset_patch(track_id, clip_id, patch)
         })
     }
 
