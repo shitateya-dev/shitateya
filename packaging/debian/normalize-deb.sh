@@ -63,6 +63,10 @@ if [[ -f "${SCRIPT_DIR}/shitateya.metainfo.xml" ]]; then
   install -d -m 0755 "${TMP_DIR}/pkg/usr/share/metainfo"
   install -m 0644 "${SCRIPT_DIR}/shitateya.metainfo.xml" "${TMP_DIR}/pkg/usr/share/metainfo/shitateya.metainfo.xml"
 fi
+if [[ -f "${SCRIPT_DIR}/shitateya-mime.xml" ]]; then
+  install -d -m 0755 "${TMP_DIR}/pkg/usr/share/mime/packages"
+  install -m 0644 "${SCRIPT_DIR}/shitateya-mime.xml" "${TMP_DIR}/pkg/usr/share/mime/packages/shitateya.xml"
+fi
 
 python3 - "${TMP_DIR}/pkg/DEBIAN/control" <<'PY'
 import re, sys

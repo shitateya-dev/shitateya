@@ -14,8 +14,8 @@ import type {
   ExportVideoResultDto,
   ImageExportFormatDto,
   LayerKindDto,
-  LyricsCueDto,
   ProjectSnapshotDto_Serialize,
+  SubtitleCueDto,
   TimelineSnapshotDto_Serialize,
   TrackKindDto,
   TransitionSpecDto,
@@ -293,13 +293,13 @@ export interface StudioStateController {
   setSelectedClipTransition: (transition: TransitionSpecDto | null) => Promise<void>;
   upsertDuckingRule: (rule: DuckingRuleDto) => Promise<void>;
   setAudioMixPreset: (preset: AudioMixPresetDto) => Promise<void>;
-  upsertLyricsCue: (cue: LyricsCueDto) => Promise<void>;
+  upsertSubtitleCue: (cue: SubtitleCueDto) => Promise<void>;
   exportTimelineVideo: (options: {
     outputName: string;
     presetId: ProjectAspectPresetId;
     fps: number;
     mixPreset: AudioMixPresetDto;
-    includeLyrics: boolean;
+    includeSubtitles: boolean;
   }) => Promise<ExportVideoResultDto | null>;
 }
 
@@ -985,7 +985,7 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
       const prefix =
         kind === "video"
           ? "V"
-          : kind === "lyrics"
+          : kind === "subtitle"
             ? "T"
             : kind === "audio_bgm"
               ? "A-BGM"
@@ -1115,19 +1115,19 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     [client, project, runAction],
   );
 
-  const upsertLyricsCue = useCallback(
-    async (cue: LyricsCueDto) => {
+  const upsertSubtitleCue = useCallback(
+    async (cue: SubtitleCueDto) => {
       if (!project || !timeline) return;
-      const lyricsTrack = timeline.tracks.find((t) => t.kind === "lyrics");
-      if (!lyricsTrack) return;
+      const subtitleTrack = timeline.tracks.find((t) => t.kind === "subtitle");
+      if (!subtitleTrack) return;
       const updated = await runAction(
         () =>
-          client.upsertLyricsCue({
+          client.upsertSubtitleCue({
             projectId: project.id,
-            trackId: lyricsTrack.id,
+            trackId: subtitleTrack.id,
             cue,
           }),
-        `歌詞キュー更新: ${cue.text.slice(0, 18)}`,
+        `字幕キュー更新: ${cue.text.slice(0, 18)}`,
       );
       if (updated) setTimeline(updated);
     },
@@ -1140,7 +1140,7 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
       presetId: ProjectAspectPresetId;
       fps: number;
       mixPreset: AudioMixPresetDto;
-      includeLyrics: boolean;
+      includeSubtitles: boolean;
     }): Promise<ExportVideoResultDto | null> => {
       if (!project) return null;
       const presetSpec =
@@ -1165,7 +1165,7 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
             height: presetSpec.height,
             fps: options.fps,
             mixPreset: options.mixPreset,
-            includeLyrics: options.includeLyrics,
+            includeSubtitles: options.includeSubtitles,
           }),
         `MP4 書き出し完了: ${outputPath} (${options.mixPreset})`,
       );
@@ -1267,7 +1267,7 @@ export function useStudioState(providedClient?: StudioClient): StudioStateContro
     setSelectedClipTransition,
     upsertDuckingRule,
     setAudioMixPreset,
-    upsertLyricsCue,
+    upsertSubtitleCue,
     exportTimelineVideo,
   };
 }

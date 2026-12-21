@@ -1,12 +1,16 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub const PROJECT_FILE_EXTENSION: &str = "sht";
+
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum ProjectError {
     #[error("Project not found: {0}")]
     NotFound(String),
     #[error("Layer not found: {0}")]
     LayerNotFound(String),
+    #[error("Media asset not found: {0}")]
+    MediaAssetNotFound(String),
     #[error("Invalid project specification: {0}")]
     InvalidSpec(String),
     #[error("Nothing to undo")]
@@ -17,6 +21,26 @@ pub enum ProjectError {
     Storage(String),
     #[error("PSD import failure: {0}")]
     PsdImport(String),
+    #[error("Media probe failure: {0}")]
+    MediaProbe(String),
+}
+
+/// Normalizes a save destination path so projects use the standard `.sht`
+/// extension unless an explicit `.sht` or backward-compatible `.json` extension
+/// is already present.
+pub fn normalize_project_save_path(raw_path: &str) -> Result<String, ProjectError> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err(ProjectError::InvalidSpec(
+            "Project save path must not be empty".to_string(),
+        ));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.ends_with(".sht") || lower.ends_with(".json") {
+        Ok(trimmed.to_string())
+    } else {
+        Ok(format!("{trimmed}.{PROJECT_FILE_EXTENSION}"))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +48,75 @@ pub enum ProjectError {
 pub enum WorkspaceMode {
     Photo,
     Timeline,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaAssetKind {
+    Image,
+    Video,
+    Audio,
+    Psd,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProbedMediaMetadata {
+    pub name: String,
+    pub path: String,
+    pub kind: MediaAssetKind,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub duration_ms: Option<u32>,
+    pub fps: Option<f64>,
+    #[serde(default)]
+    pub waveform_peaks: Vec<f64>,
+    pub file_size_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MediaAsset {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub kind: MediaAssetKind,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub duration_ms: Option<u32>,
+    pub fps: Option<f64>,
+    #[serde(default)]
+    pub waveform_peaks: Vec<f64>,
+    #[serde(default)]
+    pub file_size_bytes: u64,
+}
+
+impl MediaAsset {
+    pub fn validate(&self) -> Result<(), ProjectError> {
+        if self.id.trim().is_empty() {
+            return Err(ProjectError::InvalidSpec(
+                "Media asset id must not be empty".to_string(),
+            ));
+        }
+        if self.name.trim().is_empty() || self.path.trim().is_empty() {
+            return Err(ProjectError::InvalidSpec(
+                "Media asset name and path must not be empty".to_string(),
+            ));
+        }
+        if let Some(fps) = self.fps {
+            if !fps.is_finite() || fps <= 0.0 || fps > 480.0 {
+                return Err(ProjectError::InvalidSpec(
+                    "Media asset FPS must be finite and within (0, 480]".to_string(),
+                ));
+            }
+        }
+        for &peak in &self.waveform_peaks {
+            if !peak.is_finite() || !(0.0..=1.0).contains(&peak) {
+                return Err(ProjectError::InvalidSpec(
+                    "Media asset waveform peaks must remain within [0.0, 1.0]".to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +293,8 @@ pub struct ProjectDocument {
     pub crop: Option<CropRect>,
     pub master_adjustment: ColorAdjustment,
     pub layers: Vec<Layer>,
+    #[serde(default)]
+    pub media_pool: Vec<MediaAsset>,
     pub active_workspace: WorkspaceMode,
 }
 
@@ -226,6 +321,7 @@ impl ProjectDocument {
             crop: None,
             master_adjustment: ColorAdjustment::default(),
             layers: Vec::new(),
+            media_pool: Vec::new(),
             active_workspace: WorkspaceMode::Photo,
         })
     }
@@ -251,20 +347,30 @@ impl ProjectDocument {
         if let Some(ref crop) = self.crop {
             crop.validate_against(&self.canvas)?;
         }
-        let mut seen_ids = std::collections::HashSet::with_capacity(self.layers.len());
+        let mut seen_layer_ids = std::collections::HashSet::with_capacity(self.layers.len());
         for layer in &self.layers {
             if layer.id.trim().is_empty() {
                 return Err(ProjectError::InvalidSpec(
                     "Layer id must not be empty".to_string(),
                 ));
             }
-            if !seen_ids.insert(layer.id.as_str()) {
+            if !seen_layer_ids.insert(layer.id.as_str()) {
                 return Err(ProjectError::InvalidSpec(format!(
                     "Duplicate layer id in project document: {}",
                     layer.id
                 )));
             }
             layer.validate()?;
+        }
+        let mut seen_asset_ids = std::collections::HashSet::with_capacity(self.media_pool.len());
+        for asset in &self.media_pool {
+            if !seen_asset_ids.insert(asset.id.as_str()) {
+                return Err(ProjectError::InvalidSpec(format!(
+                    "Duplicate media asset id in project document: {}",
+                    asset.id
+                )));
+            }
+            asset.validate()?;
         }
         Ok(())
     }
@@ -303,6 +409,7 @@ pub struct ProjectHistory {
     current: ProjectDocument,
     undo_stack: Vec<ProjectDocument>,
     redo_stack: Vec<ProjectDocument>,
+    file_path: Option<String>,
 }
 
 impl ProjectHistory {
@@ -311,11 +418,29 @@ impl ProjectHistory {
             current: initial,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            file_path: None,
+        }
+    }
+
+    pub fn with_file_path(initial: ProjectDocument, file_path: Option<String>) -> Self {
+        Self {
+            current: initial,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            file_path,
         }
     }
 
     pub fn current(&self) -> &ProjectDocument {
         &self.current
+    }
+
+    pub fn file_path(&self) -> Option<&str> {
+        self.file_path.as_deref()
+    }
+
+    pub fn set_file_path(&mut self, path: Option<String>) {
+        self.file_path = path;
     }
 
     pub fn can_undo(&self) -> bool {

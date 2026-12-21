@@ -5,6 +5,7 @@ import { App } from "../App";
 import { createBrowserStudioClient } from "../app/studioClient";
 import {
   DEFAULT_CLIP_TRANSFORM,
+  DEFAULT_SUBTITLE_STYLE,
   PROJECT_ASPECT_PRESETS,
   ZERO_CLIP_ADJUSTMENT,
   ZERO_COLOR_ADJUSTMENT,
@@ -111,7 +112,7 @@ describe("Shitateya Photo × Timeline 融合 GUI 利用者シナリオ (Issue #2
     expect(exported.format).toBe("png");
   });
 
-  it("シナリオ 3: Timeline 切替・写真重ね・クリップ補正・トランジション・BGM ダッキング・音楽のみ別版書き出し・歌詞編集", async () => {
+  it("シナリオ 3: Timeline 切替・写真重ね・クリップ補正・トランジション・BGM ダッキング・音楽のみ別版書き出し・字幕編集", async () => {
     const client = createBrowserStudioClient();
     const vertical = PROJECT_ASPECT_PRESETS[1];
     const project = await client.createProject({
@@ -134,7 +135,7 @@ describe("Shitateya Photo × Timeline 融合 GUI 利用者シナリオ (Issue #2
     const initialTimeline = await client.getTimeline(project.id);
     const trackKinds = initialTimeline.tracks.map((t) => t.kind);
     expect(trackKinds).toContain("video");
-    expect(trackKinds).toContain("lyrics");
+    expect(trackKinds).toContain("subtitle");
     expect(trackKinds).toContain("audio_bgm");
     expect(trackKinds).toContain("audio_ambient");
     expect(trackKinds).toContain("audio_sfx");
@@ -182,19 +183,20 @@ describe("Shitateya Photo × Timeline 融合 GUI 利用者シナリオ (Issue #2
     );
     expect(fullMixGain).toBeLessThan(0.35);
 
-    // 歌詞キュー追加
-    const withCue = await client.upsertLyricsCue({
+    // 字幕キュー追加
+    const withCue = await client.upsertSubtitleCue({
       projectId: project.id,
-      trackId: "t1",
+      trackId: "sub_1",
       cue: {
         id: "cue_finale",
         startMs: 19000,
         endMs: 23000,
         text: "また次の季節も一緒に歩こう",
+        style: { ...DEFAULT_SUBTITLE_STYLE },
       },
     });
-    const t1 = withCue.tracks.find((t) => t.id === "t1");
-    expect(t1?.lyricsCues.some((c) => c.id === "cue_finale")).toBe(true);
+    const sub1 = withCue.tracks.find((t) => t.id === "sub_1");
+    expect(sub1?.subtitleCues.some((c) => c.id === "cue_finale")).toBe(true);
 
     // FullMix 書き出し
     const fullExport = await client.exportVideo({
@@ -204,7 +206,7 @@ describe("Shitateya Photo × Timeline 融合 GUI 利用者シナリオ (Issue #2
       height: 1920,
       fps: 30,
       mixPreset: "full_mix",
-      includeLyrics: true,
+      includeSubtitles: true,
     });
     expect(fullExport.audibleTrackIds).toEqual(expect.arrayContaining(["a1", "a2", "a3"]));
 
@@ -235,7 +237,7 @@ describe("Shitateya Photo × Timeline 融合 GUI 利用者シナリオ (Issue #2
       height: 1920,
       fps: 30,
       mixPreset: "music_only",
-      includeLyrics: true,
+      includeSubtitles: true,
     });
     expect(musicExport.audibleTrackIds).toEqual(["a1"]);
     expect(musicExport.ffmpegFilterSummary).toContain("music_only");

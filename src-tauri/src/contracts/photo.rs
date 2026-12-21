@@ -8,6 +8,31 @@ pub enum WorkspaceModeDto {
     Timeline,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaAssetKindDto {
+    Image,
+    Video,
+    Audio,
+    Psd,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaAssetDto {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub kind: MediaAssetKindDto,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub duration_ms: Option<u32>,
+    pub fps: Option<f64>,
+    pub waveform_peaks: Vec<f64>,
+    pub file_size_bytes: f64,
+    pub thumbnail_uri: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CanvasSpecDto {
@@ -83,10 +108,12 @@ pub struct ProjectSnapshotDto {
     pub revision: u32,
     pub created_at: String,
     pub updated_at: String,
+    pub file_path: Option<String>,
     pub canvas: CanvasSpecDto,
     pub crop: Option<CropRectDto>,
     pub master_adjustment: ColorAdjustmentDto,
     pub layers: Vec<LayerDto>,
+    pub media_pool: Vec<MediaAssetDto>,
     pub active_workspace: WorkspaceModeDto,
     pub can_undo: bool,
     pub can_redo: bool,
@@ -118,6 +145,27 @@ pub struct SaveProjectInput {
 pub struct SetWorkspaceInput {
     pub project_id: String,
     pub workspace: WorkspaceModeDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AddMediaAssetsInput {
+    pub project_id: String,
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AddMediaAssetsResultDto {
+    pub project: ProjectSnapshotDto,
+    pub added_assets: Vec<MediaAssetDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveMediaAssetInput {
+    pub project_id: String,
+    pub asset_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

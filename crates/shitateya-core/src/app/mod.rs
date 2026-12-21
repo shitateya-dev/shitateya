@@ -4,6 +4,7 @@
 //! translate bounded-context types across `project`, `render`, `timeline`,
 //! and `agent_bridge`.
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::features::agent_bridge::adapters::InMemorySyncEventBus;
@@ -12,13 +13,14 @@ use crate::features::agent_bridge::domain::{
     AgentBridgeError, AgentBridgeStatus, AgentSyncEvent, McpToolDescriptor,
 };
 use crate::features::project::adapters::{
-    InMemoryProjectRepository, SequentialIdGenerator, SystemClock, WalkingSkeletonPsdImporter,
+    HostMediaProbeAdapter, InMemoryProjectRepository, SequentialIdGenerator, SystemClock,
+    WalkingSkeletonPsdImporter,
 };
 use crate::features::project::application::flows::{LayerPatch, ProjectFlows, ProjectSnapshot};
-use crate::features::project::application::ports::ClockPort;
+use crate::features::project::application::ports::{ClockPort, IdGeneratorPort};
 use crate::features::project::domain::{
-    BlendMode, CanvasSpec, ColorAdjustment, CropRect, LayerKind, ProjectDocument, ProjectError,
-    WorkspaceMode,
+    BlendMode, CanvasSpec, ColorAdjustment, CropRect, LayerKind, MediaAsset, MediaAssetKind,
+    ProjectDocument, ProjectError, WorkspaceMode,
 };
 use crate::features::render::adapters::WalkingSkeletonRenderer;
 use crate::features::render::application::flows::RenderFlows;
@@ -27,14 +29,65 @@ use crate::features::render::domain::{
     RenderLayerSpec, RenderRequest, RenderedPreview,
 };
 use crate::features::timeline::adapters::{
-    InMemoryTimelineRepository, WalkingSkeletonVideoExporter,
+    InMemoryTimelineRepository, RealTimelineFrameRenderer, WalkingSkeletonVideoExporter,
 };
-use crate::features::timeline::application::flows::TimelineFlows;
+use crate::features::timeline::application::flows::{
+    BatchClipDraft, TimelineFlows, TrackStatePatch,
+};
 use crate::features::timeline::domain::{
-    AudioMixPreset, ClipColorAdjustment, ClipTransform, DuckingRule, LyricsCue, TimelineClip,
-    TimelineError, TimelineSequence, TrackKind, TransitionSpec, VideoExportOutcome,
-    VideoExportSpec,
+    AudioMixPreset, ClipColorAdjustment, ClipPlacementMode, ClipTransform, DuckingRule, EffectSpec,
+    KeyframeSpec, RenderedTimelineFrame, SubtitleCue, TimelineClip, TimelineError,
+    TimelineSequence, TrackKind, TransitionSpec, VideoExportOutcome, VideoExportSpec,
 };
+
+const SHT_FORMAT_MAGIC: &str = "shitateya-project";
+const SHT_FORMAT_VERSION: u32 = 2;
+const DEFAULT_STILL_CLIP_DURATION_MS: u32 = 3_000;
+
+fn default_sht_format() -> String {
+    SHT_FORMAT_MAGIC.to_string()
+}
+
+fn default_sht_version() -> u32 {
+    SHT_FORMAT_VERSION
+}
+
+/// Complete `.sht` (and backward-compatible `.json`) persisted bundle containing
+/// Photo (`ProjectDocument` + `media_pool`) and Timeline (`TimelineSequence`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ShtProjectBundle {
+    #[serde(default = "default_sht_format")]
+    format: String,
+    #[serde(default = "default_sht_version")]
+    format_version: u32,
+    #[serde(flatten)]
+    document: ProjectDocument,
+    #[serde(default)]
+    timeline: Option<TimelineSequence>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AppendMediaClipRequest {
+    pub asset_id: Option<String>,
+    pub source_path: Option<String>,
+    pub name: Option<String>,
+    pub duration_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AppendMediaClipsOptions {
+    pub track_id: Option<String>,
+    pub placement_mode: ClipPlacementMode,
+    pub start_ms: Option<u32>,
+    pub default_image_duration_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ClipTrimPatch {
+    pub start_ms: Option<u32>,
+    pub duration_ms: Option<u32>,
+    pub source_in_ms: Option<u32>,
+}
 
 #[derive(Debug, Error)]
 pub enum CoreError {
@@ -51,11 +104,13 @@ pub enum CoreError {
 pub struct ShitateyaApp {
     project_repo: InMemoryProjectRepository,
     psd_importer: WalkingSkeletonPsdImporter,
+    media_probe: HostMediaProbeAdapter,
     clock: SystemClock,
     id_gen: SequentialIdGenerator,
     renderer: WalkingSkeletonRenderer,
     timeline_repo: InMemoryTimelineRepository,
     video_exporter: WalkingSkeletonVideoExporter,
+    frame_renderer: RealTimelineFrameRenderer,
     sync_bus: InMemorySyncEventBus,
 }
 
@@ -70,11 +125,13 @@ impl ShitateyaApp {
         Self {
             project_repo: InMemoryProjectRepository::default(),
             psd_importer: WalkingSkeletonPsdImporter::default(),
+            media_probe: HostMediaProbeAdapter,
             clock: SystemClock,
             id_gen: SequentialIdGenerator::default(),
             renderer: WalkingSkeletonRenderer,
             timeline_repo: InMemoryTimelineRepository::default(),
             video_exporter: WalkingSkeletonVideoExporter,
+            frame_renderer: RealTimelineFrameRenderer,
             sync_bus: InMemorySyncEventBus::default(),
         }
     }
@@ -83,6 +140,7 @@ impl ShitateyaApp {
         ProjectFlows::new(
             &self.project_repo,
             &self.psd_importer,
+            &self.media_probe,
             &self.clock,
             &self.id_gen,
         )
@@ -93,7 +151,11 @@ impl ShitateyaApp {
     }
 
     pub fn timeline_flows(&self) -> TimelineFlows<'_> {
-        TimelineFlows::new(&self.timeline_repo, &self.video_exporter)
+        TimelineFlows::new(
+            &self.timeline_repo,
+            &self.video_exporter,
+            &self.frame_renderer,
+        )
     }
 
     pub fn agent_bridge_flows(&self) -> AgentBridgeFlows<'_> {
@@ -122,17 +184,28 @@ impl ShitateyaApp {
         Ok(snapshot)
     }
 
+    /// Opens a `.sht` (or legacy `.json`) project bundle, hydrating Photo
+    /// (`ProjectDocument`), `media_pool`, and `TimelineSequence` together.
     pub fn open_project_from_path(
         &self,
         path: &str,
         source: &str,
     ) -> Result<ProjectSnapshot, CoreError> {
-        let snapshot = self.project_flows().open_project_from_path(path)?;
-        if self
-            .timeline_flows()
-            .get_timeline(&snapshot.document.id)
-            .is_err()
-        {
+        let raw = self.project_flows().load_raw_bundle(path)?;
+        let bundle: ShtProjectBundle = serde_json::from_str(&raw).map_err(|err| {
+            CoreError::Project(ProjectError::Storage(format!(
+                "Deserialize '{path}' failed: {err}"
+            )))
+        })?;
+
+        let snapshot = self
+            .project_flows()
+            .restore_document(bundle.document, Some(path.trim().to_string()))?;
+
+        if let Some(mut timeline) = bundle.timeline {
+            timeline.project_id = snapshot.document.id.clone();
+            self.timeline_flows().restore_timeline(timeline)?;
+        } else {
             self.timeline_flows().initialize_timeline(
                 snapshot.document.id.clone(),
                 snapshot.document.canvas.width,
@@ -140,6 +213,7 @@ impl ShitateyaApp {
                 snapshot.document.canvas.fps,
             )?;
         }
+
         self.record_sync(
             &snapshot.document.id,
             snapshot.document.revision,
@@ -149,14 +223,28 @@ impl ShitateyaApp {
         Ok(snapshot)
     }
 
+    /// Saves Photo (`ProjectDocument` + `media_pool`) and `TimelineSequence`
+    /// atomically into a single `.sht` file (standardizing the `.sht` suffix).
     pub fn save_project_to_path(
         &self,
         project_id: &str,
         path: &str,
     ) -> Result<ProjectSnapshot, CoreError> {
+        let snapshot = self.project_flows().get_project(project_id)?;
+        let timeline = self.timeline_flows().get_timeline(project_id)?;
+
+        let bundle = ShtProjectBundle {
+            format: SHT_FORMAT_MAGIC.to_string(),
+            format_version: SHT_FORMAT_VERSION,
+            document: snapshot.document,
+            timeline: Some(timeline),
+        };
+        let serialized = serde_json::to_string_pretty(&bundle).map_err(|err| {
+            CoreError::Project(ProjectError::Storage(format!("Serialize failed: {err}")))
+        })?;
         Ok(self
             .project_flows()
-            .save_project_to_path(project_id, path)?)
+            .save_raw_bundle(project_id, &serialized, path)?)
     }
 
     pub fn get_project(&self, project_id: &str) -> Result<ProjectSnapshot, CoreError> {
@@ -177,6 +265,52 @@ impl ShitateyaApp {
             "Workspace switched",
         )?;
         Ok(snapshot)
+    }
+
+    pub fn add_media_assets(
+        &self,
+        project_id: &str,
+        paths: &[String],
+        source: &str,
+    ) -> Result<(ProjectSnapshot, Vec<MediaAsset>), CoreError> {
+        let (snapshot, added) = self.project_flows().add_media_assets(project_id, paths)?;
+        self.record_sync(
+            project_id,
+            snapshot.document.revision,
+            source,
+            &format!("{} media asset(s) added", added.len()),
+        )?;
+        Ok((snapshot, added))
+    }
+
+    pub fn remove_media_asset(
+        &self,
+        project_id: &str,
+        asset_id: &str,
+        source: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        let snapshot = self
+            .project_flows()
+            .remove_media_asset(project_id, asset_id)?;
+        self.record_sync(
+            project_id,
+            snapshot.document.revision,
+            source,
+            "Media asset removed",
+        )?;
+        Ok(snapshot)
+    }
+
+    pub fn render_media_thumbnail(
+        &self,
+        project_id: &str,
+        asset_id: &str,
+        max_width: u32,
+        max_height: u32,
+    ) -> Result<Vec<u8>, CoreError> {
+        Ok(self
+            .project_flows()
+            .render_media_thumbnail(project_id, asset_id, max_width, max_height)?)
     }
 
     pub fn add_layer(
@@ -346,15 +480,200 @@ impl ShitateyaApp {
         Ok(seq)
     }
 
+    pub fn set_track_state(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        patch: TrackStatePatch,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self
+            .timeline_flows()
+            .set_track_state(project_id, track_id, patch)?;
+        self.record_sync(project_id, seq.revision, source, "Track state updated")?;
+        Ok(seq)
+    }
+
     pub fn add_timeline_clip(
         &self,
         project_id: &str,
         track_id: &str,
         clip: TimelineClip,
+        placement_mode: ClipPlacementMode,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
-        let seq = self.timeline_flows().add_clip(project_id, track_id, clip)?;
+        let seq = self
+            .timeline_flows()
+            .add_clip(project_id, track_id, clip, placement_mode)?;
         self.record_sync(project_id, seq.revision, source, "Timeline clip added")?;
+        Ok(seq)
+    }
+
+    /// Resolves MediaPool assets or file paths and batch-places them on the
+    /// timeline using `placement_mode` (`Append` serially or `Overlay` on auto
+    /// non-overlapping upper tracks).
+    pub fn append_media_clips(
+        &self,
+        project_id: &str,
+        items: &[AppendMediaClipRequest],
+        options: AppendMediaClipsOptions,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let snapshot = self.project_flows().get_project(project_id)?;
+        let image_dur = options
+            .default_image_duration_ms
+            .unwrap_or(DEFAULT_STILL_CLIP_DURATION_MS);
+
+        let mut inferred_audio = false;
+        let mut drafts = Vec::with_capacity(items.len());
+        for item in items {
+            let asset = item.asset_id.as_deref().and_then(|aid| {
+                snapshot
+                    .document
+                    .media_pool
+                    .iter()
+                    .find(|asset| asset.id == aid)
+            });
+            let (source_path, name, probed_dur, is_audio) = if let Some(asset) = asset {
+                (
+                    asset.path.clone(),
+                    item.name.clone().unwrap_or_else(|| asset.name.clone()),
+                    asset.duration_ms,
+                    asset.kind == MediaAssetKind::Audio,
+                )
+            } else if let Some(ref path) = item.source_path {
+                let fallback_name = std::path::Path::new(path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("Clip")
+                    .to_string();
+                let ext = path
+                    .rsplit('.')
+                    .next()
+                    .map(str::to_ascii_lowercase)
+                    .unwrap_or_default();
+                let is_aud = matches!(
+                    ext.as_str(),
+                    "mp3" | "wav" | "flac" | "m4a" | "aac" | "ogg" | "opus"
+                );
+                (
+                    path.clone(),
+                    item.name.clone().unwrap_or(fallback_name),
+                    None,
+                    is_aud,
+                )
+            } else {
+                return Err(CoreError::Project(ProjectError::MediaAssetNotFound(
+                    item.asset_id.clone().unwrap_or_default(),
+                )));
+            };
+
+            if is_audio {
+                inferred_audio = true;
+            }
+            let duration_ms = item.duration_ms.or(probed_dur).unwrap_or(image_dur).max(1);
+            drafts.push(BatchClipDraft {
+                id: self.id_gen.next_id("clip"),
+                name,
+                source_path,
+                duration_ms,
+                source_in_ms: 0,
+            });
+        }
+
+        let target_track_id = options
+            .track_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or(if inferred_audio { "a_bgm" } else { "v1" });
+
+        let seq = self.timeline_flows().append_clips_batch(
+            project_id,
+            target_track_id,
+            drafts,
+            options.placement_mode,
+            options.start_ms,
+        )?;
+        self.record_sync(
+            project_id,
+            seq.revision,
+            source,
+            &format!("{} clip(s) appended to timeline", items.len()),
+        )?;
+        Ok(seq)
+    }
+
+    pub fn move_timeline_clip(
+        &self,
+        project_id: &str,
+        from_track_id: &str,
+        clip_id: &str,
+        to_track_id: &str,
+        target_start_ms: u32,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self.timeline_flows().move_clip(
+            project_id,
+            from_track_id,
+            clip_id,
+            to_track_id,
+            target_start_ms,
+        )?;
+        self.record_sync(project_id, seq.revision, source, "Timeline clip moved")?;
+        Ok(seq)
+    }
+
+    pub fn trim_timeline_clip(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: &str,
+        patch: ClipTrimPatch,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self.timeline_flows().trim_clip(
+            project_id,
+            track_id,
+            clip_id,
+            patch.start_ms,
+            patch.duration_ms,
+            patch.source_in_ms,
+        )?;
+        self.record_sync(project_id, seq.revision, source, "Timeline clip trimmed")?;
+        Ok(seq)
+    }
+
+    pub fn split_timeline_clip(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: &str,
+        split_at_ms: u32,
+        right_clip_id: Option<String>,
+        source: &str,
+    ) -> Result<(TimelineSequence, String), CoreError> {
+        let (seq, new_id) = self.timeline_flows().split_clip(
+            project_id,
+            track_id,
+            clip_id,
+            split_at_ms,
+            right_clip_id,
+        )?;
+        self.record_sync(project_id, seq.revision, source, "Timeline clip split")?;
+        Ok((seq, new_id))
+    }
+
+    pub fn remove_timeline_clip(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: &str,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self
+            .timeline_flows()
+            .remove_clip(project_id, track_id, clip_id)?;
+        self.record_sync(project_id, seq.revision, source, "Timeline clip removed")?;
         Ok(seq)
     }
 
@@ -403,6 +722,69 @@ impl ShitateyaApp {
         Ok(seq)
     }
 
+    pub fn upsert_clip_keyframe(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: &str,
+        keyframe: KeyframeSpec,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self
+            .timeline_flows()
+            .upsert_clip_keyframe(project_id, track_id, clip_id, keyframe)?;
+        self.record_sync(project_id, seq.revision, source, "Clip keyframe updated")?;
+        Ok(seq)
+    }
+
+    pub fn remove_clip_keyframe(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: &str,
+        keyframe_id: &str,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self.timeline_flows().remove_clip_keyframe(
+            project_id,
+            track_id,
+            clip_id,
+            keyframe_id,
+        )?;
+        self.record_sync(project_id, seq.revision, source, "Clip keyframe removed")?;
+        Ok(seq)
+    }
+
+    pub fn add_clip_effect(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: &str,
+        effect: EffectSpec,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self
+            .timeline_flows()
+            .add_clip_effect(project_id, track_id, clip_id, effect)?;
+        self.record_sync(project_id, seq.revision, source, "Clip effect added")?;
+        Ok(seq)
+    }
+
+    pub fn remove_clip_effect(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: &str,
+        effect_id: &str,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self
+            .timeline_flows()
+            .remove_clip_effect(project_id, track_id, clip_id, effect_id)?;
+        self.record_sync(project_id, seq.revision, source, "Clip effect removed")?;
+        Ok(seq)
+    }
+
     pub fn upsert_ducking_rule(
         &self,
         project_id: &str,
@@ -429,18 +811,76 @@ impl ShitateyaApp {
         Ok(seq)
     }
 
-    pub fn upsert_lyrics_cue(
+    pub fn upsert_subtitle_cue(
         &self,
         project_id: &str,
         track_id: &str,
-        cue: LyricsCue,
+        cue: SubtitleCue,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
         let seq = self
             .timeline_flows()
-            .upsert_lyrics_cue(project_id, track_id, cue)?;
-        self.record_sync(project_id, seq.revision, source, "Lyrics cue updated")?;
+            .upsert_subtitle_cue(project_id, track_id, cue)?;
+        self.record_sync(project_id, seq.revision, source, "Subtitle cue updated")?;
         Ok(seq)
+    }
+
+    pub fn remove_subtitle_cue(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        cue_id: &str,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self
+            .timeline_flows()
+            .remove_subtitle_cue(project_id, track_id, cue_id)?;
+        self.record_sync(project_id, seq.revision, source, "Subtitle cue removed")?;
+        Ok(seq)
+    }
+
+    pub fn import_subtitles_srt(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        raw_srt: &str,
+        replace_existing: bool,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let seq = self.timeline_flows().import_subtitles_srt(
+            project_id,
+            track_id,
+            raw_srt,
+            replace_existing,
+        )?;
+        self.record_sync(project_id, seq.revision, source, "Subtitles SRT imported")?;
+        Ok(seq)
+    }
+
+    pub fn export_subtitles_srt(
+        &self,
+        project_id: &str,
+        track_id: Option<&str>,
+    ) -> Result<String, CoreError> {
+        Ok(self
+            .timeline_flows()
+            .export_subtitles_srt(project_id, track_id)?)
+    }
+
+    pub fn render_timeline_frame(
+        &self,
+        project_id: &str,
+        time_ms: u32,
+        max_width: Option<u32>,
+    ) -> Result<RenderedTimelineFrame, CoreError> {
+        let bg_hex = self
+            .project_flows()
+            .get_project(project_id)
+            .map(|snap| snap.document.canvas.background_hex)
+            .unwrap_or_else(|_| "#141518".to_string());
+        Ok(self
+            .timeline_flows()
+            .render_timeline_frame(project_id, time_ms, max_width, bg_hex)?)
     }
 
     pub fn export_video(

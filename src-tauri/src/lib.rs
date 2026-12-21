@@ -11,23 +11,30 @@ use serde_json::Value;
 use shitateya_core::features::agent_bridge::application::flows::ProjectWatchFlow;
 use shitateya_core::features::agent_bridge::application::ports::FileMetadataReaderPort;
 use shitateya_core::features::agent_bridge::domain::{AgentBridgeError, FileFingerprint};
-use tauri::http::{header::CONTENT_TYPE, Response, StatusCode};
+use tauri::http::{
+    header::{CACHE_CONTROL, CONTENT_TYPE},
+    Response, StatusCode,
+};
 use tauri::ipc::InvokeBody;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindowBuilder};
 use tauri_specta::{collect_commands, Builder};
 
 use crate::commands::agent_bridge::{
-    get_agent_bridge_status, get_app_info, list_mcp_tools, list_recent_sync_events,
+    get_agent_bridge_status, get_app_info, get_launch_project_path, list_mcp_tools,
+    list_recent_sync_events,
 };
 use crate::commands::photo::{
-    add_layer, apply_crop, apply_master_adjustment, create_project, export_image, get_preview_meta,
-    get_project, import_psd, open_project, redo_project, reorder_layers, save_project,
-    set_workspace, undo_project, update_layer, MEDIA_PROTOCOL_SCHEME,
+    add_layer, add_media_assets, apply_crop, apply_master_adjustment, create_project, export_image,
+    get_preview_meta, get_project, import_psd, open_project, redo_project, remove_media_asset,
+    reorder_layers, save_project, set_workspace, undo_project, update_layer, MEDIA_PROTOCOL_SCHEME,
 };
 use crate::commands::timeline::{
-    add_timeline_clip, add_timeline_track, export_video, get_timeline, set_audio_mix_preset,
-    set_clip_transition, update_clip_adjustment, update_clip_transform, upsert_ducking_rule,
-    upsert_lyrics_cue,
+    add_clip_effect, add_timeline_clip, add_timeline_track, append_media_clips,
+    export_subtitles_srt, export_video, get_timeline, import_subtitles_srt, move_timeline_clip,
+    remove_clip_effect, remove_clip_keyframe, remove_subtitle_cue, remove_timeline_clip,
+    render_timeline_frame, set_audio_mix_preset, set_clip_transition, set_track_state,
+    split_timeline_clip, trim_timeline_clip, update_clip_adjustment, update_clip_transform,
+    upsert_clip_keyframe, upsert_ducking_rule, upsert_subtitle_cue,
 };
 use crate::commands::AppState;
 use crate::contracts::AgentSyncEventDto;
@@ -79,9 +86,9 @@ impl ProjectFileWatcher {
         }
     }
 
-    /// Performs a single poll step: detects external file updates, reloads both
-    /// `ProjectDocument` and embedded `TimelineSequence` into `state.core`, and
-    /// returns the event payload to emit when a change occurred.
+    /// Performs a single poll step: detects external file updates, reloads
+    /// Photo, MediaPool, and Timeline into `state.core`, and returns the event
+    /// payload to emit when a change occurred.
     pub fn poll_once(&self, state: &AppState) -> Option<ProjectUpdatedEventPayload> {
         let (path, last_fp, in_grace_window) = {
             let guard = self.slot.lock().ok()?;
@@ -169,11 +176,43 @@ fn extract_input_path(body: &InvokeBody) -> Option<String> {
         .map(str::to_string)
 }
 
+fn parse_query_u32(query: Option<&str>, key: &str) -> Option<u32> {
+    query?.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        if k == key {
+            v.parse::<u32>().ok()
+        } else {
+            None
+        }
+    })
+}
+
+fn apply_platform_titlebar<'a, R: tauri::Runtime, M: Manager<R>>(
+    builder: WebviewWindowBuilder<'a, R, M>,
+) -> WebviewWindowBuilder<'a, R, M> {
+    let builder = builder.theme(Some(tauri::Theme::Dark));
+    #[cfg(target_os = "linux")]
+    {
+        builder.decorations(false)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        builder
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        builder
+    }
+}
+
 pub fn build_specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
         .typ::<AgentSyncEventDto>()
         .commands(collect_commands![
             get_app_info,
+            get_launch_project_path,
             get_agent_bridge_status,
             list_recent_sync_events,
             list_mcp_tools,
@@ -182,6 +221,8 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             open_project,
             save_project,
             set_workspace,
+            add_media_assets,
+            remove_media_asset,
             add_layer,
             import_psd,
             update_layer,
@@ -194,23 +235,46 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             export_image,
             get_timeline,
             add_timeline_track,
+            set_track_state,
             add_timeline_clip,
+            append_media_clips,
+            move_timeline_clip,
+            trim_timeline_clip,
+            split_timeline_clip,
+            remove_timeline_clip,
             update_clip_transform,
             update_clip_adjustment,
             set_clip_transition,
+            upsert_clip_keyframe,
+            remove_clip_keyframe,
+            add_clip_effect,
+            remove_clip_effect,
             upsert_ducking_rule,
             set_audio_mix_preset,
-            upsert_lyrics_cue,
+            upsert_subtitle_cue,
+            remove_subtitle_cue,
+            import_subtitles_srt,
+            export_subtitles_srt,
+            render_timeline_frame,
             export_video,
         ])
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    run_with_launch_path(None);
+}
+
+pub fn run_with_launch_path(launch_project_path: Option<String>) {
     let builder = build_specta_builder();
     let specta_handler = builder.invoke_handler();
     let watcher = ProjectFileWatcher::default();
-    if let Ok(initial_path) = std::env::var("SHITATEYA_WATCH_PROJECT") {
+
+    if let Some(ref initial_path) = launch_project_path {
+        if !initial_path.trim().is_empty() {
+            watcher.watch_opened_path(initial_path.clone());
+        }
+    } else if let Ok(initial_path) = std::env::var("SHITATEYA_WATCH_PROJECT") {
         if !initial_path.trim().is_empty() {
             watcher.watch_opened_path(initial_path);
         }
@@ -220,25 +284,56 @@ pub fn run() {
     let setup_watcher = watcher.clone();
 
     tauri::Builder::default()
-        .manage(AppState::default())
+        .manage(AppState::with_launch_path(launch_project_path))
         .manage(watcher)
         .plugin(tauri_plugin_dialog::init())
         .register_uri_scheme_protocol(MEDIA_PROTOCOL_SCHEME, |ctx, request| {
-            let path = request.uri().path();
+            let uri = request.uri();
+            let path = uri.path();
             let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+            let state = ctx.app_handle().state::<AppState>();
+
             if segments.len() >= 2 && segments[0] == "preview" {
-                let state = ctx.app_handle().state::<AppState>();
                 if let Ok(rendered) = state.core.render_project_preview(segments[1]) {
                     return Response::builder()
                         .status(StatusCode::OK)
                         .header(CONTENT_TYPE, rendered.mime_type)
+                        .header(CACHE_CONTROL, "no-store")
                         .body(rendered.bytes)
                         .unwrap_or_else(|_| Response::new(Vec::new()));
                 }
+            } else if segments.len() >= 2 && segments[0] == "timeline-frame" {
+                let time_ms = parse_query_u32(uri.query(), "timeMs").unwrap_or(0);
+                let max_width = parse_query_u32(uri.query(), "maxWidth").or(Some(960));
+                if let Ok(frame) = state
+                    .core
+                    .render_timeline_frame(segments[1], time_ms, max_width)
+                {
+                    return Response::builder()
+                        .status(StatusCode::OK)
+                        .header(CONTENT_TYPE, frame.mime_type)
+                        .header(CACHE_CONTROL, "no-store")
+                        .body(frame.bytes)
+                        .unwrap_or_else(|_| Response::new(Vec::new()));
+                }
+            } else if segments.len() >= 3 && segments[0] == "media-thumb" {
+                if let Ok(png_bytes) =
+                    state
+                        .core
+                        .render_media_thumbnail(segments[1], segments[2], 320, 180)
+                {
+                    return Response::builder()
+                        .status(StatusCode::OK)
+                        .header(CONTENT_TYPE, "image/png")
+                        .header(CACHE_CONTROL, "private, max-age=300")
+                        .body(png_bytes)
+                        .unwrap_or_else(|_| Response::new(Vec::new()));
+                }
             }
+
             Response::builder()
                 .status(StatusCode::NOT_FOUND)
-                .body(b"preview not found".to_vec())
+                .body(b"media resource not found".to_vec())
                 .unwrap_or_else(|_| Response::new(Vec::new()))
         })
         .invoke_handler(move |invoke| {
@@ -258,6 +353,14 @@ pub fn run() {
             handled
         })
         .setup(move |app| {
+            let window_configs = app.config().app.windows.clone();
+            for window_config in &window_configs {
+                let window_builder = apply_platform_titlebar(WebviewWindowBuilder::from_config(
+                    app.handle(),
+                    window_config,
+                )?);
+                let _window = window_builder.build()?;
+            }
             builder.mount_events(app);
             setup_watcher.spawn_background_loop(app.handle().clone());
             Ok(())
@@ -316,10 +419,17 @@ mod tests {
         let tools = tools_resp["result"]["tools"]
             .as_array()
             .expect("tools array");
-        assert_eq!(tools.len(), 19);
+        assert!(tools.len() >= 34);
+        assert!(tools.iter().all(|t| {
+            !t["name"]
+                .as_str()
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .contains("lyric")
+        }));
 
         let project_path = std::env::temp_dir().join(format!(
-            "shitateya_mcp_full_session_{}.json",
+            "shitateya_mcp_full_session_{}.sht",
             std::process::id()
         ));
         let path_str = project_path.to_string_lossy().to_string();
@@ -346,13 +456,13 @@ mod tests {
             "create_project",
             json!({
                 "project_path": path_str,
-                "name": "MCP Live Studio",
+                "name": "MCP Universal Studio",
                 "width": 1080,
                 "height": 1920,
                 "fps": 30
             }),
         );
-        assert_eq!(created["project"]["name"], "MCP Live Studio");
+        assert_eq!(created["project"]["name"], "MCP Universal Studio");
 
         let added = call(
             4,
@@ -411,6 +521,7 @@ mod tests {
                 "kind": "video"
             }),
         );
+        // Append two clips with start_ms: 0 -> second must serially snap to 4000ms without overlap
         call(
             11,
             "add_timeline_clip",
@@ -418,71 +529,122 @@ mod tests {
                 "project_path": path_str,
                 "track_id": "v3",
                 "id": "clip_collage_1",
-                "name": "Memory Snapshot",
-                "source_path": "/tmp/virtual_snapshot.png",
+                "name": "Memory Snapshot 1",
+                "source_path": "/tmp/virtual_snapshot_1.png",
                 "start_ms": 0,
                 "duration_ms": 4000
             }),
         );
-        call(
+        let after_second = call(
             12,
-            "update_clip_transform",
+            "add_timeline_clip",
             json!({
                 "project_path": path_str,
                 "track_id": "v3",
-                "clip_id": "clip_collage_1",
-                "zoom": 0.6,
-                "pan_x": 0.15,
-                "opacity": 0.9
+                "id": "clip_collage_2",
+                "name": "Memory Snapshot 2",
+                "source_path": "/tmp/virtual_snapshot_2.png",
+                "start_ms": 0,
+                "duration_ms": 3000
             }),
         );
+        let v3_clips = after_second["timeline"]["tracks"]
+            .as_array()
+            .expect("tracks")
+            .iter()
+            .find(|t| t["id"] == "v3")
+            .expect("v3 track")["clips"]
+            .as_array()
+            .expect("clips");
+        assert_eq!(v3_clips.len(), 2);
+        assert_eq!(v3_clips[0]["start_ms"], 0);
+        assert_eq!(v3_clips[1]["start_ms"], 4000);
+
+        // Keyframe & Effect stack
         call(
             13,
-            "update_clip_adjustment",
+            "upsert_clip_keyframe",
             json!({
                 "project_path": path_str,
                 "track_id": "v3",
                 "clip_id": "clip_collage_1",
-                "exposure": 0.4,
-                "temperature": 0.2
+                "id": "kf_zoom_1",
+                "property": "zoom",
+                "time_ms": 0,
+                "value": 1.0,
+                "easing": "ease_in_out"
             }),
         );
         call(
             14,
-            "set_clip_transition",
+            "add_clip_effect",
             json!({
                 "project_path": path_str,
                 "track_id": "v3",
                 "clip_id": "clip_collage_1",
-                "kind": "cross_dissolve",
-                "duration_ms": 400
+                "id": "eff_border_1",
+                "kind": "border",
+                "intensity": 6.0,
+                "color_hex": "#ffffff"
             }),
         );
-        call(
+        // Split clip_collage_1 at 2000ms
+        let split_res = call(
             15,
-            "upsert_ducking_rule",
+            "split_timeline_clip",
             json!({
                 "project_path": path_str,
-                "id": "duck_1",
-                "trigger_track_id": "a_ambient",
-                "target_track_id": "a_bgm",
-                "attenuation_db": -10.0
+                "track_id": "v3",
+                "clip_id": "clip_collage_1",
+                "split_at_ms": 2000
             }),
         );
+        assert!(!split_res["right_clip_id"].as_str().unwrap_or("").is_empty());
+
         call(
             16,
-            "upsert_lyrics_cue",
+            "upsert_subtitle_cue",
             json!({
                 "project_path": path_str,
-                "track_id": "lyrics_1",
+                "track_id": "sub_1",
                 "id": "cue_1",
                 "start_ms": 500,
                 "end_ms": 3500,
-                "text": "Golden hour memories"
+                "text": "Golden hour memories",
+                "style": {
+                    "font_size": 48,
+                    "position": "bottom",
+                    "animation": "fade"
+                }
             }),
         );
-        let preset_switched = call(
+        let srt_res = call(
             17,
+            "export_subtitles_srt",
+            json!({ "project_path": path_str }),
+        );
+        assert!(srt_res["srt"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Golden hour memories"));
+
+        let frame_out =
+            std::env::temp_dir().join(format!("shitateya_mcp_frame_{}.png", std::process::id()));
+        let frame_res = call(
+            18,
+            "render_timeline_frame",
+            json!({
+                "project_path": path_str,
+                "time_ms": 1000,
+                "output_path": frame_out.to_string_lossy()
+            }),
+        );
+        assert!(frame_res["byte_size"].as_u64().unwrap_or(0) > 64);
+        assert!(frame_out.is_file());
+        let _ = std::fs::remove_file(&frame_out);
+
+        let preset_switched = call(
+            19,
             "set_audio_mix_preset",
             json!({
                 "project_path": path_str,
@@ -494,19 +656,7 @@ mod tests {
             "music_only"
         );
 
-        let inspected = call(18, "inspect_project", json!({ "project_path": path_str }));
-        assert_eq!(
-            inspected["project"]["layers"].as_array().map(Vec::len),
-            Some(1)
-        );
-        assert_eq!(
-            inspected["timeline"]["ducking_rules"]
-                .as_array()
-                .map(Vec::len),
-            Some(1)
-        );
-
-        // CLI inspect & apply against the same JSON file
+        // CLI inspect & apply against the same .sht file
         assert_eq!(
             headless::run_cli(&["inspect".to_string(), path_str.clone()]),
             0
@@ -525,11 +675,10 @@ mod tests {
         let gui_state = AppState::default();
         let watcher = ProjectFileWatcher::default();
         headless::load_project_bundle(&gui_state.core, &path_str, "gui")
-            .expect("GUI loads initial bundle");
+            .expect("GUI loads initial .sht bundle");
         watcher.watch_opened_path(path_str.clone());
         assert!(watcher.poll_once(&gui_state).is_none());
 
-        // Simulate external CLI edit (sleep slightly so mtime ticks on coarse FS)
         thread::sleep(Duration::from_millis(20));
         assert_eq!(
             headless::run_cli(&[

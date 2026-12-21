@@ -1,11 +1,23 @@
 pub mod render_plan;
+pub mod subtitles;
+
 pub use render_plan::{
     AudioClipPlan, AudioTrackPlan, DuckingWindow, FfmpegInputSpec, TimelineRenderPlan,
     VideoLayerPlan,
 };
+pub use subtitles::{
+    build_drawtext_filter, export_cues_to_srt, format_srt_timestamp, import_cues_from_srt,
+    SubtitleAnimation, SubtitleCue, SubtitlePosition, SubtitleStyle,
+};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+const DEFAULT_STILL_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"];
+
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum TimelineError {
@@ -15,12 +27,20 @@ pub enum TimelineError {
     TrackNotFound(String),
     #[error("Clip not found: {0}")]
     ClipNotFound(String),
+    #[error("Keyframe not found: {0}")]
+    KeyframeNotFound(String),
+    #[error("Effect not found: {0}")]
+    EffectNotFound(String),
+    #[error("Subtitle cue not found: {0}")]
+    SubtitleCueNotFound(String),
     #[error("Invalid timeline specification: {0}")]
     InvalidSpec(String),
     #[error("Timeline storage failure: {0}")]
     Storage(String),
     #[error("Video export failure: {0}")]
     Export(String),
+    #[error("Frame preview failure: {0}")]
+    Preview(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,7 +50,22 @@ pub enum TrackKind {
     AudioBgm,
     AudioAmbient,
     AudioSfx,
-    Lyrics,
+    Subtitle,
+}
+
+impl TrackKind {
+    pub fn is_audio(self) -> bool {
+        matches!(self, Self::AudioBgm | Self::AudioAmbient | Self::AudioSfx)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipPlacementMode {
+    #[default]
+    Append,
+    Overlay,
+    Exact,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +102,147 @@ impl TransitionSpec {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyframeProperty {
+    PanX,
+    PanY,
+    Zoom,
+    Rotation,
+    Opacity,
+    CropX,
+    CropY,
+    CropWidth,
+    CropHeight,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EasingKind {
+    #[default]
+    Linear,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+}
+
+impl EasingKind {
+    pub fn apply(self, u: f64) -> f64 {
+        let t = u.clamp(0.0, 1.0);
+        match self {
+            Self::Linear => t,
+            Self::EaseIn => t * t,
+            Self::EaseOut => 1.0 - (1.0 - t) * (1.0 - t),
+            Self::EaseInOut => t * t * (3.0 - 2.0 * t),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KeyframeSpec {
+    pub id: String,
+    pub property: KeyframeProperty,
+    pub time_ms: u32,
+    pub value: f64,
+    #[serde(default)]
+    pub easing: EasingKind,
+}
+
+impl KeyframeSpec {
+    pub fn validate(&self) -> Result<(), TimelineError> {
+        if self.id.trim().is_empty() {
+            return Err(TimelineError::InvalidSpec(
+                "Keyframe id must not be empty".to_string(),
+            ));
+        }
+        if !self.value.is_finite() {
+            return Err(TimelineError::InvalidSpec(
+                "Keyframe value must be finite".to_string(),
+            ));
+        }
+        let valid = match self.property {
+            KeyframeProperty::PanX | KeyframeProperty::PanY => (-4.0..=4.0).contains(&self.value),
+            KeyframeProperty::Zoom => (0.1..=10.0).contains(&self.value),
+            KeyframeProperty::Rotation => (-3600.0..=3600.0).contains(&self.value),
+            KeyframeProperty::Opacity => (0.0..=1.0).contains(&self.value),
+            KeyframeProperty::CropX | KeyframeProperty::CropY => (0.0..=1.0).contains(&self.value),
+            KeyframeProperty::CropWidth | KeyframeProperty::CropHeight => {
+                (0.01..=1.0).contains(&self.value)
+            }
+        };
+        if !valid {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Keyframe value {} is out of range for {:?}",
+                self.value, self.property
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectKind {
+    GaussianBlur,
+    Glow,
+    DropShadow,
+    Border,
+    Vignette,
+    Speed,
+    ChromaKey,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EffectSpec {
+    pub id: String,
+    pub kind: EffectKind,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub intensity: f64,
+    #[serde(default)]
+    pub color_hex: Option<String>,
+    #[serde(default)]
+    pub secondary: Option<f64>,
+}
+
+impl EffectSpec {
+    pub fn validate(&self) -> Result<(), TimelineError> {
+        if self.id.trim().is_empty() {
+            return Err(TimelineError::InvalidSpec(
+                "Effect id must not be empty".to_string(),
+            ));
+        }
+        if !self.intensity.is_finite() {
+            return Err(TimelineError::InvalidSpec(
+                "Effect intensity must be finite".to_string(),
+            ));
+        }
+        let valid = match self.kind {
+            EffectKind::GaussianBlur => (0.0..=50.0).contains(&self.intensity),
+            EffectKind::Glow => (0.0..=1.0).contains(&self.intensity),
+            EffectKind::DropShadow => (0.0..=1.0).contains(&self.intensity),
+            EffectKind::Border => (0.0..=128.0).contains(&self.intensity),
+            EffectKind::Vignette => (0.0..=1.0).contains(&self.intensity),
+            EffectKind::Speed => (0.1..=8.0).contains(&self.intensity),
+            EffectKind::ChromaKey => (0.01..=1.0).contains(&self.intensity),
+        };
+        if !valid {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Effect intensity {} is out of range for {:?}",
+                self.intensity, self.kind
+            )));
+        }
+        if let Some(sec) = self.secondary {
+            if !sec.is_finite() || !(-100.0..=100.0).contains(&sec) {
+                return Err(TimelineError::InvalidSpec(
+                    "Effect secondary parameter must be finite and within [-100, 100]".to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClipTransform {
     pub crop_x: f64,
@@ -76,6 +252,8 @@ pub struct ClipTransform {
     pub zoom: f64,
     pub pan_x: f64,
     pub pan_y: f64,
+    #[serde(default)]
+    pub rotation_deg: f64,
     pub opacity: f64,
 }
 
@@ -89,6 +267,7 @@ impl Default for ClipTransform {
             zoom: 1.0,
             pan_x: 0.0,
             pan_y: 0.0,
+            rotation_deg: 0.0,
             opacity: 1.0,
         }
     }
@@ -110,6 +289,11 @@ impl ClipTransform {
         if !self.zoom.is_finite() || !(0.1..=10.0).contains(&self.zoom) {
             return Err(TimelineError::InvalidSpec(
                 "Clip zoom must be between 0.1 and 10.0".to_string(),
+            ));
+        }
+        if !self.rotation_deg.is_finite() || !(-3600.0..=3600.0).contains(&self.rotation_deg) {
+            return Err(TimelineError::InvalidSpec(
+                "Clip rotation must be between -3600 and 3600 degrees".to_string(),
             ));
         }
         if !self.opacity.is_finite() || !(0.0..=1.0).contains(&self.opacity) {
@@ -179,6 +363,10 @@ pub struct TimelineClip {
     pub transform: ClipTransform,
     pub adjustment: ClipColorAdjustment,
     pub transition_in: Option<TransitionSpec>,
+    #[serde(default)]
+    pub keyframes: Vec<KeyframeSpec>,
+    #[serde(default)]
+    pub effects: Vec<EffectSpec>,
     pub volume_db: f64,
     pub muted: bool,
 }
@@ -188,7 +376,92 @@ impl TimelineClip {
         self.start_ms.saturating_add(self.duration_ms)
     }
 
+    pub fn effective_speed(&self) -> f64 {
+        self.effects
+            .iter()
+            .rev()
+            .find(|effect| effect.enabled && effect.kind == EffectKind::Speed)
+            .map_or(1.0, |effect| effect.intensity.clamp(0.1, 8.0))
+    }
+
+    pub fn evaluate_transform_at(&self, local_time_ms: u32) -> ClipTransform {
+        let mut out = self.transform.clone();
+        if let Some(v) = self.evaluate_property(KeyframeProperty::PanX, local_time_ms) {
+            out.pan_x = v;
+        }
+        if let Some(v) = self.evaluate_property(KeyframeProperty::PanY, local_time_ms) {
+            out.pan_y = v;
+        }
+        if let Some(v) = self.evaluate_property(KeyframeProperty::Zoom, local_time_ms) {
+            out.zoom = v.clamp(0.1, 10.0);
+        }
+        if let Some(v) = self.evaluate_property(KeyframeProperty::Rotation, local_time_ms) {
+            out.rotation_deg = v;
+        }
+        if let Some(v) = self.evaluate_property(KeyframeProperty::Opacity, local_time_ms) {
+            out.opacity = v.clamp(0.0, 1.0);
+        }
+        if let Some(v) = self.evaluate_property(KeyframeProperty::CropX, local_time_ms) {
+            out.crop_x = v.clamp(0.0, 0.99);
+        }
+        if let Some(v) = self.evaluate_property(KeyframeProperty::CropY, local_time_ms) {
+            out.crop_y = v.clamp(0.0, 0.99);
+        }
+        if let Some(v) = self.evaluate_property(KeyframeProperty::CropWidth, local_time_ms) {
+            out.crop_width = v.clamp(0.01, (1.0 - out.crop_x).max(0.01));
+        }
+        if let Some(v) = self.evaluate_property(KeyframeProperty::CropHeight, local_time_ms) {
+            out.crop_height = v.clamp(0.01, (1.0 - out.crop_y).max(0.01));
+        }
+        out
+    }
+
+    pub fn evaluate_property(&self, property: KeyframeProperty, local_time_ms: u32) -> Option<f64> {
+        let mut points: Vec<&KeyframeSpec> = self
+            .keyframes
+            .iter()
+            .filter(|kf| kf.property == property)
+            .collect();
+        if points.is_empty() {
+            return None;
+        }
+        points.sort_by_key(|kf| kf.time_ms);
+
+        if local_time_ms <= points[0].time_ms {
+            return Some(points[0].value);
+        }
+        let last = points[points.len() - 1];
+        if local_time_ms >= last.time_ms {
+            return Some(last.value);
+        }
+
+        for pair in points.windows(2) {
+            let k0 = pair[0];
+            let k1 = pair[1];
+            if local_time_ms >= k0.time_ms && local_time_ms <= k1.time_ms {
+                let span = k1.time_ms.saturating_sub(k0.time_ms);
+                if span == 0 {
+                    return Some(k1.value);
+                }
+                let raw_u = f64::from(local_time_ms - k0.time_ms) / f64::from(span);
+                let easing = if k0.easing != EasingKind::Linear {
+                    k0.easing
+                } else {
+                    k1.easing
+                };
+                let eased = easing.apply(raw_u);
+                return Some(k0.value + (k1.value - k0.value) * eased);
+            }
+        }
+        Some(last.value)
+    }
+
     pub fn validate(&self) -> Result<(), TimelineError> {
+        if self.id.trim().is_empty() {
+            return Err(TimelineError::InvalidSpec(
+                "Clip id must not be empty".to_string(),
+            ));
+        }
         if self.name.trim().is_empty() || self.source_path.trim().is_empty() {
             return Err(TimelineError::InvalidSpec(
                 "Clip name and source path must not be empty".to_string(),
@@ -204,29 +477,11 @@ impl TimelineClip {
         if let Some(ref tr) = self.transition_in {
             tr.validate()?;
         }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LyricsCue {
-    pub id: String,
-    pub start_ms: u32,
-    pub end_ms: u32,
-    pub text: String,
-}
-
-impl LyricsCue {
-    pub fn validate(&self) -> Result<(), TimelineError> {
-        if self.end_ms <= self.start_ms {
-            return Err(TimelineError::InvalidSpec(
-                "Lyrics cue end_ms must be greater than start_ms".to_string(),
-            ));
+        for kf in &self.keyframes {
+            kf.validate()?;
         }
-        if self.text.trim().is_empty() {
-            return Err(TimelineError::InvalidSpec(
-                "Lyrics cue text must not be empty".to_string(),
-            ));
+        for effect in &self.effects {
+            effect.validate()?;
         }
         Ok(())
     }
@@ -266,9 +521,69 @@ pub struct TimelineTrack {
     pub kind: TrackKind,
     pub muted: bool,
     pub solo: bool,
+    #[serde(default = "default_true")]
+    pub visible: bool,
     pub volume_db: f64,
     pub clips: Vec<TimelineClip>,
-    pub lyrics_cues: Vec<LyricsCue>,
+    #[serde(default)]
+    pub subtitle_cues: Vec<SubtitleCue>,
+}
+
+impl TimelineTrack {
+    pub fn tail_ms(&self) -> u32 {
+        self.clips
+            .iter()
+            .map(TimelineClip::end_ms)
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub fn has_overlap(
+        &self,
+        start_ms: u32,
+        duration_ms: u32,
+        ignore_clip_id: Option<&str>,
+    ) -> bool {
+        let end_ms = start_ms.saturating_add(duration_ms);
+        self.clips.iter().any(|existing| {
+            if ignore_clip_id.is_some_and(|ignore| existing.id == ignore) {
+                return false;
+            }
+            existing.start_ms < end_ms && start_ms < existing.end_ms()
+        })
+    }
+
+    /// Finds a guaranteed non-overlapping start timestamp on this track at or near `desired_start_ms`.
+    pub fn resolve_non_overlapping_start(
+        &self,
+        desired_start_ms: u32,
+        duration_ms: u32,
+        ignore_clip_id: Option<&str>,
+    ) -> u32 {
+        if !self.has_overlap(desired_start_ms, duration_ms, ignore_clip_id) {
+            return desired_start_ms;
+        }
+        let mut others: Vec<&TimelineClip> = self
+            .clips
+            .iter()
+            .filter(|c| ignore_clip_id.is_none_or(|ignore| c.id != ignore))
+            .collect();
+        others.sort_by_key(|c| c.start_ms);
+
+        let mut candidate = desired_start_ms;
+        for existing in &others {
+            let cand_end = candidate.saturating_add(duration_ms);
+            if existing.start_ms < cand_end && candidate < existing.end_ms() {
+                candidate = existing.end_ms();
+            }
+        }
+        candidate
+    }
+
+    pub fn sort_clips(&mut self) {
+        self.clips
+            .sort_by_key(|clip| (clip.start_ms, clip.id.clone()));
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -288,7 +603,7 @@ impl TimelineSequence {
         let tracks = vec![
             new_track("v1", "Video 1 (Main)", TrackKind::Video),
             new_track("v2", "Video 2 (Overlay / PiP)", TrackKind::Video),
-            new_track("lyrics_1", "Lyrics / Subtitles", TrackKind::Lyrics),
+            new_track("sub_1", "Subtitle 1", TrackKind::Subtitle),
             new_track("a_bgm", "BGM (Music)", TrackKind::AudioBgm),
             new_track("a_ambient", "Ambient / Voice", TrackKind::AudioAmbient),
             new_track("a_sfx", "SFX", TrackKind::AudioSfx),
@@ -312,24 +627,21 @@ impl TimelineSequence {
             .flat_map(|t| t.clips.iter().map(TimelineClip::end_ms))
             .max()
             .unwrap_or(0);
-        let max_lyrics = self
+        let max_subtitle = self
             .tracks
             .iter()
-            .flat_map(|t| t.lyrics_cues.iter().map(|c| c.end_ms))
+            .flat_map(|t| t.subtitle_cues.iter().map(|c| c.end_ms))
             .max()
             .unwrap_or(0);
-        max_clip.max(max_lyrics)
+        max_clip.max(max_subtitle)
     }
 
     pub fn audible_track_ids(&self, preset: AudioMixPreset) -> Vec<String> {
-        let any_solo = self.tracks.iter().any(|t| t.solo);
+        let any_solo = self.tracks.iter().any(|t| t.kind.is_audio() && t.solo);
         self.tracks
             .iter()
             .filter(|track| {
-                if !matches!(
-                    track.kind,
-                    TrackKind::AudioBgm | TrackKind::AudioAmbient | TrackKind::AudioSfx
-                ) {
+                if !track.kind.is_audio() {
                     return false;
                 }
                 if track.muted || (any_solo && !track.solo) {
@@ -401,6 +713,344 @@ impl TimelineSequence {
         Some(track.volume_db + deepest_attenuation)
     }
 
+    /// Places a clip cleanly according to `placement_mode`:
+    /// - `Append`: guarantees serial placement without overlapping existing clips on `track_id`
+    ///   (snapping `start_ms` to the track tail whenever `start_ms < tail_ms`).
+    /// - `Overlay`: keeps `clip.start_ms` and finds or auto-creates a non-overlapping upper track
+    ///   of the same `TrackKind` (e.g. `v2`, `v3`, ...).
+    /// - `Exact`: places at `clip.start_ms` on `track_id` after resolving any direct overlap.
+    pub fn place_clip(
+        &mut self,
+        track_id: &str,
+        mut clip: TimelineClip,
+        placement_mode: ClipPlacementMode,
+    ) -> Result<String, TimelineError> {
+        clip.validate()?;
+        if self.clip_id_exists(&clip.id) {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Clip id already exists: {}",
+                clip.id
+            )));
+        }
+
+        let target_idx = self
+            .tracks
+            .iter()
+            .position(|t| t.id == track_id)
+            .ok_or_else(|| TimelineError::TrackNotFound(track_id.to_string()))?;
+        let target_kind = self.tracks[target_idx].kind;
+        if target_kind == TrackKind::Subtitle {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Cannot place media clip on subtitle track '{track_id}'"
+            )));
+        }
+
+        match placement_mode {
+            ClipPlacementMode::Append => {
+                let tail_ms = self.tracks[target_idx].tail_ms();
+                if clip.start_ms < tail_ms {
+                    clip.start_ms = tail_ms;
+                }
+                let chosen_id = self.tracks[target_idx].id.clone();
+                self.tracks[target_idx].clips.push(clip);
+                self.tracks[target_idx].sort_clips();
+                Ok(chosen_id)
+            }
+            ClipPlacementMode::Overlay => {
+                // Find first same-kind track starting from target_idx without overlap at clip.start_ms
+                for idx in target_idx..self.tracks.len() {
+                    if self.tracks[idx].kind == target_kind
+                        && !self.tracks[idx].has_overlap(clip.start_ms, clip.duration_ms, None)
+                    {
+                        let chosen_id = self.tracks[idx].id.clone();
+                        self.tracks[idx].clips.push(clip);
+                        self.tracks[idx].sort_clips();
+                        return Ok(chosen_id);
+                    }
+                }
+                // Auto-allocate a new upper track of the same kind (e.g. v3, v4...)
+                let new_track_id = self.allocate_next_track(target_kind);
+                let new_idx = self
+                    .tracks
+                    .iter()
+                    .position(|t| t.id == new_track_id)
+                    .ok_or_else(|| TimelineError::TrackNotFound(new_track_id.clone()))?;
+                self.tracks[new_idx].clips.push(clip);
+                self.tracks[new_idx].sort_clips();
+                Ok(new_track_id)
+            }
+            ClipPlacementMode::Exact => {
+                let resolved_start = self.tracks[target_idx].resolve_non_overlapping_start(
+                    clip.start_ms,
+                    clip.duration_ms,
+                    None,
+                );
+                clip.start_ms = resolved_start;
+                let chosen_id = self.tracks[target_idx].id.clone();
+                self.tracks[target_idx].clips.push(clip);
+                self.tracks[target_idx].sort_clips();
+                Ok(chosen_id)
+            }
+        }
+    }
+
+    pub fn move_clip(
+        &mut self,
+        from_track_id: &str,
+        clip_id: &str,
+        to_track_id: &str,
+        target_start_ms: u32,
+    ) -> Result<(), TimelineError> {
+        let from_idx = self
+            .tracks
+            .iter()
+            .position(|t| t.id == from_track_id)
+            .ok_or_else(|| TimelineError::TrackNotFound(from_track_id.to_string()))?;
+        let to_idx = self
+            .tracks
+            .iter()
+            .position(|t| t.id == to_track_id)
+            .ok_or_else(|| TimelineError::TrackNotFound(to_track_id.to_string()))?;
+
+        let from_kind = self.tracks[from_idx].kind;
+        let to_kind = self.tracks[to_idx].kind;
+        if to_kind == TrackKind::Subtitle
+            || (from_kind == TrackKind::Video) != (to_kind == TrackKind::Video)
+        {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Cannot move clip from track '{from_track_id}' ({from_kind:?}) to incompatible track '{to_track_id}' ({to_kind:?})"
+            )));
+        }
+
+        let clip_pos = self.tracks[from_idx]
+            .clips
+            .iter()
+            .position(|c| c.id == clip_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+        let mut clip = self.tracks[from_idx].clips.remove(clip_pos);
+
+        let snapped_start = self.tracks[to_idx].resolve_non_overlapping_start(
+            target_start_ms,
+            clip.duration_ms,
+            None,
+        );
+        clip.start_ms = snapped_start;
+        self.tracks[to_idx].clips.push(clip);
+        self.tracks[to_idx].sort_clips();
+        Ok(())
+    }
+
+    pub fn trim_clip(
+        &mut self,
+        track_id: &str,
+        clip_id: &str,
+        start_ms: Option<u32>,
+        duration_ms: Option<u32>,
+        source_in_ms: Option<u32>,
+    ) -> Result<(), TimelineError> {
+        let track = self
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == track_id)
+            .ok_or_else(|| TimelineError::TrackNotFound(track_id.to_string()))?;
+
+        let existing = track
+            .clips
+            .iter()
+            .find(|c| c.id == clip_id)
+            .cloned()
+            .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+
+        let next_start = start_ms.unwrap_or(existing.start_ms);
+        let next_dur = duration_ms.unwrap_or(existing.duration_ms);
+        let next_source_in = source_in_ms.unwrap_or(existing.source_in_ms);
+        if next_dur == 0 {
+            return Err(TimelineError::InvalidSpec(
+                "Trimmed clip duration must be positive".to_string(),
+            ));
+        }
+
+        let resolved_start =
+            track.resolve_non_overlapping_start(next_start, next_dur, Some(clip_id));
+
+        let clip = track
+            .clips
+            .iter_mut()
+            .find(|c| c.id == clip_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+        clip.start_ms = resolved_start;
+        clip.duration_ms = next_dur;
+        clip.source_in_ms = next_source_in;
+        clip.validate()?;
+        track.sort_clips();
+        Ok(())
+    }
+
+    pub fn split_clip(
+        &mut self,
+        track_id: &str,
+        clip_id: &str,
+        split_at_ms: u32,
+        right_clip_id: Option<String>,
+    ) -> Result<String, TimelineError> {
+        let candidate_right_id = match right_clip_id {
+            Some(id) if !id.trim().is_empty() => {
+                if self.clip_id_exists(&id) {
+                    return Err(TimelineError::InvalidSpec(format!(
+                        "Split right clip id already exists: {id}"
+                    )));
+                }
+                id
+            }
+            _ => self.next_unique_split_clip_id(clip_id),
+        };
+
+        let track = self
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == track_id)
+            .ok_or_else(|| TimelineError::TrackNotFound(track_id.to_string()))?;
+        let clip_idx = track
+            .clips
+            .iter()
+            .position(|c| c.id == clip_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+
+        let orig = track.clips[clip_idx].clone();
+        if split_at_ms <= orig.start_ms || split_at_ms >= orig.end_ms() {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Split point {split_at_ms}ms must fall strictly inside clip [{}, {})",
+                orig.start_ms,
+                orig.end_ms()
+            )));
+        }
+
+        let left_duration = split_at_ms - orig.start_ms;
+        let right_duration = orig.duration_ms - left_duration;
+        let speed = orig.effective_speed();
+        let source_advance = (f64::from(left_duration) * speed).round() as u32;
+
+        let mut left_keyframes = Vec::new();
+        let mut right_keyframes = Vec::new();
+        for kf in &orig.keyframes {
+            if kf.time_ms <= left_duration {
+                left_keyframes.push(kf.clone());
+            } else {
+                let mut shifted = kf.clone();
+                shifted.id = format!("{}_r", kf.id);
+                shifted.time_ms = kf.time_ms.saturating_sub(left_duration);
+                right_keyframes.push(shifted);
+            }
+        }
+
+        let mut left_clip = orig.clone();
+        left_clip.duration_ms = left_duration;
+        left_clip.keyframes = left_keyframes;
+
+        let right_clip = TimelineClip {
+            id: candidate_right_id.clone(),
+            name: format!("{} (Part 2)", orig.name),
+            source_path: orig.source_path,
+            start_ms: split_at_ms,
+            duration_ms: right_duration,
+            source_in_ms: orig.source_in_ms.saturating_add(source_advance),
+            transform: orig.transform,
+            adjustment: orig.adjustment,
+            transition_in: None,
+            keyframes: right_keyframes,
+            effects: orig
+                .effects
+                .into_iter()
+                .map(|mut eff| {
+                    eff.id = format!("{}_r", eff.id);
+                    eff
+                })
+                .collect(),
+            volume_db: orig.volume_db,
+            muted: orig.muted,
+        };
+
+        track.clips[clip_idx] = left_clip;
+        track.clips.insert(clip_idx + 1, right_clip);
+        track.sort_clips();
+        Ok(candidate_right_id)
+    }
+
+    pub fn remove_clip(&mut self, track_id: &str, clip_id: &str) -> Result<(), TimelineError> {
+        let track = self
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == track_id)
+            .ok_or_else(|| TimelineError::TrackNotFound(track_id.to_string()))?;
+        let before = track.clips.len();
+        track.clips.retain(|c| c.id != clip_id);
+        if track.clips.len() == before {
+            return Err(TimelineError::ClipNotFound(clip_id.to_string()));
+        }
+        Ok(())
+    }
+
+    pub fn build_frame_spec(
+        &self,
+        time_ms: u32,
+        max_width: Option<u32>,
+        background_hex: String,
+    ) -> TimelineFrameSpec {
+        let (out_width, out_height) = match max_width {
+            Some(max_w) if max_w > 0 && self.width > max_w => {
+                let scale = f64::from(max_w) / f64::from(self.width);
+                let h = ((f64::from(self.height) * scale).round().max(2.0)) as u32;
+                (even_px(max_w), even_px(h))
+            }
+            _ => (even_px(self.width.max(2)), even_px(self.height.max(2))),
+        };
+
+        let mut active_layers = Vec::new();
+        for track in &self.tracks {
+            if track.kind != TrackKind::Video || track.muted || !track.visible {
+                continue;
+            }
+            for clip in track.clips.iter().filter(|c| !c.muted) {
+                if time_ms >= clip.start_ms && time_ms < clip.end_ms() {
+                    let local_time_ms = time_ms.saturating_sub(clip.start_ms);
+                    let evaluated_transform = clip.evaluate_transform_at(local_time_ms);
+                    active_layers.push(ActiveFrameLayer {
+                        track_id: track.id.clone(),
+                        clip_id: clip.id.clone(),
+                        source_path: clip.source_path.clone(),
+                        is_still_image: is_still_image_path(&clip.source_path),
+                        source_time_ms: clip.source_in_ms.saturating_add(
+                            (f64::from(local_time_ms) * clip.effective_speed()).round() as u32,
+                        ),
+                        transform: evaluated_transform,
+                        adjustment: clip.adjustment.clone(),
+                        effects: clip.effects.iter().filter(|e| e.enabled).cloned().collect(),
+                    });
+                }
+            }
+        }
+
+        let active_subtitles: Vec<SubtitleCue> = self
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Subtitle && !t.muted && t.visible)
+            .flat_map(|t| t.subtitle_cues.iter())
+            .filter(|cue| time_ms >= cue.start_ms && time_ms < cue.end_ms)
+            .cloned()
+            .collect();
+
+        TimelineFrameSpec {
+            project_id: self.project_id.clone(),
+            revision: self.revision,
+            time_ms,
+            width: out_width,
+            height: out_height,
+            background_hex,
+            layers: active_layers,
+            subtitles: active_subtitles,
+        }
+    }
+
     pub fn build_render_plan(
         &self,
         spec: &VideoExportSpec,
@@ -411,6 +1061,58 @@ impl TimelineSequence {
     pub fn touch(&mut self) {
         self.revision = self.revision.saturating_add(1);
     }
+
+    fn clip_id_exists(&self, clip_id: &str) -> bool {
+        self.tracks
+            .iter()
+            .any(|track| track.clips.iter().any(|c| c.id == clip_id))
+    }
+
+    fn next_unique_split_clip_id(&self, base_id: &str) -> String {
+        let mut idx = 2u32;
+        loop {
+            let candidate = format!("{base_id}_part{idx}");
+            if !self.clip_id_exists(&candidate) {
+                return candidate;
+            }
+            idx += 1;
+        }
+    }
+
+    fn allocate_next_track(&mut self, kind: TrackKind) -> String {
+        let (prefix, label) = match kind {
+            TrackKind::Video => ("v", "Video"),
+            TrackKind::AudioBgm => ("a_bgm_", "BGM"),
+            TrackKind::AudioAmbient => ("a_ambient_", "Ambient"),
+            TrackKind::AudioSfx => ("a_sfx_", "SFX"),
+            TrackKind::Subtitle => ("sub_", "Subtitle"),
+        };
+        let mut n = 1usize;
+        loop {
+            let candidate = format!("{prefix}{n}");
+            if !self.tracks.iter().any(|t| t.id == candidate) {
+                let name = if kind == TrackKind::Video {
+                    format!("{label} {n} (Overlay)")
+                } else {
+                    format!("{label} {n}")
+                };
+                // Insert video tracks right after existing video tracks so compositor ordering stays intuitive
+                let track = new_track(&candidate, &name, kind);
+                if kind == TrackKind::Video {
+                    let insert_pos = self
+                        .tracks
+                        .iter()
+                        .rposition(|t| t.kind == TrackKind::Video)
+                        .map_or(0, |pos| pos + 1);
+                    self.tracks.insert(insert_pos, track);
+                } else {
+                    self.tracks.push(track);
+                }
+                return candidate;
+            }
+            n += 1;
+        }
+    }
 }
 
 fn new_track(id: &str, name: &str, kind: TrackKind) -> TimelineTrack {
@@ -420,10 +1122,61 @@ fn new_track(id: &str, name: &str, kind: TrackKind) -> TimelineTrack {
         kind,
         muted: false,
         solo: false,
+        visible: true,
         volume_db: 0.0,
         clips: Vec::new(),
-        lyrics_cues: Vec::new(),
+        subtitle_cues: Vec::new(),
     }
+}
+
+fn is_still_image_path(path: &str) -> bool {
+    path.rsplit('.')
+        .next()
+        .is_some_and(|ext| DEFAULT_STILL_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
+fn even_px(val: u32) -> u32 {
+    if val.is_multiple_of(2) {
+        val
+    } else {
+        val.saturating_add(1)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ActiveFrameLayer {
+    pub track_id: String,
+    pub clip_id: String,
+    pub source_path: String,
+    pub is_still_image: bool,
+    pub source_time_ms: u32,
+    pub transform: ClipTransform,
+    pub adjustment: ClipColorAdjustment,
+    pub effects: Vec<EffectSpec>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TimelineFrameSpec {
+    pub project_id: String,
+    pub revision: u32,
+    pub time_ms: u32,
+    pub width: u32,
+    pub height: u32,
+    pub background_hex: String,
+    pub layers: Vec<ActiveFrameLayer>,
+    pub subtitles: Vec<SubtitleCue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderedTimelineFrame {
+    pub project_id: String,
+    pub revision: u32,
+    pub time_ms: u32,
+    pub width: u32,
+    pub height: u32,
+    pub mime_type: String,
+    pub bytes: Vec<u8>,
+    pub active_clip_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -433,7 +1186,7 @@ pub struct VideoExportSpec {
     pub height: u32,
     pub fps: u32,
     pub mix_preset: AudioMixPreset,
-    pub include_lyrics: bool,
+    pub include_subtitles: bool,
 }
 
 impl VideoExportSpec {

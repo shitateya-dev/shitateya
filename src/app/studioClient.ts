@@ -32,10 +32,11 @@ import {
   type UpdateClipTransformInput,
   type UpdateLayerInput_Deserialize,
   type UpsertDuckingRuleInput,
-  type UpsertLyricsCueInput,
+  type UpsertSubtitleCueInput,
 } from "../generated/bindings";
 import {
   DEFAULT_CLIP_TRANSFORM,
+  DEFAULT_SUBTITLE_STYLE,
   type StudioClient,
   ZERO_CLIP_ADJUSTMENT,
   ZERO_COLOR_ADJUSTMENT,
@@ -62,7 +63,7 @@ function computeTotalDurationMs(tracks: TimelineTrackDto_Serialize[]): number {
     for (const clip of track.clips) {
       maxEnd = Math.max(maxEnd, clip.startMs + clip.durationMs);
     }
-    for (const cue of track.lyricsCues) {
+    for (const cue of track.subtitleCues) {
       maxEnd = Math.max(maxEnd, cue.endMs);
     }
   }
@@ -101,8 +102,9 @@ function buildStarterTimeline(
       kind: "video",
       muted: false,
       solo: false,
+      visible: true,
       volumeDb: 0,
-      lyricsCues: [],
+      subtitleCues: [],
       clips: [
         {
           id: "clip_v3_photo",
@@ -120,6 +122,8 @@ function buildStarterTimeline(
           },
           adjustment: { ...ZERO_CLIP_ADJUSTMENT, exposure: 0.15, contrast: 0.1 },
           transitionIn: { kind: "cross_dissolve", durationMs: 600 },
+          keyframes: [],
+          effects: [],
           volumeDb: 0,
           muted: false,
         },
@@ -131,8 +135,9 @@ function buildStarterTimeline(
       kind: "video",
       muted: false,
       solo: false,
+      visible: true,
       volumeDb: 0,
-      lyricsCues: [],
+      subtitleCues: [],
       clips: [
         {
           id: "clip_v2_collage",
@@ -150,6 +155,8 @@ function buildStarterTimeline(
           },
           adjustment: { ...ZERO_CLIP_ADJUSTMENT, saturation: 0.12, temperature: 0.14 },
           transitionIn: { kind: "slide", durationMs: 500 },
+          keyframes: [],
+          effects: [],
           volumeDb: 0,
           muted: false,
         },
@@ -161,8 +168,9 @@ function buildStarterTimeline(
       kind: "video",
       muted: false,
       solo: false,
+      visible: true,
       volumeDb: 0,
-      lyricsCues: [],
+      subtitleCues: [],
       clips: [
         {
           id: "clip_v1_walk",
@@ -179,6 +187,8 @@ function buildStarterTimeline(
             temperature: 0.12,
           },
           transitionIn: { kind: "fade", durationMs: 500 },
+          keyframes: [],
+          effects: [],
           volumeDb: 0,
           muted: false,
         },
@@ -197,37 +207,43 @@ function buildStarterTimeline(
             saturation: 0.08,
           },
           transitionIn: { kind: "cross_dissolve", durationMs: 800 },
+          keyframes: [],
+          effects: [],
           volumeDb: 0,
           muted: false,
         },
       ],
     },
     {
-      id: "t1",
-      name: "T1 歌詞・字幕",
-      kind: "lyrics",
+      id: "sub_1",
+      name: "T1 字幕",
+      kind: "subtitle",
       muted: false,
       solo: false,
+      visible: true,
       volumeDb: 0,
       clips: [],
-      lyricsCues: [
+      subtitleCues: [
         {
           id: "cue_1",
           startMs: 1200,
           endMs: 5800,
           text: "夕暮れの坂道で 風が少しだけ冷たくなる",
+          style: { ...DEFAULT_SUBTITLE_STYLE },
         },
         {
           id: "cue_2",
           startMs: 6400,
           endMs: 11400,
           text: "シャッターを切るたび 今日の色が残っていく",
+          style: { ...DEFAULT_SUBTITLE_STYLE },
         },
         {
           id: "cue_3",
           startMs: 12800,
           endMs: 18600,
           text: "波の向こうに灯る明かり まだ帰らないでいよう",
+          style: { ...DEFAULT_SUBTITLE_STYLE },
         },
       ],
     },
@@ -237,8 +253,9 @@ function buildStarterTimeline(
       kind: "audio_bgm",
       muted: false,
       solo: false,
+      visible: true,
       volumeDb: -3,
-      lyricsCues: [],
+      subtitleCues: [],
       clips: [
         {
           id: "clip_a1_bgm",
@@ -250,6 +267,8 @@ function buildStarterTimeline(
           transform: { ...DEFAULT_CLIP_TRANSFORM },
           adjustment: { ...ZERO_CLIP_ADJUSTMENT },
           transitionIn: { kind: "fade", durationMs: 1000 },
+          keyframes: [],
+          effects: [],
           volumeDb: -3,
           muted: false,
         },
@@ -261,8 +280,9 @@ function buildStarterTimeline(
       kind: "audio_ambient",
       muted: false,
       solo: false,
+      visible: true,
       volumeDb: -1,
-      lyricsCues: [],
+      subtitleCues: [],
       clips: [
         {
           id: "clip_a2_voice1",
@@ -274,6 +294,8 @@ function buildStarterTimeline(
           transform: { ...DEFAULT_CLIP_TRANSFORM },
           adjustment: { ...ZERO_CLIP_ADJUSTMENT },
           transitionIn: null,
+          keyframes: [],
+          effects: [],
           volumeDb: 0,
           muted: false,
         },
@@ -287,6 +309,8 @@ function buildStarterTimeline(
           transform: { ...DEFAULT_CLIP_TRANSFORM },
           adjustment: { ...ZERO_CLIP_ADJUSTMENT },
           transitionIn: null,
+          keyframes: [],
+          effects: [],
           volumeDb: 0,
           muted: false,
         },
@@ -298,8 +322,9 @@ function buildStarterTimeline(
       kind: "audio_sfx",
       muted: false,
       solo: false,
+      visible: true,
       volumeDb: -4,
-      lyricsCues: [],
+      subtitleCues: [],
       clips: [
         {
           id: "clip_a3_shutter",
@@ -311,6 +336,8 @@ function buildStarterTimeline(
           transform: { ...DEFAULT_CLIP_TRANSFORM },
           adjustment: { ...ZERO_CLIP_ADJUSTMENT },
           transitionIn: null,
+          keyframes: [],
+          effects: [],
           volumeDb: -2,
           muted: false,
         },
@@ -324,6 +351,8 @@ function buildStarterTimeline(
           transform: { ...DEFAULT_CLIP_TRANSFORM },
           adjustment: { ...ZERO_CLIP_ADJUSTMENT },
           transitionIn: null,
+          keyframes: [],
+          effects: [],
           volumeDb: -5,
           muted: false,
         },
@@ -474,6 +503,7 @@ export function createBrowserStudioClient(): StudioClient {
       revision: isStarter ? 3 : 1,
       createdAt,
       updatedAt: createdAt,
+      filePath: null,
       canvas: { ...input.canvas },
       crop: null,
       masterAdjustment: isStarter
@@ -504,6 +534,7 @@ export function createBrowserStudioClient(): StudioClient {
               locked: false,
             },
           ],
+      mediaPool: [],
       activeWorkspace: "photo",
       canUndo: false,
       canRedo: false,
@@ -757,9 +788,10 @@ export function createBrowserStudioClient(): StudioClient {
         kind: input.kind,
         muted: false,
         solo: false,
+        visible: true,
         volumeDb: 0,
         clips: [],
-        lyricsCues: [],
+        subtitleCues: [],
       };
       if (input.kind === "video") {
         tl.tracks.unshift(nextTrack);
@@ -780,7 +812,17 @@ export function createBrowserStudioClient(): StudioClient {
       }
       const clip: TimelineClipDto_Serialize = {
         ...input.clip,
+        transform: {
+          ...DEFAULT_CLIP_TRANSFORM,
+          ...input.clip.transform,
+        },
         transitionIn: input.clip.transitionIn ?? null,
+        keyframes: input.clip.keyframes ?? [],
+        effects: (input.clip.effects ?? []).map((effect) => ({
+          ...effect,
+          colorHex: effect.colorHex ?? null,
+          secondary: effect.secondary ?? null,
+        })),
       };
       track.clips.push(clip);
       tl.totalDurationMs = computeTotalDurationMs(tl.tracks);
@@ -855,20 +897,20 @@ export function createBrowserStudioClient(): StudioClient {
       return deepClone(tl);
     },
 
-    async upsertLyricsCue(input: UpsertLyricsCueInput): Promise<TimelineSnapshotDto_Serialize> {
+    async upsertSubtitleCue(input: UpsertSubtitleCueInput): Promise<TimelineSnapshotDto_Serialize> {
       const record = requireRecord(input.projectId);
       const tl = record.timeline;
       const track = tl.tracks.find((item) => item.id === input.trackId);
       if (!track) {
-        throw new Error(`Lyrics track not found: ${input.trackId}`);
+        throw new Error(`Subtitle track not found: ${input.trackId}`);
       }
-      const idx = track.lyricsCues.findIndex((cue) => cue.id === input.cue.id);
+      const idx = track.subtitleCues.findIndex((cue) => cue.id === input.cue.id);
       if (idx >= 0) {
-        track.lyricsCues[idx] = { ...input.cue };
+        track.subtitleCues[idx] = { ...input.cue };
       } else {
-        track.lyricsCues.push({ ...input.cue });
+        track.subtitleCues.push({ ...input.cue });
       }
-      track.lyricsCues.sort((a, b) => a.startMs - b.startMs);
+      track.subtitleCues.sort((a, b) => a.startMs - b.startMs);
       tl.totalDurationMs = computeTotalDurationMs(tl.tracks);
       tl.revision += 1;
       return deepClone(tl);
@@ -887,7 +929,7 @@ export function createBrowserStudioClient(): StudioClient {
         mixPreset: input.mixPreset,
         durationMs: tl.totalDurationMs,
         audibleTrackIds: audible,
-        ffmpegFilterSummary: `${input.width}x${input.height}@${input.fps}fps | audio=[${audible.join(",")}] | ${duckSummary} | lyrics=${input.includeLyrics ? "on" : "off"}`,
+        ffmpegFilterSummary: `${input.width}x${input.height}@${input.fps}fps | audio=[${audible.join(",")}] | ${duckSummary} | subtitles=${input.includeSubtitles ? "on" : "off"}`,
       };
     },
 
@@ -934,7 +976,7 @@ export function createTauriStudioClient(): StudioClient {
     setClipTransition: (input) => commands.setClipTransition(input),
     upsertDuckingRule: (input) => commands.upsertDuckingRule(input),
     setAudioMixPreset: (input) => commands.setAudioMixPreset(input),
-    upsertLyricsCue: (input) => commands.upsertLyricsCue(input),
+    upsertSubtitleCue: (input) => commands.upsertSubtitleCue(input),
     exportVideo: (input) => commands.exportVideo(input),
 
     async subscribeProjectUpdated(handler) {

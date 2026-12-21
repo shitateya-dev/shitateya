@@ -1,8 +1,10 @@
 use serde::{Deserialize, Serialize};
 
+use super::subtitles::{build_drawtext_filter, export_cues_to_srt, SubtitleCue};
 use super::{
-    AudioMixPreset, ClipColorAdjustment, ClipTransform, LyricsCue, TimelineError, TimelineSequence,
-    TrackKind, TransitionKind, TransitionSpec, VideoExportSpec,
+    AudioMixPreset, ClipColorAdjustment, ClipTransform, EasingKind, EffectKind, EffectSpec,
+    KeyframeProperty, KeyframeSpec, TimelineError, TimelineSequence, TrackKind, TransitionKind,
+    TransitionSpec, VideoExportSpec,
 };
 
 const STILL_IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"];
@@ -17,9 +19,12 @@ pub struct VideoLayerPlan {
     pub start_ms: u32,
     pub duration_ms: u32,
     pub source_in_ms: u32,
+    pub speed: f64,
     pub transform: ClipTransform,
     pub adjustment: ClipColorAdjustment,
     pub transition_in: Option<TransitionSpec>,
+    pub keyframes: Vec<KeyframeSpec>,
+    pub effects: Vec<EffectSpec>,
     pub scaled_width: u32,
     pub scaled_height: u32,
 }
@@ -31,6 +36,7 @@ pub struct AudioClipPlan {
     pub start_ms: u32,
     pub duration_ms: u32,
     pub source_in_ms: u32,
+    pub speed: f64,
     pub effective_base_db: f64,
 }
 
@@ -91,14 +97,16 @@ pub struct TimelineRenderPlan {
     pub fps: u32,
     pub total_duration_ms: u32,
     pub mix_preset: AudioMixPreset,
-    pub include_lyrics: bool,
+    pub include_subtitles: bool,
     pub audible_track_ids: Vec<String>,
     pub active_ducking_rule_ids: Vec<String>,
     pub video_layers: Vec<VideoLayerPlan>,
     pub audio_tracks: Vec<AudioTrackPlan>,
-    pub lyrics_cues: Vec<LyricsCue>,
+    pub subtitle_cues: Vec<SubtitleCue>,
+    pub subtitle_drawtext_filters: Vec<String>,
     pub inputs: Vec<FfmpegInputSpec>,
     pub filter_complex: String,
+    pub filter_complex_with_drawtext: String,
     pub has_audio_output: bool,
     pub summary: String,
 }
@@ -117,35 +125,46 @@ impl TimelineRenderPlan {
 
         let video_layers = collect_video_layers(sequence, spec.width, spec.height);
         let audio_tracks = collect_audio_tracks(sequence, &audible_track_ids, &active_rules);
-        let lyrics_cues = if spec.include_lyrics {
-            collect_lyrics_cues(sequence)
+        let subtitle_cues = if spec.include_subtitles {
+            collect_subtitle_cues(sequence)
         } else {
             Vec::new()
         };
+        let subtitle_drawtext_filters: Vec<String> = subtitle_cues
+            .iter()
+            .map(|cue| build_drawtext_filter(cue, spec.height))
+            .collect();
 
         let total_duration_ms = sequence.total_duration_ms();
-        let (inputs, filter_complex, has_audio_output) = build_filter_graph(
-            spec.width,
-            spec.height,
-            spec.fps,
-            total_duration_ms,
-            &video_layers,
-            &audio_tracks,
-        );
+        let (inputs, filter_complex, filter_complex_with_drawtext, has_audio_output) =
+            build_filter_graph(
+                spec.width,
+                spec.height,
+                spec.fps,
+                total_duration_ms,
+                &video_layers,
+                &audio_tracks,
+                &subtitle_drawtext_filters,
+            );
 
         let audio_clip_count: usize = audio_tracks.iter().map(|t| t.clips.len()).sum();
+        let keyframe_count: usize = video_layers.iter().map(|v| v.keyframes.len()).sum();
+        let effect_count: usize = video_layers.iter().map(|v| v.effects.len()).sum();
+
         let summary = format!(
-            "scale={}x{},fps={},preset={},audible_tracks={},ducking_rules={},lyrics={},video_clips={},audio_clips={},lyrics_cues={}",
+            "scale={}x{},fps={},preset={},audible_tracks={},ducking_rules={},subtitles={},video_clips={},audio_clips={},subtitle_cues={},keyframes={},effects={}",
             spec.width,
             spec.height,
             spec.fps,
             preset_key(spec.mix_preset),
             audible_track_ids.len(),
             active_ducking_rule_ids.len(),
-            spec.include_lyrics,
+            spec.include_subtitles,
             video_layers.len(),
             audio_clip_count,
-            lyrics_cues.len()
+            subtitle_cues.len(),
+            keyframe_count,
+            effect_count,
         );
 
         Ok(Self {
@@ -156,14 +175,16 @@ impl TimelineRenderPlan {
             fps: spec.fps,
             total_duration_ms,
             mix_preset: spec.mix_preset,
-            include_lyrics: spec.include_lyrics,
+            include_subtitles: spec.include_subtitles,
             audible_track_ids,
             active_ducking_rule_ids,
             video_layers,
             audio_tracks,
-            lyrics_cues,
+            subtitle_cues,
+            subtitle_drawtext_filters,
             inputs,
             filter_complex,
+            filter_complex_with_drawtext,
             has_audio_output,
             summary,
         })
@@ -180,20 +201,10 @@ impl TimelineRenderPlan {
     }
 
     pub fn render_srt(&self) -> Option<String> {
-        if !self.include_lyrics || self.lyrics_cues.is_empty() {
+        if !self.include_subtitles || self.subtitle_cues.is_empty() {
             return None;
         }
-        let mut out = String::new();
-        for (index, cue) in self.lyrics_cues.iter().enumerate() {
-            out.push_str(&format!(
-                "{}\n{} --> {}\n{}\n\n",
-                index + 1,
-                format_srt_timestamp(cue.start_ms),
-                format_srt_timestamp(cue.end_ms),
-                cue.text.trim()
-            ));
-        }
-        Some(out)
+        Some(export_cues_to_srt(&self.subtitle_cues))
     }
 }
 
@@ -206,19 +217,23 @@ pub(crate) fn collect_video_layers(
     let mut track_order = 0usize;
 
     for track in &sequence.tracks {
-        if track.kind != TrackKind::Video || track.muted {
+        if track.kind != TrackKind::Video || track.muted || !track.visible {
             continue;
         }
         let mut clips: Vec<_> = track.clips.iter().filter(|clip| !clip.muted).collect();
         clips.sort_by_key(|clip| clip.start_ms);
 
         for clip in clips {
+            let base_zoom = clip
+                .evaluate_property(KeyframeProperty::Zoom, 0)
+                .unwrap_or(clip.transform.zoom)
+                .clamp(0.1, 10.0);
             let scaled_width = round_even_px(
-                (f64::from(out_width) * clip.transform.zoom)
+                (f64::from(out_width) * base_zoom)
                     .clamp(16.0, f64::from(out_width.saturating_mul(4))),
             );
             let scaled_height = round_even_px(
-                (f64::from(out_height) * clip.transform.zoom)
+                (f64::from(out_height) * base_zoom)
                     .clamp(16.0, f64::from(out_height.saturating_mul(4))),
             );
             layers.push(VideoLayerPlan {
@@ -230,9 +245,17 @@ pub(crate) fn collect_video_layers(
                 start_ms: clip.start_ms,
                 duration_ms: clip.duration_ms,
                 source_in_ms: clip.source_in_ms,
+                speed: clip.effective_speed(),
                 transform: clip.transform.clone(),
                 adjustment: clip.adjustment.clone(),
                 transition_in: clip.transition_in.clone(),
+                keyframes: clip.keyframes.clone(),
+                effects: clip
+                    .effects
+                    .iter()
+                    .filter(|eff| eff.enabled)
+                    .cloned()
+                    .collect(),
                 scaled_width,
                 scaled_height,
             });
@@ -265,6 +288,7 @@ fn collect_audio_tracks(
                 start_ms: clip.start_ms,
                 duration_ms: clip.duration_ms,
                 source_in_ms: clip.source_in_ms,
+                speed: clip.effective_speed(),
                 effective_base_db: track.volume_db + clip.volume_db,
             })
             .collect();
@@ -307,12 +331,12 @@ fn collect_audio_tracks(
     plans
 }
 
-fn collect_lyrics_cues(sequence: &TimelineSequence) -> Vec<LyricsCue> {
-    let mut cues: Vec<LyricsCue> = sequence
+fn collect_subtitle_cues(sequence: &TimelineSequence) -> Vec<SubtitleCue> {
+    let mut cues: Vec<SubtitleCue> = sequence
         .tracks
         .iter()
-        .filter(|track| track.kind == TrackKind::Lyrics && !track.muted)
-        .flat_map(|track| track.lyrics_cues.iter().cloned())
+        .filter(|track| track.kind == TrackKind::Subtitle && !track.muted && track.visible)
+        .flat_map(|track| track.subtitle_cues.iter().cloned())
         .collect();
     cues.sort_by_key(|cue| (cue.start_ms, cue.end_ms));
     cues
@@ -325,13 +349,13 @@ fn build_filter_graph(
     total_duration_ms: u32,
     video_layers: &[VideoLayerPlan],
     audio_tracks: &[AudioTrackPlan],
-) -> (Vec<FfmpegInputSpec>, String, bool) {
+    subtitle_drawtext_filters: &[String],
+) -> (Vec<FfmpegInputSpec>, String, String, bool) {
     let total_sec = f64::from(total_duration_ms.max(1_000)) / 1_000.0;
     let mut inputs = Vec::new();
-    let mut filters = Vec::new();
+    let mut video_filters = Vec::new();
 
-    // Base black canvas at target resolution and framerate
-    filters.push(format!(
+    video_filters.push(format!(
         "color=c=black:s={width}x{height}:r={fps}:d={total_sec:.3}[v_base]"
     ));
 
@@ -339,33 +363,79 @@ fn build_filter_graph(
 
     for (idx, layer) in video_layers.iter().enumerate() {
         let input_idx = inputs.len();
+        let source_duration_ms = if layer.is_still_image {
+            layer.duration_ms
+        } else {
+            ((f64::from(layer.duration_ms) * layer.speed)
+                .round()
+                .max(100.0)) as u32
+        };
         inputs.push(FfmpegInputSpec {
             source_path: layer.source_path.clone(),
             is_still_image: layer.is_still_image,
             source_in_ms: layer.source_in_ms,
-            duration_ms: layer.duration_ms,
+            duration_ms: source_duration_ms,
         });
 
         let start_sec = f64::from(layer.start_ms) / 1_000.0;
+        let dur_sec = f64::from(layer.duration_ms) / 1_000.0;
         let end_sec = f64::from(layer.start_ms.saturating_add(layer.duration_ms)) / 1_000.0;
 
-        let mut chain = format!("[{input_idx}:v]fps={fps},setpts=PTS-STARTPTS");
+        let mut chain = format!("[{input_idx}:v]fps={fps},setpts=(PTS-STARTPTS)");
+        if !layer.is_still_image && (layer.speed - 1.0).abs() > 1e-3 {
+            chain.push_str(&format!("/{:.4}", layer.speed));
+        }
+        chain.push_str(&format!(",trim=duration={dur_sec:.3}"));
 
-        if requires_crop(&layer.transform) {
+        // Static or initial crop bounds
+        let crop_x = first_kf_value(&layer.keyframes, KeyframeProperty::CropX)
+            .unwrap_or(layer.transform.crop_x);
+        let crop_y = first_kf_value(&layer.keyframes, KeyframeProperty::CropY)
+            .unwrap_or(layer.transform.crop_y);
+        let crop_w = first_kf_value(&layer.keyframes, KeyframeProperty::CropWidth)
+            .unwrap_or(layer.transform.crop_width);
+        let crop_h = first_kf_value(&layer.keyframes, KeyframeProperty::CropHeight)
+            .unwrap_or(layer.transform.crop_height);
+
+        if crop_x > 1e-4 || crop_y > 1e-4 || crop_w < 0.999_9 || crop_h < 0.999_9 {
             chain.push_str(&format!(
-                ",crop=w=max(2\\,trunc(iw*{cw:.6}/2)*2):h=max(2\\,trunc(ih*{ch:.6}/2)*2):x=trunc(iw*{cx:.6}):y=trunc(ih*{cy:.6})",
-                cw = layer.transform.crop_width,
-                ch = layer.transform.crop_height,
-                cx = layer.transform.crop_x,
-                cy = layer.transform.crop_y
+                ",crop=w=max(2\\,trunc(iw*{crop_w:.6}/2)*2):h=max(2\\,trunc(ih*{crop_h:.6}/2)*2):x=trunc(iw*{crop_x:.6}):y=trunc(ih*{crop_y:.6})"
             ));
         }
 
-        chain.push_str(&format!(
-            ",scale={w}:{h}:force_original_aspect_ratio=decrease",
-            w = layer.scaled_width,
-            h = layer.scaled_height
-        ));
+        // Animated zoom via zoompan (keeps output frame size constant for downstream filters)
+        let zoom_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::Zoom);
+        if zoom_kfs.len() >= 2 {
+            let min_zoom = zoom_kfs
+                .iter()
+                .map(|k| k.value)
+                .fold(f64::INFINITY, f64::min)
+                .max(0.1);
+            let zp_w =
+                round_even_px((f64::from(width) * min_zoom).clamp(16.0, f64::from(width * 2)));
+            let zp_h =
+                round_even_px((f64::from(height) * min_zoom).clamp(16.0, f64::from(height * 2)));
+            let scaled_kfs: Vec<KeyframeSpec> = zoom_kfs
+                .iter()
+                .map(|kf| KeyframeSpec {
+                    id: kf.id.clone(),
+                    property: kf.property,
+                    time_ms: kf.time_ms,
+                    value: (kf.value / min_zoom).clamp(1.0, 10.0),
+                    easing: kf.easing,
+                })
+                .collect();
+            let zoom_expr = build_keyframe_expr(&scaled_kfs, &format!("(on/{fps})"));
+            chain.push_str(&format!(
+                ",scale={zp_w}:{zp_h}:force_original_aspect_ratio=decrease,zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={zp_w}x{zp_h}:fps={fps}"
+            ));
+        } else {
+            chain.push_str(&format!(
+                ",scale={w}:{h}:force_original_aspect_ratio=decrease",
+                w = layer.scaled_width,
+                h = layer.scaled_height
+            ));
+        }
 
         if let Some(eq_filter) = build_eq_filter(&layer.adjustment) {
             chain.push(',');
@@ -377,11 +447,104 @@ fn build_filter_graph(
         }
 
         chain.push_str(",format=rgba");
-        if layer.transform.opacity < 0.999 {
-            chain.push_str(&format!(
-                ",colorchannelmixer=aa={:.3}",
-                layer.transform.opacity
-            ));
+
+        // Rotation (animated or static)
+        let rot_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::Rotation);
+        if rot_kfs.len() >= 2 {
+            let rad_kfs: Vec<KeyframeSpec> = rot_kfs
+                .iter()
+                .map(|kf| KeyframeSpec {
+                    id: kf.id.clone(),
+                    property: kf.property,
+                    time_ms: kf.time_ms,
+                    value: kf.value.to_radians(),
+                    easing: kf.easing,
+                })
+                .collect();
+            let rot_expr = build_keyframe_expr(&rad_kfs, "t");
+            chain.push_str(&format!(",rotate='{rot_expr}':c=none"));
+        } else {
+            let deg = rot_kfs
+                .first()
+                .map_or(layer.transform.rotation_deg, |k| k.value);
+            if deg.abs() > 0.05 {
+                chain.push_str(&format!(",rotate={:.5}:c=none", deg.to_radians()));
+            }
+        }
+
+        // Effect stack (in user-defined order)
+        let mut current_clip_stream = format!("vc_pre_{idx}");
+        let mut glow_counter = 0usize;
+        for effect in &layer.effects {
+            match effect.kind {
+                EffectKind::GaussianBlur if effect.intensity > 0.01 => {
+                    chain.push_str(&format!(",gblur=sigma={:.2}", effect.intensity));
+                }
+                EffectKind::Border if effect.intensity >= 1.0 => {
+                    let px = effect.intensity.round() as u32;
+                    let hex = normalize_hex_arg(effect.color_hex.as_deref(), "#ffffff");
+                    chain.push_str(&format!(
+                        ",pad=w=iw+{double}:h=ih+{double}:x={px}:y={px}:color={hex}",
+                        double = px * 2
+                    ));
+                }
+                EffectKind::DropShadow if effect.intensity > 0.01 => {
+                    let offset = effect
+                        .secondary
+                        .unwrap_or(8.0)
+                        .abs()
+                        .clamp(2.0, 48.0)
+                        .round() as u32;
+                    let hex = normalize_hex_arg(effect.color_hex.as_deref(), "#000000");
+                    chain.push_str(&format!(
+                        ",pad=w=iw+{offset}:h=ih+{offset}:x=0:y=0:color={hex}@{:.2}",
+                        effect.intensity.clamp(0.05, 1.0)
+                    ));
+                }
+                EffectKind::Vignette if effect.intensity > 0.01 => {
+                    let angle = (0.3 + effect.intensity * 1.2).clamp(0.1, 1.5);
+                    chain.push_str(&format!(",vignette=angle={angle:.3}"));
+                }
+                EffectKind::ChromaKey => {
+                    let hex = normalize_hex_arg(effect.color_hex.as_deref(), "#00ff00");
+                    let blend = effect.secondary.unwrap_or(0.08).clamp(0.0, 1.0);
+                    chain.push_str(&format!(
+                        ",colorkey=color={hex}:similarity={:.3}:blend={blend:.3}",
+                        effect.intensity.clamp(0.01, 1.0)
+                    ));
+                }
+                EffectKind::Glow if effect.intensity > 0.01 => {
+                    let radius = effect.secondary.unwrap_or(6.0).clamp(1.0, 30.0);
+                    let split_a = format!("vc_{idx}_gla_{glow_counter}");
+                    let split_b = format!("vc_{idx}_glb_{glow_counter}");
+                    let blur_b = format!("vc_{idx}_glblur_{glow_counter}");
+                    let merged = format!("vc_{idx}_glm_{glow_counter}");
+                    glow_counter += 1;
+                    chain.push_str(&format!(",split[{split_a}][{split_b}]"));
+                    video_filters.push(chain);
+                    video_filters.push(format!("[{split_b}]gblur=sigma={radius:.2}[{blur_b}]"));
+                    video_filters.push(format!(
+                        "[{split_a}][{blur_b}]blend=all_mode=screen:all_opacity={:.3}[{merged}]",
+                        effect.intensity.clamp(0.05, 1.0)
+                    ));
+                    current_clip_stream = merged.clone();
+                    chain = format!("[{merged}]null");
+                }
+                EffectKind::Speed
+                | EffectKind::GaussianBlur
+                | EffectKind::Border
+                | EffectKind::DropShadow
+                | EffectKind::Vignette
+                | EffectKind::Glow => {}
+            }
+        }
+        let _ = current_clip_stream;
+
+        let effective_opacity = first_kf_value(&layer.keyframes, KeyframeProperty::Opacity)
+            .unwrap_or(layer.transform.opacity)
+            .clamp(0.0, 1.0);
+        if effective_opacity < 0.999 {
+            chain.push_str(&format!(",colorchannelmixer=aa={effective_opacity:.3}"));
         }
 
         if let Some(ref transition) = layer.transition_in {
@@ -399,10 +562,28 @@ fn build_filter_graph(
 
         let clip_label = format!("vc{idx}");
         chain.push_str(&format!(",setpts=PTS+{start_sec:.3}/TB[{clip_label}]"));
-        filters.push(chain);
+        video_filters.push(chain);
 
-        let base_x = format!("(W-w)/2+({:.4}*W)", layer.transform.pan_x);
-        let y_expr = format!("(H-h)/2+({:.4}*H)", layer.transform.pan_y);
+        // Pan X / Pan Y (keyframed or static)
+        let pan_x_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::PanX);
+        let pan_y_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::PanY);
+        let local_t = format!("(t-{start_sec:.3})");
+
+        let base_x = if pan_x_kfs.len() >= 2 {
+            let expr = build_keyframe_expr(&pan_x_kfs, &local_t);
+            format!("(W-w)/2+(({expr})*W)")
+        } else {
+            let px = pan_x_kfs.first().map_or(layer.transform.pan_x, |k| k.value);
+            format!("(W-w)/2+({px:.4}*W)")
+        };
+        let y_expr = if pan_y_kfs.len() >= 2 {
+            let expr = build_keyframe_expr(&pan_y_kfs, &local_t);
+            format!("(H-h)/2+(({expr})*H)")
+        } else {
+            let py = pan_y_kfs.first().map_or(layer.transform.pan_y, |k| k.value);
+            format!("(H-h)/2+({py:.4}*H)")
+        };
+
         let x_expr = match layer.transition_in {
             Some(TransitionSpec {
                 kind: TransitionKind::Slide,
@@ -410,36 +591,43 @@ fn build_filter_graph(
             }) => {
                 let tr_sec = f64::from(duration_ms) / 1_000.0;
                 format!(
-                    "if(lt(t-{start_sec:.3}\\,{tr_sec:.3})\\,W-(W-({base_x}))*(t-{start_sec:.3})/{tr_sec:.3}\\,{base_x})"
+                    "if(lt(t-{start_sec:.3},{tr_sec:.3}),W-(W-({base_x}))*(t-{start_sec:.3})/{tr_sec:.3},{base_x})"
                 )
             }
             _ => base_x,
         };
 
         let next_label = format!("v_stage_{idx}");
-        filters.push(format!(
+        video_filters.push(format!(
             "[{current_video_label}][{clip_label}]overlay=x='{x_expr}':y='{y_expr}':enable='between(t,{start_sec:.3},{end_sec:.3})':eof_action=pass:shortest=0[{next_label}]"
         ));
         current_video_label = next_label;
     }
 
-    filters.push(format!("[{current_video_label}]format=yuv420p[vout]"));
-
-    // Audio filter graph (multi-track mix + active ducking envelopes)
+    // Audio filter graph (multi-track mix + speed atempo + active ducking envelopes)
+    let mut audio_filters = Vec::new();
     let mut audio_labels = Vec::new();
     for track in audio_tracks {
         for clip in &track.clips {
             let input_idx = inputs.len();
+            let source_dur_ms = ((f64::from(clip.duration_ms) * clip.speed)
+                .round()
+                .max(100.0)) as u32;
             inputs.push(FfmpegInputSpec {
                 source_path: clip.source_path.clone(),
                 is_still_image: false,
                 source_in_ms: clip.source_in_ms,
-                duration_ms: clip.duration_ms,
+                duration_ms: source_dur_ms,
             });
 
             let mut chain = format!(
                 "[{input_idx}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
             );
+            if (clip.speed - 1.0).abs() > 1e-3 {
+                for factor in decompose_atempo(clip.speed) {
+                    chain.push_str(&format!(",atempo={factor:.4}"));
+                }
+            }
             if clip.effective_base_db.abs() > 0.01 {
                 chain.push_str(&format!(",volume={:.2}dB", clip.effective_base_db));
             }
@@ -455,14 +643,14 @@ fn build_filter_graph(
 
             let label = format!("ac{}", audio_labels.len());
             chain.push_str(&format!("[{label}]"));
-            filters.push(chain);
+            audio_filters.push(chain);
             audio_labels.push(label);
         }
     }
 
     let has_audio_output = !audio_labels.is_empty();
     if audio_labels.len() == 1 {
-        filters.push(format!(
+        audio_filters.push(format!(
             "[{}]atrim=duration={total_sec:.3}[aout]",
             audio_labels[0]
         ));
@@ -471,13 +659,106 @@ fn build_filter_graph(
             .iter()
             .map(|label| format!("[{label}]"))
             .collect();
-        filters.push(format!(
+        audio_filters.push(format!(
             "{joined}amix=inputs={}:duration=first:normalize=0,atrim=duration={total_sec:.3}[aout]",
             audio_labels.len()
         ));
     }
 
-    (inputs, filters.join(";"), has_audio_output)
+    // Plain video output (compatible with all FFmpeg builds including without libfreetype)
+    let mut plain_graph = video_filters.clone();
+    plain_graph.push(format!("[{current_video_label}]format=yuv420p[vout]"));
+    plain_graph.extend(audio_filters.clone());
+
+    // Burn-in subtitle drawtext variant (used when host FFmpeg supports drawtext)
+    let mut drawtext_graph = video_filters;
+    if subtitle_drawtext_filters.is_empty() {
+        drawtext_graph.push(format!("[{current_video_label}]format=yuv420p[vout]"));
+    } else {
+        let chain = subtitle_drawtext_filters.join(",");
+        drawtext_graph.push(format!(
+            "[{current_video_label}]{chain},format=yuv420p[vout]"
+        ));
+    }
+    drawtext_graph.extend(audio_filters);
+
+    (
+        inputs,
+        plain_graph.join(";"),
+        drawtext_graph.join(";"),
+        has_audio_output,
+    )
+}
+
+fn sorted_keyframes(keyframes: &[KeyframeSpec], property: KeyframeProperty) -> Vec<KeyframeSpec> {
+    let mut matched: Vec<KeyframeSpec> = keyframes
+        .iter()
+        .filter(|kf| kf.property == property)
+        .cloned()
+        .collect();
+    matched.sort_by_key(|kf| kf.time_ms);
+    matched
+}
+
+fn first_kf_value(keyframes: &[KeyframeSpec], property: KeyframeProperty) -> Option<f64> {
+    sorted_keyframes(keyframes, property)
+        .first()
+        .map(|kf| kf.value)
+}
+
+/// Builds a piecewise FFmpeg expression interpolating `keyframes` using `time_var` (seconds).
+fn build_keyframe_expr(keyframes: &[KeyframeSpec], time_var: &str) -> String {
+    if keyframes.is_empty() {
+        return "0".to_string();
+    }
+    if keyframes.len() == 1 {
+        return format!("{:.4}", keyframes[0].value);
+    }
+
+    let first = &keyframes[0];
+    let last = &keyframes[keyframes.len() - 1];
+    let mut expr = format!("{:.4}", last.value);
+
+    for pair in keyframes.windows(2).rev() {
+        let k0 = &pair[0];
+        let k1 = &pair[1];
+        let t0 = f64::from(k0.time_ms) / 1_000.0;
+        let t1 = f64::from(k1.time_ms) / 1_000.0;
+        let dt = (t1 - t0).max(0.001);
+        let u = format!("(({time_var}-{t0:.3})/{dt:.3})");
+        let easing = if k0.easing != EasingKind::Linear {
+            k0.easing
+        } else {
+            k1.easing
+        };
+        let eased = match easing {
+            EasingKind::Linear => u,
+            EasingKind::EaseIn => format!("pow({u},2)"),
+            EasingKind::EaseOut => format!("(1-pow(1-{u},2))"),
+            EasingKind::EaseInOut => format!("(pow({u},2)*(3-2*{u}))"),
+        };
+        let seg = format!("{:.4}+({:.4})*{eased}", k0.value, k1.value - k0.value);
+        expr = format!("if(lte({time_var},{t1:.3}),{seg},{expr})");
+    }
+
+    let t_first = f64::from(first.time_ms) / 1_000.0;
+    format!("if(lte({time_var},{t_first:.3}),{:.4},{expr})", first.value)
+}
+
+/// Decomposes an arbitrary speed multiplier into chained FFmpeg `atempo` factors in `[0.5, 2.0]`.
+fn decompose_atempo(speed: f64) -> Vec<f64> {
+    let mut rem = speed.clamp(0.1, 8.0);
+    let mut factors = Vec::new();
+    while rem > 2.0 {
+        factors.push(2.0);
+        rem /= 2.0;
+    }
+    while rem < 0.5 {
+        factors.push(0.5);
+        rem /= 0.5;
+    }
+    factors.push(rem);
+    factors
 }
 
 fn build_eq_filter(adj: &ClipColorAdjustment) -> Option<String> {
@@ -525,11 +806,13 @@ fn build_ducking_volume_filter(window: &DuckingWindow) -> String {
     )
 }
 
-fn requires_crop(transform: &ClipTransform) -> bool {
-    transform.crop_x > 1e-4
-        || transform.crop_y > 1e-4
-        || transform.crop_width < 0.999_9
-        || transform.crop_height < 0.999_9
+fn normalize_hex_arg(raw: Option<&str>, fallback: &str) -> String {
+    let trimmed = raw.unwrap_or(fallback).trim().trim_start_matches('#');
+    if trimmed.len() == 6 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+        format!("#{trimmed}")
+    } else {
+        fallback.to_string()
+    }
 }
 
 fn is_still_image_path(path: &str) -> bool {
@@ -553,12 +836,4 @@ fn preset_key(preset: AudioMixPreset) -> &'static str {
         AudioMixPreset::MusicOnly => "music_only",
         AudioMixPreset::VoiceOnly => "voice_only",
     }
-}
-
-fn format_srt_timestamp(ms: u32) -> String {
-    let hours = ms / 3_600_000;
-    let minutes = (ms % 3_600_000) / 60_000;
-    let seconds = (ms % 60_000) / 1_000;
-    let millis = ms % 1_000;
-    format!("{hours:02}:{minutes:02}:{seconds:02},{millis:03}")
 }

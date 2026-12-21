@@ -44,11 +44,11 @@ function getTrackPalette(
       selected: "var(--track-video-sel)",
     };
   }
-  if (track.kind === "lyrics") {
+  if (track.kind === "subtitle") {
     return {
-      bg: "var(--track-lyrics-bg)",
-      bar: "var(--track-lyrics-bar)",
-      selected: "var(--track-lyrics-sel)",
+      bg: "var(--track-subtitle-bg)",
+      bar: "var(--track-subtitle-bar)",
+      selected: "var(--track-subtitle-sel)",
     };
   }
   if (track.kind === "audio_bgm") {
@@ -128,14 +128,14 @@ export function MultiTrackTimeline({ studio }: MultiTrackTimelineProps) {
     rulerTicks.push(sec * 1000);
   }
 
-  const videoAndLyricsTracks = timeline.tracks.filter(
-    (t) => t.kind === "video" || t.kind === "lyrics",
+  const videoAndSubtitleTracks = timeline.tracks.filter(
+    (t) => t.kind === "video" || t.kind === "subtitle",
   );
   const audioTracks = timeline.tracks.filter(
     (t) => t.kind === "audio_bgm" || t.kind === "audio_ambient" || t.kind === "audio_sfx",
   );
-  const orderedTracks = [...videoAndLyricsTracks, ...audioTracks];
-  const firstAudioIndex = videoAndLyricsTracks.length;
+  const orderedTracks = [...videoAndSubtitleTracks, ...audioTracks];
+  const firstAudioIndex = videoAndSubtitleTracks.length;
 
   return (
     <section
@@ -478,9 +478,9 @@ export function MultiTrackTimeline({ studio }: MultiTrackTimelineProps) {
                     );
                   })}
 
-                  {/* Lyrics Track Cues */}
-                  {track.kind === "lyrics" &&
-                    track.lyricsCues.map((cue) => {
+                  {/* Subtitle Track Cues */}
+                  {track.kind === "subtitle" &&
+                    track.subtitleCues.map((cue) => {
                       const palette = getTrackPalette(track);
                       const leftPx = msToPx(cue.startMs);
                       const widthPx = Math.max(36, msToPx(Math.max(500, cue.endMs - cue.startMs)));
