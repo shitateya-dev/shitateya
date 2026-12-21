@@ -117,8 +117,9 @@ crates/shitateya-core/src/
 タイムライン動画書き出しは `features/timeline/` の 3 層で次のように分離する。
 
 1. **`timeline/domain`**: 複数ビデオ／オーディオ／汎用字幕トラック、衝突防止配置・編集、キーフレーム補間、エフェクトスタック、クリップ変換、色調補正、トランジション、ダッキング規則、音声ミックスプリセット（`FullMix` / `MusicOnly` / `VoiceOnly`）、SRT 変換を純粋なデータ構造と検証ルールで表現し、実効ゲインやミュート状態・トラック出力計画を計算する。
-2. **`timeline/application`**: `VideoExporterPort` を通じて検証済みタイムラインと書き出し仕様（解像度・FPS・ミックスプリセット・出力パス）を受け渡し、ビジネス手順（検証 → 出力計画確定 → 書き出し要求）を `flows/` に記述する。
-3. **`timeline/adapters`・`project/adapters`・`media_binaries`**: `crates/shitateya-core/src/media_binaries.rs` が `ffmpeg` / `ffprobe` バイナリを「環境変数（`SHITATEYA_FFMPEG_BIN` / `SHITATEYA_FFPROBE_BIN`）→ 実行ファイル同梱パス（`.app/Contents/MacOS/`・Tauri sidecar・`Resources/bin/`・`/usr/lib/shitateya/bin/`）→ システム `PATH`」の順で一元解決する。各アダプタ（`HostMediaProbeAdapter`・`RealTimelineFrameRenderer`・`FfmpegVideoExporter`・`BeatDetectionAdapter`）はこの共通解決ロジック経由でプロセスを起動し、未配置時もパニックせず日本語エラーを返す。
+2. **`timeline/application`**: `VideoExporterPort` を通じて検証済みタイムラインと書き出し仕様（解像度・FPS・ミックスプリセット・出力パス）、およびその回だけの仕上げの指定（画質・書き出し速度・目標ビットレート・コマ数の扱い・音の大きさ。`domain/export_encoding.rs` の `VideoEncodingSettings` を素材のフレームレートと合わせて `ResolvedVideoEncoding` に決めたもの）を受け渡し、ビジネス手順（検証 → 出力計画確定 → 素材のフレームレートの確認（`SourceFrameRateProbePort`。コマ数の扱いが作品どおりでないときだけ）→ 書き出し要求）を `flows/` に記述する。仕上げの指定は作品（.sht）には保存しない。
+3. **`timeline/adapters`・`project/adapters`・`media_binaries`**: `crates/shitateya-core/src/media_binaries.rs` が `ffmpeg` / `ffprobe` バイナリを「環境変数（`SHITATEYA_FFMPEG_BIN` / `SHITATEYA_FFPROBE_BIN`）→ 実行ファイル同梱パス（`.app/Contents/MacOS/`・Tauri sidecar・`Resources/bin/`・`/usr/lib/shitateya/bin/`）→ システム `PATH`」の順で一元解決する。各アダプタ（`HostMediaProbeAdapter`・`RealTimelineFrameRenderer`・`FfmpegVideoExporter`・`FfprobeFrameRateProbe`・`BeatDetectionAdapter`）はこの共通解決ロジック経由でプロセスを起動し、未配置時もパニックせず日本語エラーを返す。
+4. **書き出しの仕上げ（`timeline/adapters/export_finishing.rs`）**: 合成の出口（`[vout]` / `[aout]`）より後ろだけを受け持ち、BT.709・通常レンジへの変換と記録、コマを混ぜる段、x264 の符号化の引数、2 パスの loudnorm による音の大きさの調整と書き出し後の測り直しを組み立てる。`FfmpegVideoExporter` は出力先を先に検査し、出力先と同じフォルダの一時ファイルへ書き出して、成功したときだけ出力先へ置き換える（失敗時は一時ファイルを消す）。
 
 ---
 
