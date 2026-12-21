@@ -533,7 +533,7 @@ describe("Issue #129 Final: 音声発話区間検出・台本自動整列・無�
 
     // 配置後の字幕編集ビューおよび SRT 書き出しへそのまま反映されること
     const postInsertHtml = renderToStaticMarkup(createElement(SubtitleInspectorTab, { studio }));
-    expect(postInsertHtml).toContain("字幕編集 (3)");
+    expect(postInsertHtml).toContain("字幕 (3)");
     expect(postInsertHtml).toContain("オープニングの挨拶です。");
 
     const srt = await studio.exportSubtitlesSrt();

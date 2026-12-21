@@ -462,7 +462,7 @@ describe("Issue #214 Part 2: ProgramMonitor マルチカム切替モード統合
     const multicamCutHtml = renderToStaticMarkup(
       createElement(ProgramMonitor, { studio: makeStudio() }),
     );
-    expect(multicamCutHtml).toContain("LIVE CAM 3");
+    expect(multicamCutHtml).toContain("放送中 カメラ3");
     expect(multicamCutHtml).toContain("3 区間");
     expect(multicamCutHtml).toContain("タイムラインへ確定配置");
 

@@ -689,23 +689,26 @@ export function TitleTemplatesPanel({
         disabled ? "pointer-events-none opacity-60" : ""
       }`}
     >
-      {/* Top Studio Header */}
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2">
-        <div className="flex items-center gap-1.5">
+      {/* Top Studio Header (compact non-wrapping badges so 284px never causes 2-line breaks) */}
+      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] pb-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
           <Clapperboard className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
-          <span className="font-semibold tracking-tight text-[var(--text-primary)]">
-            タイトルテンプレート
+          <span
+            data-testid="title-templates-heading"
+            className="shrink-0 whitespace-nowrap font-semibold tracking-tight text-[var(--text-primary)]"
+          >
+            タイトル
           </span>
           <span
             data-testid="title-templates-count-badge"
-            className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[9px] tabular-nums text-[var(--text-secondary)]"
+            className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[9px] tabular-nums text-[var(--text-secondary)]"
           >
             全 {allTemplates.length} 件
           </span>
           {customTemplates.length > 0 && (
             <span
               data-testid="title-custom-count-badge"
-              className="rounded-[2px] border border-[var(--accent-focus)]/50 bg-[var(--accent-tint)] px-1.5 py-0.5 font-mono text-[9px] tabular-nums text-[var(--text-primary)]"
+              className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)]/50 bg-[var(--accent-tint)] px-1.5 py-0.5 font-mono text-[9px] tabular-nums text-[var(--text-primary)]"
             >
               マイ {customTemplates.length}
             </span>
@@ -714,7 +717,7 @@ export function TitleTemplatesPanel({
 
         <span
           data-testid="title-playhead-readout"
-          className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-[var(--text-secondary)]"
+          className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-[var(--text-secondary)]"
         >
           TC {formatPlayheadClock(playheadMs)}
         </span>
@@ -829,19 +832,24 @@ export function TitleTemplatesPanel({
                     />
                   </div>
                   <div className="space-y-0.5 p-1.5">
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="truncate text-[10px] font-semibold text-[var(--text-primary)]">
+                    <div className="flex items-start justify-between gap-1">
+                      <span
+                        title={template.name}
+                        className="line-clamp-2 break-words text-[10px] font-semibold leading-tight text-[var(--text-primary)]"
+                      >
                         {template.name}
                       </span>
                       {template.isCustom && (
-                        <span className="shrink-0 rounded-[2px] bg-[var(--accent-focus)]/20 px-1 py-0.2 text-[8px] font-medium text-[var(--accent-focus)]">
+                        <span className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--accent-focus)]/20 px-1 py-0.2 text-[8px] font-medium text-[var(--accent-focus)]">
                           カスタム
                         </span>
                       )}
                     </div>
-                    <div className="flex items-center justify-between text-[9px] text-[var(--text-muted)]">
-                      <span>{getTitleCategoryLabel(template.category)}</span>
-                      <span className="font-mono tabular-nums">
+                    <div className="flex items-center justify-between gap-1 text-[9px] text-[var(--text-muted)]">
+                      <span className="whitespace-nowrap">
+                        {getTitleCategoryLabel(template.category)}
+                      </span>
+                      <span className="shrink-0 whitespace-nowrap font-mono tabular-nums">
                         {formatDurationSeconds(template.defaults.durationMs)}
                       </span>
                     </div>
@@ -1165,9 +1173,9 @@ export function TitleTemplatesPanel({
             disabled={disabled}
             data-testid="title-insert-button"
             onClick={handleInsertTitle}
-            className="flex h-[26px] flex-1 items-center justify-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--accent-focus)]/25"
+            className="flex h-[26px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--accent-focus)]/25"
           >
-            <Plus className="h-3.5 w-3.5" />
+            <Plus className="h-3.5 w-3.5 shrink-0" />
             <span>タイムラインへ挿入</span>
           </button>
 
@@ -1177,16 +1185,16 @@ export function TitleTemplatesPanel({
             data-testid="title-reset-defaults-button"
             title="初期値に戻す"
             onClick={handleResetDefaults}
-            className="flex h-[26px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] disabled:opacity-40"
+            className="flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] disabled:opacity-40"
           >
-            <RotateCcw className="h-3 w-3" />
+            <RotateCcw className="h-3 w-3 shrink-0" />
             <span>初期値に戻す</span>
           </button>
         </div>
 
         {/* Save / Delete Custom Template Row */}
         <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
-          <div className="flex items-center gap-1">
+          <div className="flex flex-col gap-1">
             <input
               type="text"
               data-testid="title-custom-name-input"
@@ -1194,16 +1202,16 @@ export function TitleTemplatesPanel({
               value={customTemplateName}
               onChange={(event) => setCustomTemplateName(event.target.value)}
               placeholder="マイテンプレート名（省略時は自動命名）"
-              className="h-[24px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+              className="h-[24px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
             />
             <button
               type="button"
               disabled={disabled}
               data-testid="title-save-custom-button"
               onClick={handleSaveCustomTemplate}
-              className="flex h-[24px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+              className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
             >
-              <BookmarkPlus className="h-3 w-3" />
+              <BookmarkPlus className="h-3 w-3 shrink-0" />
               <span>マイテンプレートとして保存</span>
             </button>
           </div>

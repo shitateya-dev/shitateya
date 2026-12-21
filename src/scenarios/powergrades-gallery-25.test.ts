@@ -657,6 +657,7 @@ describe("Issue #25: DaVinci PowerGrades ギャラリー・選択貼り付け・
         createElement(ColorWheelsPanel, {
           studio,
           selectedClip: updatedV1Clips[0],
+          initialPowerGradesOpen: true,
         }),
       );
       expect(panelHtml).toContain('data-testid="powergrades-gallery-panel"');

@@ -1,5 +1,8 @@
 import { useSyncExternalStore } from "react";
-import type { MediaAssetDto_Serialize } from "../../generated/bindings";
+import type {
+  MediaAssetDto_Serialize,
+  TimelineSnapshotDto_Serialize,
+} from "../../generated/bindings";
 import {
   DEFAULT_MULTICAM_ANGLE_COLORS,
   MAX_MULTICAM_ANGLES,
@@ -92,8 +95,48 @@ function resolveAssetDurationMs(asset: MediaAssetDto_Serialize): number {
 }
 
 /**
+ * メディアプール素材に加え、タイムライン上の映像クリップ参照も補完して
+ * マルチカム割当候補の素材一覧を組み立てる。
+ */
+export function collectMulticamSourceAssets(
+  mediaAssets: readonly MediaAssetDto_Serialize[],
+  timeline?: TimelineSnapshotDto_Serialize | null,
+): MediaAssetDto_Serialize[] {
+  if (!timeline) {
+    return [...mediaAssets];
+  }
+  const merged: MediaAssetDto_Serialize[] = [...mediaAssets];
+  const seenPaths = new Set(mediaAssets.map((asset) => asset.path));
+  const seenIds = new Set(mediaAssets.map((asset) => asset.id));
+
+  for (const track of timeline.tracks) {
+    if (track.kind !== "video") continue;
+    for (const clip of track.clips) {
+      if (!clip.sourcePath || seenPaths.has(clip.sourcePath)) continue;
+      const syntheticId = seenIds.has(clip.id) ? `tl_asset_${clip.id}` : clip.id;
+      seenPaths.add(clip.sourcePath);
+      seenIds.add(syntheticId);
+      merged.push({
+        id: syntheticId,
+        name: clip.name,
+        path: clip.sourcePath,
+        kind: "video",
+        width: null,
+        height: null,
+        durationMs: clip.durationMs,
+        fps: timeline.fps,
+        waveformPeaks: [],
+        fileSizeBytes: null,
+        thumbnailUri: "",
+      });
+    }
+  }
+  return merged;
+}
+
+/**
  * プロジェクトのメディア資産からマルチカムアングルへ割り当て可能な映像・画像素材のみを返す。
- * 動画素材を先頭、画像素材を後続にして、実収録カメラ素材が優先的に CAM 1〜4 へ入る順序にする。
+ * 動画素材を先頭、画像素材を後続にして、実収録カメラ素材が優先的にカメラ1〜4へ入る順序にする。
  */
 export function getMulticamEligibleAssets(
   mediaAssets: readonly MediaAssetDto_Serialize[],
@@ -119,7 +162,7 @@ export function buildMulticamAngleFromAsset(
   return {
     id: `cam${index}`,
     index,
-    label: existing?.label?.trim() || `カメラ ${index}`,
+    label: existing?.label?.trim() || `カメラ${index}`,
     assetId: asset.id,
     assetName: asset.name,
     durationMs: resolveAssetDurationMs(asset),
@@ -153,7 +196,8 @@ export function buildDefaultMulticamGroupFromAssets(
 }
 
 /**
- * 既存のマルチカムグループに最新メディア資産のメタデータ（名称・尺・波形）を反映する。
+ * 既存のマルチカムグループに最新メディア資産のメタデータ（名称・尺・波形）を反映し、
+ * 手動解除されていない空きカメラ枠（1〜4）へ未割当の映像・画像素材を自動で補完する。
  * グループ未作成またはアングルが空の場合はプロジェクト素材から自動初期化する。
  */
 export function reconcileMulticamGroupWithAssets(
@@ -164,7 +208,8 @@ export function reconcileMulticamGroupWithAssets(
   if (!group) {
     return buildDefaultMulticamGroupFromAssets(mediaAssets, projectName);
   }
-  if (group.angles.length === 0) {
+  const manuallyCleared = new Set<MulticamAngleIndex>(group.manuallyClearedSlots ?? []);
+  if (group.angles.length === 0 && manuallyCleared.size === 0) {
     const eligible = getMulticamEligibleAssets(mediaAssets);
     if (eligible.length > 0) {
       return buildDefaultMulticamGroupFromAssets(mediaAssets, projectName);
@@ -174,7 +219,7 @@ export function reconcileMulticamGroupWithAssets(
 
   const assetMap = new Map(mediaAssets.map((asset) => [asset.id, asset]));
   let changed = false;
-  const nextAngles = group.angles.map((angle) => {
+  const nextAngles: MulticamAngle[] = group.angles.map((angle) => {
     const liveAsset = assetMap.get(angle.assetId);
     if (!liveAsset) return angle;
     const liveDuration = resolveAssetDurationMs(liveAsset);
@@ -203,10 +248,52 @@ export function reconcileMulticamGroupWithAssets(
     };
   });
 
+  // 後から追加された素材を、手動で未割当にしていない空きカメラ枠（1〜4）へ自動割当する
+  if (nextAngles.length < MAX_MULTICAM_ANGLES) {
+    const usedSlots = new Set<MulticamAngleIndex>(nextAngles.map((angle) => angle.index));
+    const usedAssetIds = new Set(nextAngles.map((angle) => angle.assetId));
+    const unassignedEligible = getMulticamEligibleAssets(mediaAssets).filter(
+      (asset) => !usedAssetIds.has(asset.id),
+    );
+    let candidateIdx = 0;
+    const allSlots: readonly MulticamAngleIndex[] = [1, 2, 3, 4];
+    for (const slot of allSlots) {
+      if (usedSlots.has(slot) || manuallyCleared.has(slot)) continue;
+      const nextAsset = unassignedEligible[candidateIdx];
+      if (!nextAsset) break;
+      candidateIdx += 1;
+      nextAngles.push(
+        buildMulticamAngleFromAsset(nextAsset, slot, {
+          audioFollowsVideo: group.audioMode === "follow_video",
+        }),
+      );
+      usedSlots.add(slot);
+      usedAssetIds.add(nextAsset.id);
+      changed = true;
+    }
+  }
+
   if (!changed) return group;
+
+  nextAngles.sort((a, b) => a.index - b.index);
+  const validAngleIds = new Set(nextAngles.map((angle) => angle.id));
+  const defaultAngle = resolveDefaultAngle(nextAngles);
+  const nextReferenceAngleId =
+    group.referenceAngleId && validAngleIds.has(group.referenceAngleId)
+      ? group.referenceAngleId
+      : defaultAngle?.id;
+  const nextCuts =
+    group.cuts.length > 0
+      ? group.cuts
+      : defaultAngle
+        ? [{ id: `mcut_0_${defaultAngle.id}`, startMs: 0, angleId: defaultAngle.id }]
+        : [];
+
   return {
     ...group,
     angles: nextAngles,
+    cuts: nextCuts,
+    referenceAngleId: nextReferenceAngleId,
   };
 }
 
@@ -221,11 +308,14 @@ export function assignMulticamAngleAsset(
 ): MulticamGroup {
   const existing = group.angles.find((angle) => angle.index === slot);
   const others = group.angles.filter((angle) => angle.index !== slot);
+  const clearedSet = new Set<MulticamAngleIndex>(group.manuallyClearedSlots ?? []);
 
   let nextAngles: MulticamAngle[];
   if (!asset) {
     nextAngles = others;
+    clearedSet.add(slot);
   } else {
+    clearedSet.delete(slot);
     const isSameAsset = existing?.assetId === asset.id;
     const nextAngle = buildMulticamAngleFromAsset(asset, slot, {
       label: existing?.label,
@@ -251,12 +341,16 @@ export function assignMulticamAngleAsset(
         { defaultAngleId: defaultAngle.id },
       )
     : [];
+  const nextManuallyCleared = Array.from(clearedSet).sort((a, b) => a - b);
 
   return {
     ...group,
     angles: nextAngles,
     cuts: normalizedCuts,
     referenceAngleId: nextReferenceAngleId,
+    ...(nextManuallyCleared.length > 0
+      ? { manuallyClearedSlots: nextManuallyCleared }
+      : { manuallyClearedSlots: undefined }),
   };
 }
 
@@ -304,7 +398,7 @@ function sanitizeAngle(raw: unknown): MulticamAngle | null {
   const assetName =
     typeof rec.assetName === "string" && rec.assetName.trim() ? rec.assetName.trim() : assetId;
   const label =
-    typeof rec.label === "string" && rec.label.trim() ? rec.label.trim() : `カメラ ${rec.index}`;
+    typeof rec.label === "string" && rec.label.trim() ? rec.label.trim() : `カメラ${rec.index}`;
   const durationMs =
     typeof rec.durationMs === "number" && Number.isFinite(rec.durationMs) && rec.durationMs > 0
       ? Math.round(rec.durationMs)
@@ -387,6 +481,18 @@ function sanitizeGroup(raw: unknown): MulticamGroup | null {
       ? rec.referenceAngleId
       : defaultAngle?.id;
 
+  const manuallyClearedSlots: MulticamAngleIndex[] = [];
+  if (Array.isArray(rec.manuallyClearedSlots)) {
+    const seenCleared = new Set<MulticamAngleIndex>();
+    for (const slot of rec.manuallyClearedSlots) {
+      if (isValidAngleIndex(slot) && !seenSlots.has(slot) && !seenCleared.has(slot)) {
+        seenCleared.add(slot);
+        manuallyClearedSlots.push(slot);
+      }
+    }
+    manuallyClearedSlots.sort((a, b) => a - b);
+  }
+
   return {
     id,
     name,
@@ -394,6 +500,7 @@ function sanitizeGroup(raw: unknown): MulticamGroup | null {
     cuts,
     audioMode,
     referenceAngleId,
+    ...(manuallyClearedSlots.length > 0 ? { manuallyClearedSlots } : {}),
   };
 }
 

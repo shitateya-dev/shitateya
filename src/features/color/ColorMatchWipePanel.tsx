@@ -588,16 +588,16 @@ export function ColorMatchWipePanel({
       } ${className}`}
     >
       {/* Studio Panel Header */}
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2">
+      <div className="flex items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] pb-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <Sparkles
             className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]"
             strokeWidth={1.75}
           />
-          <h3 className="m-0 truncate text-[11px] font-semibold tracking-wide text-[var(--text-primary)]">
-            カラーマッチ &amp; 分割比較
+          <h3 className="m-0 whitespace-nowrap text-[11px] font-semibold tracking-wide text-[var(--text-primary)]">
+            色合わせ・比較
           </h3>
-          <span className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[9px] font-medium uppercase tracking-wider text-[var(--text-secondary)]">
+          <span className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[9px] font-medium uppercase tracking-wider text-[var(--text-secondary)]">
             WB / Lab
           </span>
         </div>
@@ -609,9 +609,9 @@ export function ColorMatchWipePanel({
           onClick={handleResetAll}
           title="自動ホワイトバランス・ショットマッチ・ワイプをすべてリセット"
           aria-label="カラーマッチをリセット"
-          className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+          className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
         >
-          <RotateCcw className="h-3 w-3" strokeWidth={1.75} />
+          <RotateCcw className="h-3 w-3 shrink-0" strokeWidth={1.75} />
           リセット
         </button>
       </div>
@@ -718,8 +718,8 @@ export function ColorMatchWipePanel({
           </span>
         </div>
 
-        {/* Orientation & Compare Mode Toggles */}
-        <div className="grid grid-cols-2 gap-1.5">
+        {/* Orientation & Compare Mode Toggles (stacked into 2 crisp rows so labels never clip at 284px) */}
+        <div className="grid grid-cols-1 gap-1">
           <fieldset
             aria-label="分割方向"
             className="m-0 grid min-w-0 grid-cols-2 gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
@@ -732,13 +732,13 @@ export function ColorMatchWipePanel({
               onClick={() =>
                 onChange(updateWipeSettingsInConfig(config, { wipeOrientation: "vertical" }))
               }
-              className={`flex items-center justify-center gap-1 rounded-[2px] px-1 py-0.5 text-[10px] font-medium transition-colors ${
+              className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                 config.wipeOrientation === "vertical"
                   ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               }`}
             >
-              <Columns2 className="h-2.5 w-2.5" strokeWidth={1.8} />
+              <Columns2 className="h-2.5 w-2.5 shrink-0" strokeWidth={1.8} />
               左右分割
             </button>
             <button
@@ -749,13 +749,13 @@ export function ColorMatchWipePanel({
               onClick={() =>
                 onChange(updateWipeSettingsInConfig(config, { wipeOrientation: "horizontal" }))
               }
-              className={`flex items-center justify-center gap-1 rounded-[2px] px-1 py-0.5 text-[10px] font-medium transition-colors ${
+              className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                 config.wipeOrientation === "horizontal"
                   ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               }`}
             >
-              <Rows2 className="h-2.5 w-2.5" strokeWidth={1.8} />
+              <Rows2 className="h-2.5 w-2.5 shrink-0" strokeWidth={1.8} />
               上下分割
             </button>
           </fieldset>
@@ -772,7 +772,7 @@ export function ColorMatchWipePanel({
               onClick={() =>
                 onChange(updateWipeSettingsInConfig(config, { wipeCompareMode: "before-after" }))
               }
-              className={`rounded-[2px] px-1 py-0.5 text-[10px] font-medium transition-colors ${
+              className={`whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                 effectiveCompareMode === "before-after"
                   ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -795,7 +795,7 @@ export function ColorMatchWipePanel({
                   updateWipeSettingsInConfig(config, { wipeCompareMode: "reference-current" }),
                 )
               }
-              className={`truncate rounded-[2px] px-1 py-0.5 text-[10px] font-medium transition-colors ${
+              className={`whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                 effectiveCompareMode === "reference-current"
                   ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -842,15 +842,15 @@ export function ColorMatchWipePanel({
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             disabled={disabled}
             data-testid="auto-wb-gray-world-button"
             onClick={handleRunGrayWorld}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+            className="flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
           >
-            <Wand2 className="h-3 w-3 text-[var(--accent-focus)]" strokeWidth={1.75} />
+            <Wand2 className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" strokeWidth={1.75} />
             自動ホワイトバランス（全体解析）
           </button>
 
@@ -861,13 +861,13 @@ export function ColorMatchWipePanel({
             aria-pressed={eyedropperArmed}
             onClick={() => setEyedropperArmed((prev) => !prev)}
             title="プレビュー上の白い被写体をクリックして白点を取得"
-            className={`flex items-center justify-center gap-1 rounded-[2px] border px-2 py-1 text-[10px] font-medium transition-colors ${
+            className={`flex shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-2 py-1 text-[10px] font-medium transition-colors ${
               eyedropperArmed
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             } disabled:opacity-40`}
           >
-            <Pipette className="h-3 w-3" strokeWidth={1.75} />
+            <Pipette className="h-3 w-3 shrink-0" strokeWidth={1.75} />
             スポイト
           </button>
         </div>

@@ -265,7 +265,7 @@ function AngleWaveformStrip({
   );
   return (
     <div
-      className="flex h-6 items-end gap-[2px] rounded-[2px] border border-[#242730] bg-[#0a0b0e] px-1.5 py-1"
+      className="flex h-3.5 min-h-[12px] items-end gap-[2px] rounded-[2px] border border-[#242730] bg-[#0a0b0e] px-1 py-0.5 xl:h-5 xl:px-1.5"
       aria-hidden="true"
     >
       {bars.map((bar) => (
@@ -414,38 +414,38 @@ export function MulticamSwitcherPanel({
       aria-label="マルチカメラ 2×2 同期・ライブ切替パネル"
       tabIndex={-1}
       onKeyDown={handlePanelKeyDown}
-      className={`space-y-2.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] ${
+      className={`flex h-full min-h-0 flex-1 flex-col gap-1.5 overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] xl:gap-2 xl:p-2 ${
         disabled ? "pointer-events-none opacity-60" : ""
       }`}
     >
       {/* Top Studio Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2">
-        <div className="flex items-center gap-1.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] pb-1">
+        <div className="flex min-w-0 items-center gap-1.5">
           <Grid2x2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
-          <span className="font-semibold tracking-tight text-[var(--text-primary)]">
+          <span className="whitespace-nowrap font-semibold tracking-tight text-[var(--text-primary)]">
             マルチカメラ切替
           </span>
           <span
             data-testid="multicam-group-name"
-            className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
+            className="hidden max-w-[120px] truncate rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] xl:inline"
           >
             {group.name}
           </span>
           {activeAngle ? (
             <span
               data-testid="multicam-live-tally-badge"
-              className="inline-flex items-center gap-1 rounded-[2px] border border-[#ef4444]/60 bg-[#ef4444]/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold tracking-wider text-[#fca5a5]"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[#ef4444]/60 bg-[#ef4444]/15 px-1.5 py-0.5 text-[9px] font-semibold tracking-wide text-[#fca5a5]"
             >
               <span className="h-1.5 w-1.5 rounded-full bg-[#ef4444]" />
-              LIVE CAM {activeAngle.index}
+              放送中 カメラ{activeAngle.index}
             </span>
           ) : null}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex shrink-0 flex-wrap items-center gap-1">
           <span
             data-testid="multicam-playhead-readout"
-            className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-[var(--text-secondary)]"
+            className="whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-[var(--text-secondary)]"
           >
             {formatMulticamTimecode(playheadMs)}
           </span>
@@ -454,7 +454,7 @@ export function MulticamSwitcherPanel({
           <fieldset
             data-testid="multicam-audio-mode"
             aria-label="マルチカメラ音声追従モード"
-            className="m-0 inline-flex overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0"
+            className="m-0 inline-flex shrink-0 overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0"
           >
             <button
               type="button"
@@ -462,13 +462,13 @@ export function MulticamSwitcherPanel({
               aria-pressed={group.audioMode === "follow_video"}
               disabled={disabled}
               onClick={() => actions.setAudioMode("follow_video")}
-              className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] transition-colors ${
+              className={`inline-flex items-center gap-1 whitespace-nowrap px-1.5 py-0.5 text-[10px] transition-colors ${
                 group.audioMode === "follow_video"
                   ? "bg-[var(--accent-focus)]/25 font-semibold text-[var(--text-primary)]"
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               }`}
             >
-              <Volume2 className="h-3 w-3" />
+              <Volume2 className="h-3 w-3 shrink-0" />
               映像に追従
             </button>
             <button
@@ -477,13 +477,13 @@ export function MulticamSwitcherPanel({
               aria-pressed={group.audioMode === "lock_cam1"}
               disabled={disabled}
               onClick={() => actions.setAudioMode("lock_cam1")}
-              className={`inline-flex items-center gap-1 border-l border-[var(--border-default)] px-2 py-0.5 text-[10px] transition-colors ${
+              className={`inline-flex items-center gap-1 whitespace-nowrap border-l border-[var(--border-default)] px-1.5 py-0.5 text-[10px] transition-colors ${
                 group.audioMode === "lock_cam1"
                   ? "bg-[var(--accent-focus)]/25 font-semibold text-[var(--text-primary)]"
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               }`}
             >
-              <Lock className="h-3 w-3" />
+              <Lock className="h-3 w-3 shrink-0" />
               カメラ1の音声を固定
             </button>
           </fieldset>
@@ -499,9 +499,9 @@ export function MulticamSwitcherPanel({
                 : "波形自動同期には 2 台以上のカメラ波形が必要です"
             }
             onClick={handleRunAutoSync}
-            className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
           >
-            <AudioWaveform className="h-3 w-3 text-[var(--accent-focus)]" />
+            <AudioWaveform className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
             波形自動同期
           </button>
         </div>
@@ -510,17 +510,20 @@ export function MulticamSwitcherPanel({
       {syncSummaryMessage ? (
         <div
           data-testid="multicam-sync-status"
-          className="flex items-center justify-between rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[10px] text-[var(--text-secondary)]"
+          className="flex shrink-0 items-center justify-between rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)]"
         >
-          <span>{syncSummaryMessage}</span>
-          <span className="font-mono text-[9px] text-[var(--text-muted)]">
-            基準: CAM {referenceAngle?.index ?? 1}
+          <span className="truncate">{syncSummaryMessage}</span>
+          <span className="shrink-0 whitespace-nowrap font-mono text-[9px] text-[var(--text-muted)]">
+            基準: カメラ{referenceAngle?.index ?? 1}
           </span>
         </div>
       ) : null}
 
-      {/* 2x2 Camera Angle Viewer Grid */}
-      <div data-testid="multicam-angle-grid" className="grid grid-cols-2 gap-2">
+      {/* 2x2 Camera Angle Viewer Grid (responsive flex-1 min-h-0 so all 4 tiles fit in 1280x720) */}
+      <div
+        data-testid="multicam-angle-grid"
+        className="grid min-h-0 flex-1 grid-cols-2 grid-rows-2 gap-1.5 overflow-y-auto"
+      >
         {CAMERA_SLOTS.map((slot) => {
           const angle = angleBySlot.get(slot);
           const hasAssetSelector = Boolean(availableAssets && onAssignAngleAsset);
@@ -529,21 +532,25 @@ export function MulticamSwitcherPanel({
               <div
                 key={`empty-slot-${slot}`}
                 data-testid={`multicam-angle-empty-${slot}`}
-                className="flex min-h-[126px] flex-col items-center justify-center gap-1.5 rounded-[3px] border border-dashed border-[var(--border-subtle)] bg-[#0f1014] p-2 text-[var(--text-muted)]"
+                className="flex min-h-0 flex-col items-center justify-center gap-1 rounded-[3px] border border-dashed border-[var(--border-subtle)] bg-[#0f1014] p-1.5 text-[var(--text-muted)]"
               >
-                <Camera className="h-4 w-4 opacity-40" />
-                <span className="font-mono text-[10px]">CAM {slot} 未割当</span>
+                <div className="flex items-center gap-1">
+                  <Camera className="h-3.5 w-3.5 shrink-0 opacity-45" />
+                  <span className="whitespace-nowrap text-[10px] font-medium">
+                    カメラ{slot} 未割当
+                  </span>
+                </div>
                 {hasAssetSelector && availableAssets && onAssignAngleAsset ? (
                   <select
                     data-testid={`multicam-angle-asset-select-${slot}`}
-                    aria-label={`カメラ ${slot} の素材を選択`}
+                    aria-label={`カメラ${slot}の素材を選択`}
                     value=""
                     disabled={disabled || availableAssets.length === 0}
                     onChange={(event) => {
                       const nextId = event.target.value;
                       onAssignAngleAsset(slot, nextId ? nextId : null);
                     }}
-                    className="h-[22px] max-w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-40"
+                    className="h-[20px] max-w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-40"
                   >
                     <option value="">
                       {availableAssets.length > 0 ? "素材を割り当て..." : "映像・画像素材なし"}
@@ -575,7 +582,7 @@ export function MulticamSwitcherPanel({
               key={angle.id}
               data-testid={`multicam-angle-card-${angle.index}`}
               data-active={isActive ? "true" : "false"}
-              className={`flex flex-col overflow-hidden rounded-[3px] border bg-[#12141a] transition-colors ${
+              className={`flex min-h-0 flex-col overflow-hidden rounded-[3px] border bg-[#12141a] transition-colors ${
                 isActive
                   ? "border-[#ef4444] shadow-[0_0_0_1px_rgba(239,68,68,0.75)]"
                   : "border-[var(--border-default)] hover:border-[#525866]"
@@ -590,94 +597,100 @@ export function MulticamSwitcherPanel({
                   actions.switchAngleById(angle.id);
                   setSelectedSegmentStartMs(null);
                 }}
-                className="group flex flex-col gap-1.5 bg-[#0d0f14] p-2 text-left transition-colors hover:bg-[#141720]"
+                className="group flex min-h-0 flex-1 flex-col justify-between gap-1 bg-[#0d0f14] px-1.5 py-1 text-left transition-colors hover:bg-[#141720] xl:p-2"
               >
-                <div className="flex items-center justify-between gap-1.5">
-                  <div className="flex min-w-0 items-center gap-1.5">
+                <div className="flex items-center justify-between gap-1">
+                  <div className="flex min-w-0 items-center gap-1">
                     <span
                       style={{
                         backgroundColor: isActive ? "#ef4444" : angle.colorHex,
                       }}
-                      className="inline-flex h-4 min-w-[18px] items-center justify-center rounded-[2px] px-1 font-mono text-[9px] font-bold text-white"
+                      className="inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-[2px] px-1 font-mono text-[9px] font-bold text-white"
                     >
                       {angle.index}
                     </span>
-                    <span className="truncate font-semibold text-[#e6e9f0]">{angle.label}</span>
+                    <span className="truncate text-[10px] font-semibold text-[#e6e9f0]">
+                      {angle.label}
+                    </span>
+                    <span className="hidden min-w-0 truncate text-[9px] text-[#98a0b3] sm:inline">
+                      · {angle.assetName}
+                    </span>
                   </div>
-                  <span
-                    className={`shrink-0 rounded-[2px] px-1 py-[1px] font-mono text-[9px] font-semibold ${
-                      isActive
-                        ? "bg-[#ef4444] text-white"
-                        : "border border-[#2b2f3a] bg-[#161922] text-[#8b92a3]"
-                    }`}
-                  >
-                    {isActive ? "ON AIR" : `KEY ${angle.index}`}
-                  </span>
-                </div>
-
-                <div className="flex items-center justify-between gap-2 text-[10px] text-[#98a0b3]">
-                  <span className="truncate">{angle.assetName}</span>
-                  <span className="shrink-0 font-mono text-[9px] tabular-nums text-[#7f8799]">
-                    SRC {formatMulticamTimecode(syncedSourceMs)}
-                  </span>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <span className="hidden whitespace-nowrap font-mono text-[9px] tabular-nums text-[#7f8799] md:inline">
+                      素材 {formatMulticamTimecode(syncedSourceMs)}
+                    </span>
+                    <span
+                      className={`shrink-0 whitespace-nowrap rounded-[2px] px-1 py-[1px] text-[9px] font-semibold ${
+                        isActive
+                          ? "bg-[#ef4444] text-white"
+                          : "border border-[#2b2f3a] bg-[#161922] text-[#8b92a3]"
+                      }`}
+                    >
+                      {isActive ? "放送中" : `キー${angle.index}`}
+                    </span>
+                  </div>
                 </div>
 
                 <AngleWaveformStrip angle={angle} isActive={isActive} />
               </button>
 
-              {/* Optional Per-Slot Project Media Asset Picker */}
-              {hasAssetSelector && availableAssets && onAssignAngleAsset ? (
-                <div className="flex items-center gap-1.5 border-t border-[#1d2029] bg-[#111319] px-2 py-1">
-                  <span className="shrink-0 text-[9px] text-[var(--text-muted)]">素材</span>
-                  <select
-                    data-testid={`multicam-angle-asset-select-${angle.index}`}
-                    aria-label={`カメラ ${angle.index} の素材を選択`}
-                    value={angle.assetId}
-                    disabled={disabled}
-                    onChange={(event) => {
-                      const nextId = event.target.value;
-                      onAssignAngleAsset(angle.index, nextId ? nextId : null);
-                    }}
-                    className="h-[20px] min-w-0 flex-1 truncate rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
-                  >
-                    {!assignedAssetInPool ? (
-                      <option value={angle.assetId}>{angle.assetName}</option>
-                    ) : null}
-                    {availableAssets.map((asset) => (
-                      <option key={asset.id} value={asset.id}>
-                        {asset.name}
-                      </option>
-                    ))}
-                    <option value="">未割当にする</option>
-                  </select>
-                </div>
-              ) : null}
+              {/* Compact Unified Asset Picker + Sync Offset + Nudge Bar (1 row fits cleanly in 1280x720) */}
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-t border-[#22252e] bg-[var(--bg-panel)] px-1.5 py-0.5">
+                {hasAssetSelector && availableAssets && onAssignAngleAsset ? (
+                  <div className="flex min-w-[84px] flex-1 items-center gap-1">
+                    <span className="shrink-0 whitespace-nowrap text-[9px] text-[var(--text-muted)]">
+                      素材
+                    </span>
+                    <select
+                      data-testid={`multicam-angle-asset-select-${angle.index}`}
+                      aria-label={`カメラ${angle.index}の素材を選択`}
+                      value={angle.assetId}
+                      disabled={disabled}
+                      onChange={(event) => {
+                        const nextId = event.target.value;
+                        onAssignAngleAsset(angle.index, nextId ? nextId : null);
+                      }}
+                      className="h-[18px] min-w-0 flex-1 truncate rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 text-[9px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                    >
+                      {!assignedAssetInPool ? (
+                        <option value={angle.assetId}>{angle.assetName}</option>
+                      ) : null}
+                      {availableAssets.map((asset) => (
+                        <option key={asset.id} value={asset.id}>
+                          {asset.name}
+                        </option>
+                      ))}
+                      <option value="">未割当にする</option>
+                    </select>
+                  </div>
+                ) : null}
 
-              {/* Sync Offset Readout + Manual Nudge Strip */}
-              <div className="flex flex-wrap items-center justify-between gap-1 border-t border-[#22252e] bg-[var(--bg-panel)] px-2 py-1">
-                <div className="flex items-center gap-1">
-                  <span className="text-[9px] text-[var(--text-muted)]">同期</span>
+                <div className="flex shrink-0 items-center gap-1">
+                  <span className="whitespace-nowrap text-[9px] text-[var(--text-muted)]">
+                    同期
+                  </span>
                   <span
                     data-testid={`multicam-offset-readout-${angle.index}`}
-                    className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 py-[1px] font-mono text-[9px] font-semibold tabular-nums text-[var(--text-primary)]"
+                    className="whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 py-[1px] font-mono text-[9px] font-semibold tabular-nums text-[var(--text-primary)]"
                   >
                     {formatSyncOffsetMs(angle.syncOffsetMs)}
                   </span>
                   {isReference ? (
-                    <span className="rounded-[2px] bg-[#242834] px-1 py-[1px] text-[9px] text-[var(--text-secondary)]">
+                    <span className="whitespace-nowrap rounded-[2px] bg-[#242834] px-1 py-[1px] text-[9px] text-[var(--text-secondary)]">
                       基準
                     </span>
                   ) : estimate ? (
                     <span
                       data-testid={`multicam-sync-confidence-${angle.index}`}
-                      className="font-mono text-[9px] tabular-nums text-[#6ee7b7]"
+                      className="whitespace-nowrap font-mono text-[9px] tabular-nums text-[#6ee7b7]"
                     >
                       {Math.round(estimate.confidence * 100)}%
                     </span>
                   ) : null}
                 </div>
 
-                <div className="flex items-center gap-0.5">
+                <div className="flex shrink-0 items-center gap-0.5">
                   {MULTICAM_OFFSET_NUDGE_STEPS_MS.map((delta) => (
                     <button
                       key={`${angle.id}-nudge-${delta}`}
@@ -697,169 +710,178 @@ export function MulticamSwitcherPanel({
         })}
       </div>
 
-      {/* Compact Multicam Cut Strip */}
-      <div className="space-y-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
-            <Scissors className="h-3 w-3 text-[var(--text-secondary)]" />
-            <span className="text-[10px] font-semibold text-[var(--text-primary)]">
-              アングル切替ストリップ
-            </span>
-            <span
-              data-testid="multicam-segment-count"
-              className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-[1px] font-mono text-[9px] tabular-nums text-[var(--text-secondary)]"
-            >
-              {segments.length} 区間
-            </span>
-          </div>
-          <span className="text-[9px] text-[var(--text-muted)]">
-            フォーカス時に 1〜4 キーでライブ切替 / 区間クリックで差し替え
-          </span>
-        </div>
-
-        {/* Colored Proportional Segment Timeline Strip */}
-        <div
-          data-testid="multicam-cut-strip"
-          className="relative flex h-7 w-full overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#0b0d12]"
-        >
-          {segments.map((segment, idx) => {
-            const widthPercent =
-              totalDurationMs > 0 ? (segment.durationMs / totalDurationMs) * 100 : 0;
-            const isSelected = activeSegment?.startMs === segment.startMs;
-
-            return (
-              <button
-                key={`${segment.startMs}-${segment.angleId}`}
-                type="button"
-                data-testid={`multicam-segment-${idx}`}
-                data-angle-id={segment.angleId}
-                data-selected={isSelected ? "true" : "false"}
-                style={{
-                  width: `${widthPercent}%`,
-                  backgroundColor: segment.colorHex,
-                }}
-                title={`CAM ${segment.angleIndex} ${segment.angleLabel} (${formatMulticamTimecode(
-                  segment.startMs,
-                )} – ${formatMulticamTimecode(segment.endMs)})`}
-                onClick={() => {
-                  setSelectedSegmentStartMs(segment.startMs);
-                  onSeekMs?.(segment.startMs);
-                }}
-                className={`relative flex h-full min-w-[20px] items-center justify-center border-r border-[#0b0d12]/80 px-1 font-mono text-[10px] font-semibold text-white transition-opacity ${
-                  isSelected
-                    ? "opacity-100 ring-1 ring-inset ring-white/90"
-                    : "opacity-80 hover:opacity-100"
-                }`}
+      {/* Pinned Bottom Cut Strip & Commit CTA Footer (always visible without scrolling below the fold) */}
+      <div
+        data-testid="multicam-sticky-footer"
+        className="shrink-0 space-y-1 border-t border-[var(--border-subtle)] pt-1"
+      >
+        {/* Compact Multicam Cut Strip */}
+        <div className="space-y-1 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <Scissors className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
+              <span className="whitespace-nowrap text-[10px] font-semibold text-[var(--text-primary)]">
+                アングル切替ストリップ
+              </span>
+              <span
+                data-testid="multicam-segment-count"
+                className="whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-[1px] font-mono text-[9px] tabular-nums text-[var(--text-secondary)]"
               >
-                <span className="truncate">C{segment.angleIndex}</span>
-              </button>
-            );
-          })}
-
-          {/* Live Playhead Indicator */}
-          <div
-            aria-hidden="true"
-            style={{ left: `${playheadPercent}%` }}
-            className="pointer-events-none absolute top-0 bottom-0 w-[2px] -translate-x-1/2 bg-[#ef4444]"
-          />
-        </div>
-
-        {/* Selected Segment Quick Angle Swap & Cut Delete Bar */}
-        {activeSegment ? (
-          <div
-            data-testid="multicam-segment-editor"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5"
-          >
-            <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] tabular-nums text-[var(--text-secondary)]">
-              <span className="font-semibold text-[var(--text-primary)]">
-                区間 {formatMulticamTimecode(activeSegment.startMs)}–
-                {formatMulticamTimecode(activeSegment.endMs)}
-              </span>
-              <span className="text-[9px] text-[var(--text-muted)]">
-                元映像 {formatMulticamTimecode(activeSegment.sourceInMs)}–
-                {formatMulticamTimecode(activeSegment.sourceOutMs)}
+                {segments.length} 区間
               </span>
             </div>
-
-            <div className="flex flex-wrap items-center gap-1">
-              <span className="mr-0.5 text-[9px] text-[var(--text-muted)]">アングル差替:</span>
-              {group.angles.map((angle) => {
-                const isCurrent = activeSegment.angleId === angle.id;
-                return (
-                  <button
-                    key={`swap-${angle.id}`}
-                    type="button"
-                    data-testid={`multicam-swap-segment-angle-${angle.index}`}
-                    disabled={disabled || isCurrent}
-                    onClick={() => actions.swapSegmentAngle(activeSegment.startMs, angle.id)}
-                    className={`rounded-[2px] border px-1.5 py-[1px] font-mono text-[9px] font-semibold transition-colors ${
-                      isCurrent
-                        ? "border-white/40 bg-[#272c38] text-white"
-                        : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    CAM {angle.index}
-                  </button>
-                );
-              })}
-
-              {activeSegment.cutId !== null && activeSegment.startMs > 0 ? (
-                <button
-                  type="button"
-                  data-testid="multicam-delete-cut-btn"
-                  disabled={disabled}
-                  onClick={() => {
-                    if (activeSegment.cutId) {
-                      actions.deleteCutPoint(activeSegment.cutId);
-                      setSelectedSegmentStartMs(null);
-                    }
-                  }}
-                  className="ml-1 inline-flex items-center gap-1 rounded-[2px] border border-[#ef4444]/40 bg-[#ef4444]/10 px-1.5 py-[1px] text-[9px] text-[#fca5a5] transition-colors hover:bg-[#ef4444]/20 disabled:opacity-40"
-                >
-                  <Trash2 className="h-2.5 w-2.5" />
-                  カット点削除
-                </button>
-              ) : null}
-            </div>
+            <span className="hidden truncate text-[9px] text-[var(--text-muted)] lg:inline">
+              1〜4 キーで切替 / 区間クリックで差替
+            </span>
           </div>
-        ) : null}
-      </div>
 
-      {/* Bottom Action Footer */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-        <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] tabular-nums text-[var(--text-secondary)]">
-          <span>
-            {group.angles.length} アングル / {segments.length} 区間 / 尺{" "}
-            {formatMulticamTimecode(totalDurationMs)}
-          </span>
-          {targetTrackLabel ? (
-            <span
-              data-testid="multicam-target-track-badge"
-              className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-[1px] text-[9px] text-[var(--text-secondary)]"
+          {/* Colored Proportional Segment Timeline Strip */}
+          <div
+            data-testid="multicam-cut-strip"
+            className="relative flex h-5 w-full overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#0b0d12] xl:h-6"
+          >
+            {segments.map((segment, idx) => {
+              const widthPercent =
+                totalDurationMs > 0 ? (segment.durationMs / totalDurationMs) * 100 : 0;
+              const isSelected = activeSegment?.startMs === segment.startMs;
+
+              return (
+                <button
+                  key={`${segment.startMs}-${segment.angleId}`}
+                  type="button"
+                  data-testid={`multicam-segment-${idx}`}
+                  data-angle-id={segment.angleId}
+                  data-selected={isSelected ? "true" : "false"}
+                  style={{
+                    width: `${widthPercent}%`,
+                    backgroundColor: segment.colorHex,
+                  }}
+                  title={`カメラ${segment.angleIndex} ${segment.angleLabel} (${formatMulticamTimecode(
+                    segment.startMs,
+                  )} – ${formatMulticamTimecode(segment.endMs)})`}
+                  onClick={() => {
+                    setSelectedSegmentStartMs(segment.startMs);
+                    onSeekMs?.(segment.startMs);
+                  }}
+                  className={`relative flex h-full min-w-[20px] items-center justify-center border-r border-[#0b0d12]/80 px-1 text-[9px] font-semibold text-white transition-opacity ${
+                    isSelected
+                      ? "opacity-100 ring-1 ring-inset ring-white/90"
+                      : "opacity-80 hover:opacity-100"
+                  }`}
+                >
+                  <span className="truncate whitespace-nowrap">カメラ{segment.angleIndex}</span>
+                </button>
+              );
+            })}
+
+            {/* Live Playhead Indicator */}
+            <div
+              aria-hidden="true"
+              style={{ left: `${playheadPercent}%` }}
+              className="pointer-events-none absolute top-0 bottom-0 w-[2px] -translate-x-1/2 bg-[#ef4444]"
+            />
+          </div>
+
+          {/* Selected Segment Quick Angle Swap & Cut Delete Bar */}
+          {activeSegment ? (
+            <div
+              data-testid="multicam-segment-editor"
+              className="flex flex-wrap items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5"
             >
-              配置先: {targetTrackLabel}
-            </span>
-          ) : null}
-          {committedCount !== null ? (
-            <span
-              data-testid="multicam-committed-badge"
-              className="inline-flex items-center gap-1 rounded-[2px] border border-[#10b981]/50 bg-[#10b981]/15 px-1.5 py-[1px] text-[9px] text-[#6ee7b7]"
-            >
-              <Check className="h-2.5 w-2.5" />
-              {committedCount} クリップ確定済
-            </span>
+              <div className="flex flex-wrap items-center gap-1.5 font-mono text-[9px] tabular-nums text-[var(--text-secondary)]">
+                <span className="whitespace-nowrap font-semibold text-[var(--text-primary)]">
+                  区間 {formatMulticamTimecode(activeSegment.startMs)}–
+                  {formatMulticamTimecode(activeSegment.endMs)}
+                </span>
+                <span className="hidden whitespace-nowrap text-[9px] text-[var(--text-muted)] xl:inline">
+                  元映像 {formatMulticamTimecode(activeSegment.sourceInMs)}–
+                  {formatMulticamTimecode(activeSegment.sourceOutMs)}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="whitespace-nowrap text-[9px] text-[var(--text-muted)]">差替:</span>
+                {group.angles.map((angle) => {
+                  const isCurrent = activeSegment.angleId === angle.id;
+                  return (
+                    <button
+                      key={`swap-${angle.id}`}
+                      type="button"
+                      data-testid={`multicam-swap-segment-angle-${angle.index}`}
+                      disabled={disabled || isCurrent}
+                      onClick={() => actions.swapSegmentAngle(activeSegment.startMs, angle.id)}
+                      className={`whitespace-nowrap rounded-[2px] border px-1.5 py-[1px] text-[9px] font-semibold transition-colors ${
+                        isCurrent
+                          ? "border-white/40 bg-[#272c38] text-white"
+                          : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      カメラ{angle.index}
+                    </button>
+                  );
+                })}
+
+                {activeSegment.cutId !== null && activeSegment.startMs > 0 ? (
+                  <button
+                    type="button"
+                    data-testid="multicam-delete-cut-btn"
+                    disabled={disabled}
+                    onClick={() => {
+                      if (activeSegment.cutId) {
+                        actions.deleteCutPoint(activeSegment.cutId);
+                        setSelectedSegmentStartMs(null);
+                      }
+                    }}
+                    className="ml-0.5 inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] border border-[#ef4444]/40 bg-[#ef4444]/10 px-1.5 py-[1px] text-[9px] text-[#fca5a5] transition-colors hover:bg-[#ef4444]/20 disabled:opacity-40"
+                  >
+                    <Trash2 className="h-2.5 w-2.5 shrink-0" />
+                    カット点削除
+                  </button>
+                ) : null}
+              </div>
+            </div>
           ) : null}
         </div>
 
-        <button
-          type="button"
-          data-testid="multicam-commit-clips-btn"
-          disabled={disabled || segments.length === 0}
-          onClick={handleCommitClips}
-          className="inline-flex items-center gap-1.5 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)]/20 px-3 py-1 text-[11px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--accent-focus)]/35 disabled:opacity-40"
+        {/* Bottom Action Footer */}
+        <div
+          data-testid="multicam-commit-footer"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-1.5"
         >
-          タイムラインへ確定配置
-        </button>
+          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] tabular-nums text-[var(--text-secondary)]">
+            <span className="whitespace-nowrap">
+              {group.angles.length} カメラ / {segments.length} 区間 / 尺{" "}
+              {formatMulticamTimecode(totalDurationMs)}
+            </span>
+            {targetTrackLabel ? (
+              <span
+                data-testid="multicam-target-track-badge"
+                className="whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-[1px] text-[9px] text-[var(--text-secondary)]"
+              >
+                配置先: {targetTrackLabel}
+              </span>
+            ) : null}
+            {committedCount !== null ? (
+              <span
+                data-testid="multicam-committed-badge"
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] border border-[#10b981]/50 bg-[#10b981]/15 px-1.5 py-[1px] text-[9px] text-[#6ee7b7]"
+              >
+                <Check className="h-2.5 w-2.5 shrink-0" />
+                {committedCount} クリップ確定済
+              </span>
+            ) : null}
+          </div>
+
+          <button
+            type="button"
+            data-testid="multicam-commit-clips-btn"
+            disabled={disabled || segments.length === 0}
+            onClick={handleCommitClips}
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)]/20 px-2.5 py-0.5 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--accent-focus)]/35 disabled:opacity-40"
+          >
+            タイムラインへ確定配置
+          </button>
+        </div>
       </div>
     </section>
   );

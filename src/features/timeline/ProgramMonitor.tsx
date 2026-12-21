@@ -48,6 +48,7 @@ import {
   switchAngleAtTime,
 } from "./multicamEngine";
 import {
+  collectMulticamSourceAssets,
   computeMulticamTotalDurationMs,
   getMulticamEligibleAssets,
   type MonitorViewMode,
@@ -289,15 +290,21 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const timeline = studio.timeline;
   const projectId = project?.id ?? null;
 
+  const multicamSourceAssets = useMemo(
+    () => collectMulticamSourceAssets(studio.mediaAssets, timeline),
+    [studio.mediaAssets, timeline],
+  );
+
   const { viewMode: monitorViewMode, group: multicamGroup } = useMemo(
-    () => resolveMulticamProjectState(multicamState, projectId, studio.mediaAssets, project?.name),
-    [multicamState, project?.name, projectId, studio.mediaAssets],
+    () =>
+      resolveMulticamProjectState(multicamState, projectId, multicamSourceAssets, project?.name),
+    [multicamSourceAssets, multicamState, project?.name, projectId],
   );
   const isMulticamMode = monitorViewMode === "multicam";
 
   const multicamEligibleAssets = useMemo(
-    () => getMulticamEligibleAssets(studio.mediaAssets),
-    [studio.mediaAssets],
+    () => getMulticamEligibleAssets(multicamSourceAssets),
+    [multicamSourceAssets],
   );
 
   const multicamAssignableAssets = useMemo<MulticamAssignableAsset[]>(
@@ -334,14 +341,14 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
 
   useEffect(() => {
     if (!projectId) return;
-    multicamStoreActions.setActiveProject(projectId, studio.mediaAssets, project?.name);
-  }, [project?.name, projectId, studio.mediaAssets]);
+    multicamStoreActions.setActiveProject(projectId, multicamSourceAssets, project?.name);
+  }, [multicamSourceAssets, project?.name, projectId]);
 
   const handleSetMonitorViewMode = useCallback(
     (nextMode: MonitorViewMode) => {
-      multicamStoreActions.setViewMode(nextMode, projectId, studio.mediaAssets, project?.name);
+      multicamStoreActions.setViewMode(nextMode, projectId, multicamSourceAssets, project?.name);
     },
-    [project?.name, projectId, studio.mediaAssets],
+    [multicamSourceAssets, project?.name, projectId],
   );
 
   const handleChangeMulticamGroup = useCallback(
@@ -359,12 +366,12 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       multicamStoreActions.assignAngleAsset(
         slot,
         asset,
-        studio.mediaAssets,
+        multicamSourceAssets,
         projectId,
         project?.name,
       );
     },
-    [multicamEligibleAssets, project?.name, projectId, studio.mediaAssets],
+    [multicamEligibleAssets, multicamSourceAssets, project?.name, projectId],
   );
 
   const handleCommitMulticamClips = useCallback(
@@ -1295,12 +1302,12 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       {isMulticamMode ? (
         <div
           data-testid="monitor-multicam-viewport"
-          className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto bg-[var(--bg-canvas)] p-2.5"
+          className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-hidden bg-[var(--bg-canvas)] p-1.5"
         >
           {multicamEligibleAssets.length < 2 && (
             <div
               data-testid="monitor-multicam-media-hint"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[10px] text-[var(--text-secondary)]"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-secondary)]"
             >
               <span>
                 メディアプールに 2 本以上の映像/画像素材を追加すると 2×2

@@ -469,7 +469,7 @@ describe("Issue #187 Part 2: Timeline 字幕・タイトル画面 (SubtitleInspe
     const editorAfterInsertHtml = renderToStaticMarkup(
       createElement(SubtitleInspectorTab, { studio, initialView: "editor" }),
     );
-    expect(editorAfterInsertHtml).toContain("字幕編集 (1)");
+    expect(editorAfterInsertHtml).toContain("字幕 (1)");
     expect(editorAfterInsertHtml).toContain("注目ポイント");
     expect(editorAfterInsertHtml).toContain("ワンクリックでスタイルを統一適用");
 

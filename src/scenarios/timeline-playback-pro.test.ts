@@ -523,8 +523,10 @@ describe("Timeline プロ再生・3 連カラーホイール・Fairlight ミキ�
     expect(colorTabHtml).toContain("Gamma");
     expect(colorTabHtml).toContain("明部");
     expect(colorTabHtml).toContain("Gain");
-    expect(colorTabHtml).toContain("色調をコピー");
-    expect(colorTabHtml).toContain("選択クリップへペースト");
+    expect(colorTabHtml).toContain('data-testid="color-grade-copy-btn"');
+    expect(colorTabHtml).toContain('data-testid="color-grade-paste-btn"');
+    expect(colorTabHtml).toContain("コピー");
+    expect(colorTabHtml).toContain("貼り付け");
 
     // クリップボード保持時の ColorWheelsPanel 描画
     const panelWithClipHtml = renderToStaticMarkup(

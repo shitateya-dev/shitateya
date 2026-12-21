@@ -48,6 +48,8 @@ export interface MulticamGroup {
   readonly cuts: readonly MulticamCut[];
   readonly audioMode: MulticamAudioMode;
   readonly referenceAngleId?: string;
+  /** 利用者が手動で「未割当」にしたカメラ枠。素材追加時の自動補完で上書きしないために保持する。 */
+  readonly manuallyClearedSlots?: readonly MulticamAngleIndex[];
 }
 
 export interface AudioSyncEstimate {
