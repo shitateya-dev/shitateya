@@ -22,8 +22,8 @@ pub use mcp_protocol::{
     parse_mcp_message, FileFingerprint, McpRequestKind, ParsedMcpMessage, MCP_PROTOCOL_VERSION,
 };
 pub use preflight::{
-    run_preflight, PreflightClip, PreflightIssue, PreflightIssueCode, PreflightLayer,
-    PreflightMediaAsset, PreflightProject, PreflightReport, PreflightSeverity,
+    run_preflight, PreflightClip, PreflightFontCheck, PreflightIssue, PreflightIssueCode,
+    PreflightLayer, PreflightMediaAsset, PreflightProject, PreflightReport, PreflightSeverity,
     PreflightSubtitleCue, PreflightTrack, PreflightTrackKind,
 };
 

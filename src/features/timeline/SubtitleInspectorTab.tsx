@@ -32,6 +32,11 @@ import type {
   SubtitleCueDto,
   SubtitlePositionDto,
 } from "../../generated/bindings";
+import { FontWarningBanner } from "../inspector/FontWarningBanner";
+import {
+  type FontResolutionDiagnostic,
+  useFontResolutionDiagnostic,
+} from "../inspector/fontDiagnostics";
 import {
   type AudioContextDecodeLike,
   alignScriptLinesToSpeechRegions,
@@ -86,6 +91,7 @@ export interface SubtitleInspectorTabProps {
   initialAutoCapScript?: string;
   initialSpeechAnalysis?: SpeechRegionDetectionResult | null;
   audioContextFactory?: () => AudioContextDecodeLike | null;
+  fontDiagnosticOverride?: FontResolutionDiagnostic | null;
 }
 
 export interface InsertAlignedSubtitlesResult {
@@ -541,6 +547,7 @@ export function SubtitleInspectorTab({
   initialAutoCapScript = "",
   initialSpeechAnalysis = null,
   audioContextFactory,
+  fontDiagnosticOverride,
 }: SubtitleInspectorTabProps) {
   const [activeView, setActiveView] = useState<SubtitleInspectorView>(initialView);
   const [titleInsertFeedback, setTitleInsertFeedback] = useState<{
@@ -579,6 +586,12 @@ export function SubtitleInspectorTab({
   const cues = subtitleTrack?.subtitleCues ?? [];
   const selectedCue: SubtitleCueDto | null =
     cues.find((c) => c.id === studio.selectedSubtitleCueId) ?? cues[0] ?? null;
+  const subtitleFontDiagnostic = useFontResolutionDiagnostic(
+    selectedCue?.style.fontFamily ?? null,
+    selectedCue?.text ?? null,
+    "subtitle",
+    selectedCue ? fontDiagnosticOverride : undefined,
+  );
   const overlapCount = countOverlappingSubtitlePairs(cues);
 
   const fallbackTimelineDurationMs =
@@ -1382,6 +1395,8 @@ export function SubtitleInspectorTab({
                     ))}
                   </select>
                 </label>
+
+                <FontWarningBanner diagnostic={subtitleFontDiagnostic} scope="subtitle" />
 
                 {/* Position & Animation */}
                 <div className="grid grid-cols-2 gap-1.5">

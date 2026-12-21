@@ -18,7 +18,8 @@ use shitateya_core::features::agent_bridge::domain::{
     build_editing_recipes, default_mcp_tools, format_batch_step_entry, format_missing_id_hint,
     format_out_of_range_hint, format_unknown_parameter_hint, validate_batch_edit_envelope,
     validate_batch_plan, validate_tool_arguments_against_schema, AgentBridgeError,
-    BatchOperationPlan, EditingRecipeCategory, FileFingerprint, McpToolDescriptor,
+    BatchOperationPlan, EditingRecipeCategory, FileFingerprint, McpToolDescriptor, PreflightIssue,
+    PreflightSeverity,
 };
 use shitateya_core::features::presets::application::flows::PresetSearchQuery;
 use shitateya_core::features::presets::domain::{
@@ -49,6 +50,7 @@ use shitateya_core::features::timeline::domain::{
     MIN_AUDIO_GAIN_DB, MIN_AUDIO_PAN,
 };
 use shitateya_core::media_binaries::{is_media_binary_available, MediaBinary};
+use shitateya_core::shared::font_catalog::FontResolution;
 
 pub fn version_line() -> String {
     format!("shitateya {}", env!("CARGO_PKG_VERSION"))
@@ -503,6 +505,11 @@ impl ShitateyaMcpExecutor<'_> {
             .app
             .preflight_project(&project_id)
             .map_err(|err| self.map_core_error(&project_id, err))?;
+        let warnings: Vec<&PreflightIssue> = report
+            .issues
+            .iter()
+            .filter(|issue| issue.severity == PreflightSeverity::Warning)
+            .collect();
         Ok(json!({
             "project_path": project_path,
             "project_id": project_id,
@@ -510,6 +517,7 @@ impl ShitateyaMcpExecutor<'_> {
             "error_count": report.error_count,
             "warning_count": report.warning_count,
             "issues": report.issues,
+            "warnings": warnings,
         }))
     }
 
@@ -584,6 +592,14 @@ impl ShitateyaMcpExecutor<'_> {
             }
         };
         let project_id = self.ensure_loaded(project_path)?;
+        let text_font_resolution = if let PreparedLayerAdd::Text(ref spec) = prepared {
+            Some(
+                self.app
+                    .resolve_photo_text_font(&spec.font_family, Some(&spec.text)),
+            )
+        } else {
+            None
+        };
         let updated = match prepared {
             PreparedLayerAdd::SolidFill(fill_hex) => self
                 .app
@@ -608,6 +624,9 @@ impl ShitateyaMcpExecutor<'_> {
         let mut resp = project_bundle_response(&saved_path, &snapshot, &timeline);
         if let Value::Object(ref mut map) = resp {
             map.insert("added_layer_id".to_string(), Value::String(added_layer_id));
+            if let Some(resolution) = text_font_resolution {
+                attach_font_diagnostics(map, resolution);
+            }
         }
         Ok(resp)
     }
@@ -638,6 +657,9 @@ impl ShitateyaMcpExecutor<'_> {
         let spec_map = nested_spec.unwrap_or(args);
         let spec = parse_text_layer_spec_from_args(spec_map)?;
         let project_id = self.ensure_loaded(project_path)?;
+        let font_resolution = self
+            .app
+            .resolve_photo_text_font(&spec.font_family, Some(&spec.text));
         let updated = self
             .app
             .add_text_layer(&project_id, name, spec, &self.source)
@@ -652,6 +674,7 @@ impl ShitateyaMcpExecutor<'_> {
         let mut resp = project_bundle_response(&saved_path, &snapshot, &timeline);
         if let Value::Object(ref mut map) = resp {
             map.insert("added_layer_id".to_string(), Value::String(added_layer_id));
+            attach_font_diagnostics(map, font_resolution);
         }
         Ok(resp)
     }
@@ -1727,12 +1750,19 @@ impl ShitateyaMcpExecutor<'_> {
             style,
         };
         let project_id = self.ensure_loaded(project_path)?;
+        let font_resolution = self
+            .app
+            .resolve_subtitle_font(&cue.style.font_family, Some(&cue.text));
 
         self.app
             .upsert_subtitle_cue(&project_id, track_id, cue, &self.source)
             .map_err(|err| self.map_core_error(&project_id, err))?;
         let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
-        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+        let mut resp = project_bundle_response(&saved_path, &snapshot, &timeline);
+        if let Value::Object(ref mut map) = resp {
+            attach_font_diagnostics(map, font_resolution);
+        }
+        Ok(resp)
     }
 
     fn tool_remove_subtitle_cue(
@@ -1769,7 +1799,27 @@ impl ShitateyaMcpExecutor<'_> {
             )
             .map_err(|err| self.map_core_error(&project_id, err))?;
         let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
-        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+        let mut warnings: Vec<String> = Vec::new();
+        let mut seen_warnings: BTreeSet<String> = BTreeSet::new();
+        if let Some(track) = timeline.tracks.iter().find(|t| t.id == track_id) {
+            for cue in &track.subtitle_cues {
+                if let Ok(res) = self
+                    .app
+                    .resolve_subtitle_font(&cue.style.font_family, Some(&cue.text))
+                {
+                    for msg in res.warning_messages_ja() {
+                        if seen_warnings.insert(msg.clone()) {
+                            warnings.push(msg);
+                        }
+                    }
+                }
+            }
+        }
+        let mut resp = project_bundle_response(&saved_path, &snapshot, &timeline);
+        if let Value::Object(ref mut map) = resp {
+            map.insert("warnings".to_string(), json!(warnings));
+        }
+        Ok(resp)
     }
 
     fn tool_export_subtitles_srt(
@@ -3586,6 +3636,32 @@ fn print_pretty_json(value: &Value) -> i32 {
         Err(err) => {
             eprintln!("Error serializing JSON: {err}");
             1
+        }
+    }
+}
+
+fn attach_font_diagnostics(
+    map: &mut Map<String, Value>,
+    resolution: Result<FontResolution, CoreError>,
+) {
+    match resolution {
+        Ok(res) => {
+            let warnings = res.warning_messages_ja();
+            let missing_glyphs: Vec<String> =
+                res.missing_glyphs.iter().map(|ch| ch.to_string()).collect();
+            map.insert(
+                "font_resolution".to_string(),
+                json!({
+                    "requested_family": res.requested_family,
+                    "resolved_family": res.resolved_family,
+                    "fell_back": res.fell_back,
+                    "missing_glyphs": missing_glyphs,
+                }),
+            );
+            map.insert("warnings".to_string(), json!(warnings));
+        }
+        Err(err) => {
+            map.insert("warnings".to_string(), json!([err.to_string()]));
         }
     }
 }

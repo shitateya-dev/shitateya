@@ -7,18 +7,20 @@ use super::{CoreError, ShitateyaApp};
 use crate::features::agent_bridge::adapters::LocalAssetExistenceAdapter;
 use crate::features::agent_bridge::application::flows::run_preflight_check;
 use crate::features::agent_bridge::domain::{
-    PreflightClip, PreflightLayer, PreflightMediaAsset, PreflightProject, PreflightReport,
-    PreflightSubtitleCue, PreflightTrack, PreflightTrackKind,
+    PreflightClip, PreflightFontCheck, PreflightLayer, PreflightMediaAsset, PreflightProject,
+    PreflightReport, PreflightSubtitleCue, PreflightTrack, PreflightTrackKind,
 };
-use crate::features::project::domain::{MediaAssetKind, ProjectDocument};
+use crate::features::project::domain::{LayerKind, MediaAssetKind, ProjectDocument};
 use crate::features::timeline::domain::{TimelineSequence, TrackKind};
+
+const MIN_VISIBLE_OPACITY: f64 = 0.001;
 
 impl ShitateyaApp {
     /// Runs pre-export preflight inspection against a loaded project and its timeline.
     pub fn preflight_project(&self, project_id: &str) -> Result<PreflightReport, CoreError> {
         let snapshot = self.project_flows().get_project(project_id)?;
         let timeline = self.timeline_flows().get_timeline(project_id)?;
-        let preflight_project = build_preflight_project(&snapshot.document, &timeline);
+        let preflight_project = build_preflight_project(self, &snapshot.document, &timeline);
         Ok(run_preflight_check(
             &preflight_project,
             &LocalAssetExistenceAdapter,
@@ -27,9 +29,14 @@ impl ShitateyaApp {
 }
 
 fn build_preflight_project(
+    app: &ShitateyaApp,
     document: &ProjectDocument,
     timeline: &TimelineSequence,
 ) -> PreflightProject {
+    let mut photo_font_cache: HashMap<(String, String), Option<PreflightFontCheck>> =
+        HashMap::new();
+    let mut subtitle_font_cache: HashMap<(String, String), Option<PreflightFontCheck>> =
+        HashMap::new();
     let video_has_audio: HashMap<&str, bool> = document
         .media_pool
         .iter()
@@ -73,12 +80,39 @@ fn build_preflight_project(
     let layers: Vec<PreflightLayer> = document
         .layers
         .iter()
-        .map(|layer| PreflightLayer {
-            id: layer.id.clone(),
-            name: layer.name.clone(),
-            visible: layer.visible,
-            opacity: layer.opacity,
-            source_path: layer.source_path.clone(),
+        .map(|layer| {
+            let font_check = if layer.visible
+                && layer.opacity.is_finite()
+                && layer.opacity > MIN_VISIBLE_OPACITY
+                && layer.kind == LayerKind::Text
+            {
+                layer.text_spec.as_ref().and_then(|spec| {
+                    let key = (spec.font_family.clone(), spec.text.clone());
+                    photo_font_cache
+                        .entry(key)
+                        .or_insert_with(|| {
+                            app.resolve_photo_text_font(&spec.font_family, Some(&spec.text))
+                                .ok()
+                                .map(|res| PreflightFontCheck {
+                                    requested_family: res.requested_family,
+                                    resolved_family: res.resolved_family,
+                                    fell_back: res.fell_back,
+                                    missing_glyphs: res.missing_glyphs,
+                                })
+                        })
+                        .clone()
+                })
+            } else {
+                None
+            };
+            PreflightLayer {
+                id: layer.id.clone(),
+                name: layer.name.clone(),
+                visible: layer.visible,
+                opacity: layer.opacity,
+                source_path: layer.source_path.clone(),
+                font_check,
+            }
         })
         .collect();
 
@@ -135,11 +169,37 @@ fn build_preflight_project(
                 let subtitle_cues = track
                     .subtitle_cues
                     .iter()
-                    .map(|cue| PreflightSubtitleCue {
-                        id: cue.id.clone(),
-                        start_ms: cue.start_ms,
-                        end_ms: cue.end_ms,
-                        text: cue.text.clone(),
+                    .map(|cue| {
+                        let font_check = if track.visible && kind == PreflightTrackKind::Subtitle {
+                            let key = (cue.style.font_family.clone(), cue.text.clone());
+                            subtitle_font_cache
+                                .entry(key)
+                                .or_insert_with(|| {
+                                    app.resolve_subtitle_font(
+                                        &cue.style.font_family,
+                                        Some(&cue.text),
+                                    )
+                                    .ok()
+                                    .map(|res| {
+                                        PreflightFontCheck {
+                                            requested_family: res.requested_family,
+                                            resolved_family: res.resolved_family,
+                                            fell_back: res.fell_back,
+                                            missing_glyphs: res.missing_glyphs,
+                                        }
+                                    })
+                                })
+                                .clone()
+                        } else {
+                            None
+                        };
+                        PreflightSubtitleCue {
+                            id: cue.id.clone(),
+                            start_ms: cue.start_ms,
+                            end_ms: cue.end_ms,
+                            text: cue.text.clone(),
+                            font_check,
+                        }
                     })
                     .collect();
 

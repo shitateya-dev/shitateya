@@ -39,6 +39,8 @@ import {
   resolveEffectiveLayerTransform,
   usePhotoProState,
 } from "../photo/photoProStore";
+import { FontWarningBanner } from "./FontWarningBanner";
+import { type FontResolutionDiagnostic, useFontResolutionDiagnostic } from "./fontDiagnostics";
 import { InspectorSlider } from "./InspectorSlider";
 import {
   buildShapeLayerUpdatePatch,
@@ -81,6 +83,7 @@ export interface LayerTransformEffectsPanelProps {
   onRemoveLayerEffect?: (layerId: string, effectId: string) => void | Promise<void>;
   onUpdateTextLayer?: (patch: TextLayerUpdatePatch) => void | Promise<void>;
   onUpdateShapeLayer?: (patch: ShapeLayerUpdatePatch) => void | Promise<void>;
+  fontDiagnosticOverride?: FontResolutionDiagnostic | null;
 }
 
 const LAYER_EFFECT_CATALOG: readonly {
@@ -112,6 +115,7 @@ interface TextLayerEditorSectionProps {
   disabled: boolean;
   onChange: (patch: Partial<TextLayerEditorState>) => void;
   onResetStyle: () => void;
+  fontDiagnosticOverride?: FontResolutionDiagnostic | null;
 }
 
 function TextLayerEditorSection({
@@ -119,8 +123,15 @@ function TextLayerEditorSection({
   disabled,
   onChange,
   onResetStyle,
+  fontDiagnosticOverride,
 }: TextLayerEditorSectionProps) {
   const hasPresetFont = TEXT_FONT_FAMILY_PRESETS.some((preset) => preset.id === state.fontFamily);
+  const fontDiagnostic = useFontResolutionDiagnostic(
+    state.fontFamily,
+    state.text,
+    "photo_text",
+    fontDiagnosticOverride,
+  );
 
   const renderAlignIcon = (align: "left" | "center" | "right") => {
     switch (align) {
@@ -191,6 +202,8 @@ function TextLayerEditorSection({
           ))}
         </select>
       </label>
+
+      <FontWarningBanner diagnostic={fontDiagnostic} scope="photo" />
 
       {/* Font Size (px) & Text Color */}
       <div className="grid grid-cols-2 gap-1.5">
@@ -832,6 +845,7 @@ export function LayerTransformEffectsPanel({
   onRemoveLayerEffect,
   onUpdateTextLayer,
   onUpdateShapeLayer,
+  fontDiagnosticOverride,
 }: LayerTransformEffectsPanelProps) {
   const proState = usePhotoProState();
   const typographyMap = useSyncExternalStore(
@@ -981,6 +995,7 @@ export function LayerTransformEffectsPanel({
         <TextLayerEditorSection
           state={textEditorState}
           disabled={disabled}
+          fontDiagnosticOverride={fontDiagnosticOverride}
           onChange={commitTextEdit}
           onResetStyle={() =>
             commitTextEdit({

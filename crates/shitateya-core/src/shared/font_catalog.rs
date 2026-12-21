@@ -202,6 +202,58 @@ impl FontResolution {
     pub(crate) fn face_ids(&self) -> &[ID] {
         &self.face_ids
     }
+
+    /// Returns `true` when either a substitute font family was used or any character
+    /// in the sample text could not be rendered by the resolved font chain.
+    pub fn has_warnings(&self) -> bool {
+        self.fell_back || !self.missing_glyphs.is_empty()
+    }
+
+    /// Builds actionable Japanese warning messages describing any font fallback
+    /// and/or unrenderable characters detected during resolution.
+    pub fn warning_messages_ja(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        if self.fell_back {
+            if self.requested_family.trim().is_empty() {
+                warnings.push(format!(
+                    "書体が未指定のため「{}」で代替描画されます。",
+                    self.resolved_family
+                ));
+            } else {
+                warnings.push(format!(
+                    "指定書体「{}」が見つからないため「{}」で代替描画されます。",
+                    self.requested_family, self.resolved_family
+                ));
+            }
+        }
+        if !self.missing_glyphs.is_empty() {
+            warnings.push(format!(
+                "描画できない文字が含まれています: {}",
+                format_missing_glyphs_display(&self.missing_glyphs)
+            ));
+        }
+        warnings
+    }
+}
+
+/// Formats missing characters with Unicode codepoints so invisible/PUA glyphs remain
+/// clearly identifiable in CLI, MCP, and GUI warnings.
+pub fn format_missing_glyphs_display(missing_glyphs: &[char]) -> String {
+    const MAX_DISPLAY: usize = 16;
+    let shown: Vec<String> = missing_glyphs
+        .iter()
+        .take(MAX_DISPLAY)
+        .map(|&ch| format!("{ch} (U+{:04X})", u32::from(ch)))
+        .collect();
+    if missing_glyphs.len() > MAX_DISPLAY {
+        format!(
+            "{} ほか {} 文字",
+            shown.join(", "),
+            missing_glyphs.len() - MAX_DISPLAY
+        )
+    } else {
+        shown.join(", ")
+    }
 }
 
 /// Shared font bytes and collection index ready for `usvg::FontData` or other consumers.

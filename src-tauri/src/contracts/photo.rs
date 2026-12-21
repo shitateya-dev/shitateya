@@ -673,3 +673,30 @@ pub struct PreviewMetaDto {
     pub media_uri: String,
     pub byte_size: u32,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum FontTargetKindDto {
+    PhotoText,
+    Subtitle,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckFontResolutionInput {
+    pub font_family: String,
+    pub text: String,
+    #[serde(default)]
+    #[specta(optional)]
+    pub target: Option<FontTargetKindDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FontResolutionDiagnosticDto {
+    pub requested_family: String,
+    pub resolved_family: String,
+    pub fell_back: bool,
+    pub missing_glyphs: Vec<String>,
+    pub warnings: Vec<String>,
+}

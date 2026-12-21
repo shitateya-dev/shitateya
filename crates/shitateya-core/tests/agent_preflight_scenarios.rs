@@ -94,6 +94,7 @@ fn build_baseline_project(video_path: &str, audio_path: &str) -> PreflightProjec
                     start_ms: 0,
                     end_ms: 2_500,
                     text: "こんにちは、春の新作紹介です".to_string(),
+                    font_check: None,
                 }],
             },
         ],
@@ -336,6 +337,7 @@ fn scenario_preflight_detects_all_broken_issues_and_clears_after_fix() {
             visible: true,
             opacity: 1.0,
             source_path: Some(missing_file_str.clone()),
+            font_check: None,
         }],
         tracks: vec![
             PreflightTrack {
@@ -402,18 +404,21 @@ fn scenario_preflight_detects_all_broken_issues_and_clears_after_fix() {
                         start_ms: 0,
                         end_ms: 3_000,
                         text: "最初の字幕".to_string(),
+                        font_check: None,
                     },
                     PreflightSubtitleCue {
                         id: "cue_b".to_string(),
                         start_ms: 2_000, // overlaps cue_a (2000 < 3000)
                         end_ms: 4_500,
                         text: "重なる字幕".to_string(),
+                        font_check: None,
                     },
                     PreflightSubtitleCue {
                         id: "cue_bad_range".to_string(),
                         start_ms: 5_000,
                         end_ms: 4_000, // invalid end <= start
                         text: "逆転した字幕".to_string(),
+                        font_check: None,
                     },
                 ],
             },
@@ -447,7 +452,9 @@ fn scenario_preflight_detects_all_broken_issues_and_clears_after_fix() {
             }
             PreflightIssueCode::OverlappingSubtitles
             | PreflightIssueCode::NoAudibleAudio
-            | PreflightIssueCode::InvisibleClip => {
+            | PreflightIssueCode::InvisibleClip
+            | PreflightIssueCode::FontFallback
+            | PreflightIssueCode::MissingGlyphs => {
                 assert_eq!(issue.severity, PreflightSeverity::Warning);
             }
         }
@@ -469,6 +476,7 @@ fn scenario_preflight_detects_all_broken_issues_and_clears_after_fix() {
         visible: true,
         opacity: 1.0,
         source_path: Some(valid_cover_str),
+        font_check: None,
     });
     fixed_project.tracks[2]
         .subtitle_cues
@@ -477,6 +485,7 @@ fn scenario_preflight_detects_all_broken_issues_and_clears_after_fix() {
             start_ms: 2_500, // touching boundary 2500 == 2500 is NOT an overlap
             end_ms: 5_000,
             text: "次の字幕".to_string(),
+            font_check: None,
         });
 
     let clean_report = run_preflight_check(&fixed_project, &LocalAssetExistenceAdapter);
