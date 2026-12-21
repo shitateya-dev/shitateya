@@ -2,8 +2,11 @@ import {
   AlertTriangle,
   Check,
   ChevronsLeftRight,
+  Eye,
+  EyeOff,
   FilePlus2,
   FolderInput,
+  Grid2x2,
   ImagePlus,
   Layers,
   Maximize2,
@@ -32,6 +35,8 @@ import { type PhotoToolId, PROJECT_ASPECT_PRESETS } from "../../app/studioTypes"
 import type { StudioStateController } from "../../app/useStudioState";
 import type { LayerTransformDto } from "../../generated/bindings";
 import { convertPhotoHistogramDto } from "../inspector/RgbHistogram";
+import { SafeZoneOverlay, SafeZoneToolbar } from "../timeline/SafeZoneOverlay";
+import type { SafeZoneGuideModeId } from "../timeline/safeZoneGuides";
 import {
   type CropBox,
   type CropHandle,
@@ -67,6 +72,11 @@ import {
   usePhotoProState,
   useSyncPendingLayerAttachment,
 } from "./photoProStore";
+import {
+  photoSafeZoneActions,
+  resolveEffectivePhotoSafeGuides,
+  usePhotoSafeZoneState,
+} from "./photoSafeZoneStore";
 import {
   computeBrushCursorDiameterPx,
   computeLayerBoundingBox,
@@ -360,6 +370,7 @@ export function PhotoViewport({
   previewBackend,
 }: PhotoViewportProps) {
   const proState = usePhotoProState();
+  const safeZoneState = usePhotoSafeZoneState();
   const { activeTool, selectTool } = useEffectivePhotoTool(studio);
   useSyncPendingLayerAttachment(studio.project);
 
@@ -437,6 +448,57 @@ export function PhotoViewport({
   const hasLayers = (project?.layers.length ?? 0) > 0;
   const setHistogram = studio.setHistogram;
   const isSelectionInverted = useSelectionInverted(Boolean(proState.selection));
+
+  const effectiveActiveSafeGuides = useMemo(
+    () => resolveEffectivePhotoSafeGuides(safeZoneState, studio.showSafeGuides),
+    [safeZoneState, studio.showSafeGuides],
+  );
+  const hasActiveSafeGuides = effectiveActiveSafeGuides.length > 0;
+  const isSafeZoneVisible =
+    hasActiveSafeGuides && (safeZoneState.activeGuides.length > 0 ? safeZoneState.visible : true);
+
+  const prevShowSafeGuidesRef = useRef<boolean>(studio.showSafeGuides);
+  useEffect(() => {
+    const prev = prevShowSafeGuidesRef.current;
+    prevShowSafeGuidesRef.current = studio.showSafeGuides;
+    if (prev === studio.showSafeGuides) return;
+    if (safeZoneState.activeGuides.length === 0) return;
+    if (!studio.showSafeGuides && safeZoneState.visible) {
+      photoSafeZoneActions.setVisible(false);
+    } else if (studio.showSafeGuides && !safeZoneState.visible) {
+      photoSafeZoneActions.setVisible(true);
+    }
+  }, [safeZoneState.activeGuides.length, safeZoneState.visible, studio.showSafeGuides]);
+
+  const handleToggleSafeZoneToolbar = useCallback(() => {
+    photoSafeZoneActions.toggleToolbar();
+  }, []);
+
+  const handleToggleSafeZoneVisibility = useCallback(() => {
+    if (safeZoneState.activeGuides.length === 0 && studio.showSafeGuides) {
+      studio.setShowSafeGuides(false);
+      return;
+    }
+    const next = photoSafeZoneActions.toggleVisible();
+    studio.setShowSafeGuides(next.visible && next.activeGuides.length > 0);
+  }, [safeZoneState.activeGuides.length, studio]);
+
+  const handleToggleSafeZoneGuide = useCallback(
+    (guideId: SafeZoneGuideModeId) => {
+      const next = photoSafeZoneActions.toggleGuide(guideId, effectiveActiveSafeGuides);
+      studio.setShowSafeGuides(next.visible && next.activeGuides.length > 0);
+    },
+    [effectiveActiveSafeGuides, studio],
+  );
+
+  const handleSafeZoneOpacityChange = useCallback((nextOpacity: number) => {
+    photoSafeZoneActions.setOpacity(nextOpacity);
+  }, []);
+
+  const handleClearSafeZoneGuides = useCallback(() => {
+    photoSafeZoneActions.clearAllGuides();
+    studio.setShowSafeGuides(false);
+  }, [studio]);
 
   const handleRetryPreview = useCallback(async () => {
     if (retryingPreview) return;
@@ -2547,6 +2609,8 @@ export function PhotoViewport({
         /* Document Stage with Checkerboard Transparency */
         <div
           ref={stageRef}
+          data-testid="photo-canvas-stage"
+          data-frame-size={`${project.canvas.width}x${project.canvas.height}`}
           data-brush-cursor-diameter={isBrushLikeTool ? brushCursorDiameterPx : undefined}
           className="checkerboard-bg relative border border-[var(--border-default)] shadow-md"
           style={{
@@ -3388,17 +3452,16 @@ export function PhotoViewport({
             </div>
           )}
 
-          {/* Safe Guides Overlay */}
-          {studio.showSafeGuides && (
-            <div className="pointer-events-none absolute inset-0 z-10">
-              <div className="absolute inset-[5%] border border-dashed border-[#4b8df8]/60" />
-              <div className="absolute inset-[10%] border border-dashed border-[#d9a441]/60" />
-              <div className="absolute inset-y-0 left-1/3 w-[1px] bg-white/20" />
-              <div className="absolute inset-y-0 left-2/3 w-[1px] bg-white/20" />
-              <div className="absolute inset-x-0 top-1/3 h-[1px] bg-white/20" />
-              <div className="absolute inset-x-0 top-2/3 h-[1px] bg-white/20" />
-            </div>
-          )}
+          {/* Non-Destructive Composition & Safe-Zone SVG Overlay (matches zoom/pan, never baked into exports) */}
+          <SafeZoneOverlay
+            width={project.canvas.width}
+            height={project.canvas.height}
+            activeGuides={effectiveActiveSafeGuides}
+            opacity={safeZoneState.opacity}
+            visible={isSafeZoneVisible}
+            showLabels={safeZoneState.showLabels}
+            className="z-[15]"
+          />
 
           {/* Interactive / Passive Crop Frame Overlay */}
           {cropOverlayStyle && activeCropBox && (
@@ -3512,64 +3575,144 @@ export function PhotoViewport({
         </div>
       )}
 
-      {/* Bottom-Right Compact Zoom Control (10% - 800%) */}
+      {/* Bottom-Right Status Controls: Collapsible Safe-Zone Toolbar Popover + Compact Zoom Control */}
       <div
         data-viewport-control="true"
-        className="absolute bottom-2.5 right-2.5 z-20 flex h-[24px] items-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[11px] tabular-nums"
+        data-testid="photo-viewport-status-controls"
+        className="absolute bottom-2.5 right-2.5 z-20 flex flex-col items-end gap-1.5"
       >
-        <button
-          type="button"
-          onClick={() => applyViewportZoom(stepViewportZoom(effectiveZoom, "out"))}
-          title="縮小 (-)"
-          aria-label="ズーム縮小"
-          className="flex h-full w-6 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <Minus className="h-3 w-3" />
-        </button>
-        <select
-          aria-label="ズーム倍率"
-          value={studio.fitMode ? "fit" : String(effectiveZoom)}
-          onChange={(e) => {
-            if (e.target.value === "fit") {
-              resetToFit();
-            } else {
-              applyViewportZoom(Number(e.target.value));
-            }
-          }}
-          className="h-full border-x border-[var(--border-subtle)] bg-transparent px-1.5 text-[11px] text-[var(--text-primary)] outline-none"
-        >
-          <option value="fit" className="bg-[var(--bg-surface)]">
-            Fit ({Math.round(effectiveScale * 100)}%)
-          </option>
-          {!studio.fitMode && !hasExactZoomPreset && (
-            <option value={String(effectiveZoom)} className="bg-[var(--bg-surface)]">
-              {Math.round(effectiveZoom * 100)}%
-            </option>
-          )}
-          {VIEWPORT_ZOOM_PRESETS.map((z) => (
-            <option key={z} value={String(z)} className="bg-[var(--bg-surface)]">
-              {Math.round(z * 100)}%
-            </option>
-          ))}
-        </select>
-        <button
-          type="button"
-          onClick={() => applyViewportZoom(stepViewportZoom(effectiveZoom, "in"))}
-          title="拡大 (+)"
-          aria-label="ズーム拡大"
-          className="flex h-full w-6 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <Plus className="h-3 w-3" />
-        </button>
-        <button
-          type="button"
-          onClick={resetToFit}
-          title="画面にフィット (Cmd/Ctrl+0 / ダブルクリック)"
-          className="flex h-full items-center gap-1 border-l border-[var(--border-subtle)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <Maximize2 className="h-3 w-3" />
-          <span>Fit</span>
-        </button>
+        {safeZoneState.toolbarOpen && (
+          <div
+            data-testid="photo-safe-zone-popover"
+            data-viewport-control="true"
+            className="max-w-[min(calc(100vw-3rem),640px)]"
+          >
+            <SafeZoneToolbar
+              activeGuides={effectiveActiveSafeGuides}
+              opacity={safeZoneState.opacity}
+              onToggleGuide={handleToggleSafeZoneGuide}
+              onOpacityChange={handleSafeZoneOpacityChange}
+              onClearAll={handleClearSafeZoneGuides}
+              className="shadow-lg"
+            />
+          </div>
+        )}
+
+        <div className="flex items-center gap-1.5">
+          {/* Compact Composition & Safe-Zone Guide Toggle */}
+          <div
+            data-viewport-control="true"
+            className="flex h-[24px] items-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[11px]"
+          >
+            {hasActiveSafeGuides && (
+              <button
+                type="button"
+                data-testid="photo-safe-zone-visibility-toggle"
+                data-viewport-control="true"
+                onClick={handleToggleSafeZoneVisibility}
+                aria-pressed={isSafeZoneVisible}
+                aria-label={
+                  isSafeZoneVisible
+                    ? "構図・安全域ガイドを一時非表示"
+                    : "構図・安全域ガイドを再表示"
+                }
+                title={isSafeZoneVisible ? "ガイドを一時非表示" : "ガイドを再表示"}
+                className={`flex h-full w-6 items-center justify-center border-r border-[var(--border-subtle)] transition-colors ${
+                  isSafeZoneVisible
+                    ? "text-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+                    : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {isSafeZoneVisible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="photo-safe-zone-toggle"
+              data-viewport-control="true"
+              onClick={handleToggleSafeZoneToolbar}
+              aria-expanded={safeZoneState.toolbarOpen}
+              aria-pressed={safeZoneState.toolbarOpen || isSafeZoneVisible}
+              title="構図ガイド・放送安全域・SNS UI 被り禁止領域ツールバーを開閉"
+              className={`flex h-full items-center gap-1 px-2 text-[10px] transition-colors ${
+                safeZoneState.toolbarOpen || isSafeZoneVisible
+                  ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Grid2x2 className="h-3 w-3" />
+              <span className="hidden sm:inline">構図・安全枠</span>
+              {hasActiveSafeGuides && (
+                <span
+                  data-testid="photo-safe-zone-count"
+                  className="rounded-[2px] bg-[var(--accent-tint)] px-1 font-timecode text-[9px] font-semibold text-[var(--accent-focus)]"
+                >
+                  {effectiveActiveSafeGuides.length}
+                </span>
+              )}
+            </button>
+          </div>
+
+          {/* Bottom-Right Compact Zoom Control (10% - 800%) */}
+          <div
+            data-viewport-control="true"
+            className="flex h-[24px] items-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[11px] tabular-nums"
+          >
+            <button
+              type="button"
+              onClick={() => applyViewportZoom(stepViewportZoom(effectiveZoom, "out"))}
+              title="縮小 (-)"
+              aria-label="ズーム縮小"
+              className="flex h-full w-6 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <Minus className="h-3 w-3" />
+            </button>
+            <select
+              aria-label="ズーム倍率"
+              value={studio.fitMode ? "fit" : String(effectiveZoom)}
+              onChange={(e) => {
+                if (e.target.value === "fit") {
+                  resetToFit();
+                } else {
+                  applyViewportZoom(Number(e.target.value));
+                }
+              }}
+              className="h-full border-x border-[var(--border-subtle)] bg-transparent px-1.5 text-[11px] text-[var(--text-primary)] outline-none"
+            >
+              <option value="fit" className="bg-[var(--bg-surface)]">
+                Fit ({Math.round(effectiveScale * 100)}%)
+              </option>
+              {!studio.fitMode && !hasExactZoomPreset && (
+                <option value={String(effectiveZoom)} className="bg-[var(--bg-surface)]">
+                  {Math.round(effectiveZoom * 100)}%
+                </option>
+              )}
+              {VIEWPORT_ZOOM_PRESETS.map((z) => (
+                <option key={z} value={String(z)} className="bg-[var(--bg-surface)]">
+                  {Math.round(z * 100)}%
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => applyViewportZoom(stepViewportZoom(effectiveZoom, "in"))}
+              title="拡大 (+)"
+              aria-label="ズーム拡大"
+              className="flex h-full w-6 items-center justify-center text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <Plus className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={resetToFit}
+              title="画面にフィット (Cmd/Ctrl+0 / ダブルクリック)"
+              className="flex h-full items-center gap-1 border-l border-[var(--border-subtle)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <Maximize2 className="h-3 w-3" />
+              <span>Fit</span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );
