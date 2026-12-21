@@ -43,6 +43,12 @@ pub struct AudioClipPlan {
     pub source_in_ms: u32,
     pub speed: f64,
     pub effective_base_db: f64,
+    #[serde(default)]
+    pub clip_gain_db: f64,
+    #[serde(default)]
+    pub fade_in_ms: u32,
+    #[serde(default)]
+    pub fade_out_ms: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -81,8 +87,18 @@ pub struct AudioTrackPlan {
     pub track_id: String,
     pub kind: TrackKind,
     pub volume_db: f64,
+    #[serde(default)]
+    pub gain_db: f64,
+    #[serde(default)]
+    pub pan: f64,
     pub clips: Vec<AudioClipPlan>,
     pub ducking_windows: Vec<DuckingWindow>,
+}
+
+impl AudioTrackPlan {
+    pub fn effective_gain_db(&self) -> f64 {
+        self.volume_db + self.gain_db
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -392,18 +408,25 @@ fn collect_audio_tracks(
             continue;
         }
 
+        let track_effective_db = track.effective_gain_db();
         let mut clips: Vec<AudioClipPlan> = track
             .clips
             .iter()
             .filter(|clip| !clip.muted)
-            .map(|clip| AudioClipPlan {
-                clip_id: clip.id.clone(),
-                source_path: clip.source_path.clone(),
-                start_ms: clip.start_ms,
-                duration_ms: clip.duration_ms,
-                source_in_ms: clip.source_in_ms,
-                speed: clip.effective_speed(),
-                effective_base_db: track.volume_db + clip.volume_db,
+            .map(|clip| {
+                let clip_gain_db = clip.effective_audio_gain_db();
+                AudioClipPlan {
+                    clip_id: clip.id.clone(),
+                    source_path: clip.source_path.clone(),
+                    start_ms: clip.start_ms,
+                    duration_ms: clip.duration_ms,
+                    source_in_ms: clip.source_in_ms,
+                    speed: clip.effective_speed(),
+                    effective_base_db: track_effective_db + clip_gain_db,
+                    clip_gain_db,
+                    fade_in_ms: clip.fade_in_ms,
+                    fade_out_ms: clip.fade_out_ms,
+                }
             })
             .collect();
         clips.sort_by_key(|clip| clip.start_ms);
@@ -437,6 +460,8 @@ fn collect_audio_tracks(
             track_id: track.id.clone(),
             kind: track.kind,
             volume_db: track.volume_db,
+            gain_db: track.gain_db,
+            pan: track.pan,
             clips,
             ducking_windows,
         });
@@ -832,10 +857,17 @@ fn build_filter_graph(
         current_video_label = next_label;
     }
 
-    // Audio filter graph (multi-track mix + speed atempo + active ducking envelopes)
+    // Audio filter graph (clip gain/fades/speed -> per-track bus gain/pan/ducking -> master amix)
     let mut audio_filters = Vec::new();
-    let mut audio_labels = Vec::new();
-    for track in audio_tracks {
+    let mut track_bus_labels = Vec::new();
+    let mut clip_counter = 0usize;
+
+    for (track_idx, track) in audio_tracks.iter().enumerate() {
+        if track.clips.is_empty() {
+            continue;
+        }
+
+        let mut track_clip_labels = Vec::new();
         for clip in &track.clips {
             let input_idx = inputs.len();
             let source_dur_ms = ((f64::from(clip.duration_ms) * clip.speed)
@@ -848,6 +880,7 @@ fn build_filter_graph(
                 duration_ms: source_dur_ms,
             });
 
+            let dur_sec = f64::from(clip.duration_ms) / 1_000.0;
             let mut chain = format!(
                 "[{input_idx}:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
             );
@@ -856,40 +889,95 @@ fn build_filter_graph(
                     chain.push_str(&format!(",atempo={factor:.4}"));
                 }
             }
-            if clip.effective_base_db.abs() > 0.01 {
-                chain.push_str(&format!(",volume={:.2}dB", clip.effective_base_db));
+            chain.push_str(&format!(
+                ",atrim=duration={dur_sec:.3},asetpts=PTS-STARTPTS"
+            ));
+
+            if clip.fade_in_ms > 0 {
+                let fade_in_sec = (f64::from(clip.fade_in_ms) / 1_000.0)
+                    .min(dur_sec)
+                    .max(0.001);
+                chain.push_str(&format!(",afade=t=in:st=0:d={fade_in_sec:.3}"));
+            }
+            if clip.fade_out_ms > 0 {
+                let fade_out_sec = (f64::from(clip.fade_out_ms) / 1_000.0)
+                    .min(dur_sec)
+                    .max(0.001);
+                let fade_out_start = (dur_sec - fade_out_sec).max(0.0);
+                chain.push_str(&format!(
+                    ",afade=t=out:st={fade_out_start:.3}:d={fade_out_sec:.3}"
+                ));
+            }
+            if clip.clip_gain_db.abs() > 0.01 {
+                chain.push_str(&format!(",volume={:.2}dB", clip.clip_gain_db));
             }
             if clip.start_ms > 0 {
                 chain.push_str(&format!(",adelay={0}|{0}", clip.start_ms));
             }
-            chain.push_str(&format!(",apad=whole_dur={total_sec:.3}"));
+            chain.push_str(&format!(
+                ",apad=whole_dur={total_sec:.3},atrim=duration={total_sec:.3},asetpts=PTS-STARTPTS"
+            ));
 
-            for window in &track.ducking_windows {
-                chain.push(',');
-                chain.push_str(&build_ducking_volume_filter(window));
-            }
-
-            let label = format!("ac{}", audio_labels.len());
+            let label = format!("ac{clip_counter}");
+            clip_counter += 1;
             chain.push_str(&format!("[{label}]"));
             audio_filters.push(chain);
-            audio_labels.push(label);
+            track_clip_labels.push(label);
+        }
+
+        let track_base_label = if track_clip_labels.len() == 1 {
+            track_clip_labels[0].clone()
+        } else {
+            let joined_clips: String = track_clip_labels
+                .iter()
+                .map(|label| format!("[{label}]"))
+                .collect();
+            let mixed_label = format!("at_mix_{track_idx}");
+            audio_filters.push(format!(
+                "{joined_clips}amix=inputs={}:duration=first:normalize=0,atrim=duration={total_sec:.3},asetpts=PTS-STARTPTS[{mixed_label}]",
+                track_clip_labels.len()
+            ));
+            mixed_label
+        };
+
+        let mut track_ops = Vec::new();
+        let track_gain_db = track.effective_gain_db();
+        if track_gain_db.abs() > 0.01 {
+            track_ops.push(format!("volume={track_gain_db:.2}dB"));
+        }
+        if track.pan.abs() > 1e-4 {
+            track_ops.push(build_stereo_pan_filter(track.pan));
+        }
+        for window in &track.ducking_windows {
+            track_ops.push(build_ducking_volume_filter(window));
+        }
+
+        if track_ops.is_empty() {
+            track_bus_labels.push(track_base_label);
+        } else {
+            let track_label = format!("at{track_idx}");
+            audio_filters.push(format!(
+                "[{track_base_label}]{}[{track_label}]",
+                track_ops.join(",")
+            ));
+            track_bus_labels.push(track_label);
         }
     }
 
-    let has_audio_output = !audio_labels.is_empty();
-    if audio_labels.len() == 1 {
+    let has_audio_output = !track_bus_labels.is_empty();
+    if track_bus_labels.len() == 1 {
         audio_filters.push(format!(
             "[{}]atrim=duration={total_sec:.3}[aout]",
-            audio_labels[0]
+            track_bus_labels[0]
         ));
-    } else if audio_labels.len() > 1 {
-        let joined: String = audio_labels
+    } else if track_bus_labels.len() > 1 {
+        let joined: String = track_bus_labels
             .iter()
             .map(|label| format!("[{label}]"))
             .collect();
         audio_filters.push(format!(
             "{joined}amix=inputs={}:duration=first:normalize=0,atrim=duration={total_sec:.3}[aout]",
-            audio_labels.len()
+            track_bus_labels.len()
         ));
     }
 
@@ -1015,6 +1103,13 @@ fn build_colorbalance_filter(adj: &ClipColorAdjustment) -> Option<String> {
     let bs = (-adj.temperature * 0.25).clamp(-1.0, 1.0);
     let gs = (adj.tint * 0.25).clamp(-1.0, 1.0);
     Some(format!("colorbalance=rs={rs:.3}:gs={gs:.3}:bs={bs:.3}"))
+}
+
+fn build_stereo_pan_filter(pan: f64) -> String {
+    let clamped = pan.clamp(-1.0, 1.0);
+    let left_gain = (1.0 - clamped).clamp(0.0, 1.0);
+    let right_gain = (1.0 + clamped).clamp(0.0, 1.0);
+    format!("pan=stereo|c0={left_gain:.4}*c0|c1={right_gain:.4}*c1")
 }
 
 fn build_ducking_volume_filter(window: &DuckingWindow) -> String {
