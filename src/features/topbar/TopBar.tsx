@@ -11,19 +11,71 @@ import {
   Save,
   Undo2,
 } from "lucide-react";
-import { type ChangeEvent, useRef, useState } from "react";
+import { type ChangeEvent, useEffect, useRef, useState } from "react";
+import { isTauriRuntime } from "../../app/studioClient";
 import { PROJECT_ASPECT_PRESETS, type ProjectAspectPreset } from "../../app/studioTypes";
 import type { StudioStateController } from "../../app/useStudioState";
+import {
+  shouldToggleMaximizeOnHeaderDoubleClick,
+  type WindowChromeController,
+  WindowControlButtons,
+} from "../../app/WindowChrome";
 import { ShitateyaMark } from "./ShitateyaMark";
+
+export interface ProjectDisplayTitle {
+  label: string;
+  tooltip: string;
+  isDirty: boolean;
+}
+
+export function formatProjectDisplayTitle(params: {
+  projectName?: string | null;
+  projectFilePath?: string | null;
+  isDirty?: boolean;
+}): ProjectDisplayTitle {
+  const filePath = params.projectFilePath?.trim() || null;
+  const fileName = filePath ? (filePath.split(/[\\/]/).pop() ?? filePath) : null;
+  const baseLabel = fileName || params.projectName?.trim() || "Shitateya";
+  const isDirty = Boolean(params.isDirty);
+  const tooltipBase = filePath ?? baseLabel;
+  return {
+    label: baseLabel,
+    tooltip: isDirty ? `${tooltipBase} (未保存)` : tooltipBase,
+    isDirty,
+  };
+}
+
+export function handleHeaderDoubleClick(params: {
+  target: EventTarget | null;
+  windowChrome?: WindowChromeController;
+  tauriRuntime?: boolean;
+}): boolean {
+  if (!params.windowChrome) return false;
+  // In Tauri runtime, drag.js natively invokes internal_toggle_maximize on data-tauri-drag-region="deep".
+  if (params.tauriRuntime ?? isTauriRuntime()) return false;
+  if (!shouldToggleMaximizeOnHeaderDoubleClick(params.target)) return false;
+  params.windowChrome.toggleMaximizeWindow();
+  return true;
+}
+
+function resolveStudioDirtyFlag(studio: StudioStateController, explicitDirty?: boolean): boolean {
+  if (typeof explicitDirty === "boolean") return explicitDirty;
+  const candidate = studio as StudioStateController & { isDirty?: unknown };
+  return typeof candidate.isDirty === "boolean" ? candidate.isDirty : false;
+}
 
 export interface TopBarProps {
   studio: StudioStateController;
+  windowChrome?: WindowChromeController;
+  projectFilePath?: string | null;
+  isDirty?: boolean;
 }
 
-export function TopBar({ studio }: TopBarProps) {
+export function TopBar({ studio, windowChrome, projectFilePath, isDirty }: TopBarProps) {
   const [newMenuOpen, setNewMenuOpen] = useState(false);
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const [syncMenuOpen, setSyncMenuOpen] = useState(false);
+  const headerRef = useRef<HTMLElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const psdInputRef = useRef<HTMLInputElement>(null);
 
@@ -71,9 +123,42 @@ export function TopBar({ studio }: TopBarProps) {
   };
 
   const syncRevision = Math.max(studio.syncStatus.lastRevision, studio.project?.revision ?? 1);
+  const useMacOverlayPadding = windowChrome?.config.useMacOverlayPadding ?? false;
+  const showCustomWindowControls = windowChrome?.config.showCustomWindowControls ?? false;
+  const resolvedFilePath = projectFilePath ?? studio.project?.filePath ?? null;
+  const resolvedDirty = resolveStudioDirtyFlag(studio, isDirty);
+  const displayTitle = formatProjectDisplayTitle({
+    projectName: studio.project?.name,
+    projectFilePath: resolvedFilePath,
+    isDirty: resolvedDirty,
+  });
+  const projectNameMaxWidthClass = isCompact
+    ? "max-w-[116px]"
+    : isLaptop
+      ? "max-w-[152px]"
+      : "max-w-[200px]";
+
+  useEffect(() => {
+    const header = headerRef.current;
+    if (!header || !windowChrome) return;
+    const onDblClick = (event: globalThis.MouseEvent) => {
+      handleHeaderDoubleClick({ target: event.target, windowChrome });
+    };
+    header.addEventListener("dblclick", onDblClick);
+    return () => {
+      header.removeEventListener("dblclick", onDblClick);
+    };
+  }, [windowChrome]);
 
   return (
-    <header className="relative z-30 flex h-[40px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[12px]">
+    <header
+      ref={headerRef}
+      data-testid="app-top-header"
+      data-tauri-drag-region="deep"
+      className={`relative z-30 flex h-[40px] shrink-0 select-none items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] pr-2.5 text-[12px] ${
+        useMacOverlayPadding ? "pl-[76px]" : "pl-2.5"
+      }`}
+    >
       <input
         ref={imageInputRef}
         type="file"
@@ -89,21 +174,37 @@ export function TopBar({ studio }: TopBarProps) {
         onChange={onPsdFileChange}
       />
 
-      {/* Left: Brand, Project Name, File Actions, Undo/Redo */}
+      {/* Left: Brand, Project Name (.sht & dirty marker), File Actions, Undo/Redo */}
       <div className="flex min-w-0 items-center gap-1.5">
-        <div className="flex shrink-0 items-center gap-1.5 pr-1">
+        <div
+          data-testid="topbar-project-title"
+          title={displayTitle.tooltip}
+          className="flex min-w-0 shrink items-center gap-1.5 pr-1"
+        >
           <ShitateyaMark className="h-5 w-5 shrink-0" />
-          <span className="max-w-[140px] truncate font-medium text-[var(--text-primary)]">
-            {studio.project?.name ?? "Shitateya"}
+          <span
+            className={`${projectNameMaxWidthClass} truncate font-medium text-[var(--text-primary)]`}
+          >
+            {displayTitle.label}
           </span>
+          {displayTitle.isDirty && (
+            <span
+              data-testid="topbar-dirty-indicator"
+              title="未保存の変更あり"
+              className="shrink-0 font-semibold text-[var(--status-warn)]"
+            >
+              *<span className="sr-only">（未保存）</span>
+            </span>
+          )}
         </div>
 
         <span className="h-4 w-[1px] shrink-0 bg-[var(--border-default)]" />
 
         {isCompact ? (
-          <div className="relative">
+          <div className="relative" data-tauri-drag-region="false">
             <button
               type="button"
+              data-tauri-drag-region="false"
               onClick={() => {
                 setFileMenuOpen((o) => !o);
                 setNewMenuOpen(false);
@@ -172,10 +273,11 @@ export function TopBar({ studio }: TopBarProps) {
             )}
           </div>
         ) : (
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1" data-tauri-drag-region="false">
             <div className="relative">
               <button
                 type="button"
+                data-tauri-drag-region="false"
                 onClick={() => {
                   setNewMenuOpen((o) => !o);
                   setSyncMenuOpen(false);
@@ -247,6 +349,7 @@ export function TopBar({ studio }: TopBarProps) {
 
         <button
           type="button"
+          data-tauri-drag-region="false"
           onClick={() => studio.setExportModalOpen(true)}
           title="書き出し (Cmd/Ctrl+E)"
           className="flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
@@ -257,9 +360,10 @@ export function TopBar({ studio }: TopBarProps) {
 
         <span className="h-4 w-[1px] shrink-0 bg-[var(--border-default)]" />
 
-        <div className="flex items-center gap-0.5">
+        <div className="flex items-center gap-0.5" data-tauri-drag-region="false">
           <button
             type="button"
+            data-tauri-drag-region="false"
             disabled={!studio.project?.canUndo}
             onClick={() => void studio.undo()}
             title="元に戻す (Cmd/Ctrl+Z)"
@@ -270,6 +374,7 @@ export function TopBar({ studio }: TopBarProps) {
           </button>
           <button
             type="button"
+            data-tauri-drag-region="false"
             disabled={!studio.project?.canRedo}
             onClick={() => void studio.redo()}
             title="やり直す (Cmd/Ctrl+Shift+Z)"
@@ -285,11 +390,13 @@ export function TopBar({ studio }: TopBarProps) {
       <div
         role="tablist"
         aria-label="ワークスペース切替"
+        data-tauri-drag-region="false"
         className="flex shrink-0 items-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-[2px]"
       >
         <button
           type="button"
           role="tab"
+          data-tauri-drag-region="false"
           aria-selected={studio.workspace === "photo"}
           onClick={() => void studio.switchWorkspace("photo")}
           title="Photo / Composite ワークスペース (Ctrl+1)"
@@ -305,6 +412,7 @@ export function TopBar({ studio }: TopBarProps) {
         <button
           type="button"
           role="tab"
+          data-tauri-drag-region="false"
           aria-selected={studio.workspace === "timeline"}
           onClick={() => void studio.switchWorkspace("timeline")}
           title="Timeline / Edit ワークスペース (Ctrl+2)"
@@ -319,74 +427,89 @@ export function TopBar({ studio }: TopBarProps) {
         </button>
       </div>
 
-      {/* Right: Quiet External AI Live Sync Indicator */}
-      <div className="relative flex shrink-0 items-center gap-1.5">
-        <button
-          type="button"
-          onClick={() => {
-            setSyncMenuOpen((o) => !o);
-            setNewMenuOpen(false);
-            setFileMenuOpen(false);
-          }}
-          title="外部 AI (MCP / CLI) ライブ同期状態"
-          className="flex h-[26px] items-center gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-        >
-          <span
-            className="h-2 w-2 rounded-full"
-            style={{
-              backgroundColor: studio.syncStatus.liveSyncEnabled
-                ? "var(--status-ok)"
-                : "var(--text-muted)",
+      {/* Right: Quiet External AI Live Sync Indicator & Linux Custom Window Controls */}
+      <div className="flex shrink-0 items-center gap-1.5">
+        <div className="relative flex shrink-0 items-center" data-tauri-drag-region="false">
+          <button
+            type="button"
+            data-tauri-drag-region="false"
+            onClick={() => {
+              setSyncMenuOpen((o) => !o);
+              setNewMenuOpen(false);
+              setFileMenuOpen(false);
             }}
-          />
-          <span className="tabular-nums">
-            {isCompact ? `rev.${syncRevision}` : `AI Sync rev.${syncRevision}`}
-          </span>
-          <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
-        </button>
-
-        {syncMenuOpen && (
-          <div className="absolute right-0 top-[30px] z-50 w-72 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 shadow-lg">
-            <div className="mb-2 flex items-center justify-between border-b border-[var(--border-subtle)] pb-1.5">
-              <span className="text-[11px] font-semibold text-[var(--text-primary)]">
-                外部 AI ライブ同期 (MCP / CLI)
-              </span>
-              <span className="text-[10px] text-[var(--status-ok)] tabular-nums">
-                {studio.syncStatus.liveSyncEnabled ? "監視中" : "待機"}
-              </span>
-            </div>
-            <div className="mb-2 max-h-36 space-y-1.5 overflow-y-auto">
-              {studio.syncEvents.length === 0 ? (
-                <p className="text-[11px] text-[var(--text-muted)]">
-                  まだ外部からの同期更新はありません。
-                </p>
-              ) : (
-                studio.syncEvents.map((ev) => (
-                  <div
-                    key={`${ev.revision}-${ev.occurredAt}`}
-                    className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1.5 text-[11px]"
-                  >
-                    <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)] tabular-nums">
-                      <span>{ev.source}</span>
-                      <span>rev.{ev.revision}</span>
-                    </div>
-                    <p className="mt-0.5 text-[var(--text-primary)]">{ev.summary}</p>
-                  </div>
-                ))
-              )}
-            </div>
-            <button
-              type="button"
-              disabled={!studio.project?.canUndo}
-              onClick={() => {
-                setSyncMenuOpen(false);
-                void studio.undo();
+            title="外部 AI (MCP / CLI) ライブ同期状態"
+            className="flex h-[26px] items-center gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <span
+              className="h-2 w-2 rounded-full"
+              style={{
+                backgroundColor: studio.syncStatus.liveSyncEnabled
+                  ? "var(--status-ok)"
+                  : "var(--text-muted)",
               }}
-              className="w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+            />
+            <span className="tabular-nums">
+              {isCompact ? `rev.${syncRevision}` : `AI Sync rev.${syncRevision}`}
+            </span>
+            <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
+          </button>
+
+          {syncMenuOpen && (
+            <div
+              data-tauri-drag-region="false"
+              className="absolute right-0 top-[30px] z-50 w-72 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 shadow-lg"
             >
-              直前の外部変更を 1 クリック Undo
-            </button>
-          </div>
+              <div className="mb-2 flex items-center justify-between border-b border-[var(--border-subtle)] pb-1.5">
+                <span className="text-[11px] font-semibold text-[var(--text-primary)]">
+                  外部 AI ライブ同期 (MCP / CLI)
+                </span>
+                <span className="text-[10px] text-[var(--status-ok)] tabular-nums">
+                  {studio.syncStatus.liveSyncEnabled ? "監視中" : "待機"}
+                </span>
+              </div>
+              <div className="mb-2 max-h-36 space-y-1.5 overflow-y-auto">
+                {studio.syncEvents.length === 0 ? (
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    まだ外部からの同期更新はありません。
+                  </p>
+                ) : (
+                  studio.syncEvents.map((ev) => (
+                    <div
+                      key={`${ev.revision}-${ev.occurredAt}`}
+                      className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1.5 text-[11px]"
+                    >
+                      <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)] tabular-nums">
+                        <span>{ev.source}</span>
+                        <span>rev.{ev.revision}</span>
+                      </div>
+                      <p className="mt-0.5 text-[var(--text-primary)]">{ev.summary}</p>
+                    </div>
+                  ))
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={!studio.project?.canUndo}
+                onClick={() => {
+                  setSyncMenuOpen(false);
+                  void studio.undo();
+                }}
+                className="w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              >
+                直前の外部変更を 1 クリック Undo
+              </button>
+            </div>
+          )}
+        </div>
+
+        {showCustomWindowControls && windowChrome && (
+          <WindowControlButtons
+            isMaximized={windowChrome.isMaximized}
+            onMinimize={windowChrome.minimizeWindow}
+            onToggleMaximize={windowChrome.toggleMaximizeWindow}
+            onClose={windowChrome.closeWindow}
+          />
         )}
       </div>
     </header>
