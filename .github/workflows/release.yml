@@ -138,10 +138,57 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Fetch and verify bundled FFmpeg/FFprobe (macOS arm64)
+        id: bundle_ffmpeg
+        env:
+          SHITATEYA_BUNDLE_FFMPEG: "1"
+        run: |
+          set -euo pipefail
+          chmod +x packaging/macos/fetch-bundled-ffmpeg.sh
+          if ./packaging/macos/fetch-bundled-ffmpeg.sh; then
+            echo "bundled=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "::warning::Failed to fetch bundled static FFmpeg/FFprobe; falling back to build without bundled sidecars."
+            rm -rf src-tauri/binaries
+            echo "bundled=false" >> "${GITHUB_OUTPUT}"
+          fi
+
       - name: Build Tauri bundles (dmg,app)
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
-        run: pnpm tauri build --bundles dmg,app
+        run: |
+          if [[ "${{ steps.bundle_ffmpeg.outputs.bundled }}" == "true" ]]; then
+            pnpm tauri build --bundles dmg,app --config src-tauri/tauri.bundled-ffmpeg.conf.json
+          else
+            pnpm tauri build --bundles dmg,app
+          fi
+
+      - name: Verify bundled FFmpeg/FFprobe inside Shitateya.app
+        if: steps.bundle_ffmpeg.outputs.bundled == 'true'
+        run: |
+          set -euo pipefail
+          app_path="$(find target src-tauri/target -path '*/release/bundle/macos/*.app' -maxdepth 6 -type d 2>/dev/null | head -n 1 || true)"
+          if [[ -z "${app_path}" ]]; then
+            echo "Error: Built .app bundle not found." >&2
+            exit 1
+          fi
+          macos_dir="${app_path}/Contents/MacOS"
+          test -x "${macos_dir}/ffmpeg"
+          test -x "${macos_dir}/ffprobe"
+          PATH="" "${macos_dir}/ffmpeg" -version | head -n 2
+          PATH="" "${macos_dir}/ffprobe" -version | head -n 2
+          for bin in "${macos_dir}/ffmpeg" "${macos_dir}/ffprobe"; do
+            non_system_deps="$(otool -L "${bin}" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/Library/)' || true)"
+            if [[ -n "${non_system_deps}" ]]; then
+              echo "Error: Bundled ${bin} has non-system library deps: ${non_system_deps}" >&2
+              exit 1
+            fi
+          done
+          app_bin="$(find "${macos_dir}" -maxdepth 1 -type f -perm +111 ! -name ffmpeg ! -name ffprobe | head -n 1 || true)"
+          if [[ -n "${app_bin}" ]]; then
+            PATH="" "${app_bin}" --version
+          fi
+          codesign --verify --deep --strict "${app_path}" 2>&1 || echo "Notice: Unsigned/ad-hoc CI bundle (no Apple signing identity configured)."
 
       - name: Stage macOS .dmg and .app artifacts
         run: |
@@ -242,7 +289,12 @@ jobs:
                   exit 1
                 fi
                 shitateya --version
-                shitateya cli info
+                ffmpeg -version | head -n 1
+                ffprobe -version | head -n 1
+                cli_info="$(shitateya cli info)"
+                echo "${cli_info}"
+                echo "${cli_info}" | grep -q '"ffmpeg_available":true'
+                echo "${cli_info}" | grep -q '"ffprobe_available":true'
               '
           done
 
