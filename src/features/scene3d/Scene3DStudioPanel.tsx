@@ -13,6 +13,7 @@ import {
   Layers,
   Lightbulb,
   Lock,
+  Maximize2,
   Pause,
   Play,
   Repeat,
@@ -34,6 +35,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { computeFitCameraForObjects } from "./scene3dMath";
 import { renderScene3DToCanvas, type Scene3DRenderStats } from "./scene3dRenderer";
 import {
   evaluateScene3DAtTime,
@@ -44,6 +46,8 @@ import {
   scene3dActions,
   useScene3DState,
 } from "./scene3dStore";
+
+const JP_TEXT3D_PRESETS: readonly string[] = ["仕立て屋", "東京", "新作公開", "SHITATEYA"];
 
 export interface Scene3DStudioPanelProps {
   /** 背景写真/動画フレーム URL（指定時は透過合成の背景プレビューとして描画可能） */
@@ -406,6 +410,21 @@ export function Scene3DStudioPanel({
     }
   };
 
+  const handleFitCamera = () => {
+    const latest = evaluateScene3DAtTime(getScene3DState());
+    const aspect = viewportSize.width / Math.max(1, viewportSize.height);
+    const fitted = computeFitCameraForObjects(latest.renderObjects, latest.camera, aspect);
+    scene3dActions.updateCamera({
+      target: fitted.target,
+      distance: fitted.distance,
+    });
+  };
+
+  const handleInsertJapanesePresetText = (presetText = "仕立て屋") => {
+    scene3dActions.addText3D(presetText);
+    handleFitCamera();
+  };
+
   const handleCaptureComposite = () => {
     const canvas = canvasRef.current;
     if (!canvas || !onCaptureCompositeFrame) return;
@@ -493,6 +512,16 @@ export function Scene3DStudioPanel({
             <Type className="h-3 w-3" />
             <span>3D 立体文字</span>
           </button>
+          <button
+            type="button"
+            data-scene3d-add="text3d-jp"
+            onClick={() => handleInsertJapanesePresetText("仕立て屋")}
+            title="日本語の立体文字プリセット「仕立て屋」をワンクリックで追加"
+            className="flex items-center gap-1 rounded-[2px] border border-[#6a4e26] bg-[#362816] px-2 py-1 text-[11px] text-[#f7d98c] hover:bg-[#46341d]"
+          >
+            <Type className="h-3 w-3" />
+            <span>日本語: 仕立て屋</span>
+          </button>
 
           <input
             ref={fileInputRef}
@@ -526,6 +555,17 @@ export function Scene3DStudioPanel({
                 {preset.label}
               </button>
             ))}
+            <button
+              type="button"
+              data-scene3d-fit-camera="true"
+              onClick={handleFitCamera}
+              title="全オブジェクトを画面内へ収める (Fit Camera)"
+              aria-label="全体収め (Fit Camera)"
+              className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <Maximize2 className="h-3 w-3" />
+              <span>全体収め</span>
+            </button>
             <button
               type="button"
               onClick={() => scene3dActions.resetCamera()}
@@ -847,7 +887,20 @@ export function Scene3DStudioPanel({
                 {/* 3D 立体文字オプション */}
                 {selectedObject.kind === "text3d" && selectedObject.textOptions && (
                   <div className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2">
-                    <div className="text-[10px] font-semibold text-[#f3cf78]">3D 立体文字設定</div>
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[10px] font-semibold text-[#f3cf78]">
+                        3D 立体文字設定
+                      </span>
+                      <button
+                        type="button"
+                        data-scene3d-inspector-fit-camera="true"
+                        onClick={handleFitCamera}
+                        className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+                      >
+                        <Maximize2 className="h-2.5 w-2.5" />
+                        <span>全体収め</span>
+                      </button>
+                    </div>
                     <label className="flex flex-col gap-1">
                       <span className="text-[10px] text-[var(--text-secondary)]">表示テキスト</span>
                       <input
@@ -860,6 +913,23 @@ export function Scene3DStudioPanel({
                         className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
                       />
                     </label>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {JP_TEXT3D_PRESETS.map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          disabled={selectedObject.locked}
+                          data-scene3d-text-preset={preset}
+                          onClick={() => {
+                            scene3dActions.updateText3D(selectedObject.id, { text: preset });
+                            handleFitCamera();
+                          }}
+                          className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
                     <CompactRangeField
                       label="押し出し厚み (Z Depth)"
                       value={selectedObject.textOptions.depth}

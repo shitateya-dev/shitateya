@@ -57,6 +57,9 @@ export function isPhotoScopeGradeModified(grade: ScopeColorGradeParams): boolean
   );
 }
 
+export type PhotoInspectorSectionId =
+  "grade" | "transform" | "curve" | "wheels" | "levelsHsl" | "scopes" | "crop";
+
 export interface PhotoInspectorProps {
   studio: StudioStateController;
   onPresetApplied?: (presetId: ColorGradePresetId, adjustment: ColorAdjustmentDto) => void;
@@ -66,6 +69,7 @@ export interface PhotoInspectorProps {
   onSyncColorWheels?: (input: SetColorWheelsInput) => void | Promise<void>;
   levels?: LevelsState;
   hsl?: HslMixerState;
+  initialOpenSection?: PhotoInspectorSectionId | "all";
   initialLevelsHslOpen?: boolean;
   initialScopesOpen?: boolean;
   initialScopeMode?: VideoScopeMode;
@@ -74,6 +78,19 @@ export interface PhotoInspectorProps {
 }
 
 type CropFieldKey = "x" | "y" | "width" | "height";
+
+const INSPECTOR_SECTION_PILLS: ReadonlyArray<{
+  id: PhotoInspectorSectionId;
+  shortLabel: string;
+}> = [
+  { id: "grade", shortLabel: "基本色調" },
+  { id: "transform", shortLabel: "変形/FX" },
+  { id: "curve", shortLabel: "カーブ" },
+  { id: "wheels", shortLabel: "ホイール" },
+  { id: "levelsHsl", shortLabel: "レベル/HSL" },
+  { id: "scopes", shortLabel: "映像計器" },
+  { id: "crop", shortLabel: "クロップ" },
+];
 
 export function PhotoInspector({
   studio,
@@ -84,24 +101,79 @@ export function PhotoInspector({
   onSyncColorWheels,
   levels: controlledLevels,
   hsl: controlledHsl,
-  initialLevelsHslOpen = true,
-  initialScopesOpen = true,
+  initialOpenSection = "grade",
+  initialLevelsHslOpen,
+  initialScopesOpen,
   initialScopeMode = "quad",
   onLevelsChange,
   onHslChange,
 }: PhotoInspectorProps) {
   const proState = usePhotoProState();
-  const [curveOpen, setCurveOpen] = useState(true);
-  const [scopesOpen, setScopesOpen] = useState(initialScopesOpen);
-  const [wheelsOpen, setWheelsOpen] = useState(true);
-  const [levelsHslOpen, setLevelsHslOpen] = useState(initialLevelsHslOpen);
-  const [gradeOpen, setGradeOpen] = useState(true);
-  const [transformOpen, setTransformOpen] = useState(true);
-  const [cropOpen, setCropOpen] = useState(false);
+  const isAllOpenInitial = initialOpenSection === "all";
+  const [gradeOpen, setGradeOpen] = useState(isAllOpenInitial || initialOpenSection === "grade");
+  const [transformOpen, setTransformOpen] = useState(
+    isAllOpenInitial || initialOpenSection === "transform",
+  );
+  const [curveOpen, setCurveOpen] = useState(isAllOpenInitial || initialOpenSection === "curve");
+  const [wheelsOpen, setWheelsOpen] = useState(isAllOpenInitial || initialOpenSection === "wheels");
+  const [levelsHslOpen, setLevelsHslOpen] = useState(
+    initialLevelsHslOpen ?? (isAllOpenInitial || initialOpenSection === "levelsHsl"),
+  );
+  const [scopesOpen, setScopesOpen] = useState(
+    initialScopesOpen ?? (isAllOpenInitial || initialOpenSection === "scopes"),
+  );
+  const [cropOpen, setCropOpen] = useState(isAllOpenInitial || initialOpenSection === "crop");
+  // 明示的に initial*Open=false が指定されない限り非表示時は DOM 状態を保持し、タブ切替時のチャンネル・計器モード維持と既存互換を両立する
+  const [levelsHslMounted, setLevelsHslMounted] = useState(initialLevelsHslOpen !== false);
+  const [scopesMounted, setScopesMounted] = useState(initialScopesOpen !== false);
   const [editingCropField, setEditingCropField] = useState<CropFieldKey | null>(null);
   const [cropDraftText, setCropDraftText] = useState("");
   const [levelsByProject, setLevelsByProject] = useState<Record<string, LevelsState>>({});
   const [hslByProject, setHslByProject] = useState<Record<string, HslMixerState>>({});
+
+  const openSectionStates: Record<PhotoInspectorSectionId, boolean> = {
+    grade: gradeOpen,
+    transform: transformOpen,
+    curve: curveOpen,
+    wheels: wheelsOpen,
+    levelsHsl: levelsHslOpen,
+    scopes: scopesOpen,
+    crop: cropOpen,
+  };
+
+  const allSectionsOpen =
+    gradeOpen && transformOpen && curveOpen && wheelsOpen && levelsHslOpen && scopesOpen;
+
+  const focusSingleSection = (sectionId: PhotoInspectorSectionId) => {
+    setGradeOpen(sectionId === "grade");
+    setTransformOpen(sectionId === "transform");
+    setCurveOpen(sectionId === "curve");
+    setWheelsOpen(sectionId === "wheels");
+    setLevelsHslOpen(sectionId === "levelsHsl");
+    setScopesOpen(sectionId === "scopes");
+    setCropOpen(sectionId === "crop");
+    if (sectionId === "levelsHsl") {
+      setLevelsHslMounted(true);
+    }
+    if (sectionId === "scopes") {
+      setScopesMounted(true);
+    }
+  };
+
+  const toggleExpandAll = () => {
+    if (allSectionsOpen) {
+      focusSingleSection("grade");
+      return;
+    }
+    setGradeOpen(true);
+    setTransformOpen(true);
+    setCurveOpen(true);
+    setWheelsOpen(true);
+    setLevelsHslOpen(true);
+    setScopesOpen(true);
+    setLevelsHslMounted(true);
+    setScopesMounted(true);
+  };
 
   const project = useMemo(
     () => resolveEffectiveProject(studio.project, proState),
@@ -217,16 +289,259 @@ export function PhotoInspector({
     }
   };
 
+  const modifiedIndicators: Record<PhotoInspectorSectionId, boolean> = {
+    grade: scopeGradeModified,
+    transform: Boolean(selectedLayer?.effects?.some((fx) => fx.enabled)),
+    curve: false,
+    wheels: wheelsModified,
+    levelsHsl: levelsHslModified,
+    scopes: scopeGradeModified,
+    crop: Boolean(project?.crop),
+  };
+
   return (
     <section
       aria-label="色調＆クロップインスペクタ"
       className="min-h-0 flex-1 overflow-y-auto border-b border-[var(--border-default)] bg-[var(--bg-panel)]"
     >
-      {/* Tone Curve Section (Interactive SVG RGB / R / G / B) */}
-      <div className="border-b border-[var(--border-subtle)]">
+      {/* 上部コンパクト切替ピルバー：初期表示は基本色調のみ展開し、他セクションへワンクリック切替可能 */}
+      <div
+        data-testid="photo-inspector-section-pills"
+        className="sticky top-0 z-10 flex flex-wrap items-center gap-1 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5"
+      >
+        {INSPECTOR_SECTION_PILLS.map((pill) => {
+          const isOpen = openSectionStates[pill.id];
+          const isModified = modifiedIndicators[pill.id];
+          return (
+            <button
+              key={pill.id}
+              type="button"
+              data-inspector-pill={pill.id}
+              aria-pressed={isOpen}
+              onClick={() => focusSingleSection(pill.id)}
+              className={`flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                isOpen
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <span>{pill.shortLabel}</span>
+              {isModified && (
+                <span
+                  aria-hidden="true"
+                  className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-focus)]"
+                />
+              )}
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          data-testid="photo-inspector-expand-all-toggle"
+          onClick={toggleExpandAll}
+          className="ml-auto rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        >
+          {allSectionsOpen ? "標準表示" : "全展開"}
+        </button>
+      </div>
+
+      {/* Color Grading Section (Default Open) */}
+      <div
+        data-testid="photo-inspector-grade-section"
+        className="border-b border-[var(--border-subtle)]"
+      >
         <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
           <button
             type="button"
+            data-testid="photo-grade-toggle"
+            aria-expanded={gradeOpen}
+            onClick={() => setGradeOpen((o) => !o)}
+            className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            {gradeOpen ? (
+              <ChevronDown className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
+            <span>色調補正 (マスター)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => applyPreset("reset")}
+            title="色調補正をすべてリセット"
+            className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <RotateCcw className="h-2.5 w-2.5" />
+            <span>初期化</span>
+          </button>
+        </div>
+
+        <div hidden={!gradeOpen} className={gradeOpen ? "space-y-1 px-2.5 py-2" : "hidden"}>
+          {/* One-Click Color Preset Bar */}
+          <div className="mb-2 border-b border-[var(--border-subtle)] pb-2">
+            <div className="mb-1 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+              <span>色調プリセット</span>
+              {activePresetId === null && <span>カスタム</span>}
+            </div>
+            <fieldset
+              aria-label="ワンクリック色調プリセット"
+              className="m-0 flex flex-wrap gap-1 border-0 p-0"
+            >
+              {COLOR_GRADE_PRESETS.map((preset) => {
+                const isActive = activePresetId === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    aria-pressed={isActive}
+                    title={preset.description}
+                    onClick={() => applyPreset(preset.id)}
+                    className={`rounded-[2px] border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                      isActive
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </fieldset>
+          </div>
+
+          <InspectorSlider
+            label="露出 (EV)"
+            value={adj.exposure ?? 0}
+            min={-3}
+            max={3}
+            step={0.05}
+            bipolar
+            precision={2}
+            onChange={(v) => updateField("exposure", v)}
+          />
+          <InspectorSlider
+            label="コントラスト"
+            value={adj.contrast ?? 0}
+            min={-1}
+            max={1}
+            step={0.02}
+            bipolar
+            precision={2}
+            onChange={(v) => updateField("contrast", v)}
+          />
+          <InspectorSlider
+            label="ハイライト"
+            value={adj.highlights ?? 0}
+            min={-1}
+            max={1}
+            step={0.02}
+            bipolar
+            precision={2}
+            onChange={(v) => updateField("highlights", v)}
+          />
+          <InspectorSlider
+            label="シャドウ"
+            value={adj.shadows ?? 0}
+            min={-1}
+            max={1}
+            step={0.02}
+            bipolar
+            precision={2}
+            onChange={(v) => updateField("shadows", v)}
+          />
+          <InspectorSlider
+            label="彩度"
+            value={adj.saturation ?? 0}
+            min={-1}
+            max={1}
+            step={0.02}
+            bipolar
+            precision={2}
+            onChange={(v) => updateField("saturation", v)}
+          />
+          <InspectorSlider
+            label="色温度"
+            value={adj.temperature ?? 0}
+            min={-1}
+            max={1}
+            step={0.02}
+            bipolar
+            precision={2}
+            onChange={(v) => updateField("temperature", v)}
+          />
+          <InspectorSlider
+            label="ティント"
+            value={adj.tint ?? 0}
+            min={-1}
+            max={1}
+            step={0.02}
+            bipolar
+            precision={2}
+            onChange={(v) => updateField("tint", v)}
+          />
+          <InspectorSlider
+            label="シャープ"
+            value={adj.sharpness ?? 0}
+            min={0}
+            max={1}
+            step={0.02}
+            precision={2}
+            onChange={(v) => updateField("sharpness", v)}
+          />
+          <InspectorSlider
+            label="ビネット"
+            value={adj.vignette ?? 0}
+            min={0}
+            max={1}
+            step={0.02}
+            precision={2}
+            onChange={(v) => updateField("vignette", v)}
+          />
+        </div>
+      </div>
+
+      {/* Per-Layer Free Transform & Effects Section */}
+      <div
+        data-testid="photo-inspector-transform-section"
+        className="border-b border-[var(--border-subtle)]"
+      >
+        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+          <button
+            type="button"
+            data-testid="photo-transform-toggle"
+            aria-expanded={transformOpen}
+            onClick={() => setTransformOpen((o) => !o)}
+            className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            {transformOpen ? (
+              <ChevronDown className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
+            <span>レイヤー変形・エフェクト</span>
+          </button>
+        </div>
+        <div hidden={!transformOpen} className={transformOpen ? undefined : "hidden"}>
+          <LayerTransformEffectsPanel
+            studio={studio}
+            layer={selectedLayer}
+            onSetLayerTransform={onSetLayerTransform}
+            onAddLayerEffect={onAddLayerEffect}
+            onRemoveLayerEffect={onRemoveLayerEffect}
+          />
+        </div>
+      </div>
+
+      {/* Tone Curve Section (Interactive SVG RGB / R / G / B) */}
+      <div
+        data-testid="photo-inspector-curve-section"
+        className="border-b border-[var(--border-subtle)]"
+      >
+        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+          <button
+            type="button"
+            data-testid="photo-curve-toggle"
             aria-expanded={curveOpen}
             onClick={() => setCurveOpen((o) => !o)}
             className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -239,57 +554,20 @@ export function PhotoInspector({
             <span>トーンカーブ (RGB)</span>
           </button>
         </div>
-        {curveOpen && <ToneCurveEditor histogram={studio.histogram} />}
+        <div hidden={!curveOpen} className={curveOpen ? undefined : "hidden"}>
+          <ToneCurveEditor histogram={studio.histogram} />
+        </div>
       </div>
 
-      {/* DaVinci-Style Video Scopes Section (Waveform / Parade / Vectorscope) */}
+      {/* 3-Way Color Wheels Section (Lift / Gamma / Gain) */}
       <div
-        data-testid="photo-inspector-scopes-section"
+        data-testid="photo-inspector-wheels-section"
         className="border-b border-[var(--border-subtle)]"
       >
         <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
           <button
             type="button"
-            data-testid="photo-scopes-toggle"
-            aria-expanded={scopesOpen}
-            onClick={() => setScopesOpen((o) => !o)}
-            className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            {scopesOpen ? (
-              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
-            )}
-            <span className="truncate">映像計器 (Waveform / Parade / Vectorscope)</span>
-            {scopeGradeModified && (
-              <span
-                aria-hidden="true"
-                data-testid="photo-scopes-modified-dot"
-                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
-              />
-            )}
-          </button>
-          <span className="shrink-0 font-timecode text-[9px] text-[var(--text-muted)]">
-            Rec.709
-          </span>
-        </div>
-        {scopesOpen && (
-          <div className="p-2">
-            <VideoScopesPanel
-              colorGrade={scopeColorGrade}
-              initialMode={initialScopeMode}
-              targetLabel="Photo マスター"
-              compact
-            />
-          </div>
-        )}
-      </div>
-
-      {/* 3-Way Color Wheels Section (Lift / Gamma / Gain) */}
-      <div className="border-b border-[var(--border-subtle)]">
-        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
-          <button
-            type="button"
+            data-testid="photo-wheels-toggle"
             aria-expanded={wheelsOpen}
             onClick={() => setWheelsOpen((o) => !o)}
             className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -308,13 +586,13 @@ export function PhotoInspector({
             )}
           </button>
         </div>
-        {wheelsOpen && (
+        <div hidden={!wheelsOpen} className={wheelsOpen ? undefined : "hidden"}>
           <PhotoColorWheelsPanel
             studio={studio}
             project={project}
             onSyncColorWheels={onSyncColorWheels}
           />
-        )}
+        </div>
       </div>
 
       {/* Levels & 8-Band HSL Mixer Section */}
@@ -325,8 +603,15 @@ export function PhotoInspector({
         <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
           <button
             type="button"
+            data-testid="photo-levels-hsl-toggle"
             aria-expanded={levelsHslOpen}
-            onClick={() => setLevelsHslOpen((o) => !o)}
+            onClick={() => {
+              setLevelsHslOpen((o) => {
+                const next = !o;
+                if (next) setLevelsHslMounted(true);
+                return next;
+              });
+            }}
             className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
             {levelsHslOpen ? (
@@ -357,205 +642,75 @@ export function PhotoInspector({
             <span>初期化</span>
           </button>
         </div>
-        {levelsHslOpen && (
-          <PhotoLevelsHslPanel
-            levels={activeLevels}
-            hsl={activeHsl}
-            histogram={studio.histogram}
-            disabled={!project}
-            onLevelsChange={handleLevelsChange}
-            onHslChange={handleHslChange}
-          />
-        )}
-      </div>
-
-      {/* Color Grading Section */}
-      <div className="border-b border-[var(--border-subtle)]">
-        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
-          <button
-            type="button"
-            aria-expanded={gradeOpen}
-            onClick={() => setGradeOpen((o) => !o)}
-            className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            {gradeOpen ? (
-              <ChevronDown className="h-3.5 w-3.5" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5" />
-            )}
-            <span>色調補正 (マスター)</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => applyPreset("reset")}
-            title="色調補正をすべてリセット"
-            className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <RotateCcw className="h-2.5 w-2.5" />
-            <span>初期化</span>
-          </button>
-        </div>
-
-        {gradeOpen && (
-          <div className="space-y-1 px-2.5 py-2">
-            {/* One-Click Color Preset Bar */}
-            <div className="mb-2 border-b border-[var(--border-subtle)] pb-2">
-              <div className="mb-1 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
-                <span>色調プリセット</span>
-                {activePresetId === null && <span>カスタム</span>}
-              </div>
-              <fieldset
-                aria-label="ワンクリック色調プリセット"
-                className="m-0 flex flex-wrap gap-1 border-0 p-0"
-              >
-                {COLOR_GRADE_PRESETS.map((preset) => {
-                  const isActive = activePresetId === preset.id;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      aria-pressed={isActive}
-                      title={preset.description}
-                      onClick={() => applyPreset(preset.id)}
-                      className={`rounded-[2px] border px-2 py-0.5 text-[10px] font-medium transition-colors ${
-                        isActive
-                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                          : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                      }`}
-                    >
-                      {preset.label}
-                    </button>
-                  );
-                })}
-              </fieldset>
-            </div>
-
-            <InspectorSlider
-              label="露出 (EV)"
-              value={adj.exposure ?? 0}
-              min={-3}
-              max={3}
-              step={0.05}
-              bipolar
-              precision={2}
-              onChange={(v) => updateField("exposure", v)}
-            />
-            <InspectorSlider
-              label="コントラスト"
-              value={adj.contrast ?? 0}
-              min={-1}
-              max={1}
-              step={0.02}
-              bipolar
-              precision={2}
-              onChange={(v) => updateField("contrast", v)}
-            />
-            <InspectorSlider
-              label="ハイライト"
-              value={adj.highlights ?? 0}
-              min={-1}
-              max={1}
-              step={0.02}
-              bipolar
-              precision={2}
-              onChange={(v) => updateField("highlights", v)}
-            />
-            <InspectorSlider
-              label="シャドウ"
-              value={adj.shadows ?? 0}
-              min={-1}
-              max={1}
-              step={0.02}
-              bipolar
-              precision={2}
-              onChange={(v) => updateField("shadows", v)}
-            />
-            <InspectorSlider
-              label="彩度"
-              value={adj.saturation ?? 0}
-              min={-1}
-              max={1}
-              step={0.02}
-              bipolar
-              precision={2}
-              onChange={(v) => updateField("saturation", v)}
-            />
-            <InspectorSlider
-              label="色温度"
-              value={adj.temperature ?? 0}
-              min={-1}
-              max={1}
-              step={0.02}
-              bipolar
-              precision={2}
-              onChange={(v) => updateField("temperature", v)}
-            />
-            <InspectorSlider
-              label="ティント"
-              value={adj.tint ?? 0}
-              min={-1}
-              max={1}
-              step={0.02}
-              bipolar
-              precision={2}
-              onChange={(v) => updateField("tint", v)}
-            />
-            <InspectorSlider
-              label="シャープ"
-              value={adj.sharpness ?? 0}
-              min={0}
-              max={1}
-              step={0.02}
-              precision={2}
-              onChange={(v) => updateField("sharpness", v)}
-            />
-            <InspectorSlider
-              label="ビネット"
-              value={adj.vignette ?? 0}
-              min={0}
-              max={1}
-              step={0.02}
-              precision={2}
-              onChange={(v) => updateField("vignette", v)}
+        {(levelsHslMounted || levelsHslOpen) && (
+          <div hidden={!levelsHslOpen} className={levelsHslOpen ? undefined : "hidden"}>
+            <PhotoLevelsHslPanel
+              levels={activeLevels}
+              hsl={activeHsl}
+              histogram={studio.histogram}
+              disabled={!project}
+              onLevelsChange={handleLevelsChange}
+              onHslChange={handleHslChange}
             />
           </div>
         )}
       </div>
 
-      {/* Per-Layer Free Transform & Effects Section */}
-      <div className="border-b border-[var(--border-subtle)]">
+      {/* DaVinci-Style Video Scopes Section (Waveform / Parade / Vectorscope) */}
+      <div
+        data-testid="photo-inspector-scopes-section"
+        className="border-b border-[var(--border-subtle)]"
+      >
         <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
           <button
             type="button"
-            aria-expanded={transformOpen}
-            onClick={() => setTransformOpen((o) => !o)}
-            className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            data-testid="photo-scopes-toggle"
+            aria-expanded={scopesOpen}
+            onClick={() => {
+              setScopesOpen((o) => {
+                const next = !o;
+                if (next) setScopesMounted(true);
+                return next;
+              });
+            }}
+            className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
-            {transformOpen ? (
-              <ChevronDown className="h-3.5 w-3.5" />
+            {scopesOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
             ) : (
-              <ChevronRight className="h-3.5 w-3.5" />
+              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
             )}
-            <span>レイヤー変形・エフェクト</span>
+            <span className="truncate">映像計器 (Waveform / Parade / Vectorscope)</span>
+            {scopeGradeModified && (
+              <span
+                aria-hidden="true"
+                data-testid="photo-scopes-modified-dot"
+                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
           </button>
+          <span className="shrink-0 font-timecode text-[9px] text-[var(--text-muted)]">
+            Rec.709
+          </span>
         </div>
-        {transformOpen && (
-          <LayerTransformEffectsPanel
-            studio={studio}
-            layer={selectedLayer}
-            onSetLayerTransform={onSetLayerTransform}
-            onAddLayerEffect={onAddLayerEffect}
-            onRemoveLayerEffect={onRemoveLayerEffect}
-          />
+        {(scopesMounted || scopesOpen) && (
+          <div hidden={!scopesOpen} className={scopesOpen ? "p-2" : "hidden"}>
+            <VideoScopesPanel
+              colorGrade={scopeColorGrade}
+              initialMode={initialScopeMode}
+              targetLabel="Photo マスター"
+              compact
+            />
+          </div>
         )}
       </div>
 
       {/* Crop Section */}
-      <div>
+      <div data-testid="photo-inspector-crop-section">
         <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
           <button
             type="button"
+            data-testid="photo-crop-toggle"
             aria-expanded={cropOpen}
             onClick={() => setCropOpen((o) => !o)}
             className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
