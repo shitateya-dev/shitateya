@@ -6,9 +6,12 @@ import {
   EyeOff,
   Film,
   Grid2x2,
+  LayoutGrid,
   Loader2,
+  Monitor,
   Pause,
   Play,
+  Plus,
   RefreshCw,
   Repeat,
   SkipBack,
@@ -26,11 +29,33 @@ import {
 import { audioMixPresetLabel, formatTimecode } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { SubtitleCueDto } from "../../generated/bindings";
+import { recoveryStoreActions } from "../recovery/recoveryStore";
+import {
+  type MulticamAssignableAsset,
+  MulticamSwitcherPanel,
+  resolveMulticamAngleSlotFromKey,
+} from "./MulticamSwitcherPanel";
 import {
   monitorSafeZoneActions,
   resolveEffectiveMonitorSafeGuides,
   useMonitorSafeZoneState,
 } from "./monitorSafeZoneStore";
+import {
+  type CompiledMulticamTimelineClip,
+  type MulticamAngleIndex,
+  type MulticamGroup,
+  resolveDefaultAngle,
+  switchAngleAtTime,
+} from "./multicamEngine";
+import {
+  computeMulticamTotalDurationMs,
+  getMulticamEligibleAssets,
+  type MonitorViewMode,
+  multicamStoreActions,
+  resolveMulticamProjectState,
+  resolveMulticamWaveformMsPerBin,
+  useMulticamStoreState,
+} from "./multicamStore";
 import {
   advancePlayheadMs,
   applyShuttleKey,
@@ -193,6 +218,45 @@ function isEditableKeyboardTarget(target: EventTarget | null): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
 
+export async function executeMonitorMulticamCommit(params: {
+  readonly studio: StudioStateController;
+  readonly clips: readonly CompiledMulticamTimelineClip[];
+  readonly trackId: string;
+  readonly trackLabel: string;
+}): Promise<number> {
+  const { studio, clips, trackId, trackLabel } = params;
+  if (clips.length === 0) return 0;
+  try {
+    let placedCount = 0;
+    if (studio.commitMulticamClips) {
+      placedCount = await studio.commitMulticamClips(clips, { trackId });
+    } else {
+      await studio.appendMediaClipsToTimeline(
+        clips.map((clip) => clip.assetId),
+        "append",
+        { trackId },
+      );
+      placedCount = clips.length;
+    }
+    if (placedCount > 0) {
+      recoveryStoreActions.pushToast({
+        severity: "success",
+        title: "マルチカムをタイムラインへ確定配置",
+        message: `${trackLabel} に ${placedCount} クリップを配置しました`,
+      });
+    }
+    return placedCount;
+  } catch (err) {
+    recoveryStoreActions.pushToast({
+      severity: "error",
+      title: "マルチカム確定配置に失敗しました",
+      message: err instanceof Error ? err.message : "クリップ配置に失敗しました",
+      autoDismissMs: null,
+    });
+    return 0;
+  }
+}
+
 export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -220,8 +284,102 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const mixerState = useAudioMixerState();
   const liveEngineMeter = useLiveEngineAudioMeter();
   const safeZoneState = useMonitorSafeZoneState();
+  const multicamState = useMulticamStoreState();
   const project = studio.project;
   const timeline = studio.timeline;
+  const projectId = project?.id ?? null;
+
+  const { viewMode: monitorViewMode, group: multicamGroup } = useMemo(
+    () => resolveMulticamProjectState(multicamState, projectId, studio.mediaAssets, project?.name),
+    [multicamState, project?.name, projectId, studio.mediaAssets],
+  );
+  const isMulticamMode = monitorViewMode === "multicam";
+
+  const multicamEligibleAssets = useMemo(
+    () => getMulticamEligibleAssets(studio.mediaAssets),
+    [studio.mediaAssets],
+  );
+
+  const multicamAssignableAssets = useMemo<MulticamAssignableAsset[]>(
+    () =>
+      multicamEligibleAssets.map((asset) => ({
+        id: asset.id,
+        name: asset.name,
+        kind: asset.kind === "image" ? "image" : "video",
+        durationMs: asset.durationMs,
+      })),
+    [multicamEligibleAssets],
+  );
+
+  const targetMulticamTrack = useMemo(() => {
+    if (!timeline) return null;
+    if (studio.selectedTrackId) {
+      const selected = timeline.tracks.find(
+        (track) => track.id === studio.selectedTrackId && track.kind === "video",
+      );
+      if (selected) return selected;
+    }
+    return timeline.tracks.find((track) => track.kind === "video") ?? null;
+  }, [studio.selectedTrackId, timeline]);
+
+  const multicamTotalDurationMs = useMemo(
+    () => computeMulticamTotalDurationMs(multicamGroup, timeline?.totalDurationMs ?? 0),
+    [multicamGroup, timeline?.totalDurationMs],
+  );
+
+  const multicamWaveformMsPerBin = useMemo(
+    () => resolveMulticamWaveformMsPerBin(multicamGroup),
+    [multicamGroup],
+  );
+
+  useEffect(() => {
+    if (!projectId) return;
+    multicamStoreActions.setActiveProject(projectId, studio.mediaAssets, project?.name);
+  }, [project?.name, projectId, studio.mediaAssets]);
+
+  const handleSetMonitorViewMode = useCallback(
+    (nextMode: MonitorViewMode) => {
+      multicamStoreActions.setViewMode(nextMode, projectId, studio.mediaAssets, project?.name);
+    },
+    [project?.name, projectId, studio.mediaAssets],
+  );
+
+  const handleChangeMulticamGroup = useCallback(
+    (nextGroup: MulticamGroup) => {
+      multicamStoreActions.setGroup(nextGroup, projectId);
+    },
+    [projectId],
+  );
+
+  const handleAssignMulticamAngleAsset = useCallback(
+    (slot: MulticamAngleIndex, assetId: string | null) => {
+      const asset = assetId
+        ? (multicamEligibleAssets.find((item) => item.id === assetId) ?? null)
+        : null;
+      multicamStoreActions.assignAngleAsset(
+        slot,
+        asset,
+        studio.mediaAssets,
+        projectId,
+        project?.name,
+      );
+    },
+    [multicamEligibleAssets, project?.name, projectId, studio.mediaAssets],
+  );
+
+  const handleCommitMulticamClips = useCallback(
+    async (clips: CompiledMulticamTimelineClip[]) => {
+      const trackId = targetMulticamTrack?.id ?? "v1";
+      const trackLabel = targetMulticamTrack?.name ?? trackId.toUpperCase();
+      await executeMonitorMulticamCommit({
+        studio,
+        clips,
+        trackId,
+        trackLabel,
+      });
+    },
+    [studio, targetMulticamTrack],
+  );
 
   const playheadRef = useRef(studio.playheadMs);
   playheadRef.current = studio.playheadMs;
@@ -316,6 +474,31 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [commitShuttleState, studio.isPlaying, studio.workspace]);
+
+  // Live 1-4 multicam angle cut shortcuts while Multicam view mode is active
+  useEffect(() => {
+    if (typeof window === "undefined" || !isMulticamMode || studio.workspace !== "timeline") {
+      return;
+    }
+    const onMulticamKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (isEditableKeyboardTarget(event.target)) return;
+      const slot = resolveMulticamAngleSlotFromKey(event.key);
+      if (slot === null) return;
+      const targetAngle = multicamGroup.angles.find((angle) => angle.index === slot);
+      if (!targetAngle) return;
+      event.preventDefault();
+      const defaultAngleId = resolveDefaultAngle(multicamGroup.angles)?.id;
+      const nextCuts = switchAngleAtTime(multicamGroup.cuts, playheadRef.current, targetAngle.id, {
+        totalDurationMs: multicamTotalDurationMs,
+        defaultAngleId,
+      });
+      multicamStoreActions.setGroup({ ...multicamGroup, cuts: nextCuts }, projectId);
+    };
+
+    window.addEventListener("keydown", onMulticamKeyDown);
+    return () => window.removeEventListener("keydown", onMulticamKeyDown);
+  }, [isMulticamMode, multicamGroup, multicamTotalDurationMs, projectId, studio.workspace]);
 
   // High-precision rAF playback loop for custom shuttle rates (0.5x / 2x / reverse -0.5x..-2x)
   useEffect(() => {
@@ -436,6 +619,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
 
   // Track stage height for proportional subtitle typography scaling
   useEffect(() => {
+    if (isMulticamMode) return;
     const el = stageRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver((entries) => {
@@ -447,7 +631,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [isMulticamMode]);
 
   // Throttle Tauri timeline-frame requests during continuous scrubbing & shuttle playback
   useEffect(() => {
@@ -753,6 +937,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
 
   // Browser canvas preview (only when active clips exist; omits subtitles because SubtitleOverlay draws them)
   useEffect(() => {
+    if (isMulticamMode) return;
     const canvas = canvasRef.current;
     if (!canvas || !timeline || !project || useTauriFrameImage) return;
 
@@ -855,6 +1040,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     activePreset.height,
     activePreset.width,
     activeVideoClips,
+    isMulticamMode,
     project,
     studio.loadedImages,
     studio.playheadMs,
@@ -940,16 +1126,17 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     <section
       aria-label="プログラムモニター"
       data-monitor-state={monitorStageState}
+      data-view-mode={monitorViewMode}
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]"
     >
       {/* Top Monitor Controls (28px) */}
-      <div className="flex h-[28px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px]">
+      <div className="flex h-[28px] shrink-0 items-center justify-between gap-1.5 overflow-hidden border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px]">
         <div className="flex min-w-0 items-center gap-1.5">
           <select
             aria-label="モニター比率プリセット"
             value={studio.monitorAspectId}
             onChange={(e) => handleAspectPresetChange(e.target.value as ProjectAspectPresetId)}
-            className="h-[22px] max-w-[148px] truncate rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] sm:max-w-none"
+            className="h-[22px] max-w-[136px] truncate rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] lg:max-w-none"
           >
             {PROJECT_ASPECT_PRESETS.map((preset) => (
               <option key={preset.id} value={preset.id}>
@@ -962,7 +1149,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             aria-label="プレビュー解像度"
             value={studio.previewScale}
             onChange={(e) => studio.setPreviewScale(e.target.value as PreviewScaleOption)}
-            className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] text-[var(--text-secondary)] outline-none"
+            className="h-[22px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] text-[var(--text-secondary)] outline-none"
           >
             <option value="full">Full</option>
             <option value="half">1/2</option>
@@ -970,8 +1157,8 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           </select>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          {isDuckingActive && (
+        <div className="flex shrink-0 items-center gap-1">
+          {isDuckingActive && !isMulticamMode && (
             <span
               data-testid="monitor-ducking-badge"
               title="音声ダッキング減衰中"
@@ -980,15 +1167,15 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
               DUCK {formatMixerDb(maxDuckingAttenuationDb)}
             </span>
           )}
-          {mixPresetBadgeText && (
+          {mixPresetBadgeText && !isMulticamMode && (
             <span
               data-testid="monitor-mix-preset-badge"
-              className="hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] sm:inline"
+              className="hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] lg:inline"
             >
               {mixPresetBadgeText}
             </span>
           )}
-          {useTauriFrameImage && (
+          {useTauriFrameImage && !isMulticamMode && (
             <span
               data-testid="monitor-live-frame-badge"
               title={`先読みフレームキャッシュ: ${frameCacheBadge.size}/${frameCacheBadge.capacity} (スキップ ${frameCacheBadge.dropped})`}
@@ -996,13 +1183,50 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             >
               LIVE FRAME
               {frameCacheBadge.size > 0 && (
-                <span className="ml-1 hidden text-[var(--text-muted)] md:inline">
+                <span className="ml-1 hidden text-[var(--text-muted)] xl:inline">
                   {frameCacheBadge.size}/{frameCacheBadge.capacity}
                 </span>
               )}
             </span>
           )}
-          {hasActiveSafeGuides && (
+          {/* DaVinci-style Compact Program / Multicam View Switcher */}
+          <fieldset
+            data-testid="monitor-view-mode-switcher"
+            aria-label="モニター表示モード"
+            className="m-0 inline-flex h-[22px] shrink-0 items-center overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0"
+          >
+            <button
+              type="button"
+              data-testid="monitor-view-mode-program"
+              aria-pressed={!isMulticamMode}
+              onClick={() => handleSetMonitorViewMode("program")}
+              title="標準プログラムモニター表示へ切替"
+              className={`inline-flex h-full items-center gap-1 px-1.5 text-[10px] transition-colors ${
+                !isMulticamMode
+                  ? "bg-[var(--bg-active)] font-semibold text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Monitor className="h-3 w-3 shrink-0" />
+              <span className="hidden sm:inline">モニター</span>
+            </button>
+            <button
+              type="button"
+              data-testid="monitor-view-mode-multicam"
+              aria-pressed={isMulticamMode}
+              onClick={() => handleSetMonitorViewMode("multicam")}
+              title="マルチカム 2×2 同期・ライブ切替ビューへ切替"
+              className={`inline-flex h-full items-center gap-1 border-l border-[var(--border-default)] px-1.5 text-[10px] transition-colors ${
+                isMulticamMode
+                  ? "bg-[var(--accent-focus)]/25 font-semibold text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <LayoutGrid className="h-3 w-3 shrink-0" />
+              <span>マルチカム</span>
+            </button>
+          </fieldset>
+          {hasActiveSafeGuides && !isMulticamMode && (
             <button
               type="button"
               data-testid="monitor-safe-zone-visibility"
@@ -1030,14 +1254,14 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             aria-expanded={safeZoneState.toolbarOpen}
             aria-pressed={safeZoneState.toolbarOpen || isSafeZoneVisible}
             title="構図ガイド・放送安全域・SNS UI 安全域ツールバーを開閉"
-            className={`flex h-[22px] items-center gap-1 rounded-[2px] px-1.5 text-[11px] transition-colors ${
+            className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] px-1.5 text-[11px] transition-colors ${
               safeZoneState.toolbarOpen || isSafeZoneVisible
                 ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
             <Grid2x2 className="h-3 w-3" />
-            <span className="hidden sm:inline">安全枠</span>
+            <span className="hidden md:inline">安全枠</span>
             {hasActiveSafeGuides && (
               <span
                 data-testid="monitor-safe-zone-count"
@@ -1051,7 +1275,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       </div>
 
       {/* Collapsible Safe-Zone & Composition Guide Toolbar Strip */}
-      {safeZoneState.toolbarOpen && (
+      {!isMulticamMode && safeZoneState.toolbarOpen && (
         <div
           data-testid="monitor-safe-zone-bar"
           className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-2.5 py-1"
@@ -1067,112 +1291,156 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
         </div>
       )}
 
-      {/* Central Monitor Viewport */}
-      <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-3">
+      {/* Central Monitor Viewport: Program Monitor or Live 2x2 Multicam Switcher */}
+      {isMulticamMode ? (
         <div
-          ref={stageRef}
-          data-testid="monitor-stage"
-          data-aspect-preset={activePreset.id}
-          data-frame-size={`${activePreset.width}x${activePreset.height}`}
-          className="relative flex max-h-full max-w-full items-center justify-center overflow-hidden border border-[var(--border-default)] bg-[#0c0d10] shadow-md"
-          style={{
-            aspectRatio: `${activePreset.width} / ${activePreset.height}`,
-            height: isVertical ? "100%" : "auto",
-            width: isVertical ? "auto" : "100%",
-          }}
+          data-testid="monitor-multicam-viewport"
+          className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto bg-[var(--bg-canvas)] p-2.5"
         >
-          {useTauriFrameImage && visibleFrameUri ? (
-            <img
-              src={visibleFrameUri}
-              crossOrigin="anonymous"
-              alt="タイムライン実フレームプレビュー"
-              onError={() => {
-                setFrameImgError(true);
-                setFrameLoadState("error");
-              }}
-              className="block h-full w-full object-contain"
-            />
-          ) : (
-            <canvas
-              ref={canvasRef}
-              className="block h-full w-full object-contain"
-              aria-label="タイムラインプログラム映像"
-            />
-          )}
-
-          {/* Initial Tauri Frame Loading Overlay */}
-          {isInitialFrameLoading && (
+          {multicamEligibleAssets.length < 2 && (
             <div
-              data-testid="monitor-frame-loading"
-              className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[#0c0d10]/70 px-4 text-center"
+              data-testid="monitor-multicam-media-hint"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[10px] text-[var(--text-secondary)]"
             >
-              <Loader2 className="h-5 w-5 animate-spin text-[var(--accent-focus)]" />
-              <span className="text-[11px] text-[var(--text-secondary)]">
-                実フレームを読み込んでいます...
+              <span>
+                メディアプールに 2 本以上の映像/画像素材を追加すると 2×2
+                マルチカム切替が利用できます
               </span>
-            </div>
-          )}
-
-          {/* Non-Blocking Tauri Frame Error Banner (Canvas Fallback Underneath) */}
-          {studio.clientMode === "tauri" && frameImgError && hasFrameContent && (
-            <div
-              data-testid="monitor-frame-error"
-              role="status"
-              className="absolute left-2 top-2 z-10 flex items-center gap-1.5 rounded-[2px] border border-[var(--status-danger)]/50 bg-[#141518]/90 px-2 py-1 text-[10px] text-[var(--text-primary)] shadow"
-            >
-              <AlertTriangle className="h-3 w-3 shrink-0 text-[var(--status-danger)]" />
-              <span>フレーム読込エラー（代替プレビュー表示中）</span>
               <button
                 type="button"
-                onClick={handleRetryFrameLoad}
-                className="ml-1 inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                onClick={() => {
+                  void studio.addMediaAssetsViaDialog();
+                }}
+                className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
               >
-                <RefreshCw className="h-2.5 w-2.5" />
-                <span>再試行</span>
+                <Plus className="h-3 w-3" />
+                素材を追加
               </button>
             </div>
           )}
-
-          {/* Clean Empty / Gap Stage Indicator */}
-          {!hasFrameContent && (
-            <div
-              data-testid="monitor-empty-state"
-              className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-4 text-center"
-            >
-              <Film className="h-6 w-6 text-[var(--text-muted)]/60" strokeWidth={1.4} />
-              <span className="text-[11px] font-medium text-[var(--text-secondary)]">
-                {hasAnyClips
-                  ? "現在のプレイヘッド位置に映像クリップはありません"
-                  : "タイムラインが空です"}
-              </span>
-              <span className="text-[10px] text-[var(--text-muted)]">
-                {hasAnyClips
-                  ? `${formatTimecode(studio.playheadMs, timeline.fps)} · クリップのある位置へ移動して再生`
-                  : "メディアを追加してタイムラインへ配置するとここに表示されます"}
-              </span>
-            </div>
-          )}
-
-          {/* Browser-only subtitle approximation; the desktop app shows the core frame, which already has them */}
-          {studio.clientMode !== "tauri" && (
-            <SubtitleOverlay
-              cues={activeSubtitleCues}
-              playheadMs={studio.playheadMs}
-              stageHeight={stageHeight}
-            />
-          )}
-
-          {/* Non-Destructive Composition & Safe-Zone SVG Overlay (never baked into exports) */}
-          <SafeZoneOverlay
-            width={activePreset.width}
-            height={activePreset.height}
-            activeGuides={effectiveActiveSafeGuides}
-            opacity={safeZoneState.opacity}
-            visible={isSafeZoneVisible}
-            showLabels={safeZoneState.showLabels}
+          <MulticamSwitcherPanel
+            group={multicamGroup}
+            playheadMs={studio.playheadMs}
+            totalDurationMs={multicamTotalDurationMs}
+            targetTrackId={targetMulticamTrack?.id ?? "v1"}
+            targetTrackLabel={targetMulticamTrack?.name ?? "V1 メイン映像"}
+            waveformMsPerBin={multicamWaveformMsPerBin}
+            availableAssets={multicamAssignableAssets}
+            onAssignAngleAsset={handleAssignMulticamAngleAsset}
+            onChangeGroup={handleChangeMulticamGroup}
+            onSeekMs={(timeMs) => studio.setPlayheadMs(timeMs)}
+            onCommitClips={(clips) => {
+              void handleCommitMulticamClips(clips);
+            }}
           />
         </div>
-      </div>
+      ) : (
+        <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-3">
+          <div
+            ref={stageRef}
+            data-testid="monitor-stage"
+            data-aspect-preset={activePreset.id}
+            data-frame-size={`${activePreset.width}x${activePreset.height}`}
+            className="relative flex max-h-full max-w-full items-center justify-center overflow-hidden border border-[var(--border-default)] bg-[#0c0d10] shadow-md"
+            style={{
+              aspectRatio: `${activePreset.width} / ${activePreset.height}`,
+              height: isVertical ? "100%" : "auto",
+              width: isVertical ? "auto" : "100%",
+            }}
+          >
+            {useTauriFrameImage && visibleFrameUri ? (
+              <img
+                src={visibleFrameUri}
+                crossOrigin="anonymous"
+                alt="タイムライン実フレームプレビュー"
+                onError={() => {
+                  setFrameImgError(true);
+                  setFrameLoadState("error");
+                }}
+                className="block h-full w-full object-contain"
+              />
+            ) : (
+              <canvas
+                ref={canvasRef}
+                className="block h-full w-full object-contain"
+                aria-label="タイムラインプログラム映像"
+              />
+            )}
+
+            {/* Initial Tauri Frame Loading Overlay */}
+            {isInitialFrameLoading && (
+              <div
+                data-testid="monitor-frame-loading"
+                className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[#0c0d10]/70 px-4 text-center"
+              >
+                <Loader2 className="h-5 w-5 animate-spin text-[var(--accent-focus)]" />
+                <span className="text-[11px] text-[var(--text-secondary)]">
+                  実フレームを読み込んでいます...
+                </span>
+              </div>
+            )}
+
+            {/* Non-Blocking Tauri Frame Error Banner (Canvas Fallback Underneath) */}
+            {studio.clientMode === "tauri" && frameImgError && hasFrameContent && (
+              <div
+                data-testid="monitor-frame-error"
+                role="status"
+                className="absolute left-2 top-2 z-10 flex items-center gap-1.5 rounded-[2px] border border-[var(--status-danger)]/50 bg-[#141518]/90 px-2 py-1 text-[10px] text-[var(--text-primary)] shadow"
+              >
+                <AlertTriangle className="h-3 w-3 shrink-0 text-[var(--status-danger)]" />
+                <span>フレーム読込エラー（代替プレビュー表示中）</span>
+                <button
+                  type="button"
+                  onClick={handleRetryFrameLoad}
+                  className="ml-1 inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <RefreshCw className="h-2.5 w-2.5" />
+                  <span>再試行</span>
+                </button>
+              </div>
+            )}
+
+            {/* Clean Empty / Gap Stage Indicator */}
+            {!hasFrameContent && (
+              <div
+                data-testid="monitor-empty-state"
+                className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-4 text-center"
+              >
+                <Film className="h-6 w-6 text-[var(--text-muted)]/60" strokeWidth={1.4} />
+                <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                  {hasAnyClips
+                    ? "現在のプレイヘッド位置に映像クリップはありません"
+                    : "タイムラインが空です"}
+                </span>
+                <span className="text-[10px] text-[var(--text-muted)]">
+                  {hasAnyClips
+                    ? `${formatTimecode(studio.playheadMs, timeline.fps)} · クリップのある位置へ移動して再生`
+                    : "メディアを追加してタイムラインへ配置するとここに表示されます"}
+                </span>
+              </div>
+            )}
+
+            {/* Browser-only subtitle approximation; the desktop app shows the core frame, which already has them */}
+            {studio.clientMode !== "tauri" && (
+              <SubtitleOverlay
+                cues={activeSubtitleCues}
+                playheadMs={studio.playheadMs}
+                stageHeight={stageHeight}
+              />
+            )}
+
+            {/* Non-Destructive Composition & Safe-Zone SVG Overlay (never baked into exports) */}
+            <SafeZoneOverlay
+              width={activePreset.width}
+              height={activePreset.height}
+              activeGuides={effectiveActiveSafeGuides}
+              opacity={safeZoneState.opacity}
+              visible={isSafeZoneVisible}
+              showLabels={safeZoneState.showLabels}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Bottom Transport Bar (36px) */}
       <div className="flex h-[36px] shrink-0 items-center justify-between gap-1.5 overflow-x-auto border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2 sm:gap-2 sm:px-3">

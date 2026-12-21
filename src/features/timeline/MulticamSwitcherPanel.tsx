@@ -31,12 +31,22 @@ import {
   switchAngleAtTime,
 } from "./multicamEngine";
 
+export interface MulticamAssignableAsset {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: "video" | "image";
+  readonly durationMs: number | null;
+}
+
 export interface MulticamSwitcherPanelProps {
   readonly group: MulticamGroup;
   readonly playheadMs: number;
   readonly totalDurationMs: number;
   readonly targetTrackId?: string;
+  readonly targetTrackLabel?: string;
   readonly waveformMsPerBin?: number;
+  readonly availableAssets?: readonly MulticamAssignableAsset[];
+  readonly onAssignAngleAsset?: (slot: MulticamAngleIndex, assetId: string | null) => void;
   readonly onChangeGroup: (nextGroup: MulticamGroup) => void;
   readonly onSeekMs?: (timeMs: number) => void;
   readonly onCommitClips?: (clips: CompiledMulticamTimelineClip[], group: MulticamGroup) => void;
@@ -278,7 +288,10 @@ export function MulticamSwitcherPanel({
   playheadMs,
   totalDurationMs,
   targetTrackId = DEFAULT_TARGET_TRACK_ID,
+  targetTrackLabel,
   waveformMsPerBin = DEFAULT_WAVEFORM_MS_PER_BIN,
+  availableAssets,
+  onAssignAngleAsset,
   onChangeGroup,
   onSeekMs,
   onCommitClips,
@@ -510,15 +523,38 @@ export function MulticamSwitcherPanel({
       <div data-testid="multicam-angle-grid" className="grid grid-cols-2 gap-2">
         {CAMERA_SLOTS.map((slot) => {
           const angle = angleBySlot.get(slot);
+          const hasAssetSelector = Boolean(availableAssets && onAssignAngleAsset);
           if (!angle) {
             return (
               <div
                 key={`empty-slot-${slot}`}
                 data-testid={`multicam-angle-empty-${slot}`}
-                className="flex min-h-[126px] flex-col items-center justify-center rounded-[3px] border border-dashed border-[var(--border-subtle)] bg-[#0f1014] p-2 text-[var(--text-muted)]"
+                className="flex min-h-[126px] flex-col items-center justify-center gap-1.5 rounded-[3px] border border-dashed border-[var(--border-subtle)] bg-[#0f1014] p-2 text-[var(--text-muted)]"
               >
-                <Camera className="mb-1 h-4 w-4 opacity-40" />
+                <Camera className="h-4 w-4 opacity-40" />
                 <span className="font-mono text-[10px]">CAM {slot} 未割当</span>
+                {hasAssetSelector && availableAssets && onAssignAngleAsset ? (
+                  <select
+                    data-testid={`multicam-angle-asset-select-${slot}`}
+                    aria-label={`カメラ ${slot} の素材を選択`}
+                    value=""
+                    disabled={disabled || availableAssets.length === 0}
+                    onChange={(event) => {
+                      const nextId = event.target.value;
+                      onAssignAngleAsset(slot, nextId ? nextId : null);
+                    }}
+                    className="h-[22px] max-w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-40"
+                  >
+                    <option value="">
+                      {availableAssets.length > 0 ? "素材を割り当て..." : "映像・画像素材なし"}
+                    </option>
+                    {availableAssets.map((asset) => (
+                      <option key={asset.id} value={asset.id}>
+                        {asset.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
               </div>
             );
           }
@@ -529,6 +565,9 @@ export function MulticamSwitcherPanel({
           const syncedSourceMs = Math.max(
             0,
             Math.min(angle.durationMs, Math.round(playheadMs - angle.syncOffsetMs)),
+          );
+          const assignedAssetInPool = Boolean(
+            availableAssets?.some((asset) => asset.id === angle.assetId),
           );
 
           return (
@@ -585,6 +624,34 @@ export function MulticamSwitcherPanel({
 
                 <AngleWaveformStrip angle={angle} isActive={isActive} />
               </button>
+
+              {/* Optional Per-Slot Project Media Asset Picker */}
+              {hasAssetSelector && availableAssets && onAssignAngleAsset ? (
+                <div className="flex items-center gap-1.5 border-t border-[#1d2029] bg-[#111319] px-2 py-1">
+                  <span className="shrink-0 text-[9px] text-[var(--text-muted)]">素材</span>
+                  <select
+                    data-testid={`multicam-angle-asset-select-${angle.index}`}
+                    aria-label={`カメラ ${angle.index} の素材を選択`}
+                    value={angle.assetId}
+                    disabled={disabled}
+                    onChange={(event) => {
+                      const nextId = event.target.value;
+                      onAssignAngleAsset(angle.index, nextId ? nextId : null);
+                    }}
+                    className="h-[20px] min-w-0 flex-1 truncate rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                  >
+                    {!assignedAssetInPool ? (
+                      <option value={angle.assetId}>{angle.assetName}</option>
+                    ) : null}
+                    {availableAssets.map((asset) => (
+                      <option key={asset.id} value={asset.id}>
+                        {asset.name}
+                      </option>
+                    ))}
+                    <option value="">未割当にする</option>
+                  </select>
+                </div>
+              ) : null}
 
               {/* Sync Offset Readout + Manual Nudge Strip */}
               <div className="flex flex-wrap items-center justify-between gap-1 border-t border-[#22252e] bg-[var(--bg-panel)] px-2 py-1">
@@ -760,11 +827,19 @@ export function MulticamSwitcherPanel({
 
       {/* Bottom Action Footer */}
       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-        <div className="flex items-center gap-2 font-mono text-[10px] tabular-nums text-[var(--text-secondary)]">
+        <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] tabular-nums text-[var(--text-secondary)]">
           <span>
             {group.angles.length} アングル / {segments.length} 区間 / 尺{" "}
             {formatMulticamTimecode(totalDurationMs)}
           </span>
+          {targetTrackLabel ? (
+            <span
+              data-testid="multicam-target-track-badge"
+              className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-[1px] text-[9px] text-[var(--text-secondary)]"
+            >
+              配置先: {targetTrackLabel}
+            </span>
+          ) : null}
           {committedCount !== null ? (
             <span
               data-testid="multicam-committed-badge"
