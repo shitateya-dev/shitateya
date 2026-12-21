@@ -39,6 +39,26 @@ import {
   upsertObjectKeyframe,
   zoomCamera as zoomCameraMath,
 } from "./scene3dMath";
+import {
+  buildMaterialPatchForPreset,
+  type CameraMotionConfig,
+  type CameraMotionEasing,
+  type CameraMotionPresetId,
+  cloneCameraMotionConfig,
+  cloneCameraPoseSnapshot,
+  createDefaultCameraMotionConfig,
+  evaluateCameraMotionAtTime,
+  getMaterialPreset3D,
+  getStudioLightingRig,
+  isCameraMotionEasing,
+  isCameraMotionPresetId,
+  isMaterialPreset3DId,
+  isStudioLightingRigId,
+  type MaterialPreset3DId,
+  type StudioLightingRigId,
+  snapshotCameraPose,
+  studioLightingRigToLegacyLighting,
+} from "./scene3dMotionLighting";
 import type { Scene3DRenderObject } from "./scene3dRenderer";
 
 export type Scene3DObjectKind = "primitive" | "text3d" | "imported_obj" | "imported_glb";
@@ -57,6 +77,7 @@ export interface Scene3DObject {
   mesh: Mesh3D;
   transform: Transform3D;
   material: Material3D;
+  materialPreset?: MaterialPreset3DId;
   keyframes: ObjectKeyframe3D[];
 }
 
@@ -65,7 +86,10 @@ export interface Scene3DState {
   selectedObjectId: string | null;
   camera: Camera3D;
   cameraKeyframes: CameraKeyframe3D[];
+  cameraMotion: CameraMotionConfig;
   lighting: LightingRig3D;
+  lightingRigId: StudioLightingRigId;
+  useCustomLighting: boolean;
   timelineDurationMs: number;
   currentTimeMs: number;
   isPlaying: boolean;
@@ -83,7 +107,42 @@ export interface EvaluatedScene3DFrame {
   timeMs: number;
   camera: Camera3D;
   lighting: LightingRig3D;
+  lightingRigId?: StudioLightingRigId;
   renderObjects: Scene3DRenderObject[];
+}
+
+export interface PersistedScene3DSnapshot {
+  version: 2;
+  lightingRigId: StudioLightingRigId;
+  useCustomLighting: boolean;
+  camera: Camera3D;
+  cameraKeyframes: CameraKeyframe3D[];
+  cameraMotion: CameraMotionConfig;
+  lighting: LightingRig3D;
+  timelineDurationMs: number;
+  currentTimeMs: number;
+  loopPlayback: boolean;
+  showGrid: boolean;
+  showGizmo: boolean;
+  showWireframe: boolean;
+  backgroundMode: Scene3DBackgroundMode;
+  backgroundImageUrl: string | null;
+  selectedObjectId: string | null;
+  objects: Array<{
+    id: string;
+    name: string;
+    kind: Scene3DObjectKind;
+    primitiveKind?: PrimitiveKind;
+    sourceFileName?: string;
+    textOptions?: Text3DOptions;
+    visible: boolean;
+    locked: boolean;
+    mesh: Mesh3D;
+    transform: Transform3D;
+    material: Material3D;
+    materialPreset?: MaterialPreset3DId;
+    keyframes: ObjectKeyframe3D[];
+  }>;
 }
 
 const DEFAULT_TEXT3D_OPTIONS: Text3DOptions = {
@@ -209,6 +268,7 @@ function createInitialScene3DState(): Scene3DState {
       target: cloneVec3(DEFAULT_CAMERA_3D.target),
     },
     cameraKeyframes: [],
+    cameraMotion: createDefaultCameraMotionConfig(),
     lighting: {
       ambient: { ...DEFAULT_LIGHTING_RIG_3D.ambient },
       directional: {
@@ -220,6 +280,8 @@ function createInitialScene3DState(): Scene3DState {
         position: cloneVec3(DEFAULT_LIGHTING_RIG_3D.point.position),
       },
     },
+    lightingRigId: "three_point",
+    useCustomLighting: false,
     timelineDurationMs: 6000,
     currentTimeMs: 0,
     isPlaying: false,
@@ -275,11 +337,15 @@ export function evaluateScene3DAtTime(
     0,
     Math.max(100, sceneState.timelineDurationMs),
   );
-  const evaluatedCamera = evaluateCameraAtTime(
+  const keyframedCamera = evaluateCameraAtTime(
     sceneState.camera,
     sceneState.cameraKeyframes,
     effectiveTime,
   );
+  const evaluatedCamera =
+    sceneState.cameraMotion && sceneState.cameraMotion.presetId !== "static"
+      ? evaluateCameraMotionAtTime(keyframedCamera, sceneState.cameraMotion, effectiveTime / 1000)
+      : keyframedCamera;
   const renderObjects: Scene3DRenderObject[] = sceneState.objects.map((obj) => ({
     id: obj.id,
     name: obj.name,
@@ -288,13 +354,203 @@ export function evaluateScene3DAtTime(
     mesh: obj.mesh,
     transform: evaluateObjectTransformAtTime(obj.transform, obj.keyframes, effectiveTime),
     material: obj.material,
+    materialPreset: obj.materialPreset,
   }));
 
   return {
     timeMs: effectiveTime,
     camera: evaluatedCamera,
     lighting: sceneState.lighting,
+    lightingRigId: sceneState.useCustomLighting ? undefined : sceneState.lightingRigId,
     renderObjects,
+  };
+}
+
+/**
+ * 現在の 3D シーン状態を永続化用スナップショットへシリアライズする。
+ */
+export function exportScene3DStateSnapshot(
+  sceneState: Scene3DState = state,
+): PersistedScene3DSnapshot {
+  return {
+    version: 2,
+    lightingRigId: sceneState.lightingRigId,
+    useCustomLighting: sceneState.useCustomLighting,
+    camera: {
+      ...sceneState.camera,
+      target: cloneVec3(sceneState.camera.target),
+    },
+    cameraKeyframes: sceneState.cameraKeyframes.map((kf) => ({
+      ...kf,
+      target: cloneVec3(kf.target),
+    })),
+    cameraMotion: cloneCameraMotionConfig(sceneState.cameraMotion),
+    lighting: {
+      ambient: { ...sceneState.lighting.ambient },
+      directional: {
+        ...sceneState.lighting.directional,
+        direction: cloneVec3(sceneState.lighting.directional.direction),
+      },
+      point: {
+        ...sceneState.lighting.point,
+        position: cloneVec3(sceneState.lighting.point.position),
+      },
+    },
+    timelineDurationMs: sceneState.timelineDurationMs,
+    currentTimeMs: sceneState.currentTimeMs,
+    loopPlayback: sceneState.loopPlayback,
+    showGrid: sceneState.showGrid,
+    showGizmo: sceneState.showGizmo,
+    showWireframe: sceneState.showWireframe,
+    backgroundMode: sceneState.backgroundMode,
+    backgroundImageUrl: sceneState.backgroundImageUrl,
+    selectedObjectId: sceneState.selectedObjectId,
+    objects: sceneState.objects.map((obj) => ({
+      id: obj.id,
+      name: obj.name,
+      kind: obj.kind,
+      primitiveKind: obj.primitiveKind,
+      sourceFileName: obj.sourceFileName,
+      textOptions: obj.textOptions ? { ...obj.textOptions } : undefined,
+      visible: obj.visible,
+      locked: obj.locked,
+      mesh: {
+        name: obj.mesh.name,
+        vertices: obj.mesh.vertices.map((v) => cloneVec3(v)),
+        triangles: obj.mesh.triangles.map(([a, b, c]) => [a, b, c] as const),
+      },
+      transform: cloneTransform3D(obj.transform),
+      material: { ...obj.material },
+      materialPreset: obj.materialPreset,
+      keyframes: obj.keyframes.map((kf) => ({
+        ...kf,
+        transform: cloneTransform3D(kf.transform),
+      })),
+    })),
+  };
+}
+
+/**
+ * 保存済みシーン（旧バージョンの lightingRigId / materialPreset / cameraMotion 欠落データ含む）を
+ * 安全に現行 `Scene3DState` へ復元する。
+ */
+export function hydrateScene3DStateSnapshot(
+  raw: Partial<Scene3DState> | Partial<PersistedScene3DSnapshot> | null | undefined,
+): Scene3DState {
+  const base = createInitialScene3DState();
+  if (!raw || typeof raw !== "object") {
+    return base;
+  }
+
+  const lightingRigId: StudioLightingRigId = isStudioLightingRigId(raw.lightingRigId)
+    ? raw.lightingRigId
+    : "three_point";
+
+  const rawMotion = raw.cameraMotion;
+  const defaultMotion = createDefaultCameraMotionConfig();
+  const motionDurationSec = clampNumber(
+    typeof rawMotion?.durationSec === "number" ? rawMotion.durationSec : defaultMotion.durationSec,
+    0.5,
+    120,
+  );
+  const cameraMotion: CameraMotionConfig = {
+    presetId: isCameraMotionPresetId(rawMotion?.presetId)
+      ? rawMotion.presetId
+      : defaultMotion.presetId,
+    durationSec: motionDurationSec,
+    easing: isCameraMotionEasing(rawMotion?.easing) ? rawMotion.easing : defaultMotion.easing,
+    keyframeA: cloneCameraPoseSnapshot(rawMotion?.keyframeA ?? null),
+    keyframeB: cloneCameraPoseSnapshot(rawMotion?.keyframeB ?? null),
+    currentTimeSec: clampNumber(
+      typeof rawMotion?.currentTimeSec === "number" ? rawMotion.currentTimeSec : 0,
+      0,
+      motionDurationSec,
+    ),
+  };
+
+  const timelineDurationMs = clampNumber(
+    typeof raw.timelineDurationMs === "number"
+      ? Math.round(raw.timelineDurationMs)
+      : base.timelineDurationMs,
+    500,
+    120000,
+  );
+  const currentTimeMs = clampNumber(
+    typeof raw.currentTimeMs === "number"
+      ? Math.round(raw.currentTimeMs)
+      : Math.round(cameraMotion.currentTimeSec * 1000),
+    0,
+    timelineDurationMs,
+  );
+
+  const objects: Scene3DObject[] = Array.isArray(raw.objects)
+    ? raw.objects.map((obj) => ({
+        ...obj,
+        transform: cloneTransform3D(obj.transform),
+        material: { ...DEFAULT_MATERIAL_3D, ...obj.material },
+        materialPreset: isMaterialPreset3DId(obj.materialPreset) ? obj.materialPreset : undefined,
+        textOptions: obj.textOptions ? { ...obj.textOptions } : undefined,
+        keyframes: Array.isArray(obj.keyframes)
+          ? obj.keyframes.map((kf) => ({
+              ...kf,
+              transform: cloneTransform3D(kf.transform),
+            }))
+          : [],
+      }))
+    : base.objects;
+
+  return {
+    ...base,
+    objects,
+    selectedObjectId:
+      raw.selectedObjectId !== undefined
+        ? raw.selectedObjectId
+        : (objects[objects.length - 1]?.id ?? null),
+    camera: raw.camera
+      ? {
+          ...base.camera,
+          ...raw.camera,
+          target: cloneVec3(raw.camera.target ?? base.camera.target),
+        }
+      : base.camera,
+    cameraKeyframes: Array.isArray(raw.cameraKeyframes)
+      ? raw.cameraKeyframes.map((kf) => ({ ...kf, target: cloneVec3(kf.target) }))
+      : [],
+    cameraMotion: {
+      ...cameraMotion,
+      currentTimeSec: Number((currentTimeMs / 1000).toFixed(4)),
+    },
+    lighting: raw.lighting
+      ? {
+          ambient: { ...base.lighting.ambient, ...raw.lighting.ambient },
+          directional: {
+            ...base.lighting.directional,
+            ...raw.lighting.directional,
+            direction: cloneVec3(
+              raw.lighting.directional?.direction ?? base.lighting.directional.direction,
+            ),
+          },
+          point: {
+            ...base.lighting.point,
+            ...raw.lighting.point,
+            position: cloneVec3(raw.lighting.point?.position ?? base.lighting.point.position),
+          },
+        }
+      : studioLightingRigToLegacyLighting(getStudioLightingRig(lightingRigId)),
+    lightingRigId,
+    useCustomLighting: Boolean(raw.useCustomLighting),
+    timelineDurationMs,
+    currentTimeMs,
+    isPlaying: false,
+    loopPlayback: raw.loopPlayback ?? base.loopPlayback,
+    showGrid: raw.showGrid ?? base.showGrid,
+    showGizmo: raw.showGizmo ?? base.showGizmo,
+    showWireframe: raw.showWireframe ?? base.showWireframe,
+    backgroundMode: raw.backgroundMode ?? base.backgroundMode,
+    backgroundImageUrl:
+      raw.backgroundImageUrl !== undefined ? raw.backgroundImageUrl : base.backgroundImageUrl,
+    lastError: null,
+    statusMessage: "3D シーンを復元しました",
   };
 }
 
@@ -643,6 +899,129 @@ export const scene3dActions = {
     }));
   },
 
+  setObjectMaterialPreset(objectId: string, presetId: MaterialPreset3DId): void {
+    const preset = getMaterialPreset3D(presetId);
+    setState((prev) => ({
+      ...prev,
+      objects: prev.objects.map((obj) => {
+        if (obj.id !== objectId || obj.locked) return obj;
+        return {
+          ...obj,
+          materialPreset: presetId,
+          material: buildMaterialPatchForPreset(obj.material, presetId),
+        };
+      }),
+      statusMessage: `質感を「${preset.label}」へ切り替えました`,
+    }));
+  },
+
+  setLightingRig(rigId: StudioLightingRigId): void {
+    const rig = getStudioLightingRig(rigId);
+    setState((prev) => ({
+      ...prev,
+      lightingRigId: rig.id,
+      useCustomLighting: false,
+      lighting: studioLightingRigToLegacyLighting(rig),
+      statusMessage: `スタジオ照明を「${rig.label}」へ切り替えました`,
+    }));
+  },
+
+  setCameraMotionPreset(presetId: CameraMotionPresetId): void {
+    setState((prev) => {
+      const nextDurationSec = prev.cameraMotion.durationSec;
+      const nextDurationMs =
+        presetId === "static" ? prev.timelineDurationMs : Math.round(nextDurationSec * 1000);
+      const nextTimeMs = Math.min(prev.currentTimeMs, nextDurationMs);
+      return {
+        ...prev,
+        timelineDurationMs: nextDurationMs,
+        currentTimeMs: nextTimeMs,
+        cameraMotion: {
+          ...prev.cameraMotion,
+          presetId,
+          currentTimeSec: Number((nextTimeMs / 1000).toFixed(4)),
+        },
+        statusMessage:
+          presetId === "static"
+            ? "カメラ軌道を固定モードへ戻しました"
+            : `カメラ軌道を切り替えました (${nextDurationSec}秒)`,
+      };
+    });
+  },
+
+  setCameraMotionDurationSec(durationSec: number): void {
+    const clampedSec = clampNumber(durationSec, 0.5, 120);
+    const nextDurationMs = Math.round(clampedSec * 1000);
+    setState((prev) => {
+      const nextTimeMs = Math.min(prev.currentTimeMs, nextDurationMs);
+      return {
+        ...prev,
+        timelineDurationMs: nextDurationMs,
+        currentTimeMs: nextTimeMs,
+        cameraMotion: {
+          ...prev.cameraMotion,
+          durationSec: clampedSec,
+          currentTimeSec: Number((nextTimeMs / 1000).toFixed(4)),
+        },
+      };
+    });
+  },
+
+  setCameraMotionEasing(easing: CameraMotionEasing): void {
+    setState((prev) => ({
+      ...prev,
+      cameraMotion: {
+        ...prev.cameraMotion,
+        easing,
+      },
+    }));
+  },
+
+  setCameraMotionTimeSec(timeSec: number): void {
+    setState((prev) => {
+      const maxSec = Math.max(0.1, prev.timelineDurationMs / 1000);
+      const clampedSec = clampNumber(timeSec, 0, maxSec);
+      const nextTimeMs = Math.round(clampedSec * 1000);
+      return {
+        ...prev,
+        currentTimeMs: nextTimeMs,
+        cameraMotion: {
+          ...prev.cameraMotion,
+          currentTimeSec: Number((nextTimeMs / 1000).toFixed(4)),
+        },
+      };
+    });
+  },
+
+  captureCameraMotionKeyframeA(): void {
+    setState((prev) => ({
+      ...prev,
+      cameraMotion: {
+        ...prev.cameraMotion,
+        keyframeA: snapshotCameraPose(prev.camera),
+      },
+      statusMessage: `カメラ軌道 A 地点を記憶しました (Yaw ${prev.camera.yawDeg.toFixed(0)}° / 距離 ${prev.camera.distance.toFixed(1)})`,
+    }));
+  },
+
+  captureCameraMotionKeyframeB(): void {
+    setState((prev) => ({
+      ...prev,
+      cameraMotion: {
+        ...prev.cameraMotion,
+        keyframeB: snapshotCameraPose(prev.camera),
+      },
+      statusMessage: `カメラ軌道 B 地点を記憶しました (Yaw ${prev.camera.yawDeg.toFixed(0)}° / 距離 ${prev.camera.distance.toFixed(1)})`,
+    }));
+  },
+
+  loadScene3DSnapshot(
+    raw: Partial<Scene3DState> | Partial<PersistedScene3DSnapshot> | null | undefined,
+  ): void {
+    state = hydrateScene3DStateSnapshot(raw);
+    emitChange();
+  },
+
   orbitCamera(deltaYawDeg: number, deltaPitchDeg: number): void {
     setState((prev) => ({
       ...prev,
@@ -717,6 +1096,7 @@ export const scene3dActions = {
   updateAmbientLight(patch: Partial<AmbientLight3D>): void {
     setState((prev) => ({
       ...prev,
+      useCustomLighting: true,
       lighting: {
         ...prev.lighting,
         ambient: {
@@ -735,6 +1115,7 @@ export const scene3dActions = {
   ): void {
     setState((prev) => ({
       ...prev,
+      useCustomLighting: true,
       lighting: {
         ...prev.lighting,
         directional: {
@@ -758,6 +1139,7 @@ export const scene3dActions = {
   ): void {
     setState((prev) => ({
       ...prev,
+      useCustomLighting: true,
       lighting: {
         ...prev.lighting,
         point: {
@@ -846,19 +1228,32 @@ export const scene3dActions = {
   },
 
   setCurrentTimeMs(timeMs: number): void {
-    setState((prev) => ({
-      ...prev,
-      currentTimeMs: clampNumber(Math.round(timeMs), 0, Math.max(100, prev.timelineDurationMs)),
-    }));
+    setState((prev) => {
+      const nextTimeMs = clampNumber(Math.round(timeMs), 0, Math.max(100, prev.timelineDurationMs));
+      return {
+        ...prev,
+        currentTimeMs: nextTimeMs,
+        cameraMotion: {
+          ...prev.cameraMotion,
+          currentTimeSec: Number((nextTimeMs / 1000).toFixed(4)),
+        },
+      };
+    });
   },
 
   setTimelineDurationMs(durationMs: number): void {
     setState((prev) => {
       const nextDuration = clampNumber(Math.round(durationMs), 500, 120000);
+      const nextTimeMs = Math.min(prev.currentTimeMs, nextDuration);
       return {
         ...prev,
         timelineDurationMs: nextDuration,
-        currentTimeMs: Math.min(prev.currentTimeMs, nextDuration),
+        currentTimeMs: nextTimeMs,
+        cameraMotion: {
+          ...prev.cameraMotion,
+          durationSec: Number((nextDuration / 1000).toFixed(3)),
+          currentTimeSec: Number((nextTimeMs / 1000).toFixed(4)),
+        },
       };
     });
   },

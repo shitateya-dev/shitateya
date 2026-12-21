@@ -18,6 +18,14 @@ import {
   type Transform3D,
   type Vec3,
 } from "./scene3dMath";
+import {
+  getMaterialPreset3D,
+  getStudioLightingRig,
+  type MaterialPreset3DId,
+  type StudioLightingRig,
+  type StudioLightingRigId,
+  shadeSurfaceWithStudioRig,
+} from "./scene3dMotionLighting";
 
 export interface Scene3DRenderObject {
   id: string;
@@ -27,6 +35,7 @@ export interface Scene3DRenderObject {
   mesh: Mesh3D;
   transform: Transform3D;
   material: Material3D;
+  materialPreset?: MaterialPreset3DId;
 }
 
 export interface Scene3DBackgroundSpec {
@@ -39,6 +48,7 @@ export interface Scene3DRenderOptions {
   height: number;
   camera: Camera3D;
   lighting: LightingRig3D;
+  lightingRigId?: StudioLightingRigId;
   objects: readonly Scene3DRenderObject[];
   background?: Scene3DBackgroundSpec;
   showGrid?: boolean;
@@ -60,6 +70,7 @@ export interface ProjectedTriangle2D {
   opacity: number;
   wireframe: boolean;
   luminance: number;
+  shadedRgb?: { r: number; g: number; b: number };
 }
 
 export interface ProjectedLineSegment2D {
@@ -85,6 +96,7 @@ export interface Scene3DRenderStats {
   culledTriangles: number;
   visibleObjects: number;
   averageLuminance: number;
+  averageRgb?: { r: number; g: number; b: number };
 }
 
 export interface Scene3DRenderPlan {
@@ -219,13 +231,22 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
   const gizmo = buildGizmoAxes(viewMatrix, width, height);
 
   const projectedTriangles: ProjectedTriangle2D[] = [];
+  const studioRig = options.lightingRigId ? getStudioLightingRig(options.lightingRigId) : null;
   let totalTriangles = 0;
   let culledTriangles = 0;
   let visibleObjects = 0;
   let luminanceSum = 0;
+  let redSum = 0;
+  let greenSum = 0;
+  let blueSum = 0;
 
   for (const obj of options.objects) {
-    if (!obj.visible || obj.material.opacity <= 0.01) {
+    const materialPreset = obj.materialPreset ? getMaterialPreset3D(obj.materialPreset) : null;
+    const effectiveOpacity =
+      materialPreset?.id === "glass_clear"
+        ? Math.min(obj.material.opacity, materialPreset.opacity)
+        : obj.material.opacity;
+    if (!obj.visible || effectiveOpacity <= 0.01) {
       continue;
     }
     visibleObjects += 1;
@@ -252,7 +273,12 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
       const facing = dotVec3(faceNormal, toCamera);
 
       if (facing <= 0) {
-        if (!obj.material.doubleSided && !obj.material.wireframe && !options.showWireframeOverlay) {
+        if (
+          !obj.material.doubleSided &&
+          !obj.material.wireframe &&
+          !options.showWireframeOverlay &&
+          materialPreset?.id !== "glass_clear"
+        ) {
           culledTriangles += 1;
           continue;
         }
@@ -267,17 +293,38 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
         continue;
       }
 
-      const shaded = shadeSurfacePoint({
-        normal: faceNormal,
-        worldPos: center,
-        cameraPos: cameraEye,
-        material: obj.material,
-        lighting: options.lighting,
-      });
+      const shaded =
+        studioRig || materialPreset
+          ? shadeSurfaceWithStudioRig({
+              normal: faceNormal,
+              worldPos: center,
+              cameraPos: cameraEye,
+              material: obj.material,
+              materialPreset,
+              studioRig,
+              fallbackLighting: options.lighting,
+            })
+          : shadeSurfacePoint({
+              normal: faceNormal,
+              worldPos: center,
+              cameraPos: cameraEye,
+              material: obj.material,
+              lighting: options.lighting,
+            });
 
       const depth = (p0.depth + p1.depth + p2.depth) / 3;
       const isWireframe = obj.material.wireframe || Boolean(options.showWireframeOverlay);
       luminanceSum += shaded.luminance;
+      redSum += shaded.r;
+      greenSum += shaded.g;
+      blueSum += shaded.b;
+
+      const defaultStrokeStyle =
+        materialPreset?.id === "glass_clear"
+          ? "rgba(218, 240, 255, 0.52)"
+          : materialPreset?.id === "neon_emissive"
+            ? "rgba(72, 244, 255, 0.48)"
+            : rgbToCss(shaded, Math.min(1, effectiveOpacity));
 
       projectedTriangles.push({
         objectId: obj.id,
@@ -288,17 +335,18 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
           [p2.x, p2.y],
         ],
         depth,
-        fillStyle: rgbToCss(shaded, obj.material.opacity),
+        fillStyle: rgbToCss(shaded, effectiveOpacity),
         strokeStyle: isWireframe
           ? obj.selected
             ? "rgba(75, 141, 248, 0.9)"
             : "rgba(218, 226, 240, 0.55)"
           : obj.selected
             ? "rgba(75, 141, 248, 0.28)"
-            : rgbToCss(shaded, Math.min(1, obj.material.opacity)),
-        opacity: obj.material.opacity,
+            : defaultStrokeStyle,
+        opacity: effectiveOpacity,
         wireframe: isWireframe,
         luminance: shaded.luminance,
+        shadedRgb: { r: shaded.r, g: shaded.g, b: shaded.b },
       });
     }
   }
@@ -318,6 +366,14 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
       culledTriangles,
       visibleObjects,
       averageLuminance: drawnTriangles > 0 ? luminanceSum / drawnTriangles : 0,
+      averageRgb:
+        drawnTriangles > 0
+          ? {
+              r: Math.round(redSum / drawnTriangles),
+              g: Math.round(greenSum / drawnTriangles),
+              b: Math.round(blueSum / drawnTriangles),
+            }
+          : { r: 0, g: 0, b: 0 },
     },
   };
 }
@@ -335,15 +391,22 @@ function drawCheckerBackdrop(ctx: CanvasRenderingContext2D, width: number, heigh
   }
 }
 
-function drawStudioBackdrop(ctx: CanvasRenderingContext2D, width: number, height: number): void {
+function drawStudioBackdrop(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  studioRig?: StudioLightingRig | null,
+): void {
+  const topHex = studioRig?.backdropTopHex ?? "#191c22";
+  const bottomHex = studioRig?.backdropBottomHex ?? "#111317";
   if (typeof ctx.createLinearGradient === "function") {
     const grad = ctx.createLinearGradient(0, 0, 0, height);
-    grad.addColorStop(0, "#191c22");
-    grad.addColorStop(0.65, "#15171c");
-    grad.addColorStop(1, "#111317");
+    grad.addColorStop(0, topHex);
+    grad.addColorStop(0.65, bottomHex);
+    grad.addColorStop(1, bottomHex);
     ctx.fillStyle = grad;
   } else {
-    ctx.fillStyle = "#15171c";
+    ctx.fillStyle = bottomHex;
   }
   ctx.fillRect(0, 0, width, height);
 }
@@ -359,11 +422,12 @@ export function renderScene3DToCanvas(
   const width = Math.max(1, options.width);
   const height = Math.max(1, options.height);
   const background = options.background ?? { mode: "studio" };
+  const studioRig = options.lightingRigId ? getStudioLightingRig(options.lightingRigId) : null;
 
   ctx.clearRect(0, 0, width, height);
 
   if (background.mode === "studio") {
-    drawStudioBackdrop(ctx, width, height);
+    drawStudioBackdrop(ctx, width, height, studioRig);
   } else if (background.mode === "checker") {
     drawCheckerBackdrop(ctx, width, height);
   } else if (background.mode === "image") {
