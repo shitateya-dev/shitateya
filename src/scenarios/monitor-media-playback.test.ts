@@ -6,17 +6,31 @@ import { createBrowserStudioClient } from "../app/studioClient";
 import type { StudioStateController } from "../app/useStudioState";
 import { ProgramMonitor } from "../features/timeline/ProgramMonitor";
 import {
+  buildTimelineAudioChunkUri,
   buildTimelineFrameCacheKey,
   buildTimelineFrameUri,
+  clearLiveEngineAudioMeter,
+  clearMixerTrackOverride,
+  clearProjectMixerOverrides,
   computeLiveAudioMeters,
   createTimelineWebAudioEngine,
   evaluateTimelineAudioMixAtMs,
   evaluateTrackDuckingAtMs,
   FrameLruCache,
+  getAudioMixerState,
   INITIAL_AUDIO_MIXER_STATE,
+  type LiveEngineAudioMeter,
   MIN_MIXER_DB,
+  parseTimelineAudioChunkBinary,
   planLookaheadFrameTimesMs,
   resetAudioMixerState,
+  resolveEffectiveTrackPan,
+  resolveEffectiveTrackVolumeDb,
+  setMixerMasterVolumeDb,
+  setMixerTrackPan,
+  setMixerTrackVolumeDb,
+  toggleMixerMasterMute,
+  UNIFIED_AUDIO_SAMPLE_RATE,
 } from "../features/timeline/playbackEngine";
 import type {
   ProjectSnapshotDto_Serialize,
@@ -867,5 +881,268 @@ describe("DaVinci 級モニター再生・リアルタイム音声ミキシン�
     );
     expect(gapHtml).toContain('data-monitor-state="gap"');
     expect(gapHtml).not.toContain("shitateya-media://localhost/timeline-frame/");
+  });
+
+  it("シナリオ 7: 統一音声エンジン（SHAU チャンク再生・リミッター無し・重なりクリップ・永続ミキサー単一正本・音割れメーター）(Issue #81)", async () => {
+    resetAudioMixerState();
+    clearLiveEngineAudioMeter();
+
+    // 1. バイナリ SHAU チャンクの往復デコードと音割れフラグ (peak > 1.0)
+    const buildShauPacket = (
+      frames: number,
+      leftVal: number,
+      rightVal: number,
+      revision: number,
+    ): ArrayBuffer => {
+      const buf = new ArrayBuffer(32 + frames * 2 * 4);
+      const view = new DataView(buf);
+      view.setUint8(0, 0x53); // S
+      view.setUint8(1, 0x48); // H
+      view.setUint8(2, 0x41); // A
+      view.setUint8(3, 0x55); // U
+      view.setUint32(4, UNIFIED_AUDIO_SAMPLE_RATE, true);
+      view.setUint32(8, 2, true);
+      view.setUint32(12, frames, true);
+      const peakL = Math.abs(leftVal);
+      const peakR = Math.abs(rightVal);
+      view.setFloat32(16, peakL, true);
+      view.setFloat32(20, peakR, true);
+      const clipping = peakL > 1.0 || peakR > 1.0 ? 1 : 0;
+      view.setUint32(24, clipping | 2, true);
+      view.setUint32(28, revision, true);
+      for (let i = 0; i < frames; i += 1) {
+        view.setFloat32(32 + i * 8, leftVal, true);
+        view.setFloat32(32 + i * 8 + 4, rightVal, true);
+      }
+      return buf;
+    };
+
+    const hotPacket = parseTimelineAudioChunkBinary(buildShauPacket(4, 1.35, -0.8, 7));
+    expect(hotPacket).not.toBeNull();
+    expect(hotPacket?.sampleRate).toBe(48_000);
+    expect(hotPacket?.channels).toBe(2);
+    expect(hotPacket?.masterClipping).toBe(true);
+    expect(hotPacket?.masterPeakLeft).toBeCloseTo(1.35, 3);
+    expect(hotPacket?.left[0]).toBeCloseTo(1.35, 4);
+    expect(hotPacket?.right[0]).toBeCloseTo(-0.8, 4);
+
+    // 2. 統一音声エンジンはリミッター（DynamicsCompressor）を挿さず、SHAU チャンクをそのまま再生し、
+    //    編集で revision が進んだら未再生チャンクを破棄して新しい revision を取りに行く
+    const requestedUris: string[] = [];
+    const scheduledRates: number[] = [];
+    let compressorCalled = false;
+    let meterSnapshot: LiveEngineAudioMeter | null = null;
+    const makeParam = () => ({
+      value: 0,
+      setTargetAtTime(val: number) {
+        this.value = val;
+      },
+    });
+    const mockCtx = {
+      state: "running",
+      currentTime: 0,
+      destination: { kind: "dest" },
+      createGain: () => ({ gain: makeParam(), connect() {}, disconnect() {} }),
+      createDynamicsCompressor: () => {
+        compressorCalled = true;
+        return { connect() {}, disconnect() {} };
+      },
+      createBuffer: (_ch: number, len: number, sr: number) => {
+        const ch0 = new Float32Array(len);
+        const ch1 = new Float32Array(len);
+        return {
+          sampleRate: sr,
+          length: len,
+          numberOfChannels: 2,
+          getChannelData: (idx: number) => (idx === 0 ? ch0 : ch1),
+        };
+      },
+      createBufferSource: () => {
+        const node = {
+          buffer: null,
+          playbackRate: { value: 1 },
+          onended: null as null | (() => void),
+          connect() {},
+          disconnect() {},
+          start() {
+            scheduledRates.push(node.playbackRate.value);
+          },
+          stop() {},
+        };
+        return node;
+      },
+      resume: async () => {},
+      suspend: async () => {},
+      close: async () => {},
+    } as unknown as AudioContext;
+
+    const engine = createTimelineWebAudioEngine({
+      createAudioContext: () => mockCtx,
+      fetchAudioChunk: async (uri) => {
+        requestedUris.push(uri);
+        const rev = uri.includes("rev=2") ? 2 : 1;
+        return buildShauPacket(16, rev === 1 ? 1.25 : 0.4, 0.3, rev);
+      },
+      onMeterUpdate: (m) => {
+        meterSnapshot = m;
+      },
+    });
+
+    const client = createBrowserStudioClient();
+    const project = await client.createProject({
+      name: "Unified_Audio_Scenario",
+      canvas: { width: 1280, height: 720, fps: 30, backgroundHex: "#141518" },
+    });
+    const added = await client.addMediaAssets({
+      projectId: project.id,
+      paths: ["/media/clap_a.wav", "/media/cheer_b.wav"],
+    });
+    const baseTl = await client.appendMediaClips({
+      projectId: project.id,
+      trackId: "a_sfx",
+      items: [{ assetId: added.addedAssets[0].id, durationMs: 3000 }],
+      placementMode: "append",
+    });
+
+    // 同じトラック上で重なる 2 本のクリップが両方 activeClips に入り、両方メーターへ加算される
+    const overlapTimeline: TimelineSnapshotDto_Serialize = {
+      ...baseTl,
+      tracks: baseTl.tracks.map((track) =>
+        track.id === "a_sfx"
+          ? {
+              ...track,
+              clips: [
+                track.clips[0],
+                {
+                  ...track.clips[0],
+                  id: "clip_sfx_overlap",
+                  name: "Cheer Overlap",
+                  sourcePath: "/media/cheer_b.wav",
+                  startMs: 500,
+                  durationMs: 2000,
+                },
+              ],
+            }
+          : track,
+      ),
+    };
+    const overlapEval = evaluateTimelineAudioMixAtMs({
+      timeline: overlapTimeline,
+      playheadMs: 1000,
+      mixerState: INITIAL_AUDIO_MIXER_STATE,
+    });
+    expect(overlapEval.tracks.a_sfx.activeClips).toHaveLength(2);
+
+    // 1x 再生 -> rev=1 の音割れチャンク (peak=1.25) を受信し、リミッターは生成されない
+    engine.sync({
+      evaluation: overlapEval,
+      isPlaying: true,
+      rate: 1,
+      unifiedSource: {
+        projectId: project.id,
+        revision: 1,
+        mixPreset: "full_mix",
+        totalDurationMs: 4000,
+        playheadMs: 1000,
+      },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(compressorCalled).toBe(false);
+    expect(requestedUris.some((u) => u.includes("rev=1") && u.includes("preset=full_mix"))).toBe(
+      true,
+    );
+    expect(meterSnapshot).not.toBeNull();
+    expect((meterSnapshot as LiveEngineAudioMeter | null)?.clipping).toBe(true);
+    expect(scheduledRates.includes(1)).toBe(true);
+
+    // 実チャンクのピークと音割れ状態が computeLiveAudioMeters のマスターへそのまま渡る
+    const hotMeters = computeLiveAudioMeters({
+      timeline: overlapTimeline,
+      mediaAssets: added.project.mediaPool,
+      playheadMs: 1000,
+      isPlaying: true,
+      mixerState: INITIAL_AUDIO_MIXER_STATE,
+      liveEngineMeter: meterSnapshot,
+    });
+    expect(hotMeters.master.clipping).toBe(true);
+
+    // 再生中の編集（revision 1 -> 2）で即座に rev=2 のチャンクへ切り替わり、音割れが消える
+    engine.sync({
+      evaluation: overlapEval,
+      isPlaying: true,
+      rate: 2,
+      unifiedSource: {
+        projectId: project.id,
+        revision: 2,
+        mixPreset: "music_only",
+        totalDurationMs: 4000,
+        playheadMs: 1000,
+      },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(requestedUris.some((u) => u.includes("rev=2") && u.includes("preset=music_only"))).toBe(
+      true,
+    );
+    expect((meterSnapshot as LiveEngineAudioMeter | null)?.clipping).toBe(false);
+    expect(scheduledRates.includes(2)).toBe(true);
+
+    // 逆再生（rate = -1）では無音になりアクティブチャンクが消える
+    engine.sync({
+      evaluation: overlapEval,
+      isPlaying: true,
+      rate: -1,
+      unifiedSource: {
+        projectId: project.id,
+        revision: 2,
+        mixPreset: "music_only",
+        totalDurationMs: 4000,
+        playheadMs: 1000,
+      },
+    });
+    expect(engine.getStatus().activeSourceCount).toBe(0);
+    engine.dispose();
+
+    // 3. シナリオ 3: ミキサーの一時上書きが確定後や AI 同期・別作品切替で残らず、
+    //    マスター（聞く音量）だけは作品切替の影響を受けずに保たれる
+    const bgmTrack = overlapTimeline.tracks.find((t) => t.id === "a_bgm");
+    expect(bgmTrack).toBeDefined();
+    if (!bgmTrack) throw new Error("a_bgm track must exist");
+    setMixerMasterVolumeDb(-6);
+    toggleMixerMasterMute();
+    setMixerTrackVolumeDb("a_bgm", -12);
+    setMixerTrackPan("a_bgm", 0.5);
+    expect(resolveEffectiveTrackVolumeDb(bgmTrack, getAudioMixerState())).toBe(-12);
+    expect(resolveEffectiveTrackPan("a_bgm", getAudioMixerState(), bgmTrack.pan)).toBe(0.5);
+
+    // コミット後の一時上書き解除または AI 同期 / 別作品読込によるクリア
+    clearMixerTrackOverride("a_bgm");
+    const agentEditedTrack = { ...bgmTrack, gainDb: -4, pan: -0.25 };
+    expect(resolveEffectiveTrackVolumeDb(agentEditedTrack, getAudioMixerState())).toBe(-4);
+    expect(resolveEffectiveTrackPan("a_bgm", getAudioMixerState(), agentEditedTrack.pan)).toBe(
+      -0.25,
+    );
+
+    // ドラッグ中の一時値が残っていても、別作品読込・AI 同期の clearProjectMixerOverrides() で一掃され、
+    // マスター音量・マスターミュート（聞く音量）は維持される
+    setMixerTrackVolumeDb("a_bgm", -20);
+    clearProjectMixerOverrides();
+    expect(resolveEffectiveTrackVolumeDb(agentEditedTrack, getAudioMixerState())).toBe(-4);
+    expect(getAudioMixerState().masterVolumeDb).toBe(-6);
+    expect(getAudioMixerState().masterMuted).toBe(true);
+
+    // URI ビルダーの書式確認
+    expect(
+      buildTimelineAudioChunkUri({
+        projectId: "proj_1",
+        revision: 3,
+        startFrame: 48_000,
+        frames: 2_048,
+        mixPreset: "voice_only",
+      }),
+    ).toBe(
+      "shitateya-media://localhost/timeline-audio/proj_1?startFrame=48000&frames=2048&rev=3&preset=voice_only",
+    );
   });
 });

@@ -234,6 +234,107 @@ export function buildTimelineFrameCacheKey({
   return `${projectId}:r${revision}:t${Math.max(0, Math.round(timeMs))}:w${Math.max(1, Math.round(maxWidth))}`;
 }
 
+export const UNIFIED_AUDIO_SAMPLE_RATE = 48_000;
+export const UNIFIED_AUDIO_CHANNELS = 2;
+export const UNIFIED_AUDIO_CHUNK_FRAMES = 2_048;
+export const UNIFIED_AUDIO_LOOKAHEAD_CHUNKS = 6;
+const AUDIO_CHUNK_HEADER_BYTES = 32;
+const AUDIO_CHUNK_FLAG_CLIPPING = 1 << 0;
+const AUDIO_CHUNK_FLAG_HAS_AUDIO = 1 << 1;
+
+export interface TimelineAudioChunkUriParams {
+  projectId: string;
+  revision: number;
+  startFrame: number;
+  frames?: number;
+  mixPreset?: AudioMixPresetDto;
+}
+
+export function buildTimelineAudioChunkUri({
+  projectId,
+  revision,
+  startFrame,
+  frames = UNIFIED_AUDIO_CHUNK_FRAMES,
+  mixPreset,
+}: TimelineAudioChunkUriParams): string {
+  const safeStart = Math.max(0, Math.floor(startFrame));
+  const safeFrames = Math.max(1, Math.floor(frames));
+  const presetParam = mixPreset ? `&preset=${mixPreset}` : "";
+  return `shitateya-media://localhost/timeline-audio/${projectId}?startFrame=${safeStart}&frames=${safeFrames}&rev=${revision}${presetParam}`;
+}
+
+export interface DecodedAudioChunkPacket {
+  sampleRate: number;
+  channels: number;
+  frameCount: number;
+  masterPeakLeft: number;
+  masterPeakRight: number;
+  masterClipping: boolean;
+  hasAudioOutput: boolean;
+  revision: number;
+  left: Float32Array<ArrayBuffer>;
+  right: Float32Array<ArrayBuffer>;
+}
+
+/**
+ * Parses the compact `SHAU` binary packet returned by the unified Rust audio engine
+ * (32-byte little-endian header + interleaved 48 kHz stereo f32le PCM).
+ */
+export function parseTimelineAudioChunkBinary(buffer: ArrayBuffer): DecodedAudioChunkPacket | null {
+  if (buffer.byteLength < AUDIO_CHUNK_HEADER_BYTES) {
+    return null;
+  }
+  const view = new DataView(buffer);
+  if (
+    view.getUint8(0) !== 0x53 || // 'S'
+    view.getUint8(1) !== 0x48 || // 'H'
+    view.getUint8(2) !== 0x41 || // 'A'
+    view.getUint8(3) !== 0x55 // 'U'
+  ) {
+    return null;
+  }
+
+  const sampleRate = view.getUint32(4, true);
+  const channels = view.getUint32(8, true);
+  const frameCount = view.getUint32(12, true);
+  const masterPeakLeft = view.getFloat32(16, true);
+  const masterPeakRight = view.getFloat32(20, true);
+  const flags = view.getUint32(24, true);
+  const revision = view.getUint32(28, true);
+
+  if (channels < 1 || sampleRate < 8_000) {
+    return null;
+  }
+  const expectedPayloadBytes = frameCount * channels * 4;
+  if (buffer.byteLength < AUDIO_CHUNK_HEADER_BYTES + expectedPayloadBytes) {
+    return null;
+  }
+
+  const left = new Float32Array(new ArrayBuffer(frameCount * 4));
+  const right = new Float32Array(new ArrayBuffer(frameCount * 4));
+  let byteOffset = AUDIO_CHUNK_HEADER_BYTES;
+  for (let i = 0; i < frameCount; i += 1) {
+    const l = view.getFloat32(byteOffset, true);
+    const r = channels >= 2 ? view.getFloat32(byteOffset + 4, true) : l;
+    left[i] = l;
+    right[i] = r;
+    byteOffset += channels * 4;
+  }
+
+  return {
+    sampleRate,
+    channels,
+    frameCount,
+    masterPeakLeft,
+    masterPeakRight,
+    masterClipping: (flags & AUDIO_CHUNK_FLAG_CLIPPING) !== 0,
+    hasAudioOutput: (flags & AUDIO_CHUNK_FLAG_HAS_AUDIO) !== 0,
+    revision,
+    left,
+    right,
+  };
+}
+
 export function buildTimelineFrameUri({
   projectId,
   revision,
@@ -512,10 +613,9 @@ export function formatPanLabel(pan: number): string {
 
 export function computeStereoPanGains(pan: number): { left: number; right: number } {
   const clamped = clampPan(pan);
-  const angle = ((clamped + 1) / 2) * (Math.PI / 2);
   return {
-    left: Math.min(1, Math.cos(angle) * Math.SQRT2),
-    right: Math.min(1, Math.sin(angle) * Math.SQRT2),
+    left: Math.max(0, Math.min(1, 1 - clamped)),
+    right: Math.max(0, Math.min(1, 1 + clamped)),
   };
 }
 
@@ -654,6 +754,25 @@ export interface TrackDuckingEvaluation {
   appliedRuleIds: string[];
 }
 
+export interface ActiveAudioClipMixEvaluation {
+  clipId: string;
+  clipName: string;
+  sourcePath: string;
+  sourceInMs: number;
+  clipElapsedMs: number;
+  clipDurationMs: number;
+  speed: number;
+  clipVolumeDb: number;
+  fadeInMs: number;
+  fadeOutMs: number;
+  fadeEnvelope: number;
+  fadeAttenuationDb: number;
+  effectiveLinearGain: number;
+  effectiveDb: number;
+  leftLinearGain: number;
+  rightLinearGain: number;
+}
+
 export interface TrackAudioMixEvaluation {
   trackId: string;
   trackKind: TimelineTrackDto_Serialize["kind"];
@@ -667,6 +786,7 @@ export interface TrackAudioMixEvaluation {
   activeClipSourceInMs: number;
   clipElapsedMs: number;
   clipDurationMs: number;
+  activeClips: ActiveAudioClipMixEvaluation[];
   trackVolumeDb: number;
   clipVolumeDb: number;
   ducking: TrackDuckingEvaluation;
@@ -693,6 +813,14 @@ export interface TimelineAudioMixEvaluation {
   maxDuckingAttenuationDb: number;
 }
 
+export function resolvePersistedTrackVolumeDb(track: TimelineTrackDto_Serialize): number {
+  const baseVol =
+    typeof track.volumeDb === "number" && Number.isFinite(track.volumeDb) ? track.volumeDb : 0;
+  const extraGain =
+    typeof track.gainDb === "number" && Number.isFinite(track.gainDb) ? track.gainDb : 0;
+  return clampMixerDb(baseVol + extraGain);
+}
+
 export function resolveEffectiveTrackVolumeDb(
   track: TimelineTrackDto_Serialize,
   mixerState: AudioMixerState,
@@ -701,7 +829,22 @@ export function resolveEffectiveTrackVolumeDb(
   if (typeof override === "number") {
     return clampMixerDb(override);
   }
-  return clampMixerDb(track.gainDb ?? track.volumeDb ?? 0);
+  return resolvePersistedTrackVolumeDb(track);
+}
+
+export function resolveClipSpeedMultiplier(clip: TimelineClipDto_Serialize): number {
+  let speed = 1;
+  for (const eff of clip.effects ?? []) {
+    if (
+      eff.enabled &&
+      eff.kind === "speed" &&
+      typeof eff.intensity === "number" &&
+      Number.isFinite(eff.intensity)
+    ) {
+      speed = Math.max(0.1, Math.min(8, eff.intensity));
+    }
+  }
+  return speed;
 }
 
 export function resolveEffectiveTrackPan(
@@ -731,20 +874,21 @@ export function resolveClipAudioFade(
   };
 }
 
-function findActiveAudioClipAtMs(
+function findActiveAudioClipsAtMs(
   clips: TimelineClipDto_Serialize[],
   playheadMs: number,
-): TimelineClipDto_Serialize | undefined {
-  // Prefer a clip strictly covering [startMs, endMs) so abutting clips transition cleanly at boundary
-  const halfOpen = clips.find(
+): TimelineClipDto_Serialize[] {
+  // Collect ALL non-muted clips covering [startMs, endMs) so overlapping clips on the
+  // same track all sound simultaneously (matching export amix=normalize=0).
+  const halfOpen = clips.filter(
     (clip) =>
       !clip.muted &&
       clip.durationMs > 0 &&
       playheadMs >= clip.startMs &&
       playheadMs < clip.startMs + clip.durationMs,
   );
-  if (halfOpen) return halfOpen;
-  return clips.find(
+  if (halfOpen.length > 0) return halfOpen;
+  return clips.filter(
     (clip) =>
       !clip.muted &&
       clip.durationMs > 0 &&
@@ -892,7 +1036,8 @@ export function evaluateTimelineAudioMixAtMs(params: {
       timeline.activeMixPreset,
     );
 
-    const activeClip = findActiveAudioClipAtMs(track.clips, playheadMs);
+    const overlappingClips = findActiveAudioClipsAtMs(track.clips, playheadMs);
+    const activeClip = overlappingClips[0];
     if (audible && activeClip && ducking.active) {
       activeDuckingCount += 1;
       if (ducking.attenuationDb < maxDuckingAttenuationDb) {
@@ -914,6 +1059,7 @@ export function evaluateTimelineAudioMixAtMs(params: {
         activeClipSourceInMs: 0,
         clipElapsedMs: 0,
         clipDurationMs: 0,
+        activeClips: [],
         trackVolumeDb,
         clipVolumeDb: 0,
         ducking,
@@ -931,23 +1077,50 @@ export function evaluateTimelineAudioMixAtMs(params: {
       continue;
     }
 
-    const clipElapsedMs = Math.max(0, playheadMs - activeClip.startMs);
-    const clipVolumeDb = clampMixerDb(activeClip.audioGainDb ?? activeClip.volumeDb ?? 0);
-    const clipLinearGain = dbToLinearGain(clipVolumeDb);
-    const fadeSpec = resolveClipAudioFade(activeClip.id, mixerState, activeClip);
-    const fadeEnvelope = computeClipFadeEnvelope(
-      clipElapsedMs,
-      activeClip.durationMs,
-      fadeSpec.fadeInMs,
-      fadeSpec.fadeOutMs,
-    );
-    const fadeAttenuationDb = fadeEnvelope <= 0 ? MIN_MIXER_DB : linearToDb(fadeEnvelope);
+    const activeClipEvals: ActiveAudioClipMixEvaluation[] = overlappingClips.map((clip) => {
+      const clipElapsedMs = Math.max(0, playheadMs - clip.startMs);
+      const baseClipVol =
+        typeof clip.volumeDb === "number" && Number.isFinite(clip.volumeDb) ? clip.volumeDb : 0;
+      const extraClipGain =
+        typeof clip.audioGainDb === "number" && Number.isFinite(clip.audioGainDb)
+          ? clip.audioGainDb
+          : 0;
+      const clipVolumeDb = clampMixerDb(baseClipVol + extraClipGain);
+      const clipLinearGain = dbToLinearGain(clipVolumeDb);
+      const fadeSpec = resolveClipAudioFade(clip.id, mixerState, clip);
+      const fadeEnvelope = computeClipFadeEnvelope(
+        clipElapsedMs,
+        clip.durationMs,
+        fadeSpec.fadeInMs,
+        fadeSpec.fadeOutMs,
+      );
+      const fadeAttenuationDb = fadeEnvelope <= 0 ? MIN_MIXER_DB : linearToDb(fadeEnvelope);
+      const effectiveLinearGain =
+        audible && trackLinearGain > 0
+          ? trackLinearGain * clipLinearGain * ducking.linearGain * fadeEnvelope
+          : 0;
+      const effectiveDb = effectiveLinearGain <= 0 ? MIN_MIXER_DB : linearToDb(effectiveLinearGain);
+      return {
+        clipId: clip.id,
+        clipName: clip.name,
+        sourcePath: clip.sourcePath,
+        sourceInMs: clip.sourceInMs,
+        clipElapsedMs,
+        clipDurationMs: clip.durationMs,
+        speed: resolveClipSpeedMultiplier(clip),
+        clipVolumeDb,
+        fadeInMs: fadeSpec.fadeInMs,
+        fadeOutMs: fadeSpec.fadeOutMs,
+        fadeEnvelope,
+        fadeAttenuationDb,
+        effectiveLinearGain,
+        effectiveDb,
+        leftLinearGain: effectiveLinearGain * panGains.left,
+        rightLinearGain: effectiveLinearGain * panGains.right,
+      };
+    });
 
-    const effectiveLinearGain =
-      audible && trackLinearGain > 0
-        ? trackLinearGain * clipLinearGain * ducking.linearGain * fadeEnvelope
-        : 0;
-    const effectiveDb = effectiveLinearGain <= 0 ? MIN_MIXER_DB : linearToDb(effectiveLinearGain);
+    const primary = activeClipEvals[0];
 
     trackEvals[track.id] = {
       trackId: track.id,
@@ -956,25 +1129,26 @@ export function evaluateTimelineAudioMixAtMs(params: {
       excludedByPreset,
       muted: track.muted,
       solo: track.solo,
-      activeClipId: activeClip.id,
-      activeClipName: activeClip.name,
-      activeClipSourcePath: activeClip.sourcePath,
-      activeClipSourceInMs: activeClip.sourceInMs,
-      clipElapsedMs,
-      clipDurationMs: activeClip.durationMs,
+      activeClipId: primary.clipId,
+      activeClipName: primary.clipName,
+      activeClipSourcePath: primary.sourcePath,
+      activeClipSourceInMs: primary.sourceInMs,
+      clipElapsedMs: primary.clipElapsedMs,
+      clipDurationMs: primary.clipDurationMs,
+      activeClips: activeClipEvals,
       trackVolumeDb,
-      clipVolumeDb,
+      clipVolumeDb: primary.clipVolumeDb,
       ducking,
-      fadeInMs: fadeSpec.fadeInMs,
-      fadeOutMs: fadeSpec.fadeOutMs,
-      fadeEnvelope,
-      fadeAttenuationDb,
+      fadeInMs: primary.fadeInMs,
+      fadeOutMs: primary.fadeOutMs,
+      fadeEnvelope: primary.fadeEnvelope,
+      fadeAttenuationDb: primary.fadeAttenuationDb,
       pan,
       panGains,
-      effectiveLinearGain,
-      effectiveDb,
-      leftLinearGain: effectiveLinearGain * panGains.left,
-      rightLinearGain: effectiveLinearGain * panGains.right,
+      effectiveLinearGain: primary.effectiveLinearGain,
+      effectiveDb: primary.effectiveDb,
+      leftLinearGain: primary.leftLinearGain,
+      rightLinearGain: primary.rightLinearGain,
     };
   }
 
@@ -993,14 +1167,23 @@ export function evaluateTimelineAudioMixAtMs(params: {
   };
 }
 
+export interface LiveEngineAudioMeter {
+  peakLeft: number;
+  peakRight: number;
+  clipping: boolean;
+  revision: number;
+  active: boolean;
+}
+
 export function computeLiveAudioMeters(params: {
   timeline: TimelineSnapshotDto_Serialize;
   mediaAssets: MediaAssetDto_Serialize[];
   playheadMs: number;
   isPlaying: boolean;
   mixerState: AudioMixerState;
+  liveEngineMeter?: LiveEngineAudioMeter | null;
 }): LiveAudioMeterSnapshot {
-  const { timeline, mediaAssets, playheadMs, isPlaying, mixerState } = params;
+  const { timeline, mediaAssets, playheadMs, isPlaying, mixerState, liveEngineMeter } = params;
   const evaluation = evaluateTimelineAudioMixAtMs({ timeline, playheadMs, mixerState });
   const trackReadings: Record<string, TrackVuMeterReading> = {};
 
@@ -1015,11 +1198,7 @@ export function computeLiveAudioMeters(params: {
     const evalTrack = evaluation.tracks[track.id];
     if (!evalTrack) continue;
 
-    const activeClip = evalTrack.activeClipId
-      ? track.clips.find((clip) => clip.id === evalTrack.activeClipId)
-      : undefined;
-
-    if (!evalTrack.audible || !activeClip || evalTrack.effectiveLinearGain <= 0) {
+    if (!evalTrack.audible || evalTrack.activeClips.length === 0) {
       trackReadings[track.id] = {
         trackId: track.id,
         left: 0,
@@ -1035,14 +1214,35 @@ export function computeLiveAudioMeters(params: {
       continue;
     }
 
-    const asset = mediaAssets.find((item) => item.path === activeClip.sourcePath);
-    const waveformPeak = sampleClipWaveformPeak(activeClip, asset, playheadMs);
-
-    // Subtle stereo spread when panned near center so L/R meters feel natural without distortion
+    // Sum ALL overlapping active clips on the same track
     const stereoDecorrelation = Math.abs(evalTrack.pan) < 0.05 ? 0.96 : 1;
-    const leftLinear = waveformPeak * evalTrack.leftLinearGain * activityScale;
-    const rightLinear =
-      waveformPeak * evalTrack.rightLinearGain * activityScale * stereoDecorrelation;
+    let leftLinear = 0;
+    let rightLinear = 0;
+    for (const clipEval of evalTrack.activeClips) {
+      if (clipEval.effectiveLinearGain <= 0) continue;
+      const clipObj = track.clips.find((c) => c.id === clipEval.clipId);
+      if (!clipObj) continue;
+      const asset = mediaAssets.find((item) => item.path === clipObj.sourcePath);
+      const waveformPeak = sampleClipWaveformPeak(clipObj, asset, playheadMs);
+      leftLinear += waveformPeak * clipEval.leftLinearGain * activityScale;
+      rightLinear += waveformPeak * clipEval.rightLinearGain * activityScale * stereoDecorrelation;
+    }
+
+    if (leftLinear <= 0 && rightLinear <= 0) {
+      trackReadings[track.id] = {
+        trackId: track.id,
+        left: 0,
+        right: 0,
+        peakDb: MIN_MIXER_DB,
+        clipping: false,
+        audible: evalTrack.audible,
+        ducked: evalTrack.ducking.active,
+        duckingAttenuationDb: evalTrack.ducking.attenuationDb,
+        fadeGain: evalTrack.fadeEnvelope,
+        effectiveDb: evalTrack.trackVolumeDb,
+      };
+      continue;
+    }
 
     masterLeftLinear += leftLinear;
     masterRightLinear += rightLinear;
@@ -1060,6 +1260,35 @@ export function computeLiveAudioMeters(params: {
       duckingAttenuationDb: evalTrack.ducking.attenuationDb,
       fadeGain: evalTrack.fadeEnvelope,
       effectiveDb: evalTrack.effectiveDb,
+    };
+  }
+
+  // When the unified Rust audio engine is actively streaming real mixed PCM,
+  // master level & clipping (> 0 dBFS) come directly from the mixed samples
+  // rather than waveform estimates. Note: project clipping reflects the actual
+  // mixed signal before hand-held monitoring volume (masterVolumeDb).
+  if (liveEngineMeter?.active && isPlaying) {
+    const projectLeft = liveEngineMeter.peakLeft;
+    const projectRight = liveEngineMeter.peakRight;
+    const displayedLeft = mixerState.masterMuted ? 0 : projectLeft * evaluation.masterLinearGain;
+    const displayedRight = mixerState.masterMuted ? 0 : projectRight * evaluation.masterLinearGain;
+    const projectPeak = Math.max(projectLeft, projectRight);
+    return {
+      tracks: trackReadings,
+      master: {
+        left:
+          displayedLeft <= 0
+            ? 0
+            : Math.max(0, Math.min(1, dbToFaderRatio(linearToDb(displayedLeft)))),
+        right:
+          displayedRight <= 0
+            ? 0
+            : Math.max(0, Math.min(1, dbToFaderRatio(linearToDb(displayedRight)))),
+        peakDb: mixerState.masterMuted ? MIN_MIXER_DB : linearToDb(projectPeak),
+        clipping: liveEngineMeter.clipping,
+      },
+      activeDuckingCount: evaluation.activeDuckingCount,
+      maxDuckingAttenuationDb: evaluation.maxDuckingAttenuationDb,
     };
   }
 
@@ -1099,10 +1328,19 @@ export interface WebAudioEngineStatus {
   decodedAssetCount: number;
 }
 
+export interface UnifiedAudioStreamSource {
+  projectId: string;
+  revision: number;
+  mixPreset: AudioMixPresetDto;
+  totalDurationMs: number;
+  playheadMs: number;
+}
+
 export interface TimelineWebAudioSyncParams {
   evaluation: TimelineAudioMixEvaluation;
   isPlaying: boolean;
   rate: ShuttleRate;
+  unifiedSource?: UnifiedAudioStreamSource | null;
 }
 
 export interface TimelineWebAudioEngine {
@@ -1113,15 +1351,18 @@ export interface TimelineWebAudioEngine {
   dispose: () => void;
 }
 
+interface ActiveClipSourceEntry {
+  source: AudioBufferSourceNode;
+  sourcePath: string;
+  startedAtContextSec: number;
+  startedAtOffsetSec: number;
+  lastPlaybackRate: number;
+}
+
 interface TrackAudioNodeStrip {
   gainNode: GainNode;
   pannerNode: StereoPannerNode | null;
-  activeSource: AudioBufferSourceNode | null;
-  activeClipId: string | null;
-  activeSourcePath: string | null;
-  startedAtContextSec: number;
-  startedAtOffsetSec: number;
-  lastRate: number;
+  activeSources: Map<string, ActiveClipSourceEntry>;
 }
 
 function isFetchableAudioSourceUrl(sourcePath: string | null): sourcePath is string {
@@ -1149,10 +1390,11 @@ function resolveGlobalAudioContextCtor(): (new () => AudioContext) | null {
 
 export function createTimelineWebAudioEngine(options?: {
   createAudioContext?: () => AudioContext | null;
+  fetchAudioChunk?: (uri: string) => Promise<ArrayBuffer>;
+  onMeterUpdate?: (meter: LiveEngineAudioMeter) => void;
 }): TimelineWebAudioEngine {
   let ctx: AudioContext | null = null;
   let masterGain: GainNode | null = null;
-  let limiter: DynamicsCompressorNode | null = null;
   let mode: WebAudioEngineMode = "fallback";
   let initialized = false;
   let disposed = false;
@@ -1161,6 +1403,27 @@ export function createTimelineWebAudioEngine(options?: {
   const decodedBuffers = new Map<string, AudioBuffer>();
   const pendingDecodes = new Set<string>();
   const failedSources = new Set<string>();
+
+  // Unified Rust PCM chunk streaming state (zero limiter, exact export parity)
+  let streamGeneration = 0;
+  let streamProjectId: string | null = null;
+  let streamRevision = -1;
+  let streamMixPreset: AudioMixPresetDto | null = null;
+  let streamRate = 0;
+  let streamNextFrame = 0;
+  let streamNextScheduleSec = 0;
+  let streamAnchorCtxSec = 0;
+  let streamAnchorFrame = 0;
+  let streamInFlight = 0;
+  const scheduledChunkSources = new Set<AudioBufferSourceNode>();
+
+  const publishMeter = (meter: LiveEngineAudioMeter): void => {
+    if (options?.onMeterUpdate) {
+      options.onMeterUpdate(meter);
+    } else {
+      setLiveEngineAudioMeter(meter);
+    }
+  };
 
   const ensureInitialized = (): boolean => {
     if (disposed) return false;
@@ -1183,29 +1446,32 @@ export function createTimelineWebAudioEngine(options?: {
       ctx = created;
       masterGain = ctx.createGain();
       masterGain.gain.value = 1;
-
-      if (typeof ctx.createDynamicsCompressor === "function") {
-        limiter = ctx.createDynamicsCompressor();
-        limiter.threshold.value = -1;
-        limiter.knee.value = 6;
-        limiter.ratio.value = 12;
-        limiter.attack.value = 0.003;
-        limiter.release.value = 0.15;
-        masterGain.connect(limiter);
-        limiter.connect(ctx.destination);
-      } else {
-        masterGain.connect(ctx.destination);
-      }
+      // Direct connection without any hidden DynamicsCompressorNode limiter so
+      // preview playback clips identically to exported video (Issue #81).
+      masterGain.connect(ctx.destination);
 
       mode = "web_audio";
       return true;
     } catch {
       ctx = null;
       masterGain = null;
-      limiter = null;
       mode = "fallback";
       return false;
     }
+  };
+
+  const flushUnifiedStream = (): void => {
+    streamGeneration += 1;
+    streamInFlight = 0;
+    for (const src of scheduledChunkSources) {
+      try {
+        src.stop();
+        src.disconnect();
+      } catch {
+        // Source may already have ended
+      }
+    }
+    scheduledChunkSources.clear();
   };
 
   const ensureTrackStrip = (trackId: string): TrackAudioNodeStrip | null => {
@@ -1234,28 +1500,26 @@ export function createTimelineWebAudioEngine(options?: {
     const strip: TrackAudioNodeStrip = {
       gainNode,
       pannerNode,
-      activeSource: null,
-      activeClipId: null,
-      activeSourcePath: null,
-      startedAtContextSec: 0,
-      startedAtOffsetSec: 0,
-      lastRate: 1,
+      activeSources: new Map(),
     };
     trackStrips.set(trackId, strip);
     return strip;
   };
 
-  const stopStripSource = (strip: TrackAudioNodeStrip): void => {
-    if (!strip.activeSource) return;
+  const stopClipSource = (entry: ActiveClipSourceEntry): void => {
     try {
-      strip.activeSource.stop();
-      strip.activeSource.disconnect();
+      entry.source.stop();
+      entry.source.disconnect();
     } catch {
       // Source may already be stopped
     }
-    strip.activeSource = null;
-    strip.activeClipId = null;
-    strip.activeSourcePath = null;
+  };
+
+  const stopStripSources = (strip: TrackAudioNodeStrip): void => {
+    for (const entry of strip.activeSources.values()) {
+      stopClipSource(entry);
+    }
+    strip.activeSources.clear();
   };
 
   const requestDecodeAudio = (sourcePath: string): void => {
@@ -1294,6 +1558,110 @@ export function createTimelineWebAudioEngine(options?: {
       });
   };
 
+  const pumpUnifiedChunks = (source: UnifiedAudioStreamSource, rate: number): void => {
+    if (!ctx || !masterGain || disposed) return;
+    if (typeof ctx.createBuffer !== "function" || typeof ctx.createBufferSource !== "function") {
+      return;
+    }
+    const fetchChunk =
+      options?.fetchAudioChunk ??
+      (typeof fetch === "function"
+        ? async (uri: string) => {
+            const res = await fetch(uri);
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            return res.arrayBuffer();
+          }
+        : null);
+    if (!fetchChunk) return;
+
+    const totalFrames = Math.max(
+      UNIFIED_AUDIO_SAMPLE_RATE,
+      Math.round((source.totalDurationMs / 1_000) * UNIFIED_AUDIO_SAMPLE_RATE),
+    );
+    const playbackRate = Math.max(0.25, Math.min(4, Math.abs(rate)));
+    const chunkWallDurSec = UNIFIED_AUDIO_CHUNK_FRAMES / (UNIFIED_AUDIO_SAMPLE_RATE * playbackRate);
+    const lookaheadHorizonSec =
+      (ctx.currentTime ?? 0) + UNIFIED_AUDIO_LOOKAHEAD_CHUNKS * chunkWallDurSec;
+
+    const generation = streamGeneration;
+    while (
+      streamNextFrame < totalFrames &&
+      streamNextScheduleSec < lookaheadHorizonSec &&
+      streamInFlight < UNIFIED_AUDIO_LOOKAHEAD_CHUNKS
+    ) {
+      const startFrame = streamNextFrame;
+      const frames = Math.min(UNIFIED_AUDIO_CHUNK_FRAMES, totalFrames - startFrame);
+      const scheduleAt = Math.max(ctx.currentTime ?? 0, streamNextScheduleSec);
+      const durSec = frames / (UNIFIED_AUDIO_SAMPLE_RATE * playbackRate);
+      streamNextFrame += frames;
+      streamNextScheduleSec = scheduleAt + durSec;
+      streamInFlight += 1;
+
+      const uri = buildTimelineAudioChunkUri({
+        projectId: source.projectId,
+        revision: source.revision,
+        startFrame,
+        frames,
+        mixPreset: source.mixPreset,
+      });
+
+      const localCtx = ctx;
+      const localMaster = masterGain;
+      void fetchChunk(uri)
+        .then((raw) => {
+          if (disposed || generation !== streamGeneration) return;
+          const packet = parseTimelineAudioChunkBinary(raw);
+          if (!packet || packet.frameCount === 0) return;
+
+          publishMeter({
+            peakLeft: packet.masterPeakLeft,
+            peakRight: packet.masterPeakRight,
+            clipping: packet.masterClipping,
+            revision: packet.revision,
+            active: true,
+          });
+
+          const audioBuf = localCtx.createBuffer(
+            UNIFIED_AUDIO_CHANNELS,
+            packet.frameCount,
+            packet.sampleRate,
+          );
+          if (typeof audioBuf.copyToChannel === "function") {
+            audioBuf.copyToChannel(packet.left, 0);
+            audioBuf.copyToChannel(packet.right, 1);
+          } else {
+            audioBuf.getChannelData(0).set(packet.left);
+            audioBuf.getChannelData(1).set(packet.right);
+          }
+
+          const node = localCtx.createBufferSource();
+          node.buffer = audioBuf;
+          node.playbackRate.value = playbackRate;
+          node.connect(localMaster);
+          const now = localCtx.currentTime ?? 0;
+          const startWhen = Math.max(now, scheduleAt);
+          scheduledChunkSources.add(node);
+          node.onended = () => {
+            scheduledChunkSources.delete(node);
+            try {
+              node.disconnect();
+            } catch {
+              // Already disconnected
+            }
+          };
+          node.start(startWhen);
+        })
+        .catch(() => {
+          // Non-fatal preview chunk fetch error
+        })
+        .finally(() => {
+          if (generation === streamGeneration) {
+            streamInFlight = Math.max(0, streamInFlight - 1);
+          }
+        });
+    }
+  };
+
   return {
     async resume(): Promise<void> {
       if (!ensureInitialized() || !ctx) return;
@@ -1307,8 +1675,16 @@ export function createTimelineWebAudioEngine(options?: {
     },
 
     async suspend(): Promise<void> {
+      flushUnifiedStream();
+      publishMeter({
+        peakLeft: 0,
+        peakRight: 0,
+        clipping: false,
+        revision: 0,
+        active: false,
+      });
       for (const strip of trackStrips.values()) {
-        stopStripSource(strip);
+        stopStripSources(strip);
       }
       if (!ctx || disposed) return;
       if (ctx.state === "running" && typeof ctx.suspend === "function") {
@@ -1320,13 +1696,63 @@ export function createTimelineWebAudioEngine(options?: {
       }
     },
 
-    sync({ evaluation, isPlaying, rate }: TimelineWebAudioSyncParams): void {
+    sync({ evaluation, isPlaying, rate, unifiedSource }: TimelineWebAudioSyncParams): void {
       if (!ensureInitialized() || !ctx || !masterGain) return;
       const now = ctx.currentTime ?? 0;
       const forwardAudible = isPlaying && rate > 0 && !evaluation.masterMuted;
 
       applyAudioParamSmooth(masterGain.gain, forwardAudible ? evaluation.masterLinearGain : 0, now);
 
+      // Unified Rust PCM chunk streaming mode (Tauri desktop app / unified engine)
+      if (unifiedSource) {
+        for (const strip of trackStrips.values()) {
+          stopStripSources(strip);
+        }
+        if (!isPlaying || rate <= 0) {
+          flushUnifiedStream();
+          streamRate = 0;
+          publishMeter({
+            peakLeft: 0,
+            peakRight: 0,
+            clipping: false,
+            revision: unifiedSource.revision,
+            active: false,
+          });
+          return;
+        }
+
+        const currentFrame = Math.max(
+          0,
+          Math.round((unifiedSource.playheadMs / 1_000) * UNIFIED_AUDIO_SAMPLE_RATE),
+        );
+        const expectedFrame =
+          streamAnchorFrame +
+          Math.round((now - streamAnchorCtxSec) * UNIFIED_AUDIO_SAMPLE_RATE * streamRate);
+        const driftFrames = Math.abs(currentFrame - expectedFrame);
+        const needsReset =
+          streamProjectId !== unifiedSource.projectId ||
+          streamRevision !== unifiedSource.revision ||
+          streamMixPreset !== unifiedSource.mixPreset ||
+          streamRate !== rate ||
+          driftFrames > UNIFIED_AUDIO_SAMPLE_RATE * 0.18;
+
+        if (needsReset) {
+          flushUnifiedStream();
+          streamProjectId = unifiedSource.projectId;
+          streamRevision = unifiedSource.revision;
+          streamMixPreset = unifiedSource.mixPreset;
+          streamRate = rate;
+          streamAnchorFrame = currentFrame;
+          streamAnchorCtxSec = now;
+          streamNextFrame = currentFrame;
+          streamNextScheduleSec = now + 0.015;
+        }
+        pumpUnifiedChunks(unifiedSource, rate);
+        return;
+      }
+
+      // Browser / fallback multi-clip Web Audio mixing (supports overlapping clips & clip speed)
+      flushUnifiedStream();
       for (const [trackId, trackEval] of Object.entries(evaluation.tracks)) {
         const strip = ensureTrackStrip(trackId);
         if (!strip) continue;
@@ -1340,82 +1766,106 @@ export function createTimelineWebAudioEngine(options?: {
           applyAudioParamSmooth(strip.pannerNode.pan, trackEval.pan, now);
         }
 
-        const sourcePath = trackEval.activeClipSourcePath;
-        if (!forwardAudible || !trackEval.audible || !trackEval.activeClipId || !sourcePath) {
-          stopStripSource(strip);
+        if (!forwardAudible || !trackEval.audible || trackEval.activeClips.length === 0) {
+          stopStripSources(strip);
           continue;
         }
 
-        if (!isFetchableAudioSourceUrl(sourcePath)) {
-          stopStripSource(strip);
-          continue;
-        }
-
-        const buffer = decodedBuffers.get(sourcePath);
-        if (!buffer) {
-          requestDecodeAudio(sourcePath);
-          stopStripSource(strip);
-          continue;
-        }
-
-        const desiredOffsetSec = Math.max(
-          0,
-          (trackEval.activeClipSourceInMs + trackEval.clipElapsedMs) / 1000,
-        );
-        if (desiredOffsetSec >= buffer.duration) {
-          stopStripSource(strip);
-          continue;
-        }
-
-        const expectedPlayingSec =
-          strip.startedAtOffsetSec + (now - strip.startedAtContextSec) * strip.lastRate;
-        const needsRestart =
-          !strip.activeSource ||
-          strip.activeClipId !== trackEval.activeClipId ||
-          strip.activeSourcePath !== sourcePath ||
-          Math.abs(expectedPlayingSec - desiredOffsetSec) > 0.14;
-
-        if (needsRestart) {
-          stopStripSource(strip);
-          try {
-            const src = ctx.createBufferSource();
-            src.buffer = buffer;
-            src.playbackRate.value = Math.max(0.25, Math.min(4, Math.abs(rate)));
-            src.connect(strip.gainNode);
-            const remainingClipSec = Math.max(
-              0.02,
-              (trackEval.clipDurationMs - trackEval.clipElapsedMs) / 1000,
-            );
-            src.start(now, desiredOffsetSec, remainingClipSec);
-            strip.activeSource = src;
-            strip.activeClipId = trackEval.activeClipId;
-            strip.activeSourcePath = sourcePath;
-            strip.startedAtContextSec = now;
-            strip.startedAtOffsetSec = desiredOffsetSec;
-            strip.lastRate = rate;
-          } catch {
-            stopStripSource(strip);
+        const activeIds = new Set(trackEval.activeClips.map((c) => c.clipId));
+        for (const [clipId, entry] of strip.activeSources.entries()) {
+          if (!activeIds.has(clipId)) {
+            stopClipSource(entry);
+            strip.activeSources.delete(clipId);
           }
-        } else if (strip.activeSource && strip.lastRate !== rate) {
-          strip.activeSource.playbackRate.value = Math.max(0.25, Math.min(4, Math.abs(rate)));
-          strip.startedAtOffsetSec = desiredOffsetSec;
-          strip.startedAtContextSec = now;
-          strip.lastRate = rate;
+        }
+
+        for (const clipEval of trackEval.activeClips) {
+          const sourcePath = clipEval.sourcePath;
+          if (!isFetchableAudioSourceUrl(sourcePath)) {
+            const existing = strip.activeSources.get(clipEval.clipId);
+            if (existing) {
+              stopClipSource(existing);
+              strip.activeSources.delete(clipEval.clipId);
+            }
+            continue;
+          }
+
+          const buffer = decodedBuffers.get(sourcePath);
+          if (!buffer) {
+            requestDecodeAudio(sourcePath);
+            continue;
+          }
+
+          const clipPlaybackRate = Math.max(0.25, Math.min(4, Math.abs(rate) * clipEval.speed));
+          const desiredOffsetSec = Math.max(
+            0,
+            (clipEval.sourceInMs + clipEval.clipElapsedMs * clipEval.speed) / 1000,
+          );
+          if (desiredOffsetSec >= buffer.duration) {
+            const existing = strip.activeSources.get(clipEval.clipId);
+            if (existing) {
+              stopClipSource(existing);
+              strip.activeSources.delete(clipEval.clipId);
+            }
+            continue;
+          }
+
+          const existing = strip.activeSources.get(clipEval.clipId);
+          const expectedPlayingSec = existing
+            ? existing.startedAtOffsetSec +
+              (now - existing.startedAtContextSec) * existing.lastPlaybackRate
+            : -1;
+          const needsRestart =
+            !existing ||
+            existing.sourcePath !== sourcePath ||
+            Math.abs(expectedPlayingSec - desiredOffsetSec) > 0.14;
+
+          if (needsRestart) {
+            if (existing) {
+              stopClipSource(existing);
+              strip.activeSources.delete(clipEval.clipId);
+            }
+            try {
+              const src = ctx.createBufferSource();
+              src.buffer = buffer;
+              src.playbackRate.value = clipPlaybackRate;
+              src.connect(strip.gainNode);
+              const remainingClipSec = Math.max(
+                0.02,
+                ((clipEval.clipDurationMs - clipEval.clipElapsedMs) * clipEval.speed) / 1000,
+              );
+              src.start(now, desiredOffsetSec, remainingClipSec);
+              strip.activeSources.set(clipEval.clipId, {
+                source: src,
+                sourcePath,
+                startedAtContextSec: now,
+                startedAtOffsetSec: desiredOffsetSec,
+                lastPlaybackRate: clipPlaybackRate,
+              });
+            } catch {
+              strip.activeSources.delete(clipEval.clipId);
+            }
+          } else if (existing && existing.lastPlaybackRate !== clipPlaybackRate) {
+            existing.source.playbackRate.value = clipPlaybackRate;
+            existing.startedAtOffsetSec = desiredOffsetSec;
+            existing.startedAtContextSec = now;
+            existing.lastPlaybackRate = clipPlaybackRate;
+          }
         }
       }
 
       // Stop sources for tracks removed from timeline
       for (const [trackId, strip] of trackStrips.entries()) {
         if (!(trackId in evaluation.tracks)) {
-          stopStripSource(strip);
+          stopStripSources(strip);
         }
       }
     },
 
     getStatus(): WebAudioEngineStatus {
-      let activeSourceCount = 0;
+      let activeSourceCount = scheduledChunkSources.size;
       for (const strip of trackStrips.values()) {
-        if (strip.activeSource) activeSourceCount += 1;
+        activeSourceCount += strip.activeSources.size;
       }
       if (mode !== "web_audio" || !ctx) {
         return {
@@ -1435,8 +1885,9 @@ export function createTimelineWebAudioEngine(options?: {
 
     dispose(): void {
       disposed = true;
+      flushUnifiedStream();
       for (const strip of trackStrips.values()) {
-        stopStripSource(strip);
+        stopStripSources(strip);
         try {
           strip.gainNode.disconnect();
           strip.pannerNode?.disconnect();
@@ -1450,7 +1901,6 @@ export function createTimelineWebAudioEngine(options?: {
       failedSources.clear();
       try {
         masterGain?.disconnect();
-        limiter?.disconnect();
         if (ctx && typeof ctx.close === "function" && ctx.state !== "closed") {
           void ctx.close();
         }
@@ -1459,7 +1909,6 @@ export function createTimelineWebAudioEngine(options?: {
       }
       ctx = null;
       masterGain = null;
-      limiter = null;
       mode = "fallback";
     },
   };
@@ -1557,6 +2006,49 @@ export function setClipAudioFade(
   emitMixerChange();
 }
 
+export function clearMixerTrackOverride(trackId: string): void {
+  if (!(trackId in sharedAudioMixerState.tracks)) return;
+  const nextTracks = { ...sharedAudioMixerState.tracks };
+  delete nextTracks[trackId];
+  sharedAudioMixerState = {
+    ...sharedAudioMixerState,
+    tracks: nextTracks,
+  };
+  emitMixerChange();
+}
+
+export function clearClipAudioFadeOverride(clipId: string): void {
+  if (!(clipId in sharedAudioMixerState.clipFades)) return;
+  const nextFades = { ...sharedAudioMixerState.clipFades };
+  delete nextFades[clipId];
+  sharedAudioMixerState = {
+    ...sharedAudioMixerState,
+    clipFades: nextFades,
+  };
+  emitMixerChange();
+}
+
+/**
+ * Clears all transient per-project track & clip mixer overrides while preserving
+ * the hand-held monitoring volume (`masterVolumeDb` / `masterMuted`).
+ * Called on project switch, AI live sync, and undo/redo so persisted project data
+ * always remains the single source of truth (Issue #81).
+ */
+export function clearProjectMixerOverrides(): void {
+  if (
+    Object.keys(sharedAudioMixerState.tracks).length === 0 &&
+    Object.keys(sharedAudioMixerState.clipFades).length === 0
+  ) {
+    return;
+  }
+  sharedAudioMixerState = {
+    ...sharedAudioMixerState,
+    tracks: {},
+    clipFades: {},
+  };
+  emitMixerChange();
+}
+
 export function resetAudioMixerState(): void {
   sharedAudioMixerState = INITIAL_AUDIO_MIXER_STATE;
   emitMixerChange();
@@ -1567,6 +2059,56 @@ export function useAudioMixerState(): AudioMixerState {
     subscribeAudioMixerState,
     getAudioMixerState,
     () => INITIAL_AUDIO_MIXER_STATE,
+  );
+}
+
+const INITIAL_LIVE_ENGINE_METER: LiveEngineAudioMeter = {
+  peakLeft: 0,
+  peakRight: 0,
+  clipping: false,
+  revision: 0,
+  active: false,
+};
+
+let sharedLiveEngineMeter: LiveEngineAudioMeter = INITIAL_LIVE_ENGINE_METER;
+const liveEngineMeterListeners = new Set<() => void>();
+
+export function getLiveEngineAudioMeter(): LiveEngineAudioMeter {
+  return sharedLiveEngineMeter;
+}
+
+export function setLiveEngineAudioMeter(meter: LiveEngineAudioMeter): void {
+  if (
+    sharedLiveEngineMeter.active === meter.active &&
+    sharedLiveEngineMeter.clipping === meter.clipping &&
+    sharedLiveEngineMeter.revision === meter.revision &&
+    Math.abs(sharedLiveEngineMeter.peakLeft - meter.peakLeft) < 0.002 &&
+    Math.abs(sharedLiveEngineMeter.peakRight - meter.peakRight) < 0.002
+  ) {
+    return;
+  }
+  sharedLiveEngineMeter = meter;
+  for (const listener of liveEngineMeterListeners) {
+    listener();
+  }
+}
+
+export function clearLiveEngineAudioMeter(): void {
+  setLiveEngineAudioMeter(INITIAL_LIVE_ENGINE_METER);
+}
+
+export function subscribeLiveEngineAudioMeter(listener: () => void): () => void {
+  liveEngineMeterListeners.add(listener);
+  return () => {
+    liveEngineMeterListeners.delete(listener);
+  };
+}
+
+export function useLiveEngineAudioMeter(): LiveEngineAudioMeter {
+  return useSyncExternalStore(
+    subscribeLiveEngineAudioMeter,
+    getLiveEngineAudioMeter,
+    () => INITIAL_LIVE_ENGINE_METER,
   );
 }
 

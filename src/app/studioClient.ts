@@ -907,7 +907,6 @@ export function createBrowserStudioClient(options?: {
       if (typeof input.gainDb === "number" && Number.isFinite(input.gainDb)) {
         const clamped = Math.max(-60, Math.min(24, input.gainDb));
         track.gainDb = clamped;
-        track.volumeDb = clamped;
       }
       if (typeof input.pan === "number" && Number.isFinite(input.pan)) {
         track.pan = Math.max(-1, Math.min(1, input.pan));
@@ -934,7 +933,6 @@ export function createBrowserStudioClient(options?: {
       if (typeof input.audioGainDb === "number" && Number.isFinite(input.audioGainDb)) {
         const clamped = Math.max(-60, Math.min(24, input.audioGainDb));
         targetClip.audioGainDb = clamped;
-        targetClip.volumeDb = clamped;
       }
       targetClip.fadeInMs = Math.max(0, Math.round(input.fadeInMs));
       targetClip.fadeOutMs = Math.max(0, Math.round(input.fadeOutMs));
