@@ -1,9 +1,15 @@
 import { FolderOpen, SlidersHorizontal } from "lucide-react";
 import { useState } from "react";
+import { isTauriRuntime } from "./app/studioClient";
 import type { StudioClient } from "./app/studioTypes";
 import { audioMixPresetLabel, formatTimecode } from "./app/timecode";
 import { useStudioShortcuts } from "./app/useStudioShortcuts";
 import { useStudioState } from "./app/useStudioState";
+import {
+  useDesktopWindowChrome,
+  type WindowChromeController,
+  WindowResizeHandles,
+} from "./app/WindowChrome";
 import { PhotoInspector } from "./features/inspector/PhotoInspector";
 import { RgbHistogram } from "./features/inspector/RgbHistogram";
 import { LayersPanel } from "./features/layers/LayersPanel";
@@ -19,11 +25,14 @@ import { TopBar } from "./features/topbar/TopBar";
 
 export interface AppProps {
   client?: StudioClient;
+  windowChrome?: WindowChromeController;
 }
 
-export function App({ client }: AppProps) {
+export function App({ client, windowChrome }: AppProps) {
   const studio = useStudioState(client);
   useStudioShortcuts(studio);
+  const detectedWindowChrome = useDesktopWindowChrome(isTauriRuntime());
+  const activeWindowChrome = windowChrome ?? detectedWindowChrome;
   const [compactPhotoTab, setCompactPhotoTab] = useState<"adjust" | "layers">("adjust");
 
   const isCompact = studio.density === "compact";
@@ -35,8 +44,18 @@ export function App({ client }: AppProps) {
         : "w-[256px]";
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      <TopBar studio={studio} />
+    <div
+      data-testid="app-window-frame"
+      className={`relative flex h-full w-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)] ${
+        activeWindowChrome.config.showOuterFrameBorder
+          ? "border border-[var(--border-default)]"
+          : ""
+      }`}
+    >
+      {activeWindowChrome.config.showCustomResizeHandles && (
+        <WindowResizeHandles onStartResize={activeWindowChrome.startResize} />
+      )}
+      <TopBar studio={studio} windowChrome={activeWindowChrome} />
 
       {/* Main Workspace Area */}
       {studio.workspace === "photo" ? (
