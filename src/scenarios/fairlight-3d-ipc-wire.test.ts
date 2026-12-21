@@ -443,21 +443,33 @@ describe("利用者シナリオ: Fairlight 音響 DSP & Fusion 3D 空間スタ�
     expect(fairlightHtml).toContain('data-testid="fairlight-ipc-pick-input"');
     expect(fairlightHtml).toContain('data-testid="fairlight-ipc-pick-output"');
 
-    const scene3dHtml = renderToStaticMarkup(
+    const scene3dCollapsedHtml = renderToStaticMarkup(
       createElement(Scene3DStudioPanel, {
         ipcBridge: mockBridge,
         defaultMeshInspectPath: "/assets/hero.glb",
       }),
     );
+    expect(scene3dCollapsedHtml).toContain('data-scene3d-studio-panel="true"');
+    expect(scene3dCollapsedHtml).toContain('data-testid="scene3d-export-drawer-toggle"');
+    expect(scene3dCollapsedHtml).toContain("詳細書き出し・連携");
+    expect(scene3dCollapsedHtml).not.toContain('data-testid="scene3d-export-drawer"');
+
+    const scene3dHtml = renderToStaticMarkup(
+      createElement(Scene3DStudioPanel, {
+        ipcBridge: mockBridge,
+        initialExportDrawerOpen: true,
+        defaultMeshInspectPath: "/assets/hero.glb",
+      }),
+    );
     expect(scene3dHtml).toContain('data-scene3d-studio-panel="true"');
-    expect(scene3dHtml).toContain('data-testid="scene3d-rust-ipc-bar"');
+    expect(scene3dHtml).toContain('data-testid="scene3d-export-drawer"');
     expect(scene3dHtml).toContain('data-ipc-mode="mock"');
     expect(scene3dHtml).toContain('data-testid="scene3d-ipc-inspect-btn"');
-    expect(scene3dHtml).toContain(".obj/.glb メッシュ検査 (Rust)");
+    expect(scene3dHtml).toContain("モデル形状チェック");
     expect(scene3dHtml).toContain('data-testid="scene3d-ipc-png-btn"');
-    expect(scene3dHtml).toContain("透過 PNG 書き出し (Rust)");
+    expect(scene3dHtml).toContain("静止画PNG保存");
     expect(scene3dHtml).toContain('data-testid="scene3d-ipc-mp4-btn"');
-    expect(scene3dHtml).toContain("3D 動画 MP4 書き出し (Rust)");
+    expect(scene3dHtml).toContain("回転動画書き出し");
     expect(scene3dHtml).toContain('data-testid="scene3d-ipc-resolution"');
     expect(scene3dHtml).toContain('data-testid="scene3d-ipc-fps"');
     expect(scene3dHtml).toContain('data-testid="scene3d-ipc-pick-mesh"');

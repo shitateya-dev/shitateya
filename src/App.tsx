@@ -1,5 +1,6 @@
 import {
   Download,
+  Film,
   FolderOpen,
   History,
   Image as ImageIcon,
@@ -147,6 +148,8 @@ export interface AudioTargetOption {
   clipId?: string;
 }
 
+export type Captured3DCompositeDestination = "photo" | "timeline";
+
 export interface Captured3DCompositeAsset {
   id: string;
   name: string;
@@ -154,6 +157,7 @@ export interface Captured3DCompositeAsset {
   width: number;
   height: number;
   capturedAtIso: string;
+  destination: Captured3DCompositeDestination;
 }
 
 export interface ProEditsCommandsBackend {
@@ -408,12 +412,19 @@ export async function materializeCaptured3DCompositeFrame(params: {
   width: number;
   height: number;
   sequenceNumber: number;
-  studio: Pick<StudioStateController, "addImageFromDataUrl" | "addImageFromFile">;
+  destination?: Captured3DCompositeDestination;
+  durationMs?: number;
+  studio: Pick<
+    StudioStateController,
+    "addImageFromDataUrl" | "addImageFromFile" | "addMediaImageToTimelineFromDataUrl"
+  > &
+    Partial<Pick<StudioStateController, "addMediaItemToTimeline">>;
 }): Promise<Captured3DCompositeAsset | null> {
   const trimmed = params.dataUrl.trim();
   if (!trimmed.startsWith("data:image/")) {
     return null;
   }
+  const destination: Captured3DCompositeDestination = params.destination ?? "photo";
   const safeWidth = Math.max(1, Math.round(params.width));
   const safeHeight = Math.max(1, Math.round(params.height));
   const name = `3D合成_${safeWidth}x${safeHeight}_${params.sequenceNumber}`;
@@ -424,7 +435,30 @@ export async function materializeCaptured3DCompositeFrame(params: {
     width: safeWidth,
     height: safeHeight,
     capturedAtIso: new Date().toISOString(),
+    destination,
   };
+
+  if (destination === "timeline") {
+    const durationMs = Math.max(500, Math.round(params.durationMs ?? 5000));
+    if (params.studio.addMediaImageToTimelineFromDataUrl) {
+      await params.studio.addMediaImageToTimelineFromDataUrl(name, trimmed, { durationMs });
+    } else if (params.studio.addMediaItemToTimeline) {
+      await params.studio.addMediaItemToTimeline({
+        id: asset.id,
+        name,
+        kind: "photo",
+        assetKind: "image",
+        sourcePath: `local://${name}.png`,
+        durationMs,
+        width: safeWidth,
+        height: safeHeight,
+        suggestedTrackKind: "video",
+        accentHex: "#8a63c6",
+        previewDataUrl: trimmed,
+      });
+    }
+    return asset;
+  }
 
   if (params.studio.addImageFromDataUrl) {
     await params.studio.addImageFromDataUrl(name, trimmed);
@@ -1444,7 +1478,7 @@ export function App({
     };
   }, []);
 
-  // Surface full error messages to the readable top-right toast stack
+  // Surface full error messages to the readable bottom-center toast stack
   useEffect(() => {
     if (studio.lastError && studio.lastError !== lastSurfacedErrorRef.current) {
       lastSurfacedErrorRef.current = studio.lastError;
@@ -1560,6 +1594,7 @@ export function App({
         width: effectiveWidth,
         height: effectiveHeight,
         sequenceNumber: nextSeq,
+        destination: "photo",
         studio,
       })
         .then((asset) => {
@@ -1580,15 +1615,63 @@ export function App({
           });
           recoveryStoreActions.pushToast({
             severity: "success",
-            title: "3D 合成フレームを取り込みました",
-            message: `「${asset.name}」(${asset.width}×${asset.height}) を Photo レイヤーおよび合成プレビューへ追加しました。`,
+            title: "Photo へレイヤー追加しました",
+            message: `「${asset.name}」(${asset.width}×${asset.height}) を Photo レイヤーへ追加しました。`,
           });
         })
         .catch((err) => {
           recoveryStoreActions.pushToast({
             severity: "error",
-            title: "3D 合成フレーム取り込み失敗",
+            title: "Photo への追加に失敗しました",
             message: err instanceof Error ? err.message : "フレームの取り込みに失敗しました",
+            autoDismissMs: null,
+          });
+        });
+    },
+    [buildHistorySnapshot, effectiveHeight, effectiveWidth, historyStore, studio],
+  );
+
+  const handleSend3DCompositeToTimeline = useCallback(
+    (dataUrl: string) => {
+      const nextSeq = captured3DSeqRef.current + 1;
+      captured3DSeqRef.current = nextSeq;
+      const durationMs = Math.max(1000, getScene3DState().timelineDurationMs || 5000);
+      void materializeCaptured3DCompositeFrame({
+        dataUrl,
+        width: effectiveWidth,
+        height: effectiveHeight,
+        sequenceNumber: nextSeq,
+        destination: "timeline",
+        durationMs,
+        studio,
+      })
+        .then((asset) => {
+          if (!asset) {
+            recoveryStoreActions.pushToast({
+              severity: "warning",
+              title: "3D カット取得エラー",
+              message: "有効な画像フレームを取得できませんでした。",
+            });
+            return;
+          }
+          setCaptured3DFrames((prev) => [asset, ...prev].slice(0, 8));
+          historyStore.pushEntry({
+            label: `3D カットをタイムライン / 素材へ追加 (${asset.name})`,
+            workspace: "scene3d",
+            summary: `${asset.width}×${asset.height} · ${(durationMs / 1000).toFixed(1)}s クリップ追加`,
+            snapshot: buildHistorySnapshot({ studioMode: "scene3d" }),
+          });
+          recoveryStoreActions.pushToast({
+            severity: "success",
+            title: "タイムライン / 素材へ追加しました",
+            message: `「${asset.name}」(${asset.width}×${asset.height}) を素材一覧と動画タイムラインへ追加しました。`,
+          });
+        })
+        .catch((err) => {
+          recoveryStoreActions.pushToast({
+            severity: "error",
+            title: "タイムラインへの追加に失敗しました",
+            message: err instanceof Error ? err.message : "タイムラインへの追加に失敗しました",
             autoDismissMs: null,
           });
         });
@@ -1813,6 +1896,7 @@ export function App({
             <Scene3DStudioPanel
               backgroundImageUrl={scene3dBackgroundUrl}
               onCaptureCompositeFrame={handleCapture3DCompositeFrame}
+              onSendToTimeline={handleSend3DCompositeToTimeline}
               className="min-h-0 flex-1 rounded-none border-0"
             />
             {captured3DFrames.length > 0 && (
@@ -1831,8 +1915,11 @@ export function App({
                       {captured3DFrames[0].name}
                     </div>
                     <div className="text-[10px] tabular-nums text-[var(--text-secondary)]">
-                      {captured3DFrames[0].width}×{captured3DFrames[0].height} PNG · Photo
-                      レイヤー追加済み（保持 {captured3DFrames.length} 件）
+                      {captured3DFrames[0].width}×{captured3DFrames[0].height} PNG ·{" "}
+                      {captured3DFrames[0].destination === "timeline"
+                        ? "タイムライン / 素材追加済み"
+                        : "Photo レイヤー追加済み"}
+                      （保持 {captured3DFrames.length} 件）
                     </div>
                   </div>
                 </div>
@@ -1845,6 +1932,15 @@ export function App({
                   >
                     <ImageIcon className="h-3 w-3" />
                     <span>Photo で編集</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="scene3d-open-captured-in-timeline"
+                    onClick={() => handleSelectStudioMode("timeline")}
+                    className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[#6e5628] bg-[#362c19] px-2 text-[10px] font-medium text-[#f2c96c] hover:bg-[#473a22]"
+                  >
+                    <Film className="h-3 w-3" />
+                    <span>Timeline で編集</span>
                   </button>
                   <a
                     data-testid="scene3d-download-captured-png"

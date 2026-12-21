@@ -153,12 +153,13 @@ export function StudioOverlays({ studio }: StudioOverlaysProps) {
         </section>
       )}
 
-      {/* 2. Top-Right Error / Warning / Success Toast Notification Stack */}
+      {/* 2. Bottom-Center Error / Warning / Success Toast Notification Stack (avoids top toolbar & right inspector tabs) */}
       {recovery.toasts.length > 0 && (
         <div
           data-testid="studio-toast-stack"
+          data-toast-position="bottom-center"
           aria-live="polite"
-          className="pointer-events-none fixed right-3 top-[48px] z-50 flex w-[min(390px,calc(100vw-24px))] flex-col gap-2"
+          className="pointer-events-none fixed bottom-[30px] left-1/2 z-50 flex max-h-[38vh] w-[min(420px,calc(100vw-24px))] -translate-x-1/2 flex-col-reverse gap-2 overflow-y-auto"
         >
           {recovery.toasts.map((toast) => (
             <div
