@@ -65,6 +65,7 @@ import {
   type RulerGuideAxis,
   resolveEffectiveLayerTransform,
   resolveEffectiveProject,
+  resolveProjectCropStraighten,
   resolveProjectHslMixer,
   resolveProjectLevels,
   type SpotHealingPatchRecord,
@@ -540,6 +541,10 @@ export function PhotoViewport({
     () => resolveProjectHslMixer(proState, projectId),
     [proState, projectId],
   );
+  const activeCropStraighten = useMemo(
+    () => resolveProjectCropStraighten(proState, projectId),
+    [proState, projectId],
+  );
 
   const applyViewportZoom = useCallback(
     (nextZoom: number, nextPan?: Point2D) => {
@@ -911,6 +916,7 @@ export function PhotoViewport({
       levels: activeLevels,
       hslMixer: activeHslMixer,
       layerStyles: proState.layerStyles,
+      cropStraighten: activeCropStraighten,
       activeLayerId: studio.selectedLayerId,
       strokes: proState.strokes,
       activeStroke,
@@ -937,6 +943,7 @@ export function PhotoViewport({
         levels: null,
         hslMixer: null,
         layerStyles: null,
+        cropStraighten: null,
         strokes: [],
         healingPatches: [],
         cloneStrokes: [],
@@ -956,6 +963,7 @@ export function PhotoViewport({
     activeLevels,
     activeHslMixer,
     proState.layerStyles,
+    activeCropStraighten,
     studio.selectedLayerId,
     proState.strokes,
     activeStroke,
@@ -2638,14 +2646,14 @@ export function PhotoViewport({
               />
               <canvas
                 ref={canvasRef}
-                className="relative z-10 block h-full w-full"
+                className="relative z-10 block h-full w-full object-contain"
                 aria-label="Photo プレビューキャンバス"
               />
             </>
           ) : (
             <canvas
               ref={canvasRef}
-              className="block h-full w-full"
+              className="block h-full w-full object-contain"
               aria-label="Photo プレビューキャンバス"
             />
           )}

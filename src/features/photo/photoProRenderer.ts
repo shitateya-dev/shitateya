@@ -20,6 +20,12 @@ import {
 } from "../inspector/PhotoLevelsHslPanel";
 import { buildCompositeToneCurveLuts, type ToneCurveState } from "../inspector/toneCurveMath";
 import {
+  applyCropStraightenToRgbaBuffer,
+  type CropStraightenConfig,
+  type CropStraightenRgbaResult,
+  hasActiveCropStraighten,
+} from "./cropStraightenEngine";
+import {
   applyLayerStylesToRgbaBuffer,
   hasActiveLayerStyles,
   type LayerStyleConfig,
@@ -28,6 +34,7 @@ import {
   type CloneStampStrokeRecord,
   getPhotoProState,
   type RetouchPoint,
+  resolveProjectCropStraighten,
   resolveProjectLutGrading,
   resolveProjectSmartFilters,
   type SpotHealingPatchRecord,
@@ -59,6 +66,7 @@ export interface PhotoProRenderOptions {
   lutGrading?: LutGradingState | null;
   customLuts?: readonly ParsedLut[];
   layerStyles?: Readonly<Record<string, LayerStyleConfig>> | null;
+  cropStraighten?: CropStraightenConfig | null;
   activeLayerId?: string | null;
   strokes: readonly BrushStrokeRecord[];
   activeStroke?: BrushStrokeRecord | null;
@@ -981,6 +989,77 @@ export function applyLayerStylesToImageData(
   return computeHistogramFromRgba(imageData.data, imageData.width, imageData.height);
 }
 
+export interface CropStraightenRenderOutput {
+  width: number;
+  height: number;
+  data: Uint8ClampedArray;
+  histogram: HistogramBuckets;
+  applied: boolean;
+}
+
+export function applyCropStraightenToImageData(
+  imageData: PixelBufferLike,
+  config?: CropStraightenConfig | null,
+): CropStraightenRenderOutput {
+  if (config && hasActiveCropStraighten(config)) {
+    const cropped = applyCropStraightenToRgbaBuffer(
+      imageData.data,
+      imageData.width,
+      imageData.height,
+      config,
+    );
+    return {
+      width: cropped.width,
+      height: cropped.height,
+      data: cropped.data,
+      histogram: computeHistogramFromRgba(cropped.data, cropped.width, cropped.height),
+      applied: true,
+    };
+  }
+  return {
+    width: imageData.width,
+    height: imageData.height,
+    data: imageData.data,
+    histogram: computeHistogramFromRgba(imageData.data, imageData.width, imageData.height),
+    applied: false,
+  };
+}
+
+function commitCroppedRgbaToCanvas(
+  canvas: HTMLCanvasElement,
+  ctx: CanvasRenderingContext2D,
+  originalImageData: ImageData,
+  cropped: CropStraightenRgbaResult,
+): void {
+  if (cropped.width === originalImageData.width && cropped.height === originalImageData.height) {
+    originalImageData.data.set(cropped.data);
+    ctx.putImageData(originalImageData, 0, 0);
+    return;
+  }
+  if (canvas.width !== cropped.width) {
+    canvas.width = cropped.width;
+  }
+  if (canvas.height !== cropped.height) {
+    canvas.height = cropped.height;
+  }
+  let nextImageData: ImageData;
+  if (typeof ctx.createImageData === "function") {
+    nextImageData = ctx.createImageData(cropped.width, cropped.height);
+    nextImageData.data.set(cropped.data);
+  } else if (typeof ImageData === "function") {
+    const copy = new Uint8ClampedArray(cropped.data.length);
+    copy.set(cropped.data);
+    nextImageData = new ImageData(copy, cropped.width, cropped.height);
+  } else {
+    nextImageData = {
+      width: cropped.width,
+      height: cropped.height,
+      data: cropped.data,
+    } as unknown as ImageData;
+  }
+  ctx.putImageData(nextImageData, 0, 0);
+}
+
 function createOffscreenStyleCanvas(
   width: number,
   height: number,
@@ -1075,6 +1154,15 @@ export function renderPhotoProToCanvas(
       : null;
   const effectiveLayerStyles: Readonly<Record<string, LayerStyleConfig>> =
     options.layerStyles !== undefined ? (options.layerStyles ?? {}) : proState.layerStyles;
+  const effectiveCropStraighten: CropStraightenConfig | null =
+    options.cropStraighten !== undefined
+      ? options.cropStraighten
+      : resolveProjectCropStraighten(proState, project.id);
+  const hasCropStraighten = Boolean(
+    !options.bypassAdjustment &&
+      effectiveCropStraighten &&
+      hasActiveCropStraighten(effectiveCropStraighten),
+  );
 
   const hasLocalBrowserImage = project.layers.some((layer) =>
     Boolean(layer.sourcePath && loadedImages.has(layer.sourcePath)),
@@ -1141,6 +1229,16 @@ export function renderPhotoProToCanvas(
         }
         if (hasSmartFilters && effectiveSmartFilters) {
           hist = applySmartFiltersToImageData(imageData, effectiveSmartFilters);
+        }
+        if (hasCropStraighten && effectiveCropStraighten) {
+          const cropped = applyCropStraightenToRgbaBuffer(
+            imageData.data,
+            imageData.width,
+            imageData.height,
+            effectiveCropStraighten,
+          );
+          commitCroppedRgbaToCanvas(canvas, ctx, imageData, cropped);
+          return computeHistogramFromRgba(cropped.data, cropped.width, cropped.height);
         }
         ctx.putImageData(imageData, 0, 0);
         return hist;
@@ -1242,6 +1340,16 @@ export function renderPhotoProToCanvas(
   }
   if (!options.bypassAdjustment && hasSmartFilters && effectiveSmartFilters) {
     finalHist = applySmartFiltersToImageData(imageData, effectiveSmartFilters);
+  }
+  if (hasCropStraighten && effectiveCropStraighten) {
+    const cropped = applyCropStraightenToRgbaBuffer(
+      imageData.data,
+      imageData.width,
+      imageData.height,
+      effectiveCropStraighten,
+    );
+    commitCroppedRgbaToCanvas(canvas, ctx, imageData, cropped);
+    return computeHistogramFromRgba(cropped.data, cropped.width, cropped.height);
   }
 
   ctx.putImageData(imageData, 0, 0);
