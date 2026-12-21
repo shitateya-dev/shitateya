@@ -68,6 +68,11 @@ pub struct AudioClipPlan {
     pub fade_in_ms: u32,
     #[serde(default)]
     pub fade_out_ms: u32,
+    /// True for embedded audio automatically extracted from a clip placed on a
+    /// video track, where the container may legitimately contain video only
+    /// (e.g. silent screen recordings) without an audio stream.
+    #[serde(default)]
+    pub optional_audio_stream: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -501,6 +506,7 @@ pub(crate) fn collect_audio_tracks(
                     clip_gain_db,
                     fade_in_ms: clip.fade_in_ms,
                     fade_out_ms: clip.fade_out_ms,
+                    optional_audio_stream: false,
                 }
             })
             .collect();
@@ -540,6 +546,65 @@ pub(crate) fn collect_audio_tracks(
             clips,
             ducking_windows,
         });
+    }
+
+    // Embedded audio from video clips placed on video tracks (treated as dialogue /
+    // production sound: included in FullMix & VoiceOnly, excluded in MusicOnly).
+    // Clips with an explicit AudioSplitEdit are handled below so they are never doubled.
+    if mix_preset != AudioMixPreset::MusicOnly {
+        let any_solo = sequence
+            .tracks
+            .iter()
+            .any(|t| (t.kind.is_audio() || t.kind == TrackKind::Video) && t.solo);
+        for track in &sequence.tracks {
+            if track.kind != TrackKind::Video
+                || track.muted
+                || !track.visible
+                || (any_solo && !track.solo)
+            {
+                continue;
+            }
+            let track_effective_db = track.effective_gain_db();
+            let mut clips: Vec<AudioClipPlan> = track
+                .clips
+                .iter()
+                .filter(|clip| {
+                    !clip.muted
+                        && !is_still_image_path(&clip.source_path)
+                        && sequence.audio_split_edit_for_clip(&clip.id).is_none()
+                })
+                .map(|clip| {
+                    let clip_gain_db = clip.effective_audio_gain_db();
+                    AudioClipPlan {
+                        clip_id: clip.id.clone(),
+                        source_path: clip.source_path.clone(),
+                        start_ms: clip.start_ms,
+                        duration_ms: clip.duration_ms,
+                        source_in_ms: clip.source_in_ms,
+                        speed: clip.effective_speed(),
+                        speed_ramp: sequence.speed_ramp_for_clip(&clip.id).cloned(),
+                        effective_base_db: track_effective_db + clip_gain_db,
+                        clip_gain_db,
+                        fade_in_ms: clip.fade_in_ms,
+                        fade_out_ms: clip.fade_out_ms,
+                        optional_audio_stream: true,
+                    }
+                })
+                .collect();
+            if clips.is_empty() {
+                continue;
+            }
+            clips.sort_by_key(|clip| clip.start_ms);
+            plans.push(AudioTrackPlan {
+                track_id: track.id.clone(),
+                kind: track.kind,
+                volume_db: track.volume_db,
+                gain_db: track.gain_db,
+                pan: track.pan,
+                clips,
+                ducking_windows: Vec::new(),
+            });
+        }
     }
 
     // J-cut / L-cut / detached audio split edits linked to video clips
@@ -590,6 +655,7 @@ pub(crate) fn collect_audio_tracks(
                 } else {
                     clip.fade_out_ms
                 },
+                optional_audio_stream: false,
             });
         }
         if !split_clips.is_empty() {

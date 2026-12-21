@@ -25,6 +25,7 @@ struct ClipDecodeCacheKey {
     duration_ms: u32,
     speed_bits: u64,
     ramp_segments: Vec<(u32, u32, u64)>,
+    optional_audio_stream: bool,
 }
 
 impl ClipDecodeCacheKey {
@@ -56,6 +57,7 @@ impl ClipDecodeCacheKey {
             duration_ms: clip.duration_ms,
             speed_bits: clip.speed.to_bits(),
             ramp_segments,
+            optional_audio_stream: clip.optional_audio_stream,
         })
     }
 }
@@ -121,6 +123,33 @@ pub struct FfmpegAudioClipDecoder {
 impl FfmpegAudioClipDecoder {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Renders the full timeline mix for video export (`strict = true`), returning
+    /// `Ok(None)` when every planned clip was an audio-less video container with no
+    /// decoded audio frames so export skips muxing an empty audio track.
+    pub fn render_export_mix(
+        &self,
+        plan: &AudioMixPlan,
+    ) -> Result<Option<RenderedAudioChunk>, TimelineError> {
+        let total_frames = plan.total_frames() as usize;
+        let mut decoded_clips: HashMap<String, Arc<DecodedClipAudio>> = HashMap::new();
+        for clip in plan.clips_overlapping_window(0, total_frames) {
+            if decoded_clips.contains_key(&clip.clip_id) {
+                continue;
+            }
+            let audio = self.decode_clip_pcm(clip, true)?;
+            decoded_clips.insert(clip.clip_id.clone(), audio);
+        }
+        if !decoded_clips.values().any(|audio| audio.frames() > 0) {
+            return Ok(None);
+        }
+        Ok(Some(mix_audio_window(
+            plan,
+            &decoded_clips,
+            0,
+            total_frames,
+        )))
     }
 
     /// Renders a full or windowed `AudioMixPlan` using this decoder.
@@ -202,6 +231,11 @@ impl FfmpegAudioClipDecoder {
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            if clip.optional_audio_stream
+                && is_valid_media_without_audio_stream(&clip.source_path, &stderr)
+            {
+                return Ok(DecodedClipAudio::empty());
+            }
             return Err(TimelineError::Export(format!(
                 "音声読み込みの ffmpeg が失敗しました（{}）: {}",
                 output.status,
@@ -223,6 +257,39 @@ impl FfmpegAudioClipDecoder {
 
         Ok(DecodedClipAudio::from_interleaved(samples))
     }
+}
+
+/// Returns `true` when `source_path` is a valid media container (e.g. a silent
+/// screen recording or generated video clip) that legitimately contains no audio
+/// stream, while still returning `false` for corrupted/unreadable files.
+fn is_valid_media_without_audio_stream(source_path: &str, ffmpeg_stderr: &str) -> bool {
+    if let Ok(ffprobe) = resolve_media_binary(MediaBinary::Ffprobe) {
+        if let Ok(output) = Command::new(&ffprobe.path)
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_type",
+                "-of",
+                "csv=p=0",
+                source_path,
+            ])
+            .output()
+        {
+            if !output.status.success() {
+                return false;
+            }
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let streams: Vec<&str> = stdout
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect();
+            return !streams.is_empty() && !streams.contains(&"audio");
+        }
+    }
+    ffmpeg_stderr.contains("matches no streams")
+        || ffmpeg_stderr.contains("does not contain any stream")
 }
 
 impl AudioClipDecoderPort for FfmpegAudioClipDecoder {

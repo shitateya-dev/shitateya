@@ -648,7 +648,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "set_audio_mix_preset",
-            "Switch active timeline audio mix preset (full_mix, music_only, voice_only) non-destructively",
+            "Switch active timeline audio mix preset non-destructively: full_mix (all audio tracks + embedded video audio), music_only (BGM tracks only; excludes embedded video audio), voice_only (voice/ambient tracks + embedded video audio)",
             json!({
                 "type": "object",
                 "required": ["project_path", "preset"],
