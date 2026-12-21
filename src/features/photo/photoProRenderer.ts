@@ -17,13 +17,24 @@ import {
   type LevelsState,
 } from "../inspector/PhotoLevelsHslPanel";
 import { buildCompositeToneCurveLuts, type ToneCurveState } from "../inspector/toneCurveMath";
-import type { CloneStampStrokeRecord, RetouchPoint, SpotHealingPatchRecord } from "./photoProStore";
+import {
+  type CloneStampStrokeRecord,
+  getPhotoProState,
+  type RetouchPoint,
+  resolveProjectSmartFilters,
+  type SpotHealingPatchRecord,
+} from "./photoProStore";
 import {
   type BrushStrokeRecord,
   hexToRgba,
   isPointInSelection,
   type SelectionRegion,
 } from "./selectionGeometry";
+import {
+  applySmartFilterStack,
+  hasActiveSmartFilters,
+  type SmartFilterStack,
+} from "./smartFilterMath";
 
 export interface PixelBufferLike {
   width: number;
@@ -36,6 +47,7 @@ export interface PhotoProRenderOptions {
   toneCurve: ToneCurveState;
   levels?: LevelsState | null;
   hslMixer?: HslMixerState | null;
+  smartFilters?: SmartFilterStack | null;
   strokes: readonly BrushStrokeRecord[];
   activeStroke?: BrushStrokeRecord | null;
   healingPatches?: readonly SpotHealingPatchRecord[];
@@ -863,6 +875,71 @@ export function applyToneCurveToImageData(
   };
 }
 
+function computeHistogramFromRgba(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+): HistogramBuckets {
+  const pixelCount = Math.max(1, width * height);
+  const rHist = new Uint32Array(256);
+  const gHist = new Uint32Array(256);
+  const bHist = new Uint32Array(256);
+  const lumaHist = new Uint32Array(256);
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+
+  for (let i = 0; i < data.length; i += 4) {
+    const cr = data[i];
+    const cg = data[i + 1];
+    const cb = data[i + 2];
+    const cl = Math.max(0, Math.min(255, Math.round(0.2126 * cr + 0.7152 * cg + 0.0722 * cb)));
+    rHist[cr] += 1;
+    gHist[cg] += 1;
+    bHist[cb] += 1;
+    lumaHist[cl] += 1;
+    sumR += cr;
+    sumG += cg;
+    sumB += cb;
+  }
+
+  let maxCount = 1;
+  for (let i = 4; i < 252; i += 1) {
+    maxCount = Math.max(maxCount, rHist[i], gHist[i], bHist[i], lumaHist[i]);
+  }
+
+  return {
+    r: rHist,
+    g: gHist,
+    b: bHist,
+    luma: lumaHist,
+    maxCount,
+    shadowClipped: lumaHist[0] + lumaHist[1] > pixelCount * 0.015,
+    highlightClipped: lumaHist[254] + lumaHist[255] > pixelCount * 0.015,
+    meanRgb: [
+      Math.round(sumR / pixelCount),
+      Math.round(sumG / pixelCount),
+      Math.round(sumB / pixelCount),
+    ],
+  };
+}
+
+export function applySmartFiltersToImageData(
+  imageData: PixelBufferLike,
+  stack?: SmartFilterStack | null,
+): HistogramBuckets {
+  if (stack && hasActiveSmartFilters(stack)) {
+    const filtered = applySmartFilterStack(
+      imageData.data,
+      imageData.width,
+      imageData.height,
+      stack,
+    );
+    imageData.data.set(filtered);
+  }
+  return computeHistogramFromRgba(imageData.data, imageData.width, imageData.height);
+}
+
 export function renderPhotoProToCanvas(
   canvas: HTMLCanvasElement,
   project: ProjectSnapshotDto_Serialize,
@@ -893,6 +970,13 @@ export function renderPhotoProToCanvas(
   const hasLevelsOrHsl =
     Boolean(options.levels && !isLevelsStateNeutral(options.levels)) ||
     Boolean(options.hslMixer && !isHslMixerNeutral(options.hslMixer));
+  const effectiveSmartFilters: SmartFilterStack | null =
+    options.smartFilters !== undefined
+      ? options.smartFilters
+      : resolveProjectSmartFilters(getPhotoProState(), project.id);
+  const hasSmartFilters = Boolean(
+    effectiveSmartFilters && hasActiveSmartFilters(effectiveSmartFilters),
+  );
 
   const hasLocalBrowserImage = project.layers.some((layer) =>
     Boolean(layer.sourcePath && loadedImages.has(layer.sourcePath)),
@@ -945,6 +1029,9 @@ export function renderPhotoProToCanvas(
         let hist = applyToneCurveToImageData(imageData, options.toneCurve);
         if (hasLevelsOrHsl) {
           hist = applyLevelsAndHslToImageData(imageData, options.levels, options.hslMixer);
+        }
+        if (hasSmartFilters && effectiveSmartFilters) {
+          hist = applySmartFiltersToImageData(imageData, effectiveSmartFilters);
         }
         ctx.putImageData(imageData, 0, 0);
         return hist;
@@ -999,6 +1086,9 @@ export function renderPhotoProToCanvas(
     : applyToneCurveToImageData(imageData, options.toneCurve);
   if (!options.bypassAdjustment && hasLevelsOrHsl) {
     finalHist = applyLevelsAndHslToImageData(imageData, options.levels, options.hslMixer);
+  }
+  if (!options.bypassAdjustment && hasSmartFilters && effectiveSmartFilters) {
+    finalHist = applySmartFiltersToImageData(imageData, effectiveSmartFilters);
   }
 
   ctx.putImageData(imageData, 0, 0);

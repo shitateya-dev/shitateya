@@ -8,7 +8,13 @@ import type {
   LayerTransformDto,
   SetColorWheelsInput,
 } from "../../generated/bindings";
-import { resolveEffectiveProject, usePhotoProState } from "../photo/photoProStore";
+import {
+  photoProActions,
+  resolveEffectiveProject,
+  resolveProjectSmartFilters,
+  usePhotoProState,
+} from "../photo/photoProStore";
+import { hasActiveSmartFilters, type SmartFilterStack } from "../photo/smartFilterMath";
 import type { ScopeColorGradeParams } from "../scopes/scopeMath";
 import { type VideoScopeMode, VideoScopesPanel } from "../scopes/VideoScopesPanel";
 import {
@@ -33,6 +39,7 @@ import {
   type LevelsState,
   PhotoLevelsHslPanel,
 } from "./PhotoLevelsHslPanel";
+import { SmartFiltersPanel } from "./SmartFiltersPanel";
 import { ToneCurveEditor } from "./ToneCurveEditor";
 
 export function buildPhotoScopeColorGrade(
@@ -60,6 +67,8 @@ export function isPhotoScopeGradeModified(grade: ScopeColorGradeParams): boolean
 export type PhotoInspectorSectionId =
   "grade" | "transform" | "curve" | "wheels" | "levelsHsl" | "scopes" | "crop";
 
+export type PhotoInspectorExtendedSectionId = PhotoInspectorSectionId | "filters";
+
 export interface PhotoInspectorProps {
   studio: StudioStateController;
   onPresetApplied?: (presetId: ColorGradePresetId, adjustment: ColorAdjustmentDto) => void;
@@ -69,22 +78,26 @@ export interface PhotoInspectorProps {
   onSyncColorWheels?: (input: SetColorWheelsInput) => void | Promise<void>;
   levels?: LevelsState;
   hsl?: HslMixerState;
-  initialOpenSection?: PhotoInspectorSectionId | "all";
+  smartFilters?: SmartFilterStack;
+  initialOpenSection?: PhotoInspectorExtendedSectionId | "all";
+  initialFiltersOpen?: boolean;
   initialLevelsHslOpen?: boolean;
   initialScopesOpen?: boolean;
   initialScopeMode?: VideoScopeMode;
   onLevelsChange?: (next: LevelsState) => void;
   onHslChange?: (next: HslMixerState) => void;
+  onSmartFiltersChange?: (next: SmartFilterStack) => void;
 }
 
 type CropFieldKey = "x" | "y" | "width" | "height";
 
 const INSPECTOR_SECTION_PILLS: ReadonlyArray<{
-  id: PhotoInspectorSectionId;
+  id: PhotoInspectorExtendedSectionId;
   shortLabel: string;
 }> = [
   { id: "grade", shortLabel: "基本色調" },
   { id: "transform", shortLabel: "変形/FX" },
+  { id: "filters", shortLabel: "フィルター" },
   { id: "curve", shortLabel: "カーブ" },
   { id: "wheels", shortLabel: "ホイール" },
   { id: "levelsHsl", shortLabel: "レベル/HSL" },
@@ -101,18 +114,24 @@ export function PhotoInspector({
   onSyncColorWheels,
   levels: controlledLevels,
   hsl: controlledHsl,
+  smartFilters: controlledSmartFilters,
   initialOpenSection = "grade",
+  initialFiltersOpen,
   initialLevelsHslOpen,
   initialScopesOpen,
   initialScopeMode = "quad",
   onLevelsChange,
   onHslChange,
+  onSmartFiltersChange,
 }: PhotoInspectorProps) {
   const proState = usePhotoProState();
   const isAllOpenInitial = initialOpenSection === "all";
   const [gradeOpen, setGradeOpen] = useState(isAllOpenInitial || initialOpenSection === "grade");
   const [transformOpen, setTransformOpen] = useState(
     isAllOpenInitial || initialOpenSection === "transform",
+  );
+  const [filtersOpen, setFiltersOpen] = useState(
+    initialFiltersOpen ?? (isAllOpenInitial || initialOpenSection === "filters"),
   );
   const [curveOpen, setCurveOpen] = useState(isAllOpenInitial || initialOpenSection === "curve");
   const [wheelsOpen, setWheelsOpen] = useState(isAllOpenInitial || initialOpenSection === "wheels");
@@ -124,6 +143,7 @@ export function PhotoInspector({
   );
   const [cropOpen, setCropOpen] = useState(isAllOpenInitial || initialOpenSection === "crop");
   // 明示的に initial*Open=false が指定されない限り非表示時は DOM 状態を保持し、タブ切替時のチャンネル・計器モード維持と既存互換を両立する
+  const [filtersMounted, setFiltersMounted] = useState(initialFiltersOpen !== false);
   const [levelsHslMounted, setLevelsHslMounted] = useState(initialLevelsHslOpen !== false);
   const [scopesMounted, setScopesMounted] = useState(initialScopesOpen !== false);
   const [editingCropField, setEditingCropField] = useState<CropFieldKey | null>(null);
@@ -131,9 +151,10 @@ export function PhotoInspector({
   const [levelsByProject, setLevelsByProject] = useState<Record<string, LevelsState>>({});
   const [hslByProject, setHslByProject] = useState<Record<string, HslMixerState>>({});
 
-  const openSectionStates: Record<PhotoInspectorSectionId, boolean> = {
+  const openSectionStates: Record<PhotoInspectorExtendedSectionId, boolean> = {
     grade: gradeOpen,
     transform: transformOpen,
+    filters: filtersOpen,
     curve: curveOpen,
     wheels: wheelsOpen,
     levelsHsl: levelsHslOpen,
@@ -142,16 +163,26 @@ export function PhotoInspector({
   };
 
   const allSectionsOpen =
-    gradeOpen && transformOpen && curveOpen && wheelsOpen && levelsHslOpen && scopesOpen;
+    gradeOpen &&
+    transformOpen &&
+    filtersOpen &&
+    curveOpen &&
+    wheelsOpen &&
+    levelsHslOpen &&
+    scopesOpen;
 
-  const focusSingleSection = (sectionId: PhotoInspectorSectionId) => {
+  const focusSingleSection = (sectionId: PhotoInspectorExtendedSectionId) => {
     setGradeOpen(sectionId === "grade");
     setTransformOpen(sectionId === "transform");
+    setFiltersOpen(sectionId === "filters");
     setCurveOpen(sectionId === "curve");
     setWheelsOpen(sectionId === "wheels");
     setLevelsHslOpen(sectionId === "levelsHsl");
     setScopesOpen(sectionId === "scopes");
     setCropOpen(sectionId === "crop");
+    if (sectionId === "filters") {
+      setFiltersMounted(true);
+    }
     if (sectionId === "levelsHsl") {
       setLevelsHslMounted(true);
     }
@@ -167,10 +198,12 @@ export function PhotoInspector({
     }
     setGradeOpen(true);
     setTransformOpen(true);
+    setFiltersOpen(true);
     setCurveOpen(true);
     setWheelsOpen(true);
     setLevelsHslOpen(true);
     setScopesOpen(true);
+    setFiltersMounted(true);
     setLevelsHslMounted(true);
     setScopesMounted(true);
   };
@@ -195,6 +228,27 @@ export function PhotoInspector({
     [controlledHsl, hslByProject, projectKey],
   );
   const levelsHslModified = !isLevelsStateNeutral(activeLevels) || !isHslMixerNeutral(activeHsl);
+  const activeSmartFilters = useMemo(
+    () => controlledSmartFilters ?? resolveProjectSmartFilters(proState, project?.id ?? null),
+    [controlledSmartFilters, proState, project?.id],
+  );
+  const activeSmartFilterCount = activeSmartFilters.filters.filter((entry) => entry.enabled).length;
+  const smartFiltersModified = hasActiveSmartFilters(activeSmartFilters);
+
+  const handleSmartFiltersChange = (next: SmartFilterStack) => {
+    if (!controlledSmartFilters) {
+      photoProActions.setSmartFilterStack(next, project?.id ?? null);
+    }
+    onSmartFiltersChange?.(next);
+  };
+
+  const handleClearSmartFilters = () => {
+    if (!project) return;
+    if (!controlledSmartFilters) {
+      photoProActions.clearSmartFilters(project.id);
+    }
+    onSmartFiltersChange?.({ bypass: false, filters: [] });
+  };
 
   const handleLevelsChange = (next: LevelsState) => {
     if (!controlledLevels) {
@@ -289,9 +343,10 @@ export function PhotoInspector({
     }
   };
 
-  const modifiedIndicators: Record<PhotoInspectorSectionId, boolean> = {
+  const modifiedIndicators: Record<PhotoInspectorExtendedSectionId, boolean> = {
     grade: scopeGradeModified,
     transform: Boolean(selectedLayer?.effects?.some((fx) => fx.enabled)),
+    filters: smartFiltersModified,
     curve: false,
     wheels: wheelsModified,
     levelsHsl: levelsHslModified,
@@ -531,6 +586,75 @@ export function PhotoInspector({
             onRemoveLayerEffect={onRemoveLayerEffect}
           />
         </div>
+      </div>
+
+      {/* Non-Destructive Smart Filter Stack Section */}
+      <div
+        data-testid="photo-inspector-filters-section"
+        className="border-b border-[var(--border-subtle)]"
+      >
+        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+          <button
+            type="button"
+            data-testid="photo-filters-toggle"
+            aria-expanded={filtersOpen}
+            onClick={() => {
+              setFiltersOpen((o) => {
+                const next = !o;
+                if (next) setFiltersMounted(true);
+                return next;
+              });
+            }}
+            className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            {filtersOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="truncate">スマートフィルター</span>
+            {activeSmartFilters.filters.length > 0 && (
+              <span
+                data-testid="photo-filters-badge"
+                className="rounded-[2px] bg-[var(--bg-panel)] px-1 text-[9px] font-mono text-[var(--text-muted)] tabular-nums"
+              >
+                {activeSmartFilters.bypass
+                  ? "バイパス"
+                  : `${activeSmartFilterCount}/${activeSmartFilters.filters.length}`}
+              </span>
+            )}
+            {smartFiltersModified && (
+              <span
+                aria-hidden="true"
+                data-testid="photo-filters-modified-dot"
+                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={!project || activeSmartFilters.filters.length === 0}
+            data-testid="photo-filters-clear-btn"
+            onClick={handleClearSmartFilters}
+            title="スマートフィルターをすべて削除"
+            aria-label="スマートフィルターを初期化"
+            className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+          >
+            <RotateCcw className="h-2.5 w-2.5" />
+            <span>初期化</span>
+          </button>
+        </div>
+        {(filtersMounted || filtersOpen) && (
+          <div hidden={!filtersOpen} className={filtersOpen ? undefined : "hidden"}>
+            <SmartFiltersPanel
+              stack={activeSmartFilters}
+              onChange={handleSmartFiltersChange}
+              layerName={selectedLayer?.name}
+              disabled={!project}
+            />
+          </div>
+        )}
       </div>
 
       {/* Tone Curve Section (Interactive SVG RGB / R / G / B) */}
