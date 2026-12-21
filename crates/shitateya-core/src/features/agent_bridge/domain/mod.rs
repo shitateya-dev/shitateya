@@ -753,7 +753,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "export_video",
-            "Export the project timeline to MP4 via FFmpeg with keyframes, effects, audio ducking, mix preset, and subtitles",
+            "Export the project timeline to MP4 via FFmpeg with keyframes, effects, audio ducking, mix preset, and subtitles. The output is H.264 recorded as BT.709 limited range; quality, encoder speed, bitrate cap, frame-rate handling and loudness normalization can be chosen per export without changing the project",
             json!({
                 "type": "object",
                 "required": ["project_path", "output_path"],
@@ -764,7 +764,15 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "height": { "type": "integer" },
                     "fps": { "type": "integer" },
                     "mix_preset": { "type": "string", "enum": ["full_mix", "music_only", "voice_only"] },
-                    "include_subtitles": { "type": "boolean", "default": true }
+                    "include_subtitles": { "type": "boolean", "default": true },
+                    "quality": { "type": "string", "enum": ["social_high", "balanced", "draft"], "default": "social_high", "description": "social_high = x264 slow CRF 17 (SNS upload), balanced = medium CRF 21, draft = veryfast CRF 26 (quick check)" },
+                    "crf": { "type": "integer", "minimum": 0, "maximum": 51, "description": "Overrides the CRF chosen by quality (lower = finer)" },
+                    "encoder_preset": { "type": "string", "enum": ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"], "description": "Overrides the x264 speed chosen by quality" },
+                    "video_bitrate_kbps": { "type": "integer", "minimum": 100, "maximum": 200000, "description": "Use a bitrate cap instead of CRF; the average video bitrate stays at or below this value" },
+                    "frame_rate_mode": { "type": "string", "enum": ["project", "match_source", "blend"], "default": "project", "description": "project = timeline fps (repeats frames for slower sources), match_source = output at the highest video source fps, blend = render at source fps and blend neighbouring frames up to the timeline fps" },
+                    "loudness": { "type": "string", "enum": ["off", "social"], "default": "off", "description": "social = two-pass loudness normalization to -14 LUFS integrated with -1 dBTP true peak" },
+                    "loudness_target_lufs": { "type": "number", "minimum": -70, "maximum": -5, "description": "Custom integrated loudness target; enables normalization even when loudness is off" },
+                    "true_peak_dbtp": { "type": "number", "minimum": -9, "maximum": 0, "description": "Custom true-peak ceiling; enables normalization even when loudness is off" }
                 }
             }),
         ),
