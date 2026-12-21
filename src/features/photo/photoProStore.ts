@@ -31,6 +31,22 @@ import {
   type LevelsState,
 } from "../inspector/PhotoLevelsHslPanel";
 import { createDefaultToneCurve, type ToneCurveState } from "../inspector/toneCurveMath";
+import {
+  applyLayerStylePreset,
+  cloneLayerStyleConfig,
+  countEnabledLayerStyles,
+  createDefaultLayerStyleConfig,
+  hasActiveLayerStyles,
+  type LayerBevelStyle,
+  type LayerStrokePosition,
+  type LayerStyleBlendMode,
+  type LayerStyleConfig,
+  type LayerStyleKey,
+  type LayerStylePresetId,
+  toggleLayerStyleEffect,
+  toggleLayerStyleMaster,
+  updateLayerStyleEffect,
+} from "./layerStylesEngine";
 import type { PhotoErrorDiagnostic } from "./photoErrorDiagnostics";
 import {
   type BrushStrokeRecord,
@@ -222,6 +238,8 @@ export interface PhotoProState {
   lutImportError: string | null;
   layerTransforms: Record<string, LayerTransformDto>;
   layerEffects: Record<string, LayerEffectEntryDto[]>;
+  layerStyles: Record<string, LayerStyleConfig>;
+  copiedLayerStyle: LayerStyleConfig | null;
   layerTextSpecs: Record<string, TextLayerSpecDto_Serialize>;
   layerShapeSpecs: Record<string, ShapeLayerSpecDto_Serialize>;
   removedLayerIds: Record<string, true>;
@@ -235,6 +253,182 @@ export interface PhotoProState {
 }
 
 const PHOTO_LUT_STORAGE_KEY = "shitateya.photo.lutGrading.v1";
+const PHOTO_LAYER_STYLES_STORAGE_KEY = "shitateya.photo.layerStyles.v1";
+
+const VALID_LAYER_STYLE_BLEND_MODES = new Set<LayerStyleBlendMode>([
+  "normal",
+  "multiply",
+  "screen",
+  "overlay",
+]);
+const VALID_LAYER_STROKE_POSITIONS = new Set<LayerStrokePosition>(["outside", "center", "inside"]);
+const VALID_LAYER_BEVEL_STYLES = new Set<LayerBevelStyle>(["inner", "outer", "emboss"]);
+
+interface PersistedPhotoLayerStylesPayload {
+  layerStyles?: Record<string, unknown>;
+  copiedLayerStyle?: unknown;
+}
+
+function asFiniteNumber(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function asNonEmptyString(value: unknown, fallback: string): string {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : fallback;
+}
+
+function asStyleBlendMode(value: unknown, fallback: LayerStyleBlendMode): LayerStyleBlendMode {
+  return typeof value === "string" &&
+    VALID_LAYER_STYLE_BLEND_MODES.has(value as LayerStyleBlendMode)
+    ? (value as LayerStyleBlendMode)
+    : fallback;
+}
+
+function asStrokePosition(value: unknown, fallback: LayerStrokePosition): LayerStrokePosition {
+  return typeof value === "string" && VALID_LAYER_STROKE_POSITIONS.has(value as LayerStrokePosition)
+    ? (value as LayerStrokePosition)
+    : fallback;
+}
+
+function asBevelStyle(value: unknown, fallback: LayerBevelStyle): LayerBevelStyle {
+  return typeof value === "string" && VALID_LAYER_BEVEL_STYLES.has(value as LayerBevelStyle)
+    ? (value as LayerBevelStyle)
+    : fallback;
+}
+
+export function normalizeLayerStyleConfig(raw: unknown): LayerStyleConfig {
+  const defaults = createDefaultLayerStyleConfig();
+  if (!raw || typeof raw !== "object") {
+    return defaults;
+  }
+  const obj = raw as Record<string, unknown>;
+  const ds = (obj.dropShadow && typeof obj.dropShadow === "object" ? obj.dropShadow : {}) as Record<
+    string,
+    unknown
+  >;
+  const st = (obj.stroke && typeof obj.stroke === "object" ? obj.stroke : {}) as Record<
+    string,
+    unknown
+  >;
+  const og = (obj.outerGlow && typeof obj.outerGlow === "object" ? obj.outerGlow : {}) as Record<
+    string,
+    unknown
+  >;
+  const co = (
+    obj.colorOverlay && typeof obj.colorOverlay === "object" ? obj.colorOverlay : {}
+  ) as Record<string, unknown>;
+  const go = (
+    obj.gradientOverlay && typeof obj.gradientOverlay === "object" ? obj.gradientOverlay : {}
+  ) as Record<string, unknown>;
+  const bv = (
+    obj.bevelEmboss && typeof obj.bevelEmboss === "object" ? obj.bevelEmboss : {}
+  ) as Record<string, unknown>;
+
+  return {
+    enabled: typeof obj.enabled === "boolean" ? obj.enabled : defaults.enabled,
+    dropShadow: {
+      enabled: typeof ds.enabled === "boolean" ? ds.enabled : defaults.dropShadow.enabled,
+      colorHex: asNonEmptyString(ds.colorHex, defaults.dropShadow.colorHex),
+      opacity: asFiniteNumber(ds.opacity, defaults.dropShadow.opacity),
+      angleDeg: asFiniteNumber(ds.angleDeg, defaults.dropShadow.angleDeg),
+      distancePx: asFiniteNumber(ds.distancePx, defaults.dropShadow.distancePx),
+      spreadPct: asFiniteNumber(ds.spreadPct, defaults.dropShadow.spreadPct),
+      blurPx: asFiniteNumber(ds.blurPx, defaults.dropShadow.blurPx),
+    },
+    stroke: {
+      enabled: typeof st.enabled === "boolean" ? st.enabled : defaults.stroke.enabled,
+      colorHex: asNonEmptyString(st.colorHex, defaults.stroke.colorHex),
+      opacity: asFiniteNumber(st.opacity, defaults.stroke.opacity),
+      sizePx: asFiniteNumber(st.sizePx, defaults.stroke.sizePx),
+      position: asStrokePosition(st.position, defaults.stroke.position),
+    },
+    outerGlow: {
+      enabled: typeof og.enabled === "boolean" ? og.enabled : defaults.outerGlow.enabled,
+      colorHex: asNonEmptyString(og.colorHex, defaults.outerGlow.colorHex),
+      opacity: asFiniteNumber(og.opacity, defaults.outerGlow.opacity),
+      spreadPct: asFiniteNumber(og.spreadPct, defaults.outerGlow.spreadPct),
+      blurPx: asFiniteNumber(og.blurPx, defaults.outerGlow.blurPx),
+    },
+    colorOverlay: {
+      enabled: typeof co.enabled === "boolean" ? co.enabled : defaults.colorOverlay.enabled,
+      colorHex: asNonEmptyString(co.colorHex, defaults.colorOverlay.colorHex),
+      opacity: asFiniteNumber(co.opacity, defaults.colorOverlay.opacity),
+      blendMode: asStyleBlendMode(co.blendMode, defaults.colorOverlay.blendMode),
+    },
+    gradientOverlay: {
+      enabled: typeof go.enabled === "boolean" ? go.enabled : defaults.gradientOverlay.enabled,
+      startHex: asNonEmptyString(go.startHex, defaults.gradientOverlay.startHex),
+      endHex: asNonEmptyString(go.endHex, defaults.gradientOverlay.endHex),
+      angleDeg: asFiniteNumber(go.angleDeg, defaults.gradientOverlay.angleDeg),
+      opacity: asFiniteNumber(go.opacity, defaults.gradientOverlay.opacity),
+      blendMode: asStyleBlendMode(go.blendMode, defaults.gradientOverlay.blendMode),
+    },
+    bevelEmboss: {
+      enabled: typeof bv.enabled === "boolean" ? bv.enabled : defaults.bevelEmboss.enabled,
+      depthPx: asFiniteNumber(bv.depthPx, defaults.bevelEmboss.depthPx),
+      angleDeg: asFiniteNumber(bv.angleDeg, defaults.bevelEmboss.angleDeg),
+      highlightOpacity: asFiniteNumber(bv.highlightOpacity, defaults.bevelEmboss.highlightOpacity),
+      shadowOpacity: asFiniteNumber(bv.shadowOpacity, defaults.bevelEmboss.shadowOpacity),
+      style: asBevelStyle(bv.style, defaults.bevelEmboss.style),
+    },
+  };
+}
+
+function readPersistedPhotoLayerStylesState(): {
+  layerStyles: Record<string, LayerStyleConfig>;
+  copiedLayerStyle: LayerStyleConfig | null;
+} {
+  const storage = resolveLutStorage();
+  if (!storage) {
+    return { layerStyles: {}, copiedLayerStyle: null };
+  }
+  try {
+    const raw = storage.getItem(PHOTO_LAYER_STYLES_STORAGE_KEY);
+    if (!raw) {
+      return { layerStyles: {}, copiedLayerStyle: null };
+    }
+    const parsed = JSON.parse(raw) as PersistedPhotoLayerStylesPayload;
+    const layerStyles: Record<string, LayerStyleConfig> = {};
+    if (parsed?.layerStyles && typeof parsed.layerStyles === "object") {
+      for (const [layerId, entry] of Object.entries(parsed.layerStyles)) {
+        if (layerId) {
+          layerStyles[layerId] = normalizeLayerStyleConfig(entry);
+        }
+      }
+    }
+    const copiedLayerStyle =
+      parsed?.copiedLayerStyle && typeof parsed.copiedLayerStyle === "object"
+        ? normalizeLayerStyleConfig(parsed.copiedLayerStyle)
+        : null;
+    return { layerStyles, copiedLayerStyle };
+  } catch {
+    return { layerStyles: {}, copiedLayerStyle: null };
+  }
+}
+
+function writePersistedPhotoLayerStylesState(current: PhotoProState): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    const payload = {
+      layerStyles: current.layerStyles,
+      copiedLayerStyle: current.copiedLayerStyle,
+    };
+    storage.setItem(PHOTO_LAYER_STYLES_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota / private mode failures
+  }
+}
+
+function clearPersistedPhotoLayerStylesState(): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(PHOTO_LAYER_STYLES_STORAGE_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
+}
 
 interface PersistedPhotoLutPayload {
   lutGrading?: unknown;
@@ -318,6 +512,12 @@ function createInitialState(hydrateStorage = true): PhotoProState {
         lutGradingByProject: {},
         customLuts: [],
       };
+  const persistedLayerStyles = hydrateStorage
+    ? readPersistedPhotoLayerStylesState()
+    : {
+        layerStyles: {},
+        copiedLayerStyle: null,
+      };
   return {
     extendedTool: null,
     marqueeShape: "rect",
@@ -357,6 +557,8 @@ function createInitialState(hydrateStorage = true): PhotoProState {
     lutImportError: null,
     layerTransforms: {},
     layerEffects: {},
+    layerStyles: persistedLayerStyles.layerStyles,
+    copiedLayerStyle: persistedLayerStyles.copiedLayerStyle,
     layerTextSpecs: {},
     layerShapeSpecs: {},
     removedLayerIds: {},
@@ -867,6 +1069,31 @@ export function resolveEffectiveLayerEffects(
   const override = proState.layerEffects[layer.id];
   if (override) return override;
   return layer.effects ?? [];
+}
+
+export function resolveLayerStyle(
+  proState: PhotoProState,
+  layerId?: string | null,
+): LayerStyleConfig {
+  if (layerId && proState.layerStyles[layerId]) {
+    return proState.layerStyles[layerId];
+  }
+  return createDefaultLayerStyleConfig();
+}
+
+export function hasActiveStyleForLayer(proState: PhotoProState, layerId?: string | null): boolean {
+  if (!layerId) return false;
+  const config = proState.layerStyles[layerId];
+  return Boolean(config && hasActiveLayerStyles(config));
+}
+
+export function countEnabledStylesForLayer(
+  proState: PhotoProState,
+  layerId?: string | null,
+): number {
+  if (!layerId) return 0;
+  const config = proState.layerStyles[layerId];
+  return config ? countEnabledLayerStyles(config) : 0;
 }
 
 export function resolveEffectiveProject(
@@ -1779,6 +2006,102 @@ export const photoProActions = {
       };
     });
   },
+  setLayerStyle(layerId: string, config: LayerStyleConfig): LayerStyleConfig {
+    const cloned = cloneLayerStyleConfig(config);
+    setState((prev) => ({
+      ...prev,
+      layerStyles: {
+        ...prev.layerStyles,
+        [layerId]: cloned,
+      },
+    }));
+    writePersistedPhotoLayerStylesState(state);
+    return cloned;
+  },
+  applyLayerStylePresetToLayer(layerId: string, presetId: LayerStylePresetId): LayerStyleConfig {
+    const next = applyLayerStylePreset(presetId);
+    return photoProActions.setLayerStyle(layerId, next);
+  },
+  toggleLayerStyleMasterForLayer(layerId: string, enabled?: boolean): LayerStyleConfig {
+    const current = resolveLayerStyle(state, layerId);
+    const next =
+      enabled === undefined
+        ? toggleLayerStyleMaster(current)
+        : { ...cloneLayerStyleConfig(current), enabled };
+    return photoProActions.setLayerStyle(layerId, next);
+  },
+  toggleLayerStyleEffectForLayer(
+    layerId: string,
+    key: LayerStyleKey,
+    enabled?: boolean,
+  ): LayerStyleConfig {
+    const current = resolveLayerStyle(state, layerId);
+    const next = toggleLayerStyleEffect(current, key, enabled);
+    return photoProActions.setLayerStyle(layerId, next);
+  },
+  updateLayerStyleEffectForLayer<K extends LayerStyleKey>(
+    layerId: string,
+    key: K,
+    patch: Partial<LayerStyleConfig[K]>,
+  ): LayerStyleConfig {
+    const current = resolveLayerStyle(state, layerId);
+    const next = updateLayerStyleEffect(current, key, patch);
+    return photoProActions.setLayerStyle(layerId, next);
+  },
+  copyLayerStyle(layerIdOrConfig: string | LayerStyleConfig): LayerStyleConfig {
+    const source =
+      typeof layerIdOrConfig === "string"
+        ? resolveLayerStyle(state, layerIdOrConfig)
+        : layerIdOrConfig;
+    const cloned = cloneLayerStyleConfig(source);
+    setState((prev) => ({
+      ...prev,
+      copiedLayerStyle: cloned,
+    }));
+    writePersistedPhotoLayerStylesState(state);
+    return cloned;
+  },
+  pasteLayerStyle(targetLayerId: string): LayerStyleConfig | null {
+    if (!state.copiedLayerStyle) return null;
+    const cloned = cloneLayerStyleConfig(state.copiedLayerStyle);
+    setState((prev) => ({
+      ...prev,
+      layerStyles: {
+        ...prev.layerStyles,
+        [targetLayerId]: cloned,
+      },
+    }));
+    writePersistedPhotoLayerStylesState(state);
+    return cloned;
+  },
+  resetLayerStyle(layerId: string): LayerStyleConfig {
+    setState((prev) => {
+      if (!(layerId in prev.layerStyles)) return prev;
+      const nextStyles = { ...prev.layerStyles };
+      delete nextStyles[layerId];
+      return {
+        ...prev,
+        layerStyles: nextStyles,
+      };
+    });
+    writePersistedPhotoLayerStylesState(state);
+    return createDefaultLayerStyleConfig();
+  },
+  clearCopiedLayerStyle(): void {
+    setState((prev) => ({
+      ...prev,
+      copiedLayerStyle: null,
+    }));
+    writePersistedPhotoLayerStylesState(state);
+  },
+  hydrateLayerStylesFromStorage(): void {
+    const persisted = readPersistedPhotoLayerStylesState();
+    setState((prev) => ({
+      ...prev,
+      layerStyles: persisted.layerStyles,
+      copiedLayerStyle: persisted.copiedLayerStyle,
+    }));
+  },
   attachLayerMeta(layerId: string, attachment: PendingLayerAttachment): void {
     setState((prev) => ({
       ...prev,
@@ -1862,6 +2185,7 @@ export const photoProActions = {
   resetPhotoProState(options?: { clearStorage?: boolean }): void {
     if (options?.clearStorage !== false) {
       clearPersistedPhotoLutState();
+      clearPersistedPhotoLayerStylesState();
     }
     retouchSyncContext = { ...DEFAULT_RETOUCH_SYNC_CONTEXT };
     retouchIpcBridge = null;

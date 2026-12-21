@@ -48,6 +48,8 @@ import {
   executeRenameLayer,
 } from "../photo/photoLayerCommands";
 import {
+  countEnabledStylesForLayer,
+  hasActiveStyleForLayer,
   resolveEffectiveLayerEffects,
   resolveEffectiveProject,
   usePhotoProState,
@@ -1102,6 +1104,17 @@ export function LayersPanel({
             const activeEffectCount = resolveEffectiveLayerEffects(layer, proState).filter(
               (fx) => fx.enabled,
             ).length;
+            const hasActiveLayerStyle = hasActiveStyleForLayer(proState, layer.id);
+            const activeLayerStyleCount = hasActiveLayerStyle
+              ? countEnabledStylesForLayer(proState, layer.id)
+              : 0;
+            const totalActiveFxCount = activeEffectCount + activeLayerStyleCount;
+            const fxBadgeTitle =
+              activeLayerStyleCount > 0 && activeEffectCount > 0
+                ? `レイヤースタイル ${activeLayerStyleCount} 件・エフェクト ${activeEffectCount} 件適用中`
+                : activeLayerStyleCount > 0
+                  ? `レイヤースタイル ${activeLayerStyleCount} 件適用中`
+                  : `エフェクト ${activeEffectCount} 件適用中`;
             const strokeCounts = countLayerBrushAndMaskStrokes(layer, proState.strokes, isSelected);
             const thumbnailUrl = resolveLayerThumbnailUrl(layer, studio);
             const effectiveBlendMode = resolveLayerEffectiveBlendMode(layer, blendModeOverrides);
@@ -1127,6 +1140,7 @@ export function LayersPanel({
                 data-layer-group-id={item.group ? item.group.id : undefined}
                 data-layer-indented={item.indented ? "true" : undefined}
                 data-layer-clipped={item.clippedToBelow ? "true" : undefined}
+                data-layer-has-styles={hasActiveLayerStyle ? "true" : undefined}
                 draggable={!isEditing && !layer.locked}
                 onDragStart={(e) => handleDragStart(e, layer)}
                 onDragOver={(e) => handleDragOverRow(e, layer.id)}
@@ -1238,10 +1252,16 @@ export function LayersPanel({
                         <span className="truncate font-medium text-[var(--text-primary)]">
                           {layer.name}
                         </span>
-                        {activeEffectCount > 0 && (
+                        {totalActiveFxCount > 0 && (
                           <span
-                            title={`エフェクト ${activeEffectCount} 件適用中`}
-                            className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] font-semibold italic text-[var(--accent-focus)]"
+                            data-layer-fx-badge={layer.id}
+                            data-layer-fx-count={String(totalActiveFxCount)}
+                            title={fxBadgeTitle}
+                            className={`shrink-0 rounded-[2px] border px-1 font-serif text-[9px] font-bold italic leading-[14px] ${
+                              hasActiveLayerStyle
+                                ? "border-[var(--accent-focus)]/55 bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--accent-focus)]"
+                            }`}
                           >
                             fx
                           </span>

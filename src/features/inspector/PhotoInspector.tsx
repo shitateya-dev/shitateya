@@ -15,9 +15,18 @@ import {
   type LutGradingState,
 } from "../color/LutBrowserPanel";
 import { type ParsedLut, resolveActiveLut } from "../color/lutCubeEngine";
+import { LayerStylesPanel } from "../photo/LayerStylesPanel";
+import {
+  countEnabledLayerStyles,
+  createDefaultLayerStyleConfig,
+  hasActiveLayerStyles,
+  LAYER_STYLE_CATALOG,
+  type LayerStyleConfig,
+} from "../photo/layerStylesEngine";
 import {
   photoProActions,
   resolveEffectiveProject,
+  resolveLayerStyle,
   resolveProjectLutGrading,
   resolveProjectSmartFilters,
   usePhotoProState,
@@ -75,7 +84,8 @@ export function isPhotoScopeGradeModified(grade: ScopeColorGradeParams): boolean
 export type PhotoInspectorSectionId =
   "grade" | "transform" | "curve" | "wheels" | "levelsHsl" | "scopes" | "crop";
 
-export type PhotoInspectorExtendedSectionId = PhotoInspectorSectionId | "filters" | "lut";
+export type PhotoInspectorExtendedSectionId =
+  PhotoInspectorSectionId | "filters" | "lut" | "layerStyles";
 
 export interface PhotoInspectorProps {
   studio: StudioStateController;
@@ -89,9 +99,12 @@ export interface PhotoInspectorProps {
   smartFilters?: SmartFilterStack;
   lutGrading?: LutGradingState;
   customLuts?: readonly ParsedLut[];
+  layerStyle?: LayerStyleConfig;
+  copiedLayerStyle?: LayerStyleConfig | null;
   initialOpenSection?: PhotoInspectorExtendedSectionId | "all";
   initialFiltersOpen?: boolean;
   initialLutOpen?: boolean;
+  initialLayerStylesOpen?: boolean;
   initialLevelsHslOpen?: boolean;
   initialScopesOpen?: boolean;
   initialScopeMode?: VideoScopeMode;
@@ -100,6 +113,7 @@ export interface PhotoInspectorProps {
   onSmartFiltersChange?: (next: SmartFilterStack) => void;
   onLutChange?: (next: LutGradingState) => void;
   onImportLut?: (lut: ParsedLut) => void;
+  onLayerStyleChange?: (layerId: string, next: LayerStyleConfig) => void;
 }
 
 type CropFieldKey = "x" | "y" | "width" | "height";
@@ -110,6 +124,7 @@ const INSPECTOR_SECTION_PILLS: ReadonlyArray<{
 }> = [
   { id: "grade", shortLabel: "基本色調" },
   { id: "lut", shortLabel: "LUT" },
+  { id: "layerStyles", shortLabel: "fx スタイル" },
   { id: "transform", shortLabel: "変形/FX" },
   { id: "filters", shortLabel: "フィルター" },
   { id: "curve", shortLabel: "カーブ" },
@@ -131,9 +146,12 @@ export function PhotoInspector({
   smartFilters: controlledSmartFilters,
   lutGrading: controlledLutGrading,
   customLuts: controlledCustomLuts,
+  layerStyle: controlledLayerStyle,
+  copiedLayerStyle: controlledCopiedLayerStyle,
   initialOpenSection = "grade",
   initialFiltersOpen,
   initialLutOpen,
+  initialLayerStylesOpen,
   initialLevelsHslOpen,
   initialScopesOpen,
   initialScopeMode = "quad",
@@ -142,12 +160,16 @@ export function PhotoInspector({
   onSmartFiltersChange,
   onLutChange,
   onImportLut,
+  onLayerStyleChange,
 }: PhotoInspectorProps) {
   const proState = usePhotoProState();
   const isAllOpenInitial = initialOpenSection === "all";
   const [gradeOpen, setGradeOpen] = useState(isAllOpenInitial || initialOpenSection === "grade");
   const [lutOpen, setLutOpen] = useState(
     initialLutOpen ?? (isAllOpenInitial || initialOpenSection === "lut"),
+  );
+  const [layerStylesOpen, setLayerStylesOpen] = useState(
+    initialLayerStylesOpen ?? (isAllOpenInitial || initialOpenSection === "layerStyles"),
   );
   const [transformOpen, setTransformOpen] = useState(
     isAllOpenInitial || initialOpenSection === "transform",
@@ -166,6 +188,7 @@ export function PhotoInspector({
   const [cropOpen, setCropOpen] = useState(isAllOpenInitial || initialOpenSection === "crop");
   // 明示的に initial*Open=false が指定されない限り非表示時は DOM 状態を保持し、タブ切替時のチャンネル・計器モード維持と既存互換を両立する
   const [lutMounted, setLutMounted] = useState(initialLutOpen !== false);
+  const [layerStylesMounted, setLayerStylesMounted] = useState(initialLayerStylesOpen !== false);
   const [filtersMounted, setFiltersMounted] = useState(initialFiltersOpen !== false);
   const [levelsHslMounted, setLevelsHslMounted] = useState(initialLevelsHslOpen !== false);
   const [scopesMounted, setScopesMounted] = useState(initialScopesOpen !== false);
@@ -177,6 +200,7 @@ export function PhotoInspector({
   const openSectionStates: Record<PhotoInspectorExtendedSectionId, boolean> = {
     grade: gradeOpen,
     lut: lutOpen,
+    layerStyles: layerStylesOpen,
     transform: transformOpen,
     filters: filtersOpen,
     curve: curveOpen,
@@ -189,6 +213,7 @@ export function PhotoInspector({
   const allSectionsOpen =
     gradeOpen &&
     lutOpen &&
+    layerStylesOpen &&
     transformOpen &&
     filtersOpen &&
     curveOpen &&
@@ -199,6 +224,7 @@ export function PhotoInspector({
   const focusSingleSection = (sectionId: PhotoInspectorExtendedSectionId) => {
     setGradeOpen(sectionId === "grade");
     setLutOpen(sectionId === "lut");
+    setLayerStylesOpen(sectionId === "layerStyles");
     setTransformOpen(sectionId === "transform");
     setFiltersOpen(sectionId === "filters");
     setCurveOpen(sectionId === "curve");
@@ -208,6 +234,9 @@ export function PhotoInspector({
     setCropOpen(sectionId === "crop");
     if (sectionId === "lut") {
       setLutMounted(true);
+    }
+    if (sectionId === "layerStyles") {
+      setLayerStylesMounted(true);
     }
     if (sectionId === "filters") {
       setFiltersMounted(true);
@@ -227,6 +256,7 @@ export function PhotoInspector({
     }
     setGradeOpen(true);
     setLutOpen(true);
+    setLayerStylesOpen(true);
     setTransformOpen(true);
     setFiltersOpen(true);
     setCurveOpen(true);
@@ -234,6 +264,7 @@ export function PhotoInspector({
     setLevelsHslOpen(true);
     setScopesOpen(true);
     setLutMounted(true);
+    setLayerStylesMounted(true);
     setFiltersMounted(true);
     setLevelsHslMounted(true);
     setScopesMounted(true);
@@ -345,6 +376,45 @@ export function PhotoInspector({
   const selectedLayer =
     layers.find((item) => item.id === studio.selectedLayerId) ?? layers[layers.length - 1] ?? null;
 
+  const activeLayerStyle = useMemo(
+    () => controlledLayerStyle ?? resolveLayerStyle(proState, selectedLayer?.id ?? null),
+    [controlledLayerStyle, proState, selectedLayer?.id],
+  );
+  const activeCopiedLayerStyle =
+    controlledCopiedLayerStyle !== undefined
+      ? controlledCopiedLayerStyle
+      : proState.copiedLayerStyle;
+  const enabledLayerStyleCount = countEnabledLayerStyles(activeLayerStyle);
+  const layerStylesModified = hasActiveLayerStyles(activeLayerStyle);
+
+  const handleLayerStyleChange = (next: LayerStyleConfig) => {
+    if (!selectedLayer) return;
+    if (!controlledLayerStyle) {
+      photoProActions.setLayerStyle(selectedLayer.id, next);
+    }
+    onLayerStyleChange?.(selectedLayer.id, next);
+  };
+
+  const handleCopyLayerStyle = (style: LayerStyleConfig) => {
+    photoProActions.copyLayerStyle(style);
+  };
+
+  const handlePasteLayerStyle = () => {
+    if (!selectedLayer) return;
+    const pasted = photoProActions.pasteLayerStyle(selectedLayer.id);
+    if (pasted) {
+      onLayerStyleChange?.(selectedLayer.id, pasted);
+    }
+  };
+
+  const handleResetLayerStyle = () => {
+    if (!selectedLayer) return;
+    const resetConfig = controlledLayerStyle
+      ? createDefaultLayerStyleConfig()
+      : photoProActions.resetLayerStyle(selectedLayer.id);
+    onLayerStyleChange?.(selectedLayer.id, resetConfig);
+  };
+
   const updateField = (key: keyof ColorAdjustmentDto, value: number) => {
     void studio.applyMasterAdjustment({
       ...adj,
@@ -411,6 +481,7 @@ export function PhotoInspector({
   const modifiedIndicators: Record<PhotoInspectorExtendedSectionId, boolean> = {
     grade: scopeGradeModified,
     lut: lutModified,
+    layerStyles: layerStylesModified,
     transform: Boolean(selectedLayer?.effects?.some((fx) => fx.enabled)),
     filters: smartFiltersModified,
     curve: false,
@@ -691,6 +762,79 @@ export function PhotoInspector({
               disabled={!project}
               onChange={handleLutChange}
               onImportLut={handleImportLut}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Per-Layer Non-Destructive Layer Styles (fx) Section */}
+      <div
+        data-testid="photo-inspector-layer-styles-section"
+        className="border-b border-[var(--border-subtle)]"
+      >
+        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+          <button
+            type="button"
+            data-testid="photo-layer-styles-toggle"
+            aria-expanded={layerStylesOpen}
+            onClick={() => {
+              setLayerStylesOpen((o) => {
+                const next = !o;
+                if (next) setLayerStylesMounted(true);
+                return next;
+              });
+            }}
+            className="flex min-w-0 items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            {layerStylesOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="truncate">レイヤースタイル (fx)</span>
+            {enabledLayerStyleCount > 0 && (
+              <span
+                data-testid="photo-layer-styles-badge"
+                className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+              >
+                {!activeLayerStyle.enabled
+                  ? "バイパス"
+                  : `${enabledLayerStyleCount}/${LAYER_STYLE_CATALOG.length}`}
+              </span>
+            )}
+            {layerStylesModified && (
+              <span
+                aria-hidden="true"
+                data-testid="photo-layer-styles-modified-dot"
+                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={!selectedLayer || (enabledLayerStyleCount === 0 && activeLayerStyle.enabled)}
+            data-testid="photo-layer-styles-reset-btn"
+            onClick={handleResetLayerStyle}
+            title="選択レイヤーのスタイルをすべて初期化"
+            aria-label="レイヤースタイルを初期化"
+            className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+          >
+            <RotateCcw className="h-2.5 w-2.5" />
+            <span>初期化</span>
+          </button>
+        </div>
+        {(layerStylesMounted || layerStylesOpen) && (
+          <div hidden={!layerStylesOpen} className={layerStylesOpen ? undefined : "hidden"}>
+            <LayerStylesPanel
+              config={activeLayerStyle}
+              copiedStyle={activeCopiedLayerStyle}
+              layerName={selectedLayer?.name}
+              disabled={!project || !selectedLayer}
+              onChange={handleLayerStyleChange}
+              onCopyStyle={handleCopyLayerStyle}
+              onPasteStyle={handlePasteLayerStyle}
+              onReset={handleResetLayerStyle}
             />
           </div>
         )}
