@@ -17,7 +17,6 @@ import {
   Sparkles,
   Square,
   Volume2,
-  Waves,
 } from "lucide-react";
 import {
   type PointerEvent as ReactPointerEvent,
@@ -29,6 +28,7 @@ import {
 } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import type { AudioSpectrumAnalysisDto_Serialize } from "../../generated/bindings";
+import { AudioAutomationEnvelopePanel } from "./AudioAutomationEnvelopePanel";
 import {
   type Audio3dIpcBridge,
   formatAudio3dIpcError,
@@ -38,7 +38,13 @@ import {
   spectrumAnalysisToFairlightBars,
 } from "./audio3dIpcBridge";
 import {
-  type AutomationKeyframe,
+  type AudioAutomationPoint,
+  type AudioSpeechRange,
+  type AutoDuckingCurveOptions,
+  automationLaneToPoints,
+  pointsToAutomationLane,
+} from "./audioAutomationEngine";
+import {
   clampFinite,
   createDefaultEqBands,
   createDefaultFairlightChain,
@@ -59,7 +65,6 @@ import {
   updateEqBandInChain,
 } from "./audioDspTypes";
 import {
-  buildAutomationSvgPath,
   buildCompressorTransferCurve,
   buildCompressorTransferSvgPath,
   buildEqResponseSvgPaths,
@@ -181,6 +186,11 @@ export interface FairlightRackPanelProps {
   lastNormalizeDeltaDb?: number | null;
   lastNormalizeCeilingLimited?: boolean;
   analysisSamples?: Float32Array | null;
+  speechRanges?: readonly AudioSpeechRange[];
+  volumeAutomationPoints?: readonly AudioAutomationPoint[];
+  onVolumeAutomationPointsChange?: (nextPoints: AudioAutomationPoint[], enabled: boolean) => void;
+  duckingCurveOptions?: AutoDuckingCurveOptions;
+  onDuckingCurveOptionsChange?: (next: Required<AutoDuckingCurveOptions>) => void;
 }
 
 const EQ_SVG_WIDTH = 520;
@@ -192,9 +202,6 @@ const EQ_PAD_BOTTOM = 22;
 
 const COMP_SVG_SIZE = 132;
 const COMP_SVG_PAD = 10;
-
-const AUTO_SVG_WIDTH = 300;
-const AUTO_SVG_HEIGHT = 86;
 
 const EQ_SAMPLE_FREQUENCIES = generateLogFrequencyGrid(144, MIN_EQ_FREQ_HZ, MAX_EQ_FREQ_HZ);
 
@@ -354,48 +361,6 @@ export function inferSelectedMixerStripId(
   return exact?.id ?? null;
 }
 
-function buildAutomationPresetPoints(
-  lane: AutomationPreviewLane,
-  shape: "flat" | "fade" | "duck" | "sweep",
-  durationMs: number,
-): AutomationKeyframe[] {
-  const total = Math.max(1_000, Math.round(durationMs));
-  if (lane === "volume") {
-    if (shape === "fade") {
-      return [
-        { timeMs: 0, value: -36 },
-        { timeMs: Math.round(total * 0.15), value: 0 },
-        { timeMs: Math.round(total * 0.85), value: 0 },
-        { timeMs: total, value: -36 },
-      ];
-    }
-    if (shape === "duck") {
-      return [
-        { timeMs: 0, value: -2 },
-        { timeMs: Math.round(total * 0.15), value: -12 },
-        { timeMs: Math.round(total * 0.75), value: -12 },
-        { timeMs: Math.round(total * 0.9), value: -2 },
-        { timeMs: total, value: -2 },
-      ];
-    }
-    return [
-      { timeMs: 0, value: 0 },
-      { timeMs: total, value: 0 },
-    ];
-  }
-  if (shape === "sweep") {
-    return [
-      { timeMs: 0, value: -0.75 },
-      { timeMs: Math.round(total * 0.5), value: 0 },
-      { timeMs: total, value: 0.75 },
-    ];
-  }
-  return [
-    { timeMs: 0, value: 0 },
-    { timeMs: total, value: 0 },
-  ];
-}
-
 interface ModuleHeaderProps {
   title: string;
   subtitle?: string;
@@ -492,6 +457,11 @@ export function FairlightRackPanel({
   lastNormalizeDeltaDb: controlledLastNormalizeDeltaDb,
   lastNormalizeCeilingLimited: controlledLastNormalizeCeilingLimited,
   analysisSamples = null,
+  speechRanges,
+  volumeAutomationPoints: controlledVolumeAutomationPoints,
+  onVolumeAutomationPointsChange,
+  duckingCurveOptions,
+  onDuckingCurveOptionsChange,
 }: FairlightRackPanelProps) {
   const [internalChain, setInternalChain] = useState<FairlightAudioChain>(
     createDefaultFairlightChain,
@@ -506,7 +476,6 @@ export function FairlightRackPanel({
   const [selectedBandIndex, setSelectedBandIndex] = useState<number>(3);
   const [internalSection, setInternalSection] = useState<FairlightRackSection>(initialSection);
   const [internalIpcDrawerOpen, setInternalIpcDrawerOpen] = useState<boolean>(false);
-  const [automationLane, setAutomationLane] = useState<AutomationPreviewLane>("volume");
   const [previewSourceId, setPreviewSourceId] = useState<FairlightPreviewSourceId>("vocal_formant");
   const [isPreviewPlaying, setIsPreviewPlaying] = useState<boolean>(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -1134,25 +1103,27 @@ export function FairlightRackPanel({
         }
       : telemetry;
 
-  // Automation preview curve
-  const activeAutomation =
-    automationLane === "volume" ? chain.volumeAutomation : chain.panAutomation;
-  const autoMin = automationLane === "volume" ? -36 : -1;
-  const autoMax = automationLane === "volume" ? 12 : 1;
-  const automationSvgPath = useMemo(
+  const effectiveVolumeAutomationPoints = useMemo(
     () =>
-      buildAutomationSvgPath(
-        activeAutomation,
-        durationMs,
-        autoMin,
-        autoMax,
-        AUTO_SVG_WIDTH,
-        AUTO_SVG_HEIGHT,
-        10,
-        10,
-      ),
-    [activeAutomation, autoMax, autoMin, durationMs],
+      controlledVolumeAutomationPoints ??
+      automationLaneToPoints(chain.volumeAutomation, durationMs),
+    [chain.volumeAutomation, controlledVolumeAutomationPoints, durationMs],
   );
+
+  const handleVolumeAutomationEnvelopeChange = (
+    nextPoints: AudioAutomationPoint[],
+    enabled: boolean,
+  ) => {
+    if (onVolumeAutomationPointsChange) {
+      onVolumeAutomationPointsChange(nextPoints, enabled);
+    } else {
+      commitChain({
+        ...chain,
+        activePresetId: null,
+        volumeAutomation: pointsToAutomationLane(nextPoints, enabled),
+      });
+    }
+  };
 
   const updateSelectedBand = (
     patch: Partial<Pick<EqBandConfig, "enabled" | "filterType" | "frequencyHz" | "gainDb" | "q">>,
@@ -3156,15 +3127,15 @@ export function FairlightRackPanel({
             )}
 
             {/* ================================================================ */}
-            {/* RACK 4: Pitch & Time Stretch + Volume/Pan Automation Curve       */}
+            {/* RACK 4: Pitch & Time Stretch + Volume/Pan Automation Envelope    */}
             {/* ================================================================ */}
             {showPitchAuto && (
               <div
                 data-testid="fairlight-pitch-automation-rack"
                 className="grid shrink-0 grid-cols-1 gap-2 lg:grid-cols-12"
               >
-                {/* Pitch Shift & Time Stretch */}
-                <div className="overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#191b1f] lg:col-span-5">
+                {/* Pitch Shift & Time Stretch + Output Trim */}
+                <div className="overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#191b1f] lg:col-span-4">
                   <ModuleHeader
                     title="音程・再生速度"
                     subtitle="ピッチ・タイム調整"
@@ -3265,272 +3236,9 @@ export function FairlightRackPanel({
                         {chain.pitchTime.preservePitch ? "ピッチ維持 ON" : "ピッチ連動"}
                       </button>
                     </div>
-                  </div>
-                </div>
 
-                {/* Volume & Pan Automation Curve Preview + Output Gain Trim */}
-                <div className="overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#191b1f] lg:col-span-7">
-                  <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1">
-                    <div className="flex items-center gap-1.5">
-                      <Waves className="h-3 w-3 text-[var(--accent-focus)]" />
-                      <span className="text-[10px] font-semibold tracking-[0.03em] text-[var(--text-primary)]">
-                        オートメーション曲線
-                      </span>
-                      <div
-                        role="tablist"
-                        aria-label="オートメーション種別"
-                        className="ml-1 flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5"
-                      >
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={automationLane === "volume"}
-                          onClick={() => setAutomationLane("volume")}
-                          className={`rounded-[2px] px-1.5 py-0 text-[9px] font-semibold ${
-                            automationLane === "volume"
-                              ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-                              : "text-[var(--text-muted)]"
-                          }`}
-                        >
-                          音量 (dB)
-                        </button>
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={automationLane === "pan"}
-                          onClick={() => setAutomationLane("pan")}
-                          className={`rounded-[2px] px-1.5 py-0 text-[9px] font-semibold ${
-                            automationLane === "pan"
-                              ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-                              : "text-[var(--text-muted)]"
-                          }`}
-                        >
-                          パン (L/R)
-                        </button>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      aria-label={`${automationLane === "volume" ? "音量" : "パン"}オートメーション有効切替`}
-                      aria-pressed={activeAutomation.enabled}
-                      disabled={chainBypassed}
-                      onClick={() => {
-                        if (automationLane === "volume") {
-                          commitChain({
-                            ...chain,
-                            activePresetId: null,
-                            volumeAutomation: {
-                              ...chain.volumeAutomation,
-                              enabled: !chain.volumeAutomation.enabled,
-                            },
-                          });
-                        } else {
-                          commitChain({
-                            ...chain,
-                            activePresetId: null,
-                            panAutomation: {
-                              ...chain.panAutomation,
-                              enabled: !chain.panAutomation.enabled,
-                            },
-                          });
-                        }
-                      }}
-                      className={`flex h-[18px] items-center gap-1 rounded-[2px] px-1.5 text-[9px] font-semibold ${
-                        activeAutomation.enabled
-                          ? "bg-[var(--accent-focus)]/20 text-[var(--accent-focus)] ring-1 ring-inset ring-[var(--accent-focus)]/60"
-                          : "border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
-                      }`}
-                    >
-                      <Power className="h-2.5 w-2.5" />
-                      <span>{activeAutomation.enabled ? "有効" : "OFF"}</span>
-                    </button>
-                  </div>
-
-                  <div className="space-y-1.5 p-2">
-                    <div className="overflow-hidden rounded-[2px] border border-[var(--border-subtle)] bg-[#101216] p-1">
-                      <svg
-                        data-testid="fairlight-automation-svg"
-                        viewBox={`0 0 ${AUTO_SVG_WIDTH} ${AUTO_SVG_HEIGHT}`}
-                        role="img"
-                        aria-label={`${automationLane === "volume" ? "音量" : "パン"}オートメーションカーブプレビュー`}
-                        className="block h-[76px] w-full"
-                      >
-                        <rect
-                          x={10}
-                          y={10}
-                          width={AUTO_SVG_WIDTH - 20}
-                          height={AUTO_SVG_HEIGHT - 20}
-                          fill="#13161b"
-                          stroke="#262a32"
-                          strokeWidth="1"
-                        />
-                        {/* Center / 0 reference line */}
-                        <line
-                          x1={10}
-                          y1={
-                            10 +
-                            ((autoMax - 0) / Math.max(1e-6, autoMax - autoMin)) *
-                              (AUTO_SVG_HEIGHT - 20)
-                          }
-                          x2={AUTO_SVG_WIDTH - 10}
-                          y2={
-                            10 +
-                            ((autoMax - 0) / Math.max(1e-6, autoMax - autoMin)) *
-                              (AUTO_SVG_HEIGHT - 20)
-                          }
-                          stroke="#343841"
-                          strokeWidth="1"
-                          strokeDasharray="3 3"
-                        />
-                        <path
-                          data-testid="fairlight-automation-path"
-                          d={automationSvgPath}
-                          fill="none"
-                          stroke={
-                            activeAutomation.enabled && chain.enabled
-                              ? automationLane === "volume"
-                                ? "#3fb97a"
-                                : "#3a9cb5"
-                              : "#636977"
-                          }
-                          strokeWidth="1.8"
-                        />
-                        {activeAutomation.points.map((pt) => {
-                          const cx =
-                            10 +
-                            clampFinite(pt.timeMs / Math.max(1, durationMs), 0, 1, 0) *
-                              (AUTO_SVG_WIDTH - 20);
-                          const cy =
-                            10 +
-                            ((autoMax - clampFinite(pt.value, autoMin, autoMax, 0)) /
-                              Math.max(1e-6, autoMax - autoMin)) *
-                              (AUTO_SVG_HEIGHT - 20);
-                          return (
-                            <circle
-                              key={`${automationLane}-${pt.timeMs}`}
-                              cx={cx}
-                              cy={cy}
-                              r="3"
-                              fill={automationLane === "volume" ? "#3fb97a" : "#3a9cb5"}
-                              stroke="#101216"
-                              strokeWidth="1"
-                            />
-                          );
-                        })}
-                      </svg>
-                    </div>
-
-                    {/* Quick Automation Shapes + Output Trim */}
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1">
-                        {automationLane === "volume" ? (
-                          <>
-                            <button
-                              type="button"
-                              disabled={chainBypassed}
-                              onClick={() =>
-                                commitChain({
-                                  ...chain,
-                                  activePresetId: null,
-                                  volumeAutomation: {
-                                    enabled: false,
-                                    points: buildAutomationPresetPoints(
-                                      "volume",
-                                      "flat",
-                                      durationMs,
-                                    ),
-                                  },
-                                })
-                              }
-                              className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                            >
-                              フラット
-                            </button>
-                            <button
-                              type="button"
-                              disabled={chainBypassed}
-                              onClick={() =>
-                                commitChain({
-                                  ...chain,
-                                  activePresetId: null,
-                                  volumeAutomation: {
-                                    enabled: true,
-                                    points: buildAutomationPresetPoints(
-                                      "volume",
-                                      "fade",
-                                      durationMs,
-                                    ),
-                                  },
-                                })
-                              }
-                              className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                            >
-                              フェードイン・アウト
-                            </button>
-                            <button
-                              type="button"
-                              disabled={chainBypassed}
-                              onClick={() =>
-                                commitChain({
-                                  ...chain,
-                                  activePresetId: null,
-                                  volumeAutomation: {
-                                    enabled: true,
-                                    points: buildAutomationPresetPoints(
-                                      "volume",
-                                      "duck",
-                                      durationMs,
-                                    ),
-                                  },
-                                })
-                              }
-                              className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                            >
-                              BGM ダッキング
-                            </button>
-                          </>
-                        ) : (
-                          <>
-                            <button
-                              type="button"
-                              disabled={chainBypassed}
-                              onClick={() =>
-                                commitChain({
-                                  ...chain,
-                                  activePresetId: null,
-                                  panAutomation: {
-                                    enabled: false,
-                                    points: buildAutomationPresetPoints("pan", "flat", durationMs),
-                                  },
-                                })
-                              }
-                              className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                            >
-                              中央固定
-                            </button>
-                            <button
-                              type="button"
-                              disabled={chainBypassed}
-                              onClick={() =>
-                                commitChain({
-                                  ...chain,
-                                  activePresetId: null,
-                                  panAutomation: {
-                                    enabled: true,
-                                    points: buildAutomationPresetPoints("pan", "sweep", durationMs),
-                                  },
-                                })
-                              }
-                              className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                            >
-                              L → R パン移動
-                            </button>
-                          </>
-                        )}
-                      </div>
-
-                      <div className="flex min-w-[160px] flex-1 items-center gap-1.5">
+                    <div className="border-t border-[var(--border-subtle)] pt-1.5">
+                      <div className="flex items-center gap-1.5">
                         <Gauge className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
                         <div className="flex-1">
                           <PrecisionSlider
@@ -3553,6 +3261,27 @@ export function FairlightRackPanel({
                     </div>
                   </div>
                 </div>
+
+                {/* Interactive Volume Automation Envelope & Auto-Ducking Curve Editor */}
+                <AudioAutomationEnvelopePanel
+                  durationMs={durationMs}
+                  volumeEnabled={chain.volumeAutomation.enabled}
+                  volumePoints={effectiveVolumeAutomationPoints}
+                  onVolumeChange={handleVolumeAutomationEnvelopeChange}
+                  panLane={chain.panAutomation}
+                  onPanLaneChange={(nextPan) =>
+                    commitChain({
+                      ...chain,
+                      activePresetId: null,
+                      panAutomation: nextPan,
+                    })
+                  }
+                  speechRanges={speechRanges}
+                  duckingOptions={duckingCurveOptions}
+                  onDuckingOptionsChange={onDuckingCurveOptionsChange}
+                  disabled={chainBypassed}
+                  className="lg:col-span-8"
+                />
               </div>
             )}
           </div>

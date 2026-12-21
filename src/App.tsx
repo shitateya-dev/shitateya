@@ -23,6 +23,11 @@ import {
   WindowResizeHandles,
 } from "./app/WindowChrome";
 import {
+  type AudioAutomationPoint,
+  type AutoDuckingCurveOptions,
+  extractSpeechRangesFromTimeline,
+} from "./features/audio/audioAutomationEngine";
+import {
   createDefaultFairlightChain,
   FAIRLIGHT_PRESETS,
   type FairlightAudioChain,
@@ -968,6 +973,13 @@ export function App({
     [activeAudioTarget.id, audioChainsByTarget],
   );
 
+  const activeVolumeAutomation = fairlightSession.volumeAutomationByTarget[activeAudioTarget.id];
+
+  const timelineSpeechRanges = useMemo(
+    () => extractSpeechRangesFromTimeline(studio.timeline, activeAudioTarget.trackId ?? null),
+    [activeAudioTarget.trackId, studio.timeline],
+  );
+
   // Keep persistent Fairlight mixer state synchronized with real Timeline tracks & ducking rules
   useEffect(() => {
     if (!studio.timeline) return;
@@ -1268,6 +1280,48 @@ export function App({
       buildHistorySnapshot,
       historyStore,
     ],
+  );
+
+  const handleVolumeAutomationPointsChange = useCallback(
+    (nextPoints: AudioAutomationPoint[], enabled: boolean) => {
+      const targetId = activeAudioTarget.id;
+      const targetLabel = activeAudioTarget.label;
+      const updatedSession = fairlightStudioActions.setVolumeAutomationCurve(
+        activeProjectId,
+        targetId,
+        nextPoints,
+        { enabled },
+      );
+      historyStore.pushEntry({
+        label: "音量オートメーション調整",
+        workspace: "audio",
+        summary: `${targetLabel} · ${nextPoints.length}点`,
+        coalesceKey: `audio-auto:${targetId}`,
+        snapshot: buildHistorySnapshot({
+          studioMode: "audio",
+          audioChains: updatedSession.audioChainsByTarget,
+          activeAudioTargetId: targetId,
+        }),
+      });
+    },
+    [
+      activeAudioTarget.id,
+      activeAudioTarget.label,
+      activeProjectId,
+      buildHistorySnapshot,
+      historyStore,
+    ],
+  );
+
+  const handleDuckingCurveOptionsChange = useCallback(
+    (nextOptions: Required<AutoDuckingCurveOptions>) => {
+      fairlightStudioActions.setVolumeAutomationDuckingOptions(
+        activeProjectId,
+        activeAudioTarget.id,
+        nextOptions,
+      );
+    },
+    [activeAudioTarget.id, activeProjectId],
   );
 
   const handleSelectLoudnessStandard = useCallback(
@@ -2206,6 +2260,11 @@ export function App({
               onAutoLoudnessNormalize={handleAutoLoudnessNormalize}
               lastNormalizeDeltaDb={fairlightSession.lastNormalizeDeltaDb}
               lastNormalizeCeilingLimited={fairlightSession.lastNormalizeCeilingLimited}
+              speechRanges={timelineSpeechRanges}
+              volumeAutomationPoints={activeVolumeAutomation?.points}
+              onVolumeAutomationPointsChange={handleVolumeAutomationPointsChange}
+              duckingCurveOptions={activeVolumeAutomation?.duckingOptions}
+              onDuckingCurveOptionsChange={handleDuckingCurveOptionsChange}
               isPlaying={studio.isPlaying}
               onAddAudioTrack={(kind) => void studio.addTrack(kind ?? "audio_ambient")}
               compact={isCompact}

@@ -14,6 +14,20 @@ import {
   resolvePersistedTrackVolumeDb,
 } from "../timeline/playbackEngine";
 import {
+  type AudioAutomationCurvePresetId,
+  type AudioAutomationPoint,
+  type AudioAutomationTrackState,
+  type AudioSpeechRange,
+  type AutoDuckingCurveOptions,
+  automationLaneToPoints,
+  buildAudioAutomationPreset,
+  createDefaultAudioAutomationTrackState,
+  generateAutoDuckingCurve,
+  normalizeAutoDuckingOptions,
+  normalizeAutomationPoints,
+  pointsToAutomationLane,
+} from "./audioAutomationEngine";
+import {
   clampFinite,
   createDefaultFairlightChain,
   type FairlightAudioChain,
@@ -60,6 +74,7 @@ export interface FairlightStudioProjectSession {
   mixerState: FairlightMixerState;
   lastSyncedTimelineRevision: number | null;
   audioChainsByTarget: Record<string, FairlightAudioChain>;
+  volumeAutomationByTarget: Record<string, AudioAutomationTrackState>;
   masteringStandardId: LoudnessStandardId;
   activeMasteringPresetId: FairlightMasteringPresetId | null;
   masteringAbCompare: MasteringAbCompareState;
@@ -111,11 +126,62 @@ function createDefaultSession(): FairlightStudioProjectSession {
     audioChainsByTarget: {
       master: createDefaultFairlightChain(),
     },
+    volumeAutomationByTarget: {
+      master: createDefaultAudioAutomationTrackState(),
+    },
     masteringStandardId: DEFAULT_LOUDNESS_STANDARD_ID,
     activeMasteringPresetId: null,
     masteringAbCompare: createInitialMasteringAbState(),
     lastNormalizeDeltaDb: null,
     lastNormalizeCeilingLimited: false,
+  };
+}
+
+function cloneAudioAutomationTrackState(
+  state: AudioAutomationTrackState,
+): AudioAutomationTrackState {
+  return {
+    enabled: Boolean(state.enabled),
+    points: normalizeAutomationPoints(state.points).map((pt) => ({ ...pt })),
+    duckingOptions: normalizeAutoDuckingOptions(state.duckingOptions),
+  };
+}
+
+function cloneVolumeAutomationByTarget(
+  map: Readonly<Record<string, AudioAutomationTrackState>>,
+): Record<string, AudioAutomationTrackState> {
+  const out: Record<string, AudioAutomationTrackState> = {};
+  for (const [targetId, trackState] of Object.entries(map)) {
+    out[targetId] = cloneAudioAutomationTrackState(trackState);
+  }
+  if (!out.master) {
+    out.master = createDefaultAudioAutomationTrackState();
+  }
+  return out;
+}
+
+function sanitizeRestoredAutomationTrackState(
+  raw: unknown,
+  fallbackChain?: FairlightAudioChain,
+): AudioAutomationTrackState {
+  const fallback = fallbackChain
+    ? {
+        enabled: Boolean(fallbackChain.volumeAutomation.enabled),
+        points: automationLaneToPoints(fallbackChain.volumeAutomation),
+        duckingOptions: normalizeAutoDuckingOptions(),
+      }
+    : createDefaultAudioAutomationTrackState();
+
+  if (!raw || typeof raw !== "object") {
+    return fallback;
+  }
+  const candidate = raw as Partial<AudioAutomationTrackState>;
+  const rawPoints = Array.isArray(candidate.points) ? candidate.points : fallback.points;
+  const normalizedPoints = normalizeAutomationPoints(rawPoints);
+  return {
+    enabled: typeof candidate.enabled === "boolean" ? candidate.enabled : fallback.enabled,
+    points: normalizedPoints.length > 0 ? normalizedPoints : fallback.points,
+    duckingOptions: normalizeAutoDuckingOptions(candidate.duckingOptions),
   };
 }
 
@@ -207,6 +273,7 @@ function cloneSession(session: FairlightStudioProjectSession): FairlightStudioPr
     ...session,
     mixerState: cloneMixerState(session.mixerState),
     audioChainsByTarget: cloneChainsByTarget(session.audioChainsByTarget),
+    volumeAutomationByTarget: cloneVolumeAutomationByTarget(session.volumeAutomationByTarget),
     masteringAbCompare: cloneMasteringAbState(session.masteringAbCompare),
   };
 }
@@ -634,6 +701,40 @@ function hydrateFromStorageOnce(): void {
           }
         }
       }
+      const restoredVolumeAutomation: Record<string, AudioAutomationTrackState> = {
+        master: sanitizeRestoredAutomationTrackState(
+          session.volumeAutomationByTarget?.master,
+          restoredChains.master,
+        ),
+      };
+      if (
+        session.volumeAutomationByTarget &&
+        typeof session.volumeAutomationByTarget === "object"
+      ) {
+        for (const [targetId, rawAuto] of Object.entries(session.volumeAutomationByTarget)) {
+          restoredVolumeAutomation[targetId] = sanitizeRestoredAutomationTrackState(
+            rawAuto,
+            restoredChains[targetId],
+          );
+        }
+      }
+      for (const [targetId, restoredChain] of Object.entries(restoredChains)) {
+        if (!restoredVolumeAutomation[targetId]) {
+          restoredVolumeAutomation[targetId] = sanitizeRestoredAutomationTrackState(
+            undefined,
+            restoredChain,
+          );
+        } else {
+          restoredChains[targetId] = {
+            ...restoredChain,
+            volumeAutomation: pointsToAutomationLane(
+              restoredVolumeAutomation[targetId].points,
+              restoredVolumeAutomation[targetId].enabled,
+            ),
+          };
+        }
+      }
+
       const restoredAbRaw = session.masteringAbCompare as
         | Partial<MasteringAbCompareState>
         | undefined;
@@ -655,6 +756,7 @@ function hydrateFromStorageOnce(): void {
             ? session.lastSyncedTimelineRevision
             : null,
         audioChainsByTarget: restoredChains,
+        volumeAutomationByTarget: restoredVolumeAutomation,
         masteringStandardId: isValidLoudnessStandardId(session.masteringStandardId)
           ? session.masteringStandardId
           : DEFAULT_LOUDNESS_STANDARD_ID,
@@ -804,23 +906,156 @@ export const fairlightStudioActions = {
     nextChain: FairlightAudioChain,
   ): FairlightStudioProjectSession {
     const resolvedTarget = targetId.trim() || "master";
-    return updateSession(projectId, (current) => ({
-      ...current,
-      audioChainsByTarget: {
-        ...cloneChainsByTarget(current.audioChainsByTarget),
-        [resolvedTarget]: cloneFairlightAudioChain(nextChain),
-      },
-    }));
+    return updateSession(projectId, (current) => {
+      const clonedChain = cloneFairlightAudioChain(nextChain);
+      const prevAuto =
+        current.volumeAutomationByTarget[resolvedTarget] ??
+        createDefaultAudioAutomationTrackState();
+      const nextAuto: AudioAutomationTrackState = {
+        enabled: Boolean(clonedChain.volumeAutomation.enabled),
+        points: automationLaneToPoints(clonedChain.volumeAutomation),
+        duckingOptions: normalizeAutoDuckingOptions(prevAuto.duckingOptions),
+      };
+      return {
+        ...current,
+        audioChainsByTarget: {
+          ...cloneChainsByTarget(current.audioChainsByTarget),
+          [resolvedTarget]: clonedChain,
+        },
+        volumeAutomationByTarget: {
+          ...cloneVolumeAutomationByTarget(current.volumeAutomationByTarget),
+          [resolvedTarget]: nextAuto,
+        },
+      };
+    });
   },
 
   setAudioChainsByTarget(
     projectId: string | null | undefined,
     nextChains: Readonly<Record<string, FairlightAudioChain>>,
   ): FairlightStudioProjectSession {
-    return updateSession(projectId, (current) => ({
-      ...current,
-      audioChainsByTarget: cloneChainsByTarget(nextChains),
-    }));
+    return updateSession(projectId, (current) => {
+      const clonedChains = cloneChainsByTarget(nextChains);
+      const nextAutoMap = cloneVolumeAutomationByTarget(current.volumeAutomationByTarget);
+      for (const [targetId, chain] of Object.entries(clonedChains)) {
+        const prevAuto = nextAutoMap[targetId] ?? createDefaultAudioAutomationTrackState();
+        nextAutoMap[targetId] = {
+          enabled: Boolean(chain.volumeAutomation.enabled),
+          points: automationLaneToPoints(chain.volumeAutomation),
+          duckingOptions: normalizeAutoDuckingOptions(prevAuto.duckingOptions),
+        };
+      }
+      return {
+        ...current,
+        audioChainsByTarget: clonedChains,
+        volumeAutomationByTarget: nextAutoMap,
+      };
+    });
+  },
+
+  setVolumeAutomationCurve(
+    projectId: string | null | undefined,
+    targetId: string,
+    points: readonly AudioAutomationPoint[],
+    options?: { enabled?: boolean; duckingOptions?: Partial<AutoDuckingCurveOptions> },
+  ): FairlightStudioProjectSession {
+    const resolvedTarget = targetId.trim() || "master";
+    return updateSession(projectId, (current) => {
+      const existingChain =
+        current.audioChainsByTarget[resolvedTarget] ?? createDefaultFairlightChain();
+      const prevAuto =
+        current.volumeAutomationByTarget[resolvedTarget] ??
+        createDefaultAudioAutomationTrackState();
+      const normalizedPoints = normalizeAutomationPoints(points);
+      const nextEnabled =
+        options?.enabled !== undefined ? Boolean(options.enabled) : prevAuto.enabled;
+      const nextDuckingOptions = normalizeAutoDuckingOptions({
+        ...prevAuto.duckingOptions,
+        ...(options?.duckingOptions ?? {}),
+      });
+      const nextChain: FairlightAudioChain = {
+        ...cloneFairlightAudioChain(existingChain),
+        activePresetId: null,
+        volumeAutomation: pointsToAutomationLane(normalizedPoints, nextEnabled),
+      };
+      return {
+        ...current,
+        audioChainsByTarget: {
+          ...cloneChainsByTarget(current.audioChainsByTarget),
+          [resolvedTarget]: nextChain,
+        },
+        volumeAutomationByTarget: {
+          ...cloneVolumeAutomationByTarget(current.volumeAutomationByTarget),
+          [resolvedTarget]: {
+            enabled: nextEnabled,
+            points: normalizedPoints,
+            duckingOptions: nextDuckingOptions,
+          },
+        },
+      };
+    });
+  },
+
+  setVolumeAutomationDuckingOptions(
+    projectId: string | null | undefined,
+    targetId: string,
+    patch: Partial<AutoDuckingCurveOptions>,
+  ): FairlightStudioProjectSession {
+    const resolvedTarget = targetId.trim() || "master";
+    return updateSession(projectId, (current) => {
+      const prevAuto =
+        current.volumeAutomationByTarget[resolvedTarget] ??
+        createDefaultAudioAutomationTrackState();
+      return {
+        ...current,
+        volumeAutomationByTarget: {
+          ...cloneVolumeAutomationByTarget(current.volumeAutomationByTarget),
+          [resolvedTarget]: {
+            ...cloneAudioAutomationTrackState(prevAuto),
+            duckingOptions: normalizeAutoDuckingOptions({
+              ...prevAuto.duckingOptions,
+              ...patch,
+            }),
+          },
+        },
+      };
+    });
+  },
+
+  applyVolumeAutomationPreset(
+    projectId: string | null | undefined,
+    targetId: string,
+    presetId: AudioAutomationCurvePresetId,
+    totalDurationMs: number,
+    speechRanges?: readonly AudioSpeechRange[],
+  ): FairlightStudioProjectSession {
+    const points = buildAudioAutomationPreset(presetId, totalDurationMs, speechRanges);
+    return fairlightStudioActions.setVolumeAutomationCurve(projectId, targetId, points, {
+      enabled: presetId !== "flat_reset",
+    });
+  },
+
+  generateVolumeAutoDucking(
+    projectId: string | null | undefined,
+    targetId: string,
+    speechRanges: readonly AudioSpeechRange[],
+    totalDurationMs: number,
+    options?: AutoDuckingCurveOptions,
+  ): FairlightStudioProjectSession {
+    const resolvedTarget = targetId.trim() || "master";
+    const current = ensureSession(projectId);
+    const prevAuto =
+      current.volumeAutomationByTarget[resolvedTarget] ??
+      createDefaultAudioAutomationTrackState(totalDurationMs);
+    const mergedOptions = normalizeAutoDuckingOptions({
+      ...prevAuto.duckingOptions,
+      ...(options ?? {}),
+    });
+    const points = generateAutoDuckingCurve(speechRanges, totalDurationMs, mergedOptions);
+    return fairlightStudioActions.setVolumeAutomationCurve(projectId, resolvedTarget, points, {
+      enabled: true,
+      duckingOptions: mergedOptions,
+    });
   },
 
   setMasteringStandard(
