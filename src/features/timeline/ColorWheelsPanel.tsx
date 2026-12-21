@@ -393,9 +393,7 @@ export function ColorWheelsPanel({
   const [powerGradesOpen, setPowerGradesOpen] = useState(
     initialPowerGradesOpen ?? defaultSecondaryOpen,
   );
-  const [powerWindowOpen, setPowerWindowOpen] = useState(
-    initialPowerWindowOpen ?? defaultSecondaryOpen,
-  );
+  const [powerWindowOpen, setPowerWindowOpen] = useState(initialPowerWindowOpen ?? false);
   const [hslQualifierOpen, setHslQualifierOpen] = useState(initialHslQualifierOpen ?? false);
   const [powerGradesFeedback, setPowerGradesFeedback] = useState<string | null>(null);
   const [powerGradesImportError, setPowerGradesImportError] = useState<string | null>(null);
@@ -1032,7 +1030,7 @@ export function ColorWheelsPanel({
         />
       </div>
 
-      {/* Collapsible Per-Clip Selective Power Window Section (DaVinci-style <details> Accordion) */}
+      {/* Collapsible Per-Clip Selective Power Window Section (Default-Collapsed <details> Accordion) */}
       <details
         data-testid="timeline-power-window-section"
         open={powerWindowOpen}

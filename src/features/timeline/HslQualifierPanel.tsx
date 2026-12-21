@@ -254,14 +254,14 @@ export function HslQualifierPanel({
           disabled={disabled}
           onClick={() => patchConfig({ enabled: true, invert: !config.invert })}
           title="選択した特定色以外を補正対象にします（肌色保護などに有効）"
-          className={`flex min-h-[24px] items-center justify-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[9.5px] font-medium leading-tight transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+          className={`flex min-h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[9.5px] font-medium leading-tight transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
             config.invert
               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
               : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
           <FlipHorizontal2 className="h-3 w-3 shrink-0" />
-          <span>選択色以外を補正（反転）</span>
+          <span>選択外を補正</span>
         </button>
 
         <button
@@ -271,7 +271,7 @@ export function HslQualifierPanel({
           disabled={disabled}
           onClick={() => patchConfig({ enabled: true, showMatteOverlay: !config.showMatteOverlay })}
           title="抽出された色域をフルカラー、範囲外を無彩色グレーで表示して精度を確認します"
-          className={`flex min-h-[24px] items-center justify-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[9.5px] font-medium leading-tight transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+          className={`flex min-h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[9.5px] font-medium leading-tight transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
             config.showMatteOverlay
               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
               : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"

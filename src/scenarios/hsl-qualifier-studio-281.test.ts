@@ -538,20 +538,45 @@ describe("Issue #281: 特定色キー色補正（HSL クオリファイヤー）
     expect(monitorHtml).toContain('data-hsl-qualifier-active="true"');
     expect(monitorHtml).toContain('data-hsl-qualifier-matte-overlay="true"');
 
-    // 4. 既定では ColorWheelsPanel 内の <details> アコーディオンが折りたたまれている
-    const collapsedColorHtml = renderToStaticMarkup(
-      createElement(ColorWheelsPanel, {
-        studio: laptopStudio,
-        selectedClip: clipA,
-      }),
-    );
-    const detailsTag =
-      collapsedColorHtml.match(
-        /<details[^>]*data-testid="timeline-hsl-qualifier-section"[^>]*>/,
-      )?.[0] ?? "";
-    expect(detailsTag).not.toBe("");
-    expect(detailsTag).not.toContain(" open");
-    expect(collapsedColorHtml).toContain("特定色キー色補正");
+    // 4. 既定では 1280×720 (laptop) と 1920×1080 (desktop) の両方で「部分色補正ウィンドウ」「特定色キー色補正」ともに折りたたまれ、全セクション見出しへすぐ到達できる (Issue #292)
+    const desktopStudio = buildMockStudio(added.project, timeline, {
+      density: "desktop",
+      viewportWidth: 1920,
+      playheadMs: 1200,
+      selectedTrackId: "v1",
+      selectedClipId: clipA.id,
+    });
+
+    for (const studioVariant of [laptopStudio, desktopStudio]) {
+      const collapsedColorHtml = renderToStaticMarkup(
+        createElement(ColorWheelsPanel, {
+          studio: studioVariant,
+          selectedClip: clipA,
+        }),
+      );
+      const hslDetailsTag =
+        collapsedColorHtml.match(
+          /<details[^>]*data-testid="timeline-hsl-qualifier-section"[^>]*>/,
+        )?.[0] ?? "";
+      const powerWindowDetailsTag =
+        collapsedColorHtml.match(
+          /<details[^>]*data-testid="timeline-power-window-section"[^>]*>/,
+        )?.[0] ?? "";
+      expect(hslDetailsTag).not.toBe("");
+      expect(hslDetailsTag).not.toContain(" open");
+      expect(powerWindowDetailsTag).not.toBe("");
+      expect(powerWindowDetailsTag).not.toContain(" open");
+      for (const sectionHeading of [
+        "部分色補正ウィンドウ",
+        "特定色キー色補正",
+        "3D LUT (.cube)",
+        "色合わせ・比較",
+        "PowerGrades",
+        "映像計器（波形・パレード）",
+      ]) {
+        expect(collapsedColorHtml).toContain(sectionHeading);
+      }
+    }
 
     // 5. 展開時および HslQualifierPanel 単体で純日本語ラベル・ライブ色相スペクトルバー・4 プリセット・単一リセットボタン・英語専門用語ゼロを検証
     const expandedColorHtml = renderToStaticMarkup(
@@ -580,12 +605,24 @@ describe("Issue #281: 特定色キー色補正（HSL クオリファイヤー）
     expect(panelHtml).toContain('data-testid="hsl-qualifier-core-band"');
     expect(panelHtml).toContain('data-testid="hsl-qualifier-center-marker"');
 
+    // 反転・抽出範囲確認の2ボタンが 1280×720 でも 1 行に収まる簡潔ラベル＋whitespace-nowrap＋詳細ツールチップを備える (Issue #292)
+    const invertButtonTag =
+      panelHtml.match(/<button[^>]*data-testid="hsl-qualifier-invert-btn"[^>]*>/)?.[0] ?? "";
+    const matteButtonTag =
+      panelHtml.match(/<button[^>]*data-testid="hsl-qualifier-matte-btn"[^>]*>/)?.[0] ?? "";
+    expect(invertButtonTag).toContain("whitespace-nowrap");
+    expect(invertButtonTag).toContain(
+      'title="選択した特定色以外を補正対象にします（肌色保護などに有効）"',
+    );
+    expect(matteButtonTag).toContain("whitespace-nowrap");
+    expect(panelHtml).not.toContain("選択色以外を補正（反転）");
+
     // 必須日本語ラベルすべてが存在する
     for (const label of [
       "特定色キーを有効",
       "色相スペクトル",
       "プリセット",
-      "選択色以外を補正（反転）",
+      "選択外を補正",
       "抽出範囲を確認",
       "色相中心",
       "幅",
