@@ -6,7 +6,8 @@ pub use render_plan::{
     VideoLayerPlan,
 };
 pub use subtitles::{
-    build_drawtext_filter, export_cues_to_srt, format_srt_timestamp, import_cues_from_srt,
+    build_drawtext_filter, build_drawtext_filter_with_font, build_subtitle_overlay_svg,
+    cue_requires_cjk_font, export_cues_to_srt, format_srt_timestamp, import_cues_from_srt,
     SubtitleAnimation, SubtitleCue, SubtitlePosition, SubtitleStyle,
 };
 
@@ -56,6 +57,48 @@ pub enum TrackKind {
 impl TrackKind {
     pub fn is_audio(self) -> bool {
         matches!(self, Self::AudioBgm | Self::AudioAmbient | Self::AudioSfx)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipFitMode {
+    #[default]
+    Contain,
+    Cover,
+}
+
+/// Resolves whether a video/image clip should fit via `Cover` (fill target box
+/// without black bars) or `Contain` (letterbox inside target box).
+///
+/// An explicit track-level `default_fit_mode` always wins; otherwise full-frame
+/// base background clips on portrait canvases (`out_height > out_width`, e.g.
+/// 9:16 vertical shorts) automatically default to `Cover` so landscape or 3:4
+/// footage fills the frame cleanly without leaving black bars, while PiP /
+/// framed / zoomed-out overlay clips stay `Contain`.
+pub fn resolve_clip_fit_mode(
+    track_default_fit_mode: Option<ClipFitMode>,
+    track_order: usize,
+    out_width: u32,
+    out_height: u32,
+    transform: &ClipTransform,
+    effects: &[EffectSpec],
+) -> ClipFitMode {
+    if let Some(explicit) = track_default_fit_mode {
+        return explicit;
+    }
+    let has_frame_effect = effects
+        .iter()
+        .any(|e| e.enabled && matches!(e.kind, EffectKind::Border | EffectKind::DropShadow));
+    if track_order == 0
+        && out_height > out_width
+        && transform.zoom >= 0.999
+        && transform.rotation_deg.abs() < 0.05
+        && !has_frame_effect
+    {
+        ClipFitMode::Cover
+    } else {
+        ClipFitMode::Contain
     }
 }
 
@@ -527,6 +570,8 @@ pub struct TimelineTrack {
     pub clips: Vec<TimelineClip>,
     #[serde(default)]
     pub subtitle_cues: Vec<SubtitleCue>,
+    #[serde(default)]
+    pub default_fit_mode: Option<ClipFitMode>,
 }
 
 impl TimelineTrack {
@@ -1006,6 +1051,7 @@ impl TimelineSequence {
         };
 
         let mut active_layers = Vec::new();
+        let mut video_track_order = 0usize;
         for track in &self.tracks {
             if track.kind != TrackKind::Video || track.muted || !track.visible {
                 continue;
@@ -1014,6 +1060,16 @@ impl TimelineSequence {
                 if time_ms >= clip.start_ms && time_ms < clip.end_ms() {
                     let local_time_ms = time_ms.saturating_sub(clip.start_ms);
                     let evaluated_transform = clip.evaluate_transform_at(local_time_ms);
+                    let active_effects: Vec<EffectSpec> =
+                        clip.effects.iter().filter(|e| e.enabled).cloned().collect();
+                    let fit_mode = resolve_clip_fit_mode(
+                        track.default_fit_mode,
+                        video_track_order,
+                        out_width,
+                        out_height,
+                        &evaluated_transform,
+                        &active_effects,
+                    );
                     active_layers.push(ActiveFrameLayer {
                         track_id: track.id.clone(),
                         clip_id: clip.id.clone(),
@@ -1024,10 +1080,12 @@ impl TimelineSequence {
                         ),
                         transform: evaluated_transform,
                         adjustment: clip.adjustment.clone(),
-                        effects: clip.effects.iter().filter(|e| e.enabled).cloned().collect(),
+                        effects: active_effects,
+                        fit_mode,
                     });
                 }
             }
+            video_track_order += 1;
         }
 
         let active_subtitles: Vec<SubtitleCue> = self
@@ -1126,6 +1184,7 @@ fn new_track(id: &str, name: &str, kind: TrackKind) -> TimelineTrack {
         volume_db: 0.0,
         clips: Vec::new(),
         subtitle_cues: Vec::new(),
+        default_fit_mode: None,
     }
 }
 
@@ -1153,6 +1212,8 @@ pub struct ActiveFrameLayer {
     pub transform: ClipTransform,
     pub adjustment: ClipColorAdjustment,
     pub effects: Vec<EffectSpec>,
+    #[serde(default)]
+    pub fit_mode: ClipFitMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1214,6 +1275,8 @@ pub struct VideoExportOutcome {
     pub ffmpeg_filter_summary: String,
     #[serde(default)]
     pub executed_ffmpeg: bool,
+    #[serde(default)]
+    pub subtitles_burned_in: bool,
     #[serde(default)]
     pub ffmpeg_args: Vec<String>,
 }

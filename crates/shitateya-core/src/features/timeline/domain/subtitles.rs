@@ -207,6 +207,16 @@ pub fn import_cues_from_srt(raw_srt: &str) -> Result<Vec<SubtitleCue>, TimelineE
 
 /// Builds an FFmpeg `drawtext` filter expression honoring `SubtitleStyle` and cue timing.
 pub fn build_drawtext_filter(cue: &SubtitleCue, out_height: u32) -> String {
+    build_drawtext_filter_with_font(cue, out_height, None)
+}
+
+/// Builds an FFmpeg `drawtext` filter expression with an optional explicit `fontfile`
+/// path so CJK/Japanese glyphs render without tofu (`□□□`).
+pub fn build_drawtext_filter_with_font(
+    cue: &SubtitleCue,
+    out_height: u32,
+    fontfile: Option<&str>,
+) -> String {
     let start_sec = f64::from(cue.start_ms) / 1_000.0;
     let end_sec = f64::from(cue.end_ms) / 1_000.0;
     let style = &cue.style;
@@ -243,8 +253,14 @@ pub fn build_drawtext_filter(cue: &SubtitleCue, out_height: u32) -> String {
         ),
     };
 
+    let font_clause = fontfile
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(|path| format!("fontfile='{}':", escape_drawtext_path(path)))
+        .unwrap_or_default();
+
     let mut filter = format!(
-        "drawtext=text='{escaped_text}':fontsize={scaled_font_size}:fontcolor={color}:borderw={:.1}:bordercolor={border_color}:x='{x_expr}':y='{y_expr}':alpha='{alpha_expr}':enable='between(t,{start_sec:.3},{end_sec:.3})'",
+        "drawtext={font_clause}text='{escaped_text}':fontsize={scaled_font_size}:fontcolor={color}:borderw={:.1}:bordercolor={border_color}:x='{x_expr}':y='{y_expr}':alpha='{alpha_expr}':enable='between(t,{start_sec:.3},{end_sec:.3})'",
         style.outline_width
     );
     if style.background_opacity > 0.01 {
@@ -254,6 +270,90 @@ pub fn build_drawtext_filter(cue: &SubtitleCue, out_height: u32) -> String {
         ));
     }
     filter
+}
+
+/// Returns `true` when the cue contains non-ASCII characters (such as Japanese/CJK)
+/// that require a CJK-capable font to avoid tofu (`□□□`).
+pub fn cue_requires_cjk_font(cue: &SubtitleCue) -> bool {
+    !cue.text.is_ascii()
+}
+
+/// Renders a pure transparent-background SVG document for `cue` at `(out_width, out_height)`
+/// honoring `SubtitleStyle` (position, offsets, Japanese-safe font stack, color, outline,
+/// semi-transparent rounded background box, and multi-line wrapping).
+pub fn build_subtitle_overlay_svg(cue: &SubtitleCue, out_width: u32, out_height: u32) -> String {
+    let w = out_width.max(16);
+    let h = out_height.max(16);
+    let style = &cue.style;
+
+    let font_size = ((f64::from(style.font_size) * f64::from(h) / 1080.0)
+        .round()
+        .clamp(12.0, 240.0)) as u32;
+    let font_size_f = f64::from(font_size);
+    let line_height = (font_size_f * 1.32).round();
+    let max_text_width = (f64::from(w) * 0.86).max(font_size_f * 2.0);
+    let lines = wrap_subtitle_lines(&cue.text, font_size_f, max_text_width);
+
+    let max_line_px = lines
+        .iter()
+        .map(|line| estimate_line_width_px(line, font_size_f))
+        .fold(font_size_f, f64::max)
+        .min(f64::from(w) * 0.92);
+
+    let pad_x = (font_size_f * 0.55).max(8.0);
+    let pad_y = (font_size_f * 0.32).max(6.0);
+    let text_block_h = line_height * (lines.len().max(1) as f64);
+    let box_w = (max_line_px + pad_x * 2.0).min(f64::from(w) * 0.96);
+    let box_h = (text_block_h + pad_y * 2.0).min(f64::from(h) * 0.92);
+
+    let center_x = (f64::from(w) * (0.5 + style.offset_x))
+        .clamp(box_w * 0.5, (f64::from(w) - box_w * 0.5).max(0.0));
+    let box_x = (center_x - box_w * 0.5).clamp(0.0, (f64::from(w) - box_w).max(0.0));
+
+    let raw_box_y = match style.position {
+        SubtitlePosition::Top => f64::from(h) * (0.08 + style.offset_y),
+        SubtitlePosition::Center => f64::from(h) * (0.5 + style.offset_y) - box_h * 0.5,
+        SubtitlePosition::Bottom => f64::from(h) * (0.92 + style.offset_y) - box_h,
+    };
+    let box_y = raw_box_y.clamp(0.0, (f64::from(h) - box_h).max(0.0));
+
+    let text_color = normalize_svg_hex(&style.color_hex, "#ffffff");
+    let outline_color = normalize_svg_hex(&style.outline_color_hex, "#000000");
+    let bg_color = normalize_svg_hex(&style.background_hex, "#000000");
+    let stroke_width =
+        (style.outline_width * 2.0 * (f64::from(h) / 1080.0).clamp(0.45, 2.0)).clamp(0.0, 24.0);
+    let font_stack = build_svg_font_stack(&style.font_family);
+    let corner_r = (font_size_f * 0.24).clamp(4.0, 24.0);
+
+    let mut svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">"#
+    );
+
+    if style.background_opacity > 0.01 {
+        svg.push_str(&format!(
+            r#"<rect x="{box_x:.1}" y="{box_y:.1}" width="{box_w:.1}" height="{box_h:.1}" rx="{corner_r:.1}" ry="{corner_r:.1}" fill="{bg_color}" fill-opacity="{:.2}"/>"#,
+            style.background_opacity.clamp(0.0, 1.0)
+        ));
+    }
+
+    let first_baseline_y = box_y + pad_y + font_size_f * 0.92;
+    let escaped_family = escape_xml(&font_stack);
+    for (idx, line) in lines.iter().enumerate() {
+        let baseline_y = first_baseline_y + (idx as f64) * line_height;
+        let escaped_line = escape_xml(line);
+        // Two-pass stroke then fill ensures crisp outline across all librsvg/SVG versions.
+        if stroke_width > 0.1 {
+            svg.push_str(&format!(
+                r#"<text x="{center_x:.1}" y="{baseline_y:.1}" text-anchor="middle" font-family="{escaped_family}" font-size="{font_size}" font-weight="700" fill="none" stroke="{outline_color}" stroke-width="{stroke_width:.2}" stroke-linejoin="round" stroke-linecap="round">{escaped_line}</text>"#
+            ));
+        }
+        svg.push_str(&format!(
+            r#"<text x="{center_x:.1}" y="{baseline_y:.1}" text-anchor="middle" font-family="{escaped_family}" font-size="{font_size}" font-weight="700" fill="{text_color}">{escaped_line}</text>"#
+        ));
+    }
+
+    svg.push_str("</svg>");
+    svg
 }
 
 pub fn format_srt_timestamp(ms: u32) -> String {
@@ -310,6 +410,13 @@ fn escape_drawtext(raw: &str) -> String {
         .replace('\n', "\\n")
 }
 
+fn escape_drawtext_path(raw: &str) -> String {
+    raw.trim()
+        .replace('\\', "\\\\")
+        .replace('\'', "\\'")
+        .replace(':', "\\:")
+}
+
 fn normalize_ffmpeg_hex(raw: &str, fallback: &str) -> String {
     let hex = raw.trim().trim_start_matches('#').trim_start_matches("0x");
     if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -317,4 +424,90 @@ fn normalize_ffmpeg_hex(raw: &str, fallback: &str) -> String {
     } else {
         fallback.to_string()
     }
+}
+
+fn normalize_svg_hex(raw: &str, fallback: &str) -> String {
+    let hex = raw.trim().trim_start_matches('#').trim_start_matches("0x");
+    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        format!("#{hex}")
+    } else {
+        fallback.to_string()
+    }
+}
+
+fn build_svg_font_stack(requested: &str) -> String {
+    let fallback = "Hiragino Sans, Hiragino Kaku Gothic ProN, Noto Sans CJK JP, Noto Sans JP, YuGothic, Meiryo, sans-serif";
+    let trimmed = requested.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("sans")
+        || trimmed.eq_ignore_ascii_case("sans-serif")
+    {
+        fallback.to_string()
+    } else {
+        format!("{trimmed}, {fallback}")
+    }
+}
+
+fn escape_xml(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn char_width_factor(ch: char) -> f64 {
+    if ch.is_ascii() {
+        if ch.is_ascii_whitespace() {
+            0.34
+        } else if ch.is_ascii_uppercase() || ch == 'W' || ch == 'M' {
+            0.66
+        } else {
+            0.56
+        }
+    } else {
+        1.02
+    }
+}
+
+fn estimate_line_width_px(line: &str, font_size: f64) -> f64 {
+    line.chars()
+        .map(|ch| char_width_factor(ch) * font_size)
+        .sum::<f64>()
+}
+
+fn wrap_subtitle_lines(text: &str, font_size: f64, max_width: f64) -> Vec<String> {
+    let mut result = Vec::new();
+    for raw_line in text.trim().lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if estimate_line_width_px(trimmed, font_size) <= max_width {
+            result.push(trimmed.to_string());
+            continue;
+        }
+        let mut current = String::new();
+        let mut current_w = 0.0_f64;
+        for ch in trimmed.chars() {
+            let cw = char_width_factor(ch) * font_size;
+            if !current.is_empty() && current_w + cw > max_width {
+                result.push(current.trim_end().to_string());
+                current.clear();
+                current_w = 0.0;
+                if ch.is_ascii_whitespace() {
+                    continue;
+                }
+            }
+            current.push(ch);
+            current_w += cw;
+        }
+        if !current.trim().is_empty() {
+            result.push(current.trim().to_string());
+        }
+    }
+    if result.is_empty() {
+        result.push(text.trim().to_string());
+    }
+    result
 }

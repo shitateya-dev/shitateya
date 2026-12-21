@@ -5,10 +5,11 @@ use std::process::Command;
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 
+use super::subtitle_renderer::render_subtitle_cue_rgba;
 use crate::features::timeline::application::ports::TimelineFrameRendererPort;
 use crate::features::timeline::domain::{
-    ActiveFrameLayer, ClipColorAdjustment, EffectKind, RenderedTimelineFrame, TimelineError,
-    TimelineFrameSpec,
+    ActiveFrameLayer, ClipColorAdjustment, ClipFitMode, EffectKind, RenderedTimelineFrame,
+    TimelineError, TimelineFrameSpec,
 };
 
 /// Real timeline frame compositor backed by `image` and `ffmpeg` (for video
@@ -36,6 +37,12 @@ impl TimelineFrameRendererPort for RealTimelineFrameRenderer {
             processed = apply_visual_effects(processed, layer);
             composite_layer(&mut canvas, &processed, layer);
             active_clip_ids.push(layer.clip_id.clone());
+        }
+
+        for cue in &spec.subtitles {
+            if let Some(sub_img) = render_subtitle_cue_rgba(cue, spec.width, spec.height) {
+                imageops::overlay(&mut canvas, &sub_img, 0, 0);
+            }
         }
 
         let mut cursor = Cursor::new(Vec::new());
@@ -142,16 +149,35 @@ fn apply_crop_and_scale(
     let (cw, ch) = cropped.dimensions();
     let target_box_w = (f64::from(canvas_w) * tr.zoom).max(2.0);
     let target_box_h = (f64::from(canvas_h) * tr.zoom).max(2.0);
-    let scale = (target_box_w / f64::from(cw.max(1)))
-        .min(target_box_h / f64::from(ch.max(1)))
-        .clamp(0.01, 8.0);
-    let dst_w = ((f64::from(cw) * scale).round().max(1.0) as u32).min(canvas_w * 4);
-    let dst_h = ((f64::from(ch) * scale).round().max(1.0) as u32).min(canvas_h * 4);
+    let scale_x = target_box_w / f64::from(cw.max(1));
+    let scale_y = target_box_h / f64::from(ch.max(1));
 
-    if dst_w == cw && dst_h == ch {
-        cropped
-    } else {
-        imageops::resize(&cropped, dst_w, dst_h, FilterType::Triangle)
+    match layer.fit_mode {
+        ClipFitMode::Cover => {
+            let scale = scale_x.max(scale_y).clamp(0.01, 8.0);
+            let dst_w = ((f64::from(cw) * scale).round().max(1.0) as u32).min(canvas_w * 4);
+            let dst_h = ((f64::from(ch) * scale).round().max(1.0) as u32).min(canvas_h * 4);
+            let resized = if dst_w == cw && dst_h == ch {
+                cropped
+            } else {
+                imageops::resize(&cropped, dst_w, dst_h, FilterType::Triangle)
+            };
+            let crop_w = (target_box_w.round().max(1.0) as u32).min(resized.width());
+            let crop_h = (target_box_h.round().max(1.0) as u32).min(resized.height());
+            let crop_x = resized.width().saturating_sub(crop_w) / 2;
+            let crop_y = resized.height().saturating_sub(crop_h) / 2;
+            imageops::crop_imm(&resized, crop_x, crop_y, crop_w, crop_h).to_image()
+        }
+        ClipFitMode::Contain => {
+            let scale = scale_x.min(scale_y).clamp(0.01, 8.0);
+            let dst_w = ((f64::from(cw) * scale).round().max(1.0) as u32).min(canvas_w * 4);
+            let dst_h = ((f64::from(ch) * scale).round().max(1.0) as u32).min(canvas_h * 4);
+            if dst_w == cw && dst_h == ch {
+                cropped
+            } else {
+                imageops::resize(&cropped, dst_w, dst_h, FilterType::Triangle)
+            }
+        }
     }
 }
 

@@ -1188,3 +1188,426 @@ fn scenario_mcp_tools_call_edit_and_sht_reload_consistency() {
 
     let _ = fs::remove_file(&project_path);
 }
+
+fn extract_mp4_frame_rgb24(mp4_path: &Path, time_sec: f64) -> Vec<u8> {
+    let out = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            &format!("{time_sec:.3}"),
+            "-i",
+            mp4_path.to_str().expect("utf8 mp4 path"),
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "pipe:1",
+        ])
+        .output()
+        .expect("invoke ffmpeg to extract verification frame");
+    assert!(
+        out.status.success(),
+        "failed to extract frame at {time_sec}s: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !out.stdout.is_empty(),
+        "extracted RGB24 frame at {time_sec}s was empty"
+    );
+    out.stdout
+}
+
+fn mean_abs_diff(a: &[u8], b: &[u8]) -> f64 {
+    assert_eq!(a.len(), b.len(), "frame byte lengths must match");
+    let sum: u64 = a
+        .iter()
+        .zip(b.iter())
+        .map(|(&x, &y)| u64::from(x.abs_diff(y)))
+        .sum();
+    sum as f64 / (a.len().max(1) as f64)
+}
+
+fn mean_rgb_luma(rgb: &[u8]) -> f64 {
+    let sum: u64 = rgb.iter().map(|&v| u64::from(v)).sum();
+    sum as f64 / (rgb.len().max(1) as f64)
+}
+
+#[test]
+fn scenario_subtitle_burnin_dynamic_opacity_crop_keyframes_and_portrait_cover_fit() {
+    let work_dir = std::env::temp_dir().join(format!(
+        "shitateya_sub_kf_cover_scenario_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).expect("create temp dir");
+
+    let has_ffmpeg = ffmpeg_available();
+    let landscape_clip = work_dir.join("landscape_coral.png");
+    let bright_panel = work_dir.join("bright_panel.png");
+    let dark_bg = work_dir.join("dark_bg.png");
+
+    if has_ffmpeg {
+        let make_img = |color: &str, size: &str, out: &Path| {
+            let status = Command::new("ffmpeg")
+                .args([
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &format!("color=c={color}:s={size}:d=0.1"),
+                    "-frames:v",
+                    "1",
+                    out.to_str().expect("utf8"),
+                ])
+                .output()
+                .expect("create fixture image");
+            assert!(
+                status.status.success(),
+                "fixture image generation failed: {}",
+                String::from_utf8_lossy(&status.stderr)
+            );
+        };
+        make_img("#d94f3d", "321x181", &landscape_clip);
+        make_img("#f0f0f0", "320x180", &bright_panel);
+        make_img("#182030", "320x568", &dark_bg);
+    }
+
+    let app = ShitateyaApp::new();
+
+    // 1. Japanese styled subtitle burn-in + 9:16 portrait Cover fit (no black bars on v1)
+    let created_sub = app
+        .create_project(
+            "Japanese Subtitle & Portrait Cover Reel".to_string(),
+            CanvasSpec {
+                width: 320,
+                height: 568,
+                fps: 24,
+                background_hex: "#000000".to_string(),
+            },
+            "gui",
+        )
+        .expect("project created");
+    let sub_pid = created_sub.document.id;
+
+    app.add_timeline_clip(
+        &sub_pid,
+        "v1",
+        TimelineClip {
+            id: "clip_portrait_bg".to_string(),
+            name: "Landscape Footage on Vertical Canvas".to_string(),
+            source_path: landscape_clip.to_string_lossy().to_string(),
+            start_ms: 0,
+            duration_ms: 3_000,
+            source_in_ms: 0,
+            transform: ClipTransform::default(),
+            adjustment: ClipColorAdjustment::default(),
+            transition_in: None,
+            keyframes: Vec::new(),
+            effects: Vec::new(),
+            volume_db: 0.0,
+            muted: false,
+        },
+        ClipPlacementMode::Append,
+        "gui",
+    )
+    .expect("v1 clip added");
+
+    app.upsert_subtitle_cue(
+        &sub_pid,
+        "sub_1",
+        SubtitleCue {
+            id: "jp_bottom".to_string(),
+            start_ms: 500,
+            end_ms: 1_400,
+            text: "夕暮れの海辺を歩く".to_string(),
+            style: SubtitleStyle {
+                font_size: 56,
+                color_hex: "#ffffff".to_string(),
+                outline_color_hex: "#000000".to_string(),
+                outline_width: 3.0,
+                background_hex: "#000000".to_string(),
+                background_opacity: 0.65,
+                position: SubtitlePosition::Bottom,
+                animation: SubtitleAnimation::None,
+                ..SubtitleStyle::default()
+            },
+        },
+        "gui",
+    )
+    .expect("jp bottom cue added");
+
+    app.upsert_subtitle_cue(
+        &sub_pid,
+        "sub_1",
+        SubtitleCue {
+            id: "jp_top".to_string(),
+            start_ms: 1_600,
+            end_ms: 2_500,
+            text: "今日のハイライト！".to_string(),
+            style: SubtitleStyle {
+                font_size: 58,
+                color_hex: "#ffea54".to_string(),
+                outline_color_hex: "#101010".to_string(),
+                outline_width: 3.0,
+                background_hex: "#141428".to_string(),
+                background_opacity: 0.70,
+                position: SubtitlePosition::Top,
+                animation: SubtitleAnimation::SlideUp,
+                ..SubtitleStyle::default()
+            },
+        },
+        "gui",
+    )
+    .expect("jp top cue added");
+
+    let sub_mp4 = work_dir.join("japanese_sub_cover.mp4");
+    let sub_outcome = app
+        .export_video(
+            &sub_pid,
+            &VideoExportSpec {
+                output_path: sub_mp4.to_string_lossy().to_string(),
+                width: 320,
+                height: 568,
+                fps: 24,
+                mix_preset: AudioMixPreset::FullMix,
+                include_subtitles: true,
+            },
+        )
+        .expect("subtitle + cover export succeeds");
+
+    let sub_args_joined = sub_outcome.ffmpeg_args.join(" ");
+    assert!(
+        sub_args_joined.contains("force_original_aspect_ratio=increase"),
+        "9:16 portrait base clip must use cover fit (increase + crop): {sub_args_joined}"
+    );
+
+    if has_ffmpeg {
+        assert!(sub_outcome.executed_ffmpeg);
+        assert!(
+            sub_outcome.subtitles_burned_in,
+            "Japanese subtitles must be burned into video pixels even without FFmpeg drawtext"
+        );
+
+        let before_sub = extract_mp4_frame_rgb24(&sub_mp4, 0.15);
+        let during_bottom = extract_mp4_frame_rgb24(&sub_mp4, 0.95);
+        let during_top = extract_mp4_frame_rgb24(&sub_mp4, 2.05);
+        let after_sub = extract_mp4_frame_rgb24(&sub_mp4, 2.85);
+
+        // Cover fit verification: top-left corner pixel must be coral red (not black bar!)
+        assert!(
+            before_sub[0] > 160 && before_sub[1] < 120,
+            "top-left pixel should be filled by cover-fit clip, got RGB=({},{},{})",
+            before_sub[0],
+            before_sub[1],
+            before_sub[2]
+        );
+        // Bottom-right corner pixel must also be filled (no bottom letterbox bar)
+        let last_px = before_sub.len() - 3;
+        assert!(
+            before_sub[last_px] > 160 && before_sub[last_px + 1] < 120,
+            "bottom-right pixel should be filled by cover-fit clip, got RGB=({},{},{})",
+            before_sub[last_px],
+            before_sub[last_px + 1],
+            before_sub[last_px + 2]
+        );
+
+        // Japanese subtitle burn-in verification: visible pixel delta while cues are active
+        let mad_bottom = mean_abs_diff(&before_sub, &during_bottom);
+        let mad_top = mean_abs_diff(&before_sub, &during_top);
+        let mad_after = mean_abs_diff(&before_sub, &after_sub);
+        assert!(
+            mad_bottom > 1.0,
+            "expected visible burned-in Japanese bottom subtitle (MAD={mad_bottom:.3})"
+        );
+        assert!(
+            mad_top > 1.0,
+            "expected visible burned-in Japanese top subtitle (MAD={mad_top:.3})"
+        );
+        assert!(
+            mad_after < 0.5,
+            "subtitle should disappear cleanly after end_ms (MAD={mad_after:.3})"
+        );
+    }
+
+    // 2. Dynamic Opacity keyframe interpolation (0.2 -> 1.0)
+    let created_op = app
+        .create_project(
+            "Opacity Keyframe Test".to_string(),
+            CanvasSpec {
+                width: 320,
+                height: 180,
+                fps: 24,
+                background_hex: "#000000".to_string(),
+            },
+            "gui",
+        )
+        .expect("opacity project created");
+    let op_pid = created_op.document.id;
+
+    app.add_timeline_clip(
+        &op_pid,
+        "v1",
+        TimelineClip {
+            id: "clip_opacity_anim".to_string(),
+            name: "Fade-In Panel".to_string(),
+            source_path: bright_panel.to_string_lossy().to_string(),
+            start_ms: 0,
+            duration_ms: 2_000,
+            source_in_ms: 0,
+            transform: ClipTransform::default(),
+            adjustment: ClipColorAdjustment::default(),
+            transition_in: None,
+            keyframes: vec![
+                KeyframeSpec {
+                    id: "kf_op_0".to_string(),
+                    property: KeyframeProperty::Opacity,
+                    time_ms: 0,
+                    value: 0.2,
+                    easing: EasingKind::EaseInOut,
+                },
+                KeyframeSpec {
+                    id: "kf_op_1".to_string(),
+                    property: KeyframeProperty::Opacity,
+                    time_ms: 2_000,
+                    value: 1.0,
+                    easing: EasingKind::EaseInOut,
+                },
+            ],
+            effects: Vec::new(),
+            volume_db: 0.0,
+            muted: false,
+        },
+        ClipPlacementMode::Append,
+        "gui",
+    )
+    .expect("opacity clip added");
+
+    let op_mp4 = work_dir.join("opacity_keyframes.mp4");
+    let op_outcome = app
+        .export_video(
+            &op_pid,
+            &VideoExportSpec {
+                output_path: op_mp4.to_string_lossy().to_string(),
+                width: 320,
+                height: 180,
+                fps: 24,
+                mix_preset: AudioMixPreset::FullMix,
+                include_subtitles: false,
+            },
+        )
+        .expect("opacity keyframe export succeeds");
+
+    let op_args_joined = op_outcome.ffmpeg_args.join(" ");
+    assert!(
+        op_args_joined.contains("alphaextract") && op_args_joined.contains("geq=lum="),
+        "animated opacity must emit dynamic alpha expression: {op_args_joined}"
+    );
+
+    if has_ffmpeg {
+        assert!(op_outcome.executed_ffmpeg);
+        let early = extract_mp4_frame_rgb24(&op_mp4, 0.15);
+        let late = extract_mp4_frame_rgb24(&op_mp4, 1.85);
+        let early_mean = mean_rgb_luma(&early);
+        let late_mean = mean_rgb_luma(&late);
+        assert!(
+            late_mean > early_mean * 2.0 && late_mean > 180.0 && early_mean < 90.0,
+            "opacity keyframe 0.2->1.0 must noticeably brighten frame (early={early_mean:.2}, late={late_mean:.2})"
+        );
+    }
+
+    // 3. Dynamic CropWidth keyframe interpolation (0.25 -> 1.0)
+    let created_crop = app
+        .create_project(
+            "CropWidth Keyframe Test".to_string(),
+            CanvasSpec {
+                width: 320,
+                height: 180,
+                fps: 24,
+                background_hex: "#000000".to_string(),
+            },
+            "gui",
+        )
+        .expect("crop project created");
+    let crop_pid = created_crop.document.id;
+
+    app.add_timeline_clip(
+        &crop_pid,
+        "v1",
+        TimelineClip {
+            id: "clip_crop_anim".to_string(),
+            name: "Wipe Reveal Panel".to_string(),
+            source_path: bright_panel.to_string_lossy().to_string(),
+            start_ms: 0,
+            duration_ms: 2_000,
+            source_in_ms: 0,
+            transform: ClipTransform::default(),
+            adjustment: ClipColorAdjustment::default(),
+            transition_in: None,
+            keyframes: vec![
+                KeyframeSpec {
+                    id: "kf_cw_0".to_string(),
+                    property: KeyframeProperty::CropWidth,
+                    time_ms: 0,
+                    value: 0.25,
+                    easing: EasingKind::Linear,
+                },
+                KeyframeSpec {
+                    id: "kf_cw_1".to_string(),
+                    property: KeyframeProperty::CropWidth,
+                    time_ms: 2_000,
+                    value: 1.0,
+                    easing: EasingKind::Linear,
+                },
+            ],
+            effects: Vec::new(),
+            volume_db: 0.0,
+            muted: false,
+        },
+        ClipPlacementMode::Append,
+        "gui",
+    )
+    .expect("crop clip added");
+
+    let crop_mp4 = work_dir.join("crop_width_keyframes.mp4");
+    let crop_outcome = app
+        .export_video(
+            &crop_pid,
+            &VideoExportSpec {
+                output_path: crop_mp4.to_string_lossy().to_string(),
+                width: 320,
+                height: 180,
+                fps: 24,
+                mix_preset: AudioMixPreset::FullMix,
+                include_subtitles: false,
+            },
+        )
+        .expect("crop_width keyframe export succeeds");
+
+    let crop_args_joined = crop_outcome.ffmpeg_args.join(" ");
+    assert!(
+        crop_args_joined.contains("alphaextract") && crop_args_joined.contains("geq=lum="),
+        "animated crop_width must emit dynamic crop alpha mask: {crop_args_joined}"
+    );
+
+    if has_ffmpeg {
+        assert!(crop_outcome.executed_ffmpeg);
+        let early = extract_mp4_frame_rgb24(&crop_mp4, 0.15);
+        let late = extract_mp4_frame_rgb24(&crop_mp4, 1.85);
+        let mad = mean_abs_diff(&early, &late);
+        let early_mean = mean_rgb_luma(&early);
+        let late_mean = mean_rgb_luma(&late);
+        assert!(
+            mad > 80.0 && late_mean > early_mean * 2.0,
+            "crop_width keyframe 0.25->1.0 must visibly reveal clip (MAD={mad:.2}, early={early_mean:.2}, late={late_mean:.2})"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&work_dir);
+}
