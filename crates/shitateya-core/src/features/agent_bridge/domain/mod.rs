@@ -249,14 +249,14 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "id": { "type": "string" },
                     "enabled": { "type": "boolean", "default": true },
                     "type": { "type": "string", "enum": ["blur", "drop_shadow", "stroke", "rounded_mask"] },
-                    "radius": { "type": "number" },
-                    "offset_x": { "type": "number" },
-                    "offset_y": { "type": "number" },
-                    "blur_radius": { "type": "number" },
-                    "width": { "type": "number" },
-                    "corner_radius": { "type": "number" },
-                    "color_hex": { "type": "string" },
-                    "opacity": { "type": "number" }
+                    "radius": { "type": "number", "description": "Blur radius in pixels for type='blur' (alias: blur_radius)" },
+                    "offset_x": { "type": "number", "description": "Horizontal shadow offset in pixels for type='drop_shadow'" },
+                    "offset_y": { "type": "number", "description": "Vertical shadow offset in pixels for type='drop_shadow'" },
+                    "blur_radius": { "type": "number", "description": "Shadow blur radius in pixels for type='drop_shadow'; also accepted as an alias for 'radius' when type='blur'" },
+                    "width": { "type": "number", "description": "Border width in pixels for type='stroke'" },
+                    "corner_radius": { "type": "number", "description": "Corner radius in pixels for type='rounded_mask'" },
+                    "color_hex": { "type": "string", "description": "Hex color (e.g. '#000000') for type='drop_shadow' or type='stroke'" },
+                    "opacity": { "type": "number", "description": "Effect opacity (0.0..=1.0) for type='drop_shadow' or type='stroke'" }
                 }
             }),
         ),
