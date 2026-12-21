@@ -1,0 +1,2279 @@
+import { AudioWaveform, Gauge, Power, RotateCcw, Sliders, Sparkles, Waves } from "lucide-react";
+import {
+  type PointerEvent as ReactPointerEvent,
+  type WheelEvent as ReactWheelEvent,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { PrecisionSlider } from "../../app/PrecisionSlider";
+import {
+  type AutomationKeyframe,
+  applyFairlightPreset,
+  clampFinite,
+  createDefaultEqBands,
+  createDefaultFairlightChain,
+  DENOISE_BAND_MODE_OPTIONS,
+  EQ_FILTER_TYPE_OPTIONS,
+  type EqBandConfig,
+  type EqFilterType,
+  FAIRLIGHT_PRESETS,
+  type FairlightAudioChain,
+  type FairlightPresetId,
+  MAX_EQ_FREQ_HZ,
+  MAX_EQ_GAIN_DB,
+  MAX_EQ_Q,
+  MIN_EQ_FREQ_HZ,
+  MIN_EQ_GAIN_DB,
+  MIN_EQ_Q,
+  REVERB_ROOM_PRESETS,
+  type ReverbRoomPresetId,
+  resetFairlightChain,
+  updateEqBandInChain,
+} from "./audioDspTypes";
+import {
+  buildAutomationSvgPath,
+  buildCompressorTransferCurve,
+  buildCompressorTransferSvgPath,
+  buildEqResponseSvgPaths,
+  EQ_DB_GRID_TICKS,
+  EQ_FREQUENCY_GRID_TICKS,
+  estimateFairlightTelemetry,
+  evaluateCombinedEqResponse,
+  evaluateCompressorTransferDb,
+  formatFrequencyLabel,
+  formatSignedDb,
+  frequencyToSvgX,
+  gainDbToSvgY,
+  gainReductionToMeterRatio,
+  generateLogFrequencyGrid,
+  svgXToFrequency,
+  svgYToGainDb,
+} from "./audioEqMath";
+
+export type FairlightRackSection = "all" | "eq" | "dynamics" | "fx" | "pitch_auto";
+export type AutomationPreviewLane = "volume" | "pan";
+
+export interface FairlightRackPanelProps {
+  chain?: FairlightAudioChain;
+  onChange?: (next: FairlightAudioChain) => void;
+  targetLabel?: string;
+  inputLevelDb?: number;
+  durationMs?: number;
+  initialSection?: FairlightRackSection;
+  compact?: boolean;
+}
+
+const EQ_SVG_WIDTH = 520;
+const EQ_SVG_HEIGHT = 188;
+const EQ_PAD_LEFT = 30;
+const EQ_PAD_RIGHT = 12;
+const EQ_PAD_TOP = 12;
+const EQ_PAD_BOTTOM = 22;
+
+const COMP_SVG_SIZE = 132;
+const COMP_SVG_PAD = 10;
+
+const AUTO_SVG_WIDTH = 300;
+const AUTO_SVG_HEIGHT = 86;
+
+const EQ_SAMPLE_FREQUENCIES = generateLogFrequencyGrid(144, MIN_EQ_FREQ_HZ, MAX_EQ_FREQ_HZ);
+
+const RACK_SECTION_TABS: readonly { id: FairlightRackSection; label: string }[] = [
+  { id: "all", label: "全体" },
+  { id: "eq", label: "EQ" },
+  { id: "dynamics", label: "ダイナミクス" },
+  { id: "fx", label: "空間・ノイズ" },
+  { id: "pitch_auto", label: "ピッチ・オート" },
+];
+
+export function computeEqBandFromPointer(
+  clientX: number,
+  clientY: number,
+  rect: Pick<DOMRect, "left" | "top" | "width" | "height">,
+  filterType: EqFilterType,
+): { frequencyHz: number; gainDb: number } {
+  const svgX = ((clientX - rect.left) / Math.max(1, rect.width)) * EQ_SVG_WIDTH;
+  const svgY = ((clientY - rect.top) / Math.max(1, rect.height)) * EQ_SVG_HEIGHT;
+  const freq = svgXToFrequency(svgX, EQ_SVG_WIDTH, EQ_PAD_LEFT, EQ_PAD_RIGHT);
+  const rawGain = svgYToGainDb(
+    svgY,
+    EQ_SVG_HEIGHT,
+    MIN_EQ_GAIN_DB,
+    MAX_EQ_GAIN_DB,
+    EQ_PAD_TOP,
+    EQ_PAD_BOTTOM,
+  );
+  const supportsGain = filterType !== "high_pass" && filterType !== "low_pass";
+  return {
+    frequencyHz: Math.round(clampFinite(freq, MIN_EQ_FREQ_HZ, MAX_EQ_FREQ_HZ, 1_000)),
+    gainDb: supportsGain
+      ? Number(clampFinite(rawGain, MIN_EQ_GAIN_DB, MAX_EQ_GAIN_DB, 0).toFixed(1))
+      : 0,
+  };
+}
+
+export function adjustEqBandQByWheel(currentQ: number, deltaY: number): number {
+  const stepFactor = deltaY < 0 ? 1.12 : 1 / 1.12;
+  const next = clampFinite(currentQ * stepFactor, MIN_EQ_Q, MAX_EQ_Q, 1.0);
+  return Number(next.toFixed(2));
+}
+
+function buildAutomationPresetPoints(
+  lane: AutomationPreviewLane,
+  shape: "flat" | "fade" | "duck" | "sweep",
+  durationMs: number,
+): AutomationKeyframe[] {
+  const total = Math.max(1_000, Math.round(durationMs));
+  if (lane === "volume") {
+    if (shape === "fade") {
+      return [
+        { timeMs: 0, value: -36 },
+        { timeMs: Math.round(total * 0.15), value: 0 },
+        { timeMs: Math.round(total * 0.85), value: 0 },
+        { timeMs: total, value: -36 },
+      ];
+    }
+    if (shape === "duck") {
+      return [
+        { timeMs: 0, value: -2 },
+        { timeMs: Math.round(total * 0.15), value: -12 },
+        { timeMs: Math.round(total * 0.75), value: -12 },
+        { timeMs: Math.round(total * 0.9), value: -2 },
+        { timeMs: total, value: -2 },
+      ];
+    }
+    return [
+      { timeMs: 0, value: 0 },
+      { timeMs: total, value: 0 },
+    ];
+  }
+  if (shape === "sweep") {
+    return [
+      { timeMs: 0, value: -0.75 },
+      { timeMs: Math.round(total * 0.5), value: 0 },
+      { timeMs: total, value: 0.75 },
+    ];
+  }
+  return [
+    { timeMs: 0, value: 0 },
+    { timeMs: total, value: 0 },
+  ];
+}
+
+interface ModuleHeaderProps {
+  title: string;
+  subtitle?: string;
+  enabled: boolean;
+  disabled?: boolean;
+  toggleLabel: string;
+  onToggle: () => void;
+}
+
+function ModuleHeader({
+  title,
+  subtitle,
+  enabled,
+  disabled = false,
+  toggleLabel,
+  onToggle,
+}: ModuleHeaderProps) {
+  return (
+    <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1">
+      <div className="flex min-w-0 items-center gap-1.5">
+        <span
+          aria-hidden="true"
+          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+            enabled && !disabled ? "bg-[var(--status-ok)]" : "bg-[var(--text-muted)]/45"
+          }`}
+        />
+        <span className="truncate text-[10px] font-semibold tracking-[0.03em] text-[var(--text-primary)]">
+          {title}
+        </span>
+        {subtitle && (
+          <span className="truncate text-[9px] text-[var(--text-muted)]">{subtitle}</span>
+        )}
+      </div>
+      <button
+        type="button"
+        disabled={disabled}
+        aria-label={toggleLabel}
+        aria-pressed={enabled}
+        onClick={onToggle}
+        className={`flex h-[18px] items-center gap-1 rounded-[2px] px-1.5 text-[9px] font-semibold transition-colors ${
+          enabled
+            ? "bg-[var(--accent-focus)]/20 text-[var(--accent-focus)] ring-1 ring-inset ring-[var(--accent-focus)]/60"
+            : "border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+        } disabled:opacity-40`}
+      >
+        <Power className="h-2.5 w-2.5" />
+        <span>{enabled ? "ON" : "OFF"}</span>
+      </button>
+    </div>
+  );
+}
+
+export function FairlightRackPanel({
+  chain: controlledChain,
+  onChange: controlledOnChange,
+  targetLabel = "Master Audio Bus",
+  inputLevelDb = -14,
+  durationMs = 10_000,
+  initialSection = "all",
+  compact = false,
+}: FairlightRackPanelProps) {
+  const [internalChain, setInternalChain] = useState<FairlightAudioChain>(
+    createDefaultFairlightChain,
+  );
+  const [selectedBandIndex, setSelectedBandIndex] = useState<number>(3);
+  const [activeSection, setActiveSection] = useState<FairlightRackSection>(initialSection);
+  const [automationLane, setAutomationLane] = useState<AutomationPreviewLane>("volume");
+
+  const eqSvgRef = useRef<SVGSVGElement>(null);
+  const draggingBandRef = useRef<number | null>(null);
+
+  const chain = controlledChain ?? internalChain;
+  const commitChain = (next: FairlightAudioChain) => {
+    if (controlledOnChange) {
+      controlledOnChange(next);
+    } else {
+      setInternalChain(next);
+    }
+  };
+
+  const selectedBand: EqBandConfig = chain.eq.bands[selectedBandIndex] ?? chain.eq.bands[0];
+  const chainBypassed = !chain.enabled;
+
+  // Combined 6-band EQ response + selected band highlight curve
+  const combinedEqSamples = useMemo(
+    () =>
+      evaluateCombinedEqResponse(chain.eq.bands, EQ_SAMPLE_FREQUENCIES, {
+        eqEnabled: chain.eq.enabled,
+        chainEnabled: chain.enabled,
+        sampleRateHz: chain.sampleRateHz,
+      }),
+    [chain.enabled, chain.eq.bands, chain.eq.enabled, chain.sampleRateHz],
+  );
+
+  const combinedEqPaths = useMemo(
+    () =>
+      buildEqResponseSvgPaths(combinedEqSamples, EQ_SVG_WIDTH, EQ_SVG_HEIGHT, {
+        padLeft: EQ_PAD_LEFT,
+        padRight: EQ_PAD_RIGHT,
+        padTop: EQ_PAD_TOP,
+        padBottom: EQ_PAD_BOTTOM,
+      }),
+    [combinedEqSamples],
+  );
+
+  const selectedBandSamples = useMemo(
+    () =>
+      evaluateCombinedEqResponse([selectedBand], EQ_SAMPLE_FREQUENCIES, {
+        eqEnabled: chain.eq.enabled,
+        chainEnabled: chain.enabled,
+        sampleRateHz: chain.sampleRateHz,
+      }),
+    [chain.enabled, chain.eq.enabled, chain.sampleRateHz, selectedBand],
+  );
+
+  const selectedBandPaths = useMemo(
+    () =>
+      buildEqResponseSvgPaths(selectedBandSamples, EQ_SVG_WIDTH, EQ_SVG_HEIGHT, {
+        padLeft: EQ_PAD_LEFT,
+        padRight: EQ_PAD_RIGHT,
+        padTop: EQ_PAD_TOP,
+        padBottom: EQ_PAD_BOTTOM,
+      }),
+    [selectedBandSamples],
+  );
+
+  // Compressor transfer curve + operating point + live VU/LUFS telemetry
+  const compressorCurve = useMemo(
+    () =>
+      buildCompressorTransferCurve(
+        chain.dynamics.compressor,
+        chain.dynamics.limiter,
+        chain.enabled,
+      ),
+    [chain.dynamics.compressor, chain.dynamics.limiter, chain.enabled],
+  );
+
+  const compressorPath = useMemo(
+    () => buildCompressorTransferSvgPath(compressorCurve, COMP_SVG_SIZE, -60, 0, COMP_SVG_PAD),
+    [compressorCurve],
+  );
+
+  const operatingPoint = useMemo(
+    () =>
+      evaluateCompressorTransferDb(
+        inputLevelDb,
+        chain.dynamics.compressor,
+        chain.dynamics.limiter,
+        chain.enabled,
+      ),
+    [chain.dynamics.compressor, chain.dynamics.limiter, chain.enabled, inputLevelDb],
+  );
+
+  const telemetry = useMemo(
+    () => estimateFairlightTelemetry(inputLevelDb, chain),
+    [chain, inputLevelDb],
+  );
+
+  const grMeterRatio = gainReductionToMeterRatio(telemetry.gainReductionDb, 24);
+
+  // Automation preview curve
+  const activeAutomation =
+    automationLane === "volume" ? chain.volumeAutomation : chain.panAutomation;
+  const autoMin = automationLane === "volume" ? -36 : -1;
+  const autoMax = automationLane === "volume" ? 12 : 1;
+  const automationSvgPath = useMemo(
+    () =>
+      buildAutomationSvgPath(
+        activeAutomation,
+        durationMs,
+        autoMin,
+        autoMax,
+        AUTO_SVG_WIDTH,
+        AUTO_SVG_HEIGHT,
+        10,
+        10,
+      ),
+    [activeAutomation, autoMax, autoMin, durationMs],
+  );
+
+  const updateSelectedBand = (
+    patch: Partial<Pick<EqBandConfig, "enabled" | "filterType" | "frequencyHz" | "gainDb" | "q">>,
+  ) => {
+    commitChain(updateEqBandInChain(chain, selectedBandIndex, patch));
+  };
+
+  const handleBandPointerDown = (e: ReactPointerEvent<SVGGElement>, bandIndex: number) => {
+    if (e.button !== 0 || chainBypassed || !chain.eq.enabled) return;
+    e.stopPropagation();
+    setSelectedBandIndex(bandIndex);
+    draggingBandRef.current = bandIndex;
+    eqSvgRef.current?.setPointerCapture(e.pointerId);
+  };
+
+  const handleEqSvgPointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
+    const idx = draggingBandRef.current;
+    if (idx === null || !eqSvgRef.current) return;
+    const band = chain.eq.bands[idx];
+    if (!band) return;
+    const rect = eqSvgRef.current.getBoundingClientRect();
+    const coords = computeEqBandFromPointer(e.clientX, e.clientY, rect, band.filterType);
+    commitChain(
+      updateEqBandInChain(chain, idx, {
+        enabled: true,
+        frequencyHz: coords.frequencyHz,
+        gainDb: coords.gainDb,
+      }),
+    );
+  };
+
+  const handleEqSvgPointerUp = (e: ReactPointerEvent<SVGSVGElement>) => {
+    if (draggingBandRef.current !== null) {
+      draggingBandRef.current = null;
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    }
+  };
+
+  const handleEqWheel = (e: ReactWheelEvent<SVGSVGElement>, targetBandIdx?: number) => {
+    if (chainBypassed || !chain.eq.enabled) return;
+    e.preventDefault();
+    const idx = targetBandIdx ?? selectedBandIndex;
+    const band = chain.eq.bands[idx];
+    if (!band) return;
+    const nextQ = adjustEqBandQByWheel(band.q, e.deltaY);
+    commitChain(updateEqBandInChain(chain, idx, { q: nextQ }));
+  };
+
+  const handleApplyPreset = (presetId: FairlightPresetId) => {
+    commitChain(applyFairlightPreset(presetId));
+  };
+
+  const handleResetAll = () => {
+    commitChain(resetFairlightChain());
+    setSelectedBandIndex(3);
+  };
+
+  const handleSelectReverbRoom = (roomId: ReverbRoomPresetId) => {
+    const preset = REVERB_ROOM_PRESETS.find((r) => r.id === roomId);
+    if (!preset) return;
+    commitChain({
+      ...chain,
+      activePresetId: null,
+      spatial: {
+        ...chain.spatial,
+        reverb: {
+          ...chain.spatial.reverb,
+          enabled: true,
+          roomPreset: preset.id,
+          roomSize: preset.roomSize,
+          decaySec: preset.decaySec,
+          preDelayMs: preset.preDelayMs,
+          damping: preset.damping,
+        },
+      },
+    });
+  };
+
+  const showEq = activeSection === "all" || activeSection === "eq";
+  const showDynamics = activeSection === "all" || activeSection === "dynamics";
+  const showFx = activeSection === "all" || activeSection === "fx";
+  const showPitchAuto = activeSection === "all" || activeSection === "pitch_auto";
+
+  const opSvgX =
+    COMP_SVG_PAD +
+    ((clampFinite(operatingPoint.inputDb, -60, 0, -60) + 60) / 60) *
+      (COMP_SVG_SIZE - COMP_SVG_PAD * 2);
+  const opSvgY =
+    COMP_SVG_PAD +
+    ((0 - clampFinite(operatingPoint.outputDb, -60, 0, -60)) / 60) *
+      (COMP_SVG_SIZE - COMP_SVG_PAD * 2);
+  const threshSvgPos =
+    COMP_SVG_PAD +
+    ((clampFinite(chain.dynamics.compressor.thresholdDb, -60, 0, -18) + 60) / 60) *
+      (COMP_SVG_SIZE - COMP_SVG_PAD * 2);
+  const ceilingSvgY =
+    COMP_SVG_PAD +
+    ((0 - clampFinite(chain.dynamics.limiter.ceilingDb, -60, 0, -1)) / 60) *
+      (COMP_SVG_SIZE - COMP_SVG_PAD * 2);
+
+  return (
+    <section
+      aria-label="Fairlight 音響 DSP スタジオラック"
+      data-testid="fairlight-rack-panel"
+      data-chain-bypassed={chainBypassed ? "true" : "false"}
+      data-active-preset={chain.activePresetId ?? ""}
+      className={`flex min-h-0 flex-col overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] ${
+        compact ? "text-[11px]" : "text-[12px]"
+      }`}
+    >
+      {/* Top Studio Header Bar: Title + Live LUFS/TP/GR Telemetry + Global Bypass & Reset */}
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <AudioWaveform className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
+          <span className="text-[11px] font-semibold tracking-[0.05em] text-[var(--text-primary)]">
+            FAIRLIGHT DSP
+          </span>
+          <span className="truncate rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+            {targetLabel}
+          </span>
+          {chainBypassed && (
+            <span
+              data-testid="fairlight-bypass-badge"
+              className="rounded-[2px] bg-[var(--status-warn)]/20 px-1.5 py-0.5 text-[9px] font-semibold text-[var(--status-warn)]"
+            >
+              BYPASS
+            </span>
+          )}
+        </div>
+
+        {/* Live Telemetry Readout (LUFS / TP / GR + Mini Stereo VU) */}
+        <div className="flex items-center gap-2">
+          <div
+            data-testid="fairlight-telemetry-bar"
+            className="flex items-center gap-2 rounded-[2px] border border-[var(--border-subtle)] bg-[#141518] px-2 py-0.5 font-timecode text-[10px]"
+          >
+            <span className="text-[var(--text-muted)]">
+              LUFS{" "}
+              <strong className="font-semibold text-[var(--status-ok)]">
+                {telemetry.integratedLufs.toFixed(1)}
+              </strong>
+            </span>
+            <span className="text-[var(--text-muted)]">
+              TP{" "}
+              <strong
+                className={`font-semibold ${
+                  telemetry.clipping ? "text-[var(--status-danger)]" : "text-[var(--text-primary)]"
+                }`}
+              >
+                {formatSignedDb(telemetry.truePeakDb)}
+              </strong>
+            </span>
+            <span className="text-[var(--text-muted)]">
+              GR{" "}
+              <strong
+                className={`font-semibold ${
+                  telemetry.gainReductionDb > 0.2
+                    ? "text-[var(--status-warn)]"
+                    : "text-[var(--text-secondary)]"
+                }`}
+              >
+                -{telemetry.gainReductionDb.toFixed(1)} dB
+              </strong>
+            </span>
+            <div className="flex w-10 flex-col gap-[2px]" aria-hidden="true">
+              <div className="h-[3px] w-full overflow-hidden rounded-[1px] bg-[#22262e]">
+                <div
+                  className="h-full bg-[var(--status-ok)]"
+                  style={{ width: `${Math.round(telemetry.vuRatioLeft * 100)}%` }}
+                />
+              </div>
+              <div className="h-[3px] w-full overflow-hidden rounded-[1px] bg-[#22262e]">
+                <div
+                  className="h-full bg-[var(--status-ok)]"
+                  style={{ width: `${Math.round(telemetry.vuRatioRight * 100)}%` }}
+                />
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            data-testid="fairlight-global-bypass"
+            aria-label="DSP チェーン全体バイパス"
+            aria-pressed={chainBypassed}
+            onClick={() => commitChain({ ...chain, enabled: !chain.enabled })}
+            className={`flex h-[22px] items-center gap-1 rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
+              chainBypassed
+                ? "bg-[var(--status-warn)] text-[#141518]"
+                : "border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Power className="h-3 w-3" />
+            <span>{chainBypassed ? "バイパス中" : "全体バイパス"}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="fairlight-global-reset"
+            aria-label="DSP 設定をすべてリセット"
+            onClick={handleResetAll}
+            className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <RotateCcw className="h-3 w-3" />
+            <span>リセット</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Preset Strip + Section Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[#181a1e] px-2.5 py-1.5">
+        <fieldset
+          className="m-0 flex flex-wrap items-center gap-1 border-0 p-0"
+          aria-label="オーディオ DSP プリセット"
+        >
+          <span className="mr-0.5 text-[9px] font-semibold tracking-[0.04em] text-[var(--text-muted)]">
+            PRESETS
+          </span>
+          {FAIRLIGHT_PRESETS.map((preset) => {
+            const active = chain.activePresetId === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                data-fairlight-preset={preset.id}
+                aria-pressed={active}
+                title={`${preset.labelJa}: ${preset.description}`}
+                onClick={() => handleApplyPreset(preset.id)}
+                className={`rounded-[2px] px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                  active
+                    ? "bg-[var(--accent-focus)] text-[#0d0f14] font-semibold"
+                    : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {preset.name}
+              </button>
+            );
+          })}
+        </fieldset>
+
+        <div
+          role="tablist"
+          aria-label="Fairlight ラック表示切替"
+          className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5"
+        >
+          {RACK_SECTION_TABS.map((tab) => {
+            const active = activeSection === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                data-rack-tab={tab.id}
+                onClick={() => setActiveSection(tab.id)}
+                className={`rounded-[2px] px-1.5 py-0.5 text-[10px] font-medium ${
+                  active
+                    ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Main Scrollable Rack Container */}
+      <div
+        className={`flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-2.5 ${
+          chainBypassed ? "opacity-65" : ""
+        }`}
+      >
+        {/* ================================================================ */}
+        {/* RACK 1: Interactive 6-Band Parametric EQ                         */}
+        {/* ================================================================ */}
+        {showEq && (
+          <div
+            data-testid="fairlight-eq-rack"
+            className="overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#191b1f]"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1">
+              <div className="flex items-center gap-1.5">
+                <Sliders className="h-3 w-3 text-[var(--accent-focus)]" />
+                <span className="text-[10px] font-semibold tracking-[0.04em] text-[var(--text-primary)]">
+                  6-BAND PARAMETRIC EQ
+                </span>
+                <span className="text-[9px] text-[var(--text-muted)]">
+                  ドラッグ: 周波数/ゲイン · ホイール: Q値
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-label="EQ をフラットへ初期化"
+                  onClick={() =>
+                    commitChain({
+                      ...chain,
+                      activePresetId: null,
+                      eq: { ...chain.eq, bands: createDefaultEqBands() },
+                    })
+                  }
+                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  フラット
+                </button>
+                <button
+                  type="button"
+                  aria-label="6バンド EQ 有効切替"
+                  aria-pressed={chain.eq.enabled}
+                  onClick={() =>
+                    commitChain({
+                      ...chain,
+                      activePresetId: null,
+                      eq: { ...chain.eq, enabled: !chain.eq.enabled },
+                    })
+                  }
+                  className={`flex h-[18px] items-center gap-1 rounded-[2px] px-1.5 text-[9px] font-semibold ${
+                    chain.eq.enabled
+                      ? "bg-[var(--accent-focus)]/20 text-[var(--accent-focus)] ring-1 ring-inset ring-[var(--accent-focus)]/60"
+                      : "border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
+                  }`}
+                >
+                  <Power className="h-2.5 w-2.5" />
+                  <span>{chain.eq.enabled ? "EQ ON" : "EQ OFF"}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Interactive Logarithmic Frequency Response SVG */}
+            <div className="relative border-b border-[var(--border-subtle)] bg-[#101216] p-1.5">
+              <svg
+                ref={eqSvgRef}
+                data-testid="fairlight-eq-svg"
+                viewBox={`0 0 ${EQ_SVG_WIDTH} ${EQ_SVG_HEIGHT}`}
+                role="img"
+                aria-label="6バンド パラメトリック EQ 周波数応答グラフ (20Hz〜20kHz)"
+                onPointerMove={handleEqSvgPointerMove}
+                onPointerUp={handleEqSvgPointerUp}
+                onWheel={(e) => handleEqWheel(e)}
+                className="block h-[176px] w-full touch-none select-none"
+              >
+                <defs>
+                  <linearGradient id="fairlight-eq-fill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="#4b8df8" stopOpacity="0.28" />
+                    <stop offset="50%" stopColor="#4b8df8" stopOpacity="0.06" />
+                    <stop offset="100%" stopColor="#4b8df8" stopOpacity="0.24" />
+                  </linearGradient>
+                </defs>
+
+                {/* Plot frame */}
+                <rect
+                  x={EQ_PAD_LEFT}
+                  y={EQ_PAD_TOP}
+                  width={EQ_SVG_WIDTH - EQ_PAD_LEFT - EQ_PAD_RIGHT}
+                  height={EQ_SVG_HEIGHT - EQ_PAD_TOP - EQ_PAD_BOTTOM}
+                  fill="#13161b"
+                  stroke="#262a32"
+                  strokeWidth="1"
+                />
+
+                {/* Logarithmic Frequency Grid Lines (20Hz - 20kHz) */}
+                {EQ_FREQUENCY_GRID_TICKS.map((tick) => {
+                  const x = frequencyToSvgX(tick.hz, EQ_SVG_WIDTH, EQ_PAD_LEFT, EQ_PAD_RIGHT);
+                  const isMajor = tick.hz === 100 || tick.hz === 1_000 || tick.hz === 10_000;
+                  return (
+                    <g key={tick.hz}>
+                      <line
+                        x1={x}
+                        y1={EQ_PAD_TOP}
+                        x2={x}
+                        y2={EQ_SVG_HEIGHT - EQ_PAD_BOTTOM}
+                        stroke={isMajor ? "#2e3440" : "#21252d"}
+                        strokeWidth={isMajor ? "1" : "0.75"}
+                      />
+                      <text
+                        x={x}
+                        y={EQ_SVG_HEIGHT - 6}
+                        textAnchor="middle"
+                        fill="#788091"
+                        fontSize="8.5"
+                        fontFamily="JetBrains Mono, ui-monospace, monospace"
+                      >
+                        {tick.label}
+                      </text>
+                    </g>
+                  );
+                })}
+
+                {/* Horizontal dB Grid Lines (+24 .. -24 dB) */}
+                {EQ_DB_GRID_TICKS.map((db) => {
+                  const y = gainDbToSvgY(
+                    db,
+                    EQ_SVG_HEIGHT,
+                    MIN_EQ_GAIN_DB,
+                    MAX_EQ_GAIN_DB,
+                    EQ_PAD_TOP,
+                    EQ_PAD_BOTTOM,
+                  );
+                  const isZero = db === 0;
+                  return (
+                    <g key={db}>
+                      <line
+                        x1={EQ_PAD_LEFT}
+                        y1={y}
+                        x2={EQ_SVG_WIDTH - EQ_PAD_RIGHT}
+                        y2={y}
+                        stroke={isZero ? "#434a58" : "#21252d"}
+                        strokeWidth={isZero ? "1.1" : "0.75"}
+                        strokeDasharray={isZero ? undefined : "2 3"}
+                      />
+                      <text
+                        x={EQ_PAD_LEFT - 4}
+                        y={y + 3}
+                        textAnchor="end"
+                        fill={isZero ? "#aeb6c5" : "#6b7280"}
+                        fontSize="8"
+                        fontFamily="JetBrains Mono, ui-monospace, monospace"
+                      >
+                        {db > 0 ? `+${db}` : db}
+                      </text>
+                    </g>
+                  );
+                })}
+
+                {/* Selected Band Individual Translucent Fill */}
+                {selectedBand.enabled && chain.eq.enabled && chain.enabled && (
+                  <path
+                    data-testid="fairlight-eq-selected-band-curve"
+                    d={selectedBandPaths.fillPath}
+                    fill={selectedBand.colorHex}
+                    fillOpacity="0.16"
+                    stroke={selectedBand.colorHex}
+                    strokeOpacity="0.48"
+                    strokeWidth="1"
+                  />
+                )}
+
+                {/* Combined Frequency Response Area & Curve */}
+                <path d={combinedEqPaths.fillPath} fill="url(#fairlight-eq-fill)" />
+                <path
+                  data-testid="fairlight-eq-combined-curve"
+                  d={combinedEqPaths.strokePath}
+                  fill="none"
+                  stroke={chain.eq.enabled && chain.enabled ? "#4b8df8" : "#636977"}
+                  strokeWidth="2"
+                />
+
+                {/* 6 Interactive Draggable EQ Band Nodes */}
+                {chain.eq.bands.map((band) => {
+                  const cx = frequencyToSvgX(
+                    band.frequencyHz,
+                    EQ_SVG_WIDTH,
+                    EQ_PAD_LEFT,
+                    EQ_PAD_RIGHT,
+                  );
+                  const nodeDb =
+                    band.filterType === "high_pass" || band.filterType === "low_pass"
+                      ? 0
+                      : band.gainDb;
+                  const cy = gainDbToSvgY(
+                    nodeDb,
+                    EQ_SVG_HEIGHT,
+                    MIN_EQ_GAIN_DB,
+                    MAX_EQ_GAIN_DB,
+                    EQ_PAD_TOP,
+                    EQ_PAD_BOTTOM,
+                  );
+                  const isSelected = band.index === selectedBandIndex;
+                  const active = band.enabled && chain.eq.enabled && chain.enabled;
+                  return (
+                    <g
+                      key={band.id}
+                      data-eq-band-node={band.index}
+                      role="slider"
+                      tabIndex={0}
+                      aria-label={`EQ バンド${band.index + 1} ${band.label} ${formatFrequencyLabel(band.frequencyHz)} ${formatSignedDb(band.gainDb)} Q${band.q.toFixed(2)}`}
+                      aria-valuemin={MIN_EQ_GAIN_DB}
+                      aria-valuemax={MAX_EQ_GAIN_DB}
+                      aria-valuenow={band.gainDb}
+                      onPointerDown={(e) => handleBandPointerDown(e, band.index)}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        commitChain(updateEqBandInChain(chain, band.index, { gainDb: 0 }));
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+                          e.preventDefault();
+                          const delta = e.key === "ArrowUp" ? 1 : -1;
+                          commitChain(
+                            updateEqBandInChain(chain, band.index, {
+                              enabled: true,
+                              gainDb: band.gainDb + delta,
+                            }),
+                          );
+                        } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+                          e.preventDefault();
+                          const factor = e.key === "ArrowRight" ? 1.08 : 1 / 1.08;
+                          commitChain(
+                            updateEqBandInChain(chain, band.index, {
+                              enabled: true,
+                              frequencyHz: Math.round(band.frequencyHz * factor),
+                            }),
+                          );
+                        }
+                      }}
+                      className="cursor-grab outline-none active:cursor-grabbing"
+                    >
+                      {isSelected && (
+                        <circle
+                          cx={cx}
+                          cy={cy}
+                          r={11}
+                          fill="none"
+                          stroke={band.colorHex}
+                          strokeOpacity="0.45"
+                          strokeWidth="1.5"
+                        />
+                      )}
+                      <circle
+                        cx={cx}
+                        cy={cy}
+                        r={isSelected ? 7.5 : 6.5}
+                        fill={active ? band.colorHex : "#25282e"}
+                        stroke={isSelected ? "#ffffff" : band.colorHex}
+                        strokeWidth={isSelected ? "1.8" : "1.2"}
+                        opacity={active ? 1 : 0.55}
+                      />
+                      <text
+                        x={cx}
+                        y={cy + 3}
+                        textAnchor="middle"
+                        fill={active ? "#101216" : "#9aa0ad"}
+                        fontSize="8"
+                        fontWeight="700"
+                        className="pointer-events-none"
+                      >
+                        {band.index + 1}
+                      </text>
+                      <title>
+                        {`Band ${band.index + 1} (${band.label}): ${formatFrequencyLabel(band.frequencyHz)} / ${formatSignedDb(band.gainDb)} / Q ${band.q.toFixed(2)}`}
+                      </title>
+                    </g>
+                  );
+                })}
+              </svg>
+            </div>
+
+            {/* 6-Band Quick Selector & Individual Bypass Strip */}
+            <div className="grid grid-cols-3 gap-1 border-b border-[var(--border-subtle)] bg-[#16181c] p-1.5 sm:grid-cols-6">
+              {chain.eq.bands.map((band) => {
+                const isSelected = band.index === selectedBandIndex;
+                return (
+                  <div
+                    key={band.id}
+                    data-eq-band-card={band.index}
+                    className={`flex flex-col gap-0.5 rounded-[2px] border px-1.5 py-1 ${
+                      isSelected
+                        ? "border-[var(--accent-focus)] bg-[var(--bg-active)]/70"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-panel)]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedBandIndex(band.index)}
+                        className="flex min-w-0 items-center gap-1 text-left text-[9px] font-semibold text-[var(--text-primary)]"
+                      >
+                        <span
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{
+                            backgroundColor: band.enabled ? band.colorHex : "#484f5c",
+                          }}
+                        />
+                        <span className="truncate">
+                          {band.index + 1} {band.label}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`バンド${band.index + 1} ${band.label} バイパス切替`}
+                        aria-pressed={band.enabled}
+                        onClick={() =>
+                          commitChain(
+                            updateEqBandInChain(chain, band.index, { enabled: !band.enabled }),
+                          )
+                        }
+                        className={`rounded-[2px] px-1 text-[8px] font-semibold ${
+                          band.enabled
+                            ? "bg-[var(--status-ok)]/20 text-[var(--status-ok)]"
+                            : "bg-[#101216] text-[var(--text-muted)]"
+                        }`}
+                      >
+                        {band.enabled ? "ON" : "BYP"}
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedBandIndex(band.index)}
+                      className="flex items-center justify-between font-timecode text-[9px] text-[var(--text-secondary)]"
+                    >
+                      <span>{formatFrequencyLabel(band.frequencyHz)}</span>
+                      <span>
+                        {band.filterType === "high_pass" || band.filterType === "low_pass"
+                          ? band.filterType === "high_pass"
+                            ? "HPF"
+                            : "LPF"
+                          : formatSignedDb(band.gainDb)}
+                      </span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Selected Band Precision Controls (Filter Type, Frequency, Gain, Q numeric & slider) */}
+            <div className="grid grid-cols-1 gap-2 p-2 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="flex flex-col justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5">
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="font-semibold" style={{ color: selectedBand.colorHex }}>
+                    Band {selectedBand.index + 1} ({selectedBand.label})
+                  </span>
+                  <span className="text-[9px] text-[var(--text-muted)]">フィルタ種別</span>
+                </div>
+                <div className="grid grid-cols-5 gap-0.5">
+                  {EQ_FILTER_TYPE_OPTIONS.map((opt) => {
+                    const active = selectedBand.filterType === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-eq-filter-type={opt.id}
+                        aria-pressed={active}
+                        title={opt.label}
+                        onClick={() => updateSelectedBand({ filterType: opt.id, enabled: true })}
+                        className={`rounded-[2px] py-1 text-[9px] font-semibold ${
+                          active
+                            ? "bg-[var(--accent-focus)] text-[#0d0f14]"
+                            : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {opt.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1">
+                <PrecisionSlider
+                  label="周波数 (Freq)"
+                  value={selectedBand.frequencyHz}
+                  min={MIN_EQ_FREQ_HZ}
+                  max={MAX_EQ_FREQ_HZ}
+                  step={1}
+                  defaultValue={createDefaultEqBands()[selectedBand.index]?.frequencyHz ?? 1_000}
+                  unit=" Hz"
+                  precision={0}
+                  disabled={chainBypassed || !chain.eq.enabled}
+                  onChange={(next) => updateSelectedBand({ frequencyHz: next, enabled: true })}
+                />
+              </div>
+
+              <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1">
+                <PrecisionSlider
+                  label="ゲイン (Gain)"
+                  value={selectedBand.gainDb}
+                  min={MIN_EQ_GAIN_DB}
+                  max={MAX_EQ_GAIN_DB}
+                  step={0.1}
+                  defaultValue={0}
+                  unit=" dB"
+                  bipolar
+                  precision={1}
+                  disabled={
+                    chainBypassed ||
+                    !chain.eq.enabled ||
+                    selectedBand.filterType === "high_pass" ||
+                    selectedBand.filterType === "low_pass"
+                  }
+                  onChange={(next) => updateSelectedBand({ gainDb: next, enabled: true })}
+                />
+              </div>
+
+              <div className="flex flex-col gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1">
+                <PrecisionSlider
+                  label="Q 値 (帯域幅)"
+                  value={selectedBand.q}
+                  min={MIN_EQ_Q}
+                  max={MAX_EQ_Q}
+                  step={0.05}
+                  defaultValue={1.0}
+                  precision={2}
+                  disabled={chainBypassed || !chain.eq.enabled}
+                  onChange={(next) => updateSelectedBand({ q: next })}
+                />
+                <label className="flex items-center justify-between gap-1 text-[9px] text-[var(--text-muted)]">
+                  <span>Q 直接入力</span>
+                  <input
+                    type="number"
+                    min={MIN_EQ_Q}
+                    max={MAX_EQ_Q}
+                    step={0.1}
+                    aria-label="選択バンドの Q 値数値入力"
+                    disabled={chainBypassed || !chain.eq.enabled}
+                    value={selectedBand.q}
+                    onChange={(e) => {
+                      const parsed = Number.parseFloat(e.target.value);
+                      if (!Number.isNaN(parsed)) {
+                        updateSelectedBand({ q: parsed });
+                      }
+                    }}
+                    className="w-16 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-right font-timecode text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                  />
+                </label>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ================================================================ */}
+        {/* RACK 2: Dynamics (Compressor + Transfer SVG + GR / Limiter / Gate) */}
+        {/* ================================================================ */}
+        {showDynamics && (
+          <div
+            data-testid="fairlight-dynamics-rack"
+            className="grid grid-cols-1 gap-2 lg:grid-cols-12"
+          >
+            {/* Compressor Module */}
+            <div className="overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#191b1f] lg:col-span-7">
+              <ModuleHeader
+                title="COMPRESSOR"
+                subtitle="ダイナミクス圧縮"
+                enabled={chain.dynamics.compressor.enabled}
+                disabled={chainBypassed}
+                toggleLabel="コンプレッサー有効切替"
+                onToggle={() =>
+                  commitChain({
+                    ...chain,
+                    activePresetId: null,
+                    dynamics: {
+                      ...chain.dynamics,
+                      compressor: {
+                        ...chain.dynamics.compressor,
+                        enabled: !chain.dynamics.compressor.enabled,
+                      },
+                    },
+                  })
+                }
+              />
+
+              <div className="grid grid-cols-1 gap-2 p-2 sm:grid-cols-[148px_1fr]">
+                {/* Transfer Curve SVG + Vertical Gain Reduction Meter */}
+                <div className="flex items-stretch gap-1.5">
+                  <div className="flex-1 overflow-hidden rounded-[2px] border border-[var(--border-subtle)] bg-[#101216] p-1">
+                    <svg
+                      data-testid="fairlight-compressor-svg"
+                      viewBox={`0 0 ${COMP_SVG_SIZE} ${COMP_SVG_SIZE}`}
+                      role="img"
+                      aria-label="コンプレッサー入出力伝達曲線"
+                      className="block h-[120px] w-full"
+                    >
+                      <rect
+                        x={COMP_SVG_PAD}
+                        y={COMP_SVG_PAD}
+                        width={COMP_SVG_SIZE - COMP_SVG_PAD * 2}
+                        height={COMP_SVG_SIZE - COMP_SVG_PAD * 2}
+                        fill="#13161b"
+                        stroke="#262a32"
+                        strokeWidth="1"
+                      />
+                      {/* 1:1 Identity Reference Line */}
+                      <line
+                        x1={COMP_SVG_PAD}
+                        y1={COMP_SVG_SIZE - COMP_SVG_PAD}
+                        x2={COMP_SVG_SIZE - COMP_SVG_PAD}
+                        y2={COMP_SVG_PAD}
+                        stroke="#343841"
+                        strokeWidth="1"
+                        strokeDasharray="3 3"
+                      />
+                      {/* Threshold Crosshair */}
+                      <line
+                        x1={threshSvgPos}
+                        y1={COMP_SVG_PAD}
+                        x2={threshSvgPos}
+                        y2={COMP_SVG_SIZE - COMP_SVG_PAD}
+                        stroke="#d9a441"
+                        strokeOpacity="0.45"
+                        strokeWidth="1"
+                        strokeDasharray="2 2"
+                      />
+                      {/* Limiter Ceiling Line */}
+                      {chain.dynamics.limiter.enabled && (
+                        <line
+                          x1={COMP_SVG_PAD}
+                          y1={ceilingSvgY}
+                          x2={COMP_SVG_SIZE - COMP_SVG_PAD}
+                          y2={ceilingSvgY}
+                          stroke="#e05a5a"
+                          strokeOpacity="0.7"
+                          strokeWidth="1"
+                        />
+                      )}
+                      {/* Active Transfer Curve */}
+                      <path
+                        data-testid="fairlight-compressor-curve"
+                        d={compressorPath}
+                        fill="none"
+                        stroke={
+                          chain.dynamics.compressor.enabled && chain.enabled ? "#3fb97a" : "#636977"
+                        }
+                        strokeWidth="2"
+                      />
+                      {/* Live Operating Point */}
+                      <circle
+                        cx={opSvgX}
+                        cy={opSvgY}
+                        r="3.5"
+                        fill="#d9a441"
+                        stroke="#101216"
+                        strokeWidth="1"
+                      />
+                    </svg>
+                  </div>
+
+                  {/* Gain Reduction Meter */}
+                  <output
+                    data-testid="fairlight-gr-meter"
+                    aria-label={`ゲインリダクション -${telemetry.gainReductionDb.toFixed(1)} dB`}
+                    className="flex w-7 flex-col items-center justify-between rounded-[2px] border border-[var(--border-subtle)] bg-[#101216] py-1"
+                  >
+                    <span className="font-timecode text-[8px] font-semibold text-[var(--status-warn)]">
+                      GR
+                    </span>
+                    <div className="relative my-1 flex w-2.5 flex-1 flex-col justify-start overflow-hidden rounded-[1px] bg-[#1d2027]">
+                      <div
+                        data-testid="fairlight-gr-bar"
+                        className="w-full bg-[var(--status-warn)] transition-[height] duration-75"
+                        style={{ height: `${Math.round(grMeterRatio * 100)}%` }}
+                      />
+                    </div>
+                    <span className="font-timecode text-[8px] text-[var(--text-secondary)]">
+                      -{telemetry.gainReductionDb.toFixed(0)}
+                    </span>
+                  </output>
+                </div>
+
+                {/* Compressor Sliders */}
+                <div className="grid grid-cols-2 gap-x-2.5 gap-y-0.5">
+                  <PrecisionSlider
+                    label="Threshold"
+                    value={chain.dynamics.compressor.thresholdDb}
+                    min={-60}
+                    max={0}
+                    step={0.5}
+                    defaultValue={-18}
+                    unit=" dB"
+                    precision={1}
+                    disabled={chainBypassed}
+                    onChange={(next) =>
+                      commitChain({
+                        ...chain,
+                        activePresetId: null,
+                        dynamics: {
+                          ...chain.dynamics,
+                          compressor: {
+                            ...chain.dynamics.compressor,
+                            enabled: true,
+                            thresholdDb: next,
+                          },
+                        },
+                      })
+                    }
+                  />
+                  <PrecisionSlider
+                    label="Ratio"
+                    value={chain.dynamics.compressor.ratio}
+                    min={1}
+                    max={20}
+                    step={0.1}
+                    defaultValue={3}
+                    unit=":1"
+                    precision={1}
+                    disabled={chainBypassed}
+                    onChange={(next) =>
+                      commitChain({
+                        ...chain,
+                        activePresetId: null,
+                        dynamics: {
+                          ...chain.dynamics,
+                          compressor: {
+                            ...chain.dynamics.compressor,
+                            enabled: true,
+                            ratio: next,
+                          },
+                        },
+                      })
+                    }
+                  />
+                  <PrecisionSlider
+                    label="Attack"
+                    value={chain.dynamics.compressor.attackMs}
+                    min={0.1}
+                    max={500}
+                    step={0.5}
+                    defaultValue={10}
+                    unit=" ms"
+                    precision={1}
+                    disabled={chainBypassed}
+                    onChange={(next) =>
+                      commitChain({
+                        ...chain,
+                        activePresetId: null,
+                        dynamics: {
+                          ...chain.dynamics,
+                          compressor: {
+                            ...chain.dynamics.compressor,
+                            enabled: true,
+                            attackMs: next,
+                          },
+                        },
+                      })
+                    }
+                  />
+                  <PrecisionSlider
+                    label="Release"
+                    value={chain.dynamics.compressor.releaseMs}
+                    min={5}
+                    max={5_000}
+                    step={5}
+                    defaultValue={120}
+                    unit=" ms"
+                    precision={0}
+                    disabled={chainBypassed}
+                    onChange={(next) =>
+                      commitChain({
+                        ...chain,
+                        activePresetId: null,
+                        dynamics: {
+                          ...chain.dynamics,
+                          compressor: {
+                            ...chain.dynamics.compressor,
+                            enabled: true,
+                            releaseMs: next,
+                          },
+                        },
+                      })
+                    }
+                  />
+                  <PrecisionSlider
+                    label="Makeup Gain"
+                    value={chain.dynamics.compressor.makeupGainDb}
+                    min={0}
+                    max={24}
+                    step={0.5}
+                    defaultValue={0}
+                    unit=" dB"
+                    precision={1}
+                    disabled={chainBypassed}
+                    onChange={(next) =>
+                      commitChain({
+                        ...chain,
+                        activePresetId: null,
+                        dynamics: {
+                          ...chain.dynamics,
+                          compressor: {
+                            ...chain.dynamics.compressor,
+                            enabled: true,
+                            makeupGainDb: next,
+                          },
+                        },
+                      })
+                    }
+                  />
+                  <PrecisionSlider
+                    label="Knee"
+                    value={chain.dynamics.compressor.kneeDb}
+                    min={0}
+                    max={18}
+                    step={0.5}
+                    defaultValue={6}
+                    unit=" dB"
+                    precision={1}
+                    disabled={chainBypassed}
+                    onChange={(next) =>
+                      commitChain({
+                        ...chain,
+                        activePresetId: null,
+                        dynamics: {
+                          ...chain.dynamics,
+                          compressor: {
+                            ...chain.dynamics.compressor,
+                            enabled: true,
+                            kneeDb: next,
+                          },
+                        },
+                      })
+                    }
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Limiter + Noise Gate Stacked Column */}
+            <div className="flex flex-col gap-2 lg:col-span-5">
+              {/* Limiter */}
+              <div className="overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#191b1f]">
+                <ModuleHeader
+                  title="LIMITER"
+                  subtitle="ピーク天井保護"
+                  enabled={chain.dynamics.limiter.enabled}
+                  disabled={chainBypassed}
+                  toggleLabel="リミッター有効切替"
+                  onToggle={() =>
+                    commitChain({
+                      ...chain,
+                      activePresetId: null,
+                      dynamics: {
+                        ...chain.dynamics,
+                        limiter: {
+                          ...chain.dynamics.limiter,
+                          enabled: !chain.dynamics.limiter.enabled,
+                        },
+                      },
+                    })
+                  }
+                />
+                <div className="grid grid-cols-2 gap-x-2.5 p-2">
+                  <PrecisionSlider
+                    label="Ceiling"
+                    value={chain.dynamics.limiter.ceilingDb}
+                    min={-24}
+                    max={0}
+                    step={0.1}
+                    defaultValue={-1.0}
+                    unit=" dB"
+                    precision={1}
+                    disabled={chainBypassed}
+                    onChange={(next) =>
+                      commitChain({
+                        ...chain,
+                        activePresetId: null,
+                        dynamics: {
+                          ...chain.dynamics,
+                          limiter: {
+                            ...chain.dynamics.limiter,
+                            enabled: true,
+                            ceilingDb: next,
+                          },
+                        },
+                      })
+                    }
+                  />
+                  <PrecisionSlider
+                    label="Limiter Release"
+                    value={chain.dynamics.limiter.releaseMs}
+                    min={1}
+                    max={2_000}
+                    step={5}
+                    defaultValue={50}
+                    unit=" ms"
+                    precision={0}
+                    disabled={chainBypassed}
+                    onChange={(next) =>
+                      commitChain({
+                        ...chain,
+                        activePresetId: null,
+                        dynamics: {
+                          ...chain.dynamics,
+                          limiter: {
+                            ...chain.dynamics.limiter,
+                            enabled: true,
+                            releaseMs: next,
+                          },
+                        },
+                      })
+                    }
+                  />
+                </div>
+              </div>
+
+              {/* Noise Gate */}
+              <div className="overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#191b1f]">
+                <ModuleHeader
+                  title="NOISE GATE"
+                  subtitle="無音・息継ぎ抑制"
+                  enabled={chain.dynamics.noiseGate.enabled}
+                  disabled={chainBypassed}
+                  toggleLabel="ノイズゲート有効切替"
+                  onToggle={() =>
+                    commitChain({
+                      ...chain,
+                      activePresetId: null,
+                      dynamics: {
+                        ...chain.dynamics,
+                        noiseGate: {
+                          ...chain.dynamics.noiseGate,
+                          enabled: !chain.dynamics.noiseGate.enabled,
+                        },
+                      },
+                    })
+                  }
+                />
+                <div className="grid grid-cols-3 gap-x-2 p-2">
+                  <PrecisionSlider
+                    label="Gate Threshold"
+                    value={chain.dynamics.noiseGate.thresholdDb}
+                    min={-80}
+                    max={0}
+                    step={0.5}
+                    defaultValue={-42}
+                    unit=" dB"
+                    precision={1}
+                    disabled={chainBypassed}
+                    onChange={(next) =>
+                      commitChain({
+                        ...chain,
+                        activePresetId: null,
+                        dynamics: {
+                          ...chain.dynamics,
+                          noiseGate: {
+                            ...chain.dynamics.noiseGate,
+                            enabled: true,
+                            thresholdDb: next,
+                          },
+                        },
+                      })
+                    }
+                  />
+                  <PrecisionSlider
+                    label="Hold"
+                    value={chain.dynamics.noiseGate.holdMs}
+                    min={0}
+                    max={500}
+                    step={5}
+                    defaultValue={40}
+                    unit=" ms"
+                    precision={0}
+                    disabled={chainBypassed}
+                    onChange={(next) =>
+                      commitChain({
+                        ...chain,
+                        activePresetId: null,
+                        dynamics: {
+                          ...chain.dynamics,
+                          noiseGate: {
+                            ...chain.dynamics.noiseGate,
+                            enabled: true,
+                            holdMs: next,
+                          },
+                        },
+                      })
+                    }
+                  />
+                  <PrecisionSlider
+                    label="Gate Release"
+                    value={chain.dynamics.noiseGate.releaseMs}
+                    min={5}
+                    max={5_000}
+                    step={5}
+                    defaultValue={100}
+                    unit=" ms"
+                    precision={0}
+                    disabled={chainBypassed}
+                    onChange={(next) =>
+                      commitChain({
+                        ...chain,
+                        activePresetId: null,
+                        dynamics: {
+                          ...chain.dynamics,
+                          noiseGate: {
+                            ...chain.dynamics.noiseGate,
+                            enabled: true,
+                            releaseMs: next,
+                          },
+                        },
+                      })
+                    }
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ================================================================ */}
+        {/* RACK 3: Cleanup & Spatial FX (Denoise / Reverb / Delay)          */}
+        {/* ================================================================ */}
+        {showFx && (
+          <div data-testid="fairlight-fx-rack" className="grid grid-cols-1 gap-2 lg:grid-cols-3">
+            {/* Denoise */}
+            <div className="overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#191b1f]">
+              <ModuleHeader
+                title="DENOISE"
+                subtitle="環境ノイズ除去"
+                enabled={chain.denoise.enabled}
+                disabled={chainBypassed}
+                toggleLabel="ノイズ除去有効切替"
+                onToggle={() =>
+                  commitChain({
+                    ...chain,
+                    activePresetId: null,
+                    denoise: { ...chain.denoise, enabled: !chain.denoise.enabled },
+                  })
+                }
+              />
+              <div className="space-y-1.5 p-2">
+                <PrecisionSlider
+                  label="除去強度 (Reduction)"
+                  value={chain.denoise.reductionDb}
+                  min={0}
+                  max={48}
+                  step={0.5}
+                  defaultValue={12}
+                  unit=" dB"
+                  precision={1}
+                  disabled={chainBypassed}
+                  onChange={(next) =>
+                    commitChain({
+                      ...chain,
+                      activePresetId: null,
+                      denoise: { ...chain.denoise, enabled: true, reductionDb: next },
+                    })
+                  }
+                />
+                <div className="space-y-1">
+                  <div className="text-[10px] text-[var(--text-secondary)]">帯域モード</div>
+                  <div className="grid grid-cols-2 gap-1">
+                    {DENOISE_BAND_MODE_OPTIONS.map((opt) => {
+                      const active = chain.denoise.bandMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-denoise-mode={opt.id}
+                          aria-pressed={active}
+                          title={opt.description}
+                          disabled={chainBypassed}
+                          onClick={() =>
+                            commitChain({
+                              ...chain,
+                              activePresetId: null,
+                              denoise: { ...chain.denoise, enabled: true, bandMode: opt.id },
+                            })
+                          }
+                          className={`rounded-[2px] px-1.5 py-1 text-[10px] font-medium ${
+                            active
+                              ? "bg-[var(--accent-focus)]/20 text-[var(--accent-focus)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                              : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <PrecisionSlider
+                  label="ノイズフロア"
+                  value={chain.denoise.noiseFloorDb}
+                  min={-80}
+                  max={-20}
+                  step={1}
+                  defaultValue={-45}
+                  unit=" dB"
+                  precision={0}
+                  disabled={chainBypassed}
+                  onChange={(next) =>
+                    commitChain({
+                      ...chain,
+                      activePresetId: null,
+                      denoise: { ...chain.denoise, enabled: true, noiseFloorDb: next },
+                    })
+                  }
+                />
+              </div>
+            </div>
+
+            {/* Reverb */}
+            <div className="overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#191b1f]">
+              <ModuleHeader
+                title="REVERB"
+                subtitle="空間残響"
+                enabled={chain.spatial.reverb.enabled}
+                disabled={chainBypassed}
+                toggleLabel="リバーブ有効切替"
+                onToggle={() =>
+                  commitChain({
+                    ...chain,
+                    activePresetId: null,
+                    spatial: {
+                      ...chain.spatial,
+                      reverb: {
+                        ...chain.spatial.reverb,
+                        enabled: !chain.spatial.reverb.enabled,
+                      },
+                    },
+                  })
+                }
+              />
+              <div className="space-y-1.5 p-2">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
+                    <span>室サイズプリセット</span>
+                    <Sparkles className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
+                  </div>
+                  <div className="grid grid-cols-5 gap-0.5">
+                    {REVERB_ROOM_PRESETS.map((room) => {
+                      const active = chain.spatial.reverb.roomPreset === room.id;
+                      return (
+                        <button
+                          key={room.id}
+                          type="button"
+                          data-reverb-room={room.id}
+                          aria-pressed={active}
+                          disabled={chainBypassed}
+                          onClick={() => handleSelectReverbRoom(room.id)}
+                          className={`rounded-[2px] py-1 text-[9px] font-medium ${
+                            active
+                              ? "bg-[var(--accent-focus)]/20 text-[var(--accent-focus)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                              : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {room.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <PrecisionSlider
+                  label="Mix"
+                  value={Math.round(chain.spatial.reverb.wetMix * 100)}
+                  min={0}
+                  max={100}
+                  step={1}
+                  defaultValue={28}
+                  unit="%"
+                  precision={0}
+                  disabled={chainBypassed}
+                  onChange={(next) =>
+                    commitChain({
+                      ...chain,
+                      activePresetId: null,
+                      spatial: {
+                        ...chain.spatial,
+                        reverb: {
+                          ...chain.spatial.reverb,
+                          enabled: true,
+                          wetMix: next / 100,
+                        },
+                      },
+                    })
+                  }
+                />
+                <PrecisionSlider
+                  label="Decay"
+                  value={chain.spatial.reverb.decaySec}
+                  min={0.1}
+                  max={4.0}
+                  step={0.05}
+                  defaultValue={1.2}
+                  unit=" s"
+                  precision={2}
+                  disabled={chainBypassed}
+                  onChange={(next) =>
+                    commitChain({
+                      ...chain,
+                      activePresetId: null,
+                      spatial: {
+                        ...chain.spatial,
+                        reverb: {
+                          ...chain.spatial.reverb,
+                          enabled: true,
+                          decaySec: next,
+                        },
+                      },
+                    })
+                  }
+                />
+                <PrecisionSlider
+                  label="Pre-delay"
+                  value={chain.spatial.reverb.preDelayMs}
+                  min={0}
+                  max={150}
+                  step={1}
+                  defaultValue={20}
+                  unit=" ms"
+                  precision={0}
+                  disabled={chainBypassed}
+                  onChange={(next) =>
+                    commitChain({
+                      ...chain,
+                      activePresetId: null,
+                      spatial: {
+                        ...chain.spatial,
+                        reverb: {
+                          ...chain.spatial.reverb,
+                          enabled: true,
+                          preDelayMs: next,
+                        },
+                      },
+                    })
+                  }
+                />
+              </div>
+            </div>
+
+            {/* Delay */}
+            <div className="overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#191b1f]">
+              <ModuleHeader
+                title="DELAY"
+                subtitle="エコー・ディレイ"
+                enabled={chain.spatial.delay.enabled}
+                disabled={chainBypassed}
+                toggleLabel="ディレイ有効切替"
+                onToggle={() =>
+                  commitChain({
+                    ...chain,
+                    activePresetId: null,
+                    spatial: {
+                      ...chain.spatial,
+                      delay: {
+                        ...chain.spatial.delay,
+                        enabled: !chain.spatial.delay.enabled,
+                      },
+                    },
+                  })
+                }
+              />
+              <div className="space-y-1.5 p-2">
+                <PrecisionSlider
+                  label="Time"
+                  value={chain.spatial.delay.delayMs}
+                  min={5}
+                  max={2_000}
+                  step={5}
+                  defaultValue={240}
+                  unit=" ms"
+                  precision={0}
+                  disabled={chainBypassed}
+                  onChange={(next) =>
+                    commitChain({
+                      ...chain,
+                      activePresetId: null,
+                      spatial: {
+                        ...chain.spatial,
+                        delay: {
+                          ...chain.spatial.delay,
+                          enabled: true,
+                          delayMs: next,
+                        },
+                      },
+                    })
+                  }
+                />
+                <PrecisionSlider
+                  label="Feedback"
+                  value={Math.round(chain.spatial.delay.feedback * 100)}
+                  min={0}
+                  max={90}
+                  step={1}
+                  defaultValue={35}
+                  unit="%"
+                  precision={0}
+                  disabled={chainBypassed}
+                  onChange={(next) =>
+                    commitChain({
+                      ...chain,
+                      activePresetId: null,
+                      spatial: {
+                        ...chain.spatial,
+                        delay: {
+                          ...chain.spatial.delay,
+                          enabled: true,
+                          feedback: next / 100,
+                        },
+                      },
+                    })
+                  }
+                />
+                <PrecisionSlider
+                  label="Delay Mix"
+                  value={Math.round(chain.spatial.delay.wetMix * 100)}
+                  min={0}
+                  max={100}
+                  step={1}
+                  defaultValue={25}
+                  unit="%"
+                  precision={0}
+                  disabled={chainBypassed}
+                  onChange={(next) =>
+                    commitChain({
+                      ...chain,
+                      activePresetId: null,
+                      spatial: {
+                        ...chain.spatial,
+                        delay: {
+                          ...chain.spatial.delay,
+                          enabled: true,
+                          wetMix: next / 100,
+                        },
+                      },
+                    })
+                  }
+                />
+                <div className="flex items-center justify-between pt-0.5">
+                  <span className="text-[10px] text-[var(--text-secondary)]">
+                    ステレオ Ping-Pong
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="fairlight-delay-pingpong"
+                    aria-label="ディレイ Ping-Pong ステレオ切替"
+                    aria-pressed={chain.spatial.delay.pingPong}
+                    disabled={chainBypassed}
+                    onClick={() =>
+                      commitChain({
+                        ...chain,
+                        activePresetId: null,
+                        spatial: {
+                          ...chain.spatial,
+                          delay: {
+                            ...chain.spatial.delay,
+                            enabled: true,
+                            pingPong: !chain.spatial.delay.pingPong,
+                          },
+                        },
+                      })
+                    }
+                    className={`rounded-[2px] px-2 py-0.5 text-[10px] font-semibold ${
+                      chain.spatial.delay.pingPong
+                        ? "bg-[var(--accent-focus)] text-[#0d0f14]"
+                        : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                    }`}
+                  >
+                    {chain.spatial.delay.pingPong ? "Ping-Pong ON" : "Ping-Pong OFF"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ================================================================ */}
+        {/* RACK 4: Pitch & Time Stretch + Volume/Pan Automation Curve       */}
+        {/* ================================================================ */}
+        {showPitchAuto && (
+          <div
+            data-testid="fairlight-pitch-automation-rack"
+            className="grid grid-cols-1 gap-2 lg:grid-cols-12"
+          >
+            {/* Pitch Shift & Time Stretch */}
+            <div className="overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#191b1f] lg:col-span-5">
+              <ModuleHeader
+                title="PITCH & TIME STRETCH"
+                subtitle="音程・再生速度"
+                enabled={chain.pitchTime.enabled}
+                disabled={chainBypassed}
+                toggleLabel="ピッチとタイムストレッチ有効切替"
+                onToggle={() =>
+                  commitChain({
+                    ...chain,
+                    activePresetId: null,
+                    pitchTime: { ...chain.pitchTime, enabled: !chain.pitchTime.enabled },
+                  })
+                }
+              />
+              <div className="space-y-1.5 p-2">
+                <PrecisionSlider
+                  label="Pitch Shift (半音)"
+                  value={chain.pitchTime.pitchSemitones}
+                  min={-12}
+                  max={12}
+                  step={1}
+                  defaultValue={0}
+                  unit=" st"
+                  bipolar
+                  precision={0}
+                  disabled={chainBypassed}
+                  onChange={(next) =>
+                    commitChain({
+                      ...chain,
+                      activePresetId: null,
+                      pitchTime: { ...chain.pitchTime, enabled: true, pitchSemitones: next },
+                    })
+                  }
+                />
+                <PrecisionSlider
+                  label="Fine Pitch (セント)"
+                  value={chain.pitchTime.pitchCents}
+                  min={-100}
+                  max={100}
+                  step={1}
+                  defaultValue={0}
+                  unit=" ct"
+                  bipolar
+                  precision={0}
+                  disabled={chainBypassed}
+                  onChange={(next) =>
+                    commitChain({
+                      ...chain,
+                      activePresetId: null,
+                      pitchTime: { ...chain.pitchTime, enabled: true, pitchCents: next },
+                    })
+                  }
+                />
+                <PrecisionSlider
+                  label="Time Stretch (倍速)"
+                  value={chain.pitchTime.timeStretch}
+                  min={0.5}
+                  max={2.0}
+                  step={0.05}
+                  defaultValue={1.0}
+                  unit="x"
+                  precision={2}
+                  disabled={chainBypassed}
+                  onChange={(next) =>
+                    commitChain({
+                      ...chain,
+                      activePresetId: null,
+                      pitchTime: { ...chain.pitchTime, enabled: true, timeStretch: next },
+                    })
+                  }
+                />
+                <div className="flex items-center justify-between pt-0.5">
+                  <span className="text-[10px] text-[var(--text-secondary)]">
+                    テンポ変更時のピッチ維持
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="fairlight-preserve-pitch"
+                    aria-label="ピッチ維持トグル"
+                    aria-pressed={chain.pitchTime.preservePitch}
+                    disabled={chainBypassed}
+                    onClick={() =>
+                      commitChain({
+                        ...chain,
+                        activePresetId: null,
+                        pitchTime: {
+                          ...chain.pitchTime,
+                          preservePitch: !chain.pitchTime.preservePitch,
+                        },
+                      })
+                    }
+                    className={`rounded-[2px] px-2 py-0.5 text-[10px] font-semibold ${
+                      chain.pitchTime.preservePitch
+                        ? "bg-[var(--status-ok)]/20 text-[var(--status-ok)] ring-1 ring-inset ring-[var(--status-ok)]/60"
+                        : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+                    }`}
+                  >
+                    {chain.pitchTime.preservePitch ? "ピッチ維持 ON" : "ピッチ連動 (Tape)"}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Volume & Pan Automation Curve Preview + Output Gain Trim */}
+            <div className="overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#191b1f] lg:col-span-7">
+              <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1">
+                <div className="flex items-center gap-1.5">
+                  <Waves className="h-3 w-3 text-[var(--accent-focus)]" />
+                  <span className="text-[10px] font-semibold tracking-[0.03em] text-[var(--text-primary)]">
+                    AUTOMATION CURVE
+                  </span>
+                  <div
+                    role="tablist"
+                    aria-label="オートメーション種別"
+                    className="ml-1 flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={automationLane === "volume"}
+                      onClick={() => setAutomationLane("volume")}
+                      className={`rounded-[2px] px-1.5 py-0 text-[9px] font-semibold ${
+                        automationLane === "volume"
+                          ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                          : "text-[var(--text-muted)]"
+                      }`}
+                    >
+                      音量 (dB)
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={automationLane === "pan"}
+                      onClick={() => setAutomationLane("pan")}
+                      className={`rounded-[2px] px-1.5 py-0 text-[9px] font-semibold ${
+                        automationLane === "pan"
+                          ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                          : "text-[var(--text-muted)]"
+                      }`}
+                    >
+                      パン (L/R)
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  aria-label={`${automationLane === "volume" ? "音量" : "パン"}オートメーション有効切替`}
+                  aria-pressed={activeAutomation.enabled}
+                  disabled={chainBypassed}
+                  onClick={() => {
+                    if (automationLane === "volume") {
+                      commitChain({
+                        ...chain,
+                        activePresetId: null,
+                        volumeAutomation: {
+                          ...chain.volumeAutomation,
+                          enabled: !chain.volumeAutomation.enabled,
+                        },
+                      });
+                    } else {
+                      commitChain({
+                        ...chain,
+                        activePresetId: null,
+                        panAutomation: {
+                          ...chain.panAutomation,
+                          enabled: !chain.panAutomation.enabled,
+                        },
+                      });
+                    }
+                  }}
+                  className={`flex h-[18px] items-center gap-1 rounded-[2px] px-1.5 text-[9px] font-semibold ${
+                    activeAutomation.enabled
+                      ? "bg-[var(--accent-focus)]/20 text-[var(--accent-focus)] ring-1 ring-inset ring-[var(--accent-focus)]/60"
+                      : "border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
+                  }`}
+                >
+                  <Power className="h-2.5 w-2.5" />
+                  <span>{activeAutomation.enabled ? "ACTIVE" : "OFF"}</span>
+                </button>
+              </div>
+
+              <div className="space-y-1.5 p-2">
+                <div className="overflow-hidden rounded-[2px] border border-[var(--border-subtle)] bg-[#101216] p-1">
+                  <svg
+                    data-testid="fairlight-automation-svg"
+                    viewBox={`0 0 ${AUTO_SVG_WIDTH} ${AUTO_SVG_HEIGHT}`}
+                    role="img"
+                    aria-label={`${automationLane === "volume" ? "音量" : "パン"}オートメーションカーブプレビュー`}
+                    className="block h-[76px] w-full"
+                  >
+                    <rect
+                      x={10}
+                      y={10}
+                      width={AUTO_SVG_WIDTH - 20}
+                      height={AUTO_SVG_HEIGHT - 20}
+                      fill="#13161b"
+                      stroke="#262a32"
+                      strokeWidth="1"
+                    />
+                    {/* Center / 0 reference line */}
+                    <line
+                      x1={10}
+                      y1={
+                        10 +
+                        ((autoMax - 0) / Math.max(1e-6, autoMax - autoMin)) * (AUTO_SVG_HEIGHT - 20)
+                      }
+                      x2={AUTO_SVG_WIDTH - 10}
+                      y2={
+                        10 +
+                        ((autoMax - 0) / Math.max(1e-6, autoMax - autoMin)) * (AUTO_SVG_HEIGHT - 20)
+                      }
+                      stroke="#343841"
+                      strokeWidth="1"
+                      strokeDasharray="3 3"
+                    />
+                    <path
+                      data-testid="fairlight-automation-path"
+                      d={automationSvgPath}
+                      fill="none"
+                      stroke={
+                        activeAutomation.enabled && chain.enabled
+                          ? automationLane === "volume"
+                            ? "#3fb97a"
+                            : "#3a9cb5"
+                          : "#636977"
+                      }
+                      strokeWidth="1.8"
+                    />
+                    {activeAutomation.points.map((pt) => {
+                      const cx =
+                        10 +
+                        clampFinite(pt.timeMs / Math.max(1, durationMs), 0, 1, 0) *
+                          (AUTO_SVG_WIDTH - 20);
+                      const cy =
+                        10 +
+                        ((autoMax - clampFinite(pt.value, autoMin, autoMax, 0)) /
+                          Math.max(1e-6, autoMax - autoMin)) *
+                          (AUTO_SVG_HEIGHT - 20);
+                      return (
+                        <circle
+                          key={`${automationLane}-${pt.timeMs}`}
+                          cx={cx}
+                          cy={cy}
+                          r="3"
+                          fill={automationLane === "volume" ? "#3fb97a" : "#3a9cb5"}
+                          stroke="#101216"
+                          strokeWidth="1"
+                        />
+                      );
+                    })}
+                  </svg>
+                </div>
+
+                {/* Quick Automation Shapes + Output Trim */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1">
+                    {automationLane === "volume" ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={chainBypassed}
+                          onClick={() =>
+                            commitChain({
+                              ...chain,
+                              activePresetId: null,
+                              volumeAutomation: {
+                                enabled: false,
+                                points: buildAutomationPresetPoints("volume", "flat", durationMs),
+                              },
+                            })
+                          }
+                          className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        >
+                          フラット
+                        </button>
+                        <button
+                          type="button"
+                          disabled={chainBypassed}
+                          onClick={() =>
+                            commitChain({
+                              ...chain,
+                              activePresetId: null,
+                              volumeAutomation: {
+                                enabled: true,
+                                points: buildAutomationPresetPoints("volume", "fade", durationMs),
+                              },
+                            })
+                          }
+                          className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        >
+                          フェードイン・アウト
+                        </button>
+                        <button
+                          type="button"
+                          disabled={chainBypassed}
+                          onClick={() =>
+                            commitChain({
+                              ...chain,
+                              activePresetId: null,
+                              volumeAutomation: {
+                                enabled: true,
+                                points: buildAutomationPresetPoints("volume", "duck", durationMs),
+                              },
+                            })
+                          }
+                          className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        >
+                          BGM ダッキング
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          disabled={chainBypassed}
+                          onClick={() =>
+                            commitChain({
+                              ...chain,
+                              activePresetId: null,
+                              panAutomation: {
+                                enabled: false,
+                                points: buildAutomationPresetPoints("pan", "flat", durationMs),
+                              },
+                            })
+                          }
+                          className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        >
+                          中央固定
+                        </button>
+                        <button
+                          type="button"
+                          disabled={chainBypassed}
+                          onClick={() =>
+                            commitChain({
+                              ...chain,
+                              activePresetId: null,
+                              panAutomation: {
+                                enabled: true,
+                                points: buildAutomationPresetPoints("pan", "sweep", durationMs),
+                              },
+                            })
+                          }
+                          className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        >
+                          L → R パン移動
+                        </button>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="flex min-w-[160px] flex-1 items-center gap-1.5">
+                    <Gauge className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                    <div className="flex-1">
+                      <PrecisionSlider
+                        label="出力トリム"
+                        value={chain.outputGainDb}
+                        min={-48}
+                        max={24}
+                        step={0.5}
+                        defaultValue={0}
+                        unit=" dB"
+                        bipolar
+                        precision={1}
+                        disabled={chainBypassed}
+                        onChange={(next) =>
+                          commitChain({ ...chain, activePresetId: null, outputGainDb: next })
+                        }
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
