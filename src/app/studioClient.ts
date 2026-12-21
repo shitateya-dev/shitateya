@@ -1,42 +1,67 @@
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
+  type AddClipEffectInput_Deserialize,
   type AddClipInput_Deserialize,
   type AddLayerInput_Deserialize,
+  type AddMediaAssetsInput,
+  type AddMediaAssetsResultDto_Serialize,
   type AddTrackInput,
   type AgentBridgeStatusDto_Serialize,
   type AgentSyncEventDto,
+  type AppendMediaClipsInput_Deserialize,
   type AppInfoDto,
   type ApplyAdjustmentInput,
   type ApplyCropInput_Deserialize,
   type AudioMixPresetDto,
+  type ClipPlacementModeDto,
   type CreateProjectInput,
   commands,
   type ExportImageInput,
   type ExportImageResultDto,
+  type ExportSubtitlesSrtInput_Deserialize,
   type ExportVideoInput,
   type ExportVideoResultDto,
   type ImportPsdInput,
+  type ImportSubtitlesSrtInput,
   type LayerDto_Serialize,
+  type MediaAssetDto_Serialize,
+  type MediaAssetKindDto,
+  type MoveTimelineClipInput,
   type OpenProjectInput,
   type ProjectSnapshotDto_Serialize,
+  type RemoveClipEffectInput,
+  type RemoveClipKeyframeInput,
+  type RemoveMediaAssetInput,
+  type RemoveSubtitleCueInput,
+  type RemoveTimelineClipInput,
+  type RenderTimelineFrameInput_Deserialize,
   type ReorderLayersInput,
   type SaveProjectInput,
   type SetAudioMixPresetInput,
+  type SetTrackStateInput_Deserialize,
   type SetTransitionInput_Deserialize,
   type SetWorkspaceInput,
+  type SplitTimelineClipInput_Deserialize,
+  type SplitTimelineClipResultDto_Serialize,
+  type SubtitleCueDto,
   type TimelineClipDto_Serialize,
+  type TimelineFrameMetaDto,
   type TimelineSnapshotDto_Serialize,
   type TimelineTrackDto_Serialize,
+  type TrackKindDto,
+  type TrimTimelineClipInput_Deserialize,
   type UpdateClipAdjustmentInput,
   type UpdateClipTransformInput,
   type UpdateLayerInput_Deserialize,
+  type UpsertClipKeyframeInput,
   type UpsertDuckingRuleInput,
   type UpsertSubtitleCueInput,
 } from "../generated/bindings";
 import {
   DEFAULT_CLIP_TRANSFORM,
   DEFAULT_SUBTITLE_STYLE,
+  ensureShtExtension,
   type StudioClient,
   ZERO_CLIP_ADJUSTMENT,
   ZERO_COLOR_ADJUSTMENT,
@@ -67,7 +92,7 @@ function computeTotalDurationMs(tracks: TimelineTrackDto_Serialize[]): number {
       maxEnd = Math.max(maxEnd, cue.endMs);
     }
   }
-  return Math.max(15000, maxEnd);
+  return maxEnd;
 }
 
 function computeAudibleTrackIds(
@@ -89,7 +114,7 @@ function computeAudibleTrackIds(
     .map((track) => track.id);
 }
 
-function buildStarterTimeline(
+function buildCleanTimeline(
   projectId: string,
   width: number,
   height: number,
@@ -97,266 +122,70 @@ function buildStarterTimeline(
 ): TimelineSnapshotDto_Serialize {
   const tracks: TimelineTrackDto_Serialize[] = [
     {
-      id: "v3",
-      name: "V3 写真重ね",
+      id: "v1",
+      name: "Video 1 (Main)",
       kind: "video",
       muted: false,
       solo: false,
       visible: true,
       volumeDb: 0,
+      clips: [],
       subtitleCues: [],
-      clips: [
-        {
-          id: "clip_v3_photo",
-          name: "Photo: autumn_portrait.png",
-          sourcePath: "studio://photo/autumn_portrait.png",
-          startMs: 4200,
-          durationMs: 7400,
-          sourceInMs: 0,
-          transform: {
-            ...DEFAULT_CLIP_TRANSFORM,
-            zoom: 0.44,
-            panX: 0.24,
-            panY: -0.22,
-            opacity: 0.96,
-          },
-          adjustment: { ...ZERO_CLIP_ADJUSTMENT, exposure: 0.15, contrast: 0.1 },
-          transitionIn: { kind: "cross_dissolve", durationMs: 600 },
-          keyframes: [],
-          effects: [],
-          volumeDb: 0,
-          muted: false,
-        },
-      ],
     },
     {
       id: "v2",
-      name: "V2 インサート",
+      name: "Video 2 (Overlay / PiP)",
       kind: "video",
       muted: false,
       solo: false,
       visible: true,
       volumeDb: 0,
+      clips: [],
       subtitleCues: [],
-      clips: [
-        {
-          id: "clip_v2_collage",
-          name: "Photo: coffee_table.jpg",
-          sourcePath: "studio://photo/coffee_table.jpg",
-          startMs: 13200,
-          durationMs: 6800,
-          sourceInMs: 0,
-          transform: {
-            ...DEFAULT_CLIP_TRANSFORM,
-            zoom: 0.52,
-            panX: -0.18,
-            panY: 0.16,
-            opacity: 0.94,
-          },
-          adjustment: { ...ZERO_CLIP_ADJUSTMENT, saturation: 0.12, temperature: 0.14 },
-          transitionIn: { kind: "slide", durationMs: 500 },
-          keyframes: [],
-          effects: [],
-          volumeDb: 0,
-          muted: false,
-        },
-      ],
-    },
-    {
-      id: "v1",
-      name: "V1 メイン映像",
-      kind: "video",
-      muted: false,
-      solo: false,
-      visible: true,
-      volumeDb: 0,
-      subtitleCues: [],
-      clips: [
-        {
-          id: "clip_v1_walk",
-          name: "street_evening_01.mp4",
-          sourcePath: "studio://video/street_evening_01.mp4",
-          startMs: 0,
-          durationMs: 11800,
-          sourceInMs: 0,
-          transform: { ...DEFAULT_CLIP_TRANSFORM, zoom: 1.05, panY: -0.04 },
-          adjustment: {
-            ...ZERO_CLIP_ADJUSTMENT,
-            exposure: 0.25,
-            shadows: 0.2,
-            temperature: 0.12,
-          },
-          transitionIn: { kind: "fade", durationMs: 500 },
-          keyframes: [],
-          effects: [],
-          volumeDb: 0,
-          muted: false,
-        },
-        {
-          id: "clip_v1_harbor",
-          name: "harbor_sunset_02.mp4",
-          sourcePath: "studio://video/harbor_sunset_02.mp4",
-          startMs: 11800,
-          durationMs: 12200,
-          sourceInMs: 400,
-          transform: { ...DEFAULT_CLIP_TRANSFORM, zoom: 1.08 },
-          adjustment: {
-            ...ZERO_CLIP_ADJUSTMENT,
-            exposure: 0.1,
-            contrast: 0.14,
-            saturation: 0.08,
-          },
-          transitionIn: { kind: "cross_dissolve", durationMs: 800 },
-          keyframes: [],
-          effects: [],
-          volumeDb: 0,
-          muted: false,
-        },
-      ],
     },
     {
       id: "sub_1",
-      name: "T1 字幕",
+      name: "S1 字幕",
       kind: "subtitle",
       muted: false,
       solo: false,
       visible: true,
       volumeDb: 0,
       clips: [],
-      subtitleCues: [
-        {
-          id: "cue_1",
-          startMs: 1200,
-          endMs: 5800,
-          text: "夕暮れの坂道で 風が少しだけ冷たくなる",
-          style: { ...DEFAULT_SUBTITLE_STYLE },
-        },
-        {
-          id: "cue_2",
-          startMs: 6400,
-          endMs: 11400,
-          text: "シャッターを切るたび 今日の色が残っていく",
-          style: { ...DEFAULT_SUBTITLE_STYLE },
-        },
-        {
-          id: "cue_3",
-          startMs: 12800,
-          endMs: 18600,
-          text: "波の向こうに灯る明かり まだ帰らないでいよう",
-          style: { ...DEFAULT_SUBTITLE_STYLE },
-        },
-      ],
+      subtitleCues: [],
     },
     {
-      id: "a1",
+      id: "a_bgm",
       name: "A1 BGM",
       kind: "audio_bgm",
       muted: false,
       solo: false,
       visible: true,
-      volumeDb: -3,
+      volumeDb: 0,
+      clips: [],
       subtitleCues: [],
-      clips: [
-        {
-          id: "clip_a1_bgm",
-          name: "autumn_acoustic_theme.wav",
-          sourcePath: "studio://audio/autumn_acoustic_theme.wav",
-          startMs: 0,
-          durationMs: 24000,
-          sourceInMs: 0,
-          transform: { ...DEFAULT_CLIP_TRANSFORM },
-          adjustment: { ...ZERO_CLIP_ADJUSTMENT },
-          transitionIn: { kind: "fade", durationMs: 1000 },
-          keyframes: [],
-          effects: [],
-          volumeDb: -3,
-          muted: false,
-        },
-      ],
     },
     {
-      id: "a2",
-      name: "A2 現場音",
+      id: "a_ambient",
+      name: "A2 現場音・声",
       kind: "audio_ambient",
       muted: false,
       solo: false,
       visible: true,
-      volumeDb: -1,
+      volumeDb: 0,
+      clips: [],
       subtitleCues: [],
-      clips: [
-        {
-          id: "clip_a2_voice1",
-          name: "street_dialogue_01.wav",
-          sourcePath: "studio://audio/street_dialogue_01.wav",
-          startMs: 2600,
-          durationMs: 6200,
-          sourceInMs: 0,
-          transform: { ...DEFAULT_CLIP_TRANSFORM },
-          adjustment: { ...ZERO_CLIP_ADJUSTMENT },
-          transitionIn: null,
-          keyframes: [],
-          effects: [],
-          volumeDb: 0,
-          muted: false,
-        },
-        {
-          id: "clip_a2_voice2",
-          name: "harbor_voice_02.wav",
-          sourcePath: "studio://audio/harbor_voice_02.wav",
-          startMs: 14400,
-          durationMs: 5600,
-          sourceInMs: 0,
-          transform: { ...DEFAULT_CLIP_TRANSFORM },
-          adjustment: { ...ZERO_CLIP_ADJUSTMENT },
-          transitionIn: null,
-          keyframes: [],
-          effects: [],
-          volumeDb: 0,
-          muted: false,
-        },
-      ],
     },
     {
-      id: "a3",
+      id: "a_sfx",
       name: "A3 効果音",
       kind: "audio_sfx",
       muted: false,
       solo: false,
       visible: true,
-      volumeDb: -4,
+      volumeDb: 0,
+      clips: [],
       subtitleCues: [],
-      clips: [
-        {
-          id: "clip_a3_shutter",
-          name: "camera_shutter_click.wav",
-          sourcePath: "studio://audio/camera_shutter_click.wav",
-          startMs: 4200,
-          durationMs: 1600,
-          sourceInMs: 0,
-          transform: { ...DEFAULT_CLIP_TRANSFORM },
-          adjustment: { ...ZERO_CLIP_ADJUSTMENT },
-          transitionIn: null,
-          keyframes: [],
-          effects: [],
-          volumeDb: -2,
-          muted: false,
-        },
-        {
-          id: "clip_a3_whoosh",
-          name: "soft_transition_whoosh.wav",
-          sourcePath: "studio://audio/soft_transition_whoosh.wav",
-          startMs: 11500,
-          durationMs: 1400,
-          sourceInMs: 0,
-          transform: { ...DEFAULT_CLIP_TRANSFORM },
-          adjustment: { ...ZERO_CLIP_ADJUSTMENT },
-          transitionIn: null,
-          keyframes: [],
-          effects: [],
-          volumeDb: -5,
-          muted: false,
-        },
-      ],
     },
   ];
 
@@ -366,77 +195,229 @@ function buildStarterTimeline(
     width,
     height,
     fps,
-    totalDurationMs: computeTotalDurationMs(tracks),
+    totalDurationMs: 0,
     activeMixPreset,
     audibleTrackIds: computeAudibleTrackIds(tracks, activeMixPreset),
     tracks,
-    duckingRules: [
-      {
-        id: "duck_bgm_on_voice",
-        triggerTrackId: "a2",
-        targetTrackId: "a1",
-        attenuationDb: -12,
-        attackMs: 120,
-        releaseMs: 420,
-        enabled: true,
-      },
-    ],
+    duckingRules: [],
     revision: 1,
   };
 }
 
-function buildStarterLayers(): LayerDto_Serialize[] {
-  return [
-    {
-      id: "layer_bg_photo",
-      name: "夕暮れの街並み (RAW)",
-      kind: "image",
-      visible: true,
-      opacity: 1,
-      blendMode: "normal",
-      sourcePath: "studio://photo/golden_hour_street.png",
-      adjustment: { ...ZERO_COLOR_ADJUSTMENT },
-      locked: false,
-    },
-    {
-      id: "layer_subject_cutout",
-      name: "被写体ポートレート (PSD)",
-      kind: "image",
-      visible: true,
-      opacity: 0.94,
-      blendMode: "normal",
-      sourcePath: "studio://photo/autumn_portrait.png",
-      adjustment: { ...ZERO_COLOR_ADJUSTMENT, exposure: 0.15, contrast: 0.08 },
-      locked: false,
-    },
-    {
-      id: "layer_warm_grade",
-      name: "フィルム質感オーバーレイ",
-      kind: "adjustment",
-      visible: true,
-      opacity: 0.55,
-      blendMode: "overlay",
-      sourcePath: null,
-      adjustment: {
-        ...ZERO_COLOR_ADJUSTMENT,
-        contrast: 0.12,
-        temperature: 0.18,
-        vignette: 0.15,
-      },
-      locked: false,
-    },
-    {
-      id: "layer_title_text",
-      name: "AUTUMN REEL 2026",
-      kind: "text",
-      visible: true,
-      opacity: 0.92,
-      blendMode: "normal",
-      sourcePath: null,
-      adjustment: { ...ZERO_COLOR_ADJUSTMENT },
-      locked: false,
-    },
-  ];
+function trackTailMs(track: TimelineTrackDto_Serialize): number {
+  let maxEnd = 0;
+  for (const clip of track.clips) {
+    maxEnd = Math.max(maxEnd, clip.startMs + clip.durationMs);
+  }
+  return maxEnd;
+}
+
+function trackHasOverlap(
+  track: TimelineTrackDto_Serialize,
+  startMs: number,
+  durationMs: number,
+  ignoreClipId?: string,
+): boolean {
+  const endMs = startMs + durationMs;
+  return track.clips.some((existing) => {
+    if (ignoreClipId && existing.id === ignoreClipId) return false;
+    const existingEnd = existing.startMs + existing.durationMs;
+    return existing.startMs < endMs && startMs < existingEnd;
+  });
+}
+
+function resolveNonOverlappingStart(
+  track: TimelineTrackDto_Serialize,
+  desiredStartMs: number,
+  durationMs: number,
+  ignoreClipId?: string,
+): number {
+  const safeStart = Math.max(0, Math.round(desiredStartMs));
+  if (!trackHasOverlap(track, safeStart, durationMs, ignoreClipId)) {
+    return safeStart;
+  }
+  const others = track.clips
+    .filter((clip) => !ignoreClipId || clip.id !== ignoreClipId)
+    .slice()
+    .sort((a, b) => a.startMs - b.startMs);
+
+  let candidate = safeStart;
+  for (const existing of others) {
+    const existingEnd = existing.startMs + existing.durationMs;
+    if (existing.startMs < candidate + durationMs && candidate < existingEnd) {
+      candidate = existingEnd;
+    }
+  }
+  return candidate;
+}
+
+function sortTrackClips(track: TimelineTrackDto_Serialize): void {
+  track.clips.sort((a, b) =>
+    a.startMs !== b.startMs ? a.startMs - b.startMs : a.id.localeCompare(b.id),
+  );
+}
+
+function allocateNextTrack(
+  tl: TimelineSnapshotDto_Serialize,
+  kind: TrackKindDto,
+): TimelineTrackDto_Serialize {
+  const sameKindCount = tl.tracks.filter((t) => t.kind === kind).length;
+  const nextIndex = sameKindCount + 1;
+  const id =
+    kind === "video"
+      ? `v${nextIndex}`
+      : kind === "subtitle"
+        ? `sub_${nextIndex}`
+        : `${kind}_${nextIndex}`;
+  const name =
+    kind === "video"
+      ? `V${nextIndex} オーバーレイ`
+      : kind === "subtitle"
+        ? `S${nextIndex} 字幕`
+        : kind === "audio_bgm"
+          ? `A${nextIndex} BGM`
+          : kind === "audio_ambient"
+            ? `A${nextIndex} 現場音・声`
+            : `A${nextIndex} 効果音`;
+
+  const created: TimelineTrackDto_Serialize = {
+    id,
+    name,
+    kind,
+    muted: false,
+    solo: false,
+    visible: true,
+    volumeDb: 0,
+    clips: [],
+    subtitleCues: [],
+  };
+  tl.tracks.push(created);
+  return created;
+}
+
+function placeClipInTimeline(
+  tl: TimelineSnapshotDto_Serialize,
+  trackId: string,
+  clip: TimelineClipDto_Serialize,
+  placementMode: ClipPlacementModeDto,
+): void {
+  const targetIdx = tl.tracks.findIndex((item) => item.id === trackId);
+  if (targetIdx < 0) {
+    throw new Error(`Track not found: ${trackId}`);
+  }
+  const targetKind = tl.tracks[targetIdx].kind;
+  if (targetKind === "subtitle") {
+    throw new Error(`Cannot place media clip on subtitle track: ${trackId}`);
+  }
+
+  if (placementMode === "append") {
+    const tail = trackTailMs(tl.tracks[targetIdx]);
+    if (clip.startMs < tail) {
+      clip.startMs = tail;
+    }
+    tl.tracks[targetIdx].clips.push(clip);
+    sortTrackClips(tl.tracks[targetIdx]);
+    return;
+  }
+
+  if (placementMode === "overlay") {
+    for (let idx = targetIdx; idx < tl.tracks.length; idx += 1) {
+      const candidateTrack = tl.tracks[idx];
+      if (
+        candidateTrack.kind === targetKind &&
+        !trackHasOverlap(candidateTrack, clip.startMs, clip.durationMs)
+      ) {
+        candidateTrack.clips.push(clip);
+        sortTrackClips(candidateTrack);
+        return;
+      }
+    }
+    const newTrack = allocateNextTrack(tl, targetKind);
+    newTrack.clips.push(clip);
+    sortTrackClips(newTrack);
+    return;
+  }
+
+  clip.startMs = resolveNonOverlappingStart(tl.tracks[targetIdx], clip.startMs, clip.durationMs);
+  tl.tracks[targetIdx].clips.push(clip);
+  sortTrackClips(tl.tracks[targetIdx]);
+}
+
+function classifyMediaPath(path: string): MediaAssetKindDto {
+  const ext = path.split(".").pop()?.toLowerCase() ?? "";
+  if (ext === "psd") return "psd";
+  if (["mp4", "mov", "mkv", "webm", "avi", "m4v"].includes(ext)) return "video";
+  if (["mp3", "wav", "flac", "m4a", "aac", "ogg", "opus"].includes(ext)) return "audio";
+  return "image";
+}
+
+function buildWaveformPeaks64(seed: string): number[] {
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const peaks: number[] = [];
+  for (let i = 0; i < 64; i += 1) {
+    hash ^= hash << 13;
+    hash ^= hash >>> 17;
+    hash ^= hash << 5;
+    const norm = (Math.abs(hash) % 1000) / 1000;
+    const envelope = Math.sin(((i + 0.5) / 64) * Math.PI);
+    const val = Math.max(0.1, Math.min(0.96, 0.18 + norm * 0.72 * (0.45 + 0.55 * envelope)));
+    peaks.push(Number(val.toFixed(3)));
+  }
+  return peaks;
+}
+
+function formatSrtTimestamp(ms: number): string {
+  const clamped = Math.max(0, Math.round(ms));
+  const millis = clamped % 1000;
+  const totalSec = Math.floor(clamped / 1000);
+  const secs = totalSec % 60;
+  const totalMin = Math.floor(totalSec / 60);
+  const mins = totalMin % 60;
+  const hours = Math.floor(totalMin / 60);
+  return `${String(hours).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")},${String(millis).padStart(3, "0")}`;
+}
+
+function parseSrtTimestamp(raw: string): number | null {
+  const match = /^(\d{2}):(\d{2}):(\d{2})[,.](\d{3})$/.exec(raw.trim());
+  if (!match) return null;
+  const [, h, m, s, ms] = match;
+  return Number(h) * 3_600_000 + Number(m) * 60_000 + Number(s) * 1000 + Number(ms);
+}
+
+function parseSrtText(raw: string): SubtitleCueDto[] {
+  const blocks = raw
+    .replace(/\r\n/g, "\n")
+    .split(/\n{2,}/)
+    .map((block) => block.trim())
+    .filter(Boolean);
+
+  const cues: SubtitleCueDto[] = [];
+  blocks.forEach((block, idx) => {
+    const lines = block.split("\n");
+    const timeLineIdx = lines.findIndex((line) => line.includes("-->"));
+    if (timeLineIdx < 0) return;
+    const [startRaw, endRaw] = lines[timeLineIdx].split("-->").map((part) => part.trim());
+    const startMs = parseSrtTimestamp(startRaw);
+    const endMs = parseSrtTimestamp(endRaw);
+    if (startMs === null || endMs === null || endMs <= startMs) return;
+    const text = lines
+      .slice(timeLineIdx + 1)
+      .join("\n")
+      .trim();
+    if (!text) return;
+    cues.push({
+      id: `cue_srt_${idx + 1}_${Date.now().toString(36)}`,
+      startMs,
+      endMs,
+      text,
+      style: { ...DEFAULT_SUBTITLE_STYLE },
+    });
+  });
+  return cues;
 }
 
 interface BrowserProjectRecord {
@@ -446,20 +427,24 @@ interface BrowserProjectRecord {
   redoStack: ProjectSnapshotDto_Serialize[];
 }
 
-export function createBrowserStudioClient(): StudioClient {
+interface SerializedBrowserBundle {
+  format: "shitateya.project";
+  formatVersion: 1;
+  document: ProjectSnapshotDto_Serialize;
+  timeline: TimelineSnapshotDto_Serialize;
+}
+
+export function createBrowserStudioClient(options?: {
+  launchProjectPath?: string | null;
+}): StudioClient {
   const projects = new Map<string, BrowserProjectRecord>();
-  const syncEvents: AgentSyncEventDto[] = [
-    {
-      projectId: "proj_studio_01",
-      revision: 3,
-      source: "mcp:shitateya",
-      summary: "AI 仮縫い: 9:16 リール構成と BGM ダッキング規則 (-12dB) を適用",
-      occurredAt: nowIso(),
-    },
-  ];
+  const savedBundles = new Map<string, string>();
+  const syncEvents: AgentSyncEventDto[] = [];
   const listeners = new Set<(event: AgentSyncEventDto) => void>();
   let projectCounter = 1;
-  let layerCounter = 10;
+  let layerCounter = 1;
+  let assetCounter = 1;
+  let clipCounter = 1;
 
   const commitProjectMutation = (
     record: BrowserProjectRecord,
@@ -492,56 +477,32 @@ export function createBrowserStudioClient(): StudioClient {
     return found;
   };
 
-  const registerStarterIfEmpty = (input: CreateProjectInput): ProjectSnapshotDto_Serialize => {
-    const id = `proj_studio_${String(projectCounter).padStart(2, "0")}`;
+  const createCleanRecord = (
+    input: CreateProjectInput,
+    filePath: string | null = null,
+  ): ProjectSnapshotDto_Serialize => {
+    const id = `proj_${String(projectCounter).padStart(3, "0")}`;
     projectCounter += 1;
-    const isStarter = projectCounter === 2;
     const createdAt = nowIso();
     const snapshot: ProjectSnapshotDto_Serialize = {
       id,
       name: input.name,
-      revision: isStarter ? 3 : 1,
+      revision: 1,
       createdAt,
       updatedAt: createdAt,
-      filePath: null,
+      filePath,
       canvas: { ...input.canvas },
       crop: null,
-      masterAdjustment: isStarter
-        ? {
-            exposure: 0.2,
-            contrast: 0.12,
-            highlights: -0.1,
-            shadows: 0.18,
-            saturation: 0.08,
-            temperature: 0.1,
-            tint: 0.02,
-            sharpness: 0.15,
-            vignette: 0.12,
-          }
-        : { ...ZERO_COLOR_ADJUSTMENT },
-      layers: isStarter
-        ? buildStarterLayers()
-        : [
-            {
-              id: `layer_bg_${layerCounter++}`,
-              name: "背景キャンバス",
-              kind: "solid_fill",
-              visible: true,
-              opacity: 1,
-              blendMode: "normal",
-              sourcePath: null,
-              adjustment: { ...ZERO_COLOR_ADJUSTMENT },
-              locked: false,
-            },
-          ],
+      masterAdjustment: { ...ZERO_COLOR_ADJUSTMENT },
+      layers: [],
       mediaPool: [],
       activeWorkspace: "photo",
       canUndo: false,
       canRedo: false,
-      previewUri: `shitateya-media://localhost/preview/${id}/${isStarter ? 3 : 1}`,
+      previewUri: `shitateya-media://localhost/preview/${id}/1`,
     };
 
-    const timeline = buildStarterTimeline(
+    const timeline = buildCleanTimeline(
       id,
       input.canvas.width,
       input.canvas.height,
@@ -568,6 +529,10 @@ export function createBrowserStudioClient(): StudioClient {
       };
     },
 
+    async getLaunchProjectPath(): Promise<string | null> {
+      return options?.launchProjectPath ?? null;
+    },
+
     async getAgentBridgeStatus(): Promise<AgentBridgeStatusDto_Serialize> {
       const latest = syncEvents[0];
       return {
@@ -588,7 +553,7 @@ export function createBrowserStudioClient(): StudioClient {
       if (input.canvas.width <= 0 || input.canvas.height <= 0) {
         throw new Error("キャンバス幅・高さは 1px 以上を指定してください");
       }
-      return registerStarterIfEmpty(input);
+      return createCleanRecord(input, null);
     },
 
     async getProject(projectId: string): Promise<ProjectSnapshotDto_Serialize> {
@@ -596,16 +561,57 @@ export function createBrowserStudioClient(): StudioClient {
     },
 
     async openProject(input: OpenProjectInput): Promise<ProjectSnapshotDto_Serialize> {
+      const raw = savedBundles.get(input.path) ?? savedBundles.get(ensureShtExtension(input.path));
+      if (raw) {
+        const parsed = JSON.parse(raw) as SerializedBrowserBundle;
+        const restoredSnapshot: ProjectSnapshotDto_Serialize = {
+          ...parsed.document,
+          filePath: input.path,
+          canUndo: false,
+          canRedo: false,
+        };
+        const restoredTimeline: TimelineSnapshotDto_Serialize = {
+          ...parsed.timeline,
+          projectId: restoredSnapshot.id,
+        };
+        projects.set(restoredSnapshot.id, {
+          snapshot: restoredSnapshot,
+          timeline: restoredTimeline,
+          undoStack: [],
+          redoStack: [],
+        });
+        return deepClone(restoredSnapshot);
+      }
+
       const fileName = input.path.split(/[\\/]/).pop() || "Opened Project";
-      return registerStarterIfEmpty({
-        name: fileName.replace(/\.shitateya(\.json)?$/i, ""),
-        canvas: { width: 1920, height: 1080, fps: 30, backgroundHex: "#141518" },
-      });
+      return createCleanRecord(
+        {
+          name: fileName.replace(/\.(sht|shitateya(\.json)?|json)$/i, ""),
+          canvas: { width: 1920, height: 1080, fps: 30, backgroundHex: "#141518" },
+        },
+        input.path,
+      );
     },
 
     async saveProject(input: SaveProjectInput): Promise<ProjectSnapshotDto_Serialize> {
       const record = requireRecord(input.projectId);
-      return commitProjectMutation(record, () => {}, false);
+      const targetPath = ensureShtExtension(input.path);
+      const updated = commitProjectMutation(
+        record,
+        (next) => {
+          next.filePath = targetPath;
+        },
+        false,
+      );
+      const bundle: SerializedBrowserBundle = {
+        format: "shitateya.project",
+        formatVersion: 1,
+        document: deepClone(record.snapshot),
+        timeline: deepClone(record.timeline),
+      };
+      savedBundles.set(targetPath, JSON.stringify(bundle));
+      savedBundles.set(input.path, JSON.stringify(bundle));
+      return updated;
     },
 
     async setWorkspace(input: SetWorkspaceInput): Promise<ProjectSnapshotDto_Serialize> {
@@ -614,6 +620,57 @@ export function createBrowserStudioClient(): StudioClient {
         record,
         (next) => {
           next.activeWorkspace = input.workspace;
+        },
+        false,
+      );
+    },
+
+    async addMediaAssets(input: AddMediaAssetsInput): Promise<AddMediaAssetsResultDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const added: MediaAssetDto_Serialize[] = [];
+      const updated = commitProjectMutation(
+        record,
+        (next) => {
+          for (const rawPath of input.paths) {
+            const trimmed = rawPath.trim();
+            if (!trimmed) continue;
+            const existing = next.mediaPool.find((item) => item.path === trimmed);
+            if (existing) {
+              added.push(deepClone(existing));
+              continue;
+            }
+            const name = trimmed.split(/[\\/]/).pop() || trimmed;
+            const kind = classifyMediaPath(trimmed);
+            const id = `asset_${String(assetCounter++).padStart(3, "0")}`;
+            const isVisual = kind === "image" || kind === "video" || kind === "psd";
+            const asset: MediaAssetDto_Serialize = {
+              id,
+              name,
+              path: trimmed,
+              kind,
+              width: isVisual ? 1920 : null,
+              height: isVisual ? 1080 : null,
+              durationMs: kind === "video" ? 8000 : kind === "audio" ? 12000 : 5000,
+              fps: kind === "video" ? 30 : null,
+              waveformPeaks: kind === "audio" ? buildWaveformPeaks64(trimmed) : [],
+              fileSizeBytes: 1024 * 512,
+              thumbnailUri: `shitateya-media://localhost/media-thumb/${next.id}/${id}`,
+            };
+            next.mediaPool.push(asset);
+            added.push(deepClone(asset));
+          }
+        },
+        false,
+      );
+      return { project: updated, addedAssets: added };
+    },
+
+    async removeMediaAsset(input: RemoveMediaAssetInput): Promise<ProjectSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      return commitProjectMutation(
+        record,
+        (next) => {
+          next.mediaPool = next.mediaPool.filter((asset) => asset.id !== input.assetId);
         },
         false,
       );
@@ -644,7 +701,7 @@ export function createBrowserStudioClient(): StudioClient {
         next.layers.push(
           {
             id: `layer_psd_bg_${layerCounter++}`,
-            name: `${base} / 背景マット`,
+            name: `${base} / 背景`,
             kind: "image",
             visible: true,
             opacity: 1,
@@ -655,24 +712,13 @@ export function createBrowserStudioClient(): StudioClient {
           },
           {
             id: `layer_psd_fg_${layerCounter++}`,
-            name: `${base} / 切り抜き被写体`,
+            name: `${base} / レイヤー 1`,
             kind: "image",
             visible: true,
-            opacity: 0.95,
+            opacity: 1,
             blendMode: "normal",
             sourcePath: input.psdPath,
-            adjustment: { ...ZERO_COLOR_ADJUSTMENT, contrast: 0.08 },
-            locked: false,
-          },
-          {
-            id: `layer_psd_fx_${layerCounter++}`,
-            name: `${base} / 乗算シャドウ`,
-            kind: "adjustment",
-            visible: true,
-            opacity: 0.65,
-            blendMode: "multiply",
-            sourcePath: null,
-            adjustment: { ...ZERO_COLOR_ADJUSTMENT, exposure: -0.1 },
+            adjustment: { ...ZERO_COLOR_ADJUSTMENT },
             locked: false,
           },
         );
@@ -793,11 +839,25 @@ export function createBrowserStudioClient(): StudioClient {
         clips: [],
         subtitleCues: [],
       };
-      if (input.kind === "video") {
-        tl.tracks.unshift(nextTrack);
-      } else {
-        tl.tracks.push(nextTrack);
+      tl.tracks.push(nextTrack);
+      tl.audibleTrackIds = computeAudibleTrackIds(tl.tracks, tl.activeMixPreset);
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
+    async setTrackState(
+      input: SetTrackStateInput_Deserialize,
+    ): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const track = tl.tracks.find((item) => item.id === input.trackId);
+      if (!track) {
+        throw new Error(`Track not found: ${input.trackId}`);
       }
+      if (input.muted !== undefined && input.muted !== null) track.muted = input.muted;
+      if (input.solo !== undefined && input.solo !== null) track.solo = input.solo;
+      if (input.visible !== undefined && input.visible !== null) track.visible = input.visible;
+      if (input.volumeDb !== undefined && input.volumeDb !== null) track.volumeDb = input.volumeDb;
       tl.audibleTrackIds = computeAudibleTrackIds(tl.tracks, tl.activeMixPreset);
       tl.revision += 1;
       return deepClone(tl);
@@ -806,10 +866,6 @@ export function createBrowserStudioClient(): StudioClient {
     async addTimelineClip(input: AddClipInput_Deserialize): Promise<TimelineSnapshotDto_Serialize> {
       const record = requireRecord(input.projectId);
       const tl = record.timeline;
-      const track = tl.tracks.find((item) => item.id === input.trackId);
-      if (!track) {
-        throw new Error(`Track not found: ${input.trackId}`);
-      }
       const clip: TimelineClipDto_Serialize = {
         ...input.clip,
         transform: {
@@ -824,7 +880,211 @@ export function createBrowserStudioClient(): StudioClient {
           secondary: effect.secondary ?? null,
         })),
       };
-      track.clips.push(clip);
+      placeClipInTimeline(tl, input.trackId, clip, input.placementMode ?? "append");
+      tl.totalDurationMs = computeTotalDurationMs(tl.tracks);
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
+    async appendMediaClips(
+      input: AppendMediaClipsInput_Deserialize,
+    ): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const mode: ClipPlacementModeDto = input.placementMode ?? "append";
+      const imageDur = input.defaultImageDurationMs ?? 5000;
+
+      let inferredAudio = false;
+      const drafts: { name: string; sourcePath: string; durationMs: number }[] = [];
+
+      for (const item of input.items) {
+        const asset = item.assetId
+          ? record.snapshot.mediaPool.find((a) => a.id === item.assetId)
+          : undefined;
+        if (asset) {
+          if (asset.kind === "audio") inferredAudio = true;
+          drafts.push({
+            name: item.name ?? asset.name,
+            sourcePath: asset.path,
+            durationMs: Math.max(1, item.durationMs ?? asset.durationMs ?? imageDur),
+          });
+        } else if (item.sourcePath) {
+          const kind = classifyMediaPath(item.sourcePath);
+          if (kind === "audio") inferredAudio = true;
+          const fallbackName = item.sourcePath.split(/[\\/]/).pop() || "Clip";
+          drafts.push({
+            name: item.name ?? fallbackName,
+            sourcePath: item.sourcePath,
+            durationMs: Math.max(1, item.durationMs ?? imageDur),
+          });
+        } else {
+          throw new Error(`Media asset not found: ${item.assetId ?? ""}`);
+        }
+      }
+
+      const targetTrackId =
+        input.trackId && input.trackId.trim() !== ""
+          ? input.trackId
+          : inferredAudio
+            ? "a_bgm"
+            : "v1";
+
+      const targetTrack = tl.tracks.find((t) => t.id === targetTrackId);
+      if (!targetTrack) {
+        throw new Error(`Track not found: ${targetTrackId}`);
+      }
+
+      let cursorMs =
+        mode === "append"
+          ? Math.max(input.startMs ?? 0, trackTailMs(targetTrack))
+          : (input.startMs ?? 0);
+
+      for (const draft of drafts) {
+        const clip: TimelineClipDto_Serialize = {
+          id: `clip_${String(clipCounter++).padStart(3, "0")}`,
+          name: draft.name,
+          sourcePath: draft.sourcePath,
+          startMs: cursorMs,
+          durationMs: draft.durationMs,
+          sourceInMs: 0,
+          transform: { ...DEFAULT_CLIP_TRANSFORM },
+          adjustment: { ...ZERO_CLIP_ADJUSTMENT },
+          transitionIn: null,
+          keyframes: [],
+          effects: [],
+          volumeDb: 0,
+          muted: false,
+        };
+        placeClipInTimeline(tl, targetTrackId, clip, mode);
+        if (mode === "append") {
+          cursorMs = clip.startMs + clip.durationMs;
+        }
+      }
+
+      tl.totalDurationMs = computeTotalDurationMs(tl.tracks);
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
+    async moveTimelineClip(input: MoveTimelineClipInput): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const fromTrack = tl.tracks.find((t) => t.id === input.fromTrackId);
+      const toTrack = tl.tracks.find((t) => t.id === input.toTrackId);
+      if (!fromTrack || !toTrack) {
+        throw new Error("Track not found for moveTimelineClip");
+      }
+      if (
+        toTrack.kind === "subtitle" ||
+        (fromTrack.kind === "video") !== (toTrack.kind === "video")
+      ) {
+        throw new Error("Incompatible track kind for clip move");
+      }
+      const clipIdx = fromTrack.clips.findIndex((c) => c.id === input.clipId);
+      if (clipIdx < 0) {
+        throw new Error(`Clip not found: ${input.clipId}`);
+      }
+      const [clip] = fromTrack.clips.splice(clipIdx, 1);
+      clip.startMs = resolveNonOverlappingStart(toTrack, input.targetStartMs, clip.durationMs);
+      toTrack.clips.push(clip);
+      sortTrackClips(toTrack);
+      tl.totalDurationMs = computeTotalDurationMs(tl.tracks);
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
+    async trimTimelineClip(
+      input: TrimTimelineClipInput_Deserialize,
+    ): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const track = tl.tracks.find((t) => t.id === input.trackId);
+      const clip = track?.clips.find((c) => c.id === input.clipId);
+      if (!track || !clip) {
+        throw new Error(`Clip not found: ${input.clipId}`);
+      }
+      const nextStart = input.startMs ?? clip.startMs;
+      const nextDuration = input.durationMs ?? clip.durationMs;
+      const nextSourceIn = input.sourceInMs ?? clip.sourceInMs;
+      if (nextDuration <= 0) {
+        throw new Error("Trimmed clip duration must be positive");
+      }
+      clip.startMs = resolveNonOverlappingStart(track, nextStart, nextDuration, clip.id);
+      clip.durationMs = Math.round(nextDuration);
+      clip.sourceInMs = Math.max(0, Math.round(nextSourceIn));
+      sortTrackClips(track);
+      tl.totalDurationMs = computeTotalDurationMs(tl.tracks);
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
+    async splitTimelineClip(
+      input: SplitTimelineClipInput_Deserialize,
+    ): Promise<SplitTimelineClipResultDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const track = tl.tracks.find((t) => t.id === input.trackId);
+      const clipIdx = track?.clips.findIndex((c) => c.id === input.clipId) ?? -1;
+      if (!track || clipIdx < 0) {
+        throw new Error(`Clip not found: ${input.clipId}`);
+      }
+      const orig = track.clips[clipIdx];
+      const origEnd = orig.startMs + orig.durationMs;
+      if (input.splitAtMs <= orig.startMs || input.splitAtMs >= origEnd) {
+        throw new Error("Split timestamp must fall strictly inside clip");
+      }
+
+      const leftDuration = input.splitAtMs - orig.startMs;
+      const rightDuration = orig.durationMs - leftDuration;
+      const speedEffect = orig.effects.find((e) => e.enabled && e.kind === "speed");
+      const speed = speedEffect?.intensity ?? 1;
+      const sourceAdvance = Math.round(leftDuration * speed);
+      const rightClipId = input.rightClipId?.trim() || `${orig.id}_r_${clipCounter++}`;
+
+      const leftKeyframes = orig.keyframes.filter((kf) => kf.timeMs <= leftDuration);
+      const rightKeyframes = orig.keyframes
+        .filter((kf) => kf.timeMs > leftDuration)
+        .map((kf) => ({
+          ...kf,
+          id: `${kf.id}_r`,
+          timeMs: Math.max(0, kf.timeMs - leftDuration),
+        }));
+
+      const leftClip: TimelineClipDto_Serialize = {
+        ...deepClone(orig),
+        durationMs: leftDuration,
+        keyframes: leftKeyframes,
+      };
+      const rightClip: TimelineClipDto_Serialize = {
+        ...deepClone(orig),
+        id: rightClipId,
+        startMs: input.splitAtMs,
+        durationMs: rightDuration,
+        sourceInMs: orig.sourceInMs + sourceAdvance,
+        transitionIn: null,
+        keyframes: rightKeyframes,
+      };
+
+      track.clips.splice(clipIdx, 1, leftClip, rightClip);
+      sortTrackClips(track);
+      tl.totalDurationMs = computeTotalDurationMs(tl.tracks);
+      tl.revision += 1;
+      return {
+        timeline: deepClone(tl),
+        rightClipId,
+      };
+    },
+
+    async removeTimelineClip(
+      input: RemoveTimelineClipInput,
+    ): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const track = tl.tracks.find((t) => t.id === input.trackId);
+      if (!track) {
+        throw new Error(`Track not found: ${input.trackId}`);
+      }
+      track.clips = track.clips.filter((c) => c.id !== input.clipId);
       tl.totalDurationMs = computeTotalDurationMs(tl.tracks);
       tl.revision += 1;
       return deepClone(tl);
@@ -875,6 +1135,80 @@ export function createBrowserStudioClient(): StudioClient {
       return deepClone(tl);
     },
 
+    async upsertClipKeyframe(
+      input: UpsertClipKeyframeInput,
+    ): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const track = tl.tracks.find((item) => item.id === input.trackId);
+      const clip = track?.clips.find((item) => item.id === input.clipId);
+      if (!clip) {
+        throw new Error(`Clip not found: ${input.clipId}`);
+      }
+      const idx = clip.keyframes.findIndex((kf) => kf.id === input.keyframe.id);
+      if (idx >= 0) {
+        clip.keyframes[idx] = { ...input.keyframe };
+      } else {
+        clip.keyframes.push({ ...input.keyframe });
+      }
+      clip.keyframes.sort((a, b) => a.timeMs - b.timeMs);
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
+    async removeClipKeyframe(
+      input: RemoveClipKeyframeInput,
+    ): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const track = tl.tracks.find((item) => item.id === input.trackId);
+      const clip = track?.clips.find((item) => item.id === input.clipId);
+      if (!clip) {
+        throw new Error(`Clip not found: ${input.clipId}`);
+      }
+      clip.keyframes = clip.keyframes.filter((kf) => kf.id !== input.keyframeId);
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
+    async addClipEffect(
+      input: AddClipEffectInput_Deserialize,
+    ): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const track = tl.tracks.find((item) => item.id === input.trackId);
+      const clip = track?.clips.find((item) => item.id === input.clipId);
+      if (!clip) {
+        throw new Error(`Clip not found: ${input.clipId}`);
+      }
+      const normalized = {
+        ...input.effect,
+        colorHex: input.effect.colorHex ?? null,
+        secondary: input.effect.secondary ?? null,
+      };
+      const idx = clip.effects.findIndex((eff) => eff.id === normalized.id);
+      if (idx >= 0) {
+        clip.effects[idx] = normalized;
+      } else {
+        clip.effects.push(normalized);
+      }
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
+    async removeClipEffect(input: RemoveClipEffectInput): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const track = tl.tracks.find((item) => item.id === input.trackId);
+      const clip = track?.clips.find((item) => item.id === input.clipId);
+      if (!clip) {
+        throw new Error(`Clip not found: ${input.clipId}`);
+      }
+      clip.effects = clip.effects.filter((eff) => eff.id !== input.effectId);
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
     async upsertDuckingRule(input: UpsertDuckingRuleInput): Promise<TimelineSnapshotDto_Serialize> {
       const record = requireRecord(input.projectId);
       const tl = record.timeline;
@@ -916,6 +1250,83 @@ export function createBrowserStudioClient(): StudioClient {
       return deepClone(tl);
     },
 
+    async removeSubtitleCue(input: RemoveSubtitleCueInput): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const track = tl.tracks.find((item) => item.id === input.trackId);
+      if (!track) {
+        throw new Error(`Subtitle track not found: ${input.trackId}`);
+      }
+      track.subtitleCues = track.subtitleCues.filter((cue) => cue.id !== input.cueId);
+      tl.totalDurationMs = computeTotalDurationMs(tl.tracks);
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
+    async importSubtitlesSrt(
+      input: ImportSubtitlesSrtInput,
+    ): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const track = tl.tracks.find((item) => item.id === input.trackId);
+      if (!track) {
+        throw new Error(`Subtitle track not found: ${input.trackId}`);
+      }
+      const imported = parseSrtText(input.rawSrt);
+      track.subtitleCues = input.replaceExisting
+        ? imported
+        : [...track.subtitleCues, ...imported].sort((a, b) => a.startMs - b.startMs);
+      tl.totalDurationMs = computeTotalDurationMs(tl.tracks);
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
+    async exportSubtitlesSrt(input: ExportSubtitlesSrtInput_Deserialize): Promise<string> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const targetTracks = input.trackId
+        ? tl.tracks.filter((t) => t.id === input.trackId)
+        : tl.tracks.filter((t) => t.kind === "subtitle");
+      const allCues = targetTracks
+        .flatMap((track) => track.subtitleCues)
+        .slice()
+        .sort((a, b) => a.startMs - b.startMs);
+      return allCues
+        .map(
+          (cue, idx) =>
+            `${idx + 1}\n${formatSrtTimestamp(cue.startMs)} --> ${formatSrtTimestamp(cue.endMs)}\n${cue.text}\n`,
+        )
+        .join("\n");
+    },
+
+    async renderTimelineFrame(
+      input: RenderTimelineFrameInput_Deserialize,
+    ): Promise<TimelineFrameMetaDto> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const activeClipIds = tl.tracks
+        .filter((t) => t.kind === "video" && t.visible && !t.muted)
+        .flatMap((t) =>
+          t.clips
+            .filter(
+              (c) =>
+                !c.muted && input.timeMs >= c.startMs && input.timeMs <= c.startMs + c.durationMs,
+            )
+            .map((c) => c.id),
+        );
+      return {
+        projectId: tl.projectId,
+        revision: tl.revision,
+        timeMs: input.timeMs,
+        width: Math.min(tl.width, input.maxWidth ?? tl.width),
+        height: tl.height,
+        mimeType: "image/png",
+        mediaUri: `shitateya-media://localhost/timeline-frame/${tl.projectId}?timeMs=${Math.round(input.timeMs)}&rev=${tl.revision}`,
+        byteSize: 0,
+        activeClipIds,
+      };
+    },
+
     async exportVideo(input: ExportVideoInput): Promise<ExportVideoResultDto> {
       const record = requireRecord(input.projectId);
       const tl = record.timeline;
@@ -945,6 +1356,10 @@ export function createBrowserStudioClient(): StudioClient {
     async pickFilePath(options): Promise<string | null> {
       return options.defaultName ?? null;
     },
+
+    async pickMultipleFilePaths(): Promise<string[]> {
+      return [];
+    },
   };
 }
 
@@ -952,6 +1367,7 @@ export function createTauriStudioClient(): StudioClient {
   return {
     mode: "tauri",
     getAppInfo: () => commands.getAppInfo(),
+    getLaunchProjectPath: () => commands.getLaunchProjectPath(),
     getAgentBridgeStatus: () => commands.getAgentBridgeStatus(),
     listRecentSyncEvents: () => commands.listRecentSyncEvents(),
     createProject: (input) => commands.createProject(input),
@@ -959,6 +1375,8 @@ export function createTauriStudioClient(): StudioClient {
     openProject: (input) => commands.openProject(input),
     saveProject: (input) => commands.saveProject(input),
     setWorkspace: (input) => commands.setWorkspace(input),
+    addMediaAssets: (input) => commands.addMediaAssets(input),
+    removeMediaAsset: (input) => commands.removeMediaAsset(input),
     addLayer: (input) => commands.addLayer(input),
     importPsd: (input) => commands.importPsd(input),
     updateLayer: (input) => commands.updateLayer(input),
@@ -970,13 +1388,27 @@ export function createTauriStudioClient(): StudioClient {
     exportImage: (input) => commands.exportImage(input),
     getTimeline: (projectId) => commands.getTimeline(projectId),
     addTimelineTrack: (input) => commands.addTimelineTrack(input),
+    setTrackState: (input) => commands.setTrackState(input),
     addTimelineClip: (input) => commands.addTimelineClip(input),
+    appendMediaClips: (input) => commands.appendMediaClips(input),
+    moveTimelineClip: (input) => commands.moveTimelineClip(input),
+    trimTimelineClip: (input) => commands.trimTimelineClip(input),
+    splitTimelineClip: (input) => commands.splitTimelineClip(input),
+    removeTimelineClip: (input) => commands.removeTimelineClip(input),
     updateClipTransform: (input) => commands.updateClipTransform(input),
     updateClipAdjustment: (input) => commands.updateClipAdjustment(input),
     setClipTransition: (input) => commands.setClipTransition(input),
+    upsertClipKeyframe: (input) => commands.upsertClipKeyframe(input),
+    removeClipKeyframe: (input) => commands.removeClipKeyframe(input),
+    addClipEffect: (input) => commands.addClipEffect(input),
+    removeClipEffect: (input) => commands.removeClipEffect(input),
     upsertDuckingRule: (input) => commands.upsertDuckingRule(input),
     setAudioMixPreset: (input) => commands.setAudioMixPreset(input),
     upsertSubtitleCue: (input) => commands.upsertSubtitleCue(input),
+    removeSubtitleCue: (input) => commands.removeSubtitleCue(input),
+    importSubtitlesSrt: (input) => commands.importSubtitlesSrt(input),
+    exportSubtitlesSrt: (input) => commands.exportSubtitlesSrt(input),
+    renderTimelineFrame: (input) => commands.renderTimelineFrame(input),
     exportVideo: (input) => commands.exportVideo(input),
 
     async subscribeProjectUpdated(handler) {
@@ -1003,6 +1435,18 @@ export function createTauriStudioClient(): StudioClient {
         filters: options.filters,
       });
       return typeof picked === "string" ? picked : null;
+    },
+
+    async pickMultipleFilePaths(options) {
+      const picked = await openDialog({
+        title: options.title,
+        multiple: true,
+        filters: options.filters,
+      });
+      if (Array.isArray(picked)) {
+        return picked.filter((entry): entry is string => typeof entry === "string");
+      }
+      return typeof picked === "string" ? [picked] : [];
     },
   };
 }

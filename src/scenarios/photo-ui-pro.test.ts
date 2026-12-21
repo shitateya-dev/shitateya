@@ -49,6 +49,8 @@ function buildMockStudioController(
     viewportWidth: 1920,
     statusMessage: "準備完了",
     lastError: null,
+    isDirty: false,
+    projectFilePath: project.filePath ?? null,
     syncStatus: {
       mcpReady: true,
       cliReady: true,
@@ -108,13 +110,24 @@ function buildMockStudioController(
     selectedClipId: null,
     selectClip: noop,
     clearClipSelection: noop,
+    selectedSubtitleCueId: null,
+    setSelectedSubtitleCueId: noop,
+    mediaAssets: [],
     mediaPool: [],
+    mediaThumbUrls: new Map(),
     compactDrawer: "inspector",
     setCompactDrawer: noop,
     createNewProject: asyncNoop,
+    openProject: asyncNoop,
     openExistingProject: asyncNoop,
+    saveProject: asyncNoop,
+    saveProjectAs: asyncNoop,
     saveCurrentProject: asyncNoop,
     switchWorkspace: asyncNoop,
+    addMediaAssetsViaDialog: asyncNoop,
+    addMediaAssetsFromPaths: asyncNoop,
+    addMediaAssetsFromFiles: asyncNoop,
+    removeMediaAsset: asyncNoop,
     addImageFromFile: asyncNoop,
     addImageViaDialog: asyncNoop,
     addLayerOfKind: asyncNoop,
@@ -128,15 +141,30 @@ function buildMockStudioController(
     redo: asyncNoop,
     exportPhotoImage: async () => null,
     addMediaItemToTimeline: asyncNoop,
+    appendMediaClipsToTimeline: asyncNoop,
     addTrack: asyncNoop,
     toggleTrackMute: noop,
     toggleTrackSolo: noop,
+    toggleTrackVisible: asyncNoop,
+    moveTimelineClip: asyncNoop,
+    trimTimelineClip: asyncNoop,
+    splitTimelineClip: asyncNoop,
+    splitClipAtPlayhead: asyncNoop,
+    removeTimelineClip: asyncNoop,
+    removeSelectedTimelineClip: asyncNoop,
     updateSelectedClipTransform: asyncNoop,
     updateSelectedClipAdjustment: asyncNoop,
     setSelectedClipTransition: asyncNoop,
+    upsertClipKeyframe: asyncNoop,
+    removeClipKeyframe: asyncNoop,
+    addClipEffect: asyncNoop,
+    removeClipEffect: asyncNoop,
     upsertDuckingRule: asyncNoop,
     setAudioMixPreset: asyncNoop,
     upsertSubtitleCue: asyncNoop,
+    removeSubtitleCue: asyncNoop,
+    importSubtitlesSrt: asyncNoop,
+    exportSubtitlesSrt: async () => null,
     exportTimelineVideo: async () => null,
     ...overrides,
   };
@@ -216,6 +244,12 @@ describe("Photo ワークスペース プロ向けインタラクティブ GUI �
       name: "Crop_Handles_Check",
       canvas: { width: 1920, height: 1080, fps: 30, backgroundHex: "#141518" },
     });
+    await client.addLayer({
+      projectId: project.id,
+      name: "Photo Base",
+      kind: "image",
+      sourcePath: "/samples/photo.png",
+    });
 
     const initial = createInitialCropBox(1920, 1080, null);
     expect(initial).toEqual({ x: 154, y: 86, width: 1613, height: 907, rotationDeg: 0 });
@@ -279,6 +313,18 @@ describe("Photo ワークスペース プロ向けインタラクティブ GUI �
     const project = await client.createProject({
       name: "Layer_DnD_Check",
       canvas: { width: 1920, height: 1080, fps: 30, backgroundHex: "#141518" },
+    });
+    await client.addLayer({
+      projectId: project.id,
+      name: "Base Photo",
+      kind: "image",
+      sourcePath: "/samples/base.png",
+    });
+    await client.addLayer({
+      projectId: project.id,
+      name: "Accent Grade",
+      kind: "adjustment",
+      sourcePath: null,
     });
     const withPsd = await client.importPsd({
       projectId: project.id,
@@ -368,9 +414,15 @@ describe("Photo ワークスペース プロ向けインタラクティブ GUI �
     expect(emptyHtml).not.toContain('aria-label="Photo プレビューキャンバス"');
 
     // レイヤーあり + 前後比較モード ON 時はスプリットバーと補正前/補正後ラベルが表示される
+    const projectWithLayer = await client.addLayer({
+      projectId: project.id,
+      name: "Portrait",
+      kind: "image",
+      sourcePath: "/samples/portrait.png",
+    });
     const splitHtml = renderToStaticMarkup(
       createElement(PhotoViewport, {
-        studio: buildMockStudioController(project, { compareBefore: true }),
+        studio: buildMockStudioController(projectWithLayer, { compareBefore: true }),
       }),
     );
     expect(splitHtml).toContain("補正前 (Original)");
