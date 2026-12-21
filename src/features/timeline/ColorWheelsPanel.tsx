@@ -39,6 +39,13 @@ import {
   type ThreeWayColorWheels,
   ZERO_THREE_WAY_WHEELS,
 } from "./colorWheelsModel";
+import { HslQualifierPanel } from "./HslQualifierPanel";
+import {
+  type HslQualifierConfig,
+  type HslQualifierPresetId,
+  isHslQualifierDefault,
+  normalizeHueDeg,
+} from "./hslQualifierEngine";
 import { PowerGradesGalleryPanel } from "./PowerGradesGalleryPanel";
 import { PowerWindowPanel } from "./PowerWindowPanel";
 import {
@@ -62,7 +69,12 @@ import {
   type PowerWindowConfig,
   type PowerWindowPresetId,
 } from "./powerWindowEngine";
-import { proEditsStoreActions, resolveClipPowerWindow, useProEditsState } from "./proEditsStore";
+import {
+  proEditsStoreActions,
+  resolveClipHslQualifier,
+  resolveClipPowerWindow,
+  useProEditsState,
+} from "./proEditsStore";
 
 export function buildClipScopeColorGrade(
   adjustment: ClipColorAdjustmentDto | null | undefined,
@@ -87,6 +99,7 @@ export interface ColorWheelsPanelProps {
   initialColorMatchOpen?: boolean;
   initialPowerGradesOpen?: boolean;
   initialPowerWindowOpen?: boolean;
+  initialHslQualifierOpen?: boolean;
   clipLutGrading?: LutGradingState;
   customLuts?: readonly ParsedLut[];
   clipColorMatch?: ColorMatchWipeState;
@@ -360,6 +373,7 @@ export function ColorWheelsPanel({
   initialColorMatchOpen,
   initialPowerGradesOpen,
   initialPowerWindowOpen,
+  initialHslQualifierOpen,
   clipLutGrading: controlledClipLutGrading,
   customLuts: controlledCustomLuts,
   clipColorMatch: controlledClipColorMatch,
@@ -382,6 +396,7 @@ export function ColorWheelsPanel({
   const [powerWindowOpen, setPowerWindowOpen] = useState(
     initialPowerWindowOpen ?? defaultSecondaryOpen,
   );
+  const [hslQualifierOpen, setHslQualifierOpen] = useState(initialHslQualifierOpen ?? false);
   const [powerGradesFeedback, setPowerGradesFeedback] = useState<string | null>(null);
   const [powerGradesImportError, setPowerGradesImportError] = useState<string | null>(null);
   const clipLutStore = useClipLutStore();
@@ -442,6 +457,17 @@ export function ColorWheelsPanel({
   );
   const clipPowerWindowBadgeLabel = clipPowerWindowActive
     ? `${getPowerWindowShapeLabel(activeClipPowerWindow.shape)}${activeClipPowerWindow.invert ? "・反転" : ""}`
+    : null;
+  const activeClipHslQualifier: HslQualifierConfig = useMemo(
+    () => resolveClipHslQualifier(proEditsState, selectedClip?.id),
+    [proEditsState, selectedClip?.id],
+  );
+  const clipHslQualifierActive = Boolean(selectedClip && activeClipHslQualifier.enabled);
+  const clipHslQualifierModified = Boolean(
+    selectedClip && !isHslQualifierDefault(activeClipHslQualifier),
+  );
+  const clipHslQualifierBadgeLabel = clipHslQualifierActive
+    ? `色相 ${Math.round(normalizeHueDeg(activeClipHslQualifier.hueCenterDeg))}°${activeClipHslQualifier.invert ? "・反転" : ""}`
     : null;
   const scopeTargetLabel = selectedClip
     ? selectedClip.name.length > 20
@@ -552,6 +578,21 @@ export function ColorWheelsPanel({
     proEditsStoreActions.resetPowerWindow(selectedClip.id);
   };
 
+  const handleHslQualifierChange = (nextConfig: HslQualifierConfig) => {
+    if (!selectedClip) return;
+    proEditsStoreActions.setHslQualifier(selectedClip.id, nextConfig);
+  };
+
+  const handleApplyHslQualifierPreset = (presetId: HslQualifierPresetId) => {
+    if (!selectedClip) return;
+    proEditsStoreActions.applyHslQualifierPreset(selectedClip.id, presetId);
+  };
+
+  const handleResetHslQualifier = () => {
+    if (!selectedClip) return;
+    proEditsStoreActions.resetHslQualifier(selectedClip.id);
+  };
+
   const handleResetAll = () => {
     if (!selectedClip) return;
     setWheelsByClip((prev) => ({
@@ -561,6 +602,7 @@ export function ColorWheelsPanel({
     handleResetClipLut();
     handleResetClipColorMatch();
     handleResetPowerWindow();
+    handleResetHslQualifier();
     void studio.updateSelectedClipAdjustment({ ...ZERO_CLIP_ADJUSTMENT });
     setStatusNote({ clipId: selectedClip.id, text: "色調をリセットしました" });
   };
@@ -812,7 +854,8 @@ export function ColorWheelsPanel({
               (!isModified &&
                 !clipLutModified &&
                 !clipColorMatchModified &&
-                !clipPowerWindowModified)
+                !clipPowerWindowModified &&
+                !clipHslQualifierModified)
             }
             onClick={handleResetAll}
             title="全ホイールと色調をリセット"
@@ -1035,6 +1078,56 @@ export function ColorWheelsPanel({
             onChange={handlePowerWindowChange}
             onApplyPreset={handleApplyPowerWindowPreset}
             onReset={handleResetPowerWindow}
+          />
+        </div>
+      </details>
+
+      {/* Collapsible Per-Clip Secondary HSL Qualifier Section (Default-Collapsed <details> Accordion) */}
+      <details
+        data-testid="timeline-hsl-qualifier-section"
+        open={hslQualifierOpen}
+        onToggle={(e) => setHslQualifierOpen(e.currentTarget.open)}
+        className="overflow-hidden rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50"
+      >
+        <summary
+          data-testid="timeline-hsl-qualifier-summary"
+          className="flex h-[28px] cursor-pointer list-none items-center justify-between gap-1 bg-[var(--bg-surface)] px-2 select-none [&::-webkit-details-marker]:hidden"
+        >
+          <span className="flex min-w-0 items-center gap-1 text-[10px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+            {hslQualifierOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="whitespace-nowrap">特定色キー色補正</span>
+            {clipHslQualifierBadgeLabel && (
+              <span
+                data-testid="timeline-hsl-qualifier-badge"
+                className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 text-[9px] text-[var(--text-muted)]"
+              >
+                {clipHslQualifierBadgeLabel}
+              </span>
+            )}
+            {clipHslQualifierActive && (
+              <span
+                aria-hidden="true"
+                data-testid="timeline-hsl-qualifier-active-dot"
+                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
+          </span>
+          <span className="shrink-0 whitespace-nowrap text-[9px] text-[var(--text-muted)]">
+            {clipHslQualifierActive ? "有効" : "無効"}
+          </span>
+        </summary>
+
+        <div className="border-t border-[var(--border-subtle)] p-1.5">
+          <HslQualifierPanel
+            config={activeClipHslQualifier}
+            disabled={!selectedClip}
+            onChange={handleHslQualifierChange}
+            onApplyPreset={handleApplyHslQualifierPreset}
+            onReset={handleResetHslQualifier}
           />
         </div>
       </details>

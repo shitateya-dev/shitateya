@@ -7,6 +7,15 @@ import type {
 } from "../../generated/bindings";
 
 import {
+  buildHslQualifierPresetConfig,
+  cloneHslQualifierConfig,
+  createDefaultHslQualifierConfig,
+  HSL_QUALIFIER_PRESETS,
+  type HslQualifierConfig,
+  type HslQualifierPresetId,
+  normalizeHslQualifierConfig,
+} from "./hslQualifierEngine";
+import {
   buildPowerWindowPresetConfig,
   clonePowerWindowConfig,
   createDefaultPowerWindowConfig,
@@ -293,6 +302,7 @@ export interface ProEditsState {
   audioSplitEdits: Record<string, AudioSplitEditSpec>;
   speedRamps: Record<string, SpeedRampSpec>;
   powerWindows: Record<string, PowerWindowConfig>;
+  hslQualifiers: Record<string, HslQualifierConfig>;
   markers: TimelineMarkerSpec[];
   beatTargetBpm: number;
   beatSensitivity: number;
@@ -637,6 +647,7 @@ export function snapPlayheadToMarkersAndPoints(
 }
 
 const POWER_WINDOWS_STORAGE_KEY = "shitateya.timeline.powerWindows.v1";
+const HSL_QUALIFIERS_STORAGE_KEY = "shitateya.timeline.hslQualifiers.v1";
 
 function resolveProEditsStorage(): Storage | null {
   try {
@@ -700,6 +711,50 @@ function clearPersistedPowerWindows(): void {
   }
 }
 
+function readPersistedHslQualifiers(): Record<string, HslQualifierConfig> {
+  const storage = resolveProEditsStorage();
+  if (!storage) return {};
+  try {
+    const raw = storage.getItem(HSL_QUALIFIERS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    const container =
+      parsed && typeof parsed === "object" && "hslQualifiers" in parsed
+        ? (parsed as { hslQualifiers?: unknown }).hslQualifiers
+        : parsed;
+    if (!container || typeof container !== "object") return {};
+    const result: Record<string, HslQualifierConfig> = {};
+    for (const [clipId, entry] of Object.entries(container as Record<string, unknown>)) {
+      if (clipId) {
+        result[clipId] = normalizeHslQualifierConfig(entry);
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function writePersistedHslQualifiers(hslQualifiers: Record<string, HslQualifierConfig>): void {
+  const storage = resolveProEditsStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(HSL_QUALIFIERS_STORAGE_KEY, JSON.stringify({ hslQualifiers }));
+  } catch {
+    // Ignore quota or restricted storage write errors
+  }
+}
+
+function clearPersistedHslQualifiers(): void {
+  const storage = resolveProEditsStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(HSL_QUALIFIERS_STORAGE_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
 function createInitialState(hydrateStorage = true): ProEditsState {
   return {
     styledTransitions: {},
@@ -708,6 +763,7 @@ function createInitialState(hydrateStorage = true): ProEditsState {
     audioSplitEdits: {},
     speedRamps: {},
     powerWindows: hydrateStorage ? readPersistedPowerWindows() : {},
+    hslQualifiers: hydrateStorage ? readPersistedHslQualifiers() : {},
     markers: [],
     beatTargetBpm: 120,
     beatSensitivity: 1.5,
@@ -757,9 +813,20 @@ export function resolveClipPowerWindow(
   return createDefaultPowerWindowConfig();
 }
 
+export function resolveClipHslQualifier(
+  storeState: ProEditsState,
+  clipId: string | null | undefined,
+): HslQualifierConfig {
+  if (clipId && storeState.hslQualifiers[clipId]) {
+    return storeState.hslQualifiers[clipId];
+  }
+  return createDefaultHslQualifierConfig();
+}
+
 export function resetProEditsState(options?: { clearStorage?: boolean }): void {
   if (options?.clearStorage !== false) {
     clearPersistedPowerWindows();
+    clearPersistedHslQualifiers();
   }
   state = createInitialState(false);
   ipcBridge = null;
@@ -1128,6 +1195,66 @@ export const proEditsStoreActions = {
     updateState((prev) => ({
       ...prev,
       powerWindows: restored,
+    }));
+    return restored;
+  },
+
+  setHslQualifier(clipId: string, config: HslQualifierConfig): HslQualifierConfig {
+    const normalized = normalizeHslQualifierConfig(config);
+    updateState((prev) => {
+      const nextHslQualifiers = {
+        ...prev.hslQualifiers,
+        [clipId]: normalized,
+      };
+      writePersistedHslQualifiers(nextHslQualifiers);
+      return {
+        ...prev,
+        hslQualifiers: nextHslQualifiers,
+      };
+    });
+    return cloneHslQualifierConfig(normalized);
+  },
+
+  applyHslQualifierPreset(clipId: string, presetId: HslQualifierPresetId): HslQualifierConfig {
+    const presetConfig = buildHslQualifierPresetConfig(presetId);
+    const presetMeta = HSL_QUALIFIER_PRESETS.find((item) => item.id === presetId);
+    updateState((prev) => {
+      const nextHslQualifiers = {
+        ...prev.hslQualifiers,
+        [clipId]: presetConfig,
+      };
+      writePersistedHslQualifiers(nextHslQualifiers);
+      return {
+        ...prev,
+        hslQualifiers: nextHslQualifiers,
+        lastMessage: presetMeta
+          ? `特定色キー色補正「${presetMeta.label}」を適用しました`
+          : "特定色キー色補正のプリセットを適用しました",
+      };
+    });
+    return cloneHslQualifierConfig(presetConfig);
+  },
+
+  resetHslQualifier(clipId: string): HslQualifierConfig {
+    const defaults = createDefaultHslQualifierConfig();
+    updateState((prev) => {
+      const nextHslQualifiers = { ...prev.hslQualifiers };
+      delete nextHslQualifiers[clipId];
+      writePersistedHslQualifiers(nextHslQualifiers);
+      return {
+        ...prev,
+        hslQualifiers: nextHslQualifiers,
+        lastMessage: "特定色キー色補正をリセットしました",
+      };
+    });
+    return defaults;
+  },
+
+  hydrateHslQualifiersFromStorage(): Record<string, HslQualifierConfig> {
+    const restored = readPersistedHslQualifiers();
+    updateState((prev) => ({
+      ...prev,
+      hslQualifiers: restored,
     }));
     return restored;
   },
