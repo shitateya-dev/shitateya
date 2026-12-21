@@ -72,9 +72,11 @@ import {
   formatMixerDb,
   formatShuttleRateLabel,
   INITIAL_SHUTTLE_STATE,
+  isSubtitleTrackRenderable,
   type PlaybackShuttleState,
   planLookaheadFrameTimesMs,
   quantizePreviewFrameTimeMs,
+  resolveVisibleVisualClipsAt,
   SHUTTLE_SPEED_PRESETS,
   type ShuttleSpeedPreset,
   setShuttleSpeedPreset,
@@ -660,24 +662,20 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     return undefined;
   }, [effectiveIsPlaying, effectiveRate, studio.playheadMs, timeline?.fps]);
 
-  const activeVideoClips = useMemo(() => {
+  const visibleVisualClips = useMemo(() => {
     if (!timeline) return [];
-    return timeline.tracks
-      .filter((track) => track.kind === "video" && track.visible && !track.muted)
-      .flatMap((track) =>
-        // A muted clip only loses its sound; its picture is still shown.
-        track.clips.filter(
-          (clip) =>
-            studio.playheadMs >= clip.startMs &&
-            studio.playheadMs <= clip.startMs + clip.durationMs,
-        ),
-      );
+    return resolveVisibleVisualClipsAt(timeline, studio.playheadMs);
   }, [studio.playheadMs, timeline]);
+
+  const activeVideoClips = useMemo(
+    () => visibleVisualClips.map((entry) => entry.clip),
+    [visibleVisualClips],
+  );
 
   const activeSubtitleCues = useMemo(() => {
     if (!timeline) return [];
     return timeline.tracks
-      .filter((track) => track.kind === "subtitle" && track.visible && !track.muted)
+      .filter(isSubtitleTrackRenderable)
       .flatMap((track) =>
         track.subtitleCues.filter(
           (cue) => studio.playheadMs >= cue.startMs && studio.playheadMs < cue.endMs,
@@ -968,16 +966,11 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       return;
     }
 
-    const videoTracksTopDown = timeline.tracks
-      .filter((track) => track.kind === "video" && track.visible)
-      .slice()
-      .reverse();
-    const otherTracks = timeline.tracks
-      .filter((track) => track.kind !== "video")
-      .map((track) => (track.kind === "subtitle" ? { ...track, subtitleCues: [] } : track));
     const timelineWithoutSubtitles = {
       ...timeline,
-      tracks: [...videoTracksTopDown, ...otherTracks],
+      tracks: timeline.tracks.map((track) =>
+        track.kind === "subtitle" ? { ...track, subtitleCues: [] } : track,
+      ),
     };
 
     const hasRealLoadedImage = activeVideoClips.some((clip) =>
@@ -1000,15 +993,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     ctx.fillStyle = "#111419";
     ctx.fillRect(0, 0, renderW, renderH);
 
-    const visibleTracks = timeline.tracks
-      .filter((track) => track.kind === "video" && track.visible && !track.muted)
-      .slice();
-
-    for (const track of visibleTracks) {
-      const clip = track.clips.find(
-        (c) => studio.playheadMs >= c.startMs && studio.playheadMs <= c.startMs + c.durationMs,
-      );
-      if (!clip) continue;
+    for (const { track, clip } of visibleVisualClips) {
       const tr = clip.transform;
       const zoom = tr.zoom ?? 1;
       const panX = tr.panX ?? 0;
@@ -1055,6 +1040,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     studio.selectedClipId,
     timeline,
     useTauriFrameImage,
+    visibleVisualClips,
   ]);
 
   if (!timeline) {

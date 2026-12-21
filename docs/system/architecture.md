@@ -118,10 +118,28 @@ crates/shitateya-core/src/
 
 タイムライン動画書き出しは `features/timeline/` の 3 層で次のように分離する。
 
-1. **`timeline/domain`**: 複数ビデオ／オーディオ／汎用字幕トラック、衝突防止配置・編集、キーフレーム補間、エフェクトスタック、クリップ変換、色調補正、トランジション、ダッキング規則、音声ミックスプリセット（`FullMix` / `MusicOnly` / `VoiceOnly`）、SRT 変換を純粋なデータ構造と検証ルールで表現し、実効ゲインやミュート状態・トラック出力計画を計算する。
+1. **`timeline/domain`**: 複数ビデオ／オーディオ／汎用字幕トラック、衝突防止配置・編集、キーフレーム補間、エフェクトスタック、クリップ変換、色調補正、トランジション、ダッキング規則、音声ミックスプリセット（`FullMix` / `MusicOnly` / `VoiceOnly`）、SRT 変換、および**映像クリップ表示判定の単一正本（`visibility.rs`）**を純粋なデータ構造と検証ルールで表現し、実効ゲインやミュート状態・トラック出力計画を計算する。
 2. **`timeline/application`**: `VideoExporterPort` を通じて検証済みタイムラインと書き出し仕様（解像度・FPS・ミックスプリセット・出力パス）、およびその回だけの仕上げの指定（画質・書き出し速度・目標ビットレート・コマ数の扱い・音の大きさ。`domain/export_encoding.rs` の `VideoEncodingSettings` を素材のフレームレートと合わせて `ResolvedVideoEncoding` に決めたもの）を受け渡し、ビジネス手順（検証 → 出力計画確定 → 素材のフレームレートの確認（`SourceFrameRateProbePort`。コマ数の扱いが作品どおりでないときだけ）→ 書き出し要求）を `flows/` に記述する。仕上げの指定は作品（.sht）には保存しない。
 3. **`timeline/adapters`・`project/adapters`・`media_binaries`**: `crates/shitateya-core/src/media_binaries.rs` が `ffmpeg` / `ffprobe` バイナリを「環境変数（`SHITATEYA_FFMPEG_BIN` / `SHITATEYA_FFPROBE_BIN`）→ 実行ファイル同梱パス（`.app/Contents/MacOS/`・Tauri sidecar・`Resources/bin/`・`/usr/lib/shitateya/bin/`）→ システム `PATH`」の順で一元解決する。各アダプタ（`HostMediaProbeAdapter`・`RealTimelineFrameRenderer`・`FfmpegVideoExporter`・`FfprobeFrameRateProbe`・`BeatDetectionAdapter`）はこの共通解決ロジック経由でプロセスを起動し、未配置時もパニックせず日本語エラーを返す。
 4. **書き出しの仕上げ（`timeline/adapters/export_finishing.rs`）**: 合成の出口（`[vout]` / `[aout]`）より後ろだけを受け持ち、BT.709・通常レンジへの変換と記録、コマを混ぜる段、x264 の符号化の引数、2 パスの loudnorm による音の大きさの調整と書き出し後の測り直しを組み立てる。`FfmpegVideoExporter` は出力先を先に検査し、出力先と同じフォルダの一時ファイルへ書き出して、成功したときだけ出力先へ置き換える（失敗時は一時ファイルを消す）。
+
+### 5.1 映像クリップ表示判定の単一正本（確認画面・確認用静止画・書き出しの一致）
+
+「ある時刻 `t` にどの映像クリップを映すか」の判断を各画面や書き出し処理へ個別実装すると、一部だけ直して確認画面と書き出しが食い違う原因になる（Issue #60 / #78）。この判断は次の正本へ集約し、他の箇所へ独自の判定式を重複記述することを禁止する。
+
+| 役割 | 正本の置き場 | 主な関数 | 参照する経路 |
+| :--- | :--- | :--- | :--- |
+| **Rust ドメイン正本（唯一）** | `crates/shitateya-core/src/features/timeline/domain/visibility.rs` | `is_visual_track_renderable`, `is_visual_clip_renderable`, `is_subtitle_track_renderable`, `collect_renderable_visual_clips`, `resolve_visible_visual_clips_at`, `visual_clip_visible_end_ms` | 確認用静止画（`TimelineSequence::build_frame_spec`）、FFmpeg 動画書き出し計画（`TimelineRenderPlan::from_sequence` / `collect_video_layers` / `build_filter_graph`） |
+| **TypeScript ミラー正本** | `src/features/timeline/playbackEngine.ts` | `isVisualTrackRenderable`, `isVisualClipRenderable`, `isSubtitleTrackRenderable`, `collectRenderableVisualClips`, `resolveVisibleVisualClipsAt` | 確認画面のライブ再生・スレート下描き（`ProgramMonitor.tsx`）、ブラウザ簡易キャンバス描画（`src/app/canvasRenderer.ts`）、ブラウザ版確認用静止画（`src/app/studioClient.ts`） |
+
+正本が強制する表示規則（3 経路すべてで完全一致）：
+
+1. **映像トラックの可視条件**: `track.kind == Video && track.visible && !track.muted`。映像トラック単位の `muted` は映像も隠す。音声トラック・字幕トラックは映像クリップ対象外。
+2. **映像クリップの可視条件**: 上記の描画対象映像トラック上にあり、`duration_ms > 0` かつ `source_path` が空でないこと。**`clip.muted` は音だけを消す指定であり、映像を絶対に隠さない（Issue #60）**。
+3. **時刻 `t` の表示範囲**: 半開区間 `[start_ms, end_ms)`。ただし、同一トラック上で直前クリップに重なって切り替わるトランジション（`CrossDissolve` / `Fade` / `Slide` / `BlurDissolve` / `AngledWipe` 等）の遷移区間 `[window_start_ms, window_end_ms)` 内では直前クリップも末尾フレームを延長して同時に映す。
+4. **重なり順（奥→手前）**: `tracks` の出現順（`v1` → `v2` → `v3` ...）、同一トラック内は `(start_ms, id)` 昇順、同トラック重なり遷移中は必ず `[前クリップ, 次クリップ]` の順。
+
+表示規則を変更する場合は、必ず Rust 正本（`visibility.rs`）と TypeScript ミラー正本（`playbackEngine.ts`）を同時に更新し、`crates/shitateya-core/tests/visible_clip_ssot_scenarios.rs` および `src/scenarios/monitor-media-playback.test.ts` で 3 経路一致を検証する。
 
 ---
 

@@ -12,6 +12,7 @@ import {
   clearLiveEngineAudioMeter,
   clearMixerTrackOverride,
   clearProjectMixerOverrides,
+  collectRenderableVisualClips,
   computeLiveAudioMeters,
   createTimelineWebAudioEngine,
   evaluateTimelineAudioMixAtMs,
@@ -19,6 +20,9 @@ import {
   FrameLruCache,
   getAudioMixerState,
   INITIAL_AUDIO_MIXER_STATE,
+  isSubtitleTrackRenderable,
+  isVisualClipRenderable,
+  isVisualTrackRenderable,
   type LiveEngineAudioMeter,
   MIN_MIXER_DB,
   parseTimelineAudioChunkBinary,
@@ -26,6 +30,7 @@ import {
   resetAudioMixerState,
   resolveEffectiveTrackPan,
   resolveEffectiveTrackVolumeDb,
+  resolveVisibleVisualClipsAt,
   setMixerMasterVolumeDb,
   setMixerTrackPan,
   setMixerTrackVolumeDb,
@@ -1144,5 +1149,312 @@ describe("DaVinci 級モニター再生・リアルタイム音声ミキシン�
     ).toBe(
       "shitateya-media://localhost/timeline-audio/proj_1?startFrame=48000&frames=2048&rev=3&preset=voice_only",
     );
+  });
+
+  it("シナリオ 8: 映像クリップ表示判定の単一正本（playbackEngine / ProgramMonitor / canvasRenderer / studioClient が Rust 正本と同一テーブルで一致）(Issue #78)", async () => {
+    resetAudioMixerState();
+    const client = createBrowserStudioClient();
+    const project = await client.createProject({
+      name: "Visible_Clip_SSOT_Parity_Scenario",
+      canvas: { width: 320, height: 180, fps: 30, backgroundHex: "#000000" },
+    });
+
+    await client.addTimelineTrack({
+      projectId: project.id,
+      id: "v3",
+      kind: "video",
+      name: "Video 3 (Hidden)",
+    });
+    await client.addTimelineTrack({
+      projectId: project.id,
+      id: "v4",
+      kind: "video",
+      name: "Video 4 (Muted)",
+    });
+    const v3Id = "v3";
+    const v4Id = "v4";
+
+    await client.setTrackState({
+      projectId: project.id,
+      trackId: v3Id,
+      visible: false,
+      muted: null,
+      solo: null,
+      volumeDb: null,
+    });
+    await client.setTrackState({
+      projectId: project.id,
+      trackId: v4Id,
+      visible: true,
+      muted: true,
+      solo: null,
+      volumeDb: null,
+    });
+
+    const baseClipTemplate = {
+      sourceInMs: 0,
+      transform: {
+        cropX: 0,
+        cropY: 0,
+        cropWidth: 1,
+        cropHeight: 1,
+        zoom: 1,
+        panX: 0,
+        panY: 0,
+        rotationDeg: 0,
+        opacity: 1,
+      },
+      adjustment: {
+        exposure: 0,
+        contrast: 0,
+        highlights: 0,
+        shadows: 0,
+        saturation: 0,
+        temperature: 0,
+        tint: 0,
+        vignette: 0,
+      },
+      keyframes: [],
+      effects: [],
+      volumeDb: 0,
+    };
+
+    await client.addTimelineClip({
+      projectId: project.id,
+      trackId: "v1",
+      clip: {
+        ...baseClipTemplate,
+        id: "clip_normal",
+        name: "Normal Video",
+        sourcePath: "/media/normal.png",
+        startMs: 0,
+        durationMs: 2000,
+        transitionIn: null,
+        muted: false,
+      },
+      placementMode: "exact",
+    });
+    await client.addTimelineClip({
+      projectId: project.id,
+      trackId: "v1",
+      clip: {
+        ...baseClipTemplate,
+        id: "clip_muted_dissolve",
+        name: "Muted Video with Dissolve",
+        sourcePath: "/media/muted_blue.png",
+        startMs: 2000,
+        durationMs: 2000,
+        transitionIn: { kind: "cross_dissolve", durationMs: 600 },
+        muted: true,
+      },
+      placementMode: "exact",
+    });
+    await client.addTimelineClip({
+      projectId: project.id,
+      trackId: "v2",
+      clip: {
+        ...baseClipTemplate,
+        id: "clip_overlay",
+        name: "Overlay PiP",
+        sourcePath: "/media/overlay_green.png",
+        startMs: 1500,
+        durationMs: 2000,
+        transitionIn: null,
+        muted: false,
+      },
+      placementMode: "exact",
+    });
+    await client.addTimelineClip({
+      projectId: project.id,
+      trackId: v3Id,
+      clip: {
+        ...baseClipTemplate,
+        id: "clip_hidden_track",
+        name: "Hidden Track Clip",
+        sourcePath: "/media/hidden_yellow.png",
+        startMs: 0,
+        durationMs: 4000,
+        transitionIn: null,
+        muted: false,
+      },
+      placementMode: "exact",
+    });
+    await client.addTimelineClip({
+      projectId: project.id,
+      trackId: v4Id,
+      clip: {
+        ...baseClipTemplate,
+        id: "clip_muted_track",
+        name: "Muted Track Clip",
+        sourcePath: "/media/muted_track_purple.png",
+        startMs: 0,
+        durationMs: 4000,
+        transitionIn: null,
+        muted: false,
+      },
+      placementMode: "exact",
+    });
+    const timeline = await client.addTimelineClip({
+      projectId: project.id,
+      trackId: "a_bgm",
+      clip: {
+        ...baseClipTemplate,
+        id: "clip_bgm",
+        name: "BGM",
+        sourcePath: "/media/bgm.wav",
+        startMs: 0,
+        durationMs: 4000,
+        transitionIn: null,
+        muted: false,
+      },
+      placementMode: "exact",
+    });
+
+    // 個別述語が Rust 正本と一致する
+    const trackById = (id: string) => {
+      const found = timeline.tracks.find((t) => t.id === id);
+      if (!found) throw new Error(`missing track ${id}`);
+      return found;
+    };
+    expect(isVisualTrackRenderable(trackById("v1"))).toBe(true);
+    expect(isVisualTrackRenderable(trackById(v3Id))).toBe(false);
+    expect(isVisualTrackRenderable(trackById(v4Id))).toBe(false);
+    expect(isVisualTrackRenderable(trackById("a_bgm"))).toBe(false);
+    expect(isSubtitleTrackRenderable(trackById("sub_1"))).toBe(true);
+    expect(isSubtitleTrackRenderable(trackById("v1"))).toBe(false);
+
+    const mutedClip = trackById("v1").clips.find((c) => c.id === "clip_muted_dissolve");
+    expect(mutedClip).toBeDefined();
+    if (mutedClip) {
+      expect(isVisualClipRenderable(trackById("v1"), mutedClip)).toBe(true);
+      expect(isVisualClipRenderable(trackById("v1"), { ...mutedClip, durationMs: 0 })).toBe(false);
+      expect(isVisualClipRenderable(trackById("v1"), { ...mutedClip, sourcePath: "  " })).toBe(
+        false,
+      );
+    }
+
+    expect(
+      collectRenderableVisualClips(timeline).map((entry) => [entry.clip.id, entry.videoTrackOrder]),
+    ).toEqual([
+      ["clip_normal", 0],
+      ["clip_muted_dissolve", 0],
+      ["clip_overlay", 1],
+    ]);
+
+    // Rust の visible_clip_ssot_scenarios.rs と完全同一のサンプリングテーブル
+    const table: Array<[number, string[]]> = [
+      [0, ["clip_normal"]],
+      [1000, ["clip_normal"]],
+      [1499, ["clip_normal"]],
+      [1500, ["clip_normal", "clip_overlay"]],
+      [1700, ["clip_normal", "clip_overlay"]],
+      [1999, ["clip_normal", "clip_overlay"]],
+      [2000, ["clip_normal", "clip_muted_dissolve", "clip_overlay"]],
+      [2300, ["clip_normal", "clip_muted_dissolve", "clip_overlay"]],
+      [2599, ["clip_normal", "clip_muted_dissolve", "clip_overlay"]],
+      [2600, ["clip_muted_dissolve", "clip_overlay"]],
+      [2800, ["clip_muted_dissolve", "clip_overlay"]],
+      [3499, ["clip_muted_dissolve", "clip_overlay"]],
+      [3500, ["clip_muted_dissolve"]],
+      [3600, ["clip_muted_dissolve"]],
+      [3999, ["clip_muted_dissolve"]],
+      [4000, []],
+      [4500, []],
+    ];
+
+    // Loaded image map を使って renderTimelineFrameToCanvas の実描画順 (奥→手前) を観測する
+    const loadedImages = new Map<string, HTMLImageElement>();
+    for (const src of [
+      "/media/normal.png",
+      "/media/muted_blue.png",
+      "/media/overlay_green.png",
+      "/media/hidden_yellow.png",
+      "/media/muted_track_purple.png",
+    ]) {
+      loadedImages.set(src, {
+        complete: true,
+        naturalWidth: 320,
+        naturalHeight: 180,
+        src,
+      } as unknown as HTMLImageElement);
+    }
+    const clipIdBySource = new Map<string, string>([
+      ["/media/normal.png", "clip_normal"],
+      ["/media/muted_blue.png", "clip_muted_dissolve"],
+      ["/media/overlay_green.png", "clip_overlay"],
+      ["/media/hidden_yellow.png", "clip_hidden_track"],
+      ["/media/muted_track_purple.png", "clip_muted_track"],
+    ]);
+
+    for (const [timeMs, expectedIds] of table) {
+      // 1. playbackEngine の単一正本ミラー
+      const resolved = resolveVisibleVisualClipsAt(timeline, timeMs).map((entry) => entry.clip.id);
+      expect(resolved, `resolveVisibleVisualClipsAt(${timeMs})`).toEqual(expectedIds);
+
+      // 2. studioClient のブラウザ版確認用静止画
+      const still = await client.renderTimelineFrame({
+        projectId: project.id,
+        timeMs,
+        maxWidth: null,
+      });
+      expect(still.activeClipIds, `studioClient.renderTimelineFrame(${timeMs})`).toEqual(
+        expectedIds,
+      );
+
+      // 3. canvasRenderer の簡易描画で描かれたクリップの順序（非表示トラックや逆順描画の退行を検知）
+      const drawnIds: string[] = [];
+      const inert: object = new Proxy(() => inert, {
+        get: () => inert,
+        apply: () => inert,
+        set: () => true,
+      });
+      const fakeCtx = new Proxy(
+        {},
+        {
+          get(_target, prop) {
+            if (prop === "drawImage") {
+              return (img: { src?: string }) => {
+                const cid = img?.src ? clipIdBySource.get(img.src) : undefined;
+                if (cid) drawnIds.push(cid);
+              };
+            }
+            if (prop === "getImageData") {
+              return () => ({ data: new Uint8ClampedArray(4), width: 1, height: 1 });
+            }
+            if (prop === "measureText") return () => ({ width: 0 });
+            return inert;
+          },
+          set: () => true,
+        },
+      );
+      const fakeCanvas = {
+        width: 320,
+        height: 180,
+        getContext: () => fakeCtx,
+      } as unknown as HTMLCanvasElement;
+      renderTimelineFrameToCanvas(fakeCanvas, timeline, timeMs, project, loadedImages, null);
+      expect(drawnIds, `renderTimelineFrameToCanvas(${timeMs})`).toEqual(expectedIds);
+    }
+
+    // 4. ProgramMonitor が消音クリップ単独区間 (3600ms) で映り続け、終端 (4000ms) で gap になること
+    const mutedSoloHtml = renderToStaticMarkup(
+      createElement(ProgramMonitor, {
+        studio: buildMonitorStudioStub(project, timeline, {
+          playheadMs: 3600,
+          isPlaying: false,
+        }),
+      }),
+    );
+    expect(mutedSoloHtml).not.toContain('data-monitor-state="gap"');
+
+    const endBoundaryHtml = renderToStaticMarkup(
+      createElement(ProgramMonitor, {
+        studio: buildMonitorStudioStub(project, timeline, {
+          playheadMs: 4000,
+          isPlaying: false,
+        }),
+      }),
+    );
+    expect(endBoundaryHtml).toContain('data-monitor-state="gap"');
   });
 });

@@ -7,6 +7,7 @@ pub mod render_plan;
 pub mod smooth_zoom;
 pub mod subtitles;
 pub mod transitions;
+pub mod visibility;
 
 pub use audio_mix::{
     db_to_linear_gain, decode_audio_chunk_binary, ducking_window_linear_gain,
@@ -50,6 +51,11 @@ pub use transitions::{
     ffmpeg_slide_in_x_expr, plan_same_track_transitions, resolve_incoming_transition,
     slide_in_x_px, ActiveLayerTransition, IncomingTransition, PreviewTransitionMode,
     SameTrackTransitionPair, TrackClipTransitionInput, ANGLED_WIPE_FEATHER,
+};
+pub use visibility::{
+    collect_renderable_visual_clips, is_subtitle_track_renderable, is_visual_clip_renderable,
+    is_visual_track_renderable, resolve_visible_visual_clips_at, visual_clip_visible_end_ms,
+    RenderableVisualClipRef, VisibleVisualClipRef,
 };
 
 use serde::{Deserialize, Serialize};
@@ -1739,106 +1745,27 @@ impl TimelineSequence {
             ((sx + sy) * 0.5).clamp(1e-3, 1.0)
         };
 
-        let mut active_layers = Vec::new();
-        let mut video_track_order = 0usize;
         let frame_step_ms = (1_000 / self.fps.max(1)).max(1);
-        for track in &self.tracks {
-            if track.kind != TrackKind::Video || track.muted || !track.visible {
-                continue;
-            }
-            let mut sorted_clips: Vec<&TimelineClip> = track.clips.iter().collect();
-            sorted_clips.sort_by_key(|clip| (clip.start_ms, clip.id.as_str()));
-
-            let transition_inputs: Vec<TrackClipTransitionInput<'_>> = sorted_clips
-                .iter()
-                .map(|clip| TrackClipTransitionInput {
-                    track_id: track.id.as_str(),
-                    clip_id: clip.id.as_str(),
-                    start_ms: clip.start_ms,
-                    duration_ms: clip.duration_ms,
-                    transition_in: clip.transition_in.as_ref(),
-                    styled_transition_in: self.styled_transition_for_clip(&clip.id),
-                })
-                .collect();
-            let same_track_pairs = plan_same_track_transitions(&transition_inputs);
-
-            for clip in &sorted_clips {
-                // このクリップが現在進行中の同トラック遷移の「前クリップ」なら、
-                // 次のクリップの直前にペアとして出力するため単独出力をスキップする。
-                let paired_as_outgoing_now = same_track_pairs.iter().any(|pair| {
-                    pair.outgoing_clip_id == clip.id && pair.progress_at(time_ms).is_some()
-                });
-                if paired_as_outgoing_now {
-                    continue;
-                }
-
-                if time_ms >= clip.start_ms && time_ms < clip.end_ms() {
-                    let active_pair = same_track_pairs.iter().find_map(|pair| {
-                        (pair.incoming_clip_id == clip.id)
-                            .then(|| pair.progress_at(time_ms).map(|p| (pair, p)))
-                            .flatten()
-                    });
-
-                    if let Some((pair, progress)) = active_pair {
-                        if let Some(outgoing_clip) = sorted_clips
-                            .iter()
-                            .copied()
-                            .find(|candidate| candidate.id == pair.outgoing_clip_id)
-                        {
-                            let outgoing_layer = self.build_active_frame_layer(
-                                track,
-                                outgoing_clip,
-                                video_track_order,
-                                out_width,
-                                out_height,
-                                time_ms,
-                                frame_step_ms,
-                                None,
-                            );
-                            active_layers.push(outgoing_layer);
-                        }
-                        let incoming_transition = pair.kind.to_preview_transition(progress, true);
-                        active_layers.push(self.build_active_frame_layer(
-                            track,
-                            clip,
-                            video_track_order,
-                            out_width,
-                            out_height,
-                            time_ms,
-                            frame_step_ms,
-                            Some(incoming_transition),
-                        ));
-                    } else {
-                        let local_time_ms = time_ms.saturating_sub(clip.start_ms);
-                        let standalone_transition = resolve_incoming_transition(
-                            clip.duration_ms,
-                            clip.transition_in.as_ref(),
-                            self.styled_transition_for_clip(&clip.id),
-                        )
-                        .and_then(|tr| {
-                            tr.progress_at(local_time_ms)
-                                .map(|progress| tr.to_preview_transition(progress, false))
-                        });
-                        active_layers.push(self.build_active_frame_layer(
-                            track,
-                            clip,
-                            video_track_order,
-                            out_width,
-                            out_height,
-                            time_ms,
-                            frame_step_ms,
-                            standalone_transition,
-                        ));
-                    }
-                }
-            }
-            video_track_order += 1;
-        }
+        let active_layers: Vec<ActiveFrameLayer> = resolve_visible_visual_clips_at(self, time_ms)
+            .into_iter()
+            .map(|entry| {
+                self.build_active_frame_layer(
+                    entry.track,
+                    entry.clip,
+                    entry.video_track_order,
+                    out_width,
+                    out_height,
+                    time_ms,
+                    frame_step_ms,
+                    entry.transition,
+                )
+            })
+            .collect();
 
         let mut active_subtitles: Vec<SubtitleCue> = self
             .tracks
             .iter()
-            .filter(|t| t.kind == TrackKind::Subtitle && !t.muted && t.visible)
+            .filter(|t| is_subtitle_track_renderable(t))
             .flat_map(|t| t.subtitle_cues.iter())
             .filter(|cue| time_ms >= cue.start_ms && time_ms < cue.end_ms)
             .cloned()
