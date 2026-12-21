@@ -71,7 +71,9 @@ export const commands = {
 	updateClipTransform: (input: UpdateClipTransformInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("update_clip_transform", { input }, options),
 	updateClipAdjustment: (input: UpdateClipAdjustmentInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("update_clip_adjustment", { input }, options),
 	setClipTransition: (input: SetTransitionInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_transition", { input }, options),
+	setClipBlendMode: (input: SetClipBlendModeInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_blend_mode", { input }, options),
 	upsertClipKeyframe: (input: UpsertClipKeyframeInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("upsert_clip_keyframe", { input }, options),
+	updateClipKeyframe: (input: UpdateClipKeyframeInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("update_clip_keyframe", { input }, options),
 	removeClipKeyframe: (input: RemoveClipKeyframeInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_clip_keyframe", { input }, options),
 	addClipEffect: (input: AddClipEffectInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("add_clip_effect", { input }, options),
 	removeClipEffect: (input: RemoveClipEffectInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_clip_effect", { input }, options),
@@ -753,7 +755,12 @@ export type DuplicatePresetInput_Serialize = {
 	newName?: string,
 };
 
-export type EasingKindDto = "linear" | "ease_in" | "ease_out" | "ease_in_out";
+export type EasingKindDto = "linear" | "ease_in" | "ease_out" | "ease_in_out" | { cubic_bezier: {
+	x1: number | null,
+	y1: number | null,
+	x2: number | null,
+	y2: number | null,
+} };
 
 export type EffectKindDto = "gaussian_blur" | "glow" | "drop_shadow" | "border" | "vignette" | "speed" | "chroma_key";
 
@@ -1638,6 +1645,12 @@ export type SetClipAudioMixInput = {
 	fadeOutMs: number,
 };
 
+export type SetClipBlendModeInput = {
+	projectId: string,
+	clipId: string,
+	blendMode: TimelineBlendModeDto,
+};
+
 export type SetClipSpeedRampInput = {
 	projectId: string,
 	ramp: SpeedRampSpecDto,
@@ -1887,6 +1900,8 @@ export type TextLayerSpecDto_Serialize = {
 	outlineWidth: number | null,
 };
 
+export type TimelineBlendModeDto = "normal" | "multiply" | "screen" | "add" | "overlay" | "darken" | "lighten";
+
 export type TimelineClipDto = TimelineClipDto_Serialize | TimelineClipDto_Deserialize;
 
 export type TimelineClipDto_Deserialize = {
@@ -1906,6 +1921,7 @@ export type TimelineClipDto_Deserialize = {
 	fadeInMs?: number | null,
 	fadeOutMs?: number | null,
 	muted: boolean,
+	blendMode?: TimelineBlendModeDto | null,
 };
 
 export type TimelineClipDto_Serialize = {
@@ -1925,6 +1941,7 @@ export type TimelineClipDto_Serialize = {
 	fadeInMs?: number | null,
 	fadeOutMs?: number | null,
 	muted: boolean,
+	blendMode?: TimelineBlendModeDto,
 };
 
 export type TimelineFrameMetaDto = {
@@ -2075,6 +2092,28 @@ export type UpdateClipAdjustmentInput = {
 	trackId: string,
 	clipId: string,
 	adjustment: ClipColorAdjustmentDto,
+};
+
+export type UpdateClipKeyframeInput = UpdateClipKeyframeInput_Serialize | UpdateClipKeyframeInput_Deserialize;
+
+export type UpdateClipKeyframeInput_Deserialize = {
+	projectId: string,
+	trackId: string,
+	clipId: string,
+	keyframeId: string,
+	timeMs?: number | null,
+	value?: number | null,
+	easing?: EasingKindDto | null,
+};
+
+export type UpdateClipKeyframeInput_Serialize = {
+	projectId: string,
+	trackId: string,
+	clipId: string,
+	keyframeId: string,
+	timeMs?: number | null,
+	value?: number | null,
+	easing?: EasingKindDto | null,
 };
 
 export type UpdateClipTransformInput = {

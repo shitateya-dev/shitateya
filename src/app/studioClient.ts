@@ -44,6 +44,7 @@ import {
   type SaveProjectInput,
   type SetAudioMixPresetInput,
   type SetClipAudioMixInput,
+  type SetClipBlendModeInput,
   type SetTrackAudioMixInput,
   type SetTrackStateInput_Deserialize,
   type SetTransitionInput_Deserialize,
@@ -58,6 +59,7 @@ import {
   type TrackKindDto,
   type TrimTimelineClipInput_Deserialize,
   type UpdateClipAdjustmentInput,
+  type UpdateClipKeyframeInput_Deserialize,
   type UpdateClipTransformInput,
   type UpdateLayerInput_Deserialize,
   type UpdateProjectSettingsInput_Deserialize,
@@ -101,6 +103,10 @@ export interface ExtendedStudioClient extends StudioClient {
   setTrackAudioMix?: (input: SetTrackAudioMixInput) => Promise<TimelineSnapshotDto_Serialize>;
   setClipAudioMix?: (input: SetClipAudioMixInput) => Promise<TimelineSnapshotDto_Serialize>;
   setClipMuted?: (input: SetClipMutedInput) => Promise<TimelineSnapshotDto_Serialize>;
+  setClipBlendMode?: (input: SetClipBlendModeInput) => Promise<TimelineSnapshotDto_Serialize>;
+  updateClipKeyframe?: (
+    input: UpdateClipKeyframeInput_Deserialize,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -1157,6 +1163,7 @@ export function createBrowserStudioClient(options?: {
       const tl = record.timeline;
       const clip: TimelineClipDto_Serialize = {
         ...input.clip,
+        blendMode: input.clip.blendMode ?? undefined,
         transform: {
           ...DEFAULT_CLIP_TRANSFORM,
           ...input.clip.transform,
@@ -1424,6 +1431,30 @@ export function createBrowserStudioClient(options?: {
       return deepClone(tl);
     },
 
+    async setClipBlendMode(input: SetClipBlendModeInput): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      let ownerTrack: TimelineTrackDto_Serialize | undefined;
+      let targetClip: TimelineClipDto_Serialize | undefined;
+      for (const track of tl.tracks) {
+        const found = track.clips.find((clip) => clip.id === input.clipId);
+        if (found) {
+          ownerTrack = track;
+          targetClip = found;
+          break;
+        }
+      }
+      if (!ownerTrack || !targetClip) {
+        throw new Error(`Clip not found: ${input.clipId}`);
+      }
+      if (ownerTrack.kind !== "video") {
+        throw new Error(`Blend mode applies to video track clips only: ${input.clipId}`);
+      }
+      targetClip.blendMode = input.blendMode;
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
     async upsertClipKeyframe(
       input: UpsertClipKeyframeInput,
     ): Promise<TimelineSnapshotDto_Serialize> {
@@ -1439,6 +1470,34 @@ export function createBrowserStudioClient(options?: {
         clip.keyframes[idx] = { ...input.keyframe };
       } else {
         clip.keyframes.push({ ...input.keyframe });
+      }
+      clip.keyframes.sort((a, b) => a.timeMs - b.timeMs);
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
+    async updateClipKeyframe(
+      input: UpdateClipKeyframeInput_Deserialize,
+    ): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const track = tl.tracks.find((item) => item.id === input.trackId);
+      const clip = track?.clips.find((item) => item.id === input.clipId);
+      if (!clip) {
+        throw new Error(`Clip not found: ${input.clipId}`);
+      }
+      const existing = clip.keyframes.find((kf) => kf.id === input.keyframeId);
+      if (!existing) {
+        throw new Error(`Keyframe not found: ${input.keyframeId}`);
+      }
+      if (typeof input.timeMs === "number" && Number.isFinite(input.timeMs)) {
+        existing.timeMs = Math.max(0, Math.round(input.timeMs));
+      }
+      if (typeof input.value === "number" && Number.isFinite(input.value)) {
+        existing.value = input.value;
+      }
+      if (input.easing !== undefined && input.easing !== null) {
+        existing.easing = input.easing;
       }
       clip.keyframes.sort((a, b) => a.timeMs - b.timeMs);
       tl.revision += 1;
@@ -1795,7 +1854,9 @@ export function createTauriStudioClient(
     updateClipTransform: (input) => tauriCommands.updateClipTransform(input),
     updateClipAdjustment: (input) => tauriCommands.updateClipAdjustment(input),
     setClipTransition: (input) => tauriCommands.setClipTransition(input),
+    setClipBlendMode: (input) => tauriCommands.setClipBlendMode(input),
     upsertClipKeyframe: (input) => tauriCommands.upsertClipKeyframe(input),
+    updateClipKeyframe: (input) => tauriCommands.updateClipKeyframe(input),
     removeClipKeyframe: (input) => tauriCommands.removeClipKeyframe(input),
     addClipEffect: (input) => tauriCommands.addClipEffect(input),
     removeClipEffect: (input) => tauriCommands.removeClipEffect(input),

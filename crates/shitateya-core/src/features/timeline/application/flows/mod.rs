@@ -9,11 +9,12 @@ use crate::features::timeline::domain::{
     export_cues_to_srt, import_cues_from_srt, is_subtitle_track_renderable, mix_audio_window,
     AdjustmentClip, AudioMixPlan, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions,
     ClipColorAdjustment, ClipFitMode, ClipPlacementMode, ClipPresetPatch, ClipTransform,
-    DecodedClipAudio, DetectedBeats, DuckingRule, EffectSpec, FrameRateMode, KeyframeSpec,
-    RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue,
-    TimelineClip, TimelineError, TimelineMarker, TimelineMarkerKind, TimelineRenderPlan,
-    TimelineSequence, TimelineTrack, TrackKind, TransitionSpec, VideoEncodingSettings,
-    VideoExportOutcome, VideoExportProgress, VideoExportSpec, MAX_PREVIEW_CHUNK_FRAMES,
+    DecodedClipAudio, DetectedBeats, DuckingRule, EffectSpec, FrameRateMode, KeyframePatch,
+    KeyframeSpec, RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec,
+    SubtitleCue, TimelineBlendMode, TimelineClip, TimelineError, TimelineMarker,
+    TimelineMarkerKind, TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind,
+    TransitionSpec, VideoEncodingSettings, VideoExportOutcome, VideoExportProgress,
+    VideoExportSpec, MAX_PREVIEW_CHUNK_FRAMES,
 };
 
 #[derive(Debug, Clone)]
@@ -236,6 +237,18 @@ impl<'a> TimelineFlows<'a> {
         sequence.touch();
         self.repository.save(sequence.clone())?;
         Ok(sequence)
+    }
+
+    /// Sets the compositing blend mode of one video clip.
+    pub fn set_clip_blend_mode(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        blend_mode: TimelineBlendMode,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.set_clip_blend_mode(clip_id, blend_mode)
+        })
     }
 
     /// Chooses cover/contain for one clip (`None` = defer to the track and automatic rules).
@@ -467,6 +480,20 @@ impl<'a> TimelineFlows<'a> {
             }
             clip.keyframes.sort_by_key(|kf| kf.time_ms);
             Ok(())
+        })
+    }
+
+    /// Updates an existing keyframe's timestamp, value, and/or easing in place without deleting it.
+    pub fn update_clip_keyframe(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: &str,
+        keyframe_id: &str,
+        patch: KeyframePatch,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.update_clip_keyframe(track_id, clip_id, keyframe_id, patch)
         })
     }
 

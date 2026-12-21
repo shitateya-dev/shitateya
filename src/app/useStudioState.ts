@@ -49,6 +49,7 @@ import type {
   SubtitleCueDto,
   SubtitlePositionDto,
   SubtitleStyleDto,
+  TimelineBlendModeDto,
   TimelineClipDto_Serialize,
   TimelineSnapshotDto_Serialize,
   TrackKindDto,
@@ -1248,7 +1249,14 @@ export interface StudioStateController {
     }[],
   ) => Promise<void>;
   setSelectedClipTransition: (transition: TransitionSpecDto | null) => Promise<void>;
+  setClipBlendMode?: (clipId: string, blendMode: TimelineBlendModeDto) => Promise<void>;
   upsertClipKeyframe: (keyframe: KeyframeSpecDto) => Promise<void>;
+  updateClipKeyframe?: (
+    trackId: string,
+    clipId: string,
+    keyframeId: string,
+    patch: { timeMs?: number | null; value?: number | null; easing?: EasingKindDto | null },
+  ) => Promise<void>;
   removeClipKeyframe: (keyframeId: string) => Promise<void>;
   addClipEffect: (effect: EffectSpecDto_Deserialize) => Promise<void>;
   removeClipEffect: (effectId: string) => Promise<void>;
@@ -2895,6 +2903,28 @@ export function useStudioState(
     [client, project, runAction, selectedClipId, selectedTrackId],
   );
 
+  const setClipBlendMode = useCallback(
+    async (clipId: string, blendMode: TimelineBlendModeDto) => {
+      if (!project) return;
+      const setClipBlendModeFn = (client as ExtendedStudioClient).setClipBlendMode;
+      if (!setClipBlendModeFn) return;
+      const updated = await runAction(
+        () =>
+          setClipBlendModeFn({
+            projectId: project.id,
+            clipId,
+            blendMode,
+          }),
+        `合成モード変更: ${blendMode}`,
+      );
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction],
+  );
+
   const upsertClipKeyframe = useCallback(
     async (keyframe: KeyframeSpecDto) => {
       if (!project || !selectedTrackId || !selectedClipId) return;
@@ -2914,6 +2944,55 @@ export function useStudioState(
       }
     },
     [client, project, runAction, selectedClipId, selectedTrackId],
+  );
+
+  const updateClipKeyframe = useCallback(
+    async (
+      trackId: string,
+      clipId: string,
+      keyframeId: string,
+      patch: { timeMs?: number | null; value?: number | null; easing?: EasingKindDto | null },
+    ) => {
+      if (!project) return;
+      const updateFn = (client as ExtendedStudioClient).updateClipKeyframe;
+      const updated = await runAction(async () => {
+        if (updateFn) {
+          return updateFn({
+            projectId: project.id,
+            trackId,
+            clipId,
+            keyframeId,
+            timeMs: patch.timeMs ?? null,
+            value: patch.value ?? null,
+            easing: patch.easing ?? null,
+          });
+        }
+        const current = timeline ?? (await client.getTimeline(project.id));
+        const existing = current.tracks
+          .find((track) => track.id === trackId)
+          ?.clips.find((clip) => clip.id === clipId)
+          ?.keyframes.find((kf) => kf.id === keyframeId);
+        if (!existing) {
+          throw new Error(`Keyframe not found: ${keyframeId}`);
+        }
+        return client.upsertClipKeyframe({
+          projectId: project.id,
+          trackId,
+          clipId,
+          keyframe: {
+            ...existing,
+            timeMs: patch.timeMs ?? existing.timeMs,
+            value: patch.value ?? existing.value,
+            easing: patch.easing ?? existing.easing,
+          },
+        });
+      }, "キーフレームをその場で更新しました");
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction, timeline],
   );
 
   const removeClipKeyframe = useCallback(
@@ -3533,7 +3612,9 @@ export function useStudioState(
     updateClipAdjustment,
     batchUpdateClipAdjustments,
     setSelectedClipTransition,
+    setClipBlendMode,
     upsertClipKeyframe,
+    updateClipKeyframe,
     removeClipKeyframe,
     addClipEffect,
     removeClipEffect,

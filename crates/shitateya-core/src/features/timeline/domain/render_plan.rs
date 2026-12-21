@@ -16,8 +16,8 @@ use super::{
     fit_target_box, required_source_duration_ms, resolve_clip_fit_mode,
     speed_ramp_segments_for_output, AdjustmentClip, AudioMixPreset, ClipColorAdjustment,
     ClipFitMode, ClipTransform, EasingKind, EffectKind, EffectSpec, KeyframeProperty, KeyframeSpec,
-    SpeedRampSpec, StyledTransitionSpec, TimelineError, TimelineSequence, TrackKind,
-    TransitionKind, TransitionSpec, TransitionStyle, VideoExportSpec,
+    SpeedRampSpec, StyledTransitionSpec, TimelineBlendMode, TimelineError, TimelineSequence,
+    TrackKind, TransitionKind, TransitionSpec, TransitionStyle, VideoExportSpec,
 };
 
 const STILL_IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"];
@@ -51,6 +51,8 @@ pub struct VideoLayerPlan {
     pub scaled_height: u32,
     #[serde(default)]
     pub fit_mode: ClipFitMode,
+    #[serde(default)]
+    pub blend_mode: TimelineBlendMode,
 }
 
 impl VideoLayerPlan {
@@ -660,6 +662,7 @@ pub(crate) fn collect_video_layers(
             scaled_width,
             scaled_height,
             fit_mode,
+            blend_mode: sequence.clip_blend_mode(&clip.id),
         });
     }
 
@@ -1378,9 +1381,54 @@ fn build_filter_graph(
         };
 
         let next_label = format!("v_stage_{idx}");
-        video_filters.push(format!(
-            "[{current_video_label}][{clip_label}]overlay=x='{x_expr}':y='{y_expr}':format=rgb:enable='gte(t,{start_sec:.3})*lt(t,{visible_end_sec:.3})':eof_action=pass:shortest=0[{next_label}]"
-        ));
+        if let Some(ffmpeg_mode) = layer.blend_mode.ffmpeg_mode_name() {
+            let base_orig_lbl = format!("vb_{idx}_orig");
+            let base_for_blend_lbl = format!("vb_{idx}_bin");
+            let base_rgb_lbl = format!("vb_{idx}_brgb");
+            let canvas_zero_lbl = format!("vb_{idx}_zero");
+            let top_full_lbl = format!("vb_{idx}_tfull");
+            let top_rgb_in_lbl = format!("vb_{idx}_trgbin");
+            let top_a_in_lbl = format!("vb_{idx}_tain");
+            let top_rgb_lbl = format!("vb_{idx}_trgb");
+            let top_a_lbl = format!("vb_{idx}_ta");
+            let blended_rgb_lbl = format!("vb_{idx}_blrgb");
+            let blended_rgba_lbl = format!("vb_{idx}_blrgba");
+            let blended_masked_lbl = format!("vb_{idx}_blm");
+
+            video_filters.push(format!(
+                "[{current_video_label}]split[{base_orig_lbl}][{base_for_blend_lbl}]"
+            ));
+            video_filters.push(format!(
+                "[{base_for_blend_lbl}]format=rgb24[{base_rgb_lbl}]"
+            ));
+            video_filters.push(format!(
+                "color=c=black@0:s={width}x{height}:r={fps}:d={total_sec:.3},format=rgba[{canvas_zero_lbl}]"
+            ));
+            video_filters.push(format!(
+                "[{canvas_zero_lbl}][{clip_label}]overlay=x='{x_expr}':y='{y_expr}':format=rgb:enable='gte(t,{start_sec:.3})*lt(t,{visible_end_sec:.3})':eof_action=pass:shortest=0,format=rgba[{top_full_lbl}]"
+            ));
+            video_filters.push(format!(
+                "[{top_full_lbl}]split[{top_rgb_in_lbl}][{top_a_in_lbl}]"
+            ));
+            video_filters.push(format!("[{top_rgb_in_lbl}]format=rgb24[{top_rgb_lbl}]"));
+            video_filters.push(format!("[{top_a_in_lbl}]alphaextract[{top_a_lbl}]"));
+            video_filters.push(format!(
+                "[{base_rgb_lbl}][{top_rgb_lbl}]blend=all_mode={ffmpeg_mode}:all_opacity=1:shortest=0[{blended_rgb_lbl}]"
+            ));
+            video_filters.push(format!(
+                "[{blended_rgb_lbl}]format=rgba[{blended_rgba_lbl}]"
+            ));
+            video_filters.push(format!(
+                "[{blended_rgba_lbl}][{top_a_lbl}]alphamerge[{blended_masked_lbl}]"
+            ));
+            video_filters.push(format!(
+                "[{base_orig_lbl}][{blended_masked_lbl}]overlay=x=0:y=0:format=rgb:enable='gte(t,{start_sec:.3})*lt(t,{visible_end_sec:.3})':eof_action=pass:shortest=0[{next_label}]"
+            ));
+        } else {
+            video_filters.push(format!(
+                "[{current_video_label}][{clip_label}]overlay=x='{x_expr}':y='{y_expr}':format=rgb:enable='gte(t,{start_sec:.3})*lt(t,{visible_end_sec:.3})':eof_action=pass:shortest=0[{next_label}]"
+            ));
+        }
         current_video_label = next_label;
     }
 
@@ -1559,6 +1607,9 @@ fn build_filter_graph(
 }
 
 fn is_guaranteed_full_canvas_opaque(layer: &VideoLayerPlan, canvas_w: u32, canvas_h: u32) -> bool {
+    if layer.blend_mode != TimelineBlendMode::Normal {
+        return false;
+    }
     if layer.fit_mode != ClipFitMode::Cover
         || layer.scaled_width < canvas_w
         || layer.scaled_height < canvas_h
@@ -1672,6 +1723,31 @@ fn build_keyframe_expr(keyframes: &[KeyframeSpec], time_var: &str) -> String {
             EasingKind::EaseIn => format!("pow({u},2)"),
             EasingKind::EaseOut => format!("(1-pow(1-{u},2))"),
             EasingKind::EaseInOut => format!("(pow({u},2)*(3-2*{u}))"),
+            EasingKind::CubicBezier { .. } => {
+                const STEPS: usize = 16;
+                let dv = k1.value - k0.value;
+                let mut sub_expr = format!("{:.5}", k1.value);
+                for step in (0..STEPS).rev() {
+                    let u0 = (step as f64) / (STEPS as f64);
+                    let u1 = ((step + 1) as f64) / (STEPS as f64);
+                    let st0 = t0 + dt * u0;
+                    let st1 = t0 + dt * u1;
+                    let sub_dt = (st1 - st0).max(0.000_1);
+                    let v0 = k0.value + dv * easing.apply(u0);
+                    let v1 = k0.value + dv * easing.apply(u1);
+                    let seg = format!(
+                        "{v0:.5}+({:.5})*(({time_var}-{st0:.5})/{sub_dt:.5})",
+                        v1 - v0
+                    );
+                    sub_expr = if step + 1 == STEPS {
+                        seg
+                    } else {
+                        format!("if(lte({time_var},{st1:.5}),{seg},{sub_expr})")
+                    };
+                }
+                expr = format!("if(lte({time_var},{t1:.3}),{sub_expr},{expr})");
+                continue;
+            }
         };
         let seg = format!("{:.4}+({:.4})*{eased}", k0.value, k1.value - k0.value);
         expr = format!("if(lte({time_var},{t1:.3}),{seg},{expr})");

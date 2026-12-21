@@ -12,6 +12,8 @@ import type {
 } from "../../generated/bindings";
 import { KeyframeGraphEditor } from "./KeyframeGraphEditor";
 import {
+  areEasingKindsEqual,
+  bezierHandlesToEasingKind,
   clampKeyframePropertyValue,
   clampKeyframeTimeMs,
   detectSplinePresetId,
@@ -19,7 +21,6 @@ import {
   getKeyframePropertyColor,
   getKeyframePropertyMeta,
   getSplinePresetById,
-  inferClosestEasingKind,
   type KeyframeBezierHandles,
   keyframeCurveStoreActions,
   SPLINE_CURVE_PRESETS,
@@ -102,7 +103,7 @@ export function KeyframeInspectorTab({ studio, selectedClip }: KeyframeInspector
       property,
       timeMs: clipLocalMs,
       value: clampKeyframePropertyValue(property, draftValue),
-      easing: preset.easing,
+      easing: bezierHandlesToEasingKind(preset.handles),
     });
   };
 
@@ -115,6 +116,14 @@ export function KeyframeInspectorTab({ studio, selectedClip }: KeyframeInspector
         nextKeyframe.value ?? getKeyframePropertyMeta(nextKeyframe.property).defaultValue,
       ),
     };
+    if (studio.updateClipKeyframe && studio.selectedTrackId) {
+      void studio.updateClipKeyframe(studio.selectedTrackId, selectedClip.id, sanitized.id, {
+        timeMs: sanitized.timeMs,
+        value: sanitized.value,
+        easing: sanitized.easing,
+      });
+      return;
+    }
     void studio.upsertClipKeyframe(sanitized);
   };
 
@@ -126,8 +135,8 @@ export function KeyframeInspectorTab({ studio, selectedClip }: KeyframeInspector
     );
     const target = selectedClip.keyframes.find((kf) => kf.id === keyframeId);
     if (!target) return;
-    const nextEasing: EasingKindDto = inferClosestEasingKind(clamped);
-    if (target.easing !== nextEasing) {
+    const nextEasing: EasingKindDto = bezierHandlesToEasingKind(clamped);
+    if (!areEasingKindsEqual(target.easing, nextEasing)) {
       handleDirectKeyframeUpdate({ ...target, easing: nextEasing });
     }
   };
@@ -137,7 +146,7 @@ export function KeyframeInspectorTab({ studio, selectedClip }: KeyframeInspector
     keyframeCurveStoreActions.setKeyframeHandles(selectedClip.id, keyframeId, preset.handles);
     const target = selectedClip.keyframes.find((kf) => kf.id === keyframeId);
     if (!target) return;
-    handleDirectKeyframeUpdate({ ...target, easing: preset.easing });
+    handleDirectKeyframeUpdate({ ...target, easing: bezierHandlesToEasingKind(preset.handles) });
   };
 
   const handleRemoveKeyframe = (keyframeId: string) => {

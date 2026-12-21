@@ -19,13 +19,18 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
-import { DEFAULT_CLIP_TRANSFORM, ZERO_CLIP_ADJUSTMENT } from "../../app/studioTypes";
+import {
+  DEFAULT_CLIP_TRANSFORM,
+  TIMELINE_BLEND_MODE_OPTIONS,
+  ZERO_CLIP_ADJUSTMENT,
+} from "../../app/studioTypes";
 import { audioMixPresetLabel, formatRulerLabel } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
   AudioMixPresetDto,
   ClipColorAdjustmentDto,
   ClipTransformDto,
+  TimelineBlendModeDto,
 } from "../../generated/bindings";
 import { ColorWheelsPanel } from "./ColorWheelsPanel";
 import {
@@ -807,6 +812,32 @@ export function TimelineInspector({
                     disabled={!selectedClip}
                     onChange={(pct) => updateTransform({ opacity: pct / 100 })}
                   />
+
+                  <div className="flex items-center gap-2 pt-1">
+                    <span className="shrink-0 text-[11px] text-[var(--text-secondary)]">
+                      合成モード
+                    </span>
+                    <select
+                      aria-label="クリップ合成モード"
+                      data-testid="inspector-clip-blend-mode-select"
+                      disabled={!selectedClip || selectedTrack?.kind !== "video"}
+                      value={selectedClip?.blendMode ?? "normal"}
+                      onChange={(e) => {
+                        if (!selectedClip || selectedTrack?.kind !== "video") return;
+                        void studio.setClipBlendMode?.(
+                          selectedClip.id,
+                          e.target.value as TimelineBlendModeDto,
+                        );
+                      }}
+                      className="h-[24px] min-w-0 flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none disabled:opacity-45"
+                    >
+                      {TIMELINE_BLEND_MODE_OPTIONS.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
                   <div className="grid grid-cols-2 gap-2 pt-1">
                     <PrecisionSlider

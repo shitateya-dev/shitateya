@@ -1296,6 +1296,20 @@ impl ShitateyaApp {
         })
     }
 
+    pub fn set_clip_blend_mode(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        blend_mode: crate::features::timeline::domain::TimelineBlendMode,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Clip blend mode updated", || {
+            Ok(self
+                .timeline_flows()
+                .set_clip_blend_mode(project_id, clip_id, blend_mode)?)
+        })
+    }
+
     pub fn upsert_clip_keyframe(
         &self,
         project_id: &str,
@@ -1308,6 +1322,26 @@ impl ShitateyaApp {
             Ok(self
                 .timeline_flows()
                 .upsert_clip_keyframe(project_id, track_id, clip_id, keyframe)?)
+        })
+    }
+
+    pub fn update_clip_keyframe(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: &str,
+        keyframe_id: &str,
+        patch: crate::features::timeline::domain::KeyframePatch,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Clip keyframe updated in place", || {
+            Ok(self.timeline_flows().update_clip_keyframe(
+                project_id,
+                track_id,
+                clip_id,
+                keyframe_id,
+                patch,
+            )?)
         })
     }
 

@@ -203,13 +203,27 @@ pub enum KeyframePropertyDto {
     CropHeight,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum TimelineBlendModeDto {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Add,
+    Overlay,
+    Darken,
+    Lighten,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum EasingKindDto {
     Linear,
     EaseIn,
     EaseOut,
     EaseInOut,
+    CubicBezier { x1: f64, y1: f64, x2: f64, y2: f64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -341,6 +355,9 @@ pub struct TimelineClipDto {
     #[specta(optional)]
     pub fade_out_ms: Option<u32>,
     pub muted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub blend_mode: Option<TimelineBlendModeDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -550,11 +567,37 @@ pub struct SetTransitionInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct SetClipBlendModeInput {
+    pub project_id: String,
+    pub clip_id: String,
+    pub blend_mode: TimelineBlendModeDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct UpsertClipKeyframeInput {
     pub project_id: String,
     pub track_id: String,
     pub clip_id: String,
     pub keyframe: KeyframeSpecDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateClipKeyframeInput {
+    pub project_id: String,
+    pub track_id: String,
+    pub clip_id: String,
+    pub keyframe_id: String,
+    #[serde(default)]
+    #[specta(optional)]
+    pub time_ms: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub value: Option<f64>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub easing: Option<EasingKindDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
