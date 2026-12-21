@@ -228,6 +228,9 @@ shitateya cli render-frame ./reel.sht 2500 ./preview_2500ms.png --max-width 540
 # 8. 同一プロジェクトから full_mix（本編）と music_only（音楽のみ別版）を書き出し
 shitateya cli export-video ./reel.sht ./out_full_mix.mp4 --preset full_mix
 shitateya cli export-video ./reel.sht ./out_music_only.mp4 --preset music_only --no-subtitles
+
+# 9. SNS 投稿用に、20fps 前後の素材のカクつきを抑え、音の大きさを -14 LUFS・真のピーク -1 dBTP にそろえて書き出し
+shitateya cli export-video ./reel.sht ./out_sns.mp4 --frame-rate-mode blend --loudness social
 ```
 
 #### MCP `batch_edit` 版（1 回のツール呼び出しで一括構築）
@@ -342,7 +345,7 @@ shitateya cli export-image ./poster.sht ./poster.png --format png
 | `shitateya cli render-frame <project.sht> <time_ms> <output.png> [--max-width <px>]` | 指定時刻の合成フレーム PNG を書き出し |
 | `shitateya cli export-image <project.sht> <output> [--format png\|jpeg\|webp]` | Photo 合成結果を静止画書き出し |
 | `shitateya cli export-psd <project.sht> <output.psd>` | Photo レイヤー構成を Photoshop 互換マルチレイヤー `.psd` で書き出し |
-| `shitateya cli export-video <project.sht> <output.mp4> [--preset full_mix\|music_only\|voice_only] [--width <w>] [--height <h>] [--fps <fps>] [--no-subtitles]` | タイムライン動画を MP4 書き出し |
+| `shitateya cli export-video <project.sht> <output.mp4> [--preset full_mix\|music_only\|voice_only] [--width <w>] [--height <h>] [--fps <fps>] [--no-subtitles] [--quality social_high\|balanced\|draft] [--crf <0-51>] [--encoder-preset <x264 preset>] [--video-bitrate <kbps>] [--frame-rate-mode project\|match_source\|blend] [--loudness off\|social] [--loudness-target <LUFS>] [--true-peak <dBTP>]` | タイムライン動画を MP4 書き出し（仕上げの指定は MCP `export_video` の同名項目と同じ） |
 
 ---
 
@@ -351,4 +354,5 @@ shitateya cli export-image ./poster.sht ./poster.png --format png
 - **9:16 動画に横長素材を置いたとき黒帯が出ないか？**: `v1` ベース映像は書き出し時に自動でカバーフィット（`force_original_aspect_ratio=increase` + 中央クロップ）されるため、黒帯は出ません。顔の位置を微調整したい場合は `update_clip_transform` の `pan_x` / `pan_y` を使います。
 - **日本語字幕が環境依存で消えないか？**: Shitateya は FFmpeg に `drawtext` が無いビルドでも日本語字幕を映像ピクセルへ焼き込みできる経路を備えています。必ず `render_timeline_frame` または書き出し後フレームで目視確認してください。
 - **同じトラック上でクリップが重なって壊れないか？**: `append_media_clips` や `add_timeline_clip` で `placement_mode: "append"`（直列連結）または `"overlay"`（空き上位トラックへ自動割り当て）を使えば、重複のないタイムラインを安全に構築できます。
+- **書き出しの画質・色・コマ数・音の大きさは？**: 既定は SNS 投稿向けの高画質（x264 `slow`・CRF 17）で、色は常に BT.709・通常レンジ（`tv`）として変換・記録します。急ぎの確認は `quality: "draft"`、投稿先の上限があるときは `video_bitrate_kbps`（映像の平均がこの値を超えない）を使います。20fps 前後の素材は既定（`frame_rate_mode: "project"`）では同じコマを繰り返して作品のフレームレートにするため、`match_source`（素材のフレームレートで書き出す）か `blend`（前後のコマを混ぜる）を選べます。`loudness: "social"` か `loudness_target_lufs` / `true_peak_dbtp` を付けると、完成ミックスを 1 回測ってから 2 回目でそろえ、書き出したファイルを測り直した値と目標に届いたかを結果の `encoding.loudness` に返します（真のピーク優先）。指定はその回の書き出しだけに効き、`.sht` には残りません。
 - **GUI で開きながら MCP / CLI で編集できるか？**: `.sht` ファイルは原子的書き込み＋更新検知に対応しているため、エージェントが `shitateya mcp` / `shitateya cli` で保存した内容は開いている GUI へ自動で反映されます。
