@@ -623,7 +623,7 @@ export function TopBar({
           aria-pressed={Boolean(studio.presetsPanelOpen)}
           aria-label="プリセット / マクロパネルを開閉"
           onClick={() => studio.togglePresetsPanel?.()}
-          title="プリセット / マクロ (P)"
+          title="プリセット / マクロ (Shift+P)"
           className={`flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
             studio.presetsPanelOpen
               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
@@ -636,7 +636,7 @@ export function TopBar({
           </span>
           {!isCompact && !isLaptop && (
             <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 text-[9px] text-[var(--text-muted)]">
-              P
+              Shift+P
             </span>
           )}
         </button>

@@ -1413,11 +1413,11 @@ export function App({
 
   const activePresetTargetLabel =
     activeStudioMode === "photo"
-      ? "適用先: Photo マスター色調 / レイヤー"
+      ? "適用先: Photo 色調・切り抜き・エフェクト"
       : activeStudioMode === "audio"
-        ? `適用先: Fairlight 音響 (${activeAudioTarget.label})`
+        ? `適用先: Fairlight 音響プリセット (${activeAudioTarget.label})`
         : activeStudioMode === "scene3d"
-          ? "適用先: 3D 空間スタジオ / 合成"
+          ? "3D 画面: 閲覧・調整専用（適用は Photo / Timeline 画面）"
           : studio.selectedClipId
             ? "適用先: Timeline 選択クリップ / 字幕 / 音響"
             : "適用先: Timeline 先頭クリップ / 字幕 / 音響";
@@ -1793,7 +1793,7 @@ export function App({
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
                 <span className="hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 py-0 text-[9px] text-[var(--text-muted)] sm:inline">
-                  P / Esc
+                  Shift+P / Esc
                 </span>
                 <button
                   type="button"
@@ -1807,6 +1807,7 @@ export function App({
               </div>
             </div>
             <PresetsStudioPanel
+              activeStudioMode={activeStudioMode}
               onApplyPreset={(preset) => void studio.applyCreativePreset?.(preset)}
               className="min-h-0 flex-1 rounded-none border-0"
             />
