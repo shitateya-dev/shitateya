@@ -286,8 +286,8 @@ fn build_baseline_project(app: &ShitateyaApp, media: &SourceMedia) -> String {
                 "voice_ramp",
                 vec![
                     SpeedRampSegment::new(0, 1_200, 1.0),
-                    SpeedRampSegment::new(1_200, 2_400, 1.5),
-                    SpeedRampSegment::new(2_400, 3_400, 0.8),
+                    SpeedRampSegment::new(1_200, 2_000, 1.5),
+                    SpeedRampSegment::new(2_000, 2_800, 0.8),
                 ],
             ),
         )

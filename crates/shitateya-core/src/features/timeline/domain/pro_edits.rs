@@ -397,7 +397,10 @@ impl AudioSplitEdit {
     }
 }
 
-/// One piecewise speed segment over a clip-local source interval `[start_ms, end_ms)`.
+/// One piecewise speed segment over a clip-local **output timeline** interval `[start_ms, end_ms)`.
+///
+/// Over this output interval of length `end_ms - start_ms`, source media is consumed at
+/// constant playback rate `speed`, consuming `(end_ms - start_ms) * speed` ms of source media.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpeedRampSegment {
     pub start_ms: u32,
@@ -414,14 +417,14 @@ impl SpeedRampSegment {
         }
     }
 
-    pub fn source_duration_ms(&self) -> u32 {
+    pub fn output_duration_ms(&self) -> u32 {
         self.end_ms.saturating_sub(self.start_ms)
     }
 
-    pub fn output_duration_ms(&self) -> u32 {
-        let source_ms = f64::from(self.source_duration_ms());
+    pub fn source_duration_ms(&self) -> u32 {
+        let out_ms = f64::from(self.output_duration_ms());
         let speed = self.speed.clamp(MIN_SPEED_MULTIPLIER, MAX_SPEED_MULTIPLIER);
-        ((source_ms / speed).round().max(1.0)) as u32
+        ((out_ms * speed).round().max(1.0)) as u32
     }
 
     pub fn validate(&self) -> Result<(), TimelineError> {
@@ -443,6 +446,36 @@ impl SpeedRampSegment {
     }
 }
 
+/// One normalized, gap-free speed-ramp segment aligned to clip-local output timeline
+/// time `[out_start_ms, out_end_ms)` together with its integrated source-media interval
+/// `[src_start_sec, src_end_sec)` relative to `clip.source_in_ms`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResolvedSpeedRampSegment {
+    pub out_start_ms: u32,
+    pub out_end_ms: u32,
+    pub speed: f64,
+    pub src_start_sec: f64,
+    pub src_end_sec: f64,
+}
+
+impl ResolvedSpeedRampSegment {
+    pub fn out_duration_ms(&self) -> u32 {
+        self.out_end_ms.saturating_sub(self.out_start_ms)
+    }
+
+    pub fn out_start_sec(&self) -> f64 {
+        f64::from(self.out_start_ms) / 1_000.0
+    }
+
+    pub fn out_end_sec(&self) -> f64 {
+        f64::from(self.out_end_ms) / 1_000.0
+    }
+
+    pub fn src_duration_sec(&self) -> f64 {
+        (self.src_end_sec - self.src_start_sec).max(0.0)
+    }
+}
+
 /// Optional keyframe input for generating smoothly stepped speed ramps.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SpeedKeyframe {
@@ -450,8 +483,11 @@ pub struct SpeedKeyframe {
     pub speed: f64,
 }
 
-/// Piecewise variable-speed ramp attached to a clip, rendered via FFmpeg
-/// segment splitting (`trim`/`setpts` + `atrim`/`atempo`) and `concat`.
+/// Piecewise variable-speed ramp attached to a clip.
+///
+/// Segments are defined in clip-local **output timeline** time so the clip always fills
+/// its exact `clip.duration_ms` while FFmpeg video export, Rust audio mixing, and preview
+/// still rendering all share the same integrated output-to-source time mapping.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpeedRampSpec {
     pub clip_id: String,
@@ -537,8 +573,9 @@ impl SpeedRampSpec {
         Ok(())
     }
 
-    /// Returns gap-free ordered segments starting from `0ms` through the final segment end,
-    /// inserting `1.0x` normal-speed segments across any uncovered leading or middle gaps.
+    /// Returns gap-free ordered segments in clip-local output timeline time starting from `0ms`
+    /// through the final segment end, inserting `1.0x` normal-speed segments across any
+    /// uncovered leading or middle gaps.
     pub fn resolved_segments(&self) -> Vec<SpeedRampSegment> {
         let mut sorted = self.segments.clone();
         sorted.sort_by_key(|s| (s.start_ms, s.end_ms));
@@ -554,7 +591,65 @@ impl SpeedRampSpec {
         out
     }
 
-    pub fn total_source_duration_ms(&self) -> u32 {
+    /// Normalizes this ramp into strictly contiguous output-timeline segments covering
+    /// `[0, output_duration_ms]` with zero gaps, integrating cumulative source consumption
+    /// `src_dur = out_dur * speed` for every segment.
+    pub fn resolved_segments_for_output(
+        &self,
+        output_duration_ms: u32,
+    ) -> Vec<ResolvedSpeedRampSegment> {
+        if output_duration_ms == 0 {
+            return Vec::new();
+        }
+        let mut sorted = self.segments.clone();
+        sorted.sort_by_key(|s| (s.start_ms, s.end_ms));
+
+        let mut out = Vec::with_capacity(sorted.len() + 2);
+        let mut out_cursor = 0u32;
+        let mut src_cursor_sec = 0.0_f64;
+
+        let mut push_segment = |start_ms: u32, end_ms: u32, raw_speed: f64| {
+            if end_ms <= start_ms {
+                return;
+            }
+            let speed = raw_speed.clamp(MIN_SPEED_MULTIPLIER, MAX_SPEED_MULTIPLIER);
+            let out_dur_sec = f64::from(end_ms - start_ms) / 1_000.0;
+            let src_start_sec = src_cursor_sec;
+            let src_end_sec = src_cursor_sec + out_dur_sec * speed;
+            src_cursor_sec = src_end_sec;
+            out.push(ResolvedSpeedRampSegment {
+                out_start_ms: start_ms,
+                out_end_ms: end_ms,
+                speed,
+                src_start_sec,
+                src_end_sec,
+            });
+        };
+
+        for seg in sorted {
+            if seg.start_ms >= output_duration_ms {
+                break;
+            }
+            let clamped_start = seg.start_ms.max(out_cursor);
+            let clamped_end = seg.end_ms.min(output_duration_ms);
+            if clamped_start > out_cursor {
+                push_segment(out_cursor, clamped_start, 1.0);
+                out_cursor = clamped_start;
+            }
+            if clamped_end > clamped_start {
+                push_segment(clamped_start, clamped_end, seg.speed);
+                out_cursor = clamped_end;
+            }
+        }
+
+        if out_cursor < output_duration_ms {
+            push_segment(out_cursor, output_duration_ms, 1.0);
+        }
+
+        out
+    }
+
+    pub fn total_output_duration_ms(&self) -> u32 {
         self.segments
             .iter()
             .map(|seg| seg.end_ms)
@@ -562,38 +657,113 @@ impl SpeedRampSpec {
             .unwrap_or(0)
     }
 
-    pub fn total_output_duration_ms(&self) -> u32 {
-        self.resolved_segments()
-            .iter()
-            .map(SpeedRampSegment::output_duration_ms)
-            .sum()
+    pub fn total_source_duration_ms(&self) -> u32 {
+        let total_out = self.total_output_duration_ms();
+        self.total_source_duration_for_output_ms(total_out)
     }
 
-    pub fn speed_at_source_ms(&self, source_ms: u32) -> f64 {
+    pub fn total_source_duration_for_output_ms(&self, output_duration_ms: u32) -> u32 {
+        self.resolved_segments_for_output(output_duration_ms)
+            .last()
+            .map_or(0, |seg| (seg.src_end_sec * 1_000.0).round() as u32)
+    }
+
+    pub fn speed_at_output_ms(&self, output_ms: u32) -> f64 {
         for seg in self.resolved_segments() {
-            if source_ms >= seg.start_ms && source_ms < seg.end_ms {
+            if output_ms >= seg.start_ms && output_ms < seg.end_ms {
                 return seg.speed;
             }
         }
-        self.segments.last().map_or(1.0, |seg| seg.speed)
+        1.0
+    }
+
+    pub fn speed_at_source_ms(&self, source_ms: u32) -> f64 {
+        let src_sec = f64::from(source_ms) / 1_000.0;
+        let segments = self.resolved_segments_for_output(self.total_output_duration_ms());
+        for seg in &segments {
+            if src_sec >= seg.src_start_sec && src_sec < seg.src_end_sec {
+                return seg.speed;
+            }
+        }
+        segments.last().map_or(1.0, |seg| seg.speed)
     }
 
     /// Maps an output playback timestamp (ms relative to clip start) into the
     /// corresponding source media offset (ms relative to `source_in_ms`).
     pub fn map_output_to_source_ms(&self, output_ms: u32) -> u32 {
-        let mut remaining = f64::from(output_ms);
-        let segments = self.resolved_segments();
-        for seg in &segments {
-            let seg_out = f64::from(seg.source_duration_ms()) / seg.speed;
-            if remaining <= seg_out {
-                let advance = (remaining * seg.speed).round() as u32;
-                return seg.start_ms.saturating_add(advance).min(seg.end_ms);
-            }
-            remaining -= seg_out;
-        }
-        let tail = segments.last().map_or(0, |s| s.end_ms);
-        tail.saturating_add(remaining.round() as u32)
+        let span_ms = self.total_output_duration_ms().max(output_ms);
+        let segments = self.resolved_segments_for_output(span_ms);
+        map_output_ms_with_segments(&segments, output_ms).min(u64::from(u32::MAX)) as u32
     }
+}
+
+/// Single shared source of truth for resolving a clip's output-timeline speed segments
+/// (with or without a `SpeedRampSpec`), strictly partitioning `[0, clip_duration_ms]`.
+pub fn speed_ramp_segments_for_output(
+    clip_duration_ms: u32,
+    constant_speed: f64,
+    speed_ramp: Option<&SpeedRampSpec>,
+) -> Vec<ResolvedSpeedRampSegment> {
+    if clip_duration_ms == 0 {
+        return Vec::new();
+    }
+    if let Some(ramp) = speed_ramp {
+        return ramp.resolved_segments_for_output(clip_duration_ms);
+    }
+    let speed = constant_speed.clamp(MIN_SPEED_MULTIPLIER, MAX_SPEED_MULTIPLIER);
+    let src_end_sec = (f64::from(clip_duration_ms) / 1_000.0) * speed;
+    vec![ResolvedSpeedRampSegment {
+        out_start_ms: 0,
+        out_end_ms: clip_duration_ms,
+        speed,
+        src_start_sec: 0.0,
+        src_end_sec,
+    }]
+}
+
+/// Computes the source-media span (ms) consumed by a clip over `[0, clip_duration_ms]`.
+pub fn required_source_duration_ms(
+    clip_duration_ms: u32,
+    constant_speed: f64,
+    speed_ramp: Option<&SpeedRampSpec>,
+) -> u32 {
+    let segments = speed_ramp_segments_for_output(clip_duration_ms, constant_speed, speed_ramp);
+    let src_ms = segments
+        .last()
+        .map_or(0.0, |seg| seg.src_end_sec * 1_000.0)
+        .round()
+        .max(100.0);
+    src_ms as u32
+}
+
+/// Single shared source of truth mapping a clip-local output timeline timestamp
+/// `local_output_ms` into an absolute source-media timestamp (ms, including `clip.source_in_ms`).
+pub fn map_clip_output_to_source_ms(
+    clip: &TimelineClip,
+    speed_ramp: Option<&SpeedRampSpec>,
+    local_output_ms: u32,
+) -> u64 {
+    let span_ms = clip.duration_ms.max(local_output_ms);
+    let segments = speed_ramp_segments_for_output(span_ms, clip.effective_speed(), speed_ramp);
+    let offset_ms = map_output_ms_with_segments(&segments, local_output_ms);
+    u64::from(clip.source_in_ms).saturating_add(offset_ms)
+}
+
+fn map_output_ms_with_segments(segments: &[ResolvedSpeedRampSegment], local_output_ms: u32) -> u64 {
+    if segments.is_empty() {
+        return u64::from(local_output_ms);
+    }
+    for seg in segments {
+        if local_output_ms <= seg.out_end_ms {
+            let local_in_seg_sec =
+                f64::from(local_output_ms.saturating_sub(seg.out_start_ms)) / 1_000.0;
+            let src_sec = seg.src_start_sec + local_in_seg_sec * seg.speed;
+            return (src_sec * 1_000.0).round().max(0.0) as u64;
+        }
+    }
+    let last = segments.last().expect("checked non-empty");
+    let extra_sec = f64::from(local_output_ms.saturating_sub(last.out_end_ms)) / 1_000.0;
+    ((last.src_end_sec + extra_sec) * 1_000.0).round().max(0.0) as u64
 }
 
 pub(crate) fn validate_hex_color(field_name: &str, raw: &str) -> Result<(), TimelineError> {

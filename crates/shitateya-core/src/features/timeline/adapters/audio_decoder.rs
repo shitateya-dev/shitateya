@@ -8,8 +8,8 @@ use std::time::UNIX_EPOCH;
 use crate::features::timeline::application::ports::AudioClipDecoderPort;
 use crate::features::timeline::domain::{
     audio_clip_source_duration_ms, build_clip_audio_decode_filter, format_missing_media_error,
-    mix_audio_window, AudioClipPlan, AudioMixPlan, DecodedClipAudio, ReferencedMediaAsset,
-    RenderedAudioChunk, SpeedRampSegment, TimelineError, AUDIO_SAMPLE_RATE,
+    mix_audio_window, speed_ramp_segments_for_output, AudioClipPlan, AudioMixPlan,
+    DecodedClipAudio, ReferencedMediaAsset, RenderedAudioChunk, TimelineError, AUDIO_SAMPLE_RATE,
 };
 use crate::media_binaries::{resolve_media_binary, MediaBinary};
 
@@ -39,16 +39,14 @@ impl ClipDecodeCacheKey {
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_nanos());
-        let ramp_segments = clip
-            .speed_ramp
-            .as_ref()
-            .map(|ramp| {
-                ramp.resolved_segments()
-                    .into_iter()
-                    .map(|seg: SpeedRampSegment| (seg.start_ms, seg.end_ms, seg.speed.to_bits()))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let ramp_segments = if clip.speed_ramp.is_some() {
+            speed_ramp_segments_for_output(clip.duration_ms, clip.speed, clip.speed_ramp.as_ref())
+                .into_iter()
+                .map(|seg| (seg.out_start_ms, seg.out_end_ms, seg.speed.to_bits()))
+                .collect()
+        } else {
+            Vec::new()
+        };
         Some(Self {
             source_path: clip.source_path.clone(),
             file_len: meta.len(),
