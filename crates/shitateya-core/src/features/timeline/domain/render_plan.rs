@@ -1840,10 +1840,15 @@ fn append_dip_to_color_filter(
     let merged_lbl = format!("vc_{idx}_dm");
     let st = (tr_sec * hold_ratio.clamp(0.0, 0.95)).max(0.0);
     let fade_d = (tr_sec - st).max(0.001);
+    let st_arg = if st <= 0.0 {
+        "0".to_string()
+    } else {
+        format!("{st:.3}")
+    };
     chain.push_str(&format!(",format=rgba,split[{rgb_lbl}][{alpha_lbl}]"));
     video_filters.push(std::mem::take(chain));
     video_filters.push(format!(
-        "[{rgb_lbl}]format=rgb24,fade=t=in:st={st:.3}:d={fade_d:.3}:color={color_hex},format=rgba[{faded_lbl}]"
+        "[{rgb_lbl}]format=rgb24,fade=t=in:st={st_arg}:d={fade_d:.3}:color={color_hex},format=rgba[{faded_lbl}]"
     ));
     video_filters.push(format!("[{alpha_lbl}]alphaextract[{alpha_ext_lbl}]"));
     video_filters.push(format!(

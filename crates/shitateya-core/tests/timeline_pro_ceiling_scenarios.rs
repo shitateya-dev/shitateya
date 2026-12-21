@@ -732,7 +732,7 @@ fn scenario_all_eleven_transitions_expand_and_export_cleanly_in_real_ffmpeg() {
         let expected_token = match style {
             TransitionStyle::CrossDissolve => "fade=t=in:st=0:d=0.400:alpha=1",
             TransitionStyle::DipBlack => "fade=t=in:st=0:d=0.400:color=#000000",
-            TransitionStyle::WhiteFlash => "fade=t=in:st=0:d=0.400:color=#ffffff",
+            TransitionStyle::WhiteFlash => "fade=t=in:st=0.180:d=0.220:color=#ffffff",
             TransitionStyle::WhipZoomIn => "zoompan=",
             TransitionStyle::WhipZoomOut => "zoompan=",
             TransitionStyle::Spin => "rotate=",
