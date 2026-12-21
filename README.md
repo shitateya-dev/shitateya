@@ -20,13 +20,46 @@
 - **ローカル自動化**: `just`, `lefthook`, `biome`, `vitest`, `mise.toml`
 - **優先対象 OS**: Linux (Ubuntu 24.04 LTS / 26.04 LTS — APT 配布) / macOS
 
-## インストール（Ubuntu 24.04 & 26.04 APT）
+## インストール・更新（Ubuntu 24.04 & 26.04 APT）
+
+### 1 コマンド導入（amd64 / arm64）
 
 ```bash
 curl -fsSL https://shitateya-dev.github.io/shitateya/install.sh | bash
 ```
 
-導入後は `sudo apt update && sudo apt upgrade` で最新のリリース版（`v0.0.1`〜）へ継続的に更新できます。
+導入後、GUI だけでなくヘッドレス CLI / MCP も同じ `shitateya` バイナリで利用できます。動作確認：
+
+```bash
+shitateya --version
+shitateya cli info
+```
+
+### 最新版への更新
+
+APT リポジトリが `/etc/apt/sources.list.d/shitateya.sources` に自動登録されるため、以降は通常の APT 更新で最新リリースへ継続追従できます。
+
+```bash
+sudo apt update && sudo apt upgrade -y
+```
+
+### アンインストール／`.deb` 直接導入
+
+- **アンインストール**（パッケージと APT 設定を削除）：
+  ```bash
+  curl -fsSL https://shitateya-dev.github.io/shitateya/install.sh | bash -s -- --uninstall
+  ```
+- **`.deb` を直接導入する場合**：[GitHub Releases](https://github.com/shitateya-dev/shitateya/releases) から `shitateya_<version>_amd64.deb`（または `arm64.deb`）を取得し、`sudo apt-get install -y ./shitateya_<version>_amd64.deb` を実行します。
+
+## AI エージェントから使う（MCP / CLI ガイド）
+
+Codex・Antigravity（`agy`）・Claude Code などの AI エージェントから **「Shitateya を使って」** と指示するだけで、写真合成・PSD 読込・9:16 縦動画・コラージュ・音声ダッキング・日本語字幕・プレビュー目視確認・MP4 別版書き出しまで一貫して実行できます。
+
+- **MCP サーバー起動**: `shitateya mcp`（stdio JSON-RPC 2.0・全 47 ツール対応）
+  - 初回接続時に `get_editing_recipes` で 5 つの標準レシピを構造化 JSON で取得し、`batch_edit`（`dry_run` 事前検証対応）で複数ステップを一括適用できます。
+- **ヘッドレス CLI**: `shitateya cli init` / `inspect` / `apply` / `render-frame` / `export-image` / `export-video`
+
+**Codex / Antigravity (`agy`) / Claude Code 別の MCP 登録設定（TOML / JSON）や CLI・MCP レシピ集の詳細は [docs/agent-guide.md](docs/agent-guide.md) を参照してください。**
 
 ## 開発の始め方
 

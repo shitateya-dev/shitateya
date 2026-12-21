@@ -10,20 +10,32 @@ import {
   SkipForward,
   Volume2,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { renderTimelineFrameToCanvas } from "../../app/canvasRenderer";
 import {
   PROJECT_ASPECT_PRESETS,
   type PreviewScaleOption,
   type ProjectAspectPresetId,
 } from "../../app/studioTypes";
-import {
-  computeDuckingGainAtMs,
-  formatTimecode,
-  isTrackExcludedByMixPreset,
-} from "../../app/timecode";
+import { formatTimecode } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { SubtitleCueDto } from "../../generated/bindings";
+import {
+  advancePlayheadMs,
+  applyShuttleKey,
+  computeLiveAudioMeters,
+  computePreviewFrameThrottleMs,
+  formatMixerDb,
+  formatShuttleRateLabel,
+  INITIAL_SHUTTLE_STATE,
+  type PlaybackShuttleState,
+  quantizePreviewFrameTimeMs,
+  SHUTTLE_SPEED_PRESETS,
+  type ShuttleSpeedPreset,
+  setShuttleSpeedPreset,
+  subscribeShuttleStop,
+  useAudioMixerState,
+} from "./playbackEngine";
 
 export interface ProgramMonitorProps {
   studio: StudioStateController;
@@ -139,15 +151,150 @@ function SubtitleOverlay({
   );
 }
 
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+}
+
 export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageHeight, setStageHeight] = useState(320);
   const [debouncedTimeMs, setDebouncedTimeMs] = useState(0);
+  const [displayedFrameUri, setDisplayedFrameUri] = useState<string | null>(null);
   const [frameImgError, setFrameImgError] = useState(false);
+  const [shuttle, setShuttle] = useState<PlaybackShuttleState>(INITIAL_SHUTTLE_STATE);
 
+  const mixerState = useAudioMixerState();
   const project = studio.project;
   const timeline = studio.timeline;
+
+  const playheadRef = useRef(studio.playheadMs);
+  playheadRef.current = studio.playheadMs;
+  const shuttleRef = useRef(shuttle);
+  shuttleRef.current = shuttle;
+  const prevStudioPlayingRef = useRef(studio.isPlaying);
+
+  const effectiveIsPlaying = studio.isPlaying || (shuttle.isPlaying && shuttle.rate !== 0);
+  const effectiveRate = studio.isPlaying && shuttle.rate === 0 ? 1 : shuttle.rate;
+
+  const commitShuttleState = useCallback(
+    (next: PlaybackShuttleState) => {
+      setShuttle(next);
+      if (next.isPlaying && next.rate === 1) {
+        studio.setIsPlaying(true);
+      } else {
+        studio.setIsPlaying(false);
+      }
+    },
+    [studio],
+  );
+
+  // Sync external play/pause state transitions (e.g. end-of-timeline stop or ruler scrub)
+  useEffect(() => {
+    const wasPlaying = prevStudioPlayingRef.current;
+    prevStudioPlayingRef.current = studio.isPlaying;
+    if (!wasPlaying && studio.isPlaying) {
+      setShuttle((prev) => ({
+        ...prev,
+        isPlaying: true,
+        rate: 1,
+        preferredForwardRate: 1,
+      }));
+    } else if (wasPlaying && !studio.isPlaying) {
+      setShuttle((prev) => (prev.rate === 1 ? { ...prev, isPlaying: false, rate: 0 } : prev));
+    }
+  }, [studio.isPlaying]);
+
+  // Immediately stop custom shuttle rates when timeline ruler scrubbing starts
+  useEffect(() => {
+    return subscribeShuttleStop(() => {
+      setShuttle((prev) => ({ ...prev, isPlaying: false, rate: 0 }));
+    });
+  }, []);
+
+  // J / K / L shuttle & Space toggle shortcuts (capture phase so shuttle overrides 1x-only Space)
+  useEffect(() => {
+    if (typeof window === "undefined" || studio.workspace !== "timeline") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isEditableKeyboardTarget(event.target)) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+
+      const key = event.key.toLowerCase();
+      if (key === "j" || key === "k" || key === "l") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        const next = applyShuttleKey(shuttleRef.current, key);
+        commitShuttleState(next);
+        return;
+      }
+
+      if (event.code === "Space") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        const current = shuttleRef.current;
+        const normalized: PlaybackShuttleState =
+          studio.isPlaying && !current.isPlaying
+            ? { ...current, isPlaying: true, rate: 1 }
+            : current;
+        const next = applyShuttleKey(normalized, "space");
+        commitShuttleState(next);
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [commitShuttleState, studio.isPlaying, studio.workspace]);
+
+  // High-precision rAF playback loop for custom shuttle rates (0.5x / 2x / reverse -0.5x..-2x)
+  useEffect(() => {
+    if (!shuttle.isPlaying || shuttle.rate === 0 || shuttle.rate === 1 || !timeline) {
+      return;
+    }
+    const totalMs = timeline.totalDurationMs;
+    if (totalMs <= 0) {
+      setShuttle((prev) => ({ ...prev, isPlaying: false, rate: 0 }));
+      return;
+    }
+
+    let frameId = 0;
+    let lastTs = performance.now();
+
+    const tick = (now: number) => {
+      const deltaMs = now - lastTs;
+      lastTs = now;
+      const stepped = advancePlayheadMs({
+        currentMs: playheadRef.current,
+        deltaMs,
+        rate: shuttle.rate,
+        totalDurationMs: totalMs,
+        loopPlayback: studio.loopPlayback,
+      });
+      playheadRef.current = stepped.nextMs;
+      studio.setPlayheadMs(stepped.nextMs);
+      if (stepped.shouldStop) {
+        setShuttle((prev) => ({ ...prev, isPlaying: false, rate: 0 }));
+        return;
+      }
+      frameId = requestAnimationFrame(tick);
+    };
+
+    frameId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frameId);
+  }, [shuttle.isPlaying, shuttle.rate, studio.loopPlayback, studio.setPlayheadMs, timeline]);
+
+  const handleTogglePlay = () => {
+    const normalized: PlaybackShuttleState =
+      effectiveIsPlaying && !shuttle.isPlaying ? { ...shuttle, isPlaying: true, rate: 1 } : shuttle;
+    commitShuttleState(applyShuttleKey(normalized, "space"));
+  };
+
+  const handleSelectSpeedPreset = (preset: ShuttleSpeedPreset) => {
+    const baseState: PlaybackShuttleState =
+      effectiveIsPlaying && shuttle.rate === 0 ? { ...shuttle, isPlaying: true, rate: 1 } : shuttle;
+    commitShuttleState(setShuttleSpeedPreset(baseState, preset));
+  };
 
   const activePreset =
     PROJECT_ASPECT_PRESETS.find((p) => p.id === studio.monitorAspectId) ??
@@ -168,18 +315,25 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     return () => observer.disconnect();
   }, []);
 
-  // Throttle Tauri timeline-frame requests during continuous scrubbing/playback
+  // Throttle Tauri timeline-frame requests during continuous scrubbing & shuttle playback
   useEffect(() => {
-    const quantized = Math.round(studio.playheadMs / 33) * 33;
-    if (!studio.isPlaying) {
+    const fps = timeline?.fps ?? 30;
+    const quantized = quantizePreviewFrameTimeMs(
+      studio.playheadMs,
+      fps,
+      effectiveIsPlaying,
+      effectiveRate,
+    );
+    const delayMs = computePreviewFrameThrottleMs(effectiveIsPlaying, effectiveRate);
+    if (!effectiveIsPlaying) {
       const timer = window.setTimeout(() => {
         setDebouncedTimeMs(quantized);
-      }, 45);
+      }, delayMs);
       return () => window.clearTimeout(timer);
     }
     setDebouncedTimeMs(quantized);
     return undefined;
-  }, [studio.isPlaying, studio.playheadMs]);
+  }, [effectiveIsPlaying, effectiveRate, studio.playheadMs, timeline?.fps]);
 
   const activeVideoClips = useMemo(() => {
     if (!timeline) return [];
@@ -214,13 +368,37 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       ? `shitateya-media://localhost/timeline-frame/${project.id}?timeMs=${debouncedTimeMs}&rev=${timeline.revision}&maxWidth=${maxFrameWidth}`
       : null;
 
+  // Flicker-free double-buffered image preload: only swap visible frame once decoded
   useEffect(() => {
-    if (tauriFrameUri) {
+    if (!tauriFrameUri) {
+      setDisplayedFrameUri(null);
       setFrameImgError(false);
+      return;
     }
+    if (typeof Image === "undefined") {
+      setDisplayedFrameUri(tauriFrameUri);
+      setFrameImgError(false);
+      return;
+    }
+    let cancelled = false;
+    const preloader = new Image();
+    preloader.onload = () => {
+      if (cancelled) return;
+      setFrameImgError(false);
+      setDisplayedFrameUri(tauriFrameUri);
+    };
+    preloader.onerror = () => {
+      if (cancelled) return;
+      setFrameImgError(true);
+    };
+    preloader.src = tauriFrameUri;
+    return () => {
+      cancelled = true;
+    };
   }, [tauriFrameUri]);
 
-  const useTauriFrameImage = Boolean(tauriFrameUri) && !frameImgError;
+  const visibleFrameUri = displayedFrameUri ?? tauriFrameUri;
+  const useTauriFrameImage = Boolean(tauriFrameUri && visibleFrameUri) && !frameImgError;
 
   // Browser canvas preview (only when active clips exist; omits subtitles because SubtitleOverlay draws them)
   useEffect(() => {
@@ -346,47 +524,17 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     );
   }
 
-  // Estimate live L/R audio meter level at playhead considering mixPreset + ducking + real waveform peaks
-  const activeAudioEnergy = timeline.tracks.reduce((acc, track) => {
-    if (
-      track.kind !== "audio_bgm" &&
-      track.kind !== "audio_ambient" &&
-      track.kind !== "audio_sfx"
-    ) {
-      return acc;
-    }
-    if (track.muted || isTrackExcludedByMixPreset(track, timeline.activeMixPreset)) {
-      return acc;
-    }
-    const playingClip = track.clips.find(
-      (c) =>
-        !c.muted && studio.playheadMs >= c.startMs && studio.playheadMs <= c.startMs + c.durationMs,
-    );
-    if (!playingClip) return acc;
-    const duckGain = computeDuckingGainAtMs(
-      track.id,
-      studio.playheadMs,
-      timeline.tracks,
-      timeline.duckingRules,
-      timeline.activeMixPreset,
-    );
-    const asset = studio.mediaAssets.find((a) => a.path === playingClip.sourcePath);
-    const peaks = asset?.waveformPeaks.filter((v): v is number => typeof v === "number") ?? [];
-    let level = 0.65;
-    if (peaks.length > 0 && playingClip.durationMs > 0) {
-      const ratio = (studio.playheadMs - playingClip.startMs) / playingClip.durationMs;
-      const idx = Math.min(peaks.length - 1, Math.max(0, Math.floor(ratio * peaks.length)));
-      level = peaks[idx];
-    }
-    return Math.min(1, acc + 0.65 * duckGain * level);
-  }, 0);
+  // Real-time stereo L/R VU level from 64-point real waveform peaks × track gain × mute/solo × ducking × fade
+  const liveMeters = computeLiveAudioMeters({
+    timeline,
+    mediaAssets: studio.mediaAssets,
+    playheadMs: studio.playheadMs,
+    isPlaying: effectiveIsPlaying,
+    mixerState,
+  });
 
-  const meterLeftPct = Math.round(
-    (studio.isPlaying ? activeAudioEnergy : activeAudioEnergy * 0.55) * 100,
-  );
-  const meterRightPct = Math.round(
-    (studio.isPlaying ? activeAudioEnergy * 0.94 : activeAudioEnergy * 0.5) * 100,
-  );
+  const meterLeftPct = Math.round(liveMeters.master.left * 100);
+  const meterRightPct = Math.round(liveMeters.master.right * 100);
 
   const isVertical = activePreset.height > activePreset.width;
   const hasAnyClips = timeline.tracks.some(
@@ -460,9 +608,9 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             width: isVertical ? "auto" : "100%",
           }}
         >
-          {useTauriFrameImage && tauriFrameUri ? (
+          {useTauriFrameImage && visibleFrameUri ? (
             <img
-              src={tauriFrameUri}
+              src={visibleFrameUri}
               alt="タイムライン実フレームプレビュー"
               onError={() => setFrameImgError(true)}
               className="block h-full w-full object-contain"
@@ -523,11 +671,14 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           </span>
         </div>
 
-        {/* Transport Controls */}
+        {/* Transport Controls + J/K/L Shuttle Speed Selector */}
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => studio.setPlayheadMs(0)}
+            onClick={() => {
+              commitShuttleState({ ...shuttle, isPlaying: false, rate: 0 });
+              studio.setPlayheadMs(0);
+            }}
             title="先頭へ (Home)"
             aria-label="先頭へ"
             className="flex h-6 w-6 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -536,7 +687,10 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           </button>
           <button
             type="button"
-            onClick={() => studio.stepFrames(-1)}
+            onClick={() => {
+              commitShuttleState({ ...shuttle, isPlaying: false, rate: 0 });
+              studio.stepFrames(-1);
+            }}
             title="1 フレーム戻る (,)"
             aria-label="1フレーム戻る"
             className="flex h-6 w-6 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -545,16 +699,16 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           </button>
           <button
             type="button"
-            onClick={studio.togglePlayback}
-            title="再生 / 一時停止 (Space)"
-            aria-label={studio.isPlaying ? "一時停止" : "再生"}
+            onClick={handleTogglePlay}
+            title="再生 / 一時停止 (Space · J 逆再生 / K 停止 / L 再生・倍速)"
+            aria-label={effectiveIsPlaying ? "一時停止" : "再生"}
             className={`flex h-7 w-8 items-center justify-center rounded-[3px] border ${
-              studio.isPlaying
+              effectiveIsPlaying
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             }`}
           >
-            {studio.isPlaying ? (
+            {effectiveIsPlaying ? (
               <Pause className="h-3.5 w-3.5" />
             ) : (
               <Play className="h-3.5 w-3.5" />
@@ -562,7 +716,10 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           </button>
           <button
             type="button"
-            onClick={() => studio.stepFrames(1)}
+            onClick={() => {
+              commitShuttleState({ ...shuttle, isPlaying: false, rate: 0 });
+              studio.stepFrames(1);
+            }}
             title="1 フレーム進む (.)"
             aria-label="1フレーム進む"
             className="flex h-6 w-6 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -571,7 +728,10 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           </button>
           <button
             type="button"
-            onClick={() => studio.setPlayheadMs(timeline.totalDurationMs)}
+            onClick={() => {
+              commitShuttleState({ ...shuttle, isPlaying: false, rate: 0 });
+              studio.setPlayheadMs(timeline.totalDurationMs);
+            }}
             title="末尾へ (End)"
             aria-label="末尾へ"
             className="flex h-6 w-6 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -592,11 +752,56 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           >
             <Repeat className="h-3.5 w-3.5" />
           </button>
+
+          <span className="mx-0.5 h-3.5 w-[1px] bg-[var(--border-default)]" />
+
+          {/* Shuttle Speed Selector (0.5x / 1x / 2x) + J/K/L Reverse Indicator */}
+          <fieldset
+            aria-label="シャトル再生速度"
+            title="シャトル速度 (J: 逆再生/減速, K: 停止, L: 再生/倍速)"
+            className="m-0 flex items-center overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0"
+          >
+            {SHUTTLE_SPEED_PRESETS.map((speed) => {
+              const active = effectiveIsPlaying
+                ? Math.abs(effectiveRate) === speed
+                : shuttle.preferredForwardRate === speed;
+              return (
+                <button
+                  key={speed}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => handleSelectSpeedPreset(speed)}
+                  className={`h-[20px] px-1.5 font-timecode text-[10px] transition-colors ${
+                    active
+                      ? "bg-[var(--accent-tint)] font-semibold text-[var(--text-primary)]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {speed}x
+                </button>
+              );
+            })}
+          </fieldset>
+
+          {effectiveIsPlaying && effectiveRate < 0 && (
+            <span className="rounded-[2px] border border-[var(--status-warn)]/60 bg-[var(--status-warn)]/15 px-1.5 py-0.5 font-timecode text-[9px] font-semibold text-[var(--status-warn)]">
+              {formatShuttleRateLabel(effectiveRate)}
+            </span>
+          )}
         </div>
 
         {/* Stereo L/R Level Meter */}
-        <div className="hidden items-center gap-1.5 sm:flex" title="ステレオマスターレベル (L/R)">
-          <Volume2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+        <div
+          className="hidden items-center gap-1.5 sm:flex"
+          title={`ステレオマスターレベル (L/R) · ${formatMixerDb(liveMeters.master.peakDb)}`}
+        >
+          <Volume2
+            className={`h-3.5 w-3.5 ${
+              liveMeters.master.clipping
+                ? "text-[var(--status-danger)]"
+                : "text-[var(--text-secondary)]"
+            }`}
+          />
           <div className="flex w-16 flex-col gap-0.5">
             <div className="h-[4px] w-full overflow-hidden rounded-[1px] bg-[var(--bg-canvas)]">
               <div
@@ -604,9 +809,9 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
                 style={{
                   width: `${meterLeftPct}%`,
                   backgroundColor:
-                    meterLeftPct > 90
+                    liveMeters.master.clipping || meterLeftPct > 85
                       ? "var(--status-danger)"
-                      : meterLeftPct > 72
+                      : meterLeftPct > 68
                         ? "var(--status-warn)"
                         : "var(--status-ok)",
                 }}
@@ -618,15 +823,18 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
                 style={{
                   width: `${meterRightPct}%`,
                   backgroundColor:
-                    meterRightPct > 90
+                    liveMeters.master.clipping || meterRightPct > 85
                       ? "var(--status-danger)"
-                      : meterRightPct > 72
+                      : meterRightPct > 68
                         ? "var(--status-warn)"
                         : "var(--status-ok)",
                 }}
               />
             </div>
           </div>
+          <span className="hidden w-[46px] text-right font-timecode text-[9px] text-[var(--text-muted)] lg:inline">
+            {formatMixerDb(liveMeters.master.peakDb)}
+          </span>
         </div>
       </div>
     </section>

@@ -1,40 +1,128 @@
-import { Crop, Hand, MousePointer2, Move, Pipette, Search, Type } from "lucide-react";
-import type { PhotoToolId } from "../../app/studioTypes";
+import {
+  ArrowLeftRight,
+  BoxSelect,
+  CircleDashed,
+  Contrast,
+  Crop,
+  Hand,
+  MousePointer2,
+  Paintbrush,
+  Pipette,
+  Search,
+  Shapes,
+  Type,
+} from "lucide-react";
+import { useEffect } from "react";
 import type { StudioStateController } from "../../app/useStudioState";
+import {
+  type ExtendedPhotoToolId,
+  getPhotoProState,
+  photoProActions,
+  useEffectivePhotoTool,
+  usePhotoProState,
+} from "./photoProStore";
 
 export interface PhotoToolBarProps {
   studio: StudioStateController;
 }
 
-const TOOL_GROUPS: {
-  id: PhotoToolId;
-  label: string;
-  shortcut: string;
-  icon: typeof MousePointer2;
-  group: number;
-}[] = [
-  { id: "select", label: "選択ツール", shortcut: "V", icon: MousePointer2, group: 0 },
-  { id: "move", label: "移動ツール", shortcut: "V", icon: Move, group: 0 },
-  { id: "crop", label: "クロップ", shortcut: "C", icon: Crop, group: 0 },
-  { id: "text", label: "テキスト", shortcut: "T", icon: Type, group: 1 },
-  { id: "eyedropper", label: "スポイト", shortcut: "I", icon: Pipette, group: 1 },
-  { id: "hand", label: "手のひら (パン)", shortcut: "H", icon: Hand, group: 2 },
-  { id: "zoom", label: "ズーム", shortcut: "Z", icon: Search, group: 2 },
-];
+function isEditableKeyboardTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+}
 
 export function PhotoToolBar({ studio }: PhotoToolBarProps) {
+  const proState = usePhotoProState();
+  const { activeTool, selectTool } = useEffectivePhotoTool(studio);
   const widthClass = studio.density === "compact" ? "w-[36px]" : "w-[44px]";
+
+  // Register extended single-key shortcuts (B, M, S, U, V, [, ], X, D) in Photo workspace
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (studio.workspace !== "photo") return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (isEditableKeyboardTarget(event.target)) return;
+
+      const key = event.key.toLowerCase();
+      if (key === "b") {
+        event.preventDefault();
+        selectTool("brush");
+      } else if (key === "m") {
+        event.preventDefault();
+        selectTool("mask");
+      } else if (key === "s") {
+        event.preventDefault();
+        if (event.shiftKey && getPhotoProState().extendedTool === "marquee") {
+          photoProActions.setMarqueeShape(
+            getPhotoProState().marqueeShape === "rect" ? "ellipse" : "rect",
+          );
+        } else {
+          selectTool("marquee");
+        }
+      } else if (key === "u") {
+        event.preventDefault();
+        selectTool("shape");
+      } else if (key === "v") {
+        photoProActions.setExtendedTool(null);
+      } else if (key === "[") {
+        event.preventDefault();
+        photoProActions.setBrushSettings({
+          radiusPx: Math.max(1, getPhotoProState().brushRadiusPx - 4),
+        });
+      } else if (key === "]") {
+        event.preventDefault();
+        photoProActions.setBrushSettings({
+          radiusPx: Math.min(200, getPhotoProState().brushRadiusPx + 4),
+        });
+      } else if (key === "x") {
+        event.preventDefault();
+        photoProActions.swapFgBgColors();
+      } else if (key === "d") {
+        event.preventDefault();
+        photoProActions.resetFgBgColors();
+      } else if (key === "escape" && getPhotoProState().selection) {
+        photoProActions.clearSelection();
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectTool, studio.workspace]);
+
+  const MarqueeIcon = proState.marqueeShape === "ellipse" ? CircleDashed : BoxSelect;
+  const marqueeLabel = proState.marqueeShape === "ellipse" ? "楕円選択範囲" : "矩形選択範囲";
+
+  const toolGroups: {
+    id: ExtendedPhotoToolId;
+    label: string;
+    shortcut: string;
+    icon: typeof MousePointer2;
+    group: number;
+  }[] = [
+    { id: "select", label: "選択", shortcut: "V", icon: MousePointer2, group: 0 },
+    { id: "marquee", label: marqueeLabel, shortcut: "S", icon: MarqueeIcon, group: 0 },
+    { id: "crop", label: "クロップ", shortcut: "C", icon: Crop, group: 0 },
+    { id: "brush", label: "ブラシ", shortcut: "B", icon: Paintbrush, group: 1 },
+    { id: "mask", label: "マスク塗り", shortcut: "M", icon: Contrast, group: 1 },
+    { id: "eyedropper", label: "スポイト", shortcut: "I", icon: Pipette, group: 1 },
+    { id: "text", label: "テキスト", shortcut: "T", icon: Type, group: 2 },
+    { id: "shape", label: "シェイプ", shortcut: "U", icon: Shapes, group: 2 },
+    { id: "hand", label: "手のひら", shortcut: "H", icon: Hand, group: 3 },
+    { id: "zoom", label: "ズーム", shortcut: "Z", icon: Search, group: 3 },
+  ];
 
   return (
     <aside
       aria-label="Photo ツールバー"
       className={`flex ${widthClass} shrink-0 flex-col items-center justify-between border-r border-[var(--border-default)] bg-[var(--bg-panel)] py-2`}
     >
-      <div className="flex flex-col items-center gap-1">
-        {TOOL_GROUPS.map((tool, index) => {
+      <div className="flex flex-col items-center gap-0.5">
+        {toolGroups.map((tool, index) => {
           const Icon = tool.icon;
-          const prevGroup = index > 0 ? TOOL_GROUPS[index - 1].group : tool.group;
-          const active = studio.activeTool === tool.id;
+          const prevGroup = index > 0 ? toolGroups[index - 1].group : tool.group;
+          const active = activeTool === tool.id || (tool.id === "select" && activeTool === "move");
           return (
             <div key={tool.id} className="flex flex-col items-center">
               {prevGroup !== tool.group && (
@@ -42,27 +130,66 @@ export function PhotoToolBar({ studio }: PhotoToolBarProps) {
               )}
               <button
                 type="button"
+                data-photo-tool={tool.id}
                 aria-label={`${tool.label} (${tool.shortcut})`}
                 aria-pressed={active}
-                title={`${tool.label} (${tool.shortcut})`}
-                onClick={() => studio.setActiveTool(tool.id)}
-                className={`flex h-[30px] w-[30px] items-center justify-center rounded-[3px] transition-colors ${
+                title={
+                  tool.id === "marquee"
+                    ? `${tool.label} (${tool.shortcut} / クリック再押下で矩形・楕円切替)`
+                    : `${tool.label} (${tool.shortcut})`
+                }
+                onClick={() => {
+                  if (tool.id === "marquee" && activeTool === "marquee") {
+                    photoProActions.setMarqueeShape(
+                      proState.marqueeShape === "rect" ? "ellipse" : "rect",
+                    );
+                  } else {
+                    selectTool(tool.id);
+                  }
+                }}
+                className={`flex h-[28px] w-[28px] items-center justify-center rounded-[3px] transition-colors ${
                   active
                     ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 }`}
               >
-                <Icon className="h-4 w-4" strokeWidth={1.6} />
+                <Icon className="h-3.5 w-3.5" strokeWidth={1.65} />
               </button>
             </div>
           );
         })}
       </div>
 
-      {/* Bottom FG / BG Color Swatches */}
-      <div title="前景色 / 背景色スウォッチ" className="relative mb-1 h-7 w-7 shrink-0">
-        <span className="absolute bottom-0 right-0 h-4 w-4 rounded-[2px] border border-[var(--border-default)] bg-[#141518]" />
-        <span className="absolute left-0 top-0 h-4 w-4 rounded-[2px] border border-[var(--text-secondary)] bg-[#e6e8ec]" />
+      {/* Bottom Interactive FG / BG Color Swatches */}
+      <div className="mb-1 flex flex-col items-center gap-1">
+        <button
+          type="button"
+          onClick={() => photoProActions.swapFgBgColors()}
+          aria-label="前景色と背景色を入れ替え (X)"
+          title="前景色と背景色を入れ替え (X)"
+          className="flex h-3.5 w-5 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        >
+          <ArrowLeftRight className="h-2.5 w-2.5" />
+        </button>
+        <div
+          title={`前景色: ${proState.foregroundHex} / 背景色: ${proState.backgroundHex} (D で初期化)`}
+          className="relative h-7 w-7 shrink-0"
+        >
+          <input
+            type="color"
+            aria-label="背景色"
+            value={proState.backgroundHex}
+            onChange={(e) => photoProActions.setBackgroundHex(e.target.value)}
+            className="absolute bottom-0 right-0 h-4 w-4 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
+          />
+          <input
+            type="color"
+            aria-label="前景色"
+            value={proState.foregroundHex}
+            onChange={(e) => photoProActions.setForegroundHex(e.target.value)}
+            className="absolute left-0 top-0 h-4 w-4 cursor-pointer rounded-[2px] border border-[var(--text-secondary)] bg-transparent p-0"
+          />
+        </div>
       </div>
     </aside>
   );

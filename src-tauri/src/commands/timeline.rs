@@ -725,6 +725,9 @@ fn from_clip_dto(dto: TimelineClipDto) -> TimelineClip {
         keyframes: dto.keyframes.into_iter().map(from_keyframe_dto).collect(),
         effects: dto.effects.into_iter().map(from_effect_dto).collect(),
         volume_db: dto.volume_db,
+        audio_gain_db: 0.0,
+        fade_in_ms: 0,
+        fade_out_ms: 0,
         muted: dto.muted,
     }
 }

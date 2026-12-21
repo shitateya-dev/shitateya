@@ -15,6 +15,28 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 const DEFAULT_STILL_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"];
+pub const MIN_AUDIO_GAIN_DB: f64 = -60.0;
+pub const MAX_AUDIO_GAIN_DB: f64 = 24.0;
+pub const MIN_AUDIO_PAN: f64 = -1.0;
+pub const MAX_AUDIO_PAN: f64 = 1.0;
+
+pub fn validate_audio_gain_db(field_name: &str, value: f64) -> Result<(), TimelineError> {
+    if !value.is_finite() || !(MIN_AUDIO_GAIN_DB..=MAX_AUDIO_GAIN_DB).contains(&value) {
+        return Err(TimelineError::InvalidSpec(format!(
+            "{field_name} must be finite and within [{MIN_AUDIO_GAIN_DB}, {MAX_AUDIO_GAIN_DB}] dB"
+        )));
+    }
+    Ok(())
+}
+
+pub fn validate_audio_pan(pan: f64) -> Result<(), TimelineError> {
+    if !pan.is_finite() || !(MIN_AUDIO_PAN..=MAX_AUDIO_PAN).contains(&pan) {
+        return Err(TimelineError::InvalidSpec(format!(
+            "Track pan must be finite and within [{MIN_AUDIO_PAN}, {MAX_AUDIO_PAN}]"
+        )));
+    }
+    Ok(())
+}
 
 fn default_true() -> bool {
     true
@@ -411,12 +433,22 @@ pub struct TimelineClip {
     #[serde(default)]
     pub effects: Vec<EffectSpec>,
     pub volume_db: f64,
+    #[serde(default)]
+    pub audio_gain_db: f64,
+    #[serde(default)]
+    pub fade_in_ms: u32,
+    #[serde(default)]
+    pub fade_out_ms: u32,
     pub muted: bool,
 }
 
 impl TimelineClip {
     pub fn end_ms(&self) -> u32 {
         self.start_ms.saturating_add(self.duration_ms)
+    }
+
+    pub fn effective_audio_gain_db(&self) -> f64 {
+        self.volume_db + self.audio_gain_db
     }
 
     pub fn effective_speed(&self) -> f64 {
@@ -526,6 +558,14 @@ impl TimelineClip {
         for effect in &self.effects {
             effect.validate()?;
         }
+        validate_audio_gain_db("Clip volume_db", self.volume_db)?;
+        validate_audio_gain_db("Clip audio_gain_db", self.audio_gain_db)?;
+        if u64::from(self.fade_in_ms) + u64::from(self.fade_out_ms) > u64::from(self.duration_ms) {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Clip fade_in_ms ({}) + fade_out_ms ({}) must not exceed clip duration_ms ({})",
+                self.fade_in_ms, self.fade_out_ms, self.duration_ms
+            )));
+        }
         Ok(())
     }
 }
@@ -567,6 +607,10 @@ pub struct TimelineTrack {
     #[serde(default = "default_true")]
     pub visible: bool,
     pub volume_db: f64,
+    #[serde(default)]
+    pub gain_db: f64,
+    #[serde(default)]
+    pub pan: f64,
     pub clips: Vec<TimelineClip>,
     #[serde(default)]
     pub subtitle_cues: Vec<SubtitleCue>,
@@ -575,6 +619,23 @@ pub struct TimelineTrack {
 }
 
 impl TimelineTrack {
+    pub fn effective_gain_db(&self) -> f64 {
+        self.volume_db + self.gain_db
+    }
+
+    pub fn validate(&self) -> Result<(), TimelineError> {
+        validate_audio_gain_db("Track volume_db", self.volume_db)?;
+        validate_audio_gain_db("Track gain_db", self.gain_db)?;
+        validate_audio_pan(self.pan)?;
+        for clip in &self.clips {
+            clip.validate()?;
+        }
+        for cue in &self.subtitle_cues {
+            cue.validate()?;
+        }
+        Ok(())
+    }
+
     pub fn tail_ms(&self) -> u32 {
         self.clips
             .iter()
@@ -755,7 +816,65 @@ impl TimelineSequence {
             }
         }
 
-        Some(track.volume_db + deepest_attenuation)
+        Some(track.effective_gain_db() + deepest_attenuation)
+    }
+
+    /// Sets track-level audio mixer gain (`gain_db` in `[-60.0, 24.0]`) and stereo pan
+    /// (`pan` in `[-1.0, 1.0]`, where `-1.0` is hard left, `0.0` is center, `+1.0` is hard right).
+    pub fn set_track_audio_mix(
+        &mut self,
+        track_id: &str,
+        gain_db: f64,
+        pan: f64,
+    ) -> Result<(), TimelineError> {
+        validate_audio_gain_db("Track gain_db", gain_db)?;
+        validate_audio_pan(pan)?;
+
+        let track = self
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == track_id)
+            .ok_or_else(|| TimelineError::TrackNotFound(track_id.to_string()))?;
+        if !track.kind.is_audio() {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Track '{track_id}' is not an audio track"
+            )));
+        }
+
+        track.gain_db = gain_db;
+        track.pan = pan;
+        Ok(())
+    }
+
+    /// Sets clip-level audio gain (`audio_gain_db` in `[-60.0, 24.0]`) and fade-in / fade-out
+    /// durations in milliseconds, validating that `fade_in_ms + fade_out_ms <= clip.duration_ms`.
+    pub fn set_clip_audio_mix(
+        &mut self,
+        clip_id: &str,
+        audio_gain_db: f64,
+        fade_in_ms: u32,
+        fade_out_ms: u32,
+    ) -> Result<(), TimelineError> {
+        validate_audio_gain_db("Clip audio_gain_db", audio_gain_db)?;
+
+        let clip = self
+            .tracks
+            .iter_mut()
+            .flat_map(|track| track.clips.iter_mut())
+            .find(|c| c.id == clip_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+
+        if u64::from(fade_in_ms) + u64::from(fade_out_ms) > u64::from(clip.duration_ms) {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Clip fade_in_ms ({fade_in_ms}) + fade_out_ms ({fade_out_ms}) must not exceed clip duration_ms ({})",
+                clip.duration_ms
+            )));
+        }
+
+        clip.audio_gain_db = audio_gain_db;
+        clip.fade_in_ms = fade_in_ms;
+        clip.fade_out_ms = fade_out_ms;
+        Ok(())
     }
 
     /// Places a clip cleanly according to `placement_mode`:
@@ -991,6 +1110,8 @@ impl TimelineSequence {
         let mut left_clip = orig.clone();
         left_clip.duration_ms = left_duration;
         left_clip.keyframes = left_keyframes;
+        left_clip.fade_in_ms = orig.fade_in_ms.min(left_duration);
+        left_clip.fade_out_ms = 0;
 
         let right_clip = TimelineClip {
             id: candidate_right_id.clone(),
@@ -1012,6 +1133,9 @@ impl TimelineSequence {
                 })
                 .collect(),
             volume_db: orig.volume_db,
+            audio_gain_db: orig.audio_gain_db,
+            fade_in_ms: 0,
+            fade_out_ms: orig.fade_out_ms.min(right_duration),
             muted: orig.muted,
         };
 
@@ -1182,6 +1306,8 @@ fn new_track(id: &str, name: &str, kind: TrackKind) -> TimelineTrack {
         solo: false,
         visible: true,
         volume_db: 0.0,
+        gain_db: 0.0,
+        pan: 0.0,
         clips: Vec::new(),
         subtitle_cues: Vec::new(),
         default_fit_mode: None,

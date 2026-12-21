@@ -1,0 +1,509 @@
+import { ClipboardPaste, Copy, RotateCcw } from "lucide-react";
+import { type PointerEvent, useRef, useState } from "react";
+import { PrecisionSlider } from "../../app/PrecisionSlider";
+import { ZERO_CLIP_ADJUSTMENT } from "../../app/studioTypes";
+import type { StudioStateController } from "../../app/useStudioState";
+import type { ClipColorAdjustmentDto, TimelineClipDto_Serialize } from "../../generated/bindings";
+import {
+  applyColorGradeClipboard,
+  type ColorGradeClipboard,
+  type ColorWheelId,
+  type ColorWheelVector,
+  clampWheelPoint,
+  createColorGradeClipboard,
+  deriveWheelsFromClipAdjustment,
+  isClipColorAdjustmentModified,
+  mapWheelsToClipAdjustment,
+  resetSingleColorWheel,
+  type ThreeWayColorWheels,
+  ZERO_THREE_WAY_WHEELS,
+} from "./colorWheelsModel";
+
+export interface ColorWheelsPanelProps {
+  studio: StudioStateController;
+  selectedClip: TimelineClipDto_Serialize | null;
+  clipboard?: ColorGradeClipboard | null;
+  onCopyClipboard?: (clipboard: ColorGradeClipboard) => void;
+}
+
+interface WheelMeta {
+  id: ColorWheelId;
+  title: string;
+  sublabel: string;
+}
+
+const WHEEL_SPECS: readonly WheelMeta[] = [
+  { id: "lift", title: "暗部", sublabel: "Lift" },
+  { id: "gamma", title: "中間", sublabel: "Gamma" },
+  { id: "gain", title: "明部", sublabel: "Gain" },
+];
+
+// Calibrated optical hue ring matching our (x=temp, y=tint) axes:
+// 0deg (12h, +y) Magenta -> 90deg (3h, +x) Warm Orange -> 180deg (6h, -y) Green -> 270deg (9h, -x) Cool Blue
+const COLOR_WHEEL_RING_GRADIENT =
+  "conic-gradient(from 0deg, #cf569c 0deg, #d85a5a 55deg, #d89b42 105deg, #b8b848 145deg, #3fb97a 180deg, #36a4be 230deg, #4b8df8 275deg, #8b68d8 320deg, #cf569c 360deg)";
+
+function formatSigned(val: number, digits = 2): string {
+  const safe = Number.isFinite(val) ? val : 0;
+  const fixed = safe.toFixed(digits);
+  return safe > 0.004 ? `+${fixed}` : fixed;
+}
+
+function adjustmentsClose(a: ClipColorAdjustmentDto, b: ClipColorAdjustmentDto): boolean {
+  return (
+    Math.abs((a.exposure ?? 0) - (b.exposure ?? 0)) < 0.02 &&
+    Math.abs((a.contrast ?? 0) - (b.contrast ?? 0)) < 0.02 &&
+    Math.abs((a.highlights ?? 0) - (b.highlights ?? 0)) < 0.02 &&
+    Math.abs((a.shadows ?? 0) - (b.shadows ?? 0)) < 0.02 &&
+    Math.abs((a.temperature ?? 0) - (b.temperature ?? 0)) < 0.02 &&
+    Math.abs((a.tint ?? 0) - (b.tint ?? 0)) < 0.02
+  );
+}
+
+interface SingleColorWheelProps {
+  meta: WheelMeta;
+  vector: ColorWheelVector;
+  disabled: boolean;
+  onChange: (next: ColorWheelVector) => void;
+  onReset: () => void;
+}
+
+function SingleColorWheel({ meta, vector, disabled, onChange, onReset }: SingleColorWheelProps) {
+  const wheelRef = useRef<HTMLDivElement>(null);
+  const draggingRef = useRef(false);
+
+  const isModified =
+    Math.abs(vector.x) > 0.005 || Math.abs(vector.y) > 0.005 || Math.abs(vector.luma) > 0.005;
+
+  const updateFromClientPos = (clientX: number, clientY: number) => {
+    const el = wheelRef.current;
+    if (!el || disabled) return;
+    const rect = el.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const radius = Math.max(1, rect.width / 2 - 6);
+    const rawX = (clientX - cx) / radius;
+    const rawY = -(clientY - cy) / radius;
+    const clamped = clampWheelPoint(rawX, rawY);
+    onChange({
+      ...vector,
+      x: clamped.x,
+      y: clamped.y,
+    });
+  };
+
+  const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    if (disabled) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    draggingRef.current = true;
+    updateFromClientPos(e.clientX, e.clientY);
+  };
+
+  const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    if (!draggingRef.current || disabled) return;
+    updateFromClientPos(e.clientX, e.clientY);
+  };
+
+  const handlePointerUp = (e: PointerEvent<HTMLDivElement>) => {
+    draggingRef.current = false;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+  };
+
+  // Map normalized [-1, 1] vector onto 84x84 SVG space (center 42, usable radius 33)
+  const center = 42;
+  const maxR = 33;
+  const puckX = center + vector.x * maxR;
+  const puckY = center - vector.y * maxR;
+  const lumaRatio = (vector.luma + 1) / 2;
+
+  return (
+    <div
+      data-color-wheel={meta.id}
+      className={`flex flex-col items-center rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-1 py-1.5 ${
+        disabled ? "opacity-50" : ""
+      }`}
+    >
+      {/* Header: Title + Individual Reset */}
+      <div className="mb-1 flex w-full items-center justify-between px-0.5">
+        <div className="flex items-baseline gap-1">
+          <span className="text-[10px] font-semibold text-[var(--text-primary)]">{meta.title}</span>
+          <span className="text-[8px] tracking-[0.04em] text-[var(--text-muted)]">
+            {meta.sublabel}
+          </span>
+        </div>
+        <button
+          type="button"
+          disabled={disabled || !isModified}
+          onClick={onReset}
+          aria-label={`${meta.title} (${meta.sublabel}) ホイールをリセット`}
+          title={`${meta.title} (${meta.sublabel}) をリセット`}
+          className={`flex h-4 w-4 items-center justify-center rounded-[2px] ${
+            isModified
+              ? "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              : "pointer-events-none opacity-25"
+          }`}
+        >
+          <RotateCcw className="h-2.5 w-2.5" strokeWidth={1.75} />
+        </button>
+      </div>
+
+      {/* Circular Hue Ring + Interactive Dark Reticle */}
+      <div
+        ref={wheelRef}
+        role="application"
+        aria-label={`${meta.title} (${meta.sublabel}) カラーホイール`}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onDoubleClick={onReset}
+        title={`${meta.title} (${meta.sublabel}) ドラッグで色味調整・ダブルクリックでリセット`}
+        className={`relative h-[84px] w-[84px] rounded-full p-[4px] ${
+          disabled ? "cursor-not-allowed" : "cursor-crosshair"
+        }`}
+        style={{ background: COLOR_WHEEL_RING_GRADIENT }}
+      >
+        <div className="relative h-full w-full overflow-hidden rounded-full border border-[#0f1013] bg-[#141518]">
+          <svg
+            viewBox="0 0 84 84"
+            className="pointer-events-none block h-full w-full"
+            aria-hidden="true"
+          >
+            {/* Outer & mid concentric precision guides */}
+            <circle cx="42" cy="42" r="34" fill="none" stroke="#262a32" strokeWidth="1" />
+            <circle
+              cx="42"
+              cy="42"
+              r="17"
+              fill="none"
+              stroke="#242830"
+              strokeWidth="0.75"
+              strokeDasharray="2 2"
+            />
+            {/* Neutral center crosshairs */}
+            <line x1="6" y1="42" x2="78" y2="42" stroke="#282c35" strokeWidth="0.8" />
+            <line x1="42" y1="6" x2="42" y2="78" stroke="#282c35" strokeWidth="0.8" />
+            {/* Center origin dot */}
+            <circle cx="42" cy="42" r="1.5" fill="#4f5666" />
+            {/* Active chroma displacement vector */}
+            {(Math.abs(vector.x) > 0.01 || Math.abs(vector.y) > 0.01) && (
+              <line
+                x1="42"
+                y1="42"
+                x2={puckX}
+                y2={puckY}
+                stroke="#4b8df8"
+                strokeWidth="1.2"
+                strokeOpacity="0.85"
+              />
+            )}
+            {/* Draggable crosshair target puck */}
+            <g transform={`translate(${puckX}, ${puckY})`}>
+              <circle
+                cx="0"
+                cy="0"
+                r="5.2"
+                fill="#141518"
+                fillOpacity="0.75"
+                stroke={isModified ? "#4b8df8" : "#c4c9d4"}
+                strokeWidth="1.4"
+              />
+              <line x1="-3" y1="0" x2="3" y2="0" stroke="#e6e8ec" strokeWidth="0.9" />
+              <line x1="0" y1="-3" x2="0" y2="3" stroke="#e6e8ec" strokeWidth="0.9" />
+            </g>
+          </svg>
+        </div>
+      </div>
+
+      {/* Master Luma Wheel Slider (DaVinci Resolve Style Horizontal Jog Wheel) */}
+      <div className="mt-1.5 w-full space-y-0.5 px-0.5">
+        <div className="relative flex h-3.5 items-center">
+          <div className="pointer-events-none relative h-[4px] w-full overflow-hidden rounded-[1px] border border-[var(--border-default)] bg-[#141518]">
+            <span className="absolute bottom-0 left-1/2 top-0 w-[1px] bg-[var(--text-muted)]" />
+            <span
+              className="absolute bottom-0 top-0 bg-[var(--accent-focus)]"
+              style={{
+                left: `${Math.min(0.5, lumaRatio) * 100}%`,
+                width: `${Math.abs(lumaRatio - 0.5) * 100}%`,
+              }}
+            />
+          </div>
+          <input
+            type="range"
+            min={-1}
+            max={1}
+            step={0.02}
+            value={vector.luma}
+            disabled={disabled}
+            aria-label={`${meta.title} (${meta.sublabel}) 輝度ホイール`}
+            onChange={(e) =>
+              onChange({
+                ...vector,
+                luma: Number.parseFloat(e.target.value),
+              })
+            }
+            onDoubleClick={() => onChange({ ...vector, luma: 0 })}
+            className="st-range absolute inset-0 h-full w-full opacity-95"
+          />
+        </div>
+        <div className="flex items-center justify-between text-[9px] text-[var(--text-muted)] tabular-nums">
+          <span>Y</span>
+          <span className="text-[var(--text-secondary)]">{formatSigned(vector.luma, 2)}</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function ColorWheelsPanel({
+  studio,
+  selectedClip,
+  clipboard,
+  onCopyClipboard,
+}: ColorWheelsPanelProps) {
+  const [internalClipboard, setInternalClipboard] = useState<ColorGradeClipboard | null>(null);
+  const [wheelsByClip, setWheelsByClip] = useState<Record<string, ThreeWayColorWheels>>({});
+  const [statusNote, setStatusNote] = useState<{ clipId: string; text: string } | null>(null);
+
+  const activeClipboard = clipboard !== undefined ? clipboard : internalClipboard;
+  const clipAdj: ClipColorAdjustmentDto = selectedClip?.adjustment ?? ZERO_CLIP_ADJUSTMENT;
+
+  // Keep wheel vectors synchronized when clip changes or adjustment is edited externally
+  const activeWheels: ThreeWayColorWheels = (() => {
+    if (!selectedClip) return ZERO_THREE_WAY_WHEELS;
+    const cached = wheelsByClip[selectedClip.id];
+    if (cached) {
+      const mapped = mapWheelsToClipAdjustment(cached, clipAdj);
+      if (adjustmentsClose(mapped, clipAdj)) {
+        return cached;
+      }
+    }
+    return deriveWheelsFromClipAdjustment(clipAdj);
+  })();
+
+  const visibleStatusNote =
+    selectedClip && statusNote?.clipId === selectedClip.id ? statusNote.text : null;
+
+  const commitWheels = (nextWheels: ThreeWayColorWheels) => {
+    if (!selectedClip) return;
+    setWheelsByClip((prev) => ({
+      ...prev,
+      [selectedClip.id]: nextWheels,
+    }));
+    const nextAdjustment = mapWheelsToClipAdjustment(nextWheels, clipAdj);
+    void studio.updateSelectedClipAdjustment(nextAdjustment);
+  };
+
+  const handleWheelChange = (wheelId: ColorWheelId, nextVector: ColorWheelVector) => {
+    commitWheels({
+      ...activeWheels,
+      [wheelId]: nextVector,
+    });
+  };
+
+  const handleWheelReset = (wheelId: ColorWheelId) => {
+    commitWheels(resetSingleColorWheel(activeWheels, wheelId));
+  };
+
+  const handleResetAll = () => {
+    if (!selectedClip) return;
+    setWheelsByClip((prev) => ({
+      ...prev,
+      [selectedClip.id]: ZERO_THREE_WAY_WHEELS,
+    }));
+    void studio.updateSelectedClipAdjustment({ ...ZERO_CLIP_ADJUSTMENT });
+    setStatusNote({ clipId: selectedClip.id, text: "色調をリセットしました" });
+  };
+
+  const handleCopyGrade = () => {
+    if (!selectedClip) return;
+    const entry = createColorGradeClipboard(
+      selectedClip.id,
+      selectedClip.name,
+      clipAdj,
+      activeWheels,
+    );
+    if (onCopyClipboard) {
+      onCopyClipboard(entry);
+    } else {
+      setInternalClipboard(entry);
+    }
+    setStatusNote({ clipId: selectedClip.id, text: `コピー済: ${selectedClip.name}` });
+  };
+
+  const handlePasteGrade = () => {
+    if (!selectedClip || !activeClipboard) return;
+    const pastedAdj = applyColorGradeClipboard(activeClipboard);
+    setWheelsByClip((prev) => ({
+      ...prev,
+      [selectedClip.id]: {
+        lift: { ...activeClipboard.wheels.lift },
+        gamma: { ...activeClipboard.wheels.gamma },
+        gain: { ...activeClipboard.wheels.gain },
+      },
+    }));
+    void studio.updateSelectedClipAdjustment(pastedAdj);
+    setStatusNote({
+      clipId: selectedClip.id,
+      text: `${activeClipboard.sourceClipName} の色調を適用しました`,
+    });
+  };
+
+  const isModified = isClipColorAdjustmentModified(clipAdj);
+
+  return (
+    <div
+      data-testid="color-wheels-panel"
+      className="flex flex-col gap-2 px-2 py-2 text-[11px] text-[var(--text-primary)]"
+    >
+      {/* Active Clip Header + Copy / Paste Color Grade Actions */}
+      <div className="space-y-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[9px] uppercase tracking-[0.05em] text-[var(--text-muted)]">
+              プライマリ・カラーホイール
+            </div>
+            <div className="truncate text-[11px] font-medium text-[var(--text-primary)]">
+              {selectedClip ? selectedClip.name : "クリップ未選択"}
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={!selectedClip || !isModified}
+            onClick={handleResetAll}
+            title="全ホイールと色調をリセット"
+            className="flex h-[20px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <RotateCcw className="h-2.5 w-2.5" />
+            <span>全リセット</span>
+          </button>
+        </div>
+
+        {/* Copy / Paste Cut Matching Controls */}
+        <div className="grid grid-cols-2 gap-1">
+          <button
+            type="button"
+            disabled={!selectedClip}
+            onClick={handleCopyGrade}
+            className="flex h-[24px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Copy className="h-3 w-3 text-[var(--accent-focus)]" />
+            <span className="truncate">色調をコピー</span>
+          </button>
+          <button
+            type="button"
+            disabled={!selectedClip || !activeClipboard}
+            onClick={handlePasteGrade}
+            title={
+              activeClipboard
+                ? `${activeClipboard.sourceClipName} の色調を選択クリップへ適用`
+                : "先に別のクリップから色調をコピーしてください"
+            }
+            className="flex h-[24px] items-center justify-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25 disabled:cursor-not-allowed disabled:border-[var(--border-default)] disabled:bg-[var(--bg-panel)] disabled:text-[var(--text-muted)] disabled:opacity-45"
+          >
+            <ClipboardPaste className="h-3 w-3 text-[var(--accent-focus)]" />
+            <span className="truncate">選択クリップへペースト</span>
+          </button>
+        </div>
+
+        {(activeClipboard || visibleStatusNote) && (
+          <div className="flex items-center justify-between gap-2 text-[9px] text-[var(--text-secondary)]">
+            <span className="truncate">
+              {visibleStatusNote ?? `クリップボード: ${activeClipboard?.sourceClipName}`}
+            </span>
+            {activeClipboard && (
+              <span className="shrink-0 font-timecode text-[var(--text-muted)]">
+                EV {formatSigned(activeClipboard.adjustment.exposure ?? 0)}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* DaVinci Resolve 3-Way Primary Wheels: Lift / Gamma / Gain */}
+      <div className="grid grid-cols-3 gap-1">
+        {WHEEL_SPECS.map((meta) => (
+          <SingleColorWheel
+            key={meta.id}
+            meta={meta}
+            vector={activeWheels[meta.id]}
+            disabled={!selectedClip}
+            onChange={(nextVec) => handleWheelChange(meta.id, nextVec)}
+            onReset={() => handleWheelReset(meta.id)}
+          />
+        ))}
+      </div>
+
+      {/* Live Mapped ClipColorAdjustment Telemetry */}
+      <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-[10px] tabular-nums">
+        <div className="flex items-center justify-between">
+          <span className="text-[var(--text-muted)]">露出</span>
+          <span className="font-timecode text-[var(--text-primary)]">
+            {formatSigned(clipAdj.exposure ?? 0)}
+          </span>
+        </div>
+        <div className="flex items-center justify-between">
+          <span className="text-[var(--text-muted)]">シャドウ</span>
+          <span className="font-timecode text-[var(--text-primary)]">
+            {formatSigned(clipAdj.shadows ?? 0)}
+          </span>
+        </div>
+        <div className="flex items-center justify-between">
+          <span className="text-[var(--text-muted)]">ハイライト</span>
+          <span className="font-timecode text-[var(--text-primary)]">
+            {formatSigned(clipAdj.highlights ?? 0)}
+          </span>
+        </div>
+        <div className="flex items-center justify-between">
+          <span className="text-[var(--text-muted)]">色温度</span>
+          <span className="font-timecode text-[var(--text-primary)]">
+            {formatSigned(clipAdj.temperature ?? 0)}
+          </span>
+        </div>
+        <div className="flex items-center justify-between">
+          <span className="text-[var(--text-muted)]">ティント</span>
+          <span className="font-timecode text-[var(--text-primary)]">
+            {formatSigned(clipAdj.tint ?? 0)}
+          </span>
+        </div>
+        <div className="flex items-center justify-between">
+          <span className="text-[var(--text-muted)]">コントラスト</span>
+          <span className="font-timecode text-[var(--text-primary)]">
+            {formatSigned(clipAdj.contrast ?? 0)}
+          </span>
+        </div>
+      </div>
+
+      {/* Primary Master Fine Controls: Saturation & Contrast */}
+      <div className="space-y-1 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50 px-2 py-1.5">
+        <PrecisionSlider
+          label="彩度 (Sat)"
+          value={clipAdj.saturation ?? 0}
+          min={-1}
+          max={1}
+          step={0.02}
+          bipolar
+          precision={2}
+          disabled={!selectedClip}
+          onChange={(saturation) =>
+            void studio.updateSelectedClipAdjustment({ ...clipAdj, saturation })
+          }
+        />
+        <PrecisionSlider
+          label="コントラスト"
+          value={clipAdj.contrast ?? 0}
+          min={-1}
+          max={1}
+          step={0.02}
+          bipolar
+          precision={2}
+          disabled={!selectedClip}
+          onChange={(contrast) =>
+            void studio.updateSelectedClipAdjustment({ ...clipAdj, contrast })
+          }
+        />
+      </div>
+    </div>
+  );
+}

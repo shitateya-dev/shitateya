@@ -2,7 +2,12 @@ import { ChevronDown, ChevronRight, Crop, RotateCcw } from "lucide-react";
 import { useState } from "react";
 import { ZERO_COLOR_ADJUSTMENT } from "../../app/studioTypes";
 import type { StudioStateController } from "../../app/useStudioState";
-import type { ColorAdjustmentDto } from "../../generated/bindings";
+import type {
+  ColorAdjustmentDto,
+  LayerEffectEntryDto,
+  LayerTransformDto,
+} from "../../generated/bindings";
+import { resolveEffectiveProject, usePhotoProState } from "../photo/photoProStore";
 import {
   COLOR_GRADE_PRESETS,
   type ColorGradePresetId,
@@ -10,23 +15,41 @@ import {
   resolveColorPresetAdjustment,
 } from "./colorPresets";
 import { InspectorSlider } from "./InspectorSlider";
+import { LayerTransformEffectsPanel } from "./LayerTransformEffectsPanel";
+import { ToneCurveEditor } from "./ToneCurveEditor";
 
 export interface PhotoInspectorProps {
   studio: StudioStateController;
   onPresetApplied?: (presetId: ColorGradePresetId, adjustment: ColorAdjustmentDto) => void;
+  onSetLayerTransform?: (layerId: string, transform: LayerTransformDto) => void | Promise<void>;
+  onAddLayerEffect?: (layerId: string, effect: LayerEffectEntryDto) => void | Promise<void>;
+  onRemoveLayerEffect?: (layerId: string, effectId: string) => void | Promise<void>;
 }
 
 type CropFieldKey = "x" | "y" | "width" | "height";
 
-export function PhotoInspector({ studio, onPresetApplied }: PhotoInspectorProps) {
+export function PhotoInspector({
+  studio,
+  onPresetApplied,
+  onSetLayerTransform,
+  onAddLayerEffect,
+  onRemoveLayerEffect,
+}: PhotoInspectorProps) {
+  const proState = usePhotoProState();
   const [gradeOpen, setGradeOpen] = useState(true);
-  const [cropOpen, setCropOpen] = useState(true);
+  const [curveOpen, setCurveOpen] = useState(true);
+  const [transformOpen, setTransformOpen] = useState(true);
+  const [cropOpen, setCropOpen] = useState(false);
   const [editingCropField, setEditingCropField] = useState<CropFieldKey | null>(null);
   const [cropDraftText, setCropDraftText] = useState("");
 
-  const project = studio.project;
+  const project = resolveEffectiveProject(studio.project, proState);
   const adj = project?.masterAdjustment ?? ZERO_COLOR_ADJUSTMENT;
   const activePresetId = detectActiveColorPreset(adj);
+
+  const layers = project?.layers ?? [];
+  const selectedLayer =
+    layers.find((item) => item.id === studio.selectedLayerId) ?? layers[layers.length - 1] ?? null;
 
   const updateField = (key: keyof ColorAdjustmentDto, value: number) => {
     void studio.applyMasterAdjustment({
@@ -96,6 +119,52 @@ export function PhotoInspector({ studio, onPresetApplied }: PhotoInspectorProps)
       aria-label="色調＆クロップインスペクタ"
       className="min-h-0 flex-1 overflow-y-auto border-b border-[var(--border-default)] bg-[var(--bg-panel)]"
     >
+      {/* Tone Curve Section (Interactive SVG RGB / R / G / B) */}
+      <div className="border-b border-[var(--border-subtle)]">
+        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+          <button
+            type="button"
+            onClick={() => setCurveOpen((o) => !o)}
+            className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            {curveOpen ? (
+              <ChevronDown className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
+            <span>トーンカーブ (RGB)</span>
+          </button>
+        </div>
+        {curveOpen && <ToneCurveEditor histogram={studio.histogram} />}
+      </div>
+
+      {/* Per-Layer Free Transform & Effects Section */}
+      <div className="border-b border-[var(--border-subtle)]">
+        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
+          <button
+            type="button"
+            onClick={() => setTransformOpen((o) => !o)}
+            className="flex items-center gap-1 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            {transformOpen ? (
+              <ChevronDown className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
+            <span>レイヤー変形・エフェクト</span>
+          </button>
+        </div>
+        {transformOpen && (
+          <LayerTransformEffectsPanel
+            studio={studio}
+            layer={selectedLayer}
+            onSetLayerTransform={onSetLayerTransform}
+            onAddLayerEffect={onAddLayerEffect}
+            onRemoveLayerEffect={onRemoveLayerEffect}
+          />
+        )}
+      </div>
+
       {/* Color Grading Section */}
       <div className="border-b border-[var(--border-subtle)]">
         <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2.5">
