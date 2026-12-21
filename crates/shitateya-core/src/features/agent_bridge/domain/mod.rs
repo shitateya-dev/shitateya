@@ -377,7 +377,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "set_track_state",
-            "Toggle mute, solo, visible, or volume_db on a timeline track",
+            "Toggle mute, solo, visible, or volume_db on a timeline track, and choose how clips on a video track fit the frame (default_fit_mode)",
             json!({
                 "type": "object",
                 "required": ["project_path", "track_id"],
@@ -387,7 +387,8 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "muted": { "type": "boolean" },
                     "solo": { "type": "boolean" },
                     "visible": { "type": "boolean" },
-                    "volume_db": { "type": "number" }
+                    "volume_db": { "type": "number" },
+                    "default_fit_mode": { "type": "string", "enum": ["cover", "contain", "auto"], "description": "Video tracks only. cover = fill the frame without bars (the picture is cropped; rotated clips still reach every corner), contain = show the whole picture with bars, auto = automatic rules (only the bottom, unrotated, unshrunk clip on a portrait canvas covers). A clip's own fit_mode wins over this" }
                 }
             }),
         ),
@@ -411,7 +412,8 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "muted": { "type": "boolean", "default": false },
                     "transform": { "type": "object" },
                     "adjustment": { "type": "object" },
-                    "transition_in": { "type": "object" }
+                    "transition_in": { "type": "object" },
+                    "fit_mode": { "type": "string", "enum": ["cover", "contain", "auto"], "default": "auto", "description": "cover = fill the frame without bars, contain = whole picture with bars, auto = track default then automatic rules" }
                 }
             }),
         ),
@@ -1286,6 +1288,19 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "sensitivity": { "type": "number", "default": 1.5 },
                     "marker_color_hex": { "type": "string", "default": "#38bdf8" },
                     "replace_existing_beats": { "type": "boolean", "default": true }
+                }
+            }),
+        ),
+        tool(
+            "set_clip_fit_mode",
+            "Choose how one video/photo clip fits the frame: cover (fill without bars; the picture is cropped, and a rotated clip is enlarged so it still reaches every corner; with zoom < 1 the shrunken frame is covered), contain (whole picture with bars), or auto (track default_fit_mode, then automatic rules). Overrides the track default",
+            json!({
+                "type": "object",
+                "required": ["project_path", "clip_id", "fit_mode"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "clip_id": { "type": "string" },
+                    "fit_mode": { "type": "string", "enum": ["cover", "contain", "auto"] }
                 }
             }),
         ),
