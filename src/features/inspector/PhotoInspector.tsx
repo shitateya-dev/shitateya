@@ -39,6 +39,17 @@ import {
   isIdentityCropStraightenConfig,
   resetCropStraightenConfig,
 } from "../photo/cropStraightenEngine";
+import { GradientPatternPanel } from "../photo/GradientPatternPanel";
+import {
+  createDefaultLayerGradientPatternConfig,
+  hasActiveGradientPattern,
+  type LayerGradientPatternConfig,
+} from "../photo/gradientPatternEngine";
+import {
+  gradientPatternActions,
+  resolveLayerGradientPattern,
+  useGradientPatternState,
+} from "../photo/gradientPatternStore";
 import { LayerStylesPanel } from "../photo/LayerStylesPanel";
 import { LensPerspectivePanel } from "../photo/LensPerspectivePanel";
 import { LiquifyPanel } from "../photo/LiquifyPanel";
@@ -220,6 +231,7 @@ export interface PhotoInspectorProps {
   layerStyle?: LayerStyleConfig;
   copiedLayerStyle?: LayerStyleConfig | null;
   blendIf?: BlendIfConfig;
+  gradientPattern?: LayerGradientPatternConfig;
   magicWand?: MagicWandConfig;
   magicWandSample?: MagicWandPreviewSample | null;
   liquify?: LiquifyConfig;
@@ -231,6 +243,7 @@ export interface PhotoInspectorProps {
   initialColorMatchOpen?: boolean;
   initialLayerStylesOpen?: boolean;
   initialBlendIfOpen?: boolean;
+  initialGradientPatternOpen?: boolean;
   initialMagicWandOpen?: boolean;
   initialLiquifyOpen?: boolean;
   initialCropStraightenOpen?: boolean;
@@ -246,6 +259,7 @@ export interface PhotoInspectorProps {
   onColorMatchWipeChange?: (next: ColorMatchWipeState) => void;
   onLayerStyleChange?: (layerId: string, next: LayerStyleConfig) => void;
   onBlendIfChange?: (layerId: string, next: BlendIfConfig) => void;
+  onGradientPatternChange?: (layerId: string, next: LayerGradientPatternConfig) => void;
   onMagicWandChange?: (next: MagicWandConfig) => void;
   onLiquifyChange?: (layerId: string, next: LiquifyConfig) => void;
   onCropStraightenChange?: (next: CropStraightenConfig) => void;
@@ -293,6 +307,7 @@ export function PhotoInspector({
   layerStyle: controlledLayerStyle,
   copiedLayerStyle: controlledCopiedLayerStyle,
   blendIf: controlledBlendIf,
+  gradientPattern: controlledGradientPattern,
   magicWand: controlledMagicWand,
   magicWandSample: controlledMagicWandSample,
   liquify: controlledLiquify,
@@ -304,6 +319,7 @@ export function PhotoInspector({
   initialColorMatchOpen,
   initialLayerStylesOpen,
   initialBlendIfOpen,
+  initialGradientPatternOpen,
   initialMagicWandOpen,
   initialLiquifyOpen,
   initialCropStraightenOpen,
@@ -319,6 +335,7 @@ export function PhotoInspector({
   onColorMatchWipeChange,
   onLayerStyleChange,
   onBlendIfChange,
+  onGradientPatternChange,
   onMagicWandChange,
   onLiquifyChange,
   onCropStraightenChange,
@@ -327,6 +344,7 @@ export function PhotoInspector({
   fontDiagnosticOverride,
 }: PhotoInspectorProps) {
   const proState = usePhotoProState();
+  const gradientPatternState = useGradientPatternState();
   const isAllOpenInitial = initialOpenSection === "all";
   const normalizedInitialSection = normalizePhotoInspectorSectionId(initialOpenSection);
   const initialCategory = resolvePhotoInspectorCategory(normalizedInitialSection);
@@ -363,6 +381,9 @@ export function PhotoInspector({
     initialLayerStylesOpen ?? (isAllOpenInitial || normalizedInitialSection === "layerStyles"),
   );
   const [blendIfOpen, setBlendIfOpen] = useState(initialBlendIfOpen ?? true);
+  const [gradientPatternOpen, setGradientPatternOpen] = useState(
+    initialGradientPatternOpen ?? false,
+  );
   const [magicWandOpen, setMagicWandOpen] = useState(
     initialMagicWandOpen ?? (isAllOpenInitial || normalizedInitialSection === "magicWand"),
   );
@@ -865,6 +886,36 @@ export function PhotoInspector({
     onBlendIfChange?.(targetLayerId, resetConfig ?? createDefaultBlendIfConfig());
   };
 
+  const activeGradientPattern = useMemo(
+    () =>
+      controlledGradientPattern ??
+      resolveLayerGradientPattern(
+        gradientPatternState,
+        selectedLayer?.id ?? null,
+        project?.id ?? null,
+      ),
+    [controlledGradientPattern, gradientPatternState, selectedLayer?.id, project?.id],
+  );
+  const gradientPatternModified = hasActiveGradientPattern(activeGradientPattern);
+
+  const handleGradientPatternChange = (next: LayerGradientPatternConfig) => {
+    const targetLayerId = selectedLayer?.id;
+    if (!targetLayerId) return;
+    if (!controlledGradientPattern) {
+      gradientPatternActions.setLayerConfig(targetLayerId, next, project?.id ?? null);
+    }
+    onGradientPatternChange?.(targetLayerId, next);
+  };
+
+  const handleResetGradientPattern = () => {
+    const targetLayerId = selectedLayer?.id;
+    if (!targetLayerId) return;
+    const resetConfig = controlledGradientPattern
+      ? createDefaultLayerGradientPatternConfig()
+      : gradientPatternActions.resetLayerConfig(targetLayerId, project?.id ?? null);
+    onGradientPatternChange?.(targetLayerId, resetConfig);
+  };
+
   const updateField = (
     key:
       | "exposure"
@@ -1058,7 +1109,7 @@ export function PhotoInspector({
     grade: scopeGradeModified,
     lut: lutModified,
     colorMatch: colorMatchModified,
-    layerStyles: layerStylesModified || blendIfModified,
+    layerStyles: layerStylesModified || blendIfModified || gradientPatternModified,
     magicWand: magicWandModified,
     liquify: liquifyModified,
     cropStraighten: cropStraightenModified || Boolean(project?.crop),
@@ -1590,7 +1641,7 @@ export function PhotoInspector({
                     : `${enabledLayerStyleCount}/${LAYER_STYLE_CATALOG.length}`}
                 </span>
               )}
-              {(layerStylesModified || blendIfModified) && (
+              {(layerStylesModified || blendIfModified || gradientPatternModified) && (
                 <span
                   aria-hidden="true"
                   data-testid="photo-layer-styles-modified-dot"
@@ -1672,6 +1723,51 @@ export function PhotoInspector({
                   />
                 </div>
               </div>
+              {/* グラデーション・模様塗りつぶし（初期折りたたみ <details>） */}
+              <details
+                data-testid="photo-inspector-gradient-pattern-section"
+                open={gradientPatternOpen}
+                onToggle={(e) => setGradientPatternOpen(e.currentTarget.open)}
+                className="border-t border-[var(--border-subtle)]"
+              >
+                <summary
+                  data-testid="photo-gradient-pattern-summary"
+                  className="flex h-[26px] cursor-pointer list-none items-center justify-between gap-1 bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] select-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] [&::-webkit-details-marker]:hidden"
+                >
+                  <span className="flex min-w-0 items-center gap-1">
+                    {gradientPatternOpen ? (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <span className="truncate whitespace-nowrap">
+                      グラデーション・模様塗りつぶし
+                    </span>
+                    {gradientPatternModified && (
+                      <span
+                        data-testid="photo-gradient-pattern-badge"
+                        className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 text-[9px] text-[var(--text-muted)]"
+                      >
+                        適用中
+                      </span>
+                    )}
+                  </span>
+                  {gradientPatternModified && (
+                    <span
+                      aria-hidden="true"
+                      data-testid="photo-gradient-pattern-modified-dot"
+                      className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+                    />
+                  )}
+                </summary>
+                <GradientPatternPanel
+                  config={activeGradientPattern}
+                  layerName={selectedLayer?.name}
+                  disabled={!project || !selectedLayer}
+                  onChange={handleGradientPatternChange}
+                  onReset={handleResetGradientPattern}
+                />
+              </details>
             </div>
           )}
         </div>

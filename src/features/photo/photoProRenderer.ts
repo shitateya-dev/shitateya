@@ -43,6 +43,13 @@ import {
   hasActiveCropStraighten,
 } from "./cropStraightenEngine";
 import {
+  applyGradientPatternToImageData,
+  applyGradientPatternToRgbaBuffer,
+  hasActiveGradientPattern,
+  type LayerGradientPatternConfig,
+} from "./gradientPatternEngine";
+import { getGradientPatternState, resolveProjectGradientPatternMap } from "./gradientPatternStore";
+import {
   applyLayerStylesToRgbaBuffer,
   hasActiveLayerStyles,
   type LayerStyleConfig,
@@ -103,6 +110,7 @@ export interface PhotoProRenderOptions {
   layerStyles?: Readonly<Record<string, LayerStyleConfig>> | null;
   layerLiquify?: Readonly<Record<string, LiquifyConfig>> | null;
   layerBlendIf?: Readonly<Record<string, BlendIfConfig>> | null;
+  layerGradientPattern?: Readonly<Record<string, LayerGradientPatternConfig>> | null;
   lensPerspective?: LensPerspectiveConfig | null;
   cropStraighten?: CropStraightenConfig | null;
   activeLayerId?: string | null;
@@ -1369,6 +1377,28 @@ function resolveFallbackLayerBlendIfToApply(
   return active;
 }
 
+function resolveFallbackLayerGradientPatternToApply(
+  project: ProjectSnapshotDto_Serialize,
+  layerGradientPattern: Readonly<Record<string, LayerGradientPatternConfig>>,
+  activeLayerId?: string | null,
+): LayerGradientPatternConfig[] {
+  if (activeLayerId) {
+    const target = project.layers.find((layer) => layer.id === activeLayerId);
+    if (!target?.visible) return [];
+    const gradPat = layerGradientPattern[target.id];
+    return gradPat && hasActiveGradientPattern(gradPat) ? [gradPat] : [];
+  }
+  const active: LayerGradientPatternConfig[] = [];
+  for (const layer of project.layers) {
+    if (!layer.visible) continue;
+    const gradPat = layerGradientPattern[layer.id];
+    if (gradPat && hasActiveGradientPattern(gradPat)) {
+      active.push(gradPat);
+    }
+  }
+  return active;
+}
+
 function createSolidRgbaBuffer(width: number, height: number, hex: string): Uint8ClampedArray {
   const [r, g, b] = hexToRgba(hex || "#141518");
   const out = new Uint8ClampedArray(width * height * 4);
@@ -1442,6 +1472,10 @@ export function renderPhotoProToCanvas(
     options.layerBlendIf !== undefined
       ? (options.layerBlendIf ?? {})
       : resolveProjectBlendIfMap(proState, project.id);
+  const effectiveLayerGradientPattern: Readonly<Record<string, LayerGradientPatternConfig>> =
+    options.layerGradientPattern !== undefined
+      ? (options.layerGradientPattern ?? {})
+      : resolveProjectGradientPatternMap(getGradientPatternState(), project.id);
   const effectiveMagicWand: MagicWandConfig | null =
     options.magicWand !== undefined
       ? options.magicWand
@@ -1547,6 +1581,14 @@ export function renderPhotoProToCanvas(
         for (const liquifyConfig of fallbackLayerLiquify) {
           applyLiquifyWarpToImageData(imageData, liquifyConfig);
         }
+        const fallbackLayerGradientPattern = resolveFallbackLayerGradientPatternToApply(
+          project,
+          effectiveLayerGradientPattern,
+          options.activeLayerId,
+        );
+        for (const gradPatConfig of fallbackLayerGradientPattern) {
+          applyGradientPatternToImageData(imageData, gradPatConfig);
+        }
         const fallbackLayerStyles = resolveFallbackLayerStylesToApply(
           project,
           effectiveLayerStyles,
@@ -1629,6 +1671,7 @@ export function renderPhotoProToCanvas(
   let appliedPerLayerStylesOffscreen = false;
   let appliedPerLayerLiquifyOffscreen = false;
   let appliedPerLayerBlendIfOffscreen = false;
+  let appliedPerLayerGradientPatternOffscreen = false;
   let appliedMagicWandOffscreen = false;
   for (const layer of project.layers) {
     if (!layer.visible) continue;
@@ -1638,6 +1681,12 @@ export function renderPhotoProToCanvas(
     const layerHasActiveLiquify = Boolean(liquifyConfig && hasActiveLiquify(liquifyConfig));
     const blendIfConfig = !options.bypassAdjustment ? effectiveLayerBlendIf[layer.id] : undefined;
     const layerHasActiveBlendIf = Boolean(blendIfConfig && hasActiveBlendIf(blendIfConfig));
+    const gradPatConfig = !options.bypassAdjustment
+      ? effectiveLayerGradientPattern[layer.id]
+      : undefined;
+    const layerHasActiveGradientPattern = Boolean(
+      gradPatConfig && hasActiveGradientPattern(gradPatConfig),
+    );
     const layerHasMagicWand = Boolean(
       hasMagicWand && effectiveMagicWand && layer.id === magicWandTargetLayerId,
     );
@@ -1645,7 +1694,8 @@ export function renderPhotoProToCanvas(
       layerHasActiveStyles ||
       layerHasActiveLiquify ||
       layerHasMagicWand ||
-      layerHasActiveBlendIf
+      layerHasActiveBlendIf ||
+      layerHasActiveGradientPattern
     ) {
       const offscreen = createOffscreenStyleCanvas(w, h, options.createOffscreenCanvas);
       if (offscreen) {
@@ -1675,6 +1725,17 @@ export function renderPhotoProToCanvas(
             );
             layerImageData.data.set(masked);
           }
+          if (layerHasActiveGradientPattern && gradPatConfig) {
+            const overlaid = applyGradientPatternToRgbaBuffer(
+              layerImageData.data,
+              w,
+              h,
+              gradPatConfig,
+            );
+            if (overlaid !== layerImageData.data) {
+              layerImageData.data.set(overlaid);
+            }
+          }
           if (layerHasActiveStyles && styleConfig) {
             const styled = applyLayerStylesToRgbaBuffer(layerImageData.data, w, h, styleConfig);
             layerImageData.data.set(styled);
@@ -1703,6 +1764,9 @@ export function renderPhotoProToCanvas(
           }
           if (layerHasActiveLiquify) {
             appliedPerLayerLiquifyOffscreen = true;
+          }
+          if (layerHasActiveGradientPattern) {
+            appliedPerLayerGradientPatternOffscreen = true;
           }
           if (layerHasActiveStyles) {
             appliedPerLayerStylesOffscreen = true;
@@ -1747,6 +1811,16 @@ export function renderPhotoProToCanvas(
   }
   if (hasMagicWand && effectiveMagicWand && !appliedMagicWandOffscreen) {
     applyMagicWandToImageData(imageData, effectiveMagicWand);
+  }
+  if (!options.bypassAdjustment && !appliedPerLayerGradientPatternOffscreen) {
+    const fallbackLayerGradientPattern = resolveFallbackLayerGradientPatternToApply(
+      project,
+      effectiveLayerGradientPattern,
+      options.activeLayerId,
+    );
+    for (const gradPatConfig of fallbackLayerGradientPattern) {
+      applyGradientPatternToImageData(imageData, gradPatConfig);
+    }
   }
   if (!options.bypassAdjustment && !appliedPerLayerStylesOffscreen) {
     const fallbackLayerStyles = resolveFallbackLayerStylesToApply(
@@ -1895,6 +1969,7 @@ export function captureMagicWandPreviewSample(
     layerStyles: null,
     layerLiquify: null,
     layerBlendIf: null,
+    layerGradientPattern: null,
     colorMatchWipe: null,
     lensPerspective: null,
     cropStraighten: null,
