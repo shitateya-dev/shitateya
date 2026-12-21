@@ -407,7 +407,7 @@ export function TimelineInspector({
           data-testid="inspector-tab-color"
           data-tab="color"
           aria-selected={activeTab === "color"}
-          title="カラーホイール (Lift / Gamma / Gain)・色調コピー＆ペースト"
+          title="カラーホイール (Lift / Gamma / Gain)・PowerGrades・色調コピー＆ペースト"
           onClick={() => setActiveTab("color")}
           className={`flex min-w-fit flex-1 shrink-0 items-center justify-center gap-0.5 whitespace-nowrap px-1 font-medium ${
             activeTab === "color"

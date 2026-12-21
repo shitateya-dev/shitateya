@@ -1205,6 +1205,18 @@ export interface StudioStateController {
   removeSelectedTimelineClip: () => Promise<void>;
   updateSelectedClipTransform: (next: ClipTransformDto) => Promise<void>;
   updateSelectedClipAdjustment: (next: ClipColorAdjustmentDto) => Promise<void>;
+  updateClipAdjustment?: (
+    trackId: string,
+    clipId: string,
+    next: ClipColorAdjustmentDto,
+  ) => Promise<void>;
+  batchUpdateClipAdjustments?: (
+    patches: readonly {
+      trackId: string;
+      clipId: string;
+      adjustment: ClipColorAdjustmentDto;
+    }[],
+  ) => Promise<void>;
   setSelectedClipTransition: (transition: TransitionSpecDto | null) => Promise<void>;
   upsertClipKeyframe: (keyframe: KeyframeSpecDto) => Promise<void>;
   removeClipKeyframe: (keyframeId: string) => Promise<void>;
@@ -2708,6 +2720,54 @@ export function useStudioState(
     [client, project, runAction, selectedClipId, selectedTrackId],
   );
 
+  const updateClipAdjustment = useCallback(
+    async (trackId: string, clipId: string, next: ClipColorAdjustmentDto) => {
+      if (!project) return;
+      const updated = await runAction(() =>
+        client.updateClipAdjustment({
+          projectId: project.id,
+          trackId,
+          clipId,
+          adjustment: next,
+        }),
+      );
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction],
+  );
+
+  const batchUpdateClipAdjustments = useCallback(
+    async (
+      patches: readonly {
+        trackId: string;
+        clipId: string;
+        adjustment: ClipColorAdjustmentDto;
+      }[],
+    ) => {
+      if (!project || patches.length === 0) return;
+      const updated = await runAction(async () => {
+        let latest: TimelineSnapshotDto_Serialize | null = null;
+        for (const patch of patches) {
+          latest = await client.updateClipAdjustment({
+            projectId: project.id,
+            trackId: patch.trackId,
+            clipId: patch.clipId,
+            adjustment: patch.adjustment,
+          });
+        }
+        return latest;
+      });
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction],
+  );
+
   const setSelectedClipTransition = useCallback(
     async (transition: TransitionSpecDto | null) => {
       if (!project || !selectedTrackId || !selectedClipId) return;
@@ -3287,6 +3347,8 @@ export function useStudioState(
     removeSelectedTimelineClip,
     updateSelectedClipTransform,
     updateSelectedClipAdjustment,
+    updateClipAdjustment,
+    batchUpdateClipAdjustments,
     setSelectedClipTransition,
     upsertClipKeyframe,
     removeClipKeyframe,

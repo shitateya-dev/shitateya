@@ -40,6 +40,20 @@ import {
   type ThreeWayColorWheels,
   ZERO_THREE_WAY_WHEELS,
 } from "./colorWheelsModel";
+import { PowerGradesGalleryPanel } from "./PowerGradesGalleryPanel";
+import {
+  applyGradeRecipeToClip,
+  applyGradeRecipeToTimelineTrack,
+  type BatchGradeApplyResult,
+  type ClipColorProContext,
+  extractGradeRecipeFromClip,
+  extractGradeRecipeFromClipboard,
+  grabStillFromClip,
+  type PowerGradeCategory,
+  type PowerGradeStill,
+  powerGradesStoreActions,
+  usePowerGradesStore,
+} from "./powerGradesEngine";
 
 export function buildClipScopeColorGrade(
   adjustment: ClipColorAdjustmentDto | null | undefined,
@@ -62,6 +76,7 @@ export interface ColorWheelsPanelProps {
   initialScopeMode?: VideoScopeMode;
   initialLutOpen?: boolean;
   initialColorMatchOpen?: boolean;
+  initialPowerGradesOpen?: boolean;
   clipLutGrading?: LutGradingState;
   customLuts?: readonly ParsedLut[];
   clipColorMatch?: ColorMatchWipeState;
@@ -309,6 +324,7 @@ export function ColorWheelsPanel({
   initialScopeMode = "quad",
   initialLutOpen = true,
   initialColorMatchOpen = true,
+  initialPowerGradesOpen = true,
   clipLutGrading: controlledClipLutGrading,
   customLuts: controlledCustomLuts,
   clipColorMatch: controlledClipColorMatch,
@@ -322,8 +338,12 @@ export function ColorWheelsPanel({
   const [scopesOpen, setScopesOpen] = useState(initialScopesOpen);
   const [lutOpen, setLutOpen] = useState(initialLutOpen);
   const [colorMatchOpen, setColorMatchOpen] = useState(initialColorMatchOpen);
+  const [powerGradesOpen, setPowerGradesOpen] = useState(initialPowerGradesOpen);
+  const [powerGradesFeedback, setPowerGradesFeedback] = useState<string | null>(null);
+  const [powerGradesImportError, setPowerGradesImportError] = useState<string | null>(null);
   const clipLutStore = useClipLutStore();
   const clipColorMatchStore = useClipColorMatchStore();
+  const powerGradesStore = usePowerGradesStore();
 
   const activeClipboard = clipboard !== undefined ? clipboard : internalClipboard;
   const clipAdj: ClipColorAdjustmentDto = selectedClip?.adjustment ?? ZERO_CLIP_ADJUSTMENT;
@@ -480,6 +500,7 @@ export function ColorWheelsPanel({
       clipAdj,
       activeWheels,
       activeClipLutGrading,
+      activeClipColorMatch,
     );
     if (onCopyClipboard) {
       onCopyClipboard(entry);
@@ -487,6 +508,7 @@ export function ColorWheelsPanel({
       setInternalClipboard(entry);
     }
     setStatusNote({ clipId: selectedClip.id, text: `コピー済: ${selectedClip.name}` });
+    setPowerGradesFeedback(`「${selectedClip.name}」の色調をコピーしました`);
   };
 
   const handlePasteGrade = () => {
@@ -503,12 +525,218 @@ export function ColorWheelsPanel({
     if (activeClipboard.lutGrading) {
       handleClipLutChange(activeClipboard.lutGrading);
     }
+    if (activeClipboard.colorMatch) {
+      handleClipColorMatchChange(activeClipboard.colorMatch);
+    }
     void studio.updateSelectedClipAdjustment(pastedAdj);
     setStatusNote({
       clipId: selectedClip.id,
       text: `${activeClipboard.sourceClipName} の色調を適用しました`,
     });
   };
+
+  const activeTargetTrack = useMemo(() => {
+    const tracks = studio.timeline?.tracks ?? [];
+    if (selectedClip) {
+      const owner = tracks.find((t) => t.clips.some((c) => c.id === selectedClip.id));
+      if (owner) return owner;
+    }
+    if (studio.selectedTrackId) {
+      const sel = tracks.find((t) => t.id === studio.selectedTrackId);
+      if (sel) return sel;
+    }
+    return tracks.find((t) => t.kind === "video") ?? null;
+  }, [studio.timeline, studio.selectedTrackId, selectedClip]);
+
+  const buildProEditsContext = (): ClipColorProContext => ({
+    wheelsByClip: selectedClip
+      ? { ...wheelsByClip, [selectedClip.id]: activeWheels }
+      : wheelsByClip,
+    lutByClip: selectedClip
+      ? { ...clipLutStore.lutByClip, [selectedClip.id]: activeClipLutGrading }
+      : clipLutStore.lutByClip,
+    colorMatchByClip: selectedClip
+      ? { ...clipColorMatchStore.colorMatchByClip, [selectedClip.id]: activeClipColorMatch }
+      : clipColorMatchStore.colorMatchByClip,
+  });
+
+  const applyBatchPatchesToStudio = async (batch: BatchGradeApplyResult) => {
+    if (batch.patches.length === 0) return;
+    setWheelsByClip((prev) => {
+      const next = { ...prev };
+      for (const patch of batch.patches) {
+        next[patch.clipId] = {
+          lift: { ...patch.wheels.lift },
+          gamma: { ...patch.wheels.gamma },
+          gain: { ...patch.wheels.gain },
+        };
+      }
+      return next;
+    });
+
+    for (const patch of batch.patches) {
+      if (patch.lutPatch) {
+        if (selectedClip && patch.clipId === selectedClip.id) {
+          handleClipLutChange(patch.lutPatch);
+        } else {
+          clipLutActions.setClipLutGrading(patch.clipId, patch.lutPatch);
+          onClipLutChange?.(patch.clipId, patch.lutPatch);
+        }
+      }
+      if (patch.colorMatchPatch) {
+        if (selectedClip && patch.clipId === selectedClip.id) {
+          handleClipColorMatchChange(patch.colorMatchPatch);
+        } else {
+          const merged = clipColorMatchActions.setClipColorMatchWipe(
+            patch.clipId,
+            patch.colorMatchPatch,
+          );
+          onClipColorMatchChange?.(patch.clipId, merged);
+        }
+      }
+    }
+
+    if (studio.batchUpdateClipAdjustments) {
+      await studio.batchUpdateClipAdjustments(
+        batch.patches.map((p) => ({
+          trackId: p.trackId,
+          clipId: p.clipId,
+          adjustment: p.adjustment,
+        })),
+      );
+    } else if (studio.updateClipAdjustment) {
+      for (const patch of batch.patches) {
+        await studio.updateClipAdjustment(patch.trackId, patch.clipId, patch.adjustment);
+      }
+    } else if (selectedClip) {
+      const selectedPatch = batch.patches.find((p) => p.clipId === selectedClip.id);
+      if (selectedPatch) {
+        await studio.updateSelectedClipAdjustment(selectedPatch.adjustment);
+      }
+    }
+  };
+
+  const handleSelectivePasteGrade = () => {
+    if (!selectedClip || !activeClipboard) return;
+    const recipe = extractGradeRecipeFromClipboard(activeClipboard);
+    const applied = applyGradeRecipeToClip(
+      selectedClip,
+      recipe,
+      powerGradesStore.pasteMask,
+      buildProEditsContext(),
+    );
+    if (!applied.changed) return;
+    setWheelsByClip((prev) => ({
+      ...prev,
+      [selectedClip.id]: applied.wheels,
+    }));
+    if (applied.lutPatch) {
+      handleClipLutChange(applied.lutPatch);
+    }
+    if (applied.colorMatchPatch) {
+      handleClipColorMatchChange(applied.colorMatchPatch);
+    }
+    void studio.updateSelectedClipAdjustment(applied.adjustment);
+    const msg = `「${activeClipboard.sourceClipName}」を選択項目のみ貼り付けました`;
+    setStatusNote({ clipId: selectedClip.id, text: msg });
+    setPowerGradesFeedback(msg);
+  };
+
+  const handleGrabPowerGradeStill = (name: string, category: PowerGradeCategory) => {
+    if (!selectedClip) return;
+    const still = grabStillFromClip(name, category, selectedClip, buildProEditsContext());
+    powerGradesStoreActions.addStill(still);
+    setPowerGradesImportError(null);
+    setPowerGradesFeedback(`スチル「${still.name}」を保存しました`);
+  };
+
+  const handleApplyPowerGradeStill = (still: PowerGradeStill) => {
+    if (!selectedClip) return;
+    const applied = applyGradeRecipeToClip(
+      selectedClip,
+      still.recipe,
+      powerGradesStore.pasteMask,
+      buildProEditsContext(),
+    );
+    if (!applied.changed) return;
+    setWheelsByClip((prev) => ({
+      ...prev,
+      [selectedClip.id]: applied.wheels,
+    }));
+    if (applied.lutPatch) {
+      handleClipLutChange(applied.lutPatch);
+    }
+    if (applied.colorMatchPatch) {
+      handleClipColorMatchChange(applied.colorMatchPatch);
+    }
+    void studio.updateSelectedClipAdjustment(applied.adjustment);
+    const msg = `PowerGrade「${still.name}」を適用しました`;
+    setStatusNote({ clipId: selectedClip.id, text: msg });
+    setPowerGradesFeedback(msg);
+  };
+
+  const handleBatchApplyCurrentToTrack = () => {
+    if (!selectedClip || !studio.timeline || !activeTargetTrack) return;
+    const recipe = extractGradeRecipeFromClip(selectedClip, buildProEditsContext());
+    const batch = applyGradeRecipeToTimelineTrack(
+      studio.timeline,
+      activeTargetTrack.id,
+      recipe,
+      powerGradesStore.pasteMask,
+      { proEdits: buildProEditsContext() },
+    );
+    void applyBatchPatchesToStudio(batch);
+    const msg = `${activeTargetTrack.name} の ${batch.updatedCount} クリップへ一括適用しました`;
+    setStatusNote({ clipId: selectedClip.id, text: msg });
+    setPowerGradesFeedback(msg);
+  };
+
+  const handleApplyStillToTrack = (still: PowerGradeStill) => {
+    if (!studio.timeline || !activeTargetTrack) return;
+    const batch = applyGradeRecipeToTimelineTrack(
+      studio.timeline,
+      activeTargetTrack.id,
+      still.recipe,
+      powerGradesStore.pasteMask,
+      { proEdits: buildProEditsContext() },
+    );
+    void applyBatchPatchesToStudio(batch);
+    const msg = `${activeTargetTrack.name} の ${batch.updatedCount} クリップへ「${still.name}」を適用しました`;
+    if (selectedClip) {
+      setStatusNote({ clipId: selectedClip.id, text: msg });
+    }
+    setPowerGradesFeedback(msg);
+  };
+
+  const handleDuplicatePowerGradeStill = (still: PowerGradeStill) => {
+    const created = powerGradesStoreActions.duplicateStill(still.id);
+    if (created) {
+      setPowerGradesFeedback(`「${created.name}」を複製しました`);
+    }
+  };
+
+  const handleDeletePowerGradeStill = (stillId: string) => {
+    const target = powerGradesStore.stills.find((s) => s.id === stillId);
+    if (!target || target.builtIn) return;
+    if (powerGradesStoreActions.deleteStill(stillId)) {
+      setPowerGradesFeedback(`スチル「${target.name}」を削除しました`);
+    }
+  };
+
+  const handleImportPowerGradesJson = (rawJson: string) => {
+    const result = powerGradesStoreActions.importJson(rawJson);
+    if (result.ok) {
+      setPowerGradesImportError(null);
+      setPowerGradesFeedback(
+        `PowerGrades を読み込みました（新規 ${result.addedCount ?? result.stills.length} 件）`,
+      );
+      return { ok: true };
+    }
+    setPowerGradesImportError(result.error);
+    return { ok: false, error: result.error };
+  };
+
+  const customPowerGradeCount = powerGradesStore.stills.filter((s) => !s.builtIn).length;
 
   const isModified = isClipColorAdjustmentModified(clipAdj);
 
@@ -816,6 +1044,64 @@ export function ColorWheelsPanel({
               onChange={handleClipColorMatchChange}
               onReset={handleResetClipColorMatch}
               className="border-0 bg-transparent p-0"
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Collapsible DaVinci PowerGrades & Color Stills Gallery */}
+      <div
+        data-testid="timeline-powergrades-section"
+        className="overflow-hidden rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50"
+      >
+        <div className="flex h-[28px] items-center justify-between bg-[var(--bg-surface)] px-2">
+          <button
+            type="button"
+            data-testid="timeline-powergrades-toggle"
+            aria-expanded={powerGradesOpen}
+            onClick={() => setPowerGradesOpen((o) => !o)}
+            className="flex min-w-0 items-center gap-1 text-[10px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            {powerGradesOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="truncate">PowerGrades / スチルギャラリー</span>
+            <span
+              data-testid="timeline-powergrades-badge"
+              className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+            >
+              {powerGradesStore.stills.length}
+              {customPowerGradeCount > 0 ? ` (+${customPowerGradeCount})` : ""}
+            </span>
+          </button>
+          <span className="shrink-0 font-timecode text-[9px] text-[var(--text-muted)]">
+            {activeTargetTrack ? activeTargetTrack.name : "待機"}
+          </span>
+        </div>
+
+        {powerGradesOpen && (
+          <div className="border-t border-[var(--border-subtle)] p-1.5">
+            <PowerGradesGalleryPanel
+              selectedClip={selectedClip}
+              trackLabel={activeTargetTrack?.name ?? null}
+              trackClipCount={activeTargetTrack?.clips.length ?? 0}
+              stills={powerGradesStore.stills}
+              clipboard={activeClipboard}
+              pasteMask={powerGradesStore.pasteMask}
+              statusMessage={powerGradesFeedback}
+              importError={powerGradesImportError}
+              onTogglePasteMask={(key) => powerGradesStoreActions.togglePasteMaskKey(key)}
+              onGrabStill={handleGrabPowerGradeStill}
+              onCopyGrade={handleCopyGrade}
+              onPasteGrade={handleSelectivePasteGrade}
+              onBatchApplyCurrentToTrack={handleBatchApplyCurrentToTrack}
+              onApplyStill={handleApplyPowerGradeStill}
+              onApplyStillToTrack={handleApplyStillToTrack}
+              onDuplicateStill={handleDuplicatePowerGradeStill}
+              onDeleteStill={handleDeletePowerGradeStill}
+              onImportJsonText={handleImportPowerGradesJson}
             />
           </div>
         )}
