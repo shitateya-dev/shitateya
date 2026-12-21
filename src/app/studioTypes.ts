@@ -51,6 +51,7 @@ import type {
   SubtitleAnimationDto,
   SubtitlePositionDto,
   SubtitleStyleDto,
+  TimelineBlendModeDto,
   TimelineFrameMetaDto,
   TimelineSnapshotDto_Serialize,
   TimelineTrackDto_Serialize,
@@ -223,6 +224,29 @@ export const EASING_OPTIONS: readonly { id: EasingKindDto; label: string }[] = [
   { id: "ease_out", label: "イーズアウト" },
   { id: "ease_in_out", label: "イーズインアウト" },
 ];
+
+export const TIMELINE_BLEND_MODE_OPTIONS: readonly {
+  id: TimelineBlendModeDto;
+  label: string;
+  shortLabel: string;
+}[] = [
+  { id: "normal", label: "通常", shortLabel: "通常" },
+  { id: "multiply", label: "乗算", shortLabel: "乗算" },
+  { id: "screen", label: "スクリーン（光重ね）", shortLabel: "スクリーン" },
+  { id: "add", label: "加算（発光）", shortLabel: "加算" },
+  { id: "overlay", label: "オーバーレイ", shortLabel: "オーバーレイ" },
+  { id: "darken", label: "比較(暗)", shortLabel: "比較(暗)" },
+  { id: "lighten", label: "比較(明)", shortLabel: "比較(明)" },
+];
+
+export function formatTimelineBlendModeLabel(
+  mode: TimelineBlendModeDto | null | undefined,
+  short = false,
+): string {
+  const found = TIMELINE_BLEND_MODE_OPTIONS.find((item) => item.id === (mode ?? "normal"));
+  if (!found) return "通常";
+  return short ? found.shortLabel : found.label;
+}
 
 export interface EffectCatalogEntry {
   kind: EffectKindDto;

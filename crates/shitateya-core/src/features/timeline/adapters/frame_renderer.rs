@@ -17,7 +17,7 @@ use crate::features::timeline::application::ports::TimelineFrameRendererPort;
 use crate::features::timeline::domain::{
     angled_wipe_mask_alpha, dip_to_color_channel, fit_target_box, slide_in_x_px, ActiveFrameLayer,
     ClipColorAdjustment, ClipFitMode, EffectKind, PreviewTransitionMode, RenderedTimelineFrame,
-    SmoothZoomMapping, SubtitleMotionPlan, TimelineError, TimelineFrameSpec,
+    SmoothZoomMapping, SubtitleMotionPlan, TimelineBlendMode, TimelineError, TimelineFrameSpec,
 };
 use crate::media_binaries::{resolve_media_binary, MediaBinary};
 
@@ -315,7 +315,12 @@ fn render_standalone_layer_onto_canvas(
         if let Some((angle_deg, progress)) = angled_wipe {
             apply_angled_wipe_mask(&mut processed, angle_deg, progress);
         }
-        composite_full_canvas(canvas, &processed, layer.transform.opacity * opacity_mult);
+        composite_full_canvas(
+            canvas,
+            &processed,
+            layer.transform.opacity * opacity_mult,
+            layer.blend_mode,
+        );
     } else {
         let Some(raw_img) = load_layer_frame(layer) else {
             return false;
@@ -342,6 +347,7 @@ fn render_standalone_layer_onto_canvas(
             layer,
             layer.transform.opacity * opacity_mult,
             slide_progress,
+            layer.blend_mode,
         );
     }
     true
@@ -381,7 +387,12 @@ fn render_layer_onto_transparent_canvas(
         if let Some((dip_rgba, progress)) = dip_color {
             apply_dip_color(&mut processed, dip_rgba, progress);
         }
-        composite_full_canvas(&mut buf, &processed, layer.transform.opacity);
+        composite_full_canvas(
+            &mut buf,
+            &processed,
+            layer.transform.opacity,
+            TimelineBlendMode::Normal,
+        );
     } else {
         let raw_img = load_layer_frame(layer)?;
         let mut processed = apply_crop_and_scale(raw_img, layer, canvas_w, canvas_h);
@@ -393,7 +404,14 @@ fn render_layer_onto_transparent_canvas(
         if let Some((dip_rgba, progress)) = dip_color {
             apply_dip_color(&mut processed, dip_rgba, progress);
         }
-        composite_layer_with_opacity(&mut buf, &processed, layer, layer.transform.opacity, None);
+        composite_layer_with_opacity(
+            &mut buf,
+            &processed,
+            layer,
+            layer.transform.opacity,
+            None,
+            TimelineBlendMode::Normal,
+        );
     }
     Some(buf)
 }
@@ -475,13 +493,22 @@ fn composite_cross_dissolve(
                             .round()
                             .clamp(0.0, 255.0) as u8;
                         let a = (mix_a * 255.0).round().clamp(0.0, 255.0) as u8;
-                        blend_pixel(canvas.get_pixel_mut(x, y), Rgba([r, g, b, a]), 1.0);
+                        blend_pixel(
+                            canvas.get_pixel_mut(x, y),
+                            Rgba([r, g, b, a]),
+                            1.0,
+                            TimelineBlendMode::Normal,
+                        );
                     }
                 }
             }
         }
-        (Some(out_img), None) => composite_full_canvas(canvas, out_img, w_out),
-        (None, Some(in_img)) => composite_full_canvas(canvas, in_img, w_in),
+        (Some(out_img), None) => {
+            composite_full_canvas(canvas, out_img, w_out, TimelineBlendMode::Normal)
+        }
+        (None, Some(in_img)) => {
+            composite_full_canvas(canvas, in_img, w_in, TimelineBlendMode::Normal)
+        }
         (None, None) => {}
     }
 }
@@ -858,7 +885,12 @@ fn apply_visual_effects(
     img
 }
 
-fn composite_full_canvas(canvas: &mut RgbaImage, src: &RgbaImage, opacity: f64) {
+fn composite_full_canvas(
+    canvas: &mut RgbaImage,
+    src: &RgbaImage,
+    opacity: f64,
+    blend_mode: TimelineBlendMode,
+) {
     let opacity = opacity.clamp(0.0, 1.0);
     if opacity <= 0.001 {
         return;
@@ -869,7 +901,7 @@ fn composite_full_canvas(canvas: &mut RgbaImage, src: &RgbaImage, opacity: f64) 
     let sw = src.width() as usize;
     let dst_raw = canvas.as_mut();
     let src_raw = src.as_raw();
-    let opaque_layer = opacity >= 0.999;
+    let opaque_normal_layer = opacity >= 0.999 && blend_mode == TimelineBlendMode::Normal;
 
     for y in 0..h {
         let mut d_off = y * cw * 4;
@@ -878,7 +910,7 @@ fn composite_full_canvas(canvas: &mut RgbaImage, src: &RgbaImage, opacity: f64) 
             let sa = src_raw[s_off + 3];
             if sa == 0 {
                 // 透明画素はスキップ
-            } else if opaque_layer && sa == 255 {
+            } else if opaque_normal_layer && sa == 255 {
                 dst_raw[d_off] = src_raw[s_off];
                 dst_raw[d_off + 1] = src_raw[s_off + 1];
                 dst_raw[d_off + 2] = src_raw[s_off + 2];
@@ -891,7 +923,7 @@ fn composite_full_canvas(canvas: &mut RgbaImage, src: &RgbaImage, opacity: f64) 
                     dst_raw[d_off + 3],
                 ]);
                 let src_px = Rgba([src_raw[s_off], src_raw[s_off + 1], src_raw[s_off + 2], sa]);
-                blend_pixel(&mut dst_px, src_px, opacity);
+                blend_pixel(&mut dst_px, src_px, opacity, blend_mode);
                 dst_raw[d_off] = dst_px[0];
                 dst_raw[d_off + 1] = dst_px[1];
                 dst_raw[d_off + 2] = dst_px[2];
@@ -909,6 +941,7 @@ fn composite_layer_with_opacity(
     layer: &ActiveFrameLayer,
     raw_opacity: f64,
     slide_progress: Option<f64>,
+    blend_mode: TimelineBlendMode,
 ) {
     let (cw, ch) = canvas.dimensions();
     let (sw, sh) = src.dimensions();
@@ -943,6 +976,7 @@ fn composite_layer_with_opacity(
                     canvas.get_pixel_mut(dx as u32, dy as u32),
                     *src.get_pixel(sx, sy),
                     opacity,
+                    blend_mode,
                 );
             }
         }
@@ -966,14 +1000,14 @@ fn composite_layer_with_opacity(
                 let src_y = -rel_x * sin_r + rel_y * cos_r + half_sh;
                 if src_x >= 0.0 && src_x < f64::from(sw) && src_y >= 0.0 && src_y < f64::from(sh) {
                     let px = *src.get_pixel(src_x as u32, src_y as u32);
-                    blend_pixel(canvas.get_pixel_mut(dx, dy), px, opacity);
+                    blend_pixel(canvas.get_pixel_mut(dx, dy), px, opacity, blend_mode);
                 }
             }
         }
     }
 }
 
-fn blend_pixel(dst: &mut Rgba<u8>, src: Rgba<u8>, opacity: f64) {
+fn blend_pixel(dst: &mut Rgba<u8>, src: Rgba<u8>, opacity: f64, blend_mode: TimelineBlendMode) {
     let sa = (f64::from(src[3]) / 255.0) * opacity;
     if sa <= 0.001 {
         return;
@@ -986,7 +1020,12 @@ fn blend_pixel(dst: &mut Rgba<u8>, src: Rgba<u8>, opacity: f64) {
     for ch in 0..3 {
         let sc = f64::from(src[ch]) / 255.0;
         let dc = f64::from(dst[ch]) / 255.0;
-        let out_c = (sc * sa + dc * da * (1.0 - sa)) / out_a;
+        let blended_s = if da > 1e-6 && blend_mode != TimelineBlendMode::Normal {
+            (1.0 - da) * sc + da * blend_mode.blend_channel(dc, sc)
+        } else {
+            sc
+        };
+        let out_c = (blended_s * sa + dc * da * (1.0 - sa)) / out_a;
         dst[ch] = (out_c.clamp(0.0, 1.0) * 255.0).round() as u8;
     }
     dst[3] = (out_a.clamp(0.0, 1.0) * 255.0).round() as u8;

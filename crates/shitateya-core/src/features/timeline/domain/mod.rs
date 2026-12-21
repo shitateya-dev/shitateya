@@ -63,6 +63,8 @@ pub use visibility::{
     RenderableVisualClipRef, VisibleVisualClipRef,
 };
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -131,6 +133,71 @@ pub enum TrackKind {
 impl TrackKind {
     pub fn is_audio(self) -> bool {
         matches!(self, Self::AudioBgm | Self::AudioAmbient | Self::AudioSfx)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimelineBlendMode {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Add,
+    Overlay,
+    Darken,
+    Lighten,
+}
+
+impl TimelineBlendMode {
+    pub fn parse_key(key: &str) -> Result<Self, TimelineError> {
+        match key {
+            "normal" => Ok(Self::Normal),
+            "multiply" => Ok(Self::Multiply),
+            "screen" => Ok(Self::Screen),
+            "add" | "addition" => Ok(Self::Add),
+            "overlay" => Ok(Self::Overlay),
+            "darken" => Ok(Self::Darken),
+            "lighten" => Ok(Self::Lighten),
+            other => Err(TimelineError::InvalidSpec(format!(
+                "Invalid blend mode '{other}' (expected one of: normal, multiply, screen, add, overlay, darken, lighten)"
+            ))),
+        }
+    }
+
+    pub fn ffmpeg_mode_name(self) -> Option<&'static str> {
+        match self {
+            Self::Normal => None,
+            Self::Multiply => Some("multiply"),
+            Self::Screen => Some("screen"),
+            Self::Add => Some("addition"),
+            Self::Overlay => Some("overlay"),
+            Self::Darken => Some("darken"),
+            Self::Lighten => Some("lighten"),
+        }
+    }
+
+    /// Evaluates W3C / FFmpeg channel blend function `B(base, top)` for normalized RGB in `[0.0, 1.0]`.
+    #[inline]
+    pub fn blend_channel(self, base: f64, top: f64) -> f64 {
+        let b = base.clamp(0.0, 1.0);
+        let t = top.clamp(0.0, 1.0);
+        match self {
+            Self::Normal => t,
+            Self::Multiply => b * t,
+            Self::Screen => 1.0 - (1.0 - b) * (1.0 - t),
+            Self::Add => (b + t).min(1.0),
+            Self::Overlay => {
+                if b < 0.5 {
+                    2.0 * b * t
+                } else {
+                    1.0 - 2.0 * (1.0 - b) * (1.0 - t)
+                }
+            }
+            Self::Darken => b.min(t),
+            Self::Lighten => b.max(t),
+        }
+        .clamp(0.0, 1.0)
     }
 }
 
@@ -287,7 +354,7 @@ pub enum KeyframeProperty {
     CropHeight,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EasingKind {
     #[default]
@@ -295,9 +362,36 @@ pub enum EasingKind {
     EaseIn,
     EaseOut,
     EaseInOut,
+    CubicBezier {
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+    },
 }
 
 impl EasingKind {
+    pub fn validate(&self) -> Result<(), TimelineError> {
+        if let Self::CubicBezier { x1, y1, x2, y2 } = *self {
+            if !x1.is_finite() || !y1.is_finite() || !x2.is_finite() || !y2.is_finite() {
+                return Err(TimelineError::InvalidSpec(
+                    "CubicBezier control points must be finite".to_string(),
+                ));
+            }
+            if !(0.0..=1.0).contains(&x1) || !(0.0..=1.0).contains(&x2) {
+                return Err(TimelineError::InvalidSpec(format!(
+                    "CubicBezier x1 ({x1}) and x2 ({x2}) must be within [0.0, 1.0]"
+                )));
+            }
+            if !(-2.5..=3.5).contains(&y1) || !(-2.5..=3.5).contains(&y2) {
+                return Err(TimelineError::InvalidSpec(format!(
+                    "CubicBezier y1 ({y1}) and y2 ({y2}) must be within [-2.5, 3.5]"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub fn apply(self, u: f64) -> f64 {
         let t = u.clamp(0.0, 1.0);
         match self {
@@ -305,8 +399,88 @@ impl EasingKind {
             Self::EaseIn => t * t,
             Self::EaseOut => 1.0 - (1.0 - t) * (1.0 - t),
             Self::EaseInOut => t * t * (3.0 - 2.0 * t),
+            Self::CubicBezier { x1, y1, x2, y2 } => evaluate_cubic_bezier(
+                x1.clamp(0.0, 1.0),
+                y1.clamp(-2.5, 3.5),
+                x2.clamp(0.0, 1.0),
+                y2.clamp(-2.5, 3.5),
+                t,
+            ),
         }
     }
+}
+
+fn cubic_bezier_sample(p1: f64, p2: f64, s: f64) -> f64 {
+    let c = 3.0 * p1;
+    let b = 3.0 * (p2 - p1) - c;
+    let a = 1.0 - c - b;
+    ((a * s + b) * s + c) * s
+}
+
+fn cubic_bezier_derivative(p1: f64, p2: f64, s: f64) -> f64 {
+    let c = 3.0 * p1;
+    let b = 3.0 * (p2 - p1) - c;
+    let a = 1.0 - c - b;
+    (3.0 * a * s + 2.0 * b) * s + c
+}
+
+fn evaluate_cubic_bezier(x1: f64, y1: f64, x2: f64, y2: f64, target_x: f64) -> f64 {
+    if target_x <= 0.0 {
+        return 0.0;
+    }
+    if target_x >= 1.0 {
+        return 1.0;
+    }
+    if (x1 - y1).abs() < 1e-12 && (x2 - y2).abs() < 1e-12 {
+        return target_x;
+    }
+
+    let mut lo = 0.0_f64;
+    let mut hi = 1.0_f64;
+    let mut s = target_x;
+
+    for _ in 0..8 {
+        let err = cubic_bezier_sample(x1, x2, s) - target_x;
+        if err.abs() < 1e-10 {
+            return cubic_bezier_sample(y1, y2, s);
+        }
+        if err < 0.0 {
+            lo = s;
+        } else {
+            hi = s;
+        }
+        let dx = cubic_bezier_derivative(x1, x2, s);
+        if dx.abs() > 1e-9 {
+            let candidate = s - err / dx;
+            if candidate > lo && candidate < hi {
+                s = candidate;
+                continue;
+            }
+        }
+        s = 0.5 * (lo + hi);
+    }
+
+    for _ in 0..48 {
+        let err = cubic_bezier_sample(x1, x2, s) - target_x;
+        if err.abs() < 1e-10 || (hi - lo) < 1e-12 {
+            break;
+        }
+        if err < 0.0 {
+            lo = s;
+        } else {
+            hi = s;
+        }
+        s = 0.5 * (lo + hi);
+    }
+
+    cubic_bezier_sample(y1, y2, s)
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct KeyframePatch {
+    pub time_ms: Option<u32>,
+    pub value: Option<f64>,
+    pub easing: Option<EasingKind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -347,6 +521,7 @@ impl KeyframeSpec {
                 self.value, self.property
             )));
         }
+        self.easing.validate()?;
         Ok(())
     }
 }
@@ -853,6 +1028,8 @@ pub struct TimelineSequence {
     pub styled_transitions: Vec<StyledTransitionSpec>,
     #[serde(default)]
     pub markers: Vec<TimelineMarker>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clip_blend_modes: BTreeMap<String, TimelineBlendMode>,
     pub revision: u32,
 }
 
@@ -879,6 +1056,7 @@ impl TimelineSequence {
             speed_ramps: Vec::new(),
             styled_transitions: Vec::new(),
             markers: Vec::new(),
+            clip_blend_modes: BTreeMap::new(),
             revision: 1,
         }
     }
@@ -1233,6 +1411,77 @@ impl TimelineSequence {
         }
 
         Some(track.effective_gain_db() + deepest_attenuation)
+    }
+
+    /// Returns the effective blend mode for `clip_id` (defaulting to [`TimelineBlendMode::Normal`]).
+    pub fn clip_blend_mode(&self, clip_id: &str) -> TimelineBlendMode {
+        self.clip_blend_modes
+            .get(clip_id)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Sets the compositing blend mode for a video clip.
+    pub fn set_clip_blend_mode(
+        &mut self,
+        clip_id: &str,
+        blend_mode: TimelineBlendMode,
+    ) -> Result<(), TimelineError> {
+        let (track, _) = self
+            .find_clip(clip_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+        if track.kind != TrackKind::Video {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Blend mode applies to video track clips only (clip '{clip_id}' is on a non-video track)"
+            )));
+        }
+        if blend_mode == TimelineBlendMode::Normal {
+            self.clip_blend_modes.remove(clip_id);
+        } else {
+            self.clip_blend_modes
+                .insert(clip_id.to_string(), blend_mode);
+        }
+        Ok(())
+    }
+
+    /// Updates an existing keyframe's timestamp, value, and/or easing in place without deleting
+    /// and re-adding it, preserving the keyframe id and property.
+    pub fn update_clip_keyframe(
+        &mut self,
+        track_id: &str,
+        clip_id: &str,
+        keyframe_id: &str,
+        patch: KeyframePatch,
+    ) -> Result<(), TimelineError> {
+        let track = self
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == track_id)
+            .ok_or_else(|| TimelineError::TrackNotFound(track_id.to_string()))?;
+        let clip = track
+            .clips
+            .iter_mut()
+            .find(|c| c.id == clip_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+        let kf_idx = clip
+            .keyframes
+            .iter()
+            .position(|kf| kf.id == keyframe_id)
+            .ok_or_else(|| TimelineError::KeyframeNotFound(keyframe_id.to_string()))?;
+        let mut candidate = clip.keyframes[kf_idx].clone();
+        if let Some(time_ms) = patch.time_ms {
+            candidate.time_ms = time_ms;
+        }
+        if let Some(value) = patch.value {
+            candidate.value = value;
+        }
+        if let Some(easing) = patch.easing {
+            candidate.easing = easing;
+        }
+        candidate.validate()?;
+        clip.keyframes[kf_idx] = candidate;
+        clip.keyframes.sort_by_key(|kf| kf.time_ms);
+        Ok(())
     }
 
     /// Sets (or clears with `None`) the explicit cover/contain choice of one clip.
@@ -1704,6 +1953,12 @@ impl TimelineSequence {
         track.clips[clip_idx] = left_clip;
         track.clips.insert(clip_idx + 1, right_clip);
         track.sort_clips();
+        if let Some(&blend_mode) = self.clip_blend_modes.get(clip_id) {
+            if blend_mode != TimelineBlendMode::Normal {
+                self.clip_blend_modes
+                    .insert(candidate_right_id.clone(), blend_mode);
+            }
+        }
         Ok(candidate_right_id)
     }
 
@@ -1723,6 +1978,7 @@ impl TimelineSequence {
         self.speed_ramps.retain(|item| item.clip_id != clip_id);
         self.styled_transitions
             .retain(|item| item.clip_id != clip_id);
+        self.clip_blend_modes.remove(clip_id);
         Ok(())
     }
 
@@ -1856,6 +2112,7 @@ impl TimelineSequence {
             adjustment: clip.adjustment.clone(),
             effects: active_effects,
             fit_mode,
+            blend_mode: self.clip_blend_mode(&clip.id),
             smooth_zoom,
             transition,
         }
@@ -2007,6 +2264,8 @@ pub struct ActiveFrameLayer {
     pub effects: Vec<EffectSpec>,
     #[serde(default)]
     pub fit_mode: ClipFitMode,
+    #[serde(default)]
+    pub blend_mode: TimelineBlendMode,
     #[serde(default)]
     pub smooth_zoom: bool,
     #[serde(default)]

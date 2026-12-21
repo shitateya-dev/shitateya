@@ -31,7 +31,11 @@ import {
   useRef,
   useState,
 } from "react";
-import { formatTrackDisplayName, type ProjectAspectPresetId } from "../../app/studioTypes";
+import {
+  formatTimelineBlendModeLabel,
+  formatTrackDisplayName,
+  type ProjectAspectPresetId,
+} from "../../app/studioTypes";
 import {
   computeDuckingGainAtMs,
   formatRulerLabel,
@@ -44,6 +48,7 @@ import {
 } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
+  KeyframeSpecDto,
   SubtitleCueDto,
   TimelineClipDto_Serialize,
   TimelineSnapshotDto_Serialize,
@@ -68,6 +73,11 @@ import {
   updateSequenceTracks,
   useCompoundSequenceState,
 } from "./compoundSequenceStore";
+import {
+  clampKeyframeTimeMs,
+  getKeyframePropertyColor,
+  getKeyframePropertyMeta,
+} from "./keyframeCurveMath";
 import { MarkersBeatPanel } from "./MarkersBeatPanel";
 import {
   notifyShuttleStop,
@@ -482,6 +492,19 @@ type ClipDragInteraction =
       anchorTimeMs: number;
       deltaMs: number;
       plan: ProTrimPlan;
+      moved: boolean;
+    }
+  | {
+      kind: "keyframe-move";
+      trackId: string;
+      clipId: string;
+      clipStartMs: number;
+      clipDurationMs: number;
+      keyframe: KeyframeSpecDto;
+      origTimeMs: number;
+      startClientX: number;
+      currentTimeMs: number;
+      snapGuideMs: number | null;
       moved: boolean;
     };
 
@@ -2091,6 +2114,44 @@ export function MultiTrackTimeline({
     const dx = e.clientX - dragState.startClientX;
     const deltaMs = pxToMs(dx);
 
+    if (dragState.kind === "keyframe-move") {
+      const moved = dragState.moved || Math.abs(dx) > 2;
+      const rawLocalMs = clampKeyframeTimeMs(
+        dragState.origTimeMs + deltaMs,
+        dragState.clipDurationMs,
+      );
+      let nextLocalMs = rawLocalMs;
+      let snapGuideMs: number | null = null;
+      if (studio.snapEnabled) {
+        const thresholdMs = Math.max(80, pxToMs(8));
+        const absRaw = dragState.clipStartMs + rawLocalMs;
+        const snapTargets = [studio.playheadMs, ...activeMarkers.map((m) => m.timeMs)];
+        let bestDist = thresholdMs + 1;
+        let bestAbs: number | null = null;
+        for (const targetMs of snapTargets) {
+          const dist = Math.abs(targetMs - absRaw);
+          if (dist <= thresholdMs && dist < bestDist) {
+            bestDist = dist;
+            bestAbs = targetMs;
+          }
+        }
+        if (bestAbs !== null) {
+          nextLocalMs = clampKeyframeTimeMs(
+            bestAbs - dragState.clipStartMs,
+            dragState.clipDurationMs,
+          );
+          snapGuideMs = dragState.clipStartMs + nextLocalMs;
+        }
+      }
+      setDragState({
+        ...dragState,
+        currentTimeMs: nextLocalMs,
+        snapGuideMs,
+        moved,
+      });
+      return;
+    }
+
     if (dragState.kind === "pro-trim") {
       const targetTrack = timeline.tracks.find((item) => item.id === dragState.trackId);
       const targetClip = targetTrack?.clips.find((item) => item.id === dragState.clipId);
@@ -2289,6 +2350,25 @@ export function MultiTrackTimeline({
     }
     const active = dragState;
     setDragState(null);
+
+    if (active.kind === "keyframe-move") {
+      studio.selectClip(active.trackId, active.clipId);
+      if (active.moved && active.currentTimeMs !== active.origTimeMs) {
+        if (studio.updateClipKeyframe) {
+          void studio.updateClipKeyframe(active.trackId, active.clipId, active.keyframe.id, {
+            timeMs: active.currentTimeMs,
+          });
+        } else {
+          void studio.upsertClipKeyframe({
+            ...active.keyframe,
+            timeMs: active.currentTimeMs,
+          });
+        }
+      } else {
+        studio.setPlayheadMs(active.clipStartMs + active.origTimeMs);
+      }
+      return;
+    }
 
     if (active.kind === "pro-trim") {
       if (active.moved && active.plan.appliedDeltaMs !== 0 && active.plan.steps.length > 0) {
@@ -2496,6 +2576,7 @@ export function MultiTrackTimeline({
     (dragState.kind === "move" ||
       dragState.kind === "batch-move" ||
       dragState.kind === "adj-move" ||
+      dragState.kind === "keyframe-move" ||
       dragState.kind === "subtitle-move" ||
       dragState.kind === "subtitle-trim-left" ||
       dragState.kind === "subtitle-trim-right")
@@ -3741,6 +3822,7 @@ export function MultiTrackTimeline({
                           (dragState !== null &&
                             dragState.kind !== "adj-move" &&
                             dragState.kind !== "batch-move" &&
+                            dragState.kind !== "keyframe-move" &&
                             dragState.kind !== "subtitle-move" &&
                             dragState.kind !== "subtitle-trim-left" &&
                             dragState.kind !== "subtitle-trim-right" &&
@@ -4031,6 +4113,14 @@ export function MultiTrackTimeline({
                                     {splitEdit?.detached ? "独立音声" : "J/L"}
                                   </span>
                                 )}
+                                {clip.blendMode && clip.blendMode !== "normal" && (
+                                  <span
+                                    data-testid={`clip-blend-badge-${clip.id}`}
+                                    className="rounded-[2px] border border-[#f59e0b]/45 bg-[#141518]/85 px-1 text-[8px] font-semibold text-[#fbbf24]"
+                                  >
+                                    {formatTimelineBlendModeLabel(clip.blendMode, true)}
+                                  </span>
+                                )}
                                 {clip.effects.length > 0 && (
                                   <span className="rounded-[2px] bg-[#141518]/75 px-1 text-[8px] font-semibold text-[#ab87e3] tabular-nums">
                                     FX {clip.effects.length}
@@ -4059,20 +4149,102 @@ export function MultiTrackTimeline({
                               </div>
                             )}
 
-                            {/* Keyframe Diamond Markers */}
+                            {/* Draggable Keyframe Diamond Markers */}
                             {clip.keyframes.length > 0 && (
-                              <div className="pointer-events-none absolute inset-x-0 bottom-[2px] z-10 h-2">
+                              <div
+                                data-testid={`clip-keyframe-track-${clip.id}`}
+                                className="pointer-events-none absolute inset-x-0 bottom-[1px] z-20 h-3"
+                              >
                                 {clip.keyframes.map((kf) => {
+                                  const isDraggingKf =
+                                    dragState?.kind === "keyframe-move" &&
+                                    dragState.clipId === clip.id &&
+                                    dragState.keyframe.id === kf.id;
+                                  const liveTimeMs = isDraggingKf
+                                    ? dragState.currentTimeMs
+                                    : kf.timeMs;
                                   const pct = Math.max(
                                     2,
-                                    Math.min(98, (kf.timeMs / Math.max(1, clip.durationMs)) * 100),
+                                    Math.min(98, (liveTimeMs / Math.max(1, clip.durationMs)) * 100),
                                   );
+                                  const meta = getKeyframePropertyMeta(kf.property);
+                                  const diamondColor = getKeyframePropertyColor(kf.property);
+                                  const commitKeyframeNudge = (nextMs: number) => {
+                                    const clamped = clampKeyframeTimeMs(nextMs, clip.durationMs);
+                                    if (clamped === kf.timeMs) return;
+                                    studio.selectClip(track.id, clip.id);
+                                    if (studio.updateClipKeyframe) {
+                                      void studio.updateClipKeyframe(track.id, clip.id, kf.id, {
+                                        timeMs: clamped,
+                                      });
+                                    } else {
+                                      void studio.upsertClipKeyframe({
+                                        ...kf,
+                                        timeMs: clamped,
+                                      });
+                                    }
+                                  };
                                   return (
-                                    <span
+                                    <button
                                       key={kf.id}
-                                      style={{ left: `${pct}%` }}
-                                      title={`KF ${kf.property} @ ${kf.timeMs}ms`}
-                                      className="absolute top-0 h-1.5 w-1.5 -translate-x-1/2 rotate-45 bg-[#f0c05a]"
+                                      type="button"
+                                      data-testid={`clip-keyframe-diamond-${clip.id}-${kf.id}`}
+                                      data-keyframe-id={kf.id}
+                                      data-keyframe-time-ms={liveTimeMs}
+                                      aria-label={`キーフレーム ${meta.label} (${liveTimeMs}ms) — ドラッグで時刻移動`}
+                                      title={`${meta.label}: ${kf.value} @ ${liveTimeMs}ms（ドラッグまたは左右キーで時刻移動）`}
+                                      style={{
+                                        left: `${pct}%`,
+                                        backgroundColor: isDraggingKf ? "#ffffff" : diamondColor,
+                                        borderColor: isDraggingKf ? "#f0c05a" : "#121418",
+                                      }}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                      }}
+                                      onPointerDown={(e) => {
+                                        if (e.button !== 0) return;
+                                        e.stopPropagation();
+                                        e.currentTarget.setPointerCapture(e.pointerId);
+                                        studio.selectClip(track.id, clip.id);
+                                        setDragState({
+                                          kind: "keyframe-move",
+                                          trackId: track.id,
+                                          clipId: clip.id,
+                                          clipStartMs: clip.startMs,
+                                          clipDurationMs: clip.durationMs,
+                                          keyframe: kf,
+                                          origTimeMs: kf.timeMs,
+                                          startClientX: e.clientX,
+                                          currentTimeMs: kf.timeMs,
+                                          snapGuideMs: null,
+                                          moved: false,
+                                        });
+                                      }}
+                                      onPointerMove={(e) => {
+                                        if (dragState?.kind !== "keyframe-move") return;
+                                        e.stopPropagation();
+                                        handleClipPointerMove(e);
+                                      }}
+                                      onPointerUp={(e) => {
+                                        if (dragState?.kind !== "keyframe-move") return;
+                                        e.stopPropagation();
+                                        handleClipPointerUp(e);
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+                                          e.preventDefault();
+                                          e.stopPropagation();
+                                          const step = e.shiftKey ? 250 : 50;
+                                          commitKeyframeNudge(
+                                            kf.timeMs + (e.key === "ArrowRight" ? step : -step),
+                                          );
+                                        }
+                                      }}
+                                      className={`pointer-events-auto absolute top-[2px] h-2 w-2 -translate-x-1/2 rotate-45 cursor-ew-resize border transition-transform hover:scale-125 focus:scale-125 focus:outline-none ${
+                                        isDraggingKf
+                                          ? "scale-125 shadow-[0_0_0_2px_rgba(240,192,90,0.45)]"
+                                          : ""
+                                      }`}
                                     />
                                   );
                                 })}

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use shitateya_core::app::{AppendMediaClipRequest, AppendMediaClipsOptions, ClipTrimPatch};
@@ -5,10 +6,11 @@ use shitateya_core::features::timeline::application::flows::TrackStatePatch;
 use shitateya_core::features::timeline::domain::{
     AdjustmentClip, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipColorAdjustment,
     ClipPlacementMode, ClipTransform, DuckingRule, EasingKind, EffectKind, EffectSpec,
-    ExportQuality, KeyframeProperty, KeyframeSpec, LoudnessPreset, SpeedRampSegment, SpeedRampSpec,
-    StyledTransitionSpec, SubtitleAnimation, SubtitleCue, SubtitlePosition, SubtitleStyle,
-    TimelineClip, TimelineMarker, TimelineMarkerKind, TimelineSequence, TimelineTrack, TrackKind,
-    TransitionKind, TransitionSpec, TransitionStyle, VideoEncodingSettings, VideoExportSpec,
+    ExportQuality, KeyframePatch, KeyframeProperty, KeyframeSpec, LoudnessPreset, SpeedRampSegment,
+    SpeedRampSpec, StyledTransitionSpec, SubtitleAnimation, SubtitleCue, SubtitlePosition,
+    SubtitleStyle, TimelineBlendMode, TimelineClip, TimelineMarker, TimelineMarkerKind,
+    TimelineSequence, TimelineTrack, TrackKind, TransitionKind, TransitionSpec, TransitionStyle,
+    VideoEncodingSettings, VideoExportSpec,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -24,14 +26,15 @@ use crate::contracts::{
     RemoveAudioSplitEditInput, RemoveClipEffectInput, RemoveClipKeyframeInput,
     RemoveClipSpeedRampInput, RemoveStyledTransitionInput, RemoveSubtitleCueInput,
     RemoveTimelineClipInput, RemoveTimelineMarkerInput, RenderTimelineFrameInput,
-    SetAudioMixPresetInput, SetAudioSplitEditInput, SetClipAudioMixInput, SetClipSpeedRampInput,
-    SetStyledTransitionInput, SetTrackAudioMixInput, SetTrackStateInput, SetTransitionInput,
-    SnapToNearestMarkerInput, SnapToNearestMarkerResultDto, SpeedRampSegmentDto, SpeedRampSpecDto,
-    SplitTimelineClipInput, SplitTimelineClipResultDto, StyledTransitionSpecDto,
-    SubtitleAnimationDto, SubtitleCueDto, SubtitlePositionDto, SubtitleStyleDto, TimelineClipDto,
-    TimelineFrameMetaDto, TimelineMarkerDto, TimelineMarkerKindDto, TimelineSnapshotDto,
-    TimelineTrackDto, TrackKindDto, TransitionKindDto, TransitionSpecDto, TransitionStyleDto,
-    TrimTimelineClipInput, UpdateClipAdjustmentInput, UpdateClipTransformInput,
+    SetAudioMixPresetInput, SetAudioSplitEditInput, SetClipAudioMixInput, SetClipBlendModeInput,
+    SetClipSpeedRampInput, SetStyledTransitionInput, SetTrackAudioMixInput, SetTrackStateInput,
+    SetTransitionInput, SnapToNearestMarkerInput, SnapToNearestMarkerResultDto,
+    SpeedRampSegmentDto, SpeedRampSpecDto, SplitTimelineClipInput, SplitTimelineClipResultDto,
+    StyledTransitionSpecDto, SubtitleAnimationDto, SubtitleCueDto, SubtitlePositionDto,
+    SubtitleStyleDto, TimelineBlendModeDto, TimelineClipDto, TimelineFrameMetaDto,
+    TimelineMarkerDto, TimelineMarkerKindDto, TimelineSnapshotDto, TimelineTrackDto, TrackKindDto,
+    TransitionKindDto, TransitionSpecDto, TransitionStyleDto, TrimTimelineClipInput,
+    UpdateClipAdjustmentInput, UpdateClipKeyframeInput, UpdateClipTransformInput,
     UpsertAdjustmentClipInput, UpsertClipKeyframeInput, UpsertDuckingRuleInput,
     UpsertSubtitleCueInput,
 };
@@ -124,13 +127,22 @@ pub fn add_timeline_clip(
     let mode = input
         .placement_mode
         .map_or(ClipPlacementMode::Append, from_placement_mode_dto);
-    let seq = state.core.add_timeline_clip(
+    let requested_blend = input.clip.blend_mode.map(from_blend_mode_dto);
+    let clip_id = input.clip.id.clone();
+    let mut seq = state.core.add_timeline_clip(
         &input.project_id,
         &input.track_id,
         from_clip_dto(input.clip),
         mode,
         "gui",
     )?;
+    if let Some(blend_mode) = requested_blend {
+        if blend_mode != TimelineBlendMode::Normal {
+            seq = state
+                .core
+                .set_clip_blend_mode(&input.project_id, &clip_id, blend_mode, "gui")?;
+        }
+    }
     Ok(to_timeline_snapshot_dto(seq))
 }
 
@@ -289,6 +301,21 @@ pub fn set_clip_transition(
 
 #[tauri::command]
 #[specta::specta]
+pub fn set_clip_blend_mode(
+    state: State<'_, AppState>,
+    input: SetClipBlendModeInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.set_clip_blend_mode(
+        &input.project_id,
+        &input.clip_id,
+        from_blend_mode_dto(input.blend_mode),
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn upsert_clip_keyframe(
     state: State<'_, AppState>,
     input: UpsertClipKeyframeInput,
@@ -298,6 +325,27 @@ pub fn upsert_clip_keyframe(
         &input.track_id,
         &input.clip_id,
         from_keyframe_dto(input.keyframe),
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn update_clip_keyframe(
+    state: State<'_, AppState>,
+    input: UpdateClipKeyframeInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.update_clip_keyframe(
+        &input.project_id,
+        &input.track_id,
+        &input.clip_id,
+        &input.keyframe_id,
+        KeyframePatch {
+            time_ms: input.time_ms,
+            value: input.value,
+            easing: input.easing.map(from_easing_dto),
+        },
         "gui",
     )?;
     Ok(to_timeline_snapshot_dto(seq))
@@ -791,6 +839,50 @@ fn to_transition_dto(spec: TransitionSpec) -> TransitionSpecDto {
     }
 }
 
+fn from_blend_mode_dto(dto: TimelineBlendModeDto) -> TimelineBlendMode {
+    match dto {
+        TimelineBlendModeDto::Normal => TimelineBlendMode::Normal,
+        TimelineBlendModeDto::Multiply => TimelineBlendMode::Multiply,
+        TimelineBlendModeDto::Screen => TimelineBlendMode::Screen,
+        TimelineBlendModeDto::Add => TimelineBlendMode::Add,
+        TimelineBlendModeDto::Overlay => TimelineBlendMode::Overlay,
+        TimelineBlendModeDto::Darken => TimelineBlendMode::Darken,
+        TimelineBlendModeDto::Lighten => TimelineBlendMode::Lighten,
+    }
+}
+
+fn to_blend_mode_dto(mode: TimelineBlendMode) -> TimelineBlendModeDto {
+    match mode {
+        TimelineBlendMode::Normal => TimelineBlendModeDto::Normal,
+        TimelineBlendMode::Multiply => TimelineBlendModeDto::Multiply,
+        TimelineBlendMode::Screen => TimelineBlendModeDto::Screen,
+        TimelineBlendMode::Add => TimelineBlendModeDto::Add,
+        TimelineBlendMode::Overlay => TimelineBlendModeDto::Overlay,
+        TimelineBlendMode::Darken => TimelineBlendModeDto::Darken,
+        TimelineBlendMode::Lighten => TimelineBlendModeDto::Lighten,
+    }
+}
+
+fn from_easing_dto(dto: EasingKindDto) -> EasingKind {
+    match dto {
+        EasingKindDto::Linear => EasingKind::Linear,
+        EasingKindDto::EaseIn => EasingKind::EaseIn,
+        EasingKindDto::EaseOut => EasingKind::EaseOut,
+        EasingKindDto::EaseInOut => EasingKind::EaseInOut,
+        EasingKindDto::CubicBezier { x1, y1, x2, y2 } => EasingKind::CubicBezier { x1, y1, x2, y2 },
+    }
+}
+
+fn to_easing_dto(easing: EasingKind) -> EasingKindDto {
+    match easing {
+        EasingKind::Linear => EasingKindDto::Linear,
+        EasingKind::EaseIn => EasingKindDto::EaseIn,
+        EasingKind::EaseOut => EasingKindDto::EaseOut,
+        EasingKind::EaseInOut => EasingKindDto::EaseInOut,
+        EasingKind::CubicBezier { x1, y1, x2, y2 } => EasingKindDto::CubicBezier { x1, y1, x2, y2 },
+    }
+}
+
 fn from_keyframe_dto(dto: KeyframeSpecDto) -> KeyframeSpec {
     KeyframeSpec {
         id: dto.id,
@@ -807,12 +899,7 @@ fn from_keyframe_dto(dto: KeyframeSpecDto) -> KeyframeSpec {
         },
         time_ms: dto.time_ms,
         value: dto.value,
-        easing: match dto.easing {
-            EasingKindDto::Linear => EasingKind::Linear,
-            EasingKindDto::EaseIn => EasingKind::EaseIn,
-            EasingKindDto::EaseOut => EasingKind::EaseOut,
-            EasingKindDto::EaseInOut => EasingKind::EaseInOut,
-        },
+        easing: from_easing_dto(dto.easing),
     }
 }
 
@@ -832,12 +919,7 @@ fn to_keyframe_dto(kf: KeyframeSpec) -> KeyframeSpecDto {
         },
         time_ms: kf.time_ms,
         value: kf.value,
-        easing: match kf.easing {
-            EasingKind::Linear => EasingKindDto::Linear,
-            EasingKind::EaseIn => EasingKindDto::EaseIn,
-            EasingKind::EaseOut => EasingKindDto::EaseOut,
-            EasingKind::EaseInOut => EasingKindDto::EaseInOut,
-        },
+        easing: to_easing_dto(kf.easing),
     }
 }
 
@@ -1015,7 +1097,11 @@ fn from_clip_dto(dto: TimelineClipDto) -> TimelineClip {
     }
 }
 
-fn to_clip_dto(clip: TimelineClip) -> TimelineClipDto {
+fn to_clip_dto(
+    clip: TimelineClip,
+    blend_modes: &BTreeMap<String, TimelineBlendMode>,
+) -> TimelineClipDto {
+    let blend_mode = blend_modes.get(&clip.id).copied().unwrap_or_default();
     TimelineClipDto {
         id: clip.id,
         name: clip.name,
@@ -1033,6 +1119,7 @@ fn to_clip_dto(clip: TimelineClip) -> TimelineClipDto {
         fade_in_ms: Some(clip.fade_in_ms),
         fade_out_ms: Some(clip.fade_out_ms),
         muted: clip.muted,
+        blend_mode: Some(to_blend_mode_dto(blend_mode)),
     }
 }
 
@@ -1060,7 +1147,10 @@ fn to_ducking_dto(rule: DuckingRule) -> DuckingRuleDto {
     }
 }
 
-fn to_track_dto(track: TimelineTrack) -> TimelineTrackDto {
+fn to_track_dto(
+    track: TimelineTrack,
+    blend_modes: &BTreeMap<String, TimelineBlendMode>,
+) -> TimelineTrackDto {
     TimelineTrackDto {
         id: track.id,
         name: track.name,
@@ -1071,7 +1161,11 @@ fn to_track_dto(track: TimelineTrack) -> TimelineTrackDto {
         volume_db: track.volume_db,
         gain_db: Some(track.gain_db),
         pan: Some(track.pan),
-        clips: track.clips.into_iter().map(to_clip_dto).collect(),
+        clips: track
+            .clips
+            .into_iter()
+            .map(|clip| to_clip_dto(clip, blend_modes))
+            .collect(),
         subtitle_cues: track
             .subtitle_cues
             .into_iter()
@@ -1274,6 +1368,7 @@ fn to_timeline_marker_dto(marker: TimelineMarker) -> TimelineMarkerDto {
 pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapshotDto {
     let total_duration_ms = seq.total_duration_ms();
     let audible_track_ids = seq.audible_track_ids(seq.active_mix_preset);
+    let blend_modes = seq.clip_blend_modes;
     TimelineSnapshotDto {
         project_id: seq.project_id,
         width: seq.width,
@@ -1282,7 +1377,11 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
         total_duration_ms,
         active_mix_preset: to_mix_preset_dto(seq.active_mix_preset),
         audible_track_ids,
-        tracks: seq.tracks.into_iter().map(to_track_dto).collect(),
+        tracks: seq
+            .tracks
+            .into_iter()
+            .map(|track| to_track_dto(track, &blend_modes))
+            .collect(),
         ducking_rules: seq.ducking_rules.into_iter().map(to_ducking_dto).collect(),
         adjustment_clips: Some(
             seq.adjustment_clips

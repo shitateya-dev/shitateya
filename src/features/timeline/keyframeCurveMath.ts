@@ -229,7 +229,22 @@ export function clampBezierHandles(
   ];
 }
 
+export function isCubicBezierEasing(easing: EasingKindDto): easing is {
+  cubic_bezier: {
+    x1: number | null;
+    y1: number | null;
+    x2: number | null;
+    y2: number | null;
+  };
+} {
+  return typeof easing === "object" && easing !== null && "cubic_bezier" in easing;
+}
+
 export function easingKindToBezierHandles(easing: EasingKindDto): KeyframeBezierHandles {
+  if (isCubicBezierEasing(easing)) {
+    const cb = easing.cubic_bezier;
+    return clampBezierHandles([cb.x1 ?? 0, cb.y1 ?? 0, cb.x2 ?? 1, cb.y2 ?? 1]);
+  }
   switch (easing) {
     case "linear":
       return [0.0, 0.0, 1.0, 1.0];
@@ -240,6 +255,42 @@ export function easingKindToBezierHandles(easing: EasingKindDto): KeyframeBezier
     case "ease_in_out":
       return [0.42, 0.0, 0.58, 1.0];
   }
+}
+
+export function bezierHandlesToEasingKind(handles: KeyframeBezierHandles): EasingKindDto {
+  const clamped = clampBezierHandles(handles, 3);
+  const matched = detectSplinePresetId(clamped);
+  if (
+    matched === "linear" ||
+    matched === "ease_in" ||
+    matched === "ease_out" ||
+    matched === "smooth_s"
+  ) {
+    return getSplinePresetById(matched).easing;
+  }
+  return {
+    cubic_bezier: {
+      x1: clamped[0],
+      y1: clamped[1],
+      x2: clamped[2],
+      y2: clamped[3],
+    },
+  };
+}
+
+export function areEasingKindsEqual(a: EasingKindDto, b: EasingKindDto): boolean {
+  if (a === b) return true;
+  if (isCubicBezierEasing(a) && isCubicBezierEasing(b)) {
+    const ha = easingKindToBezierHandles(a);
+    const hb = easingKindToBezierHandles(b);
+    return (
+      Math.abs(ha[0] - hb[0]) < 1e-4 &&
+      Math.abs(ha[1] - hb[1]) < 1e-4 &&
+      Math.abs(ha[2] - hb[2]) < 1e-4 &&
+      Math.abs(ha[3] - hb[3]) < 1e-4
+    );
+  }
+  return false;
 }
 
 export function getSplinePresetById(id: SplinePresetId): SplinePresetOption {
@@ -406,7 +457,9 @@ export function normalizeKeyframesForProperty(
       timeMs: Math.max(0, Math.round(kf.timeMs)),
       value: kf.value ?? meta.defaultValue,
       easing: kf.easing,
-      handles: customHandlesById?.[kf.id] ?? null,
+      handles:
+        customHandlesById?.[kf.id] ??
+        (isCubicBezierEasing(kf.easing) ? easingKindToBezierHandles(kf.easing) : null),
     }))
     .sort((a, b) => a.timeMs - b.timeMs || a.id.localeCompare(b.id));
 }
