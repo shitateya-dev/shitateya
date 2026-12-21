@@ -3,7 +3,13 @@ import { type PointerEvent, useMemo, useRef } from "react";
 import { formatTrackDisplayName } from "../../app/studioTypes";
 import { isTrackExcludedByMixPreset } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
-import { commands, type TimelineTrackDto_Serialize } from "../../generated/bindings";
+import {
+  commands,
+  type SetClipAudioMixInput,
+  type SetTrackAudioMixInput,
+  type TimelineSnapshotDto_Serialize,
+  type TimelineTrackDto_Serialize,
+} from "../../generated/bindings";
 import {
   computeLiveAudioMeters,
   dbToFaderRatio,
@@ -13,7 +19,6 @@ import {
   isAudioTrackKind,
   MAX_FADE_MS,
   MIN_MIXER_DB,
-  resolveClipAudioFade,
   resolveEffectiveTrackPan,
   resolveEffectiveTrackVolumeDb,
   setClipAudioFade,
@@ -23,6 +28,67 @@ import {
   toggleMixerMasterMute,
   useAudioMixerState,
 } from "./playbackEngine";
+
+export interface AudioMixerCommandsBackend {
+  setTrackAudioMix: (input: SetTrackAudioMixInput) => Promise<TimelineSnapshotDto_Serialize>;
+  setClipAudioMix: (input: SetClipAudioMixInput) => Promise<TimelineSnapshotDto_Serialize>;
+}
+
+export async function persistTrackAudioMix(
+  studio: StudioStateController,
+  trackId: string,
+  gainDb: number,
+  pan: number,
+  backend: Pick<AudioMixerCommandsBackend, "setTrackAudioMix"> = commands,
+): Promise<TimelineSnapshotDto_Serialize | null> {
+  if (!studio.project) return null;
+  if (studio.setTrackAudioMix && backend === commands) {
+    await studio.setTrackAudioMix(trackId, gainDb, pan);
+    return studio.timeline;
+  }
+  if (studio.clientMode !== "tauri" && backend === commands) {
+    return null;
+  }
+  try {
+    return await backend.setTrackAudioMix({
+      projectId: studio.project.id,
+      trackId,
+      gainDb,
+      pan,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function persistClipAudioMix(
+  studio: StudioStateController,
+  clipId: string,
+  audioGainDb: number,
+  fadeInMs: number,
+  fadeOutMs: number,
+  backend: Pick<AudioMixerCommandsBackend, "setClipAudioMix"> = commands,
+): Promise<TimelineSnapshotDto_Serialize | null> {
+  if (!studio.project) return null;
+  if (studio.setClipAudioMix && backend === commands) {
+    await studio.setClipAudioMix(clipId, audioGainDb, fadeInMs, fadeOutMs);
+    return studio.timeline;
+  }
+  if (studio.clientMode !== "tauri" && backend === commands) {
+    return null;
+  }
+  try {
+    return await backend.setClipAudioMix({
+      projectId: studio.project.id,
+      clipId,
+      audioGainDb,
+      fadeInMs: Math.max(0, Math.round(fadeInMs)),
+      fadeOutMs: Math.max(0, Math.round(fadeOutMs)),
+    });
+  } catch {
+    return null;
+  }
+}
 
 export interface AudioMixerPanelProps {
   studio: StudioStateController;
@@ -258,19 +324,24 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
 
   if (!timeline) return null;
 
-  const persistTrackVolumeToBackend = (trackId: string, volumeDb: number) => {
-    if (studio.clientMode !== "tauri" || !studio.project) return;
-    void commands
-      .setTrackState({
-        projectId: studio.project.id,
-        trackId,
-        volumeDb,
-      })
-      .catch(() => {});
+  const commitTrackAudioMix = (trackId: string, gainDb: number, pan: number) => {
+    void persistTrackAudioMix(studio, trackId, gainDb, pan);
+  };
+
+  const commitClipAudioFade = (
+    clipId: string,
+    audioGainDb: number,
+    fadeInMs: number,
+    fadeOutMs: number,
+  ) => {
+    void persistClipAudioMix(studio, clipId, audioGainDb, fadeInMs, fadeOutMs);
   };
 
   const activeFade = targetAudioClip
-    ? resolveClipAudioFade(targetAudioClip.clip.id, mixerState)
+    ? (mixerState.clipFades[targetAudioClip.clip.id] ?? {
+        fadeInMs: targetAudioClip.clip.fadeInMs ?? 0,
+        fadeOutMs: targetAudioClip.clip.fadeOutMs ?? 0,
+      })
     : { fadeInMs: 0, fadeOutMs: 0 };
 
   const maxClipFadeMs = targetAudioClip
@@ -305,8 +376,17 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
             const code = getShortTrackCode(track, idx);
             const displayName = formatTrackDisplayName(track, false);
             const shortName = displayName.replace(/^A\d+\s*/, "");
-            const volumeDb = resolveEffectiveTrackVolumeDb(track, mixerState);
-            const pan = resolveEffectiveTrackPan(track.id, mixerState);
+            const volumeDb =
+              mixerState.tracks[track.id]?.volumeDb !== undefined
+                ? resolveEffectiveTrackVolumeDb(track, mixerState)
+                : resolveEffectiveTrackVolumeDb(
+                    { ...track, volumeDb: track.gainDb ?? track.volumeDb ?? 0 },
+                    mixerState,
+                  );
+            const pan =
+              mixerState.tracks[track.id]?.pan !== undefined
+                ? resolveEffectiveTrackPan(track.id, mixerState)
+                : (track.pan ?? 0);
             const reading = meterSnapshot.tracks[track.id];
             const excludedByPreset = isTrackExcludedByMixPreset(track, timeline.activeMixPreset);
             const isSilent = track.muted || excludedByPreset || (reading && !reading.audible);
@@ -356,8 +436,15 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
                     step={0.05}
                     value={pan}
                     aria-label={`${displayName} パン`}
-                    onChange={(e) => setMixerTrackPan(track.id, Number.parseFloat(e.target.value))}
-                    onDoubleClick={() => setMixerTrackPan(track.id, 0)}
+                    onChange={(e) => {
+                      const nextPan = Number.parseFloat(e.target.value);
+                      setMixerTrackPan(track.id, nextPan);
+                      commitTrackAudioMix(track.id, volumeDb, nextPan);
+                    }}
+                    onDoubleClick={() => {
+                      setMixerTrackPan(track.id, 0);
+                      commitTrackAudioMix(track.id, volumeDb, 0);
+                    }}
                     title={`${displayName} パン (${formatPanLabel(pan)}) · ダブルクリックで中央`}
                     className="st-range h-2.5 w-full"
                   />
@@ -399,7 +486,7 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
                     label={displayName}
                     valueDb={volumeDb}
                     onChange={(nextDb) => setMixerTrackVolumeDb(track.id, nextDb)}
-                    onCommit={(nextDb) => persistTrackVolumeToBackend(track.id, nextDb)}
+                    onCommit={(nextDb) => commitTrackAudioMix(track.id, nextDb, pan)}
                   />
                   <VerticalVuBars
                     left={reading?.left ?? 0}
@@ -528,10 +615,16 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
               onChange={(e) => {
                 if (!targetAudioClip) return;
                 const parsed = Number.parseInt(e.target.value, 10);
-                setClipAudioFade(
+                const nextFadeIn = Math.max(
+                  0,
+                  Math.min(maxClipFadeMs, Number.isNaN(parsed) ? 0 : parsed),
+                );
+                setClipAudioFade(targetAudioClip.clip.id, { fadeInMs: nextFadeIn }, maxClipFadeMs);
+                commitClipAudioFade(
                   targetAudioClip.clip.id,
-                  { fadeInMs: Number.isNaN(parsed) ? 0 : parsed },
-                  maxClipFadeMs,
+                  targetAudioClip.clip.audioGainDb ?? targetAudioClip.clip.volumeDb ?? 0,
+                  nextFadeIn,
+                  activeFade.fadeOutMs,
                 );
               }}
               className="w-[54px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-right font-timecode text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-45"
@@ -552,10 +645,20 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
               onChange={(e) => {
                 if (!targetAudioClip) return;
                 const parsed = Number.parseInt(e.target.value, 10);
+                const nextFadeOut = Math.max(
+                  0,
+                  Math.min(maxClipFadeMs, Number.isNaN(parsed) ? 0 : parsed),
+                );
                 setClipAudioFade(
                   targetAudioClip.clip.id,
-                  { fadeOutMs: Number.isNaN(parsed) ? 0 : parsed },
+                  { fadeOutMs: nextFadeOut },
                   maxClipFadeMs,
+                );
+                commitClipAudioFade(
+                  targetAudioClip.clip.id,
+                  targetAudioClip.clip.audioGainDb ?? targetAudioClip.clip.volumeDb ?? 0,
+                  activeFade.fadeInMs,
+                  nextFadeOut,
                 );
               }}
               className="w-[54px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-right font-timecode text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-45"

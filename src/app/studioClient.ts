@@ -39,6 +39,8 @@ import {
   type ReorderLayersInput,
   type SaveProjectInput,
   type SetAudioMixPresetInput,
+  type SetClipAudioMixInput,
+  type SetTrackAudioMixInput,
   type SetTrackStateInput_Deserialize,
   type SetTransitionInput_Deserialize,
   type SetWorkspaceInput,
@@ -67,6 +69,11 @@ import {
   ZERO_COLOR_ADJUSTMENT,
 } from "./studioTypes";
 import { isTrackExcludedByMixPreset } from "./timecode";
+
+export interface ExtendedStudioClient extends StudioClient {
+  setTrackAudioMix?: (input: SetTrackAudioMixInput) => Promise<TimelineSnapshotDto_Serialize>;
+  setClipAudioMix?: (input: SetClipAudioMixInput) => Promise<TimelineSnapshotDto_Serialize>;
+}
 
 export function isTauriRuntime(): boolean {
   return (
@@ -436,7 +443,7 @@ interface SerializedBrowserBundle {
 
 export function createBrowserStudioClient(options?: {
   launchProjectPath?: string | null;
-}): StudioClient {
+}): ExtendedStudioClient {
   const projects = new Map<string, BrowserProjectRecord>();
   const savedBundles = new Map<string, string>();
   const syncEvents: AgentSyncEventDto[] = [];
@@ -857,8 +864,56 @@ export function createBrowserStudioClient(options?: {
       if (input.muted !== undefined && input.muted !== null) track.muted = input.muted;
       if (input.solo !== undefined && input.solo !== null) track.solo = input.solo;
       if (input.visible !== undefined && input.visible !== null) track.visible = input.visible;
-      if (input.volumeDb !== undefined && input.volumeDb !== null) track.volumeDb = input.volumeDb;
+      if (input.volumeDb !== undefined && input.volumeDb !== null) {
+        track.volumeDb = input.volumeDb;
+        track.gainDb = input.volumeDb;
+      }
       tl.audibleTrackIds = computeAudibleTrackIds(tl.tracks, tl.activeMixPreset);
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
+    async setTrackAudioMix(input: SetTrackAudioMixInput): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const track = tl.tracks.find((item) => item.id === input.trackId);
+      if (!track) {
+        throw new Error(`Track not found: ${input.trackId}`);
+      }
+      if (typeof input.gainDb === "number" && Number.isFinite(input.gainDb)) {
+        const clamped = Math.max(-60, Math.min(24, input.gainDb));
+        track.gainDb = clamped;
+        track.volumeDb = clamped;
+      }
+      if (typeof input.pan === "number" && Number.isFinite(input.pan)) {
+        track.pan = Math.max(-1, Math.min(1, input.pan));
+      }
+      tl.audibleTrackIds = computeAudibleTrackIds(tl.tracks, tl.activeMixPreset);
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
+    async setClipAudioMix(input: SetClipAudioMixInput): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      let targetClip: TimelineClipDto_Serialize | null = null;
+      for (const track of tl.tracks) {
+        const found = track.clips.find((clip) => clip.id === input.clipId);
+        if (found) {
+          targetClip = found;
+          break;
+        }
+      }
+      if (!targetClip) {
+        throw new Error(`Clip not found: ${input.clipId}`);
+      }
+      if (typeof input.audioGainDb === "number" && Number.isFinite(input.audioGainDb)) {
+        const clamped = Math.max(-60, Math.min(24, input.audioGainDb));
+        targetClip.audioGainDb = clamped;
+        targetClip.volumeDb = clamped;
+      }
+      targetClip.fadeInMs = Math.max(0, Math.round(input.fadeInMs));
+      targetClip.fadeOutMs = Math.max(0, Math.round(input.fadeOutMs));
       tl.revision += 1;
       return deepClone(tl);
     },
@@ -1363,7 +1418,7 @@ export function createBrowserStudioClient(options?: {
   };
 }
 
-export function createTauriStudioClient(): StudioClient {
+export function createTauriStudioClient(): ExtendedStudioClient {
   return {
     mode: "tauri",
     getAppInfo: () => commands.getAppInfo(),
@@ -1389,6 +1444,8 @@ export function createTauriStudioClient(): StudioClient {
     getTimeline: (projectId) => commands.getTimeline(projectId),
     addTimelineTrack: (input) => commands.addTimelineTrack(input),
     setTrackState: (input) => commands.setTrackState(input),
+    setTrackAudioMix: (input) => commands.setTrackAudioMix(input),
+    setClipAudioMix: (input) => commands.setClipAudioMix(input),
     addTimelineClip: (input) => commands.addTimelineClip(input),
     appendMediaClips: (input) => commands.appendMediaClips(input),
     moveTimelineClip: (input) => commands.moveTimelineClip(input),
@@ -1451,6 +1508,6 @@ export function createTauriStudioClient(): StudioClient {
   };
 }
 
-export function createDefaultStudioClient(): StudioClient {
+export function createDefaultStudioClient(): ExtendedStudioClient {
   return isTauriRuntime() ? createTauriStudioClient() : createBrowserStudioClient();
 }
