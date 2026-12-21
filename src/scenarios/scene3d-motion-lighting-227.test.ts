@@ -433,4 +433,73 @@ describe("Issue #227 利用者シナリオ: 3D スタジオ照明リグ・質感
     expect(html).toContain('data-testid="scene3d-send-photo-btn"');
     expect(html).toContain('data-testid="scene3d-send-timeline-btn"');
   });
+
+  it("シナリオ 4 (Issue #261): A→B 軌道の始点A記憶・終点B記憶に日本語ツールチップと役割案内が備わり、上部バー1段構成と日本語 HUD・表示切替へ統一されている", () => {
+    scene3dActions.setCameraMotionPreset("custom_ab");
+
+    const beforeCaptureHtml = renderToStaticMarkup(
+      createElement(Scene3DStudioPanel, {
+        onCaptureCompositeFrame: () => {},
+        onSendToTimeline: () => {},
+      }),
+    );
+
+    // 1. 始点A記憶 / 終点B記憶のラベル・ツールチップ・aria-label・2点補間ガイド・軌跡キーとの区別
+    expect(beforeCaptureHtml).toContain('data-testid="scene3d-custom-ab-guide"');
+    expect(beforeCaptureHtml).toContain("2点補間:");
+    expect(beforeCaptureHtml).toMatch(
+      /data-scene3d-capture-kfa="true"[^>]*title="現在のカメラ位置を「A→B 軌道」の開始点として記憶"/,
+    );
+    expect(beforeCaptureHtml).toMatch(
+      /data-scene3d-capture-kfa="true"[^>]*aria-label="現在のカメラ位置を「A→B 軌道」の開始点として記憶"/,
+    );
+    expect(beforeCaptureHtml).toContain(">始点A記憶<");
+
+    expect(beforeCaptureHtml).toMatch(
+      /data-scene3d-capture-kfb="true"[^>]*title="現在のカメラ位置を「A→B 軌道」の終了点として記憶"/,
+    );
+    expect(beforeCaptureHtml).toMatch(
+      /data-scene3d-capture-kfb="true"[^>]*aria-label="現在のカメラ位置を「A→B 軌道」の終了点として記憶"/,
+    );
+    expect(beforeCaptureHtml).toContain(">終点B記憶<");
+
+    expect(beforeCaptureHtml).toMatch(
+      /data-testid="scene3d-multi-camera-kf-btn"[^>]*title="[^"]*多点カメラ軌跡キーフレーム[^"]*"/,
+    );
+    expect(beforeCaptureHtml).toContain("軌跡キー (0)");
+
+    // A・B を記録した後は記憶済ラベルへ切り替わる
+    scene3dActions.captureCameraMotionKeyframeA();
+    scene3dActions.captureCameraMotionKeyframeB();
+    const afterCaptureHtml = renderToStaticMarkup(
+      createElement(Scene3DStudioPanel, {
+        onCaptureCompositeFrame: () => {},
+        onSendToTimeline: () => {},
+      }),
+    );
+    expect(afterCaptureHtml).toContain(">始点A記憶済<");
+    expect(afterCaptureHtml).toContain(">終点B記憶済<");
+
+    // 2. HUD・ツールバーに英語専門表記が残らず、自然な日本語表記へ統一されている
+    expect(afterCaptureHtml).not.toMatch(/\b(Yaw|Pitch|Dist|FOV|Wire)\b/);
+    expect(afterCaptureHtml).not.toContain("Fusion 3D");
+    expect(afterCaptureHtml).toContain("3D スタジオ");
+    expect(afterCaptureHtml).toContain(">ワイヤー<");
+    expect(afterCaptureHtml).toContain('data-testid="scene3d-viewport-hud"');
+    expect(afterCaptureHtml).toContain("水平 ");
+    expect(afterCaptureHtml).toContain("上下 ");
+    expect(afterCaptureHtml).toContain("距離 ");
+    expect(afterCaptureHtml).toContain("画角 ");
+
+    // 3. 上部ツールバーが 1 段コンパクト（flex-nowrap）で構成され、Photo / タイムライン双方の送信導線を維持
+    const headerMatch = afterCaptureHtml.match(
+      /<header[^>]*data-testid="scene3d-top-toolbar"[^>]*>/,
+    );
+    expect(headerMatch).not.toBeNull();
+    expect(headerMatch?.[0]).toContain("flex-nowrap");
+    expect(headerMatch?.[0]).not.toContain("flex-wrap");
+    expect(afterCaptureHtml).toContain('data-testid="scene3d-send-photo-btn"');
+    expect(afterCaptureHtml).toContain('data-testid="scene3d-send-timeline-btn"');
+    expect(afterCaptureHtml).toContain('data-testid="scene3d-export-drawer-toggle"');
+  });
 });

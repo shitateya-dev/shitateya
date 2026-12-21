@@ -734,55 +734,57 @@ export function Scene3DStudioPanel({
       aria-label="3D 空間合成スタジオ"
       className={`flex h-full min-h-[540px] w-full flex-col overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-primary)] ${className}`}
     >
-      {/* 上部ツールバー（1段整理）：オブジェクト追加・視点・表示・送信先・詳細書き出しポップオーバー */}
-      <header className="relative flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1.5">
-        <div className="flex flex-wrap items-center gap-1">
-          <div className="mr-1 flex items-center gap-1.5 border-r border-[var(--border-subtle)] pr-2">
-            <Box className="h-4 w-4 text-[var(--accent-focus)]" />
-            <span className="text-[11px] font-semibold tracking-[0.02em]">3D 空間スタジオ</span>
-            <span className="hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-0.5 text-[9px] text-[var(--text-secondary)] xl:inline">
-              Fusion 3D
+      {/* 上部ツールバー（1段コンパクト）：オブジェクト追加・視点・表示・送信先・詳細書き出しポップオーバー */}
+      <header
+        data-testid="scene3d-top-toolbar"
+        className="relative flex flex-nowrap items-center justify-between gap-1 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1"
+      >
+        <div className="flex shrink-0 flex-nowrap items-center gap-1">
+          <div className="mr-0.5 flex shrink-0 items-center gap-1 border-r border-[var(--border-subtle)] pr-1.5">
+            <Box className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
+            <span className="whitespace-nowrap text-[11px] font-semibold tracking-[0.02em]">
+              3D スタジオ
             </span>
           </div>
 
           <fieldset
             aria-label="基本図形を追加"
-            className="m-0 flex items-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
+            className="m-0 flex shrink-0 items-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
           >
             <button
               type="button"
               data-scene3d-add="cube"
               onClick={() => scene3dActions.addPrimitive("cube")}
-              className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] hover:bg-[var(--bg-hover)]"
+              className="flex items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1 py-0.5 text-[10px] hover:bg-[var(--bg-hover)]"
             >
-              <Box className="h-3 w-3 text-[#4b8df8]" />
+              <Box className="hidden h-3 w-3 shrink-0 text-[#4b8df8] 2xl:block" />
               <span>立方体</span>
             </button>
             <button
               type="button"
               data-scene3d-add="sphere"
               onClick={() => scene3dActions.addPrimitive("sphere")}
-              className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] hover:bg-[var(--bg-hover)]"
+              className="flex items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1 py-0.5 text-[10px] hover:bg-[var(--bg-hover)]"
             >
-              <Circle className="h-3 w-3 text-[#6da4f8]" />
+              <Circle className="hidden h-3 w-3 shrink-0 text-[#6da4f8] 2xl:block" />
               <span>球体</span>
             </button>
             <button
               type="button"
               data-scene3d-add="plane"
               onClick={() => scene3dActions.addPrimitive("plane")}
-              className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] hover:bg-[var(--bg-hover)]"
+              className="flex items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1 py-0.5 text-[10px] hover:bg-[var(--bg-hover)]"
             >
-              <Square className="h-3 w-3 text-[#9aa0ad]" />
+              <Square className="hidden h-3 w-3 shrink-0 text-[#9aa0ad] 2xl:block" />
               <span>平面</span>
             </button>
             <button
               type="button"
               data-scene3d-add="cylinder"
               onClick={() => scene3dActions.addPrimitive("cylinder")}
-              className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] hover:bg-[var(--bg-hover)]"
+              className="flex items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1 py-0.5 text-[10px] hover:bg-[var(--bg-hover)]"
             >
-              <Cylinder className="h-3 w-3 text-[#8c7df0]" />
+              <Cylinder className="hidden h-3 w-3 shrink-0 text-[#8c7df0] 2xl:block" />
               <span>円柱</span>
             </button>
           </fieldset>
@@ -791,9 +793,9 @@ export function Scene3DStudioPanel({
             type="button"
             data-scene3d-add="text3d"
             onClick={() => handleInsertText3D("3D TITLE")}
-            className="flex items-center gap-1 rounded-[2px] border border-[#5b4d2b] bg-[#2f291c] px-2 py-1 text-[10px] text-[#f3cf78] hover:bg-[#3c3423]"
+            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[#5b4d2b] bg-[#2f291c] px-1.5 py-0.5 text-[10px] text-[#f3cf78] hover:bg-[#3c3423]"
           >
-            <Type className="h-3 w-3" />
+            <Type className="h-3 w-3 shrink-0" />
             <span>3D 立体文字</span>
           </button>
           <button
@@ -801,9 +803,9 @@ export function Scene3DStudioPanel({
             data-scene3d-add="text3d-jp"
             onClick={() => handleInsertJapanesePresetText("仕立て屋")}
             title="日本語の立体文字プリセット「仕立て屋」を既存タイトルと重ならない位置へ追加"
-            className="flex items-center gap-1 rounded-[2px] border border-[#6a4e26] bg-[#362816] px-2 py-1 text-[10px] text-[#f7d98c] hover:bg-[#46341d]"
+            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[#6a4e26] bg-[#362816] px-1.5 py-0.5 text-[10px] text-[#f7d98c] hover:bg-[#46341d]"
           >
-            <Type className="h-3 w-3" />
+            <Type className="hidden h-3 w-3 shrink-0 2xl:block" />
             <span>日本語: 仕立て屋</span>
           </button>
 
@@ -819,18 +821,19 @@ export function Scene3DStudioPanel({
             type="button"
             data-scene3d-import-trigger="true"
             onClick={() => fileInputRef.current?.click()}
-            className="flex items-center gap-1 rounded-[2px] border border-[#2f5746] bg-[#1d3129] px-2 py-1 text-[10px] text-[#7ed9ac] hover:bg-[#253f34]"
+            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[#2f5746] bg-[#1d3129] px-1.5 py-0.5 text-[10px] text-[#7ed9ac] hover:bg-[#253f34]"
           >
-            <Upload className="h-3 w-3" />
+            <Upload className="h-3 w-3 shrink-0" />
             <span>.obj / .glb 読込</span>
           </button>
         </div>
 
         {/* 右側：視点・表示・明示的な送信先（Photo / タイムライン）・詳細書き出しポップオーバー */}
-        <div className="flex flex-wrap items-center gap-1">
-          <div className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5">
+        <div className="flex shrink-0 flex-nowrap items-center gap-1">
+          <div className="flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5">
             <select
               aria-label="カメラ視点プリセット"
+              title="カメラ視点プリセットを切替"
               data-testid="scene3d-camera-preset-select"
               value={cameraPreset}
               onChange={(e) => {
@@ -850,11 +853,11 @@ export function Scene3DStudioPanel({
               type="button"
               data-scene3d-fit-camera="true"
               onClick={handleFitCamera}
-              title="全オブジェクトを画面内へ収める (Fit Camera)"
-              aria-label="全体収め (Fit Camera)"
-              className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              title="全オブジェクトを画面内へ収める"
+              aria-label="全体収め"
+              className="flex items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1 py-0.5 text-[10px] text-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
-              <Maximize2 className="h-3 w-3" />
+              <Maximize2 className="hidden h-3 w-3 shrink-0 2xl:block" />
               <span>全体収め</span>
             </button>
             <button
@@ -873,32 +876,32 @@ export function Scene3DStudioPanel({
 
           <fieldset
             aria-label="ビューポート表示切替"
-            className="m-0 flex items-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
+            className="m-0 flex shrink-0 items-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
           >
             <button
               type="button"
               onClick={() => scene3dActions.setViewportFlags({ showGrid: !scene.showGrid })}
               title="3D グリッド床の表示切替"
-              className={`flex items-center gap-0.5 rounded-[2px] px-1.5 py-0.5 text-[10px] ${
+              className={`flex items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1 py-0.5 text-[10px] ${
                 scene.showGrid
                   ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
-              <Grid3x3 className="h-3 w-3" />
+              <Grid3x3 className="hidden h-3 w-3 shrink-0 2xl:block" />
               <span>床</span>
             </button>
             <button
               type="button"
               onClick={() => scene3dActions.setViewportFlags({ showGizmo: !scene.showGizmo })}
-              title="XYZ ギズモ表示切替"
-              className={`flex items-center gap-0.5 rounded-[2px] px-1.5 py-0.5 text-[10px] ${
+              title="XYZ 軸ガイドの表示切替"
+              className={`flex items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1 py-0.5 text-[10px] ${
                 scene.showGizmo
                   ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
-              <Compass className="h-3 w-3" />
+              <Compass className="hidden h-3 w-3 shrink-0 2xl:block" />
               <span>軸</span>
             </button>
             <button
@@ -906,24 +909,25 @@ export function Scene3DStudioPanel({
               onClick={() =>
                 scene3dActions.setViewportFlags({ showWireframe: !scene.showWireframe })
               }
-              title="ワイヤーフレーム切替"
-              className={`rounded-[2px] px-1.5 py-0.5 text-[10px] ${
+              title="ワイヤーフレーム表示切替"
+              className={`whitespace-nowrap rounded-[2px] px-1 py-0.5 text-[10px] ${
                 scene.showWireframe
                   ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
-              Wire
+              ワイヤー
             </button>
           </fieldset>
 
           <select
             aria-label="背景合成モード"
+            title="背景表示モードを切替"
             value={scene.backgroundMode}
             onChange={(e) =>
               scene3dActions.setBackgroundMode(e.target.value as Scene3DBackgroundMode)
             }
-            className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] text-[var(--text-primary)] outline-none"
+            className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] text-[var(--text-primary)] outline-none"
           >
             {backgroundModes.map((mode) => (
               <option key={mode.id} value={mode.id}>
@@ -938,9 +942,9 @@ export function Scene3DStudioPanel({
               data-testid="scene3d-send-photo-btn"
               onClick={handleSendToPhoto}
               title="現在の 3D ビューを透過 PNG として Photo 編集のレイヤーへ追加"
-              className="flex items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             >
-              <ImageIcon className="h-3 w-3" />
+              <ImageIcon className="h-3 w-3 shrink-0" />
               <span>Photo へレイヤー追加</span>
             </button>
           )}
@@ -951,9 +955,9 @@ export function Scene3DStudioPanel({
               data-testid="scene3d-send-timeline-btn"
               onClick={handleSendToTimeline}
               title="現在の 3D ビューを素材一覧と動画タイムラインへ直接追加"
-              className="flex items-center gap-1 rounded-[2px] border border-[#6e5628] bg-[#362c19] px-2 py-1 text-[10px] font-medium text-[#f2c96c] hover:bg-[#473a22]"
+              className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[#6e5628] bg-[#362c19] px-1.5 py-0.5 text-[10px] font-medium text-[#f2c96c] hover:bg-[#473a22]"
             >
-              <Film className="h-3 w-3" />
+              <Film className="h-3 w-3 shrink-0" />
               <span>タイムライン / 素材へ追加</span>
             </button>
           )}
@@ -965,16 +969,16 @@ export function Scene3DStudioPanel({
             aria-controls="scene3d-export-drawer"
             onClick={() => setExportDrawerOpen((prev) => !prev)}
             title="静止画PNG保存・回転動画書き出し・モデル形状チェックを開く"
-            className={`flex items-center gap-1 rounded-[2px] border px-2 py-1 text-[10px] font-medium ${
+            className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium ${
               exportDrawerOpen
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
-            <SlidersHorizontal className="h-3 w-3" />
+            <SlidersHorizontal className="h-3 w-3 shrink-0" />
             <span>詳細書き出し・連携</span>
             <ChevronDown
-              className={`h-3 w-3 transition-transform ${exportDrawerOpen ? "rotate-180" : ""}`}
+              className={`h-3 w-3 shrink-0 transition-transform ${exportDrawerOpen ? "rotate-180" : ""}`}
             />
           </button>
         </div>
@@ -1414,7 +1418,7 @@ export function Scene3DStudioPanel({
                 <span>メインカメラ</span>
               </span>
               <span className="font-mono text-[9px] tabular-nums">
-                FOV {evaluatedFrame.camera.fovDeg.toFixed(0)}°
+                画角 {evaluatedFrame.camera.fovDeg.toFixed(0)}°
               </span>
             </button>
             <button
@@ -1458,14 +1462,17 @@ export function Scene3DStudioPanel({
           />
 
           {/* ビューポート左上 HUD */}
-          <div className="pointer-events-none absolute top-2 left-2 flex flex-col gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[#141518]/80 px-2 py-1 text-[10px] text-[var(--text-secondary)]">
+          <div
+            data-testid="scene3d-viewport-hud"
+            className="pointer-events-none absolute top-2 left-2 flex flex-col gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[#141518]/80 px-2 py-1 text-[10px] text-[var(--text-secondary)]"
+          >
             <div className="flex items-center gap-2 font-mono tabular-nums">
               <span>
-                Yaw {evaluatedFrame.camera.yawDeg.toFixed(1)}° / Pitch{" "}
+                水平 {evaluatedFrame.camera.yawDeg.toFixed(1)}° / 上下{" "}
                 {evaluatedFrame.camera.pitchDeg.toFixed(1)}°
               </span>
-              <span>Dist {evaluatedFrame.camera.distance.toFixed(2)}</span>
-              <span>FOV {evaluatedFrame.camera.fovDeg.toFixed(0)}°</span>
+              <span>距離 {evaluatedFrame.camera.distance.toFixed(2)}</span>
+              <span>画角 {evaluatedFrame.camera.fovDeg.toFixed(0)}°</span>
             </div>
             <div className="text-[9px] text-[var(--text-muted)]">
               照明: {scene.useCustomLighting ? "カスタム" : activeLightingRig.shortLabel} | 軌道:{" "}
@@ -1787,16 +1794,18 @@ export function Scene3DStudioPanel({
                   <button
                     type="button"
                     data-scene3d-stamp-camera-kf="true"
+                    title="現在時刻に多点カメラ軌跡キーフレームを追加"
+                    aria-label="現在時刻に多点カメラ軌跡キーフレームを追加"
                     onClick={() => scene3dActions.recordCameraKeyframe()}
                     className="flex items-center gap-1 rounded-[2px] border border-[#2f4d78] bg-[#1c2b42] px-1.5 py-0.5 text-[10px] text-[#7bb2ff] hover:bg-[#243857]"
                   >
                     <Diamond className="h-2.5 w-2.5" />
-                    <span>カメラ KF</span>
+                    <span>軌跡キー</span>
                   </button>
                 </div>
 
                 <CompactRangeField
-                  label="視野角 (FOV)"
+                  label="画角"
                   value={scene.camera.fovDeg}
                   min={15}
                   max={110}
@@ -1806,7 +1815,7 @@ export function Scene3DStudioPanel({
                   onChange={(fovDeg) => scene3dActions.updateCamera({ fovDeg })}
                 />
                 <CompactRangeField
-                  label="カメラ距離 (Distance)"
+                  label="カメラ距離"
                   value={scene.camera.distance}
                   min={1.0}
                   max={25}
@@ -1814,7 +1823,7 @@ export function Scene3DStudioPanel({
                   onChange={(distance) => scene3dActions.updateCamera({ distance })}
                 />
                 <CompactRangeField
-                  label="水平角 (Yaw)"
+                  label="水平角"
                   value={scene.camera.yawDeg}
                   min={-180}
                   max={180}
@@ -1824,7 +1833,7 @@ export function Scene3DStudioPanel({
                   onChange={(yawDeg) => scene3dActions.updateCamera({ yawDeg })}
                 />
                 <CompactRangeField
-                  label="仰角 (Pitch)"
+                  label="上下角"
                   value={scene.camera.pitchDeg}
                   min={-85}
                   max={85}
@@ -1834,7 +1843,7 @@ export function Scene3DStudioPanel({
                   onChange={(pitchDeg) => scene3dActions.updateCamera({ pitchDeg })}
                 />
                 <CompactAxisRow
-                  label="注視点 (Target)"
+                  label="注視点"
                   x={scene.camera.target.x}
                   y={scene.camera.target.y}
                   z={scene.camera.target.z}
@@ -2046,38 +2055,50 @@ export function Scene3DStudioPanel({
               })}
             </div>
 
-            {/* カスタム A→B 軌道用：A記憶 / B記憶 / イージング */}
+            {/* カスタム A→B 軌道用：始点A記憶 / 終点B記憶 / イージング */}
             {scene.cameraMotion.presetId === "custom_ab" && (
               <div
                 data-testid="scene3d-custom-ab-controls"
                 className="flex items-center gap-1 rounded-[2px] border border-[#2f4d78] bg-[#162033] px-1.5 py-0.5"
               >
+                <span
+                  data-testid="scene3d-custom-ab-guide"
+                  title="現在のカメラ位置を始点A・終点Bとして記憶し、再生時に2点間を自動補間します（3点以上の自由なカメラ移動は右の「軌跡キー」を使用）"
+                  className="whitespace-nowrap text-[9px] text-[#9ec5ff]"
+                >
+                  2点補間:
+                </span>
                 <button
                   type="button"
                   data-scene3d-capture-kfa="true"
+                  title="現在のカメラ位置を「A→B 軌道」の開始点として記憶"
+                  aria-label="現在のカメラ位置を「A→B 軌道」の開始点として記憶"
                   onClick={() => scene3dActions.captureCameraMotionKeyframeA()}
-                  className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium ${
+                  className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium ${
                     scene.cameraMotion.keyframeA
                       ? "border-[#4b8df8] bg-[#213a61] text-[#b4d4ff]"
                       : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                   }`}
                 >
-                  {scene.cameraMotion.keyframeA ? "A記憶済" : "A記憶"}
+                  {scene.cameraMotion.keyframeA ? "始点A記憶済" : "始点A記憶"}
                 </button>
                 <button
                   type="button"
                   data-scene3d-capture-kfb="true"
+                  title="現在のカメラ位置を「A→B 軌道」の終了点として記憶"
+                  aria-label="現在のカメラ位置を「A→B 軌道」の終了点として記憶"
                   onClick={() => scene3dActions.captureCameraMotionKeyframeB()}
-                  className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium ${
+                  className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium ${
                     scene.cameraMotion.keyframeB
                       ? "border-[#4ac782] bg-[#1a3d2d] text-[#a7f0c7]"
                       : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                   }`}
                 >
-                  {scene.cameraMotion.keyframeB ? "B記憶済" : "B記憶"}
+                  {scene.cameraMotion.keyframeB ? "終点B記憶済" : "終点B記憶"}
                 </button>
                 <select
                   aria-label="A→B 軌道イージング"
+                  title="始点Aから終点Bへの動きの緩急（イージング）を選択"
                   data-testid="scene3d-motion-easing"
                   value={scene.cameraMotion.easing}
                   onChange={(e) =>
@@ -2131,23 +2152,32 @@ export function Scene3DStudioPanel({
             <button
               type="button"
               disabled={!selectedObject}
+              title="選択中オブジェクトの現在時刻における位置・回転・拡大縮小をキーフレーム記録"
+              aria-label="選択オブジェクトのキーフレームを記録"
               onClick={() => {
                 if (selectedObject) {
                   scene3dActions.recordObjectKeyframe(selectedObject.id);
                 }
               }}
-              className="flex items-center gap-1 rounded-[2px] border border-[#6e5628] bg-[#362c19] px-1.5 py-0.5 text-[10px] text-[#f2c96c] hover:bg-[#473a22] disabled:opacity-40"
+              className="flex items-center gap-1 whitespace-nowrap rounded-[2px] border border-[#6e5628] bg-[#362c19] px-1.5 py-0.5 text-[10px] text-[#f2c96c] hover:bg-[#473a22] disabled:opacity-40"
             >
               <Diamond className="h-2.5 w-2.5" />
               <span>選択オブジェクト KF</span>
             </button>
             <button
               type="button"
+              data-testid="scene3d-multi-camera-kf-btn"
+              title="現在時刻に多点カメラ軌跡キーフレームを追加（固定軌道時に複数視点をつないで再生。「A→B 軌道」の2点補間とは別機能）"
+              aria-label="現在時刻に多点カメラ軌跡キーフレームを追加"
               onClick={() => scene3dActions.recordCameraKeyframe()}
-              className="flex items-center gap-1 rounded-[2px] border border-[#2f4d78] bg-[#1c2b42] px-1.5 py-0.5 text-[10px] text-[#7bb2ff] hover:bg-[#243857]"
+              className={`flex items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] ${
+                scene.cameraMotion.presetId === "custom_ab"
+                  ? "border-[#2f4d78]/70 bg-[#162033]/80 text-[#7bb2ff]/80 hover:bg-[#243857] hover:text-[#7bb2ff]"
+                  : "border-[#2f4d78] bg-[#1c2b42] text-[#7bb2ff] hover:bg-[#243857]"
+              }`}
             >
               <Diamond className="h-2.5 w-2.5" />
-              <span>カメラ KF ({scene.cameraKeyframes.length})</span>
+              <span>軌跡キー ({scene.cameraKeyframes.length})</span>
             </button>
           </div>
         </div>
