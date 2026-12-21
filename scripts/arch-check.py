@@ -15,6 +15,9 @@ Validates:
    Cross-feature orchestration belongs exclusively in `crates/shitateya-core/src/app/`.
 6. No trash filenames/directories (`helpers`, `utils`, `common`, `misc`, etc.)
    exist in Rust or TypeScript source trees.
+7. MCP tool definitions (`default_mcp_tools()`), headless dispatcher
+   (`src-tauri/src/headless.rs`), `docs/agent-guide.md`, and `README.md`
+   stay 100% in sync.
 """
 
 from __future__ import annotations
@@ -263,11 +266,256 @@ def check_external_steps_access(violations: list[str]) -> None:
                     )
 
 
+def strip_rust_comments_only(source: str) -> str:
+    """Strip Rust line/block comments while preserving string literals."""
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    block_depth = 0
+    in_string = False
+
+    while i < n:
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+
+        if block_depth > 0:
+            if ch == "/" and nxt == "*":
+                block_depth += 1
+                out.append("  ")
+                i += 2
+            elif ch == "*" and nxt == "/":
+                block_depth -= 1
+                out.append("  ")
+                i += 2
+            elif ch == "\n":
+                out.append("\n")
+                i += 1
+            else:
+                out.append(" ")
+                i += 1
+            continue
+
+        if in_string:
+            if ch == "\\" and i + 1 < n:
+                out.append(source[i : i + 2])
+                i += 2
+            elif ch == '"':
+                in_string = False
+                out.append(ch)
+                i += 1
+            else:
+                out.append(ch)
+                i += 1
+            continue
+
+        if ch == "/" and nxt == "/":
+            while i < n and source[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+
+        if ch == "/" and nxt == "*":
+            block_depth = 1
+            out.append("  ")
+            i += 2
+            continue
+
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+
+        out.append(ch)
+        i += 1
+
+    return "".join(out)
+
+
+def extract_brace_block(source: str, open_brace_index: int) -> str | None:
+    """Extract a `{ ... }` block starting at open_brace_index, ignoring braces inside strings."""
+    if open_brace_index < 0 or open_brace_index >= len(source) or source[open_brace_index] != "{":
+        return None
+    depth = 0
+    in_string = False
+    i = open_brace_index
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        if in_string:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return source[open_brace_index : i + 1]
+        i += 1
+    return None
+
+
+def find_duplicates(items: list[str]) -> list[str]:
+    seen: set[str] = set()
+    dups: list[str] = []
+    for item in items:
+        if item in seen and item not in dups:
+            dups.append(item)
+        seen.add(item)
+    return sorted(dups)
+
+
+def check_mcp_docs_sync(violations: list[str]) -> int:
+    domain_file = CORE_SRC / "features" / "agent_bridge" / "domain" / "mod.rs"
+    headless_file = REPO_ROOT / "src-tauri" / "src" / "headless.rs"
+    guide_file = REPO_ROOT / "docs" / "agent-guide.md"
+    readme_file = REPO_ROOT / "README.md"
+
+    for required in (domain_file, headless_file, guide_file, readme_file):
+        if not required.is_file():
+            violations.append(f"[mcp-docs-sync] Missing required file: {rel(required)}")
+            return 0
+
+    domain_src = strip_rust_comments_only(domain_file.read_text(encoding="utf-8"))
+    domain_sig = re.search(r"pub fn default_mcp_tools\(\)\s*->\s*Vec<McpToolDescriptor>\s*\{", domain_src)
+    if not domain_sig:
+        violations.append(
+            f"[mcp-docs-sync] Could not find default_mcp_tools() in {rel(domain_file)}"
+        )
+        return 0
+    domain_body = extract_brace_block(domain_src, domain_sig.end() - 1)
+    if domain_body is None:
+        violations.append(
+            f"[mcp-docs-sync] Failed to parse default_mcp_tools() body in {rel(domain_file)}"
+        )
+        return 0
+    domain_tools = re.findall(r'\btool\(\s*"([a-z0-9_]+)"', domain_body)
+
+    headless_src = strip_rust_comments_only(headless_file.read_text(encoding="utf-8"))
+    exec_sig = re.search(
+        r"fn execute_tool\(&self,\s*tool_name:\s*&str,\s*arguments:\s*&Value\)\s*->\s*Result<Value,\s*AgentBridgeError>\s*\{",
+        headless_src,
+    )
+    if not exec_sig:
+        violations.append(
+            f"[mcp-docs-sync] Could not find execute_tool() in {rel(headless_file)}"
+        )
+        return 0
+    exec_body = extract_brace_block(headless_src, exec_sig.end() - 1)
+    if exec_body is None:
+        violations.append(
+            f"[mcp-docs-sync] Failed to parse execute_tool() body in {rel(headless_file)}"
+        )
+        return 0
+    headless_tools = re.findall(r'"([a-z0-9_]+)"\s*=>', exec_body)
+
+    if not domain_tools:
+        violations.append(f"[mcp-docs-sync] Extracted 0 MCP tools from {rel(domain_file)}")
+        return 0
+
+    for label, path_ref, tool_list in (
+        ("default_mcp_tools()", domain_file, domain_tools),
+        ("execute_tool()", headless_file, headless_tools),
+    ):
+        dups = find_duplicates(tool_list)
+        if dups:
+            violations.append(
+                f"[mcp-docs-sync] Duplicate MCP tools in {label} ({rel(path_ref)}): {', '.join(dups)}"
+            )
+
+    domain_set = set(domain_tools)
+    headless_set = set(headless_tools)
+    missing_in_headless = sorted(domain_set - headless_set)
+    extra_in_headless = sorted(headless_set - domain_set)
+    if missing_in_headless:
+        violations.append(
+            f"[mcp-docs-sync] Tools in default_mcp_tools() missing from {rel(headless_file)} execute_tool(): "
+            f"{', '.join(missing_in_headless)}"
+        )
+    if extra_in_headless:
+        violations.append(
+            f"[mcp-docs-sync] Tools in {rel(headless_file)} execute_tool() missing from default_mcp_tools(): "
+            f"{', '.join(extra_in_headless)}"
+        )
+
+    guide_text = guide_file.read_text(encoding="utf-8")
+    sec5_match = re.search(
+        r"^## 5\. MCP ツール一覧（全 (\d+) ツール）\s*$(.*?)(?=^---|\n## 6\.|\Z)",
+        guide_text,
+        re.M | re.S,
+    )
+    if not sec5_match:
+        violations.append(
+            f"[mcp-docs-sync] Could not find '## 5. MCP ツール一覧（全 N ツール）' section in {rel(guide_file)}"
+        )
+        return len(domain_set)
+
+    declared_guide_count = int(sec5_match.group(1))
+    sec5_body = sec5_match.group(2)
+    guide_tools: list[str] = []
+    for line in sec5_body.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("|") or stripped.startswith("| カテゴリ") or stripped.startswith("| :---"):
+            continue
+        cols = [col.strip() for col in stripped.strip("|").split("|")]
+        if len(cols) >= 2:
+            guide_tools.extend(re.findall(r"`([a-z0-9_]+)`", cols[1]))
+
+    guide_dups = find_duplicates(guide_tools)
+    if guide_dups:
+        violations.append(
+            f"[mcp-docs-sync] Duplicate MCP tools listed in {rel(guide_file)}: {', '.join(guide_dups)}"
+        )
+
+    guide_set = set(guide_tools)
+    missing_in_guide = sorted(domain_set - guide_set)
+    stale_in_guide = sorted(guide_set - domain_set)
+    if missing_in_guide:
+        violations.append(
+            f"[mcp-docs-sync] Missing {len(missing_in_guide)} MCP tool(s) in {rel(guide_file)}: "
+            f"{', '.join(missing_in_guide)}"
+        )
+    if stale_in_guide:
+        violations.append(
+            f"[mcp-docs-sync] Stale/unknown {len(stale_in_guide)} MCP tool(s) in {rel(guide_file)}: "
+            f"{', '.join(stale_in_guide)}"
+        )
+    if declared_guide_count != len(domain_set):
+        violations.append(
+            f"[mcp-docs-sync] Tool count mismatch in {rel(guide_file)} heading: "
+            f"declared {declared_guide_count}, actual registered {len(domain_set)}"
+        )
+
+    readme_text = readme_file.read_text(encoding="utf-8")
+    readme_match = re.search(r"shitateya mcp[^\n]*全 (\d+) ツール対応", readme_text)
+    if not readme_match:
+        violations.append(
+            f"[mcp-docs-sync] Could not find 'shitateya mcp ... 全 N ツール対応' in {rel(readme_file)}"
+        )
+    else:
+        readme_count = int(readme_match.group(1))
+        if readme_count != len(domain_set):
+            violations.append(
+                f"[mcp-docs-sync] Tool count mismatch in {rel(readme_file)}: "
+                f"declared {readme_count}, actual registered {len(domain_set)}"
+            )
+
+    return len(domain_set)
+
+
 def main() -> int:
     violations: list[str] = []
     check_trash_names(violations)
     feature_names = check_features(violations)
     check_external_steps_access(violations)
+    mcp_tool_count = check_mcp_docs_sync(violations)
 
     if violations:
         print("Architecture check FAILED with the following violations:", file=sys.stderr)
@@ -277,7 +525,7 @@ def main() -> int:
 
     print(
         f"Architecture check PASSED ({len(feature_names)} features verified: "
-        f"{', '.join(feature_names)})."
+        f"{', '.join(feature_names)}; {mcp_tool_count} MCP tools synced with docs)."
     )
     return 0
 
