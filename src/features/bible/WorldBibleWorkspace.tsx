@@ -1,8 +1,17 @@
-import { AlertTriangle, BookOpen, Library, Plus, Redo2, Undo2 } from "lucide-react";
-import { useCallback, useEffect, useMemo } from "react";
-import type { AssetLibraryEntryDto_Serialize } from "../../generated/bindings";
+import { AlertTriangle, BookOpen, Clapperboard, Library, Plus, Redo2, Undo2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type {
+  AssetLibraryEntryDto_Serialize,
+  TimelineSnapshotDto_Serialize,
+} from "../../generated/bindings";
 import { buildAssetThumbnailDataUri } from "../library/assetLibraryClient";
 import { assetLibraryActions, useAssetLibraryState } from "../library/assetLibraryStore";
+import { ShotCastingBoard } from "./ShotCastingBoard";
+import {
+  shotCastingActions,
+  useShotCastingState,
+  type WorldBibleWorkspaceTab,
+} from "./shotCastingStore";
 import { WorldBibleEditor } from "./WorldBibleEditor";
 import { WorldBibleSidebar } from "./WorldBibleSidebar";
 import {
@@ -19,29 +28,63 @@ import { useWorldBibleState, worldBibleActions } from "./worldBibleStore";
 
 export interface WorldBibleWorkspaceProps {
   context: WorldBibleContext;
+  timeline?: TimelineSnapshotDto_Serialize | null;
+  initialTab?: WorldBibleWorkspaceTab;
   onOpenAssetLibrary?: (assetId?: string | null) => void;
   className?: string;
 }
 
 export function WorldBibleWorkspace({
   context,
+  timeline = null,
+  initialTab,
   onOpenAssetLibrary,
   className = "",
 }: WorldBibleWorkspaceProps) {
   const bibleState = useWorldBibleState();
+  const castingState = useShotCastingState();
   const libraryState = useAssetLibraryState();
 
-  const { projectId, projectTitle, seriesId, seriesTitle, sharedScopeId } = context;
+  const {
+    projectId,
+    projectTitle,
+    seriesId,
+    seriesTitle,
+    sharedScopeId,
+    episodeId,
+    episodeTitle,
+    episodeNumber,
+  } = context;
 
   useEffect(() => {
-    worldBibleActions.syncContext({
+    const syncedContext: WorldBibleContext = {
       projectId,
       projectTitle,
       seriesId,
       seriesTitle,
       sharedScopeId,
-    });
-  }, [projectId, projectTitle, seriesId, seriesTitle, sharedScopeId]);
+      episodeId,
+      episodeTitle,
+      episodeNumber,
+    };
+    worldBibleActions.syncContext(syncedContext);
+    shotCastingActions.syncContext(syncedContext);
+  }, [
+    episodeId,
+    episodeNumber,
+    episodeTitle,
+    projectId,
+    projectTitle,
+    seriesId,
+    seriesTitle,
+    sharedScopeId,
+  ]);
+
+  useEffect(() => {
+    if (initialTab) {
+      shotCastingActions.setActiveTab(initialTab);
+    }
+  }, [initialTab]);
 
   useEffect(() => {
     if (!libraryState.initialized && !libraryState.loading) {
@@ -49,7 +92,31 @@ export function WorldBibleWorkspace({
     }
   }, [libraryState.initialized, libraryState.loading]);
 
-  const effectiveContext = bibleState.initialized ? bibleState.context : context;
+  const effectiveContext: WorldBibleContext = useMemo(
+    () => ({
+      ...(bibleState.initialized ? bibleState.context : context),
+      episodeId: context.episodeId ?? castingState.context.episodeId ?? null,
+      episodeTitle: context.episodeTitle ?? castingState.context.episodeTitle ?? null,
+      episodeNumber: context.episodeNumber ?? castingState.context.episodeNumber ?? null,
+    }),
+    [bibleState.context, bibleState.initialized, castingState.context, context],
+  );
+
+  const [tabOverride, setTabOverride] = useState<WorldBibleWorkspaceTab | null>(initialTab ?? null);
+  const activeTab: WorldBibleWorkspaceTab = tabOverride ?? castingState.activeTab;
+
+  const handleSwitchTab = useCallback((tab: WorldBibleWorkspaceTab) => {
+    setTabOverride(null);
+    shotCastingActions.setActiveTab(tab);
+  }, []);
+
+  const canUndo =
+    activeTab === "casting" ? castingState.past.length > 0 : bibleState.past.length > 0;
+  const canRedo =
+    activeTab === "casting" ? castingState.future.length > 0 : bibleState.future.length > 0;
+  const activeStatusMessage =
+    activeTab === "casting" ? castingState.statusMessage : bibleState.statusMessage;
+  const castingLayerCount = Object.keys(castingState.document.layers).length;
 
   const allVisibleEntries = useMemo(
     () => bibleState.entries.filter((entry) => isEntryVisibleInContext(entry, effectiveContext)),
@@ -151,7 +218,7 @@ export function WorldBibleWorkspace({
       className={`flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)] ${className}`}
     >
       {/* Top Action Bar */}
-      <div className="flex h-[34px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px]">
+      <div className="flex h-[36px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px]">
         <div className="flex min-w-0 items-center gap-2">
           <div className="flex shrink-0 items-center gap-1.5 font-semibold text-[var(--text-primary)]">
             <BookOpen
@@ -161,13 +228,57 @@ export function WorldBibleWorkspace({
             <span>設定資料</span>
           </div>
           <span className="h-3.5 w-[1px] shrink-0 bg-[var(--border-default)]" />
+
+          {/* Mode Switcher Tabs: 設定記事・見本 (#507) / 場面・カット割り当て (#508) */}
+          <div
+            role="tablist"
+            aria-label="設定資料の作業モード"
+            className="flex shrink-0 items-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5 text-[10px]"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "articles"}
+              data-testid="world-bible-tab-articles"
+              onClick={() => handleSwitchTab("articles")}
+              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] px-2 py-0.5 font-semibold transition-colors ${
+                activeTab === "articles"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <BookOpen className="h-3 w-3" />
+              <span>設定記事・見本</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "casting"}
+              data-testid="world-bible-tab-casting"
+              onClick={() => handleSwitchTab("casting")}
+              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] px-2 py-0.5 font-semibold transition-colors ${
+                activeTab === "casting"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Clapperboard className="h-3 w-3" />
+              <span>場面・カット割り当て</span>
+              {castingLayerCount > 0 && (
+                <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] tabular-nums text-[var(--text-secondary)]">
+                  {castingLayerCount}
+                </span>
+              )}
+            </button>
+          </div>
+
           <span
             data-testid="world-bible-summary-badge"
-            className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] tabular-nums text-[var(--text-primary)]"
+            className="hidden shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] tabular-nums text-[var(--text-primary)] md:inline"
           >
             設定 {allVisibleEntries.length} 件 · 見本リンク {totalLinkedSamples} 件
           </span>
-          {missingEntryCount > 0 && (
+          {activeTab === "articles" && missingEntryCount > 0 && (
             <span
               data-testid="world-bible-header-missing-badge"
               className="inline-flex shrink-0 items-center gap-1 rounded-[2px] border border-amber-500/50 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--badge-warn-fg)]"
@@ -178,9 +289,9 @@ export function WorldBibleWorkspace({
           )}
           <span
             data-testid="world-bible-status-message"
-            className="hidden min-w-0 truncate text-[10px] text-[var(--text-secondary)] lg:inline"
+            className="hidden min-w-0 truncate text-[10px] text-[var(--text-secondary)] xl:inline"
           >
-            {bibleState.statusMessage}
+            {activeStatusMessage}
           </span>
         </div>
 
@@ -189,9 +300,11 @@ export function WorldBibleWorkspace({
             <button
               type="button"
               data-testid="world-bible-undo-btn"
-              disabled={bibleState.past.length === 0}
-              onClick={() => worldBibleActions.undo()}
-              title="設定資料の変更を元に戻す"
+              disabled={!canUndo}
+              onClick={() =>
+                activeTab === "casting" ? shotCastingActions.undo() : worldBibleActions.undo()
+              }
+              title="変更を元に戻す"
               aria-label="設定資料を元に戻す"
               className="flex h-[24px] w-[24px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
             >
@@ -200,9 +313,11 @@ export function WorldBibleWorkspace({
             <button
               type="button"
               data-testid="world-bible-redo-btn"
-              disabled={bibleState.future.length === 0}
-              onClick={() => worldBibleActions.redo()}
-              title="設定資料の変更をやり直す"
+              disabled={!canRedo}
+              onClick={() =>
+                activeTab === "casting" ? shotCastingActions.redo() : worldBibleActions.redo()
+              }
+              title="変更をやり直す"
               aria-label="設定資料をやり直す"
               className="flex h-[24px] w-[24px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
             >
@@ -210,19 +325,21 @@ export function WorldBibleWorkspace({
             </button>
           </div>
 
-          <button
-            type="button"
-            data-testid="world-bible-toolbar-add-btn"
-            onClick={() =>
-              handleCreateEntry(
-                bibleState.kindFilter !== "all" ? bibleState.kindFilter : "character",
-              )
-            }
-            className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-          >
-            <Plus className="h-3 w-3 text-[var(--accent-focus)]" />
-            <span>設定を追加</span>
-          </button>
+          {activeTab === "articles" && (
+            <button
+              type="button"
+              data-testid="world-bible-toolbar-add-btn"
+              onClick={() =>
+                handleCreateEntry(
+                  bibleState.kindFilter !== "all" ? bibleState.kindFilter : "character",
+                )
+              }
+              className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <Plus className="h-3 w-3 text-[var(--accent-focus)]" />
+              <span>設定を追加</span>
+            </button>
+          )}
 
           {onOpenAssetLibrary && (
             <button
@@ -238,61 +355,71 @@ export function WorldBibleWorkspace({
         </div>
       </div>
 
-      {/* Main 2-Pane Split: Left Filter/Browser + Right Editor & Sample Links */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <WorldBibleSidebar
+      {/* Main Content: Articles (#507) OR Shot Casting Board (#508) */}
+      {activeTab === "casting" ? (
+        <ShotCastingBoard
           context={effectiveContext}
-          allVisibleEntries={allVisibleEntries}
-          filteredEntries={filteredEntries}
-          selectedEntryId={selectedEntry?.entryId ?? null}
-          duplicateTitleKeys={duplicateTitleKeys}
-          kindCounts={kindCounts}
-          missingEntryCount={missingEntryCount}
-          scopeFilter={bibleState.scopeFilter}
-          kindFilter={bibleState.kindFilter}
-          searchText={bibleState.searchText}
-          onlyWithMissingSamples={bibleState.onlyWithMissingSamples}
-          libraryEntries={libraryState.entries}
-          onSelectEntry={(id) => worldBibleActions.selectEntry(id)}
-          onChangeScopeFilter={(scope) => worldBibleActions.setScopeFilter(scope)}
-          onChangeKindFilter={(kind) => worldBibleActions.setKindFilter(kind)}
-          onChangeSearchText={(text) => worldBibleActions.setSearchText(text)}
-          onToggleOnlyMissing={() =>
-            worldBibleActions.setOnlyWithMissingSamples(!bibleState.onlyWithMissingSamples)
-          }
-          onClearFilters={() => worldBibleActions.clearFilters()}
-          onCreateEntry={handleCreateEntry}
-          onLoadStarterEntries={() => worldBibleActions.loadStarterEntriesForCurrentContext()}
+          bibleEntries={allVisibleEntries}
+          timeline={timeline}
         />
+      ) : (
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <WorldBibleSidebar
+            context={effectiveContext}
+            allVisibleEntries={allVisibleEntries}
+            filteredEntries={filteredEntries}
+            selectedEntryId={selectedEntry?.entryId ?? null}
+            duplicateTitleKeys={duplicateTitleKeys}
+            kindCounts={kindCounts}
+            missingEntryCount={missingEntryCount}
+            scopeFilter={bibleState.scopeFilter}
+            kindFilter={bibleState.kindFilter}
+            searchText={bibleState.searchText}
+            onlyWithMissingSamples={bibleState.onlyWithMissingSamples}
+            libraryEntries={libraryState.entries}
+            onSelectEntry={(id) => worldBibleActions.selectEntry(id)}
+            onChangeScopeFilter={(scope) => worldBibleActions.setScopeFilter(scope)}
+            onChangeKindFilter={(kind) => worldBibleActions.setKindFilter(kind)}
+            onChangeSearchText={(text) => worldBibleActions.setSearchText(text)}
+            onToggleOnlyMissing={() =>
+              worldBibleActions.setOnlyWithMissingSamples(!bibleState.onlyWithMissingSamples)
+            }
+            onClearFilters={() => worldBibleActions.clearFilters()}
+            onCreateEntry={handleCreateEntry}
+            onLoadStarterEntries={() => worldBibleActions.loadStarterEntriesForCurrentContext()}
+          />
 
-        <WorldBibleEditor
-          entry={selectedEntry}
-          context={effectiveContext}
-          isDuplicateTitle={
-            selectedEntry ? duplicateTitleKeys.has(selectedEntry.title.trim().toLowerCase()) : false
-          }
-          sameTitleEntries={sameTitleEntries}
-          libraryEntries={libraryState.entries}
-          resolveAssetThumbUrl={resolveAssetThumbUrl}
-          onUpdateEntry={(entryId, patch, label) =>
-            worldBibleActions.updateEntry(entryId, patch, label)
-          }
-          onRemoveEntry={(entryId) => worldBibleActions.removeEntry(entryId)}
-          onSelectEntry={(entryId) => worldBibleActions.selectEntry(entryId)}
-          onLinkSample={(entryId, asset, roleLabel, note) =>
-            worldBibleActions.linkSample(entryId, { asset, roleLabel, note })
-          }
-          onUpdateSampleMeta={(entryId, assetId, patch) =>
-            worldBibleActions.updateSampleMeta(entryId, assetId, patch)
-          }
-          onUnlinkSample={(entryId, assetId) => worldBibleActions.unlinkSample(entryId, assetId)}
-          onRebindSample={(entryId, oldAssetId, newAsset) =>
-            worldBibleActions.rebindSample(entryId, oldAssetId, newAsset)
-          }
-          onOpenLibraryAsset={handleOpenLibraryAsset}
-          onCreateEntry={handleCreateEntry}
-        />
-      </div>
+          <WorldBibleEditor
+            entry={selectedEntry}
+            context={effectiveContext}
+            isDuplicateTitle={
+              selectedEntry
+                ? duplicateTitleKeys.has(selectedEntry.title.trim().toLowerCase())
+                : false
+            }
+            sameTitleEntries={sameTitleEntries}
+            libraryEntries={libraryState.entries}
+            resolveAssetThumbUrl={resolveAssetThumbUrl}
+            onUpdateEntry={(entryId, patch, label) =>
+              worldBibleActions.updateEntry(entryId, patch, label)
+            }
+            onRemoveEntry={(entryId) => worldBibleActions.removeEntry(entryId)}
+            onSelectEntry={(entryId) => worldBibleActions.selectEntry(entryId)}
+            onLinkSample={(entryId, asset, roleLabel, note) =>
+              worldBibleActions.linkSample(entryId, { asset, roleLabel, note })
+            }
+            onUpdateSampleMeta={(entryId, assetId, patch) =>
+              worldBibleActions.updateSampleMeta(entryId, assetId, patch)
+            }
+            onUnlinkSample={(entryId, assetId) => worldBibleActions.unlinkSample(entryId, assetId)}
+            onRebindSample={(entryId, oldAssetId, newAsset) =>
+              worldBibleActions.rebindSample(entryId, oldAssetId, newAsset)
+            }
+            onOpenLibraryAsset={handleOpenLibraryAsset}
+            onCreateEntry={handleCreateEntry}
+          />
+        </div>
+      )}
     </div>
   );
 }

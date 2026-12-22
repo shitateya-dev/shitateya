@@ -1,0 +1,1609 @@
+import {
+  Ban,
+  Check,
+  Clapperboard,
+  Clock,
+  CloudSun,
+  Film,
+  FolderKanban,
+  Layers,
+  MapPin,
+  Package,
+  Plus,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+  Tag,
+  Trash2,
+  User,
+} from "lucide-react";
+import { useMemo, useState } from "react";
+import type { TimelineSnapshotDto_Serialize } from "../../generated/bindings";
+import {
+  CASTING_EXCLUDED_BADGE_CLASS,
+  CASTING_SCOPE_LEVEL_ORDER,
+  CASTING_SCOPE_META,
+  CASTING_UNSET_BADGE_CLASS,
+  type CastingScopeLevel,
+  type CastMemberFieldKey,
+  type CastSubjectKind,
+  countLayerOverrides,
+  excludeField,
+  extractTimelineCuts,
+  type FieldOverride,
+  formatShortCutId,
+  formatTimecodeShort,
+  generateCastingId,
+  makeCastingScopeKey,
+  overrideField,
+  type ResolvedCastMember,
+  type ResolvedField,
+  resolveShotCastingContext,
+  SCENE_CONDITION_FIELD_META,
+  type SceneConditionFieldKey,
+  type ShotCastingPresetKind,
+  type TimelineCutDescriptor,
+} from "./shotCastingEngine";
+import {
+  type ShotCastingContext,
+  shotCastingActions,
+  useShotCastingState,
+} from "./shotCastingStore";
+import { canUseSeriesScope, type WorldBibleEntry } from "./worldBibleEngine";
+
+export interface ShotCastingBoardProps {
+  context: ShotCastingContext;
+  bibleEntries: readonly WorldBibleEntry[];
+  timeline?: TimelineSnapshotDto_Serialize | null;
+}
+
+function ScopeBadge({
+  level,
+  labelOverride,
+  className = "",
+}: {
+  level: CastingScopeLevel;
+  labelOverride?: string;
+  className?: string;
+}) {
+  const meta = CASTING_SCOPE_META[level];
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold leading-none ${meta.badgeClass} ${className}`}
+    >
+      {labelOverride ?? meta.shortLabelJa}
+    </span>
+  );
+}
+
+function formatFallbackHint(
+  resolved: ResolvedField<string>,
+  displayValueTransform?: (val: string) => string,
+): string {
+  if (resolved.inheritedFallbackStatus === "value" && resolved.inheritedFallbackValue) {
+    const label = displayValueTransform
+      ? displayValueTransform(resolved.inheritedFallbackValue)
+      : resolved.inheritedFallbackValue;
+    const src = resolved.inheritedFallbackLevel
+      ? CASTING_SCOPE_META[resolved.inheritedFallbackLevel].labelJa
+      : "上位";
+    return `${src}「${label}」へ戻る`;
+  }
+  if (resolved.inheritedFallbackStatus === "excluded") {
+    const src = resolved.inheritedFallbackLevel
+      ? CASTING_SCOPE_META[resolved.inheritedFallbackLevel].labelJa
+      : "上位";
+    return `${src}の意図的除外へ戻る`;
+  }
+  return "未指定へ戻る";
+}
+
+interface FieldOverrideRowProps {
+  testIdPrefix: string;
+  label: string;
+  placeholder: string;
+  targetLevel: CastingScopeLevel;
+  resolved: ResolvedField<string>;
+  displayValue?: string | null;
+  displayValueTransform?: (val: string) => string;
+  quickOptions?: readonly { value: string; label: string }[];
+  onSetOverride: (next: FieldOverride<string>) => void;
+  onClearOverride: () => void;
+}
+
+function FieldOverrideRow({
+  testIdPrefix,
+  label,
+  placeholder,
+  targetLevel,
+  resolved,
+  displayValue,
+  displayValueTransform,
+  quickOptions = [],
+  onSetOverride,
+  onClearOverride,
+}: FieldOverrideRowProps) {
+  const currentMode = resolved.targetField.mode;
+  const currentValue = resolved.targetField.mode === "override" ? resolved.targetField.value : "";
+  const currentReason = resolved.targetField.mode !== "inherit" ? resolved.targetField.reason : "";
+
+  const effectiveDisplay =
+    displayValue !== undefined
+      ? displayValue
+      : resolved.effectiveValue && displayValueTransform
+        ? displayValueTransform(resolved.effectiveValue)
+        : resolved.effectiveValue;
+
+  const handleSelectMode = (mode: "inherit" | "override" | "exclude") => {
+    if (mode === "inherit") {
+      onClearOverride();
+      return;
+    }
+    if (mode === "exclude") {
+      onSetOverride(excludeField(currentReason));
+      return;
+    }
+    const seedValue =
+      currentValue ||
+      (resolved.status === "value" && resolved.effectiveValue ? resolved.effectiveValue : "");
+    onSetOverride(overrideField(seedValue, currentReason));
+  };
+
+  return (
+    <div
+      data-testid={`${testIdPrefix}-row`}
+      className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-semibold text-[var(--text-primary)]">{label}</span>
+
+          {resolved.status === "value" && effectiveDisplay ? (
+            <>
+              <span
+                data-testid={`${testIdPrefix}-effective-value`}
+                className="max-w-[260px] truncate rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)]"
+                title={effectiveDisplay}
+              >
+                {effectiveDisplay}
+              </span>
+              {resolved.sourceLevel && (
+                <ScopeBadge
+                  level={resolved.sourceLevel}
+                  labelOverride={
+                    resolved.sourceLevel === targetLevel && targetLevel === "cut"
+                      ? "カット例外"
+                      : `出典: ${CASTING_SCOPE_META[resolved.sourceLevel].shortLabelJa}`
+                  }
+                />
+              )}
+            </>
+          ) : resolved.status === "excluded" ? (
+            <>
+              <span
+                data-testid={`${testIdPrefix}-excluded-badge`}
+                className={`inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold ${CASTING_EXCLUDED_BADGE_CLASS}`}
+              >
+                <Ban className="h-3 w-3" />
+                <span>意図的に除外</span>
+              </span>
+              {resolved.sourceLevel && (
+                <ScopeBadge
+                  level={resolved.sourceLevel}
+                  labelOverride={`出典: ${CASTING_SCOPE_META[resolved.sourceLevel].shortLabelJa}`}
+                />
+              )}
+            </>
+          ) : (
+            <span
+              data-testid={`${testIdPrefix}-unset-badge`}
+              className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] ${CASTING_UNSET_BADGE_CLASS}`}
+            >
+              未指定（継承）
+            </span>
+          )}
+        </div>
+
+        {/* 3-State Segmented Control */}
+        <div className="flex shrink-0 items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5 text-[10px]">
+          <button
+            type="button"
+            data-testid={`${testIdPrefix}-mode-inherit`}
+            onClick={() => handleSelectMode("inherit")}
+            className={`rounded-[2px] px-2 py-0.5 font-medium transition-colors ${
+              currentMode === "inherit"
+                ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            継承
+          </button>
+          <button
+            type="button"
+            data-testid={`${testIdPrefix}-mode-override`}
+            onClick={() => handleSelectMode("override")}
+            className={`rounded-[2px] px-2 py-0.5 font-medium transition-colors ${
+              currentMode === "override"
+                ? "bg-amber-500/20 text-[var(--badge-trailer-fg)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            例外指定
+          </button>
+          <button
+            type="button"
+            data-testid={`${testIdPrefix}-mode-exclude`}
+            onClick={() => handleSelectMode("exclude")}
+            className={`rounded-[2px] px-2 py-0.5 font-medium transition-colors ${
+              currentMode === "exclude"
+                ? "bg-rose-500/20 text-[var(--badge-bonus-fg)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            除外
+          </button>
+        </div>
+      </div>
+
+      {/* Inherited reason display */}
+      {currentMode === "inherit" && resolved.reason && (
+        <div className="mt-1.5 text-[10px] text-[var(--text-secondary)]">
+          採用理由: {resolved.reason}
+        </div>
+      )}
+
+      {/* Override Editor */}
+      {currentMode === "override" && (
+        <div className="mt-2 space-y-1.5 border-t border-[var(--border-default)] pt-2">
+          <div className="grid grid-cols-1 gap-1.5 xl:grid-cols-2">
+            <input
+              type="text"
+              data-testid={`${testIdPrefix}-value-input`}
+              value={currentValue}
+              onChange={(e) => onSetOverride(overrideField(e.target.value, currentReason))}
+              placeholder={placeholder}
+              className="h-[26px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+            <input
+              type="text"
+              data-testid={`${testIdPrefix}-reason-input`}
+              value={currentReason}
+              onChange={(e) => onSetOverride(overrideField(currentValue, e.target.value))}
+              placeholder="変更理由メモ（例: 回想シーンだけ上着を変更）"
+              className="h-[26px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+          </div>
+
+          {quickOptions.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1">
+              {quickOptions.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => onSetOverride(overrideField(opt.value, currentReason))}
+                  className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] transition-colors ${
+                    currentValue === opt.value
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            <span className="text-[10px] text-[var(--text-secondary)]">
+              解除時: {formatFallbackHint(resolved, displayValueTransform)}
+            </span>
+            <button
+              type="button"
+              data-testid={`${testIdPrefix}-clear-btn`}
+              onClick={onClearOverride}
+              className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>例外を外す</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Exclude Editor */}
+      {currentMode === "exclude" && (
+        <div className="mt-2 space-y-1.5 border-t border-[var(--border-default)] pt-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              data-testid={`${testIdPrefix}-exclude-reason-input`}
+              value={currentReason}
+              onChange={(e) => onSetOverride(excludeField(e.target.value))}
+              placeholder="意図的に除外する理由（例: 子供時代はこの小物を持っていない）"
+              className="h-[26px] min-w-[200px] flex-1 rounded-[2px] border border-rose-500/40 bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-rose-400 focus:outline-none"
+            />
+            <button
+              type="button"
+              data-testid={`${testIdPrefix}-clear-btn`}
+              onClick={onClearOverride}
+              className="inline-flex shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>除外を外す</span>
+            </button>
+          </div>
+          <div className="text-[10px] text-[var(--text-secondary)]">
+            上位階層に指定があっても、この階層（{CASTING_SCOPE_META[targetLevel].labelJa}
+            ）では非適用として扱います（解除時:{" "}
+            {formatFallbackHint(resolved, displayValueTransform)}）
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastingBoardProps) {
+  const castingState = useShotCastingState();
+  const { document, selectedLevel, selectedSceneId, selectedClipId } = castingState;
+
+  const [addingScene, setAddingScene] = useState(false);
+  const [newSceneTitle, setNewSceneTitle] = useState("");
+  const [newSceneTag, setNewSceneTag] = useState("回想");
+  const [addingCut, setAddingCut] = useState(false);
+  const [newCutName, setNewCutName] = useState("");
+
+  const [newCastKind, setNewCastKind] = useState<CastSubjectKind>("character");
+  const [newCastTitle, setNewCastTitle] = useState("");
+  const [newCastInitialCostume, setNewCastInitialCostume] = useState("");
+  const [selectedBibleCastId, setSelectedBibleCastId] = useState("");
+
+  const seriesEnabled = canUseSeriesScope(context);
+  const effectiveProjectId = context.projectId?.trim() || "project_default";
+  const effectiveEpisodeId = context.episodeId?.trim() || `ep_${effectiveProjectId}`;
+  const effectiveEpisodeLabel =
+    context.episodeTitle?.trim() ||
+    (context.episodeNumber ? `第${context.episodeNumber}話` : "本編（各話）");
+
+  const projectScenes = useMemo(
+    () =>
+      document.scenes
+        .filter((s) => s.projectId === effectiveProjectId || !context.projectId)
+        .sort((a, b) => a.order - b.order),
+    [context.projectId, document.scenes, effectiveProjectId],
+  );
+
+  const timelineCuts: TimelineCutDescriptor[] = useMemo(
+    () => extractTimelineCuts(timeline, document.manualCuts, effectiveProjectId),
+    [document.manualCuts, effectiveProjectId, timeline],
+  );
+
+  // Determine effective selected cut & scene
+  const effectiveClipId = useMemo(() => {
+    if (selectedClipId && timelineCuts.some((c) => c.clipId === selectedClipId)) {
+      return selectedClipId;
+    }
+    return timelineCuts[0]?.clipId ?? null;
+  }, [selectedClipId, timelineCuts]);
+
+  const effectiveSceneId = useMemo(() => {
+    if (selectedLevel === "cut" && effectiveClipId) {
+      return document.clipToSceneMap[effectiveClipId] ?? null;
+    }
+    if (selectedSceneId && projectScenes.some((s) => s.sceneId === selectedSceneId)) {
+      return selectedSceneId;
+    }
+    return projectScenes[0]?.sceneId ?? null;
+  }, [document.clipToSceneMap, effectiveClipId, projectScenes, selectedLevel, selectedSceneId]);
+
+  const effectiveLevel: CastingScopeLevel = useMemo(() => {
+    if (selectedLevel === "series" && !seriesEnabled) return "project";
+    if (selectedLevel === "scene" && !effectiveSceneId) return "project";
+    if (selectedLevel === "cut" && !effectiveClipId) {
+      return effectiveSceneId ? "scene" : "project";
+    }
+    return selectedLevel;
+  }, [effectiveClipId, effectiveSceneId, selectedLevel, seriesEnabled]);
+
+  const activeTargetId = useMemo(() => {
+    switch (effectiveLevel) {
+      case "series":
+        return context.seriesId?.trim() || "";
+      case "project":
+        return effectiveProjectId;
+      case "episode":
+        return effectiveEpisodeId;
+      case "scene":
+        return effectiveSceneId ?? "";
+      case "cut":
+        return effectiveClipId ?? "";
+    }
+  }, [
+    context.seriesId,
+    effectiveClipId,
+    effectiveEpisodeId,
+    effectiveLevel,
+    effectiveProjectId,
+    effectiveSceneId,
+  ]);
+
+  const resolved = useMemo(
+    () =>
+      resolveShotCastingContext(
+        document,
+        {
+          targetLevel: effectiveLevel,
+          seriesId: context.seriesId,
+          projectId: effectiveProjectId,
+          episodeId: effectiveEpisodeId,
+          sceneId: effectiveSceneId,
+          clipId: effectiveClipId,
+          seriesSharingDisabled: context.sharedScopeId === null,
+        },
+        bibleEntries,
+      ),
+    [
+      bibleEntries,
+      context.seriesId,
+      context.sharedScopeId,
+      document,
+      effectiveClipId,
+      effectiveEpisodeId,
+      effectiveLevel,
+      effectiveProjectId,
+      effectiveSceneId,
+    ],
+  );
+
+  const selectedCut = useMemo(
+    () => timelineCuts.find((c) => c.clipId === effectiveClipId) ?? null,
+    [effectiveClipId, timelineCuts],
+  );
+
+  const selectedScene = useMemo(
+    () => projectScenes.find((s) => s.sceneId === effectiveSceneId) ?? null,
+    [effectiveSceneId, projectScenes],
+  );
+
+  const bibleById = useMemo(() => {
+    const map = new Map<string, WorldBibleEntry>();
+    for (const entry of bibleEntries) {
+      map.set(entry.entryId, entry);
+    }
+    return map;
+  }, [bibleEntries]);
+
+  const castableBibleEntries = useMemo(
+    () => bibleEntries.filter((e) => e.kind === "character" || e.kind === "product"),
+    [bibleEntries],
+  );
+
+  const locationOptions = useMemo(() => {
+    const fromBible = bibleEntries
+      .filter((e) => e.kind === "location")
+      .map((e) => ({
+        value: e.entryId,
+        label: e.disambiguationTag ? `${e.title}（${e.disambiguationTag}）` : e.title,
+      }));
+    const presets = SCENE_CONDITION_FIELD_META.locationEntryId.quickPresets.map((p) => ({
+      value: p,
+      label: p,
+    }));
+    return [...fromBible, ...presets];
+  }, [bibleEntries]);
+
+  const transformLocationDisplay = (val: string) => {
+    const entry = bibleById.get(val);
+    if (!entry) return val;
+    return entry.disambiguationTag ? `${entry.title}（${entry.disambiguationTag}）` : entry.title;
+  };
+
+  const getCountsForScope = (level: CastingScopeLevel, targetId: string | null | undefined) => {
+    if (!targetId?.trim()) return { overrideCount: 0, excludeCount: 0, totalCount: 0 };
+    return countLayerOverrides(document.layers[makeCastingScopeKey(level, targetId)]);
+  };
+
+  const handleCreateScene = () => {
+    const title = newSceneTitle.trim();
+    if (!title) return;
+    shotCastingActions.createScene({
+      title,
+      kindTag: newSceneTag.trim(),
+    });
+    setNewSceneTitle("");
+    setAddingScene(false);
+  };
+
+  const handleCreateManualCut = () => {
+    const name = newCutName.trim();
+    if (!name) return;
+    shotCastingActions.addManualCut({ name, durationMs: 3000 });
+    setNewCutName("");
+    setAddingCut(false);
+  };
+
+  const handleAddBibleCast = () => {
+    if (!activeTargetId || !selectedBibleCastId) return;
+    const entry = bibleById.get(selectedBibleCastId);
+    if (!entry) return;
+    shotCastingActions.addCastSubject(effectiveLevel, activeTargetId, {
+      entryId: entry.entryId,
+      subjectKind: entry.kind === "product" ? "product" : "character",
+      fallbackTitle: entry.title,
+      reason: `${CASTING_SCOPE_META[effectiveLevel].labelJa}で割り当て`,
+    });
+    setSelectedBibleCastId("");
+  };
+
+  const handleAddCustomCast = () => {
+    const title = newCastTitle.trim();
+    if (!activeTargetId || !title) return;
+    shotCastingActions.addCastSubject(effectiveLevel, activeTargetId, {
+      entryId: generateCastingId("cast"),
+      subjectKind: newCastKind,
+      fallbackTitle: title,
+      initialCostumeOrColor: newCastInitialCostume.trim() || undefined,
+      reason: `${CASTING_SCOPE_META[effectiveLevel].labelJa}で割り当て`,
+    });
+    setNewCastTitle("");
+    setNewCastInitialCostume("");
+  };
+
+  const handleApplyPreset = (preset: ShotCastingPresetKind) => {
+    shotCastingActions.applyPreset(preset, bibleEntries, timelineCuts);
+  };
+
+  const activeTargetHeading = useMemo(() => {
+    switch (effectiveLevel) {
+      case "series":
+        return context.seriesTitle || "シリーズ共通設定";
+      case "project":
+        return context.projectTitle || "現在の作品";
+      case "episode":
+        return effectiveEpisodeLabel;
+      case "scene":
+        return selectedScene?.title || "場面";
+      case "cut":
+        return selectedCut?.clipName || "カット";
+    }
+  }, [
+    context.projectTitle,
+    context.seriesTitle,
+    effectiveEpisodeLabel,
+    effectiveLevel,
+    selectedCut?.clipName,
+    selectedScene?.title,
+  ]);
+
+  const seriesCounts = getCountsForScope("series", context.seriesId);
+  const projectCounts = getCountsForScope("project", effectiveProjectId);
+  const episodeCounts = getCountsForScope("episode", effectiveEpisodeId);
+
+  return (
+    <div
+      data-testid="shot-casting-board"
+      className="flex min-h-0 flex-1 overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+    >
+      {/* Left Column: 5-Level Hierarchy & Cut List */}
+      <aside
+        data-testid="shot-casting-sidebar"
+        aria-label="階層と場面・カットの一覧"
+        className="flex w-[320px] shrink-0 flex-col overflow-hidden border-r border-[var(--border-default)] bg-[var(--bg-panel)] xl:w-[360px]"
+      >
+        <div className="shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold">
+              <Layers className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
+              <span>5 階層カスケード</span>
+            </div>
+            <span className="text-[10px] text-[var(--text-secondary)]">
+              カット &gt; 場面 &gt; 各話 &gt; 作品 &gt; シリーズ
+            </span>
+          </div>
+          <div className="mt-1.5 flex flex-wrap gap-1">
+            <button
+              type="button"
+              data-testid="casting-preset-narrative-btn"
+              onClick={() => handleApplyPreset("narrative_flashback")}
+              className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <Sparkles className="h-3 w-3 text-[var(--accent-focus)]" />
+              <span>物語・回想例</span>
+            </button>
+            <button
+              type="button"
+              data-testid="casting-preset-commercial-btn"
+              onClick={() => handleApplyPreset("commercial_color")}
+              className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <Tag className="h-3 w-3 text-amber-400" />
+              <span>広告・カラー切替例</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-2.5">
+          {/* Upper 3 Scope Levels */}
+          <div className="space-y-1">
+            <div className="px-1 text-[10px] font-semibold tracking-wide text-[var(--text-secondary)]">
+              共通・作品・各話の基準
+            </div>
+
+            <button
+              type="button"
+              data-testid="casting-scope-series"
+              disabled={!seriesEnabled}
+              onClick={() => shotCastingActions.selectScope("series")}
+              className={`flex w-full items-center justify-between gap-2 rounded-[3px] border px-2.5 py-1.5 text-left text-[11px] transition-colors ${
+                effectiveLevel === "series"
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]"
+              } disabled:cursor-not-allowed disabled:opacity-45`}
+            >
+              <div className="flex min-w-0 items-center gap-1.5">
+                <ScopeBadge level="series" />
+                <span className="truncate font-medium">
+                  {seriesEnabled ? context.seriesTitle || "シリーズ共通" : "単発（シリーズなし）"}
+                </span>
+              </div>
+              {seriesCounts.totalCount > 0 && (
+                <span className="shrink-0 rounded-[2px] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]">
+                  {seriesCounts.totalCount}件
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              data-testid="casting-scope-project"
+              onClick={() => shotCastingActions.selectScope("project")}
+              className={`flex w-full items-center justify-between gap-2 rounded-[3px] border px-2.5 py-1.5 text-left text-[11px] transition-colors ${
+                effectiveLevel === "project"
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-1.5">
+                <ScopeBadge level="project" />
+                <span className="truncate font-medium">{context.projectTitle || "現在の作品"}</span>
+              </div>
+              {projectCounts.totalCount > 0 && (
+                <span className="shrink-0 rounded-[2px] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]">
+                  {projectCounts.totalCount}件
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              data-testid="casting-scope-episode"
+              onClick={() => shotCastingActions.selectScope("episode")}
+              className={`flex w-full items-center justify-between gap-2 rounded-[3px] border px-2.5 py-1.5 text-left text-[11px] transition-colors ${
+                effectiveLevel === "episode"
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-1.5">
+                <ScopeBadge level="episode" />
+                <span className="truncate font-medium">{effectiveEpisodeLabel}</span>
+              </div>
+              {episodeCounts.totalCount > 0 && (
+                <span className="shrink-0 rounded-[2px] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]">
+                  {episodeCounts.totalCount}件
+                </span>
+              )}
+            </button>
+          </div>
+
+          {/* Scenes Section */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between px-1">
+              <span className="text-[10px] font-semibold tracking-wide text-[var(--text-secondary)]">
+                場面グループ（{projectScenes.length}）
+              </span>
+              <button
+                type="button"
+                data-testid="casting-add-scene-toggle-btn"
+                onClick={() => setAddingScene((prev) => !prev)}
+                className="inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <Plus className="h-3 w-3 text-[var(--accent-focus)]" />
+                <span>場面を追加</span>
+              </button>
+            </div>
+
+            {addingScene && (
+              <div className="space-y-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--bg-surface)] p-2">
+                <input
+                  type="text"
+                  data-testid="casting-new-scene-title"
+                  value={newSceneTitle}
+                  onChange={(e) => setNewSceneTitle(e.target.value)}
+                  placeholder="場面名（例: 回想パート・子供時代）"
+                  className="h-[26px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                />
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    data-testid="casting-new-scene-tag"
+                    value={newSceneTag}
+                    onChange={(e) => setNewSceneTag(e.target.value)}
+                    placeholder="タグ（回想 / 現代 / 広告カラー）"
+                    className="h-[24px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    data-testid="casting-new-scene-submit"
+                    onClick={handleCreateScene}
+                    className="h-[24px] shrink-0 rounded-[2px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-white hover:opacity-90"
+                  >
+                    作成
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {projectScenes.length === 0 ? (
+              <div className="rounded-[3px] border border-dashed border-[var(--border-default)] px-2.5 py-2 text-[10px] text-[var(--text-secondary)]">
+                場面は必要に応じて追加できます（場面なしでカット単体指定も可能）
+              </div>
+            ) : (
+              <div className="space-y-1">
+                {projectScenes.map((scene) => {
+                  const counts = getCountsForScope("scene", scene.sceneId);
+                  const assignedCutCount = timelineCuts.filter(
+                    (c) => document.clipToSceneMap[c.clipId] === scene.sceneId,
+                  ).length;
+                  const isActive = effectiveLevel === "scene" && effectiveSceneId === scene.sceneId;
+                  return (
+                    <div
+                      key={scene.sceneId}
+                      data-testid={`casting-scene-${scene.sceneId}`}
+                      className={`group flex items-center justify-between gap-1.5 rounded-[3px] border px-2 py-1.5 transition-colors ${
+                        isActive
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          shotCastingActions.selectScope("scene", { sceneId: scene.sceneId })
+                        }
+                        className="flex min-w-0 flex-1 flex-col gap-0.5 text-left"
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <ScopeBadge level="scene" />
+                          <span className="truncate text-[11px] font-medium text-[var(--text-primary)]">
+                            {scene.title}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                          {scene.kindTag && (
+                            <span className="rounded-[2px] border border-violet-500/35 bg-violet-500/10 px-1 py-0 text-[9px] text-[var(--badge-teaser-fg)]">
+                              {scene.kindTag}
+                            </span>
+                          )}
+                          <span>カット {assignedCutCount}</span>
+                          {counts.overrideCount > 0 && (
+                            <span className="text-[var(--badge-trailer-fg)]">
+                              例外 {counts.overrideCount}
+                            </span>
+                          )}
+                          {counts.excludeCount > 0 && (
+                            <span className="text-[var(--badge-bonus-fg)]">
+                              除外 {counts.excludeCount}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`場面「${scene.title}」を削除`}
+                        onClick={() => shotCastingActions.removeScene(scene.sceneId)}
+                        className="shrink-0 rounded-[2px] p-1 text-[var(--text-secondary)] opacity-60 hover:bg-[var(--bg-panel)] hover:text-[var(--badge-bonus-fg)] hover:opacity-100"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Cuts Section (Timeline Clips + Pre-Storyboard Cuts) */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between px-1">
+              <span className="text-[10px] font-semibold tracking-wide text-[var(--text-secondary)]">
+                カット一覧（{timelineCuts.length}）
+              </span>
+              <button
+                type="button"
+                data-testid="casting-add-cut-toggle-btn"
+                onClick={() => setAddingCut((prev) => !prev)}
+                className="inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <Plus className="h-3 w-3 text-[var(--accent-focus)]" />
+                <span>カットを追加</span>
+              </button>
+            </div>
+
+            {addingCut && (
+              <div className="flex items-center gap-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--bg-surface)] p-2">
+                <input
+                  type="text"
+                  data-testid="casting-new-cut-name"
+                  value={newCutName}
+                  onChange={(e) => setNewCutName(e.target.value)}
+                  placeholder="絵コンテ前カット名（例: C03_回想アップ）"
+                  className="h-[24px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  data-testid="casting-new-cut-submit"
+                  onClick={handleCreateManualCut}
+                  className="h-[24px] shrink-0 rounded-[2px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-white hover:opacity-90"
+                >
+                  追加
+                </button>
+              </div>
+            )}
+
+            {timelineCuts.length === 0 ? (
+              <div className="rounded-[3px] border border-dashed border-[var(--border-default)] p-2.5 text-[10px] leading-relaxed text-[var(--text-secondary)]">
+                タイムラインにクリップを置くと自動で並びます。絵コンテやタイムライン前でも「カットを追加」や上部プリセットからすぐ割り当てできます。
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {timelineCuts.map((cut) => {
+                  const assignedSceneId = document.clipToSceneMap[cut.clipId] ?? null;
+                  const assignedScene = assignedSceneId
+                    ? (projectScenes.find((s) => s.sceneId === assignedSceneId) ?? null)
+                    : null;
+                  const cutCounts = getCountsForScope("cut", cut.clipId);
+                  const cutResolved = resolveShotCastingContext(
+                    document,
+                    {
+                      targetLevel: "cut",
+                      seriesId: context.seriesId,
+                      projectId: effectiveProjectId,
+                      episodeId: effectiveEpisodeId,
+                      sceneId: assignedSceneId,
+                      clipId: cut.clipId,
+                      seriesSharingDisabled: context.sharedScopeId === null,
+                    },
+                    bibleEntries,
+                  );
+                  const activeCastNames = cutResolved.castMembers
+                    .filter((m) => m.presence.status === "value" && m.presence.effectiveValue)
+                    .map((m) => m.displayTitle);
+                  const isActive = effectiveLevel === "cut" && effectiveClipId === cut.clipId;
+
+                  return (
+                    <button
+                      key={cut.clipId}
+                      type="button"
+                      data-testid={`casting-cut-${cut.clipId}`}
+                      onClick={() =>
+                        shotCastingActions.selectScope("cut", {
+                          clipId: cut.clipId,
+                          sceneId: assignedSceneId,
+                        })
+                      }
+                      className={`flex w-full flex-col gap-1 rounded-[3px] border px-2.5 py-2 text-left transition-colors ${
+                        isActive
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <Film className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+                          <span className="truncate text-[11px] font-semibold text-[var(--text-primary)]">
+                            {cut.clipName}
+                          </span>
+                        </div>
+                        <span className="shrink-0 font-mono text-[9px] text-[var(--text-secondary)]">
+                          {formatShortCutId(cut.clipId)}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                        <span className="tabular-nums">
+                          {formatTimecodeShort(cut.startMs)} · {(cut.durationMs / 1000).toFixed(1)}s
+                        </span>
+                        {assignedScene ? (
+                          <span className="rounded-[2px] border border-violet-500/35 bg-violet-500/10 px-1 py-0 text-[9px] text-[var(--badge-teaser-fg)]">
+                            {assignedScene.kindTag
+                              ? `${assignedScene.kindTag}: ${assignedScene.title}`
+                              : assignedScene.title}
+                          </span>
+                        ) : (
+                          <span className="rounded-[2px] border border-[var(--border-default)] px-1 py-0 text-[9px]">
+                            場面未割当
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1">
+                        {activeCastNames.slice(0, 2).map((name) => (
+                          <span
+                            key={name}
+                            className="max-w-[130px] truncate rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--text-primary)]"
+                          >
+                            {name}
+                          </span>
+                        ))}
+                        {activeCastNames.length > 2 && (
+                          <span className="text-[9px] text-[var(--text-secondary)]">
+                            +{activeCastNames.length - 2}
+                          </span>
+                        )}
+                        {cutCounts.overrideCount > 0 && (
+                          <span
+                            data-testid={`casting-cut-override-badge-${cut.clipId}`}
+                            className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-semibold tabular-nums ${CASTING_SCOPE_META.cut.badgeClass}`}
+                          >
+                            例外 {cutCounts.overrideCount}
+                          </span>
+                        )}
+                        {cutCounts.excludeCount > 0 && (
+                          <span
+                            data-testid={`casting-cut-exclude-badge-${cut.clipId}`}
+                            className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-semibold tabular-nums ${CASTING_EXCLUDED_BADGE_CLASS}`}
+                          >
+                            除外 {cutCounts.excludeCount}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      </aside>
+
+      {/* Right Column: Resolved Summary + 3-State Override Editor */}
+      <section
+        data-testid="shot-casting-editor"
+        aria-label="採用結果と例外エディタ"
+        className="flex min-w-0 flex-1 flex-col overflow-y-auto bg-[var(--bg-canvas)] p-3.5"
+      >
+        {/* Active Scope Header & Cascade Breadcrumb */}
+        <div className="mb-3 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <ScopeBadge
+                  level={effectiveLevel}
+                  labelOverride={CASTING_SCOPE_META[effectiveLevel].labelJa}
+                />
+                <h2
+                  data-testid="casting-active-heading"
+                  className="truncate text-[14px] font-semibold text-[var(--text-primary)]"
+                >
+                  {activeTargetHeading}
+                </h2>
+                {effectiveLevel === "cut" && selectedCut && (
+                  <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                    不変ID: {selectedCut.clipId}
+                  </span>
+                )}
+              </div>
+              <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                {CASTING_SCOPE_META[effectiveLevel].descriptionJa}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-[10px]">
+              {effectiveLevel === "cut" && selectedCut && (
+                <label className="flex items-center gap-1.5 text-[var(--text-secondary)]">
+                  <span>所属場面:</span>
+                  <select
+                    data-testid="casting-cut-scene-select"
+                    value={document.clipToSceneMap[selectedCut.clipId] ?? ""}
+                    onChange={(e) => {
+                      const nextSceneId = e.target.value || null;
+                      shotCastingActions.assignCutToScene(selectedCut.clipId, nextSceneId);
+                      shotCastingActions.selectScope("cut", {
+                        clipId: selectedCut.clipId,
+                        sceneId: nextSceneId,
+                      });
+                    }}
+                    className="h-[24px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  >
+                    <option value="">場面未割当（各話・作品から直接継承）</option>
+                    {projectScenes.map((scene) => (
+                      <option key={scene.sceneId} value={scene.sceneId}>
+                        {scene.kindTag ? `[${scene.kindTag}] ${scene.title}` : scene.title}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 tabular-nums text-[var(--text-secondary)]">
+                この階層の例外 {resolved.totalOverridesAtTarget} · 除外{" "}
+                {resolved.totalExclusionsAtTarget}
+              </span>
+            </div>
+          </div>
+
+          {/* 5-Level Cascade Path Indicator */}
+          <div className="mt-2.5 flex flex-wrap items-center gap-1 border-t border-[var(--border-default)] pt-2 text-[10px]">
+            <span className="mr-1 font-medium text-[var(--text-secondary)]">継承ルート:</span>
+            {CASTING_SCOPE_LEVEL_ORDER.map((lvl, idx) => {
+              const rank = CASTING_SCOPE_LEVEL_ORDER.indexOf(effectiveLevel);
+              const isIncluded = idx <= rank;
+              const isCurrent = lvl === effectiveLevel;
+              const hasLayerKey = Boolean(resolved.activeScopeKeys[lvl]);
+              return (
+                <span key={lvl} className="inline-flex items-center gap-1">
+                  {idx > 0 && <span className="text-[var(--text-secondary)]">→</span>}
+                  <span
+                    className={`rounded-[2px] border px-1.5 py-0.5 font-medium ${
+                      isCurrent
+                        ? CASTING_SCOPE_META[lvl].badgeClass
+                        : isIncluded && hasLayerKey
+                          ? "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+                          : "border-transparent bg-transparent text-[var(--text-secondary)] opacity-45"
+                    }`}
+                  >
+                    {CASTING_SCOPE_META[lvl].shortLabelJa}
+                  </span>
+                </span>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Section 1: Resolved Breakdown Summary (Kitsu-style At-a-Glance) */}
+        <div
+          data-testid="casting-resolved-summary"
+          className="mb-3 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-3"
+        >
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[12px] font-semibold">
+              <Clapperboard className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
+              <span>現在の採用結果と出典（一目で確認）</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--text-secondary)]">
+              <span className="inline-flex items-center gap-1">
+                <Check className="h-3 w-3 text-emerald-400" />
+                <span>採用（出典付き）</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <Ban className="h-3 w-3 text-rose-400" />
+                <span>意図的に除外</span>
+              </span>
+              <span>未指定 = 上位継承</span>
+            </div>
+          </div>
+
+          {/* Environment Summary Strip */}
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
+            {(
+              [
+                {
+                  key: "locationEntryId",
+                  icon: MapPin,
+                  label: "場所・舞台",
+                  field: resolved.conditions.locationEntryId,
+                  display: resolved.conditions.locationDisplayLabel,
+                },
+                {
+                  key: "timeOfDay",
+                  icon: Clock,
+                  label: "時間帯",
+                  field: resolved.conditions.timeOfDay,
+                  display: resolved.conditions.timeOfDay.effectiveValue,
+                },
+                {
+                  key: "weather",
+                  icon: CloudSun,
+                  label: "天候",
+                  field: resolved.conditions.weather,
+                  display: resolved.conditions.weather.effectiveValue,
+                },
+                {
+                  key: "brandNote",
+                  icon: ShieldCheck,
+                  label: "広告・ブランド特記",
+                  field: resolved.conditions.brandNote,
+                  display: resolved.conditions.brandNote.effectiveValue,
+                },
+              ] as const
+            ).map((item) => {
+              const Icon = item.icon;
+              return (
+                <div
+                  key={item.key}
+                  data-testid={`casting-summary-cond-${item.key}`}
+                  className="flex flex-col gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-2"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[var(--text-secondary)]">
+                      <Icon className="h-3 w-3" />
+                      <span>{item.label}</span>
+                    </span>
+                    {item.field.sourceLevel && <ScopeBadge level={item.field.sourceLevel} />}
+                  </div>
+                  {item.field.status === "value" && item.display ? (
+                    <span
+                      className="truncate text-[11px] font-semibold text-[var(--text-primary)]"
+                      title={item.display}
+                    >
+                      {item.display}
+                    </span>
+                  ) : item.field.status === "excluded" ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--badge-bonus-fg)]">
+                      <Ban className="h-3 w-3" />
+                      <span>意図的に除外</span>
+                    </span>
+                  ) : (
+                    <span className="text-[11px] text-[var(--text-secondary)]">未指定</span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Cast Members Summary Strip */}
+          {resolved.castMembers.length > 0 && (
+            <div className="mt-2 grid grid-cols-1 gap-2 xl:grid-cols-2">
+              {resolved.castMembers.map((member) => (
+                <div
+                  key={member.entryId}
+                  data-testid={`casting-summary-member-${member.entryId}`}
+                  className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-1.5">
+                      {member.subjectKind === "product" ? (
+                        <Package className="h-3.5 w-3.5 text-amber-400" />
+                      ) : (
+                        <User className="h-3.5 w-3.5 text-sky-400" />
+                      )}
+                      <span className="text-[11px] font-semibold text-[var(--text-primary)]">
+                        {member.displayTitle}
+                      </span>
+                      {member.disambiguationTag && (
+                        <span className="text-[10px] text-[var(--text-secondary)]">
+                          ({member.disambiguationTag})
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {member.presence.status === "excluded" ? (
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold ${CASTING_EXCLUDED_BADGE_CLASS}`}
+                        >
+                          <Ban className="h-3 w-3" />
+                          <span>この場面・カットでは除外</span>
+                        </span>
+                      ) : (
+                        <span className="rounded-[2px] border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--badge-main-fg)]">
+                          登場
+                        </span>
+                      )}
+                      {member.presence.sourceLevel && (
+                        <ScopeBadge level={member.presence.sourceLevel} />
+                      )}
+                    </div>
+                  </div>
+
+                  {member.presence.status !== "excluded" && (
+                    <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[10px]">
+                      <span className="inline-flex items-center gap-1">
+                        <span className="text-[var(--text-secondary)]">
+                          {member.subjectKind === "product" ? "仕様:" : "年齢:"}
+                        </span>
+                        <span className="font-medium text-[var(--text-primary)]">
+                          {member.ageOrVariant.status === "excluded"
+                            ? "意図的に除外"
+                            : (member.ageOrVariant.effectiveValue ?? "未指定")}
+                        </span>
+                        {member.ageOrVariant.sourceLevel && (
+                          <ScopeBadge level={member.ageOrVariant.sourceLevel} />
+                        )}
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="text-[var(--text-secondary)]">
+                          {member.subjectKind === "product" ? "配色:" : "衣装:"}
+                        </span>
+                        <span className="font-medium text-[var(--text-primary)]">
+                          {member.costumeOrColor.status === "excluded"
+                            ? "意図的に除外"
+                            : (member.costumeOrColor.effectiveValue ?? "未指定")}
+                        </span>
+                        {member.costumeOrColor.sourceLevel && (
+                          <ScopeBadge level={member.costumeOrColor.sourceLevel} />
+                        )}
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="text-[var(--text-secondary)]">
+                          {member.subjectKind === "product" ? "付属:" : "小物:"}
+                        </span>
+                        <span className="font-medium text-[var(--text-primary)]">
+                          {member.props.status === "excluded"
+                            ? "意図的に除外"
+                            : (member.props.effectiveValue ?? "未指定")}
+                        </span>
+                        {member.props.sourceLevel && (
+                          <ScopeBadge level={member.props.sourceLevel} />
+                        )}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Section 2: Cast Member (Characters & Products) Editor */}
+        <div
+          data-testid="casting-members-section"
+          className="mb-3 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-3"
+        >
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[12px] font-semibold">
+              <User className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
+              <span>登場人物・商品の割り当てと例外指定</span>
+            </div>
+            <span className="text-[10px] text-[var(--text-secondary)]">
+              編集対象: {CASTING_SCOPE_META[effectiveLevel].labelJa}
+            </span>
+          </div>
+
+          {/* Add Character / Product Bar */}
+          <div className="mb-3 flex flex-wrap items-center gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2">
+            {castableBibleEntries.length > 0 && (
+              <div className="flex min-w-[210px] flex-1 items-center gap-1">
+                <select
+                  data-testid="casting-add-from-bible-select"
+                  value={selectedBibleCastId}
+                  onChange={(e) => setSelectedBibleCastId(e.target.value)}
+                  className="h-[26px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                >
+                  <option value="">設定資料から人物・商品を選ぶ...</option>
+                  {castableBibleEntries.map((entry) => (
+                    <option key={entry.entryId} value={entry.entryId}>
+                      [{entry.kind === "product" ? "商品" : "人物"}] {entry.title}
+                      {entry.disambiguationTag ? `（${entry.disambiguationTag}）` : ""}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  data-testid="casting-add-from-bible-btn"
+                  disabled={!selectedBibleCastId || !activeTargetId}
+                  onClick={handleAddBibleCast}
+                  className="h-[26px] shrink-0 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                >
+                  紐づけて追加
+                </button>
+              </div>
+            )}
+
+            <div className="flex min-w-[260px] flex-1 flex-wrap items-center gap-1">
+              <select
+                data-testid="casting-custom-kind-select"
+                value={newCastKind}
+                onChange={(e) => setNewCastKind(e.target.value as CastSubjectKind)}
+                className="h-[26px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] text-[var(--text-primary)]"
+              >
+                <option value="character">人物</option>
+                <option value="product">商品</option>
+              </select>
+              <input
+                type="text"
+                data-testid="casting-custom-title-input"
+                value={newCastTitle}
+                onChange={(e) => setNewCastTitle(e.target.value)}
+                placeholder={newCastKind === "product" ? "商品名を入力..." : "人物名を入力..."}
+                className="h-[26px] min-w-[110px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+              <input
+                type="text"
+                data-testid="casting-custom-costume-input"
+                value={newCastInitialCostume}
+                onChange={(e) => setNewCastInitialCostume(e.target.value)}
+                placeholder={newCastKind === "product" ? "配色（任意）" : "衣装（任意）"}
+                className="h-[26px] min-w-[100px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+              <button
+                type="button"
+                data-testid="casting-custom-add-btn"
+                disabled={!newCastTitle.trim() || !activeTargetId}
+                onClick={handleAddCustomCast}
+                className="inline-flex h-[26px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              >
+                <Plus className="h-3 w-3 text-[var(--accent-focus)]" />
+                <span>直接追加</span>
+              </button>
+            </div>
+          </div>
+
+          {resolved.castMembers.length === 0 ? (
+            <div className="rounded-[3px] border border-dashed border-[var(--border-default)] p-4 text-center text-[11px] text-[var(--text-secondary)]">
+              まだ登場人物・商品が割り当てられていません。上から設定資料を選ぶか、名前を直接入力して必要な分だけ追加できます。
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {resolved.castMembers.map((member) => (
+                <CastMemberEditorCard
+                  key={member.entryId}
+                  member={member}
+                  targetLevel={effectiveLevel}
+                  activeTargetId={activeTargetId}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Section 3: Environment & Direction Conditions */}
+        <div
+          data-testid="casting-conditions-section"
+          className="rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-3"
+        >
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[12px] font-semibold">
+              <FolderKanban className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
+              <span>場面・カットの環境と演出条件（場所・時間帯・天候・ブランド特記）</span>
+            </div>
+            <span className="text-[10px] text-[var(--text-secondary)]">
+              必要な項目だけ指定・例外化できます
+            </span>
+          </div>
+
+          <div className="space-y-2">
+            {(
+              ["locationEntryId", "timeOfDay", "weather", "brandNote"] as SceneConditionFieldKey[]
+            ).map((fieldKey) => {
+              const meta = SCENE_CONDITION_FIELD_META[fieldKey];
+              const fieldResolved = resolved.conditions[fieldKey];
+              const quickOpts =
+                fieldKey === "locationEntryId"
+                  ? locationOptions
+                  : meta.quickPresets.map((p) => ({ value: p, label: p }));
+              return (
+                <FieldOverrideRow
+                  key={fieldKey}
+                  testIdPrefix={`casting-cond-${fieldKey}`}
+                  label={meta.labelJa}
+                  placeholder={meta.placeholder}
+                  targetLevel={effectiveLevel}
+                  resolved={fieldResolved}
+                  displayValue={
+                    fieldKey === "locationEntryId"
+                      ? resolved.conditions.locationDisplayLabel
+                      : undefined
+                  }
+                  displayValueTransform={
+                    fieldKey === "locationEntryId" ? transformLocationDisplay : undefined
+                  }
+                  quickOptions={quickOpts}
+                  onSetOverride={(next) => {
+                    if (!activeTargetId) return;
+                    shotCastingActions.setConditionField(
+                      effectiveLevel,
+                      activeTargetId,
+                      fieldKey,
+                      next,
+                    );
+                  }}
+                  onClearOverride={() => {
+                    if (!activeTargetId) return;
+                    shotCastingActions.clearConditionField(
+                      effectiveLevel,
+                      activeTargetId,
+                      fieldKey,
+                    );
+                  }}
+                />
+              );
+            })}
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function CastMemberEditorCard({
+  member,
+  targetLevel,
+  activeTargetId,
+}: {
+  member: ResolvedCastMember;
+  targetLevel: CastingScopeLevel;
+  activeTargetId: string;
+}) {
+  const isProduct = member.subjectKind === "product";
+  const subjectPayload = {
+    entryId: member.entryId,
+    subjectKind: member.subjectKind,
+    fallbackTitle: member.displayTitle,
+  };
+
+  const presenceMode = member.presence.targetField.mode;
+  const presenceReason =
+    member.presence.targetField.mode !== "inherit" ? member.presence.targetField.reason : "";
+
+  const setField = (
+    fieldKey: CastMemberFieldKey,
+    override: FieldOverride<string> | FieldOverride<boolean>,
+  ) => {
+    if (!activeTargetId) return;
+    shotCastingActions.setCastMemberField(
+      targetLevel,
+      activeTargetId,
+      subjectPayload,
+      fieldKey,
+      override,
+    );
+  };
+
+  const clearField = (fieldKey: CastMemberFieldKey) => {
+    if (!activeTargetId) return;
+    shotCastingActions.clearCastMemberField(targetLevel, activeTargetId, member.entryId, fieldKey);
+  };
+
+  return (
+    <div
+      data-testid={`casting-member-card-${member.entryId}`}
+      className="rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2.5"
+    >
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {isProduct ? (
+            <Package className="h-4 w-4 shrink-0 text-amber-400" />
+          ) : (
+            <User className="h-4 w-4 shrink-0 text-sky-400" />
+          )}
+          <span className="text-[12px] font-semibold text-[var(--text-primary)]">
+            {member.displayTitle}
+          </span>
+          <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)]">
+            {isProduct ? "商品" : "人物"}
+          </span>
+          {member.presence.status === "excluded" ? (
+            <span
+              data-testid={`casting-member-presence-excluded-${member.entryId}`}
+              className={`inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold ${CASTING_EXCLUDED_BADGE_CLASS}`}
+            >
+              <Ban className="h-3 w-3" />
+              <span>意図的に除外</span>
+            </span>
+          ) : member.presence.status === "value" && member.presence.effectiveValue ? (
+            <span className="rounded-[2px] border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--badge-main-fg)]">
+              登場
+            </span>
+          ) : (
+            <span
+              className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] ${CASTING_UNSET_BADGE_CLASS}`}
+            >
+              未指定
+            </span>
+          )}
+          {member.presence.sourceLevel && (
+            <ScopeBadge
+              level={member.presence.sourceLevel}
+              labelOverride={`出典: ${CASTING_SCOPE_META[member.presence.sourceLevel].shortLabelJa}`}
+            />
+          )}
+        </div>
+
+        {/* Presence 3-state controls */}
+        <div className="flex shrink-0 items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5 text-[10px]">
+          <button
+            type="button"
+            data-testid={`casting-member-${member.entryId}-presence-inherit`}
+            onClick={() => clearField("presence")}
+            className={`rounded-[2px] px-2 py-0.5 font-medium ${
+              presenceMode === "inherit"
+                ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            継承
+          </button>
+          <button
+            type="button"
+            data-testid={`casting-member-${member.entryId}-presence-override`}
+            onClick={() => setField("presence", overrideField(true, presenceReason))}
+            className={`rounded-[2px] px-2 py-0.5 font-medium ${
+              presenceMode === "override"
+                ? "bg-emerald-500/20 text-[var(--badge-main-fg)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            登場指定
+          </button>
+          <button
+            type="button"
+            data-testid={`casting-member-${member.entryId}-presence-exclude`}
+            onClick={() => setField("presence", excludeField(presenceReason))}
+            className={`rounded-[2px] px-2 py-0.5 font-medium ${
+              presenceMode === "exclude"
+                ? "bg-rose-500/20 text-[var(--badge-bonus-fg)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            意図的に除外
+          </button>
+        </div>
+      </div>
+
+      {presenceMode === "exclude" && (
+        <div className="mb-2 flex flex-wrap items-center gap-2 rounded-[3px] border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 text-[10px]">
+          <input
+            type="text"
+            data-testid={`casting-member-${member.entryId}-presence-exclude-reason`}
+            value={presenceReason}
+            onChange={(e) => setField("presence", excludeField(e.target.value))}
+            placeholder="この場面・カットで出さない理由（例: 商品単体カットのため人物を意図的に除外）"
+            className="h-[24px] min-w-[200px] flex-1 rounded-[2px] border border-rose-500/40 bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={() => clearField("presence")}
+            className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            <RotateCcw className="h-3 w-3" />
+            <span>除外を外す</span>
+          </button>
+        </div>
+      )}
+
+      {member.presence.status !== "excluded" && (
+        <div className="space-y-1.5">
+          <FieldOverrideRow
+            testIdPrefix={`casting-member-${member.entryId}-ageOrVariant`}
+            label={isProduct ? "モデル・バリエーション" : "年齢・時期"}
+            placeholder={
+              isProduct
+                ? "例: S1 限定春モデル / 標準エディション"
+                : "例: 22歳（現代） / 9歳（子供時代）"
+            }
+            targetLevel={targetLevel}
+            resolved={member.ageOrVariant}
+            onSetOverride={(next) => setField("ageOrVariant", next)}
+            onClearOverride={() => clearField("ageOrVariant")}
+          />
+          <FieldOverrideRow
+            testIdPrefix={`casting-member-${member.entryId}-costumeOrColor`}
+            label={isProduct ? "カラー・パッケージ" : "衣装・上着"}
+            placeholder={
+              isProduct
+                ? "例: マットブラック / 限定サクラピンク"
+                : "例: 紺色トレンチコート / 黄色いレインコート"
+            }
+            targetLevel={targetLevel}
+            resolved={member.costumeOrColor}
+            onSetOverride={(next) => setField("costumeOrColor", next)}
+            onClearOverride={() => clearField("costumeOrColor")}
+          />
+          <FieldOverrideRow
+            testIdPrefix={`casting-member-${member.entryId}-props`}
+            label={isProduct ? "付属品・同梱物" : "所持小物"}
+            placeholder={
+              isProduct
+                ? "例: 専用充電ドック / 限定ギフトボックス"
+                : "例: 左耳の銀イヤリング / ビニール傘"
+            }
+            targetLevel={targetLevel}
+            resolved={member.props}
+            onSetOverride={(next) => setField("props", next)}
+            onClearOverride={() => clearField("props")}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
