@@ -21,8 +21,8 @@ use resvg::usvg::{self, FontData, FontKey, FontResolver};
 use crate::features::timeline::domain::{
     build_karaoke_subtitle_svg_with_font, build_karaoke_sweep_render_plan,
     build_subtitle_overlay_svg_with_font, composite_karaoke_sweep_frame_rgba,
-    evaluate_karaoke_cue_state, KaraokeMode, KaraokeSubtitleSpec, KaraokeSweepLineGeometry,
-    SubtitleCue, SubtitleMotion, TimelineError,
+    evaluate_karaoke_cue_state, has_visible_karaoke_text, strip_karaoke_delimiters, KaraokeMode,
+    KaraokeSubtitleSpec, KaraokeSweepLineGeometry, SubtitleCue, SubtitleMotion, TimelineError,
 };
 use crate::shared::font_catalog::{FontCatalog, FontCatalogError, FontResolution};
 
@@ -105,6 +105,27 @@ fn map_catalog_error(
     }
 }
 
+fn cue_has_renderable_text(cue: &SubtitleCue) -> bool {
+    if cue
+        .karaoke
+        .as_ref()
+        .is_some_and(KaraokeSubtitleSpec::is_active)
+    {
+        has_visible_karaoke_text(&cue.text)
+    } else {
+        !cue.text.trim().is_empty()
+    }
+}
+
+fn empty_transparent_subtitle_image(width: u32, height: u32) -> Result<RgbaImage, TimelineError> {
+    if width == 0 || height == 0 {
+        return Err(TimelineError::Preview(format!(
+            "字幕の描画サイズが不正です: {width}x{height}"
+        )));
+    }
+    Ok(RgbaImage::new(width, height))
+}
+
 fn rasterize_subtitle_svg(
     cue: &SubtitleCue,
     svg: &str,
@@ -124,7 +145,7 @@ fn rasterize_subtitle_svg(
     let tree = usvg::Tree::from_str(svg, &usvg::Options::default(), &resolvers).map_err(|err| {
         TimelineError::Preview(format!("字幕 {} を描画できませんでした: {err}", cue.id))
     })?;
-    if !cue.text.trim().is_empty() && !has_drawn_text(tree.root()) {
+    if cue_has_renderable_text(cue) && !has_drawn_text(tree.root()) {
         return Err(TimelineError::Preview(format!(
             "字幕 {} を描けるフォントが見つかりません（{} も日本語の代替フォントも利用できません）",
             cue.id, cue.style.font_family
@@ -152,8 +173,17 @@ fn resolve_cue_font(
     let catalog = FontCatalog::shared()
         .map_err(|err| map_catalog_error(err, Some(&cue.id), &cue.style.font_family))?;
     let weight = override_weight.unwrap_or(cue.style.font_weight);
+    let sample_text = if cue
+        .karaoke
+        .as_ref()
+        .is_some_and(KaraokeSubtitleSpec::is_active)
+    {
+        strip_karaoke_delimiters(&cue.text)
+    } else {
+        cue.text.clone()
+    };
     let resolution = catalog
-        .resolve_with_weight(&cue.style.font_family, Some(weight), Some(&cue.text))
+        .resolve_with_weight(&cue.style.font_family, Some(weight), Some(&sample_text))
         .map_err(|err| map_catalog_error(err, Some(&cue.id), &cue.style.font_family))?;
     Ok((catalog, resolution))
 }
@@ -172,6 +202,15 @@ pub fn prepare_karaoke_sweep_layers(
     width: u32,
     height: u32,
 ) -> Result<KaraokeSweepLayers, TimelineError> {
+    if !has_visible_karaoke_text(&cue.text) {
+        let empty = empty_transparent_subtitle_image(width, height)?;
+        let raw = empty.into_raw();
+        return Ok(KaraokeSweepLayers {
+            base_rgba: raw.clone(),
+            highlight_rgba: raw,
+            lines: Vec::new(),
+        });
+    }
     let weight = karaoke.font_weight.max(cue.style.font_weight);
     let (catalog, resolution) = resolve_cue_font(cue, Some(weight))?;
     let plan = build_karaoke_sweep_render_plan(
@@ -207,6 +246,9 @@ pub fn render_subtitle_cue_rgba_at_ms(
     width: u32,
     height: u32,
 ) -> Result<RgbaImage, TimelineError> {
+    if !cue_has_renderable_text(cue) {
+        return empty_transparent_subtitle_image(width, height);
+    }
     if let Some(ref karaoke) = cue.karaoke {
         if karaoke.is_active() {
             if karaoke.karaoke_mode == KaraokeMode::Sweep {

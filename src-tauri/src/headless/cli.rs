@@ -6,10 +6,7 @@ use std::path::Path;
 use serde_json::{json, Map, Value};
 use shitateya_core::app::ShitateyaApp;
 use shitateya_core::features::agent_bridge::application::ports::McpToolExecutorPort;
-use shitateya_core::features::project::domain::hub::{
-    is_bare_project_filename, join_dir_and_filename,
-};
-use shitateya_core::features::project::domain::normalize_project_save_path;
+use shitateya_core::features::project::domain::hub::is_bare_project_filename;
 use shitateya_core::media_binaries::{is_media_binary_available, MediaBinary};
 
 use super::{usage_text, ShitateyaMcpExecutor};
@@ -166,8 +163,8 @@ pub fn run_cli(args: &[String]) -> i32 {
         }
         "create" => run_cli_create(&executor, sub_args),
         "init" => run_cli_init(&executor, sub_args),
-        "inspect" => run_cli_inspect(&app, &executor, sub_args),
-        "apply" => run_cli_apply(&app, &executor, sub_args),
+        "inspect" => run_cli_inspect(&executor, sub_args),
+        "apply" => run_cli_apply(&executor, sub_args),
         "render-frame" => run_cli_render_frame(&executor, sub_args),
         "export-image" => run_cli_export_image(&executor, sub_args),
         "export-psd" => run_cli_export_psd(&executor, sub_args, spec.usage),
@@ -317,38 +314,17 @@ fn run_cli_init(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
     execute_cli_tool(executor, "create_project", Value::Object(payload))
 }
 
-fn resolve_existing_cli_project_path(app: &ShitateyaApp, raw_path: &str) -> String {
-    if Path::new(raw_path).is_file() || !is_bare_project_filename(raw_path) {
-        return raw_path.to_string();
-    }
-    if let Ok(default_dir) = app.default_projects_dir() {
-        let normalized =
-            normalize_project_save_path(raw_path).unwrap_or_else(|_| raw_path.to_string());
-        let candidate = join_dir_and_filename(&default_dir, &normalized);
-        if Path::new(&candidate).is_file() {
-            return candidate;
-        }
-    }
-    raw_path.to_string()
+fn run_cli_inspect(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
+    execute_cli_tool(
+        executor,
+        "inspect_project",
+        json!({ "project_path": args[0] }),
+    )
 }
 
-fn run_cli_inspect(
-    app: &ShitateyaApp,
-    executor: &ShitateyaMcpExecutor<'_>,
-    args: &[String],
-) -> i32 {
-    let path = resolve_existing_cli_project_path(app, &args[0]);
-    execute_cli_tool(executor, "inspect_project", json!({ "project_path": path }))
-}
-
-fn run_cli_apply(app: &ShitateyaApp, executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
-    let raw_project_path = &args[0];
+fn run_cli_apply(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
+    let project_path = &args[0];
     let operation = &args[1];
-    let project_path = if operation == "create_project" {
-        raw_project_path.clone()
-    } else {
-        resolve_existing_cli_project_path(app, raw_project_path)
-    };
     let raw_json = match args.get(2).map(String::as_str) {
         None => "{}".to_string(),
         Some("-") => {

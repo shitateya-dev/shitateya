@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::karaoke::KaraokeSubtitleSpec;
+use super::karaoke::{has_visible_karaoke_text, KaraokeSubtitleSpec};
 use super::subtitle_wrap::{estimate_line_width_px, wrap_subtitle_lines};
 use super::TimelineError;
 
@@ -137,6 +137,7 @@ impl SubtitleCue {
         self.karaoke
             .as_ref()
             .is_some_and(KaraokeSubtitleSpec::is_animated)
+            && has_visible_karaoke_text(&self.text)
     }
 
     pub fn validate(&self) -> Result<(), TimelineError> {
