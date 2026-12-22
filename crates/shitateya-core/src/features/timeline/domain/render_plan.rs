@@ -263,6 +263,43 @@ impl TimelineRenderPlan {
         range_end_ms: Option<u32>,
         background_hex: Option<&str>,
     ) -> Result<Self, TimelineError> {
+        Self::from_sequence_in_range_with_min_duration(
+            sequence,
+            spec,
+            range_start_ms,
+            range_end_ms,
+            background_hex,
+            0,
+        )
+    }
+
+    /// Builds a video-only render plan for a fixed-window preview cache segment where
+    /// even empty or partial-clip tail windows must render exact `[range_start_ms, range_end_ms)`.
+    pub fn from_sequence_for_preview_segment(
+        sequence: &TimelineSequence,
+        spec: &VideoExportSpec,
+        range_start_ms: u32,
+        range_end_ms: u32,
+        background_hex: Option<&str>,
+    ) -> Result<Self, TimelineError> {
+        Self::from_sequence_in_range_with_min_duration(
+            sequence,
+            spec,
+            Some(range_start_ms),
+            Some(range_end_ms),
+            background_hex,
+            range_end_ms,
+        )
+    }
+
+    fn from_sequence_in_range_with_min_duration(
+        sequence: &TimelineSequence,
+        spec: &VideoExportSpec,
+        range_start_ms: Option<u32>,
+        range_end_ms: Option<u32>,
+        background_hex: Option<&str>,
+        min_total_duration_ms: u32,
+    ) -> Result<Self, TimelineError> {
         spec.validate()?;
 
         let audible_track_ids = sequence.audible_track_ids(spec.mix_preset);
@@ -297,7 +334,7 @@ impl TimelineRenderPlan {
             Vec::new()
         };
 
-        let total_duration_ms = sequence.total_duration_ms();
+        let total_duration_ms = sequence.total_duration_ms().max(min_total_duration_ms);
         let effective_full_ms = total_duration_ms.max(1_000);
         let resolved_range =
             resolve_export_window(effective_full_ms, range_start_ms, range_end_ms)?;

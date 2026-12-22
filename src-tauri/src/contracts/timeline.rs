@@ -1074,3 +1074,66 @@ pub struct DetectAudioBeatsResultDto {
     pub analyzed_duration_ms: u32,
     pub timeline: TimelineSnapshotDto,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewCacheSegmentStateDto {
+    Pending,
+    Rendering,
+    Ready,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewCacheSegmentStatusDto {
+    pub index: u32,
+    pub start_ms: u32,
+    pub end_ms: u32,
+    pub hash: String,
+    pub state: PreviewCacheSegmentStateDto,
+    #[serde(default)]
+    #[specta(optional)]
+    pub media_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewCachePlanDto {
+    pub project_id: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub segment_duration_ms: u32,
+    pub total_duration_ms: u32,
+    pub ready_count: u32,
+    pub total_count: u32,
+    pub segments: Vec<PreviewCacheSegmentStatusDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectPreviewCacheInput {
+    pub project_id: String,
+    #[serde(default)]
+    #[specta(optional)]
+    pub preview_scale: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PreparePreviewCacheInput {
+    pub project_id: String,
+    #[serde(default)]
+    #[specta(optional)]
+    pub preview_scale: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub priority_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelPreviewCacheInput {
+    pub project_id: String,
+}

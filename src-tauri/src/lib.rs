@@ -2,6 +2,7 @@ pub mod commands;
 pub mod contracts;
 pub mod headless;
 
+use std::io::{Read, Seek, SeekFrom};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -17,8 +18,11 @@ use shitateya_core::features::timeline::domain::{
     MAX_PREVIEW_CHUNK_FRAMES,
 };
 use tauri::http::{
-    header::{ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONTENT_TYPE},
-    Response, StatusCode,
+    header::{
+        ACCEPT_RANGES, ACCESS_CONTROL_ALLOW_ORIGIN, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE,
+        CONTENT_TYPE, RANGE,
+    },
+    Method, Response, StatusCode,
 };
 use tauri::ipc::InvokeBody;
 use tauri::{AppHandle, Emitter, Manager, WebviewWindowBuilder};
@@ -60,15 +64,16 @@ use crate::commands::scene_presets::{
 };
 use crate::commands::timeline::{
     add_clip_effect, add_timeline_clip, add_timeline_marker, add_timeline_track,
-    append_media_clips, detect_audio_beats_to_markers, export_subtitles_srt, export_video,
-    get_timeline, import_subtitles_srt, move_timeline_clip, remove_adjustment_clip,
-    remove_audio_split_edit, remove_clip_effect, remove_clip_keyframe, remove_clip_speed_ramp,
-    remove_styled_transition, remove_subtitle_cue, remove_timeline_clip, remove_timeline_marker,
-    render_timeline_frame, set_audio_mix_preset, set_audio_split_edit, set_clip_audio_mix,
-    set_clip_blend_mode, set_clip_speed_ramp, set_clip_transition, set_styled_transition,
-    set_track_audio_mix, set_track_state, snap_to_nearest_marker, split_timeline_clip,
-    trim_timeline_clip, update_clip_adjustment, update_clip_keyframe, update_clip_transform,
-    upsert_adjustment_clip, upsert_clip_keyframe, upsert_ducking_rule, upsert_subtitle_cue,
+    append_media_clips, cancel_preview_cache, detect_audio_beats_to_markers, export_subtitles_srt,
+    export_video, get_timeline, import_subtitles_srt, inspect_preview_cache, move_timeline_clip,
+    prepare_preview_cache, remove_adjustment_clip, remove_audio_split_edit, remove_clip_effect,
+    remove_clip_keyframe, remove_clip_speed_ramp, remove_styled_transition, remove_subtitle_cue,
+    remove_timeline_clip, remove_timeline_marker, render_timeline_frame, set_audio_mix_preset,
+    set_audio_split_edit, set_clip_audio_mix, set_clip_blend_mode, set_clip_speed_ramp,
+    set_clip_transition, set_styled_transition, set_track_audio_mix, set_track_state,
+    snap_to_nearest_marker, split_timeline_clip, trim_timeline_clip, update_clip_adjustment,
+    update_clip_keyframe, update_clip_transform, upsert_adjustment_clip, upsert_clip_keyframe,
+    upsert_ducking_rule, upsert_subtitle_cue,
 };
 use crate::commands::AppState;
 use crate::contracts::{AgentSyncEventDto, ExportProgressEventDto};
@@ -247,6 +252,124 @@ fn parse_query_mix_preset(query: Option<&str>, key: &str) -> Option<AudioMixPres
     })
 }
 
+fn parse_http_byte_range(header_value: &str, total_len: u64) -> Option<(u64, u64)> {
+    if total_len == 0 {
+        return None;
+    }
+    let spec = header_value.trim().strip_prefix("bytes=")?;
+    let first_range = spec.split(',').next()?.trim();
+    let (start_str, end_str) = first_range.split_once('-')?;
+    let start_str = start_str.trim();
+    let end_str = end_str.trim();
+
+    if start_str.is_empty() {
+        let suffix_len = end_str.parse::<u64>().ok()?;
+        if suffix_len == 0 {
+            return None;
+        }
+        let start = total_len.saturating_sub(suffix_len);
+        return Some((start, total_len - 1));
+    }
+
+    let start = start_str.parse::<u64>().ok()?;
+    if start >= total_len {
+        return None;
+    }
+    let end = if end_str.is_empty() {
+        total_len - 1
+    } else {
+        end_str.parse::<u64>().ok()?.min(total_len - 1)
+    };
+    if end < start {
+        return None;
+    }
+    Some((start, end))
+}
+
+fn serve_mp4_with_range(
+    file_path: &std::path::Path,
+    range_header: Option<&str>,
+    is_head: bool,
+) -> Response<Vec<u8>> {
+    let Ok(mut file) = std::fs::File::open(file_path) else {
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .body(b"preview cache segment not found".to_vec())
+            .unwrap_or_else(|_| Response::new(Vec::new()));
+    };
+    let Ok(meta) = file.metadata() else {
+        return Response::builder()
+            .status(StatusCode::INTERNAL_SERVER_ERROR)
+            .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .body(b"preview cache metadata error".to_vec())
+            .unwrap_or_else(|_| Response::new(Vec::new()));
+    };
+    let total_len = meta.len();
+
+    if let Some(raw_range) = range_header {
+        let Some((start, end)) = parse_http_byte_range(raw_range, total_len) else {
+            return Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(ACCEPT_RANGES, "bytes")
+                .header(CONTENT_RANGE, format!("bytes */{total_len}"))
+                .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .body(Vec::new())
+                .unwrap_or_else(|_| Response::new(Vec::new()));
+        };
+        let chunk_len = end - start + 1;
+        let mut buf = Vec::new();
+        if !is_head {
+            if file.seek(SeekFrom::Start(start)).is_err() {
+                return Response::builder()
+                    .status(StatusCode::INTERNAL_SERVER_ERROR)
+                    .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                    .body(Vec::new())
+                    .unwrap_or_else(|_| Response::new(Vec::new()));
+            }
+            buf.reserve(chunk_len as usize);
+            if file.take(chunk_len).read_to_end(&mut buf).is_err() {
+                return Response::builder()
+                    .status(StatusCode::INTERNAL_SERVER_ERROR)
+                    .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                    .body(Vec::new())
+                    .unwrap_or_else(|_| Response::new(Vec::new()));
+            }
+        }
+        return Response::builder()
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(CONTENT_TYPE, "video/mp4")
+            .header(ACCEPT_RANGES, "bytes")
+            .header(CONTENT_RANGE, format!("bytes {start}-{end}/{total_len}"))
+            .header(CONTENT_LENGTH, chunk_len.to_string())
+            .header(CACHE_CONTROL, "public, max-age=31536000, immutable")
+            .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .body(buf)
+            .unwrap_or_else(|_| Response::new(Vec::new()));
+    }
+
+    let mut body = Vec::new();
+    if !is_head {
+        body.reserve(total_len as usize);
+        if file.read_to_end(&mut body).is_err() {
+            return Response::builder()
+                .status(StatusCode::INTERNAL_SERVER_ERROR)
+                .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .body(Vec::new())
+                .unwrap_or_else(|_| Response::new(Vec::new()));
+        }
+    }
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, "video/mp4")
+        .header(ACCEPT_RANGES, "bytes")
+        .header(CONTENT_LENGTH, total_len.to_string())
+        .header(CACHE_CONTROL, "public, max-age=31536000, immutable")
+        .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .body(body)
+        .unwrap_or_else(|_| Response::new(Vec::new()))
+}
+
 fn apply_platform_titlebar<'a, R: tauri::Runtime, M: Manager<R>>(
     builder: WebviewWindowBuilder<'a, R, M>,
 ) -> WebviewWindowBuilder<'a, R, M> {
@@ -351,6 +474,9 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             import_subtitles_srt,
             export_subtitles_srt,
             render_timeline_frame,
+            inspect_preview_cache,
+            prepare_preview_cache,
+            cancel_preview_cache,
             export_video,
             upsert_adjustment_clip,
             remove_adjustment_clip,
@@ -440,13 +566,31 @@ pub fn run_with_launch_path(launch_project_path: Option<String>) {
             |ctx, request, responder| {
                 let path = request.uri().path().to_string();
                 let query = request.uri().query().map(str::to_string);
+                let range_header = request
+                    .headers()
+                    .get(RANGE)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_string);
+                let is_head = request.method() == Method::HEAD;
                 let core = Arc::clone(&ctx.app_handle().state::<AppState>().core);
 
                 tauri::async_runtime::spawn_blocking(move || {
                     let response = panic::catch_unwind(AssertUnwindSafe(|| {
                         let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
 
-                        if segments.len() >= 2 && segments[0] == "preview" {
+                        if segments.len() == 3 && segments[0] == "preview-cache" {
+                            if let Some(hash) = segments[2].strip_suffix(".mp4") {
+                                if let Some(file_path) =
+                                    core.resolve_preview_cache_segment_path(segments[1], hash)
+                                {
+                                    return serve_mp4_with_range(
+                                        &file_path,
+                                        range_header.as_deref(),
+                                        is_head,
+                                    );
+                                }
+                            }
+                        } else if segments.len() >= 2 && segments[0] == "preview" {
                             if let Ok(rendered) = core
                                 .render_project_preview_bounded(segments[1], PREVIEW_MAX_EDGE_PX)
                             {
