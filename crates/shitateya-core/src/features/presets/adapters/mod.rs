@@ -128,12 +128,13 @@ impl PresetStorePort for JsonFilePresetStore {
         );
         let tmp_path = self.root_dir.join(tmp_name);
 
-        fs::write(&tmp_path, json).map_err(|err| {
-            PresetError::Storage(format!(
+        if let Err(err) = fs::write(&tmp_path, json) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(PresetError::Storage(format!(
                 "Failed to write temporary preset '{}': {err}",
                 tmp_path.display()
-            ))
-        })?;
+            )));
+        }
         if let Err(err) = fs::rename(&tmp_path, &target) {
             let _ = fs::remove_file(&tmp_path);
             return Err(PresetError::Storage(format!(
@@ -179,7 +180,9 @@ impl PresetStorePort for JsonFilePresetStore {
             if file_name.starts_with('.') || !file_name.ends_with(PRESET_FILE_SUFFIX) {
                 continue;
             }
-            presets.push(Self::read_preset_file(&path)?);
+            if let Ok(preset) = Self::read_preset_file(&path) {
+                presets.push(preset);
+            }
         }
 
         presets.sort_by(|a, b| a.id.cmp(&b.id));
@@ -318,12 +321,13 @@ impl ScenePresetStorePort for JsonFileScenePresetStore {
         );
         let tmp_path = self.root_dir.join(tmp_name);
 
-        fs::write(&tmp_path, json).map_err(|err| {
-            PresetError::Storage(format!(
+        if let Err(err) = fs::write(&tmp_path, json) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(PresetError::Storage(format!(
                 "Failed to write temporary scene preset '{}': {err}",
                 tmp_path.display()
-            ))
-        })?;
+            )));
+        }
         if let Err(err) = fs::rename(&tmp_path, &target) {
             let _ = fs::remove_file(&tmp_path);
             return Err(PresetError::Storage(format!(
@@ -368,7 +372,9 @@ impl ScenePresetStorePort for JsonFileScenePresetStore {
             if file_name.starts_with('.') || !file_name.ends_with(SCENE_PRESET_FILE_SUFFIX) {
                 continue;
             }
-            presets.push(Self::read_scene_file(&path)?);
+            if let Ok(preset) = Self::read_scene_file(&path) {
+                presets.push(preset);
+            }
         }
         presets.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(presets)
