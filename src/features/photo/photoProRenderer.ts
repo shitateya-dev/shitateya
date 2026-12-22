@@ -79,6 +79,14 @@ import {
   type MagicWandPreviewSample,
 } from "./magicWandRefineEngine";
 import {
+  exportOnionSkinFramePixels,
+  hasActiveOnionSkinContent,
+  type OnionSkinProjectState,
+  type PressureStroke,
+  renderOnionSkinPreviewFrame,
+} from "./onionSkinEngine";
+import { getOnionSkinState, resolveProjectOnionSkin } from "./onionSkinStore";
+import {
   applyPenCutoutToImageData,
   hasActivePenCutout,
   type PenCutoutConfig,
@@ -177,6 +185,15 @@ export interface PhotoProRenderOptions {
   activeDodgeBurnStroke?: DodgeBurnStroke | null;
   layerDetailDehaze?: Readonly<Record<string, PhotoDetailDehazeSpec>> | null;
   semanticPaint?: SemanticPaintProjectState | null;
+  onionSkin?: OnionSkinProjectState | null;
+  activeOnionSkinStroke?: PressureStroke | null;
+  /**
+   * プレビュー専用フラグ。既定は false とし、書き出し経路では常にオニオンスキンの
+   * 透過参照絵を 1 ピクセルも混入させないことを構造的に保証する。
+   */
+  includeOnionSkinOverlay?: boolean;
+  /** コマ単位書き出し時の対象フレームインデックス（オニオンスキンは常に除外） */
+  onionSkinFrameIndex?: number;
   lensPerspective?: LensPerspectiveConfig | null;
   cropStraighten?: CropStraightenConfig | null;
   canvasExtensionFill?: CanvasExtensionFillConfig | null;
@@ -1829,6 +1846,15 @@ export function renderPhotoProToCanvas(
     options.semanticPaint !== undefined
       ? options.semanticPaint
       : resolveProjectSemanticPaint(getSemanticPaintState(), project.id);
+  const effectiveOnionSkin: OnionSkinProjectState | null =
+    options.onionSkin !== undefined
+      ? options.onionSkin
+      : resolveProjectOnionSkin(getOnionSkinState(), project.id);
+  const hasOnionSkinToComposite = Boolean(
+    !options.bypassAdjustment &&
+      effectiveOnionSkin &&
+      hasActiveOnionSkinContent(effectiveOnionSkin, options.activeOnionSkinStroke),
+  );
   const effectiveMagicWand: MagicWandConfig | null =
     options.magicWand !== undefined
       ? options.magicWand
@@ -2066,6 +2092,21 @@ export function renderPhotoProToCanvas(
           commitCroppedRgbaToCanvas(canvas, ctx, imageData, cropped);
           return computeHistogramFromRgba(cropped.data, cropped.width, cropped.height);
         }
+        if (hasOnionSkinToComposite && effectiveOnionSkin) {
+          const composed =
+            options.includeOnionSkinOverlay === true
+              ? renderOnionSkinPreviewFrame(imageData, effectiveOnionSkin, {
+                  includeOnionSkin: true,
+                  activeStroke: options.activeOnionSkinStroke ?? null,
+                })
+              : exportOnionSkinFramePixels(
+                  imageData,
+                  effectiveOnionSkin,
+                  options.onionSkinFrameIndex ?? effectiveOnionSkin.currentFrameIndex,
+                );
+          imageData.data.set(composed.data);
+          hist = computeHistogramFromRgba(imageData.data, imageData.width, imageData.height);
+        }
         ctx.putImageData(imageData, 0, 0);
         return hist;
       } catch {
@@ -2101,7 +2142,10 @@ export function renderPhotoProToCanvas(
         primaryImage,
       );
     } else {
-      ctx.fillStyle = project.canvas.backgroundHex || "#141518";
+      ctx.fillStyle =
+        visibleLayers.length === 0 && hasOnionSkinToComposite
+          ? "#FFFFFF"
+          : project.canvas.backgroundHex || "#141518";
       ctx.fillRect(0, 0, w, h);
     }
   }
@@ -2560,6 +2604,21 @@ export function renderPhotoProToCanvas(
     );
     commitCroppedRgbaToCanvas(canvas, ctx, imageData, cropped);
     return computeHistogramFromRgba(cropped.data, cropped.width, cropped.height);
+  }
+  if (hasOnionSkinToComposite && effectiveOnionSkin) {
+    const composed =
+      options.includeOnionSkinOverlay === true
+        ? renderOnionSkinPreviewFrame(imageData, effectiveOnionSkin, {
+            includeOnionSkin: true,
+            activeStroke: options.activeOnionSkinStroke ?? null,
+          })
+        : exportOnionSkinFramePixels(
+            imageData,
+            effectiveOnionSkin,
+            options.onionSkinFrameIndex ?? effectiveOnionSkin.currentFrameIndex,
+          );
+    imageData.data.set(composed.data);
+    finalHist = computeHistogramFromRgba(imageData.data, imageData.width, imageData.height);
   }
 
   ctx.putImageData(imageData, 0, 0);
