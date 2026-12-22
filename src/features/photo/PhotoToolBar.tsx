@@ -54,7 +54,10 @@ export function handlePhotoToolBarKeyDown(
     | "target"
     | "preventDefault"
   >,
-  studio: Pick<StudioStateController, "workspace" | "activeStudioMode" | "exportModalOpen">,
+  studio: Pick<
+    StudioStateController,
+    "workspace" | "activeStudioMode" | "exportModalOpen" | "selectedLayerId"
+  >,
   selectTool: (tool: ExtendedPhotoToolId) => void,
 ): boolean {
   if (event.defaultPrevented) return false;
@@ -128,8 +131,20 @@ export function handlePhotoToolBarKeyDown(
   }
   if (key === "x" && !event.shiftKey) {
     event.preventDefault();
-    photoProActions.swapFgBgColors();
+    if (getPhotoProState().extendedTool === "mask") {
+      photoProActions.toggleMaskMode();
+    } else {
+      photoProActions.swapFgBgColors();
+    }
     return true;
+  }
+  if (event.key === "\\" && !event.shiftKey) {
+    if (studio.selectedLayerId) {
+      event.preventDefault();
+      photoProActions.toggleLayerMaskRubylith(studio.selectedLayerId);
+      return true;
+    }
+    return false;
   }
   if (key === "d" && !event.shiftKey) {
     event.preventDefault();
@@ -149,6 +164,63 @@ export function handlePhotoToolBarKeyDown(
       return true;
     }
   }
+  return false;
+}
+
+export interface PhotoLayerShortcutCallbacks {
+  readonly onDuplicate: () => void;
+  readonly onDelete: () => void;
+}
+
+/**
+ * Photoshop-standard layer shortcuts in Photo workspace:
+ * - Ctrl/Cmd+J: duplicate selected layer
+ * - Delete / Backspace: remove selected unlocked layer
+ */
+export function handlePhotoLayerShortcutKeyDown(
+  event: Pick<
+    ShortcutKeyboardEventLike,
+    | "key"
+    | "metaKey"
+    | "ctrlKey"
+    | "shiftKey"
+    | "altKey"
+    | "defaultPrevented"
+    | "target"
+    | "preventDefault"
+  >,
+  studio: Pick<StudioStateController, "workspace" | "activeStudioMode" | "exportModalOpen">,
+  selectedLayer: { readonly id: string; readonly locked: boolean } | null | undefined,
+  callbacks: PhotoLayerShortcutCallbacks,
+): boolean {
+  if (event.defaultPrevented) return false;
+  const effectiveMode = studio.activeStudioMode ?? studio.workspace;
+  if (effectiveMode !== "photo") return false;
+  if (isEditableKeyboardTarget(event.target)) return false;
+  if (isStudioBlockingModalOpen(studio)) return false;
+  if (!selectedLayer) return false;
+
+  const mod = event.metaKey || event.ctrlKey;
+  const key = event.key.toLowerCase();
+
+  if (mod && !event.shiftKey && !event.altKey && key === "j") {
+    event.preventDefault();
+    callbacks.onDuplicate();
+    return true;
+  }
+
+  if (
+    !mod &&
+    !event.shiftKey &&
+    !event.altKey &&
+    (event.key === "Delete" || event.key === "Backspace")
+  ) {
+    if (selectedLayer.locked) return false;
+    event.preventDefault();
+    callbacks.onDelete();
+    return true;
+  }
+
   return false;
 }
 

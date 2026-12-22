@@ -19,6 +19,7 @@ import { formatRulerLabel } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { TimelineClipDto_Serialize } from "../../generated/bindings";
 import { AutoCutScenePanel } from "./AutoCutScenePanel";
+import { DepthCameraPanel } from "./DepthCameraPanel";
 import {
   type AdjustmentClipSpec,
   type AdjustmentScopeMode,
@@ -285,6 +286,9 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
       data-testid="pro-edits-inspector"
       className="divide-y divide-[var(--border-subtle)] text-[11px]"
     >
+      {/* -1. 2.5D Multi-Plane Depth Camera & Rack Focus (Issue #496) */}
+      <DepthCameraPanel studio={studio} selectedClip={selectedClip} />
+
       {/* 0. Trim Paths & Tip-Following Marker (Issue #485) */}
       <TrimPathPanel studio={studio} />
 

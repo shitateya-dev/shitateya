@@ -402,7 +402,10 @@ describe("タイムライン重ね合成モード・独自ベジェ＆直接編�
       }),
     );
     expect(tabHtml).toContain('data-keyframe-row="kf_zoom_0"');
-    expect(tabHtml).toContain("cubic-bezier(0.16, 1.00, 0.30, 1.00)");
+    // Issue #534: 緩急見出しは途切れやすい英語数式ではなく日本語プリセット名を表示し、制御点入力欄に小数値を表示する
+    expect(tabHtml).toContain('data-testid="keyframe-easing-summary"');
+    expect(tabHtml).toContain('value="0.16"');
+    expect(tabHtml).toContain('value="0.3"');
 
     // Tauri クライアントも updateClipKeyframe を直接転送する
     const updateKfMock = vi.fn(async () => updatedTl);

@@ -129,6 +129,8 @@ export const commands = {
 	removeAdjustmentClip: (input: RemoveAdjustmentClipInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_adjustment_clip", { input }, options),
 	upsertTrimPath: (input: UpsertTrimPathInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("upsert_trim_path", { input }, options),
 	removeTrimPath: (input: RemoveTrimPathInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_trim_path", { input }, options),
+	setDepthCamera: (input: SetDepthCameraInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_depth_camera", { input }, options),
+	setClipDepthPlane: (input: SetClipDepthPlaneInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_depth_plane", { input }, options),
 	importImageSequenceClip: (input: ImportImageSequenceClipInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("import_image_sequence_clip", { input }, options),
 	setClipImageSequenceGapPolicy: (input: SetClipImageSequenceGapPolicyInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_image_sequence_gap_policy", { input }, options),
 	replaceClipImageSequenceFrame: (input: ReplaceClipImageSequenceFrameInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("replace_clip_image_sequence_frame", { input }, options),
@@ -1042,6 +1044,18 @@ export type ClipColorAdjustmentDto = {
 	tint: number | null,
 };
 
+export type ClipDepthPlaneSpecDto = {
+	enabled: boolean,
+	depthZ: number | null,
+	offsetX: number | null,
+	offsetY: number | null,
+	scale: number | null,
+	rotationXDeg: number | null,
+	rotationYDeg: number | null,
+	rotationZDeg: number | null,
+	autoScaleForDepth: boolean,
+};
+
 export type ClipKeyerSpecDto = {
 	enabled: boolean,
 	mode: KeyerModeDto,
@@ -1501,6 +1515,71 @@ export type DeletePresetInput = {
 export type DeleteSceneCompositionPresetInput = {
 	id: string,
 };
+
+export type DepthCameraKeyframeDto = {
+	timeMs: number,
+	position: [(number | null), (number | null), (number | null)],
+	target: [(number | null), (number | null), (number | null)],
+	fovYDeg: number | null,
+	rollDeg: number | null,
+	easing: EasingKindDto,
+};
+
+export type DepthCameraSpecDto = DepthCameraSpecDto_Serialize | DepthCameraSpecDto_Deserialize;
+
+export type DepthCameraSpecDto_Deserialize = {
+	enabled: boolean,
+	cameraPosition: [(number | null), (number | null), (number | null)],
+	cameraTarget: [(number | null), (number | null), (number | null)],
+	cameraFovYDeg: number | null,
+	cameraRollDeg: number | null,
+	dofEnabled: boolean,
+	dofFocusDistance: number | null,
+	dofFocusRange: number | null,
+	dofBlurRadius: number | null,
+	dofFocusMode: DepthFocusModeDto,
+	dofFocusTargetClipId?: string | null,
+	cameraKeyframes: DepthCameraKeyframeDto[],
+	focusKeyframes: DepthFocusKeyframeDto_Deserialize[],
+};
+
+export type DepthCameraSpecDto_Serialize = {
+	enabled: boolean,
+	cameraPosition: [(number | null), (number | null), (number | null)],
+	cameraTarget: [(number | null), (number | null), (number | null)],
+	cameraFovYDeg: number | null,
+	cameraRollDeg: number | null,
+	dofEnabled: boolean,
+	dofFocusDistance: number | null,
+	dofFocusRange: number | null,
+	dofBlurRadius: number | null,
+	dofFocusMode: DepthFocusModeDto,
+	dofFocusTargetClipId?: string,
+	cameraKeyframes: DepthCameraKeyframeDto[],
+	focusKeyframes: DepthFocusKeyframeDto_Serialize[],
+};
+
+export type DepthFocusKeyframeDto = DepthFocusKeyframeDto_Serialize | DepthFocusKeyframeDto_Deserialize;
+
+export type DepthFocusKeyframeDto_Deserialize = {
+	timeMs: number,
+	focusDistance: number | null,
+	focusRange: number | null,
+	blurRadius: number | null,
+	focusTargetClipId?: string | null,
+	easing: EasingKindDto,
+};
+
+export type DepthFocusKeyframeDto_Serialize = {
+	timeMs: number,
+	focusDistance: number | null,
+	focusRange: number | null,
+	blurRadius: number | null,
+	focusTargetClipId?: string,
+	easing: EasingKindDto,
+};
+
+export type DepthFocusModeDto = "manual" | "follow_target" | "follow_clip";
 
 export type DetectAudioBeatsInput = DetectAudioBeatsInput_Serialize | DetectAudioBeatsInput_Deserialize;
 
@@ -3500,6 +3579,20 @@ export type SetClipBlendModeInput = {
 	blendMode: TimelineBlendModeDto,
 };
 
+export type SetClipDepthPlaneInput = SetClipDepthPlaneInput_Serialize | SetClipDepthPlaneInput_Deserialize;
+
+export type SetClipDepthPlaneInput_Deserialize = {
+	projectId: string,
+	clipId: string,
+	depthPlane?: ClipDepthPlaneSpecDto | null,
+};
+
+export type SetClipDepthPlaneInput_Serialize = {
+	projectId: string,
+	clipId: string,
+	depthPlane?: ClipDepthPlaneSpecDto,
+};
+
 export type SetClipImageSequenceGapPolicyInput = SetClipImageSequenceGapPolicyInput_Serialize | SetClipImageSequenceGapPolicyInput_Deserialize;
 
 export type SetClipImageSequenceGapPolicyInput_Deserialize = {
@@ -3618,6 +3711,18 @@ export type SetDefaultKaraokeSubtitleInput_Serialize = {
 
 export type SetDefaultProjectsDirInput = {
 	dir: string,
+};
+
+export type SetDepthCameraInput = SetDepthCameraInput_Serialize | SetDepthCameraInput_Deserialize;
+
+export type SetDepthCameraInput_Deserialize = {
+	projectId: string,
+	depthCamera?: DepthCameraSpecDto_Deserialize | null,
+};
+
+export type SetDepthCameraInput_Serialize = {
+	projectId: string,
+	depthCamera?: DepthCameraSpecDto_Serialize,
 };
 
 export type SetDialogDirInput = {
@@ -4083,6 +4188,8 @@ export type TimelineSnapshotDto_Deserialize = {
 	duckingRules: DuckingRuleDto[],
 	adjustmentClips?: AdjustmentClipDto_Deserialize[] | null,
 	trimPaths?: TrimPathOverlayDto_Deserialize[] | null,
+	depthCamera?: DepthCameraSpecDto_Deserialize | null,
+	clipDepthPlanes?: { [key in string]: ClipDepthPlaneSpecDto } | null,
 	audioSplitEdits?: AudioSplitEditDto_Deserialize[] | null,
 	speedRamps?: SpeedRampSpecDto[] | null,
 	styledTransitions?: StyledTransitionSpecDto_Deserialize[] | null,
@@ -4110,6 +4217,8 @@ export type TimelineSnapshotDto_Serialize = {
 	duckingRules: DuckingRuleDto[],
 	adjustmentClips?: AdjustmentClipDto_Serialize[],
 	trimPaths?: TrimPathOverlayDto_Serialize[],
+	depthCamera?: DepthCameraSpecDto_Serialize,
+	clipDepthPlanes?: { [key in string]: ClipDepthPlaneSpecDto },
 	audioSplitEdits?: AudioSplitEditDto_Serialize[],
 	speedRamps?: SpeedRampSpecDto[],
 	styledTransitions?: StyledTransitionSpecDto_Serialize[],

@@ -1,6 +1,7 @@
 mod adjustment_clip_renderer;
 mod audio_decoder;
 mod beat_detector;
+mod depth_camera_renderer;
 mod export_finishing;
 mod ffmpeg_exporter;
 mod frame_rate_probe;

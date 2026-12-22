@@ -4,8 +4,10 @@ import {
   BookOpen,
   CalendarClock,
   CheckCircle2,
+  Copy,
   ExternalLink,
   GitBranch,
+  Info,
   Link2,
   Lock,
   MapPin,
@@ -27,7 +29,6 @@ import {
 import { WorldBibleKindIcon } from "./WorldBibleSidebar";
 import {
   canUseSeriesScope,
-  formatShortEntryId,
   getWorldBibleScopeLabel,
   resolveEntryLinkedSamples,
   type UpdateWorldBibleEntryPatch,
@@ -136,6 +137,8 @@ export function WorldBibleEditor({
   const [pickerNote, setPickerNote] = useState("");
   const [rebindingAssetId, setRebindingAssetId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [showAdminInfo, setShowAdminInfo] = useState(false);
+  const [copiedAdminId, setCopiedAdminId] = useState(false);
   const ruleKeySeqRef = useRef(0);
   const ruleKeysByEntryRef = useRef<Map<string, string[]>>(new Map());
 
@@ -293,13 +296,17 @@ export function WorldBibleEditor({
                   </select>
                 </label>
 
-                <span
-                  data-testid="world-bible-immutable-id"
-                  title="不変の設定識別子（名前を変えても見本との参照が切れません）"
-                  className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]"
+                <button
+                  type="button"
+                  data-testid="world-bible-admin-info-toggle"
+                  aria-expanded={showAdminInfo}
+                  title="改名しても参照が切れない管理情報を確認・コピー"
+                  onClick={() => setShowAdminInfo((prev) => !prev)}
+                  className="inline-flex h-[24px] items-center gap-1 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 >
-                  ID: {entry.entryId}
-                </span>
+                  <Info className="h-3 w-3" />
+                  <span>管理情報</span>
+                </button>
               </div>
 
               {/* Scope Toggle & Delete */}
@@ -378,6 +385,29 @@ export function WorldBibleEditor({
               </div>
             </div>
 
+            {showAdminInfo && (
+              <div
+                data-testid="world-bible-admin-info-panel"
+                className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-[10px] text-[var(--text-secondary)]"
+              >
+                <span data-testid="world-bible-immutable-id" className="font-mono">
+                  管理識別子: {entry.entryId}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(entry.entryId);
+                    setCopiedAdminId(true);
+                    window.setTimeout(() => setCopiedAdminId(false), 1500);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Copy className="h-3 w-3" />
+                  <span>{copiedAdminId ? "コピー済み" : "コピー"}</span>
+                </button>
+              </div>
+            )}
+
             {/* Duplicate Name Notice */}
             {isDuplicateTitle && (
               <div
@@ -387,9 +417,8 @@ export function WorldBibleEditor({
                 <div className="flex items-center gap-1.5">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                   <span>
-                    同じ名称「{entry.title}」の設定が {sameTitleEntries.length} 件あります。識別子（
-                    {formatShortEntryId(entry.entryId)}
-                    ）で厳密に区別されており、改名しても見本リンクは保たれます。区別メモを入力すると一覧で見分けやすくなります。
+                    同じ名称「{entry.title}」の設定が {sameTitleEntries.length}{" "}
+                    件あります。内部参照で厳密に区別されており、改名しても見本リンクは保たれます。区別メモを入力すると一覧で見分けやすくなります。
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-1">
@@ -685,8 +714,6 @@ export function WorldBibleEditor({
                             </div>
                             <div className="mt-0.5 flex items-center gap-1.5 text-[9.5px] text-[var(--text-secondary)]">
                               <span>{assetKindMeta.labelJa}</span>
-                              <span>·</span>
-                              <span className="truncate font-mono">{asset.id}</span>
                               {alreadyLinked && (
                                 <span className="rounded bg-emerald-500/15 px-1 text-[var(--badge-main-fg)]">
                                   紐づけ済
@@ -742,9 +769,11 @@ export function WorldBibleEditor({
                               <div className="text-[11.5px] font-semibold text-[var(--text-primary)]">
                                 元の見本名: {ref.capturedTitle || "（名称控えなし）"}
                               </div>
-                              <div className="font-mono text-[10px] text-[var(--text-secondary)]">
-                                元の不変ID: {ref.assetId}
-                              </div>
+                              {showAdminInfo && (
+                                <div className="font-mono text-[10px] text-[var(--text-secondary)]">
+                                  元の管理識別子: {ref.assetId}
+                                </div>
+                              )}
                               {ref.note && (
                                 <p className="text-[10.5px] text-[var(--text-secondary)]">
                                   参照メモ: {ref.note}
@@ -817,8 +846,8 @@ export function WorldBibleEditor({
                                     <div className="truncate text-[10.5px] font-semibold text-[var(--text-primary)]">
                                       {candidate.title}
                                     </div>
-                                    <div className="truncate font-mono text-[9.5px] text-[var(--text-muted)]">
-                                      {ASSET_KIND_META[candidate.kind].labelJa} · {candidate.id}
+                                    <div className="truncate text-[9.5px] text-[var(--text-secondary)]">
+                                      {ASSET_KIND_META[candidate.kind].labelJa}
                                     </div>
                                   </div>
                                 </button>
@@ -854,9 +883,6 @@ export function WorldBibleEditor({
                           </span>
                           <span className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--text-secondary)]">
                             {assetKindMeta.labelJa}
-                          </span>
-                          <span className="font-mono text-[9.5px] text-[var(--text-muted)]">
-                            {asset.id}
                           </span>
                           {renamedSinceLink && (
                             <span
