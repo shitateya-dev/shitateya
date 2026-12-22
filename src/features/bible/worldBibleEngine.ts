@@ -118,6 +118,10 @@ export interface WorldBibleContext {
    * - `null`: シリーズ共有が明示的にオフ（シリーズ共通設定を混ぜない）
    */
   readonly sharedScopeId?: string | null;
+  /** `#506` の各話識別子（`#508` 5 階層カスケードの「各話」層で利用） */
+  readonly episodeId?: string | null;
+  readonly episodeTitle?: string | null;
+  readonly episodeNumber?: number | null;
 }
 
 /**
