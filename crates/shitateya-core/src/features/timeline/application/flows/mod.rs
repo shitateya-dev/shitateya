@@ -15,14 +15,14 @@ use crate::features::timeline::domain::{
     ClipStabilizationSpec, ClipTransform, CompoundClipDefinition, CompoundClipImpactSummary,
     CompoundClipSelectionRef, CompoundInstanceMeta, CreateCompoundClipSpec, CustomLutEntry,
     DecodedClipAudio, DetectedBeats, DuckingRule, DuplicateCompoundIndependentSpec, EffectSpec,
-    ExportedVideoVariantResult, FrameRateMode, KaraokeSubtitleSpec, KeyframePatch, KeyframeSpec,
-    Model3dClipMotionPatch, Model3dClipSpec, MotionTrackAnalysisOptions, NestedClipPatch,
-    PlaceCompoundReferenceSpec, RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec,
-    StabilizationAnalysisOptions, StyledTransitionSpec, SubtitleCue, SubtitleStyle,
-    TimelineBlendMode, TimelineClip, TimelineError, TimelineMarker, TimelineMarkerKind,
-    TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind, TransitionSpec,
-    TrimPathOverlay, VideoEncodingSettings, VideoExportOutcome, VideoExportProgress,
-    VideoExportSpec, VideoVariantTargetSpec, MAX_PREVIEW_CHUNK_FRAMES,
+    ExportedVideoVariantResult, FrameRateMode, GapPolicy, ImageSequenceClipSpec,
+    KaraokeSubtitleSpec, KeyframePatch, KeyframeSpec, Model3dClipMotionPatch, Model3dClipSpec,
+    MotionTrackAnalysisOptions, NestedClipPatch, PlaceCompoundReferenceSpec, RenderedAudioChunk,
+    RenderedTimelineFrame, SpeedRampSpec, StabilizationAnalysisOptions, StyledTransitionSpec,
+    SubtitleCue, SubtitleStyle, TimelineBlendMode, TimelineClip, TimelineError, TimelineMarker,
+    TimelineMarkerKind, TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind,
+    TransitionSpec, TrimPathOverlay, VideoEncodingSettings, VideoExportOutcome,
+    VideoExportProgress, VideoExportSpec, VideoVariantTargetSpec, MAX_PREVIEW_CHUNK_FRAMES,
 };
 
 #[derive(Debug, Clone)]
@@ -150,6 +150,9 @@ impl<'a> TimelineFlows<'a> {
             }
         }
         for spec in sequence.clip_model3d.values() {
+            spec.validate()?;
+        }
+        for spec in sequence.clip_image_sequences.values() {
             spec.validate()?;
         }
         sequence.validate_compound_clips()?;
@@ -1756,6 +1759,94 @@ impl<'a> TimelineFlows<'a> {
     ) -> Result<TimelineSequence, TimelineError> {
         self.mutate_timeline(project_id, |sequence| {
             sequence.set_clip_scene_settings(clip_id, settings)
+        })
+    }
+
+    /// Places a frame-accurate transparent PNG image sequence clip onto `track_id` without
+    /// collapsing missing frame numbers.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_image_sequence_clip(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: String,
+        name: String,
+        spec: ImageSequenceClipSpec,
+        start_frame: u64,
+        placement_mode: ClipPlacementMode,
+        transform: Option<ClipTransform>,
+    ) -> Result<TimelineSequence, TimelineError> {
+        spec.validate()?;
+        let source_path = spec
+            .first_present_path()
+            .ok_or_else(|| {
+                TimelineError::InvalidSpec(
+                    "連番PNGには少なくとも1枚のフレームが必要です".to_string(),
+                )
+            })?
+            .to_string();
+        let total_slots = spec.total_slots().max(1);
+        self.mutate_timeline(project_id, |sequence| {
+            let fps = sequence.fps.max(1);
+            let start_ms = TimelineSequence::time_ms_for_frame_index(start_frame, fps);
+            let end_ms = TimelineSequence::time_ms_for_frame_index(
+                start_frame.saturating_add(total_slots),
+                fps,
+            );
+            let duration_ms = end_ms.saturating_sub(start_ms).max(1);
+            let mut clip = TimelineClip {
+                id: clip_id.clone(),
+                name: name.trim().to_string(),
+                source_path,
+                start_ms,
+                duration_ms,
+                source_in_ms: 0,
+                transform: transform.unwrap_or_default(),
+                adjustment: ClipColorAdjustment::default(),
+                transition_in: None,
+                keyframes: Vec::new(),
+                effects: Vec::new(),
+                volume_db: 0.0,
+                audio_gain_db: 0.0,
+                fade_in_ms: 0,
+                fade_out_ms: 0,
+                muted: false,
+                fit_mode: Some(ClipFitMode::Contain),
+                start_frame: Some(start_frame),
+                duration_frames: Some(total_slots),
+                source_in_frame: Some(0),
+            };
+            clip.sync_ms_from_frames(fps);
+            sequence.place_clip(track_id, clip, placement_mode)?;
+            sequence.set_clip_image_sequence(&clip_id, Some(spec))
+        })
+    }
+
+    /// Updates the missing-frame handling policy (`leave_blank`, `hold_previous`, `substitute_path`)
+    /// for an existing image sequence clip.
+    pub fn set_clip_image_sequence_gap_policy(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        gap_policy: GapPolicy,
+        substitute_path: Option<String>,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.set_clip_image_sequence_gap_policy(clip_id, gap_policy, substitute_path)
+        })
+    }
+
+    /// Replaces (or fills) a single frame slot within an image sequence clip without affecting
+    /// any other frame's order, position, or timing.
+    pub fn replace_clip_image_sequence_frame(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        frame_number: u64,
+        new_path: String,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.replace_clip_image_sequence_frame(clip_id, frame_number, new_path)
         })
     }
 
