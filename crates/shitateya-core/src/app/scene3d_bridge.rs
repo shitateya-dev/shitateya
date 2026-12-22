@@ -2,7 +2,7 @@
 //! into `project` (media probing & thumbnails), `render` (Photo 3D layers & PSD),
 //! and `timeline` (preview stills & FFmpeg MP4 export) without cross-feature imports.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -17,15 +17,18 @@ use crate::features::project::domain::{MediaAssetKind, ProbedMediaMetadata, Proj
 use crate::features::render::application::ports::Model3dRasterizerPort;
 use crate::features::render::domain::{DecodedLayerImage, Model3dLayerRenderSpec, RenderError};
 use crate::features::scene3d::domain::{
-    parse_glb_bytes, parse_obj_bytes, render_scene_frame, AlphaMode, AmbientLight, BackgroundMode,
-    Camera3D, ColorRgb, ColorRgba, DirectionalLight, LightingRig, Material3D, Mesh3D, PointLight,
-    RenderSettings, Scene3D, SceneObject3D, Transform3D, Vec3,
+    extract_obj_mtllibs, parse_glb_bytes_with_texture_decoder, parse_mtl_str,
+    parse_obj_str_with_materials, render_scene_frame, AlphaMode, AmbientLight, BackgroundMode,
+    Camera3D, ColorRgb, ColorRgba, DirectionalLight, LightingRig, Material3D, Mesh3D,
+    MeshMaterial3D, MeshTexture3D, PointLight, RenderSettings, Scene3D, SceneObject3D, Transform3D,
+    Vec3,
 };
 use crate::features::timeline::application::ports::TimelineModel3dRendererPort;
 use crate::features::timeline::domain::{Model3dClipSpec, TimelineError};
 
 const MAX_CACHED_MESHES: usize = 8;
 const DEFAULT_MODEL3D_DURATION_MS: u32 = 3_000;
+const DEFAULT_FALLBACK_BASE_COLOR_HEX: &str = "#dbe6f5";
 
 struct CachedMeshEntry {
     path: PathBuf,
@@ -71,9 +74,28 @@ impl Scene3dRenderBridge {
             .unwrap_or("model3d");
 
         let parsed = if lower.ends_with(".glb") {
-            parse_glb_bytes(&bytes, label)
+            parse_glb_bytes_with_texture_decoder(&bytes, label, |img_bytes| {
+                let decoded = image::load_from_memory(img_bytes).ok()?.to_rgba8();
+                let (w, h) = decoded.dimensions();
+                Some(MeshTexture3D {
+                    width: w,
+                    height: h,
+                    pixels: decoded.into_raw(),
+                })
+            })
         } else if lower.ends_with(".obj") {
-            parse_obj_bytes(&bytes, label)
+            let source = std::str::from_utf8(&bytes)
+                .map_err(|err| format!("OBJ file is not valid UTF-8: {err}"))?;
+            let mut mtl_materials: BTreeMap<String, MeshMaterial3D> = BTreeMap::new();
+            if let Some(parent) = p.parent() {
+                for mtl_rel in extract_obj_mtllibs(source) {
+                    let mtl_path = parent.join(&mtl_rel);
+                    if let Ok(mtl_str) = fs::read_to_string(&mtl_path) {
+                        mtl_materials.extend(parse_mtl_str(&mtl_str));
+                    }
+                }
+            }
+            parse_obj_str_with_materials(source, label, &mtl_materials)
         } else {
             return Err(format!(
                 "Unsupported 3D model format for '{path}' (supported: .glb, .obj)"
@@ -130,6 +152,12 @@ impl Scene3dRenderBridge {
             emissive: ColorRgb::BLACK,
             double_sided: true,
         };
+        // Preserve native glTF / OBJ+MTL per-primitive materials, vertex colors, and textures
+        // unless the caller explicitly overrode `base_color_hex` away from the default fallback.
+        let has_explicit_color_override = !base_color_hex
+            .trim()
+            .eq_ignore_ascii_case(DEFAULT_FALLBACK_BASE_COLOR_HEX);
+        obj.use_mesh_materials = !has_explicit_color_override;
 
         let key_rgb = parse_hex_color_rgb(key_light_color_hex);
         let rim_intensity = ((key_light_intensity * 0.45) as f32).clamp(0.0, 4.0);

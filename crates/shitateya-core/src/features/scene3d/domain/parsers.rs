@@ -1,7 +1,11 @@
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 
-use crate::features::scene3d::domain::math::{transform_normal, Mat4, Vec2, Vec3};
-use crate::features::scene3d::domain::mesh::{Mesh3D, Vertex3D};
+use crate::features::scene3d::domain::math::{
+    linear_to_srgb, transform_normal, ColorRgb, ColorRgba, Mat4, Vec2, Vec3,
+};
+use crate::features::scene3d::domain::mesh::{Mesh3D, MeshMaterial3D, MeshTexture3D, Vertex3D};
 use crate::features::scene3d::domain::scene::Scene3DError;
 
 const GLB_MAGIC: &[u8; 4] = b"glTF";
@@ -18,11 +22,129 @@ const GLTF_MODE_TRIANGLES: u32 = 4;
 const GLTF_MODE_TRIANGLE_STRIP: u32 = 5;
 const GLTF_MODE_TRIANGLE_FAN: u32 = 6;
 
+/// Extracts referenced `.mtl` library paths declared via `mtllib` lines in an OBJ source.
+pub fn extract_obj_mtllibs(source: &str) -> Vec<String> {
+    let mut libs = Vec::new();
+    for raw_line in source.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if let Some(rest) = line.strip_prefix("mtllib") {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() && rest.chars().next().is_some_and(char::is_whitespace) {
+                libs.push(trimmed.to_string());
+            }
+        }
+    }
+    libs
+}
+
+/// Parses a Wavefront `.mtl` material library into a map of material names to `MeshMaterial3D`.
+///
+/// Supports `newmtl`, `Kd` (diffuse RGB), `Ke` (emissive RGB), `d` / `Tr` (opacity),
+/// `Pm` (metallic), `Pr` (roughness), and `Ns` (Blinn-Phong shininess fallback).
+pub fn parse_mtl_str(source: &str) -> BTreeMap<String, MeshMaterial3D> {
+    let mut out = BTreeMap::new();
+    let mut current_name: Option<String> = None;
+    let mut current_mat = MeshMaterial3D::default();
+    let mut has_explicit_roughness = false;
+
+    for raw_line in source.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut tokens = line.split_whitespace();
+        let Some(tag) = tokens.next() else {
+            continue;
+        };
+        match tag {
+            "newmtl" => {
+                if let Some(prev) = current_name.take() {
+                    out.insert(prev, current_mat);
+                }
+                let name = tokens.collect::<Vec<_>>().join(" ");
+                if !name.is_empty() {
+                    current_name = Some(name);
+                    current_mat = MeshMaterial3D::default();
+                    has_explicit_roughness = false;
+                }
+            }
+            "Kd" if current_name.is_some() => {
+                if let (Some(r), Some(g), Some(b)) = (
+                    parse_opt_f32(tokens.next()),
+                    parse_opt_f32(tokens.next()),
+                    parse_opt_f32(tokens.next()),
+                ) {
+                    current_mat.base_color.r = r.clamp(0.0, 1.0);
+                    current_mat.base_color.g = g.clamp(0.0, 1.0);
+                    current_mat.base_color.b = b.clamp(0.0, 1.0);
+                }
+            }
+            "Ke" if current_name.is_some() => {
+                if let (Some(r), Some(g), Some(b)) = (
+                    parse_opt_f32(tokens.next()),
+                    parse_opt_f32(tokens.next()),
+                    parse_opt_f32(tokens.next()),
+                ) {
+                    current_mat.emissive =
+                        ColorRgb::new(r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0));
+                }
+            }
+            "d" if current_name.is_some() => {
+                if let Some(alpha) = parse_opt_f32(tokens.next()) {
+                    current_mat.base_color.a = alpha.clamp(0.0, 1.0);
+                }
+            }
+            "Tr" if current_name.is_some() => {
+                if let Some(tr) = parse_opt_f32(tokens.next()) {
+                    current_mat.base_color.a = (1.0 - tr).clamp(0.0, 1.0);
+                }
+            }
+            "Pm" if current_name.is_some() => {
+                if let Some(pm) = parse_opt_f32(tokens.next()) {
+                    current_mat.metallic = pm.clamp(0.0, 1.0);
+                }
+            }
+            "Pr" if current_name.is_some() => {
+                if let Some(pr) = parse_opt_f32(tokens.next()) {
+                    current_mat.roughness = pr.clamp(0.04, 1.0);
+                    has_explicit_roughness = true;
+                }
+            }
+            "Ns" if current_name.is_some() && !has_explicit_roughness => {
+                if let Some(ns) = parse_opt_f32(tokens.next()) {
+                    let clamped_ns = ns.max(0.0);
+                    current_mat.roughness = (2.0 / (clamped_ns + 2.0)).powf(0.25).clamp(0.08, 0.95);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(last) = current_name {
+        out.insert(last, current_mat);
+    }
+    out
+}
+
+fn parse_opt_f32(token: Option<&str>) -> Option<f32> {
+    token
+        .and_then(|raw| raw.parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+}
+
 /// Parses a UTF-8 Wavefront `.obj` byte slice into a validated `Mesh3D`.
 pub fn parse_obj_bytes(bytes: &[u8], default_name: &str) -> Result<Mesh3D, Scene3DError> {
+    parse_obj_bytes_with_materials(bytes, default_name, &BTreeMap::new())
+}
+
+/// Parses a UTF-8 Wavefront `.obj` byte slice with resolved `.mtl` materials into a validated `Mesh3D`.
+pub fn parse_obj_bytes_with_materials(
+    bytes: &[u8],
+    default_name: &str,
+    mtl_materials: &BTreeMap<String, MeshMaterial3D>,
+) -> Result<Mesh3D, Scene3DError> {
     let source = std::str::from_utf8(bytes)
         .map_err(|err| Scene3DError::ParseError(format!("OBJ file is not valid UTF-8: {err}")))?;
-    parse_obj_str(source, default_name)
+    parse_obj_str_with_materials(source, default_name, mtl_materials)
 }
 
 /// Parses a Wavefront `.obj` text document into a validated `Mesh3D`.
@@ -30,12 +152,25 @@ pub fn parse_obj_bytes(bytes: &[u8], default_name: &str) -> Result<Mesh3D, Scene
 /// Supports `v`, `vt`, `vn`, `f` (`v`, `v/vt`, `v//vn`, `v/vt/vn`), positive and
 /// negative relative indices, and fan triangulation of quads / convex n-gons.
 pub fn parse_obj_str(source: &str, default_name: &str) -> Result<Mesh3D, Scene3DError> {
+    parse_obj_str_with_materials(source, default_name, &BTreeMap::new())
+}
+
+/// Parses a Wavefront `.obj` text document with optional `.mtl` material definitions.
+pub fn parse_obj_str_with_materials(
+    source: &str,
+    default_name: &str,
+    mtl_materials: &BTreeMap<String, MeshMaterial3D>,
+) -> Result<Mesh3D, Scene3DError> {
     let mut positions: Vec<Vec3> = Vec::new();
     let mut texcoords: Vec<Vec2> = Vec::new();
     let mut normals: Vec<Vec3> = Vec::new();
 
     let mut vertices: Vec<Vertex3D> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
+    let mut out_materials: Vec<MeshMaterial3D> = Vec::new();
+    let mut mat_name_to_idx: BTreeMap<String, u32> = BTreeMap::new();
+    let mut triangle_materials: Vec<Option<u32>> = Vec::new();
+    let mut active_material: Option<u32> = None;
     let mut mesh_name = default_name.to_string();
 
     for (line_idx, raw_line) in source.lines().enumerate() {
@@ -55,6 +190,19 @@ pub fn parse_obj_str(source: &str, default_name: &str) -> Result<Mesh3D, Scene3D
                 let label: Vec<&str> = tokens.collect();
                 if !label.is_empty() && mesh_name == default_name {
                     mesh_name = label.join(" ");
+                }
+            }
+            "usemtl" => {
+                let mat_name = tokens.collect::<Vec<_>>().join(" ");
+                if let Some(&existing_idx) = mat_name_to_idx.get(&mat_name) {
+                    active_material = Some(existing_idx);
+                } else if let Some(&mat) = mtl_materials.get(&mat_name) {
+                    let idx = out_materials.len() as u32;
+                    out_materials.push(mat);
+                    mat_name_to_idx.insert(mat_name, idx);
+                    active_material = Some(idx);
+                } else {
+                    active_material = None;
                 }
             }
             "v" => {
@@ -113,10 +261,11 @@ pub fn parse_obj_str(source: &str, default_name: &str) -> Result<Mesh3D, Scene3D
                         vertices.push(Vertex3D::new(pos, norm_opt.unwrap_or(face_normal), uv));
                     }
                     indices.extend_from_slice(&[base, base + 1, base + 2]);
+                    triangle_materials.push(active_material);
                 }
             }
             _ => {
-                // Ignore unsupported non-geometry directives (mtllib, usemtl, s, l, etc.)
+                // Ignore unsupported non-geometry directives (mtllib, s, l, etc.)
             }
         }
     }
@@ -127,7 +276,11 @@ pub fn parse_obj_str(source: &str, default_name: &str) -> Result<Mesh3D, Scene3D
         ));
     }
 
-    let mesh = Mesh3D::new(mesh_name, vertices, indices);
+    let mut mesh = Mesh3D::new(mesh_name, vertices, indices);
+    if !out_materials.is_empty() && triangle_materials.iter().any(Option::is_some) {
+        mesh.materials = out_materials;
+        mesh.triangle_materials = triangle_materials;
+    }
     mesh.validate()?;
     Ok(mesh)
 }
@@ -218,6 +371,50 @@ struct GltfDocument {
     accessors: Vec<GltfAccessor>,
     #[serde(default, rename = "bufferViews")]
     buffer_views: Vec<GltfBufferView>,
+    #[serde(default)]
+    materials: Vec<GltfMaterial>,
+    #[serde(default)]
+    textures: Vec<GltfTexture>,
+    #[serde(default)]
+    images: Vec<GltfImage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GltfMaterial {
+    #[serde(rename = "pbrMetallicRoughness")]
+    pbr_metallic_roughness: Option<GltfPbrMetallicRoughness>,
+    #[serde(rename = "emissiveFactor")]
+    emissive_factor: Option<[f32; 3]>,
+    #[serde(rename = "doubleSided")]
+    double_sided: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GltfPbrMetallicRoughness {
+    #[serde(rename = "baseColorFactor")]
+    base_color_factor: Option<[f32; 4]>,
+    #[serde(rename = "metallicFactor")]
+    metallic_factor: Option<f32>,
+    #[serde(rename = "roughnessFactor")]
+    roughness_factor: Option<f32>,
+    #[serde(rename = "baseColorTexture")]
+    base_color_texture: Option<GltfTextureInfo>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GltfTextureInfo {
+    index: usize,
+}
+
+#[derive(Debug, Deserialize)]
+struct GltfTexture {
+    source: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GltfImage {
+    #[serde(rename = "bufferView")]
+    buffer_view: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -249,6 +446,7 @@ struct GltfPrimitive {
     attributes: GltfAttributes,
     indices: Option<usize>,
     mode: Option<u32>,
+    material: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -259,6 +457,8 @@ struct GltfAttributes {
     normal: Option<usize>,
     #[serde(rename = "TEXCOORD_0")]
     texcoord_0: Option<usize>,
+    #[serde(rename = "COLOR_0")]
+    color_0: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -287,8 +487,21 @@ struct GltfBufferView {
 /// Parses a glTF 2.0 binary (`.glb`) payload into a validated `Mesh3D`.
 ///
 /// Validates header magic/version/length, JSON and BIN chunks, accessor/bufferView
-/// bounds, node transforms, triangle primitives, and index ranges.
+/// bounds, node transforms, triangle primitives, index ranges, PBR materials, and `COLOR_0`.
 pub fn parse_glb_bytes(bytes: &[u8], default_name: &str) -> Result<Mesh3D, Scene3DError> {
+    parse_glb_bytes_with_texture_decoder(bytes, default_name, |_| None)
+}
+
+/// Parses a glTF 2.0 binary (`.glb`) payload into a validated `Mesh3D`, optionally
+/// decoding embedded PNG/JPEG `baseColorTexture` image payloads via `decode_texture`.
+pub fn parse_glb_bytes_with_texture_decoder<F>(
+    bytes: &[u8],
+    default_name: &str,
+    mut decode_texture: F,
+) -> Result<Mesh3D, Scene3DError>
+where
+    F: FnMut(&[u8]) -> Option<MeshTexture3D>,
+{
     if bytes.len() < 12 {
         return Err(Scene3DError::ParseError(format!(
             "GLB payload too short ({} bytes, minimum 12-byte header required)",
@@ -395,8 +608,105 @@ pub fn parse_glb_bytes(bytes: &[u8], default_name: &str) -> Result<Mesh3D, Scene
         }
     }
 
+    // Parse glTF 2.0 PBR materials (and optional embedded baseColorTexture images).
+    let mut out_textures: Vec<MeshTexture3D> = Vec::new();
+    let mut decoded_image_to_tex: BTreeMap<usize, u32> = BTreeMap::new();
+    let mut out_materials: Vec<MeshMaterial3D> = Vec::with_capacity(doc.materials.len());
+
+    for gltf_mat in &doc.materials {
+        let pbr = gltf_mat.pbr_metallic_roughness.as_ref();
+        let base_color = match pbr.and_then(|p| p.base_color_factor) {
+            Some([r, g, b, a]) => ColorRgba::new(
+                linear_to_srgb(if r.is_finite() {
+                    r.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                }),
+                linear_to_srgb(if g.is_finite() {
+                    g.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                }),
+                linear_to_srgb(if b.is_finite() {
+                    b.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                }),
+                if a.is_finite() {
+                    a.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                },
+            ),
+            None => ColorRgba::WHITE,
+        };
+        let metallic = pbr
+            .and_then(|p| p.metallic_factor)
+            .filter(|v| v.is_finite())
+            .map_or(0.20, |v| v.clamp(0.0, 1.0));
+        let roughness = pbr
+            .and_then(|p| p.roughness_factor)
+            .filter(|v| v.is_finite())
+            .map_or(0.45, |v| v.clamp(0.04, 1.0));
+        let emissive = match gltf_mat.emissive_factor {
+            Some([r, g, b]) => ColorRgb::new(
+                linear_to_srgb(if r.is_finite() {
+                    r.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }),
+                linear_to_srgb(if g.is_finite() {
+                    g.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }),
+                linear_to_srgb(if b.is_finite() {
+                    b.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }),
+            ),
+            None => ColorRgb::BLACK,
+        };
+        let double_sided = gltf_mat.double_sided.unwrap_or(true);
+
+        let base_color_texture = pbr
+            .and_then(|p| p.base_color_texture.as_ref())
+            .and_then(|info| doc.textures.get(info.index))
+            .and_then(|tex| tex.source)
+            .and_then(|img_idx| {
+                if let Some(&cached) = decoded_image_to_tex.get(&img_idx) {
+                    return Some(cached);
+                }
+                let img = doc.images.get(img_idx)?;
+                let bv_idx = img.buffer_view?;
+                let bv = doc.buffer_views.get(bv_idx)?;
+                let bv_end = bv.byte_offset.checked_add(bv.byte_length)?;
+                let img_bytes = bin.get(bv.byte_offset..bv_end)?;
+                let decoded = decode_texture(img_bytes)?;
+                if decoded.validate().is_err() {
+                    return None;
+                }
+                let tex_idx = out_textures.len() as u32;
+                out_textures.push(decoded);
+                decoded_image_to_tex.insert(img_idx, tex_idx);
+                Some(tex_idx)
+            });
+
+        out_materials.push(MeshMaterial3D {
+            base_color,
+            metallic,
+            roughness,
+            emissive,
+            double_sided,
+            base_color_texture,
+        });
+    }
+
     let mut out_vertices = Vec::new();
     let mut out_indices = Vec::new();
+    let mut out_triangle_materials: Vec<Option<u32>> = Vec::new();
+    let mut has_any_vertex_colors = false;
     let mut chosen_name: Option<String> = None;
 
     for (mesh_idx, world_mat) in placements {
@@ -435,6 +745,13 @@ pub fn parse_glb_bytes(bytes: &[u8], default_name: &str) -> Result<Mesh3D, Scene
                 Some(idx) => Some(read_gltf_vec2_accessor(&doc, bin, idx, "TEXCOORD_0")?),
                 None => None,
             };
+            let raw_colors = match prim.attributes.color_0 {
+                Some(idx) => {
+                    has_any_vertex_colors = true;
+                    Some(read_gltf_color_accessor(&doc, bin, idx)?)
+                }
+                None => None,
+            };
 
             let raw_indices = match prim.indices {
                 Some(idx) => read_gltf_indices_accessor(&doc, bin, idx)?,
@@ -444,6 +761,11 @@ pub fn parse_glb_bytes(bytes: &[u8], default_name: &str) -> Result<Mesh3D, Scene
             if tri_indices.is_empty() {
                 continue;
             }
+
+            let prim_mat_idx = prim
+                .material
+                .filter(|&m| m < out_materials.len())
+                .map(|m| m as u32);
 
             let base_vertex = out_vertices.len() as u32;
             let local_vcount = raw_positions.len();
@@ -460,9 +782,14 @@ pub fn parse_glb_bytes(bytes: &[u8], default_name: &str) -> Result<Mesh3D, Scene
                     .as_ref()
                     .and_then(|uvs| uvs.get(v_i).copied())
                     .unwrap_or(Vec2::ZERO);
-                out_vertices.push(Vertex3D::new(world_pos, world_norm, uv));
+                let color = raw_colors
+                    .as_ref()
+                    .and_then(|cols| cols.get(v_i).copied())
+                    .unwrap_or(ColorRgba::WHITE);
+                out_vertices.push(Vertex3D::with_color(world_pos, world_norm, uv, color));
             }
 
+            let tri_count = tri_indices.len() / 3;
             for idx in tri_indices {
                 if (idx as usize) >= local_vcount {
                     return Err(Scene3DError::ParseError(format!(
@@ -471,6 +798,7 @@ pub fn parse_glb_bytes(bytes: &[u8], default_name: &str) -> Result<Mesh3D, Scene
                 }
                 out_indices.push(base_vertex + idx);
             }
+            out_triangle_materials.extend(std::iter::repeat_n(prim_mat_idx, tri_count));
 
             if raw_normals.is_none() {
                 recompute_normals_for_range(&mut out_vertices, &out_indices, base_vertex as usize);
@@ -484,11 +812,17 @@ pub fn parse_glb_bytes(bytes: &[u8], default_name: &str) -> Result<Mesh3D, Scene
         ));
     }
 
-    let mesh = Mesh3D::new(
+    let mut mesh = Mesh3D::new(
         chosen_name.unwrap_or_else(|| default_name.to_string()),
         out_vertices,
         out_indices,
     );
+    if !out_materials.is_empty() && out_triangle_materials.iter().any(Option::is_some) {
+        mesh.materials = out_materials;
+        mesh.triangle_materials = out_triangle_materials;
+        mesh.textures = out_textures;
+    }
+    mesh.has_vertex_colors = has_any_vertex_colors;
     mesh.validate()?;
     Ok(mesh)
 }
@@ -672,6 +1006,70 @@ fn read_gltf_vec2_accessor(
         out.push(Vec2::new(
             if u.is_finite() { u } else { 0.0 },
             if v.is_finite() { v } else { 0.0 },
+        ));
+    }
+    Ok(out)
+}
+
+fn read_gltf_color_accessor(
+    doc: &GltfDocument,
+    bin: &[u8],
+    accessor_idx: usize,
+) -> Result<Vec<ColorRgba>, Scene3DError> {
+    let acc = doc.accessors.get(accessor_idx).ok_or_else(|| {
+        Scene3DError::ParseError(format!(
+            "GLB COLOR_0 accessor index {accessor_idx} out of bounds"
+        ))
+    })?;
+    let (expected_type, comps) = match acc.accessor_type.as_str() {
+        "VEC3" => ("VEC3", 3_usize),
+        "VEC4" => ("VEC4", 4_usize),
+        other => {
+            return Err(Scene3DError::ParseError(format!(
+                "GLB COLOR_0 accessor {accessor_idx} has unsupported type '{other}'"
+            )));
+        }
+    };
+    let comp_size = match acc.component_type {
+        GLTF_COMPONENT_UNSIGNED_BYTE => 1,
+        GLTF_COMPONENT_UNSIGNED_SHORT => 2,
+        GLTF_COMPONENT_FLOAT => 4,
+        other => {
+            return Err(Scene3DError::ParseError(format!(
+                "GLB COLOR_0 accessor {accessor_idx} has unsupported componentType {other}"
+            )));
+        }
+    };
+    let (acc, data, stride) =
+        resolve_accessor_slice(doc, bin, accessor_idx, expected_type, comp_size, comps)?;
+    let mut out = Vec::with_capacity(acc.count);
+    for i in 0..acc.count {
+        let base = i * stride;
+        let read_ch = |c: usize| -> Result<f32, Scene3DError> {
+            let off = base + c * comp_size;
+            let raw = match acc.component_type {
+                GLTF_COMPONENT_UNSIGNED_BYTE => f32::from(data[off]) / 255.0,
+                GLTF_COMPONENT_UNSIGNED_SHORT => {
+                    f32::from(u16::from_le_bytes([data[off], data[off + 1]])) / 65_535.0
+                }
+                GLTF_COMPONENT_FLOAT => read_f32_le(data, off)?,
+                _ => unreachable!(),
+            };
+            Ok(if raw.is_finite() {
+                raw.clamp(0.0, 1.0)
+            } else {
+                1.0
+            })
+        };
+        let r_lin = read_ch(0)?;
+        let g_lin = read_ch(1)?;
+        let b_lin = read_ch(2)?;
+        let a = if comps == 4 { read_ch(3)? } else { 1.0 };
+        out.push(ColorRgba::new(
+            linear_to_srgb(r_lin),
+            linear_to_srgb(g_lin),
+            linear_to_srgb(b_lin),
+            a,
         ));
     }
     Ok(out)

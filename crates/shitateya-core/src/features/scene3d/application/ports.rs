@@ -28,6 +28,11 @@ pub trait Scene3DAssetPort: Send + Sync {
 
     fn read_rgba_image(&self, path: &str) -> Result<RgbaImageBuffer, Scene3DError>;
 
+    /// Decodes an embedded image byte slice (PNG/JPEG/WebP) into a straight-alpha RGBA8 buffer.
+    fn decode_image_bytes(&self, _bytes: &[u8]) -> Option<RgbaImageBuffer> {
+        None
+    }
+
     fn write_png(&self, path: &str, image: &RgbaImageBuffer) -> Result<(), Scene3DError>;
 }
 

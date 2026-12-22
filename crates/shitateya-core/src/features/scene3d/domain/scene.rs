@@ -195,6 +195,10 @@ impl LightingRig {
     }
 }
 
+fn default_use_mesh_materials() -> bool {
+    true
+}
+
 /// Single renderable 3D object inside a scene.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SceneObject3D {
@@ -204,6 +208,10 @@ pub struct SceneObject3D {
     pub mesh: Mesh3D,
     pub transform: Transform3D,
     pub material: Material3D,
+    /// When `true` (default), native per-primitive materials, vertex colors, and textures
+    /// embedded in `mesh` are honored; set to `false` to override the entire mesh with `material`.
+    #[serde(default = "default_use_mesh_materials")]
+    pub use_mesh_materials: bool,
     pub keyframes: Vec<TransformKeyframe>,
 }
 
@@ -216,6 +224,7 @@ impl SceneObject3D {
             mesh,
             transform: Transform3D::default(),
             material: Material3D::default(),
+            use_mesh_materials: true,
             keyframes: Vec::new(),
         }
     }
