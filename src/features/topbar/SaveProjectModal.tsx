@@ -2,21 +2,45 @@ import { FolderOpen, HardDrive, Save, Settings2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ensureShtExtension } from "../../app/studioTypes";
 import type { StudioStateController } from "../../app/useStudioState";
-import type { ProjectHubSnapshotDto_Serialize } from "../../generated/bindings";
+import type {
+  ProductionDeliverableKindDto,
+  ProjectHubSnapshotDto_Serialize,
+  SeriesEpisodeRecordDto,
+  SeriesRecordDto,
+} from "../../generated/bindings";
+import {
+  SeriesAssignmentControls,
+  type SeriesAssignmentDraft,
+} from "../project/SeriesAssignmentControls";
 import {
   DEFAULT_BROWSER_PROJECTS_DIR,
   joinPathWithFilename,
   sanitizeProjectFileStem,
 } from "./projectHubModel";
 
+export interface SaveProjectProductionAssignment {
+  seriesId: string | null;
+  episodeId: string | null;
+  deliverableKind: ProductionDeliverableKindDto;
+  shareSeriesSettings: boolean;
+}
+
 export interface SaveProjectModalProps {
   open: boolean;
   studio: StudioStateController;
   snapshot?: ProjectHubSnapshotDto_Serialize | null;
   onClose: () => void;
-  onSaveToDefaultDir?: (fileName: string) => void | Promise<void>;
-  onSaveOneOff?: (suggestedFileName: string) => void | Promise<void>;
+  onSaveToDefaultDir?: (
+    fileName: string,
+    productionAssignment?: SaveProjectProductionAssignment | null,
+  ) => void | Promise<void>;
+  onSaveOneOff?: (
+    suggestedFileName: string,
+    productionAssignment?: SaveProjectProductionAssignment | null,
+  ) => void | Promise<void>;
   onChangeDefaultDir?: (dir: string) => void | Promise<void>;
+  onCreateSeries?: (title: string) => Promise<SeriesRecordDto | null>;
+  onAddSeriesEpisode?: (seriesId: string, title: string) => Promise<SeriesEpisodeRecordDto | null>;
   onPickDirectoryPath?: (options: {
     title: string;
     defaultPath?: string;
@@ -31,18 +55,25 @@ export function SaveProjectModal({
   onSaveToDefaultDir,
   onSaveOneOff,
   onChangeDefaultDir,
+  onCreateSeries,
+  onAddSeriesEpisode,
   onPickDirectoryPath,
 }: SaveProjectModalProps) {
-  const defaultDir =
-    snapshot?.defaultProjectsDir ??
-    studio.projectHub?.defaultProjectsDir ??
-    DEFAULT_BROWSER_PROJECTS_DIR;
-  const isCustomDefault =
-    snapshot?.defaultProjectsDirIsCustom ?? studio.projectHub?.defaultProjectsDirIsCustom ?? false;
+  const hub = snapshot ?? studio.projectHub;
+  const defaultDir = hub?.defaultProjectsDir ?? DEFAULT_BROWSER_PROJECTS_DIR;
+  const isCustomDefault = hub?.defaultProjectsDirIsCustom ?? false;
+  const seriesList = hub?.series ?? [];
 
   const [fileNameDraft, setFileNameDraft] = useState("");
   const [editingDefaultDir, setEditingDefaultDir] = useState(false);
   const [defaultDirDraft, setDefaultDirDraft] = useState(defaultDir);
+  const [assignmentDraft, setAssignmentDraft] = useState<SeriesAssignmentDraft>({
+    mode: "standalone",
+    seriesId: null,
+    episodeId: null,
+    deliverableKind: "standalone",
+    shareSeriesSettings: false,
+  });
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
 
@@ -53,7 +84,40 @@ export function SaveProjectModal({
     setDefaultDirDraft(defaultDir);
     setEditingDefaultDir(false);
     setErrorText(null);
-  }, [open, studio.project?.name, defaultDir]);
+
+    const existingCtx = studio.project?.productionContext;
+    if (existingCtx?.seriesId) {
+      setAssignmentDraft({
+        mode: "series",
+        seriesId: existingCtx.seriesId,
+        episodeId: existingCtx.episodeId ?? null,
+        deliverableKind: existingCtx.deliverableKind,
+        shareSeriesSettings: Boolean(existingCtx.sharedScopeId),
+      });
+    } else {
+      const demoParam =
+        typeof window !== "undefined"
+          ? new URLSearchParams(window.location.search).get("demo")
+          : null;
+      if (demoParam === "save-series" && seriesList.length > 0) {
+        setAssignmentDraft({
+          mode: "series",
+          seriesId: seriesList[0].id,
+          episodeId: seriesList[0].episodes[0]?.id ?? null,
+          deliverableKind: "trailer",
+          shareSeriesSettings: true,
+        });
+      } else {
+        setAssignmentDraft({
+          mode: "standalone",
+          seriesId: null,
+          episodeId: null,
+          deliverableKind: "standalone",
+          shareSeriesSettings: false,
+        });
+      }
+    }
+  }, [open, studio.project?.name, studio.project?.productionContext, defaultDir, seriesList]);
 
   if (!open) return null;
 
@@ -62,14 +126,46 @@ export function SaveProjectModal({
   );
   const fullPreviewPath = joinPathWithFilename(defaultDir, normalizedFileName);
 
+  const buildSubmissionAssignment = (): SaveProjectProductionAssignment | null => {
+    if (assignmentDraft.mode === "series") {
+      if (!assignmentDraft.seriesId) {
+        return null;
+      }
+      return {
+        seriesId: assignmentDraft.seriesId,
+        episodeId: assignmentDraft.episodeId,
+        deliverableKind:
+          assignmentDraft.deliverableKind === "standalone"
+            ? "main"
+            : assignmentDraft.deliverableKind,
+        shareSeriesSettings: assignmentDraft.shareSeriesSettings,
+      };
+    }
+    // If the project previously belonged to a series and user switched back to standalone, clear it.
+    if (studio.project?.productionContext?.seriesId) {
+      return {
+        seriesId: null,
+        episodeId: null,
+        deliverableKind: "standalone",
+        shareSeriesSettings: false,
+      };
+    }
+    return null;
+  };
+
   const handleSaveDefault = async () => {
+    if (assignmentDraft.mode === "series" && !assignmentDraft.seriesId) {
+      setErrorText("シリーズに紐づける場合はシリーズを選択するか新規作成してください。");
+      return;
+    }
     setBusy(true);
     setErrorText(null);
     try {
+      const assignment = buildSubmissionAssignment();
       if (onSaveToDefaultDir) {
-        await onSaveToDefaultDir(normalizedFileName);
+        await onSaveToDefaultDir(normalizedFileName, assignment);
       } else if (studio.saveProjectToDefaultFolder) {
-        await studio.saveProjectToDefaultFolder(normalizedFileName);
+        await studio.saveProjectToDefaultFolder(normalizedFileName, assignment);
       }
       onClose();
     } catch (err) {
@@ -80,13 +176,18 @@ export function SaveProjectModal({
   };
 
   const handleSaveOneOff = async () => {
+    if (assignmentDraft.mode === "series" && !assignmentDraft.seriesId) {
+      setErrorText("シリーズに紐づける場合はシリーズを選択するか新規作成してください。");
+      return;
+    }
     setBusy(true);
     setErrorText(null);
     try {
+      const assignment = buildSubmissionAssignment();
       if (onSaveOneOff) {
-        await onSaveOneOff(normalizedFileName);
+        await onSaveOneOff(normalizedFileName, assignment);
       } else if (studio.saveProjectAsOneOff) {
-        await studio.saveProjectAsOneOff(normalizedFileName);
+        await studio.saveProjectAsOneOff(normalizedFileName, assignment);
       } else {
         await studio.saveProjectAs();
       }
@@ -136,6 +237,19 @@ export function SaveProjectModal({
     }
   };
 
+  const handleCreateSeries = async (title: string): Promise<SeriesRecordDto | null> => {
+    if (onCreateSeries) return onCreateSeries(title);
+    return (await studio.createProjectSeries?.(title)) ?? null;
+  };
+
+  const handleAddEpisode = async (
+    seriesId: string,
+    title: string,
+  ): Promise<SeriesEpisodeRecordDto | null> => {
+    if (onAddSeriesEpisode) return onAddSeriesEpisode(seriesId, title);
+    return (await studio.addSeriesEpisode?.(seriesId, title)) ?? null;
+  };
+
   return (
     <div
       data-testid="save-project-modal-backdrop"
@@ -151,7 +265,7 @@ export function SaveProjectModal({
     >
       <div
         data-testid="save-project-modal"
-        className="w-[min(560px,calc(100vw-32px))] overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)] shadow-2xl"
+        className="max-h-[calc(100vh-32px)] w-[min(580px,calc(100vw-32px))] overflow-y-auto rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)] shadow-2xl"
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-4 py-2.5">
@@ -171,7 +285,7 @@ export function SaveProjectModal({
         </div>
 
         {/* Body */}
-        <div className="space-y-3.5 p-4">
+        <div className="space-y-3 p-4">
           {/* File Name */}
           <div>
             <label
@@ -195,6 +309,16 @@ export function SaveProjectModal({
               className="h-[30px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
             />
           </div>
+
+          {/* Optional Series & Episode Membership (defaults to Standalone — zero friction!) */}
+          <SeriesAssignmentControls
+            seriesList={seriesList}
+            value={assignmentDraft}
+            onChange={setAssignmentDraft}
+            onCreateSeries={handleCreateSeries}
+            onAddEpisode={handleAddEpisode}
+            disabled={busy}
+          />
 
           {/* Default Save Folder */}
           <div className="rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-3">
@@ -263,7 +387,7 @@ export function SaveProjectModal({
           {errorText && (
             <div
               role="alert"
-              className="rounded-[3px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 px-2.5 py-1.5 text-[11px] text-[#fca5a5]"
+              className="rounded-[3px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 px-2.5 py-1.5 text-[11px] text-[var(--status-danger)]"
             >
               {errorText}
             </div>

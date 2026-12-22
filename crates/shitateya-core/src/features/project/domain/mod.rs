@@ -2,6 +2,7 @@ pub mod asset_links;
 pub mod color_adjust;
 pub mod hub;
 pub mod layer_specs;
+pub mod production;
 pub mod retouch;
 
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,10 @@ pub use layer_specs::{
     validate_hex_color, LayerEffectEntry, LayerEffectKind, LayerTransform,
     Model3dLayerEnvironmentPreset, Model3dLayerPatch, Model3dLayerSpec, ShapeKind, ShapeLayerPatch,
     ShapeLayerSpec, TextAlign, TextLayerPatch, TextLayerSpec,
+};
+pub use production::{
+    can_share_settings_between, is_standalone_production, reconcile_production_context,
+    ProductionDeliverableKind, ProjectProductionContext, SeriesEpisodeRecord, SeriesRecord,
 };
 pub use retouch::{
     BrushStrokeMode, CanvasSelection, ColorWheelOffset, ColorWheelsSpec, CurveControlPoint,
@@ -473,6 +478,8 @@ pub struct ProjectDocument {
     #[serde(default)]
     pub media_pool: Vec<MediaAsset>,
     pub active_workspace: WorkspaceMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub production_context: Option<ProjectProductionContext>,
 }
 
 impl ProjectDocument {
@@ -503,7 +510,30 @@ impl ProjectDocument {
             layers: Vec::new(),
             media_pool: Vec::new(),
             active_workspace: WorkspaceMode::Photo,
+            production_context: None,
         })
+    }
+
+    pub fn rename(&mut self, new_name: &str) -> Result<(), ProjectError> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Err(ProjectError::InvalidSpec(
+                "Project name must not be empty".to_string(),
+            ));
+        }
+        self.name = trimmed.to_string();
+        Ok(())
+    }
+
+    pub fn set_production_context(
+        &mut self,
+        context: Option<ProjectProductionContext>,
+    ) -> Result<(), ProjectError> {
+        if let Some(ref ctx) = context {
+            ctx.validate()?;
+        }
+        self.production_context = context;
+        Ok(())
     }
 
     pub fn touch(&mut self, timestamp: String) {
@@ -531,6 +561,9 @@ impl ProjectDocument {
         }
         if let Some(ref selection) = self.selection {
             selection.validate_against(&self.canvas)?;
+        }
+        if let Some(ref production_context) = self.production_context {
+            production_context.validate()?;
         }
         let mut seen_layer_ids = std::collections::HashSet::with_capacity(self.layers.len());
         for layer in &self.layers {

@@ -54,16 +54,18 @@ use crate::features::project::adapters::{
 };
 use crate::features::project::application::flows::hub::ProjectHubFlows;
 use crate::features::project::application::flows::{LayerPatch, ProjectFlows, ProjectSnapshot};
-use crate::features::project::application::ports::{ClockPort, IdGeneratorPort};
+use crate::features::project::application::ports::{
+    ClockPort, IdGeneratorPort, ProjectRepositoryPort,
+};
 use crate::features::project::domain::hub::{DialogDirs, DialogKind, ProjectHubSnapshot};
 use crate::features::project::domain::{
     BlendMode, BrushStrokeMode, CanvasSelection, CanvasSpec, ColorAdjustment, ColorWheelsSpec,
     CropRect, HslAdjustment, HslBandAdjustment, LayerBrushStroke, LayerEffectEntry,
     LayerEffectKind, LayerKind, LayerTransform, LevelsAdjustment, LevelsChannel, MediaAsset,
     MediaAssetKind, Model3dLayerEnvironmentPreset, Model3dLayerPatch, Model3dLayerSpec,
-    ProjectDocument, ProjectError, ProjectToneCurve, SelectionShape as ProjectSelectionShape,
-    ShapeKind, ShapeLayerPatch, ShapeLayerSpec, TextAlign, TextLayerPatch, TextLayerSpec,
-    WorkspaceMode,
+    ProductionDeliverableKind, ProjectDocument, ProjectError, ProjectToneCurve,
+    SelectionShape as ProjectSelectionShape, SeriesEpisodeRecord, SeriesRecord, ShapeKind,
+    ShapeLayerPatch, ShapeLayerSpec, TextAlign, TextLayerPatch, TextLayerSpec, WorkspaceMode,
 };
 use crate::features::render::adapters::{
     resolve_photo_text_font as resolve_photo_text_font_adapter, InMemoryCompositeFrameCache,
@@ -401,6 +403,153 @@ impl ShitateyaApp {
             .resolve_new_project_save_path(requested_path, project_name)?)
     }
 
+    pub fn create_series(
+        &self,
+        title: &str,
+    ) -> Result<(SeriesRecord, ProjectHubSnapshot), CoreError> {
+        Ok(self.project_hub_flows().create_series(title)?)
+    }
+
+    pub fn rename_series(
+        &self,
+        series_id: &str,
+        new_title: &str,
+    ) -> Result<ProjectHubSnapshot, CoreError> {
+        Ok(self
+            .project_hub_flows()
+            .rename_series(series_id, new_title)?)
+    }
+
+    pub fn add_series_episode(
+        &self,
+        series_id: &str,
+        title: &str,
+        episode_number: Option<u32>,
+    ) -> Result<(SeriesEpisodeRecord, ProjectHubSnapshot), CoreError> {
+        Ok(self
+            .project_hub_flows()
+            .add_series_episode(series_id, title, episode_number)?)
+    }
+
+    pub fn rename_series_episode(
+        &self,
+        series_id: &str,
+        episode_id: &str,
+        new_title: &str,
+    ) -> Result<ProjectHubSnapshot, CoreError> {
+        Ok(self
+            .project_hub_flows()
+            .rename_series_episode(series_id, episode_id, new_title)?)
+    }
+
+    pub fn reorder_series_episodes(
+        &self,
+        series_id: &str,
+        ordered_episode_ids: &[String],
+    ) -> Result<ProjectHubSnapshot, CoreError> {
+        Ok(self
+            .project_hub_flows()
+            .reorder_series_episodes(series_id, ordered_episode_ids)?)
+    }
+
+    pub fn rename_project(
+        &self,
+        project_id: &str,
+        new_name: &str,
+        source: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        let snapshot = self.project_flows().rename_project(project_id, new_name)?;
+        self.finish_project_edit(project_id, snapshot, source, "Project renamed")
+    }
+
+    pub fn assign_project_production(
+        &self,
+        project_id: &str,
+        series_id: Option<&str>,
+        episode_id: Option<&str>,
+        deliverable_kind: ProductionDeliverableKind,
+        share_series_settings: bool,
+        source: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        let current = self.project_flows().get_project(project_id)?;
+        let existing_uid = current
+            .document
+            .production_context
+            .as_ref()
+            .map(|ctx| ctx.production_uid.as_str());
+        let next_context = self.project_hub_flows().build_project_production_context(
+            existing_uid,
+            series_id,
+            episode_id,
+            deliverable_kind,
+            share_series_settings,
+        )?;
+        let snapshot = self
+            .project_flows()
+            .set_production_context(project_id, next_context)?;
+        self.finish_project_edit(
+            project_id,
+            snapshot,
+            source,
+            "Production membership updated",
+        )
+    }
+
+    /// Updates a saved `.sht` project file's series/episode/deliverable membership
+    /// in place while preserving its immutable `production_uid` and all layer/timeline data.
+    pub fn assign_project_file_production(
+        &self,
+        path: &str,
+        series_id: Option<&str>,
+        episode_id: Option<&str>,
+        deliverable_kind: ProductionDeliverableKind,
+        share_series_settings: bool,
+    ) -> Result<ProjectHubSnapshot, CoreError> {
+        let trimmed_path = path.trim();
+        let raw = self.project_flows().load_raw_bundle(trimmed_path)?;
+        let mut bundle: ShtProjectBundle = serde_json::from_str(&raw).map_err(|err| {
+            CoreError::Project(ProjectError::Storage(format!(
+                "Deserialize '{trimmed_path}' failed: {err}"
+            )))
+        })?;
+        let existing_uid = bundle
+            .document
+            .production_context
+            .as_ref()
+            .map(|ctx| ctx.production_uid.clone());
+        let next_context = self.project_hub_flows().build_project_production_context(
+            existing_uid.as_deref(),
+            series_id,
+            episode_id,
+            deliverable_kind,
+            share_series_settings,
+        )?;
+        bundle
+            .document
+            .set_production_context(next_context.clone())?;
+        bundle.document.touch(self.clock.now_iso8601());
+        bundle.document.validate()?;
+
+        let serialized = serde_json::to_string_pretty(&bundle).map_err(|err| {
+            CoreError::Project(ProjectError::Storage(format!("Serialize failed: {err}")))
+        })?;
+        self.project_repo
+            .save_raw_bundle_to_path(&serialized, trimmed_path)?;
+
+        // Sync currently loaded in-memory copy if this exact document is already open.
+        if self
+            .project_flows()
+            .get_project(&bundle.document.id)
+            .is_ok()
+        {
+            let _ = self
+                .project_flows()
+                .set_production_context(&bundle.document.id, next_context);
+        }
+
+        self.get_project_hub()
+    }
+
     pub fn render_flows(&self) -> RenderFlows<'_> {
         RenderFlows::new(&self.renderer, &self.text_rasterizer)
             .with_composite_cache(&self.composite_cache)
@@ -535,6 +684,9 @@ impl ShitateyaApp {
             )))
         })?;
         self.resolve_bundle_assets(&mut bundle, path)?;
+        if let Some(ref mut ctx) = bundle.document.production_context {
+            let _ = self.project_hub_flows().reconcile_context(ctx);
+        }
 
         let snapshot = self
             .project_flows()

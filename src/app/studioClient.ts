@@ -1,6 +1,10 @@
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
+  buildDemoSeriesHubSnapshot,
+  reconcileClientProductionContext,
+} from "../features/project/seriesProductionModel";
+import {
   resolveVisibleVisualClipsAt,
   resolveVisibleVisualClipsAtFrame,
 } from "../features/timeline/playbackEngine";
@@ -31,6 +35,8 @@ import {
   type AddMediaAssetsInput,
   type AddMediaAssetsResultDto_Serialize,
   type AddRegisteredProjectFolderInput_Deserialize,
+  type AddSeriesEpisodeInput_Deserialize,
+  type AddSeriesEpisodeResultDto_Serialize,
   type AddShapeLayerInput_Deserialize,
   type AddTextLayerInput_Deserialize,
   type AddTrackInput,
@@ -42,6 +48,8 @@ import {
   type AppInfoDto,
   type ApplyAdjustmentInput,
   type ApplyCropInput_Deserialize,
+  type AssignProjectFileProductionInput_Deserialize,
+  type AssignProjectProductionInput_Deserialize,
   type AudioMixPresetDto,
   type CancelPreviewCacheInput,
   type ClipAdvancedColorSpecDto_Serialize,
@@ -49,6 +57,8 @@ import {
   type ClipMotionTrackingSpecDto_Serialize,
   type ClipPlacementModeDto,
   type CreateProjectInput,
+  type CreateProjectSeriesInput,
+  type CreateProjectSeriesResultDto_Serialize,
   commands,
   type DeleteCustomLutInput,
   type DialogDirsDto_Serialize,
@@ -77,6 +87,7 @@ import {
   type PreparePreviewCacheInput_Deserialize,
   type PreviewCachePlanDto_Serialize,
   type ProjectHubSnapshotDto_Serialize,
+  type ProjectProductionContextDto_Serialize,
   type ProjectSnapshotDto_Serialize,
   type RecordRecentProjectInput,
   type RemoveClipEffectInput,
@@ -85,8 +96,11 @@ import {
   type RemoveRegisteredProjectFolderInput,
   type RemoveSubtitleCueInput,
   type RemoveTimelineClipInput,
+  type RenameProjectSeriesInput,
+  type RenameSeriesEpisodeInput,
   type RenderTimelineFrameInput_Deserialize,
   type ReorderLayersInput,
+  type ReorderSeriesEpisodesInput,
   type ResolveNewProjectSavePathInput_Deserialize,
   type SaveProjectInput,
   type SetAudioMixPresetInput,
@@ -214,6 +228,27 @@ export interface ExtendedStudioClient extends StudioClient {
   resolveNewProjectSavePath?: (
     input: ResolveNewProjectSavePathInput_Deserialize,
   ) => Promise<string>;
+  createProjectSeries?: (
+    input: CreateProjectSeriesInput,
+  ) => Promise<CreateProjectSeriesResultDto_Serialize>;
+  renameProjectSeries?: (
+    input: RenameProjectSeriesInput,
+  ) => Promise<ProjectHubSnapshotDto_Serialize>;
+  addSeriesEpisode?: (
+    input: AddSeriesEpisodeInput_Deserialize,
+  ) => Promise<AddSeriesEpisodeResultDto_Serialize>;
+  renameSeriesEpisode?: (
+    input: RenameSeriesEpisodeInput,
+  ) => Promise<ProjectHubSnapshotDto_Serialize>;
+  reorderSeriesEpisodes?: (
+    input: ReorderSeriesEpisodesInput,
+  ) => Promise<ProjectHubSnapshotDto_Serialize>;
+  assignProjectProduction?: (
+    input: AssignProjectProductionInput_Deserialize,
+  ) => Promise<ProjectSnapshotDto_Serialize>;
+  assignProjectFileProduction?: (
+    input: AssignProjectFileProductionInput_Deserialize,
+  ) => Promise<ProjectHubSnapshotDto_Serialize>;
   pickDirectoryPath?: (options: { title: string; defaultPath?: string }) => Promise<string | null>;
   inspectPreviewCache?: (
     input: InspectPreviewCacheInput_Deserialize,
@@ -669,30 +704,89 @@ export function createBrowserStudioClient(options?: {
   let assetCounter = 1;
   let clipCounter = 1;
   let folderCounter = 1;
+  let seriesCounter = 1;
+  let episodeCounter = 1;
+  let productionUidCounter = 100;
   let bridgeRef: ActiveStudioSessionBridge | null = null;
 
-  const isDemoProjectHubMode =
-    typeof window !== "undefined" &&
-    new URLSearchParams(window.location.search).get("demo") === "project-hub";
+  const demoParam =
+    typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("demo") : null;
+  const isDemoProjectHubMode = demoParam === "project-hub";
+  const isDemoSeriesMode =
+    demoParam === "series-episodes" || demoParam === "save-series" || demoParam === "series-topbar";
 
   const hubState: ProjectHubSnapshotDto_Serialize = options?.initialProjectHub
     ? deepClone(options.initialProjectHub)
-    : isDemoProjectHubMode
-      ? buildDemoProjectHubSnapshot()
-      : {
-          defaultProjectsDir: DEFAULT_BROWSER_PROJECTS_DIR,
-          defaultProjectsDirIsCustom: false,
-          registeredFolders: [],
-          recentProjects: [],
-          lastOpenedProjectPath: null,
-          dialogDirs: {
-            projectOpen: null,
-            projectSave: null,
-            mediaImport: null,
-            exportOutput: null,
-          },
-          projects: [],
-        };
+    : isDemoSeriesMode
+      ? buildDemoSeriesHubSnapshot()
+      : isDemoProjectHubMode
+        ? buildDemoProjectHubSnapshot()
+        : {
+            defaultProjectsDir: DEFAULT_BROWSER_PROJECTS_DIR,
+            defaultProjectsDirIsCustom: false,
+            registeredFolders: [],
+            recentProjects: [],
+            lastOpenedProjectPath: null,
+            dialogDirs: {
+              projectOpen: null,
+              projectSave: null,
+              mediaImport: null,
+              exportOutput: null,
+            },
+            projects: [],
+            series: [],
+          };
+
+  const reconcileAllBrowserHubContexts = () => {
+    hubState.projects = hubState.projects.map((item) => ({
+      ...item,
+      productionContext: reconcileClientProductionContext(item.productionContext, hubState.series),
+    }));
+    for (const record of projects.values()) {
+      if (record.snapshot.productionContext) {
+        record.snapshot.productionContext = reconcileClientProductionContext(
+          record.snapshot.productionContext,
+          hubState.series,
+        );
+      }
+    }
+  };
+
+  const buildBrowserProductionContext = (
+    existingUid: string | null | undefined,
+    seriesId: string | null | undefined,
+    episodeId: string | null | undefined,
+    deliverableKind: AssignProjectProductionInput_Deserialize["deliverableKind"],
+    shareSeriesSettings: boolean,
+  ): ProjectProductionContextDto_Serialize | undefined => {
+    const cleanSeriesId = seriesId?.trim() || null;
+    if (!cleanSeriesId) {
+      return undefined;
+    }
+    const targetSeries = hubState.series.find((item) => item.id === cleanSeriesId);
+    if (!targetSeries) {
+      throw new Error(`シリーズが見つかりません: ${cleanSeriesId}`);
+    }
+    const cleanEpisodeId = episodeId?.trim() || null;
+    const targetEpisode = cleanEpisodeId
+      ? targetSeries.episodes.find((ep) => ep.id === cleanEpisodeId)
+      : undefined;
+    if (cleanEpisodeId && !targetEpisode) {
+      throw new Error(`指定した話がシリーズ内に見つかりません: ${cleanEpisodeId}`);
+    }
+    const uid = existingUid?.trim() || `prod_${String(productionUidCounter++).padStart(6, "0")}`;
+    return {
+      productionUid: uid,
+      seriesId: targetSeries.id,
+      seriesTitle: targetSeries.title,
+      episodeId: targetEpisode?.id ?? null,
+      episodeNumber: targetEpisode?.episodeNumber ?? null,
+      episodeOrder: targetEpisode?.episodeOrder ?? null,
+      episodeTitle: targetEpisode?.title ?? null,
+      deliverableKind: deliverableKind === "standalone" ? "main" : deliverableKind,
+      sharedScopeId: shareSeriesSettings ? targetSeries.sharedScopeId : null,
+    };
+  };
 
   const upsertBrowserHubProject = (
     filePath: string,
@@ -703,6 +797,7 @@ export function createBrowserStudioClient(options?: {
       fps?: number;
       layerCount?: number;
       clipCount?: number;
+      productionContext?: ProjectProductionContextDto_Serialize;
     },
     markRecent = true,
   ) => {
@@ -778,6 +873,8 @@ export function createBrowserStudioClient(options?: {
       isRecent: markRecent || Boolean(existing?.isRecent),
       isLastOpened: markRecent,
       lastOpenedAt: markRecent ? now : (existing?.lastOpenedAt ?? null),
+      productionContext:
+        meta && "productionContext" in meta ? meta.productionContext : existing?.productionContext,
     };
 
     hubState.projects = [
@@ -926,6 +1023,10 @@ export function createBrowserStudioClient(options?: {
           filePath: input.path,
           canUndo: false,
           canRedo: false,
+          productionContext: reconcileClientProductionContext(
+            parsed.document.productionContext,
+            hubState.series,
+          ),
         };
         const restoredTimeline: TimelineSnapshotDto_Serialize = {
           ...parsed.timeline,
@@ -947,6 +1048,7 @@ export function createBrowserStudioClient(options?: {
             fps: restoredSnapshot.canvas.fps,
             layerCount: restoredSnapshot.layers.length,
             clipCount,
+            productionContext: restoredSnapshot.productionContext,
           },
           true,
         );
@@ -968,6 +1070,17 @@ export function createBrowserStudioClient(options?: {
         },
         input.path,
       );
+      if (existingHubEntry?.productionContext) {
+        const rec = projects.get(created.id);
+        const reconciled = reconcileClientProductionContext(
+          existingHubEntry.productionContext,
+          hubState.series,
+        );
+        created.productionContext = reconciled;
+        if (rec) {
+          rec.snapshot.productionContext = reconciled;
+        }
+      }
       upsertBrowserHubProject(
         input.path,
         created.name,
@@ -977,6 +1090,7 @@ export function createBrowserStudioClient(options?: {
           fps: created.canvas.fps,
           layerCount: existingHubEntry?.layerCount ?? created.layers.length,
           clipCount: existingHubEntry?.clipCount ?? 0,
+          productionContext: created.productionContext,
         },
         true,
       );
@@ -1011,6 +1125,7 @@ export function createBrowserStudioClient(options?: {
           fps: record.snapshot.canvas.fps,
           layerCount: record.snapshot.layers.length,
           clipCount,
+          productionContext: record.snapshot.productionContext,
         },
         true,
       );
@@ -1018,6 +1133,7 @@ export function createBrowserStudioClient(options?: {
     },
 
     async getProjectHub(): Promise<ProjectHubSnapshotDto_Serialize> {
+      reconcileAllBrowserHubContexts();
       return deepClone(hubState);
     },
 
@@ -1100,6 +1216,195 @@ export function createBrowserStudioClient(options?: {
         ? ensureShtExtension(requested)
         : `${sanitizeProjectFileStem(input.projectName)}.sht`;
       return joinPathWithFilename(hubState.defaultProjectsDir, fileName);
+    },
+
+    async createProjectSeries(
+      input: CreateProjectSeriesInput,
+    ): Promise<CreateProjectSeriesResultDto_Serialize> {
+      const title = input.title.trim();
+      if (!title) {
+        throw new Error("シリーズ名を入力してください");
+      }
+      let seriesId = "";
+      do {
+        seriesId = `series_${String(seriesCounter++).padStart(4, "0")}`;
+      } while (hubState.series.some((item) => item.id === seriesId));
+      const now = nowIso();
+      const created = {
+        id: seriesId,
+        title,
+        sharedScopeId: `scope_${seriesId}`,
+        episodes: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      hubState.series = [...hubState.series, created];
+      return {
+        series: deepClone(created),
+        hub: deepClone(hubState),
+      };
+    },
+
+    async renameProjectSeries(
+      input: RenameProjectSeriesInput,
+    ): Promise<ProjectHubSnapshotDto_Serialize> {
+      const title = input.newTitle.trim();
+      if (!title) {
+        throw new Error("シリーズ名を入力してください");
+      }
+      const target = hubState.series.find((item) => item.id === input.seriesId);
+      if (!target) {
+        throw new Error(`シリーズが見つかりません: ${input.seriesId}`);
+      }
+      target.title = title;
+      target.updatedAt = nowIso();
+      reconcileAllBrowserHubContexts();
+      return deepClone(hubState);
+    },
+
+    async addSeriesEpisode(
+      input: AddSeriesEpisodeInput_Deserialize,
+    ): Promise<AddSeriesEpisodeResultDto_Serialize> {
+      const title = input.title.trim();
+      if (!title) {
+        throw new Error("話のタイトルを入力してください");
+      }
+      const target = hubState.series.find((item) => item.id === input.seriesId);
+      if (!target) {
+        throw new Error(`シリーズが見つかりません: ${input.seriesId}`);
+      }
+      let episodeId = "";
+      do {
+        episodeId = `ep_${String(episodeCounter++).padStart(4, "0")}`;
+      } while (hubState.series.some((s) => s.episodes.some((ep) => ep.id === episodeId)));
+      const now = nowIso();
+      const nextOrder = target.episodes.length + 1;
+      const episodeNumber = input.episodeNumber ?? nextOrder;
+      const episode = {
+        id: episodeId,
+        episodeNumber,
+        episodeOrder: nextOrder,
+        title,
+        createdAt: now,
+        updatedAt: now,
+      };
+      target.episodes = [...target.episodes, episode];
+      target.updatedAt = now;
+      return {
+        episode: deepClone(episode),
+        hub: deepClone(hubState),
+      };
+    },
+
+    async renameSeriesEpisode(
+      input: RenameSeriesEpisodeInput,
+    ): Promise<ProjectHubSnapshotDto_Serialize> {
+      const title = input.newTitle.trim();
+      if (!title) {
+        throw new Error("話のタイトルを入力してください");
+      }
+      const target = hubState.series.find((item) => item.id === input.seriesId);
+      if (!target) {
+        throw new Error(`シリーズが見つかりません: ${input.seriesId}`);
+      }
+      const episode = target.episodes.find((ep) => ep.id === input.episodeId);
+      if (!episode) {
+        throw new Error(`話が見つかりません: ${input.episodeId}`);
+      }
+      const now = nowIso();
+      episode.title = title;
+      episode.updatedAt = now;
+      target.updatedAt = now;
+      reconcileAllBrowserHubContexts();
+      return deepClone(hubState);
+    },
+
+    async reorderSeriesEpisodes(
+      input: ReorderSeriesEpisodesInput,
+    ): Promise<ProjectHubSnapshotDto_Serialize> {
+      const target = hubState.series.find((item) => item.id === input.seriesId);
+      if (!target) {
+        throw new Error(`シリーズが見つかりません: ${input.seriesId}`);
+      }
+      if (input.orderedEpisodeIds.length !== target.episodes.length) {
+        throw new Error("話の並び替えリストが一致しません");
+      }
+      const now = nowIso();
+      const reordered = input.orderedEpisodeIds.map((epId, idx) => {
+        const found = target.episodes.find((ep) => ep.id === epId);
+        if (!found) {
+          throw new Error(`話が見つかりません: ${epId}`);
+        }
+        return {
+          ...found,
+          episodeOrder: idx + 1,
+          episodeNumber: idx + 1,
+          updatedAt: now,
+        };
+      });
+      target.episodes = reordered;
+      target.updatedAt = now;
+      reconcileAllBrowserHubContexts();
+      return deepClone(hubState);
+    },
+
+    async assignProjectProduction(
+      input: AssignProjectProductionInput_Deserialize,
+    ): Promise<ProjectSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const nextContext = buildBrowserProductionContext(
+        record.snapshot.productionContext?.productionUid,
+        input.seriesId,
+        input.episodeId,
+        input.deliverableKind,
+        Boolean(input.shareSeriesSettings),
+      );
+      const updated = commitProjectMutation(
+        record,
+        (next) => {
+          next.productionContext = nextContext;
+        },
+        true,
+      );
+      if (record.snapshot.filePath) {
+        const entry = hubState.projects.find((p) => p.path === record.snapshot.filePath);
+        if (entry) {
+          entry.productionContext = nextContext ? deepClone(nextContext) : undefined;
+        }
+      }
+      return updated;
+    },
+
+    async assignProjectFileProduction(
+      input: AssignProjectFileProductionInput_Deserialize,
+    ): Promise<ProjectHubSnapshotDto_Serialize> {
+      const cleanPath = input.path.trim();
+      const existing = hubState.projects.find(
+        (item) => item.path === cleanPath || item.canonicalPath === cleanPath,
+      );
+      const nextContext = buildBrowserProductionContext(
+        existing?.productionContext?.productionUid,
+        input.seriesId,
+        input.episodeId,
+        input.deliverableKind,
+        Boolean(input.shareSeriesSettings),
+      );
+      if (existing) {
+        existing.productionContext = nextContext;
+      }
+      const raw = savedBundles.get(cleanPath);
+      if (raw) {
+        const parsed = JSON.parse(raw) as SerializedBrowserBundle;
+        parsed.document.productionContext = nextContext;
+        savedBundles.set(cleanPath, JSON.stringify(parsed));
+      }
+      for (const record of projects.values()) {
+        if (record.snapshot.filePath === cleanPath) {
+          record.snapshot.productionContext = nextContext ? deepClone(nextContext) : undefined;
+        }
+      }
+      reconcileAllBrowserHubContexts();
+      return deepClone(hubState);
     },
 
     async setWorkspace(input: SetWorkspaceInput): Promise<ProjectSnapshotDto_Serialize> {
@@ -3200,6 +3505,13 @@ export function createTauriStudioClient(
     getDialogDir: (input) => tauriCommands.getDialogDir(input),
     setDialogDir: (input) => tauriCommands.setDialogDir(input),
     resolveNewProjectSavePath: (input) => tauriCommands.resolveNewProjectSavePath(input),
+    createProjectSeries: (input) => tauriCommands.createProjectSeries(input),
+    renameProjectSeries: (input) => tauriCommands.renameProjectSeries(input),
+    addSeriesEpisode: (input) => tauriCommands.addSeriesEpisode(input),
+    renameSeriesEpisode: (input) => tauriCommands.renameSeriesEpisode(input),
+    reorderSeriesEpisodes: (input) => tauriCommands.reorderSeriesEpisodes(input),
+    assignProjectProduction: (input) => tauriCommands.assignProjectProduction(input),
+    assignProjectFileProduction: (input) => tauriCommands.assignProjectFileProduction(input),
     setWorkspace: (input) => tauriCommands.setWorkspace(input),
     updateProjectSettings: (input) => tauriCommands.updateProjectSettings(input),
     addMediaAssets: async (input) => {

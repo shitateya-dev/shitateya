@@ -9,8 +9,8 @@ use crate::features::project::domain::{
     normalize_project_save_path, validate_hex_color, BlendMode, CanvasSelection, CanvasSpec,
     ColorAdjustment, ColorWheelsSpec, CropRect, Layer, LayerBrushStroke, LayerEffectEntry,
     LayerKind, LayerTransform, MediaAsset, Model3dLayerPatch, Model3dLayerSpec, ProjectDocument,
-    ProjectError, ProjectHistory, ProjectToneCurve, ShapeLayerPatch, ShapeLayerSpec,
-    TextLayerPatch, TextLayerSpec, WorkspaceMode,
+    ProjectError, ProjectHistory, ProjectProductionContext, ProjectToneCurve, ShapeLayerPatch,
+    ShapeLayerSpec, TextLayerPatch, TextLayerSpec, WorkspaceMode,
 };
 
 #[derive(Debug, Clone)]
@@ -148,6 +148,22 @@ impl<'a> ProjectFlows<'a> {
             doc.active_workspace = workspace;
             Ok(())
         })
+    }
+
+    pub fn rename_project(
+        &self,
+        project_id: &str,
+        new_name: &str,
+    ) -> Result<ProjectSnapshot, ProjectError> {
+        self.mutate_project(project_id, |doc| doc.rename(new_name))
+    }
+
+    pub fn set_production_context(
+        &self,
+        project_id: &str,
+        context: Option<ProjectProductionContext>,
+    ) -> Result<ProjectSnapshot, ProjectError> {
+        self.mutate_project(project_id, |doc| doc.set_production_context(context))
     }
 
     /// Updates the canvas dimensions, FPS, and optional background color of an existing

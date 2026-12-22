@@ -22,6 +22,13 @@ export const commands = {
 	getDialogDir: (input: GetDialogDirInput, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("get_dialog_dir", { input }, options),
 	setDialogDir: (input: SetDialogDirInput, options?: InvokeOptions) => __TAURI_INVOKE<DialogDirsDto_Serialize>("set_dialog_dir", { input }, options),
 	resolveNewProjectSavePath: (input: ResolveNewProjectSavePathInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("resolve_new_project_save_path", { input }, options),
+	createProjectSeries: (input: CreateProjectSeriesInput, options?: InvokeOptions) => __TAURI_INVOKE<CreateProjectSeriesResultDto_Serialize>("create_project_series", { input }, options),
+	renameProjectSeries: (input: RenameProjectSeriesInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectHubSnapshotDto_Serialize>("rename_project_series", { input }, options),
+	addSeriesEpisode: (input: AddSeriesEpisodeInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AddSeriesEpisodeResultDto_Serialize>("add_series_episode", { input }, options),
+	renameSeriesEpisode: (input: RenameSeriesEpisodeInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectHubSnapshotDto_Serialize>("rename_series_episode", { input }, options),
+	reorderSeriesEpisodes: (input: ReorderSeriesEpisodesInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectHubSnapshotDto_Serialize>("reorder_series_episodes", { input }, options),
+	assignProjectProduction: (input: AssignProjectProductionInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("assign_project_production", { input }, options),
+	assignProjectFileProduction: (input: AssignProjectFileProductionInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectHubSnapshotDto_Serialize>("assign_project_file_production", { input }, options),
 	setWorkspace: (input: SetWorkspaceInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("set_workspace", { input }, options),
 	updateProjectSettings: (input: UpdateProjectSettingsInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<UpdateProjectSettingsResultDto_Serialize>("update_project_settings", { input }, options),
 	addMediaAssets: (input: AddMediaAssetsInput, options?: InvokeOptions) => __TAURI_INVOKE<AddMediaAssetsResultDto_Serialize>("add_media_assets", { input }, options),
@@ -226,6 +233,32 @@ export type AddRegisteredProjectFolderInput_Deserialize = {
 export type AddRegisteredProjectFolderInput_Serialize = {
 	path: string,
 	label: string | null,
+};
+
+export type AddSeriesEpisodeInput = AddSeriesEpisodeInput_Serialize | AddSeriesEpisodeInput_Deserialize;
+
+export type AddSeriesEpisodeInput_Deserialize = {
+	seriesId: string,
+	title: string,
+	episodeNumber?: number | null,
+};
+
+export type AddSeriesEpisodeInput_Serialize = {
+	seriesId: string,
+	title: string,
+	episodeNumber?: number | null,
+};
+
+export type AddSeriesEpisodeResultDto = AddSeriesEpisodeResultDto_Serialize | AddSeriesEpisodeResultDto_Deserialize;
+
+export type AddSeriesEpisodeResultDto_Deserialize = {
+	episode: SeriesEpisodeRecordDto,
+	hub: ProjectHubSnapshotDto_Deserialize,
+};
+
+export type AddSeriesEpisodeResultDto_Serialize = {
+	episode: SeriesEpisodeRecordDto,
+	hub: ProjectHubSnapshotDto_Serialize,
 };
 
 export type AddShapeLayerInput = AddShapeLayerInput_Serialize | AddShapeLayerInput_Deserialize;
@@ -639,6 +672,42 @@ export type AssetLibraryQueryDto_Serialize = {
 	tags?: string[],
 	minRating?: number,
 	limit?: number,
+};
+
+export type AssignProjectFileProductionInput = AssignProjectFileProductionInput_Serialize | AssignProjectFileProductionInput_Deserialize;
+
+export type AssignProjectFileProductionInput_Deserialize = {
+	path: string,
+	seriesId?: string | null,
+	episodeId?: string | null,
+	deliverableKind: ProductionDeliverableKindDto,
+	shareSeriesSettings?: boolean,
+};
+
+export type AssignProjectFileProductionInput_Serialize = {
+	path: string,
+	seriesId?: string | null,
+	episodeId?: string | null,
+	deliverableKind: ProductionDeliverableKindDto,
+	shareSeriesSettings: boolean,
+};
+
+export type AssignProjectProductionInput = AssignProjectProductionInput_Serialize | AssignProjectProductionInput_Deserialize;
+
+export type AssignProjectProductionInput_Deserialize = {
+	projectId: string,
+	seriesId?: string | null,
+	episodeId?: string | null,
+	deliverableKind: ProductionDeliverableKindDto,
+	shareSeriesSettings?: boolean,
+};
+
+export type AssignProjectProductionInput_Serialize = {
+	projectId: string,
+	seriesId?: string | null,
+	episodeId?: string | null,
+	deliverableKind: ProductionDeliverableKindDto,
+	shareSeriesSettings: boolean,
 };
 
 export type AudioCompressorSpecDto = {
@@ -1188,6 +1257,22 @@ export type CreateProjectInput = {
 	canvas: CanvasSpecDto,
 };
 
+export type CreateProjectSeriesInput = {
+	title: string,
+};
+
+export type CreateProjectSeriesResultDto = CreateProjectSeriesResultDto_Serialize | CreateProjectSeriesResultDto_Deserialize;
+
+export type CreateProjectSeriesResultDto_Deserialize = {
+	series: SeriesRecordDto,
+	hub: ProjectHubSnapshotDto_Deserialize,
+};
+
+export type CreateProjectSeriesResultDto_Serialize = {
+	series: SeriesRecordDto,
+	hub: ProjectHubSnapshotDto_Serialize,
+};
+
 export type CreativePresetDto = CreativePresetDto_Serialize | CreativePresetDto_Deserialize;
 
 export type CreativePresetDto_Deserialize = {
@@ -1401,6 +1486,7 @@ export type DiscoveredProjectFileDto_Deserialize = {
 	isRecent: boolean,
 	isLastOpened: boolean,
 	lastOpenedAt?: string | null,
+	productionContext?: ProjectProductionContextDto_Deserialize | null,
 };
 
 export type DiscoveredProjectFileDto_Serialize = {
@@ -1424,6 +1510,7 @@ export type DiscoveredProjectFileDto_Serialize = {
 	isRecent: boolean,
 	isLastOpened: boolean,
 	lastOpenedAt: string | null,
+	productionContext?: ProjectProductionContextDto_Serialize,
 };
 
 export type DuckingRuleDto = {
@@ -2462,6 +2549,8 @@ export type ProcessAudioDspFileResultDto_Serialize = {
 	metrics: AudioSpectrumAnalysisDto_Serialize,
 };
 
+export type ProductionDeliverableKindDto = "standalone" | "main" | "trailer" | "teaser" | "digest" | "bonus";
+
 export type ProjectHubSnapshotDto = ProjectHubSnapshotDto_Serialize | ProjectHubSnapshotDto_Deserialize;
 
 export type ProjectHubSnapshotDto_Deserialize = {
@@ -2472,6 +2561,7 @@ export type ProjectHubSnapshotDto_Deserialize = {
 	lastOpenedProjectPath?: string | null,
 	dialogDirs: DialogDirsDto_Deserialize,
 	projects: DiscoveredProjectFileDto_Deserialize[],
+	series?: SeriesRecordDto[],
 };
 
 export type ProjectHubSnapshotDto_Serialize = {
@@ -2482,6 +2572,33 @@ export type ProjectHubSnapshotDto_Serialize = {
 	lastOpenedProjectPath: string | null,
 	dialogDirs: DialogDirsDto_Serialize,
 	projects: DiscoveredProjectFileDto_Serialize[],
+	series: SeriesRecordDto[],
+};
+
+export type ProjectProductionContextDto = ProjectProductionContextDto_Serialize | ProjectProductionContextDto_Deserialize;
+
+export type ProjectProductionContextDto_Deserialize = {
+	productionUid: string,
+	seriesId?: string | null,
+	seriesTitle?: string | null,
+	episodeId?: string | null,
+	episodeNumber?: number | null,
+	episodeOrder?: number | null,
+	episodeTitle?: string | null,
+	deliverableKind: ProductionDeliverableKindDto,
+	sharedScopeId?: string | null,
+};
+
+export type ProjectProductionContextDto_Serialize = {
+	productionUid: string,
+	seriesId: string | null,
+	seriesTitle: string | null,
+	episodeId: string | null,
+	episodeNumber: number | null,
+	episodeOrder: number | null,
+	episodeTitle: string | null,
+	deliverableKind: ProductionDeliverableKindDto,
+	sharedScopeId: string | null,
 };
 
 export type ProjectSnapshotDto = ProjectSnapshotDto_Serialize | ProjectSnapshotDto_Deserialize;
@@ -2505,6 +2622,7 @@ export type ProjectSnapshotDto_Deserialize = {
 	canUndo: boolean,
 	canRedo: boolean,
 	previewUri: string,
+	productionContext?: ProjectProductionContextDto_Deserialize | null,
 };
 
 export type ProjectSnapshotDto_Serialize = {
@@ -2526,6 +2644,7 @@ export type ProjectSnapshotDto_Serialize = {
 	canUndo: boolean,
 	canRedo: boolean,
 	previewUri: string,
+	productionContext?: ProjectProductionContextDto_Serialize,
 };
 
 export type ProjectSourceKindDto = "default_folder" | "registered_folder" | "recent";
@@ -2632,6 +2751,17 @@ export type RenameLayerInput = {
 	newName: string,
 };
 
+export type RenameProjectSeriesInput = {
+	seriesId: string,
+	newTitle: string,
+};
+
+export type RenameSeriesEpisodeInput = {
+	seriesId: string,
+	episodeId: string,
+	newTitle: string,
+};
+
 export type RenderScene3DFramePngInput = RenderScene3DFramePngInput_Serialize | RenderScene3DFramePngInput_Deserialize;
 
 export type RenderScene3DFramePngInput_Deserialize = {
@@ -2681,6 +2811,11 @@ export type RenderTimelineFrameInput_Serialize = {
 export type ReorderLayersInput = {
 	projectId: string,
 	orderedLayerIds: string[],
+};
+
+export type ReorderSeriesEpisodesInput = {
+	seriesId: string,
+	orderedEpisodeIds: string[],
 };
 
 export type ResolveNewProjectSavePathInput = ResolveNewProjectSavePathInput_Serialize | ResolveNewProjectSavePathInput_Deserialize;
@@ -2897,6 +3032,24 @@ export type SerialCustomGradeDeltaDto = {
 	saturation: number | null,
 	temperature: number | null,
 	tint: number | null,
+};
+
+export type SeriesEpisodeRecordDto = {
+	id: string,
+	episodeNumber: number,
+	episodeOrder: number,
+	title: string,
+	createdAt: string,
+	updatedAt: string,
+};
+
+export type SeriesRecordDto = {
+	id: string,
+	title: string,
+	sharedScopeId: string,
+	episodes: SeriesEpisodeRecordDto[],
+	createdAt: string,
+	updatedAt: string,
 };
 
 export type SetAudioMixPresetInput = {
