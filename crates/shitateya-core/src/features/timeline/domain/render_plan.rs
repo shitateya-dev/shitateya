@@ -2157,6 +2157,20 @@ fn build_audio_speed_ramp_prefix(
     format!("[{concat_lbl}]anull")
 }
 
+/// Builds a half-open FFmpeg `enable` expression for `[start_sec, end_sec)`.
+///
+/// Subtracts a 0.5ms (`0.0005s`) guard from `end_sec` so frames landing exactly on
+/// `end_sec` (even under rational `PTS * time_base` float rounding) are strictly
+/// excluded, matching preview's half-open `[start_ms, end_ms)` window without a 1-frame flash.
+fn ffmpeg_half_open_enable_expr(start_sec: f64, end_sec: f64) -> String {
+    let upper = (end_sec - 0.0005).max(start_sec);
+    if start_sec <= 0.0 {
+        format!("gte(t,0)*lt(t,{upper:.4})")
+    } else {
+        format!("gte(t,{start_sec:.4})*lt(t,{upper:.4})")
+    }
+}
+
 /// Expands all 11 standard `TransitionStyle` variants into valid, real-FFmpeg filter chains.
 #[allow(clippy::too_many_arguments)]
 fn append_styled_transition_filters(
@@ -2172,6 +2186,8 @@ fn append_styled_transition_filters(
     let tr_sec = (f64::from(spec.duration_ms) / 1_000.0)
         .min(dur_sec)
         .max(0.04);
+    let tr_enable = ffmpeg_half_open_enable_expr(0.0, tr_sec);
+    let tr_upper = (tr_sec - 0.0005).max(0.0);
     let fade_d = styled_transition_fade_duration_sec(tr_sec);
     let intensity = spec.intensity.clamp(0.0, 1.0);
 
@@ -2202,7 +2218,7 @@ fn append_styled_transition_filters(
             let zp_w = round_even_px(f64::from(box_w));
             let zp_h = round_even_px(f64::from(box_h));
             chain.push_str(&format!(
-                ",scale={zp_w}:{zp_h}:force_original_aspect_ratio=decrease,pad={zp_w}:{zp_h}:(ow-iw)/2:(oh-ih)/2:color=black@0,zoompan=z='if(lt(on,{half_frames}),1+{amt:.3}*pow(on/{half_frames},2),if(lt(on,{tr_frames}),1+{amt:.3}*pow(1-(on-{half_frames})/{half_frames},2),1))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={zp_w}x{zp_h}:fps={fps},setpts=PTS-STARTPTS,trim=duration={dur_sec:.3},format=rgba,gblur=sigma={blur:.2}:enable='between(t,0,{tr_sec:.3})',fade=t=in:st=0:d={fade_d:.3}:alpha=1"
+                ",scale={zp_w}:{zp_h}:force_original_aspect_ratio=decrease,pad={zp_w}:{zp_h}:(ow-iw)/2:(oh-ih)/2:color=black@0,zoompan=z='if(lt(on,{half_frames}),1+{amt:.3}*pow(on/{half_frames},2),if(lt(on,{tr_frames}),1+{amt:.3}*pow(1-(on-{half_frames})/{half_frames},2),1))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={zp_w}x{zp_h}:fps={fps},setpts=PTS-STARTPTS,trim=duration={dur_sec:.3},format=rgba,gblur=sigma={blur:.2}:enable='{tr_enable}',fade=t=in:st=0:d={fade_d:.3}:alpha=1"
             ));
         }
         TransitionStyle::WhipZoomOut => {
@@ -2212,20 +2228,20 @@ fn append_styled_transition_filters(
             let zp_w = round_even_px(f64::from(box_w));
             let zp_h = round_even_px(f64::from(box_h));
             chain.push_str(&format!(
-                ",scale={zp_w}:{zp_h}:force_original_aspect_ratio=decrease,pad={zp_w}:{zp_h}:(ow-iw)/2:(oh-ih)/2:color=black@0,zoompan=z='if(lt(on,{tr_frames}),1+{amt:.3}*pow(1-on/{tr_frames},2),1)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={zp_w}x{zp_h}:fps={fps},setpts=PTS-STARTPTS,trim=duration={dur_sec:.3},format=rgba,gblur=sigma={blur:.2}:enable='between(t,0,{tr_sec:.3})',fade=t=in:st=0:d={fade_d:.3}:alpha=1"
+                ",scale={zp_w}:{zp_h}:force_original_aspect_ratio=decrease,pad={zp_w}:{zp_h}:(ow-iw)/2:(oh-ih)/2:color=black@0,zoompan=z='if(lt(on,{tr_frames}),1+{amt:.3}*pow(1-on/{tr_frames},2),1)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={zp_w}x{zp_h}:fps={fps},setpts=PTS-STARTPTS,trim=duration={dur_sec:.3},format=rgba,gblur=sigma={blur:.2}:enable='{tr_enable}',fade=t=in:st=0:d={fade_d:.3}:alpha=1"
             ));
         }
         TransitionStyle::Spin => {
             let angle_rad = spec.angle_deg.unwrap_or(180.0).to_radians();
             let blur = styled_motion_blur_sigma(intensity);
             chain.push_str(&format!(
-                ",rotate='if(lt(t,{tr_sec:.3}),{angle_rad:.5}*pow(1-t/{tr_sec:.3},2),0)':c=black@0,gblur=sigma={blur:.2}:enable='between(t,0,{tr_sec:.3})',fade=t=in:st=0:d={fade_d:.3}:alpha=1"
+                ",rotate='if(lt(t,{tr_upper:.4}),{angle_rad:.5}*pow(1-t/{tr_sec:.3},2),0)':c=black@0,gblur=sigma={blur:.2}:enable='{tr_enable}',fade=t=in:st=0:d={fade_d:.3}:alpha=1"
             ));
         }
         TransitionStyle::BlurDissolve => {
             let sigma = (3.0 + 18.0 * intensity).clamp(1.0, 35.0);
             chain.push_str(&format!(
-                ",gblur=sigma={sigma:.2}:enable='between(t,0,{tr_sec:.3})',fade=t=in:st=0:d={tr_sec:.3}:alpha=1"
+                ",gblur=sigma={sigma:.2}:enable='{tr_enable}',fade=t=in:st=0:d={tr_sec:.3}:alpha=1"
             ));
         }
         TransitionStyle::LightLeak => {
@@ -2237,14 +2253,17 @@ fn append_styled_transition_filters(
             let sat = (1.0 + 0.30 * intensity).clamp(1.0, 2.0);
             let bloom = (2.0 + 6.0 * intensity).clamp(1.0, 12.0);
             let peak = (tr_sec * 0.65).max(0.04);
+            let peak_enable = ffmpeg_half_open_enable_expr(0.0, peak);
+            // Force BT.601 limited-range (`tv`) around `eq` so full-range JPEG (`yuvj420p`)
+            // and BT.709 video inputs match preview's BT.601 TV-range `eq` math identically.
             chain.push_str(&format!(
-                ",eq=brightness={br:.3}:saturation={sat:.3}:enable='between(t,0,{tr_sec:.3})',colorbalance=rs={rs:.3}:gs={gs:.3}:bs={bs:.3}:rh={rs:.3}:enable='between(t,0,{tr_sec:.3})',gblur=sigma={bloom:.2}:enable='between(t,0,{peak:.3})',fade=t=in:st=0:d={fade_d:.3}:alpha=1"
+                ",scale=out_color_matrix=bt601:out_range=tv,format=yuva444p,eq=brightness={br:.3}:saturation={sat:.3}:enable='{tr_enable}',scale=in_color_matrix=bt601:in_range=tv,format=gbrap,colorbalance=rs={rs:.3}:gs={gs:.3}:bs={bs:.3}:rh={rs:.3}:enable='{tr_enable}',gblur=sigma={bloom:.2}:enable='{peak_enable}',format=rgba,fade=t=in:st=0:d={fade_d:.3}:alpha=1"
             ));
         }
         TransitionStyle::GlitchRgb => {
             let (shift, vshift) = glitch_rgb_shifts(intensity);
             chain.push_str(&format!(
-                ",rgbashift=rh={shift}:bh=-{shift}:gv={vshift}:edge=smear:enable='between(t,0,{tr_sec:.3})',fade=t=in:st=0:d={fade_d:.3}:alpha=1"
+                ",rgbashift=rh={shift}:bh=-{shift}:gv={vshift}:edge=smear:enable='{tr_enable}',fade=t=in:st=0:d={fade_d:.3}:alpha=1"
             ));
         }
         TransitionStyle::FilmBurn => {
@@ -2257,8 +2276,10 @@ fn append_styled_transition_filters(
             let sat = (1.0 + 0.35 * intensity).clamp(1.0, 2.0);
             let grain = film_burn_grain_strength(intensity);
             let vig = (0.5 + 0.7 * intensity).clamp(0.3, 1.4);
+            // Force BT.601 limited-range (`tv`) around `eq` and RGB around `colorbalance`/`noise`/`vignette`
+            // so full-range JPEG and BT.709 video inputs match preview's exact RGB/YUV math.
             chain.push_str(&format!(
-                ",eq=brightness={br:.3}:contrast={ct:.3}:saturation={sat:.3}:enable='between(t,0,{tr_sec:.3})',colorbalance=rs={rs:.3}:gs={gs:.3}:bs={bs:.3}:rh={rs:.3}:enable='between(t,0,{tr_sec:.3})',noise=alls={grain}:allf=t:enable='between(t,0,{tr_sec:.3})',vignette=angle={vig:.3}:enable='between(t,0,{tr_sec:.3})',fade=t=in:st=0:d={fade_d:.3}:alpha=1"
+                ",scale=out_color_matrix=bt601:out_range=tv,format=yuva444p,eq=brightness={br:.3}:contrast={ct:.3}:saturation={sat:.3}:enable='{tr_enable}',scale=in_color_matrix=bt601:in_range=tv,format=gbrap,colorbalance=rs={rs:.3}:gs={gs:.3}:bs={bs:.3}:rh={rs:.3}:enable='{tr_enable}',noise=alls={grain}:allf=t:enable='{tr_enable}',format=rgb24,vignette=angle={vig:.3}:enable='{tr_enable}',format=rgba,fade=t=in:st=0:d={fade_d:.3}:alpha=1"
             ));
         }
         TransitionStyle::AngledWipe => {

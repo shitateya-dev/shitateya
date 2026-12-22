@@ -521,7 +521,7 @@ impl IncomingTransition {
                 let saturation = (1.0 + 0.30 * clamped_i).clamp(1.0, 2.0);
                 let bloom = (2.0 + 6.0 * clamped_i).clamp(1.0, 12.0);
                 let peak = (tr_sec * 0.65).max(0.04);
-                let bloom_blur_sigma = if t_sec <= peak { bloom } else { 0.0 };
+                let bloom_blur_sigma = if t_sec < peak { bloom } else { 0.0 };
                 ActiveLayerTransition {
                     blend_with_previous,
                     mode: PreviewTransitionMode::LightLeak,
