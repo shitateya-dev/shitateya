@@ -23,6 +23,7 @@ mod tests;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufRead, Write};
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
@@ -34,7 +35,10 @@ use shitateya_core::features::agent_bridge::domain::{
     format_missing_id_hint, AgentBridgeError, FileFingerprint,
 };
 use shitateya_core::features::project::application::flows::ProjectSnapshot;
-use shitateya_core::features::project::domain::ProjectError;
+use shitateya_core::features::project::domain::hub::{
+    is_bare_project_filename, join_dir_and_filename,
+};
+use shitateya_core::features::project::domain::{normalize_project_save_path, ProjectError};
 use shitateya_core::features::timeline::domain::{TimelineError, TimelineSequence};
 
 pub use cli::run_cli;
@@ -64,6 +68,37 @@ CLI subcommands:\n\
   shitateya cli export-image <project.sht> <out>   Export rendered still image (png/jpeg/webp)\n\
   shitateya cli export-psd <project.sht> <out.psd> Export Photoshop multi-layer .psd document\n\
   shitateya cli export-video <project.sht> <out>   Export timeline video via FFmpeg (mp4)\n"
+}
+
+/// Resolves an existing project path for headless CLI and MCP operations.
+///
+/// - Existing paths (relative to CWD or absolute) are returned unchanged.
+/// - Bare filenames/stems (without any directory separator) check `<name>.sht`
+///   in CWD first, then `<default_projects_dir>/<name>` and
+///   `<default_projects_dir>/<name>.sht`.
+/// - Falls back to `raw_path` unchanged so downstream errors preserve user input.
+pub(super) fn resolve_headless_project_path(app: &ShitateyaApp, raw_path: &str) -> String {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || Path::new(trimmed).is_file() || !is_bare_project_filename(trimmed) {
+        return raw_path.to_string();
+    }
+    let normalized = normalize_project_save_path(trimmed).unwrap_or_else(|_| trimmed.to_string());
+    if normalized != trimmed && Path::new(&normalized).is_file() {
+        return normalized;
+    }
+    if let Ok(default_dir) = app.default_projects_dir() {
+        let exact_candidate = join_dir_and_filename(&default_dir, trimmed);
+        if Path::new(&exact_candidate).is_file() {
+            return exact_candidate;
+        }
+        if normalized != trimmed {
+            let normalized_candidate = join_dir_and_filename(&default_dir, &normalized);
+            if Path::new(&normalized_candidate).is_file() {
+                return normalized_candidate;
+            }
+        }
+    }
+    raw_path.to_string()
 }
 
 /// Reads the file mtime + size fingerprint used to detect external changes.
@@ -137,20 +172,22 @@ impl<'a> ShitateyaMcpExecutor<'a> {
     }
 
     fn ensure_loaded(&self, project_path: &str) -> Result<String, AgentBridgeError> {
+        let resolved = resolve_headless_project_path(self.app, project_path);
+        let resolved_path = resolved.as_str();
         let current_fp =
-            read_file_fingerprint(project_path).map_err(AgentBridgeError::SyncFailure)?;
+            read_file_fingerprint(resolved_path).map_err(AgentBridgeError::SyncFailure)?;
         {
             let guard = self.sessions.lock().map_err(|_| {
                 AgentBridgeError::SyncFailure("MCP session lock poisoned".to_string())
             })?;
-            if let Some(session) = guard.get(project_path) {
+            if let Some(session) = guard.get(resolved_path) {
                 if session.fingerprint == current_fp {
                     return Ok(session.project_id.clone());
                 }
             }
         }
 
-        let (snapshot, _) = load_project_bundle(self.app, project_path, &self.source)
+        let (snapshot, _) = load_project_bundle(self.app, resolved_path, &self.source)
             .map_err(AgentBridgeError::SyncFailure)?;
         let project_id = snapshot.document.id.clone();
 
@@ -159,7 +196,7 @@ impl<'a> ShitateyaMcpExecutor<'a> {
             .lock()
             .map_err(|_| AgentBridgeError::SyncFailure("MCP session lock poisoned".to_string()))?;
         guard.insert(
-            project_path.to_string(),
+            resolved,
             LoadedSession {
                 project_id: project_id.clone(),
                 fingerprint: current_fp,
@@ -173,12 +210,14 @@ impl<'a> ShitateyaMcpExecutor<'a> {
         project_path: &str,
         project_id: &str,
     ) -> Result<(ProjectSnapshot, TimelineSequence, String), AgentBridgeError> {
-        let (snapshot, timeline) = save_project_bundle(self.app, project_id, project_path)
+        let resolved = resolve_headless_project_path(self.app, project_path);
+        let target_path = resolved.as_str();
+        let (snapshot, timeline) = save_project_bundle(self.app, project_id, target_path)
             .map_err(AgentBridgeError::SyncFailure)?;
         let saved_path = snapshot
             .file_path
             .clone()
-            .unwrap_or_else(|| project_path.to_string());
+            .unwrap_or_else(|| target_path.to_string());
         let fp = read_file_fingerprint(&saved_path).map_err(AgentBridgeError::SyncFailure)?;
 
         let mut guard = self
@@ -192,9 +231,9 @@ impl<'a> ShitateyaMcpExecutor<'a> {
                 fingerprint: fp.clone(),
             },
         );
-        if saved_path != project_path {
+        if saved_path != target_path {
             guard.insert(
-                project_path.to_string(),
+                resolved,
                 LoadedSession {
                     project_id: project_id.to_string(),
                     fingerprint: fp,
@@ -348,7 +387,9 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
             return result;
         }
 
-        let project_path = args::required_str(args, "project_path")?;
+        let raw_project_path = args::required_str(args, "project_path")?;
+        let resolved_project_path = resolve_headless_project_path(self.app, raw_project_path);
+        let project_path = resolved_project_path.as_str();
 
         if let Some(result) = project::try_execute(self, tool_name, project_path, args) {
             return result;

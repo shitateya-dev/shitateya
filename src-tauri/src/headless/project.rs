@@ -27,7 +27,10 @@ use super::args::{
     project_bundle_response, req_string_vec, required_str, strict_choice, strict_number,
     strict_unsigned, validate_f64_range, validate_object_keys,
 };
-use super::{load_project_bundle, read_file_fingerprint, LoadedSession, ShitateyaMcpExecutor};
+use super::{
+    load_project_bundle, read_file_fingerprint, resolve_headless_project_path, LoadedSession,
+    ShitateyaMcpExecutor,
+};
 
 pub(super) fn try_execute_stateless(
     executor: &ShitateyaMcpExecutor<'_>,
@@ -506,10 +509,11 @@ fn capture_batch_project_snapshots(
         if trimmed.is_empty() {
             return;
         }
-        let canonical =
-            normalize_project_save_path(trimmed).unwrap_or_else(|_| trimmed.to_string());
+        let resolved = resolve_headless_project_path(app, trimmed);
+        let canonical = normalize_project_save_path(&resolved).unwrap_or_else(|_| resolved.clone());
         let entry = alias_groups.entry(canonical.clone()).or_default();
         entry.insert(canonical);
+        entry.insert(resolved);
         entry.insert(trimmed.to_string());
     };
 
