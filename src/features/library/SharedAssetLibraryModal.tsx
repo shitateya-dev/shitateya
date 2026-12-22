@@ -55,6 +55,7 @@ import {
   useAssetLibraryState,
 } from "./assetLibraryStore";
 import { extractTopLibraryTags, filterLibraryEntries } from "./assetLibraryStyleBible";
+import { SharedAssetReplacePanel } from "./SharedAssetReplacePanel";
 import { StyleConsistencyPanel } from "./StyleConsistencyPanel";
 
 export interface SharedAssetLibraryModalProps {
@@ -397,7 +398,8 @@ export function SharedAssetLibraryModal({
 
   const isWideInspector = !state.registerFormOpen && state.inspectorMode !== "detail";
   const isConsistencyInspector =
-    !state.registerFormOpen && state.inspectorMode === "style_consistency";
+    !state.registerFormOpen &&
+    (state.inspectorMode === "style_consistency" || state.inspectorMode === "replace");
 
   if (!open) {
     return null;
@@ -1198,6 +1200,21 @@ export function SharedAssetLibraryModal({
                   <Sparkles className="h-3 w-3 shrink-0" />
                   <span>見本統一・評価</span>
                 </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={state.inspectorMode === "replace"}
+                  data-testid="asset-library-mode-replace"
+                  onClick={() => assetLibraryActions.setInspectorMode("replace")}
+                  className={`flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] px-2.5 text-[11px] font-medium transition-colors ${
+                    state.inspectorMode === "replace"
+                      ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <Sparkles className="h-3 w-3 shrink-0" />
+                  <span>差し替え</span>
+                </button>
               </div>
             )}
             {state.registerFormOpen ? (
@@ -1523,6 +1540,15 @@ export function SharedAssetLibraryModal({
                 onCopyText={(text) => {
                   void copyTextSafe(text);
                 }}
+              />
+            ) : state.inspectorMode === "replace" && selectedEntry ? (
+              <SharedAssetReplacePanel
+                key={`${projectId}:${selectedEntry.id}`}
+                asset={selectedEntry}
+                allAssets={state.entries}
+                studio={studio}
+                bibleEntries={bibleState.entries}
+                bibleVersionDoc={bibleVersionState.document}
               />
             ) : selectedEntry ? (
               <div
