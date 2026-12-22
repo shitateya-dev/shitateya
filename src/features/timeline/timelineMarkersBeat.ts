@@ -97,6 +97,15 @@ export interface BeatGridConfig {
   readonly timeSignatureNumerator: TimeSignatureNumerator;
   readonly snapToBeat: boolean;
   readonly snapThresholdMs: number;
+  readonly snapToDownbeatsOnly?: boolean;
+}
+
+export interface EstimatedBeatGrid {
+  readonly estimatedBpm: number;
+  readonly beatTimesMs: number[];
+  readonly downbeatTimesMs: number[];
+  readonly beatPositionsInBar: number[];
+  readonly barNumbers: number[];
 }
 
 export interface BeatGridTick {
@@ -177,6 +186,7 @@ export function createDefaultBeatGridConfig(): BeatGridConfig {
     timeSignatureNumerator: 4,
     snapToBeat: true,
     snapThresholdMs: DEFAULT_SNAP_THRESHOLD_MS,
+    snapToDownbeatsOnly: false,
   };
 }
 
@@ -188,6 +198,7 @@ export function normalizeBeatGridConfig(config: BeatGridConfig): BeatGridConfig 
     timeSignatureNumerator: normalizeTimeSignatureNumerator(config.timeSignatureNumerator),
     snapToBeat: Boolean(config.snapToBeat),
     snapThresholdMs: clampSnapThresholdMs(config.snapThresholdMs),
+    snapToDownbeatsOnly: Boolean(config.snapToDownbeatsOnly),
   };
 }
 
@@ -549,6 +560,9 @@ export function snapTimeToMarkersAndBeats(
       if (tick.timeMs < 0 || tick.timeMs > totalDurationMs + 1e-6) {
         continue;
       }
+      if (normalizedBeat.snapToDownbeatsOnly && !tick.isDownbeat) {
+        continue;
+      }
       const distanceMs = Math.abs(tick.timeMs - clampedTime);
       if (distanceMs <= threshold) {
         const kind: SnapTargetKind = tick.isDownbeat ? "downbeat" : "beat";
@@ -674,5 +688,325 @@ export function generateYoutubeChapters(
     chapters,
     warnings,
     isValid: warnings.length === 0 && chapters.length >= YOUTUBE_MIN_CHAPTER_COUNT,
+  };
+}
+
+const ENVELOPE_MIN_TEMPO_BPM = 60;
+const ENVELOPE_MAX_TEMPO_BPM = 190;
+const ENVELOPE_PRIOR_CENTER_BPM = 116;
+const ENVELOPE_PRIOR_SIGMA_OCTAVES = 0.65;
+
+function tempoPriorForBpm(bpm: number): number {
+  const octaves = Math.log2(bpm / ENVELOPE_PRIOR_CENTER_BPM);
+  return Math.exp(-0.5 * (octaves / ENVELOPE_PRIOR_SIGMA_OCTAVES) ** 2);
+}
+
+function localArrayPeak(arr: readonly number[], center: number, radius: number): [number, number] {
+  const lo = Math.max(1, center - radius);
+  const hi = Math.min(arr.length - 1, center + radius);
+  let bestIdx = Math.min(hi, Math.max(lo, center));
+  let bestVal = arr[bestIdx] ?? 0;
+  for (let i = lo; i <= hi; i += 1) {
+    if (arr[i] > bestVal) {
+      bestVal = arr[i];
+      bestIdx = i;
+    }
+  }
+  return [bestIdx, bestVal];
+}
+
+function parabolicOffset(left: number, center: number, right: number): number {
+  const denom = left - 2 * center + right;
+  if (Math.abs(denom) < 1e-12 || center < left || center < right) {
+    return 0;
+  }
+  return Math.max(-0.5, Math.min(0.5, (0.5 * (left - right)) / denom));
+}
+
+/**
+ * Browser-mode MIR beat & downbeat estimator operating on a normalized waveform peak envelope.
+ * Mirrors the Rust core's octave-aware autocorrelation + perceptual tempo prior + Ellis DP
+ * periodic beat alignment + 4-phase downbeat classification so browser preview and Tauri agree.
+ */
+export function estimateBeatGridFromEnvelope(
+  peaks: readonly number[],
+  durationMs: number,
+  sensitivity = 1.5,
+  offsetMs = 0,
+): EstimatedBeatGrid | null {
+  if (peaks.length < 8 || !Number.isFinite(durationMs) || durationMs < 1000) {
+    return null;
+  }
+  let maxPeak = 0;
+  for (const v of peaks) {
+    if (Number.isFinite(v) && v > maxPeak) {
+      maxPeak = v;
+    }
+  }
+  if (maxPeak < 0.05) {
+    return null;
+  }
+
+  // Resample envelope onto a uniform 100 Hz (10 ms) grid for consistent tempo resolution
+  const hopMs = 10;
+  const fps = 1000 / hopMs;
+  const numFrames = Math.max(16, Math.round(durationMs / hopMs));
+  const env = new Float64Array(numFrames);
+  const srcScale = (peaks.length - 1) / Math.max(1, numFrames - 1);
+  for (let i = 0; i < numFrames; i += 1) {
+    const pos = i * srcScale;
+    const lo = Math.floor(pos);
+    const hi = Math.min(peaks.length - 1, lo + 1);
+    const frac = pos - lo;
+    const vLo = Number.isFinite(peaks[lo]) ? peaks[lo] : 0;
+    const vHi = Number.isFinite(peaks[hi]) ? peaks[hi] : 0;
+    env[i] = (vLo * (1 - frac) + vHi * frac) / maxPeak;
+  }
+
+  // Log-compressed positive onset flux + local adaptive mean subtraction
+  const logEnv = new Float64Array(numFrames);
+  for (let i = 0; i < numFrames; i += 1) {
+    logEnv[i] = Math.log(1 + 25 * Math.max(0, env[i]));
+  }
+  const rawFlux = new Float64Array(numFrames);
+  rawFlux[0] = logEnv[0];
+  for (let i = 1; i < numFrames; i += 1) {
+    rawFlux[i] = Math.max(0, logEnv[i] - logEnv[i - 1]);
+  }
+
+  const meanRadius = 15;
+  const prefix = new Float64Array(numFrames + 1);
+  for (let i = 0; i < numFrames; i += 1) {
+    prefix[i + 1] = prefix[i] + rawFlux[i];
+  }
+  const rawOsf = new Float64Array(numFrames);
+  for (let i = 0; i < numFrames; i += 1) {
+    const start = Math.max(0, i - meanRadius);
+    const end = Math.min(numFrames, i + meanRadius + 1);
+    const localMean = (prefix[end] - prefix[start]) / Math.max(1, end - start);
+    rawOsf[i] = Math.max(0, rawFlux[i] - localMean);
+  }
+  const osf = new Float64Array(numFrames);
+  let sumSq = 0;
+  for (let i = 0; i < numFrames; i += 1) {
+    const val =
+      i === 0
+        ? 0.75 * rawOsf[0] + 0.25 * rawOsf[1]
+        : i === numFrames - 1
+          ? 0.25 * rawOsf[numFrames - 2] + 0.75 * rawOsf[numFrames - 1]
+          : 0.2 * rawOsf[i - 1] + 0.6 * rawOsf[i] + 0.2 * rawOsf[i + 1];
+    osf[i] = val;
+    sumSq += val * val;
+  }
+  const rms = Math.sqrt(sumSq / numFrames);
+  if (rms < 1e-6) {
+    return null;
+  }
+  for (let i = 0; i < numFrames; i += 1) {
+    osf[i] /= rms;
+  }
+
+  // Stage 2: Unbiased autocorrelation + harmonic comb + perceptual prior + octave check
+  const lagMin = Math.max(2, Math.floor((60 * fps) / ENVELOPE_MAX_TEMPO_BPM));
+  const lagMaxTempo = Math.ceil((60 * fps) / ENVELOPE_MIN_TEMPO_BPM);
+  const maxLag = Math.min(Math.floor((numFrames * 3) / 4), Math.ceil(fps * 4.2), numFrames - 2);
+  if (maxLag <= lagMin + 2) {
+    return null;
+  }
+
+  const acf = new Array<number>(maxLag + 1).fill(0);
+  let energy0 = 0;
+  for (let i = 0; i < numFrames; i += 1) {
+    energy0 += osf[i] * osf[i];
+  }
+  energy0 /= numFrames;
+  if (energy0 <= 1e-12) {
+    return null;
+  }
+  acf[0] = 1;
+  for (let lag = 1; lag <= maxLag; lag += 1) {
+    const count = numFrames - lag;
+    if (count < 4) break;
+    let dot = 0;
+    for (let i = 0; i < count; i += 1) {
+      dot += osf[i] * osf[i + lag];
+    }
+    acf[lag] = dot / count / energy0;
+  }
+
+  const searchHi = Math.min(lagMaxTempo, maxLag - 1);
+  let bestLag = lagMin;
+  let bestScore = -Infinity;
+  const combWeights: readonly [number, number][] = [
+    [1, 1.0],
+    [2, 0.55],
+    [3, 0.25],
+    [4, 0.2],
+  ];
+
+  for (let lag = lagMin; lag <= searchHi; lag += 1) {
+    let wSum = 0;
+    let wTot = 0;
+    for (const [mult, weight] of combWeights) {
+      const target = lag * mult;
+      if (target < acf.length) {
+        const [, val] = localArrayPeak(acf, target, Math.min(2, mult));
+        wSum += weight * val;
+        wTot += weight;
+      }
+    }
+    const comb = wTot > 0 ? wSum / wTot : 0;
+    const bpm = (60 * fps) / lag;
+    const score = comb * tempoPriorForBpm(bpm);
+    if (score > bestScore) {
+      bestScore = score;
+      bestLag = lag;
+    }
+  }
+
+  if (!Number.isFinite(bestScore) || bestScore <= 1e-6) {
+    return null;
+  }
+
+  const curBpm = (60 * fps) / bestLag;
+  if (curBpm * 0.5 >= ENVELOPE_MIN_TEMPO_BPM && bestLag * 2 <= maxLag) {
+    const [curIdx, rCur] = localArrayPeak(acf, bestLag, 2);
+    const [dblIdx, rDbl] = localArrayPeak(acf, bestLag * 2, 3);
+    if ((rDbl > 1e-6 && rCur < 0.72 * rDbl) || (curBpm > 155 && rDbl > 1.12 * rCur)) {
+      bestLag = dblIdx;
+    } else {
+      bestLag = curIdx;
+    }
+  }
+  const updatedBpm = (60 * fps) / bestLag;
+  if (
+    updatedBpm < 88 &&
+    updatedBpm * 2 <= ENVELOPE_MAX_TEMPO_BPM &&
+    Math.floor(bestLag / 2) >= lagMin
+  ) {
+    const [, rCur] = localArrayPeak(acf, bestLag, 2);
+    const [halfIdx, rHalf] = localArrayPeak(acf, Math.floor(bestLag / 2), 2);
+    if (rCur > 1e-6 && rHalf >= 0.85 * rCur) {
+      bestLag = halfIdx;
+    }
+  }
+
+  const periodFrames =
+    bestLag > 1 && bestLag + 1 < acf.length
+      ? bestLag + parabolicOffset(acf[bestLag - 1], acf[bestLag], acf[bestLag + 1])
+      : bestLag;
+
+  // Stage 3: Ellis DP periodic beat tracking
+  let firstAudible = 0;
+  let lastAudible = numFrames - 1;
+  while (firstAudible < numFrames - 1 && env[firstAudible] < 0.03) firstAudible += 1;
+  while (lastAudible > firstAudible && env[lastAudible] < 0.03) lastAudible -= 1;
+
+  const sensFactor = Math.max(0.7, Math.min(1.3, 1.5 / Math.max(0.8, Math.min(3.0, sensitivity))));
+  const tightness = 100 * sensFactor;
+  const minStep = Math.max(1, Math.round(periodFrames * 0.55));
+  const maxStep = Math.max(minStep + 1, Math.round(periodFrames * 1.65));
+  const startWindowEnd = Math.min(lastAudible, firstAudible + Math.ceil(periodFrames * 1.25));
+
+  const cumScore = new Float64Array(numFrames).fill(-Infinity);
+  const backlink = new Int32Array(numFrames).fill(-1);
+
+  for (let t = firstAudible; t <= lastAudible; t += 1) {
+    let best = t <= startWindowEnd ? osf[t] : -Infinity;
+    let prevIdx = -1;
+    if (t >= firstAudible + minStep) {
+      const pLo = Math.max(firstAudible, t - maxStep);
+      const pHi = t - minStep;
+      for (let p = pLo; p <= pHi; p += 1) {
+        if (!Number.isFinite(cumScore[p])) continue;
+        const dt = t - p;
+        const penalty = -tightness * Math.log(dt / periodFrames) ** 2;
+        const cand = cumScore[p] + penalty + osf[t];
+        if (cand > best) {
+          best = cand;
+          prevIdx = p;
+        }
+      }
+    }
+    cumScore[t] = best;
+    backlink[t] = prevIdx;
+  }
+
+  const endStart = Math.max(firstAudible, lastAudible - Math.round(periodFrames));
+  let endFrame = lastAudible;
+  let bestEnd = -Infinity;
+  for (let t = endStart; t <= lastAudible; t += 1) {
+    if (cumScore[t] > bestEnd) {
+      bestEnd = cumScore[t];
+      endFrame = t;
+    }
+  }
+  if (!Number.isFinite(bestEnd)) {
+    return null;
+  }
+
+  const trackedFrames: number[] = [];
+  for (let cur = endFrame; cur >= 0; cur = backlink[cur]) {
+    trackedFrames.push(cur);
+  }
+  trackedFrames.reverse();
+  if (trackedFrames.length < 2) {
+    return null;
+  }
+
+  const beatTimesMs = trackedFrames.map((idx) => {
+    const sub =
+      idx > 0 && idx + 1 < numFrames ? parabolicOffset(osf[idx - 1], osf[idx], osf[idx + 1]) : 0;
+    return Math.max(0, Math.round(offsetMs + (idx + sub) * hopMs));
+  });
+
+  // Stage 4: 4-phase downbeat classification from accent strength across bars
+  const accents = trackedFrames.map((idx) => {
+    const lo = Math.max(0, idx - 2);
+    const hi = Math.min(numFrames - 1, idx + 2);
+    let peak = 0;
+    for (let k = lo; k <= hi; k += 1) {
+      peak = Math.max(peak, osf[k] * 0.6 + env[k] * 0.4);
+    }
+    return peak;
+  });
+
+  let bestPhase = 0;
+  let bestPhaseScore = -Infinity;
+  for (let phase = 0; phase < 4; phase += 1) {
+    let sum = 0;
+    let count = 0;
+    for (let i = phase; i < accents.length; i += 4) {
+      sum += accents[i];
+      count += 1;
+    }
+    const score = (count > 0 ? sum / count : 0) + (phase === 0 ? 0.03 : 0);
+    if (score > bestPhaseScore) {
+      bestPhaseScore = score;
+      bestPhase = phase;
+    }
+  }
+
+  const beatPositionsInBar: number[] = [];
+  const barNumbers: number[] = [];
+  const downbeatTimesMs: number[] = [];
+  let currentBar = 0;
+  for (let i = 0; i < beatTimesMs.length; i += 1) {
+    const beatInBar = ((i + 4 - bestPhase) % 4) + 1;
+    if (beatInBar === 1) {
+      currentBar += 1;
+      downbeatTimesMs.push(beatTimesMs[i]);
+    }
+    beatPositionsInBar.push(beatInBar);
+    barNumbers.push(currentBar);
+  }
+
+  const estimatedBpm = Number(clampBpm((60 * fps) / periodFrames).toFixed(1));
+  return {
+    estimatedBpm,
+    beatTimesMs,
+    downbeatTimesMs,
+    beatPositionsInBar,
+    barNumbers,
   };
 }

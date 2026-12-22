@@ -187,6 +187,12 @@ pub struct TimelineMarkerDto {
     #[serde(default)]
     #[specta(optional)]
     pub kind: Option<TimelineMarkerKindDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub beat_in_bar: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub bar_number: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1050,6 +1056,15 @@ pub struct DetectAudioBeatsResultDto {
     pub source_path: String,
     pub estimated_bpm: f64,
     pub beat_times_ms: Vec<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub downbeat_times_ms: Option<Vec<u32>>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub beat_positions_in_bar: Option<Vec<u8>>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub bar_numbers: Option<Vec<u32>>,
     pub analyzed_duration_ms: u32,
     pub timeline: TimelineSnapshotDto,
 }

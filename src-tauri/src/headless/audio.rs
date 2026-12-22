@@ -771,11 +771,22 @@ impl ShitateyaMcpExecutor<'_> {
             .iter()
             .map(|&t| t.saturating_add(timeline_offset_ms))
             .collect();
+        let shifted_downbeats: Vec<u32> = detected
+            .downbeat_times_ms
+            .iter()
+            .map(|&t| t.saturating_add(timeline_offset_ms))
+            .collect();
         let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
         let mut resp = project_bundle_response(&saved_path, &snapshot, &timeline);
         if let Value::Object(ref mut map) = resp {
             map.insert("estimated_bpm".to_string(), json!(detected.estimated_bpm));
             map.insert("beat_times_ms".to_string(), json!(shifted_beats));
+            map.insert("downbeat_times_ms".to_string(), json!(shifted_downbeats));
+            map.insert(
+                "beat_positions_in_bar".to_string(),
+                json!(detected.beat_positions_in_bar),
+            );
+            map.insert("bar_numbers".to_string(), json!(detected.bar_numbers));
             map.insert("detected_beats".to_string(), json!(detected));
         }
         Ok(resp)

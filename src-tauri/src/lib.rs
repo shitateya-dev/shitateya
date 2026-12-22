@@ -1152,10 +1152,18 @@ mod tests {
                         .into_iter()
                         .map(|t| t.saturating_add(offset_ms))
                         .collect();
+                    let downbeat_times_ms = detected
+                        .downbeat_times_ms
+                        .into_iter()
+                        .map(|t| t.saturating_add(offset_ms))
+                        .collect();
                     let dto = DetectAudioBeatsResultDto {
                         source_path: detected.source_path,
                         estimated_bpm: detected.estimated_bpm,
                         beat_times_ms,
+                        downbeat_times_ms: Some(downbeat_times_ms),
+                        beat_positions_in_bar: Some(detected.beat_positions_in_bar),
+                        bar_numbers: Some(detected.bar_numbers),
                         analyzed_duration_ms: detected.analyzed_duration_ms,
                         timeline: crate::contracts::TimelineSnapshotDto {
                             project_id: seq.project_id,
@@ -1180,6 +1188,8 @@ mod tests {
                                         label: m.label,
                                         color_hex: m.color_hex,
                                         kind: Some(crate::contracts::TimelineMarkerKindDto::Beat),
+                                        beat_in_bar: m.beat_in_bar,
+                                        bar_number: m.bar_number,
                                     })
                                     .collect(),
                             ),

@@ -1132,12 +1132,22 @@ impl<'a> TimelineFlows<'a> {
             .iter()
             .enumerate()
             .map(|(idx, &beat_ms)| {
-                TimelineMarker::new(
+                let beat_in_bar = detected
+                    .beat_positions_in_bar
+                    .get(idx)
+                    .copied()
+                    .unwrap_or(((idx % 4) + 1) as u8);
+                let bar_number = detected
+                    .bar_numbers
+                    .get(idx)
+                    .copied()
+                    .unwrap_or((idx / 4 + 1) as u32);
+                TimelineMarker::new_beat(
                     format!("beat_{:04}", idx + 1),
                     beat_ms.saturating_add(options.timeline_offset_ms),
-                    format!("Beat {}", idx + 1),
-                    options.marker_color_hex.clone(),
-                    TimelineMarkerKind::Beat,
+                    bar_number,
+                    beat_in_bar,
+                    &options.marker_color_hex,
                 )
             })
             .collect();

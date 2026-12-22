@@ -449,8 +449,8 @@ describe("Timeline プロ演出 UI 利用者シナリオ (Issue #29)", () => {
         selectedClip: timeline.tracks[0].clips[0],
       }),
     );
-    expect(inspectorHtml).toContain("128.0 BPM · 6 ビート");
-    expect(inspectorHtml).toContain("Beat 1.1");
+    expect(inspectorHtml).toContain("128.0 BPM · 6 拍");
+    expect(inspectorHtml).toContain("小節1 (1拍目)");
     expect(inspectorHtml).toContain("タイトル出現");
   });
 

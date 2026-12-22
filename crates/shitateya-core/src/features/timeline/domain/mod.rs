@@ -47,7 +47,7 @@ pub use export_encoding::{
 };
 pub use markers::{
     estimate_beats_from_mono_pcm, BeatDetectionOptions, DetectedBeats, TimelineMarker,
-    TimelineMarkerKind,
+    TimelineMarkerKind, DEFAULT_BEAT_COLOR_HEX, DEFAULT_DOWNBEAT_COLOR_HEX,
 };
 pub use model3d::{
     is_model3d_path, EvaluatedModel3dCamera, EvaluatedModel3dTransform, Model3dCameraKeyframeSpec,

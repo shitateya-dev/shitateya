@@ -5,7 +5,6 @@ import type {
   TimelineSnapshotDto_Serialize,
   TransitionKindDto,
 } from "../../generated/bindings";
-
 import {
   buildHslQualifierPresetConfig,
   cloneHslQualifierConfig,
@@ -24,6 +23,7 @@ import {
   type PowerWindowConfig,
   type PowerWindowPresetId,
 } from "./powerWindowEngine";
+import { estimateBeatGridFromEnvelope } from "./timelineMarkersBeat";
 
 export const MIN_SPEED_MULTIPLIER = 0.25;
 export const MAX_SPEED_MULTIPLIER = 4.0;
@@ -243,6 +243,7 @@ export interface SpeedRampSummary {
 }
 
 export type TimelineMarkerKind = "manual" | "beat" | "section";
+export type BeatMarkerDisplayMode = "all_beats" | "downbeats_only";
 
 export interface TimelineMarkerSpec {
   id: string;
@@ -251,12 +252,15 @@ export interface TimelineMarkerSpec {
   colorHex: string;
   kind: TimelineMarkerKind;
   isDownbeat?: boolean;
+  beatInBar?: number;
+  barNumber?: number;
 }
 
 export interface BeatDetectionSummary {
   sourceName: string;
   estimatedBpm: number;
   beatCount: number;
+  downbeatCount: number;
   mode: "tauri_ipc" | "waveform_local" | "bpm_grid";
 }
 
@@ -275,6 +279,9 @@ export interface DetectBeatsRequest {
 export interface DetectBeatsIpcResponse {
   estimatedBpm: number;
   beatTimesMs: number[];
+  downbeatTimesMs?: number[];
+  beatPositionsInBar?: number[];
+  barNumbers?: number[];
   sourceName?: string;
 }
 
@@ -306,6 +313,7 @@ export interface ProEditsState {
   markers: TimelineMarkerSpec[];
   beatTargetBpm: number;
   beatSensitivity: number;
+  beatMarkerDisplayMode: BeatMarkerDisplayMode;
   lastBeatDetection: BeatDetectionSummary | null;
   detectingBeats: boolean;
   lastMessage: string | null;
@@ -531,62 +539,84 @@ export function detectBeatsFromWaveformPeaks(
   durationMs: number,
   sensitivity: number,
   offsetMs = 0,
-): { estimatedBpm: number; beatTimesMs: number[] } | null {
-  if (peaks.length < 8 || durationMs < 1000) return null;
-  const maxPeak = Math.max(...peaks);
-  if (maxPeak < 0.08) return null;
-
-  const avg = peaks.reduce((acc, v) => acc + v, 0) / peaks.length;
-  const threshold = Math.min(
-    maxPeak * 0.92,
-    Math.max(maxPeak * 0.25, avg * clampNumber(sensitivity, 0.8, 3.0)),
-  );
-  const stepMs = durationMs / peaks.length;
-  const minGapMs = 250;
-
-  const beatTimesMs: number[] = [];
-  let lastBeat = -minGapMs;
-
-  for (let i = 0; i < peaks.length; i += 1) {
-    const cur = peaks[i];
-    if (cur < threshold) continue;
-    const prev = i > 0 ? peaks[i - 1] : 0;
-    const next = i + 1 < peaks.length ? peaks[i + 1] : 0;
-    if (cur >= prev && cur >= next) {
-      const timeMs = Math.round(offsetMs + i * stepMs);
-      if (timeMs - lastBeat >= minGapMs) {
-        beatTimesMs.push(timeMs);
-        lastBeat = timeMs;
-      }
-    }
-  }
-
-  if (beatTimesMs.length < 2) return null;
-
-  const intervals: number[] = [];
-  for (let i = 1; i < beatTimesMs.length; i += 1) {
-    const dt = beatTimesMs[i] - beatTimesMs[i - 1];
-    if (dt >= 250 && dt <= 2000) intervals.push(dt);
-  }
-  if (intervals.length === 0) return null;
-  intervals.sort((a, b) => a - b);
-  const medianInterval = intervals[Math.floor(intervals.length / 2)];
-  const estimatedBpm = Number(clampNumber(60_000 / medianInterval, 40, 240).toFixed(1));
-  return { estimatedBpm, beatTimesMs };
+): {
+  estimatedBpm: number;
+  beatTimesMs: number[];
+  downbeatTimesMs: number[];
+  beatPositionsInBar: number[];
+  barNumbers: number[];
+} | null {
+  return estimateBeatGridFromEnvelope(peaks, durationMs, sensitivity, offsetMs);
 }
 
-export function materializeBeatMarkers(beatTimesMs: readonly number[]): TimelineMarkerSpec[] {
+export function getVisibleTimelineMarkers(
+  markers: readonly TimelineMarkerSpec[],
+  mode: BeatMarkerDisplayMode,
+): TimelineMarkerSpec[] {
+  if (mode === "all_beats") {
+    return [...markers];
+  }
+  return markers.filter((marker) => marker.kind !== "beat" || Boolean(marker.isDownbeat));
+}
+
+export function materializeBeatMarkers(
+  beatTimesMs: readonly number[],
+  metadata?: {
+    downbeatTimesMs?: readonly number[];
+    beatPositionsInBar?: readonly number[];
+    barNumbers?: readonly number[];
+  },
+): TimelineMarkerSpec[] {
+  const downbeatSet =
+    metadata?.downbeatTimesMs && metadata.downbeatTimesMs.length > 0
+      ? new Set(metadata.downbeatTimesMs.map((t) => Math.round(t)))
+      : null;
+  const hasExplicitPositions =
+    Boolean(metadata?.beatPositionsInBar) &&
+    metadata?.beatPositionsInBar?.length === beatTimesMs.length;
+  const hasExplicitBars =
+    Boolean(metadata?.barNumbers) && metadata?.barNumbers?.length === beatTimesMs.length;
+
+  let inferredBar = 0;
   return beatTimesMs.map((timeMs, idx) => {
-    const bar = Math.floor(idx / 4) + 1;
-    const beatInBar = (idx % 4) + 1;
+    const roundedMs = Math.max(0, Math.round(timeMs));
+    let beatInBar: number;
+    let bar: number;
+
+    if (hasExplicitPositions && metadata?.beatPositionsInBar) {
+      beatInBar = metadata.beatPositionsInBar[idx];
+      if (hasExplicitBars && metadata.barNumbers) {
+        bar = metadata.barNumbers[idx];
+      } else {
+        if (beatInBar === 1) inferredBar += 1;
+        bar = inferredBar;
+      }
+    } else if (downbeatSet) {
+      const isDb = downbeatSet.has(roundedMs);
+      if (isDb) inferredBar += 1;
+      beatInBar = isDb ? 1 : (idx % 4) + 1 === 1 ? 2 : (idx % 4) + 1;
+      bar = inferredBar;
+    } else {
+      bar = Math.floor(idx / 4) + 1;
+      beatInBar = (idx % 4) + 1;
+    }
+
     const isDownbeat = beatInBar === 1;
+    const label = isDownbeat
+      ? `小節${bar} (1拍目)`
+      : bar === 0
+        ? `弱起・${beatInBar}拍目`
+        : `小節${bar}・${beatInBar}拍目`;
+
     return {
-      id: `beat_${idx + 1}_${Math.round(timeMs)}`,
-      timeMs: Math.max(0, Math.round(timeMs)),
-      label: `Beat ${bar}.${beatInBar}`,
+      id: `beat_${idx + 1}_${roundedMs}`,
+      timeMs: roundedMs,
+      label,
       colorHex: isDownbeat ? BEAT_DOWNBEAT_COLOR : BEAT_OFFBEAT_COLOR,
       kind: "beat",
       isDownbeat,
+      beatInBar,
+      barNumber: bar,
     };
   });
 }
@@ -767,6 +797,7 @@ function createInitialState(hydrateStorage = true): ProEditsState {
     markers: [],
     beatTargetBpm: 120,
     beatSensitivity: 1.5,
+    beatMarkerDisplayMode: "all_beats",
     lastBeatDetection: null,
     detectingBeats: false,
     lastMessage: null,
@@ -863,10 +894,34 @@ async function tryDynamicTauriBeatInvoke(
         : Array.isArray(obj.beat_times_ms)
           ? obj.beat_times_ms
           : null;
+      const rawDownbeats = Array.isArray(obj.downbeatTimesMs)
+        ? obj.downbeatTimesMs
+        : Array.isArray(obj.downbeat_times_ms)
+          ? obj.downbeat_times_ms
+          : undefined;
+      const rawPositions = Array.isArray(obj.beatPositionsInBar)
+        ? obj.beatPositionsInBar
+        : Array.isArray(obj.beat_positions_in_bar)
+          ? obj.beat_positions_in_bar
+          : undefined;
+      const rawBars = Array.isArray(obj.barNumbers)
+        ? obj.barNumbers
+        : Array.isArray(obj.bar_numbers)
+          ? obj.bar_numbers
+          : undefined;
       if (rawTimes?.every((v) => typeof v === "number")) {
         return {
           estimatedBpm,
           beatTimesMs: rawTimes as number[],
+          downbeatTimesMs: rawDownbeats?.every((v) => typeof v === "number")
+            ? (rawDownbeats as number[])
+            : undefined,
+          beatPositionsInBar: rawPositions?.every((v) => typeof v === "number")
+            ? (rawPositions as number[])
+            : undefined,
+          barNumbers: rawBars?.every((v) => typeof v === "number")
+            ? (rawBars as number[])
+            : undefined,
           sourceName: req.sourceName,
         };
       }
@@ -1313,6 +1368,17 @@ export const proEditsStoreActions = {
     }));
   },
 
+  setBeatMarkerDisplayMode(mode: BeatMarkerDisplayMode): void {
+    updateState((prev) => ({
+      ...prev,
+      beatMarkerDisplayMode: mode,
+      lastMessage:
+        mode === "downbeats_only"
+          ? "ビート表示を「小節の頭（1拍目）のみ」に切り替えました"
+          : "ビート表示を「すべての表拍」に切り替えました",
+    }));
+  },
+
   async detectBeatsToMarkers(req: DetectBeatsRequest): Promise<BeatDetectionSummary> {
     updateState((prev) => ({ ...prev, detectingBeats: true }));
 
@@ -1324,6 +1390,9 @@ export const proEditsStoreActions = {
     const sourceName = req.sourceName?.trim() || "BGM トラック";
 
     let beatTimesMs: number[] = [];
+    let downbeatTimesMs: number[] | undefined;
+    let beatPositionsInBar: number[] | undefined;
+    let barNumbers: number[] | undefined;
     let estimatedBpm = targetBpm;
     let mode: BeatDetectionSummary["mode"] = "bpm_grid";
 
@@ -1333,6 +1402,9 @@ export const proEditsStoreActions = {
         const res = await ipcBridge.detectAudioBeatsToMarkers(req);
         if (res.beatTimesMs.length > 0) {
           beatTimesMs = res.beatTimesMs;
+          downbeatTimesMs = res.downbeatTimesMs;
+          beatPositionsInBar = res.beatPositionsInBar;
+          barNumbers = res.barNumbers;
           estimatedBpm = res.estimatedBpm || targetBpm;
           mode = "tauri_ipc";
         }
@@ -1346,6 +1418,9 @@ export const proEditsStoreActions = {
       const invoked = await tryDynamicTauriBeatInvoke(req);
       if (invoked && invoked.beatTimesMs.length > 0) {
         beatTimesMs = invoked.beatTimesMs;
+        downbeatTimesMs = invoked.downbeatTimesMs;
+        beatPositionsInBar = invoked.beatPositionsInBar;
+        barNumbers = invoked.barNumbers;
         estimatedBpm = invoked.estimatedBpm || targetBpm;
         mode = "tauri_ipc";
       }
@@ -1361,6 +1436,9 @@ export const proEditsStoreActions = {
       );
       if (local && local.beatTimesMs.length >= 2) {
         beatTimesMs = local.beatTimesMs;
+        downbeatTimesMs = local.downbeatTimesMs;
+        beatPositionsInBar = local.beatPositionsInBar;
+        barNumbers = local.barNumbers;
         estimatedBpm = local.estimatedBpm;
         mode = "waveform_local";
       }
@@ -1374,11 +1452,17 @@ export const proEditsStoreActions = {
       mode = "bpm_grid";
     }
 
-    const generatedMarkers = materializeBeatMarkers(beatTimesMs);
+    const generatedMarkers = materializeBeatMarkers(beatTimesMs, {
+      downbeatTimesMs,
+      beatPositionsInBar,
+      barNumbers,
+    });
+    const downbeatCount = generatedMarkers.filter((m) => m.isDownbeat).length;
     const summary: BeatDetectionSummary = {
       sourceName,
       estimatedBpm,
       beatCount: generatedMarkers.length,
+      downbeatCount,
       mode,
     };
 
@@ -1393,7 +1477,7 @@ export const proEditsStoreActions = {
         lastBeatDetection: summary,
         beatTargetBpm: Math.round(clampNumber(estimatedBpm, 40, 240)),
         detectingBeats: false,
-        lastMessage: `ビート ${summary.beatCount} 点を検出しました (${summary.estimatedBpm.toFixed(1)} BPM)`,
+        lastMessage: `ビート ${summary.beatCount} 拍（小節の頭 ${downbeatCount} 点）を検出しました (${summary.estimatedBpm.toFixed(1)} BPM)`,
       };
     });
 

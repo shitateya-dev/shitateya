@@ -6,11 +6,20 @@ import {
   MarkersBeatPanel,
 } from "../features/timeline/MarkersBeatPanel";
 import {
+  BEAT_DOWNBEAT_COLOR,
+  BEAT_OFFBEAT_COLOR,
+  getProEditsState,
+  getVisibleTimelineMarkers,
+  proEditsStoreActions,
+  resetProEditsState,
+} from "../features/timeline/proEditsStore";
+import {
   addMarker,
   type BeatGridConfig,
   computeBeatGridTicks,
   computeTapTempoBpm,
   createDefaultBeatGridConfig,
+  estimateBeatGridFromEnvelope,
   filterMarkers,
   findNextMarker,
   findPrevMarker,
@@ -402,5 +411,144 @@ describe("タイムラインマーカー・BPM ビートグリッド・YouTube �
     expect(updatedHtml).toContain('data-testid="beat-grid-enable-toggle" aria-pressed="true"');
     expect(updatedHtml).toContain('data-time-signature="6/8" aria-pressed="true"');
     expect(updatedHtml).not.toContain('data-testid="youtube-chapters-warnings"');
+  });
+
+  it("シナリオ 4 (Issue #409): ゆっくり・中くらい・速いの 3 曲の波形エンベロープで倍テンポ誤認を防ぎ、表拍と小節の頭を見分けて 1 クリック切替・スナップできる", async () => {
+    const buildSongEnvelope = (
+      bpm: number,
+      durationMs: number,
+    ): { peaks: number[]; truthBeats: number[] } => {
+      const sampleStepMs = 10;
+      const count = Math.round(durationMs / sampleStepMs);
+      const peaks = new Array<number>(count).fill(0.14);
+      const beatMs = 60_000 / bpm;
+      const truthBeats: number[] = [];
+
+      for (let beatIdx = 0; ; beatIdx += 1) {
+        const t = beatIdx * beatMs;
+        if (t >= durationMs - 40) break;
+        truthBeats.push(t);
+        const frame = Math.round(t / sampleStepMs);
+        const beatInBar = beatIdx % 4;
+        // Beat 1 (downbeat) strongest, Beat 3 strong, Beats 2 & 4 snare accent
+        const accent = beatInBar === 0 ? 1.0 : beatInBar === 2 ? 0.8 : 0.72;
+        for (let d = 0; d < 5 && frame + d < count; d += 1) {
+          peaks[frame + d] = Math.max(peaks[frame + d], accent * Math.exp(-d * 0.6));
+        }
+        // Offbeat (+0.5 beat) hi-hat / vocal syllable accent (double-time trap!)
+        const offFrame = Math.round((t + beatMs * 0.5) / sampleStepMs);
+        for (let d = 0; d < 3 && offFrame + d < count; d += 1) {
+          peaks[offFrame + d] = Math.max(peaks[offFrame + d], 0.34 * Math.exp(-d * 0.7));
+        }
+      }
+      return { peaks, truthBeats };
+    };
+
+    for (const [trueBpm, durationMs] of [
+      [78, 24_000],
+      [117, 30_000],
+      [148, 24_000],
+    ] as const) {
+      const { peaks, truthBeats } = buildSongEnvelope(trueBpm, durationMs);
+      const result = estimateBeatGridFromEnvelope(peaks, durationMs, 1.5, 0);
+      expect(result).not.toBeNull();
+      if (!result) continue;
+
+      // BPM within 2% of ground truth (no 2x double-time error!)
+      const bpmErrPct = (Math.abs(result.estimatedBpm - trueBpm) / trueBpm) * 100;
+      expect(bpmErrPct).toBeLessThanOrEqual(2.0);
+
+      // Every detected beat aligns within 50ms of true beat grid
+      for (const beatMs of result.beatTimesMs) {
+        const minErr = Math.min(...truthBeats.map((truth) => Math.abs(beatMs - truth)));
+        expect(minErr).toBeLessThanOrEqual(50);
+      }
+
+      // Downbeats spaced by 4 beats and identified cleanly
+      expect(result.downbeatTimesMs.length).toBeGreaterThanOrEqual(4);
+      expect(result.beatPositionsInBar.filter((p) => p === 1).length).toBe(
+        result.downbeatTimesMs.length,
+      );
+    }
+
+    // MarkersBeatPanel: 小節の頭のみスナップ切替
+    let cfg: BeatGridConfig = {
+      ...createDefaultBeatGridConfig(),
+      enabled: true,
+      bpm: 117,
+      offsetMs: 0,
+      timeSignatureNumerator: 4,
+      snapToBeat: true,
+      snapThresholdMs: 120,
+    };
+    const panelActions = createMarkersBeatPanelActions({
+      markers: [],
+      beatConfig: cfg,
+      playheadMs: Math.round(60_000 / 117), // Beat 2 (~513ms)
+      totalDurationMs: 30_000,
+      onChangeMarkers: () => {},
+      onChangeBeatConfig: (next) => {
+        cfg = next;
+      },
+      onSeekMs: () => {},
+    });
+
+    // 全拍モードでは 2 拍目に吸着
+    const allBeatSnap = snapTimeToMarkersAndBeats(520, [], cfg, 30_000);
+    expect(allBeatSnap.kind).toBe("beat");
+
+    // 1 クリックで小節の頭のみスナップに切り替え -> 2 拍目付近はスナップせず、小節頭のみ吸着
+    cfg = panelActions.toggleSnapToDownbeatsOnly();
+    expect(cfg.snapToDownbeatsOnly).toBe(true);
+    const beat2Skipped = snapTimeToMarkersAndBeats(520, [], cfg, 30_000);
+    expect(beat2Skipped.kind).toBe("none");
+    const bar2HeadMs = Math.round((60_000 / 117) * 4);
+    const bar2Snapped = snapTimeToMarkersAndBeats(bar2HeadMs + 25, [], cfg, 30_000);
+    expect(bar2Snapped.kind).toBe("downbeat");
+    expect(Math.abs(bar2Snapped.snappedMs - bar2HeadMs)).toBeLessThanOrEqual(2);
+
+    const html = renderToStaticMarkup(
+      createElement(MarkersBeatPanel, {
+        markers: [],
+        beatConfig: cfg,
+        playheadMs: 0,
+        totalDurationMs: 30_000,
+        onChangeMarkers: () => {},
+        onChangeBeatConfig: () => {},
+        onSeekMs: () => {},
+      }),
+    );
+    expect(html).toContain('data-testid="beat-downbeats-only-toggle" aria-pressed="true"');
+    expect(html).toContain("小節の頭のみ");
+
+    // proEditsStore: 検出結果の表拍・小節頭色分けと 1 クリック表示切替
+    resetProEditsState({ clearStorage: false });
+    const { peaks } = buildSongEnvelope(117, 16_000);
+    const summary = await proEditsStoreActions.detectBeatsToMarkers({
+      sourceName: "band_117bpm.wav",
+      durationMs: 16_000,
+      waveformPeaks: peaks,
+    });
+    expect(summary.mode).toBe("waveform_local");
+    expect(Math.abs(summary.estimatedBpm - 117) / 117).toBeLessThanOrEqual(0.02);
+    expect(summary.downbeatCount).toBeGreaterThanOrEqual(4);
+
+    const markers = getProEditsState().markers;
+    const downbeats = markers.filter((m) => m.isDownbeat);
+    const offbeats = markers.filter((m) => m.kind === "beat" && !m.isDownbeat);
+    expect(
+      downbeats.every((m) => m.colorHex === BEAT_DOWNBEAT_COLOR && m.label.includes("1拍目")),
+    ).toBe(true);
+    expect(
+      offbeats.every((m) => m.colorHex === BEAT_OFFBEAT_COLOR && !m.label.includes("1拍目")),
+    ).toBe(true);
+
+    proEditsStoreActions.setBeatMarkerDisplayMode("downbeats_only");
+    const filtered = getVisibleTimelineMarkers(
+      getProEditsState().markers,
+      getProEditsState().beatMarkerDisplayMode,
+    );
+    expect(filtered).toHaveLength(downbeats.length);
+    resetProEditsState({ clearStorage: false });
   });
 });
