@@ -3,6 +3,7 @@ import {
   ArrowDownUp,
   Box,
   CheckSquare,
+  Eye,
   Film,
   Image as ImageIcon,
   Layers,
@@ -50,6 +51,9 @@ import {
   sortMediaAssetsDeterministic,
   toMissingAssetIdSet,
 } from "./mediaPoolSmartBins";
+import { multicamStoreActions } from "./multicamStore";
+import { isPlayableSourceMediaItem } from "./SourceMonitorPanel";
+import { sourceMonitorStoreActions, useSourceMonitorStore } from "./sourceMonitorStore";
 
 export type MediaPoolTabId = SmartBinId | "transition";
 
@@ -232,7 +236,27 @@ export function MediaPool({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const metadataMap = useMediaAssetMetaMap();
+  const sourceMonitorSnapshot = useSourceMonitorStore();
   const isTransitionTab = activeBin === "transition";
+
+  const openInSourceMonitor = (item: MediaPoolItem) => {
+    if (!isPlayableSourceMediaItem(item)) return;
+    multicamStoreActions.setViewMode(
+      "program",
+      studio.project?.id,
+      studio.mediaAssets,
+      studio.project?.name,
+    );
+    sourceMonitorStoreActions.loadAsset({
+      assetId: item.id,
+      assetName: item.name,
+      kind: item.kind,
+      sourcePath: item.sourcePath,
+      durationMs: item.durationMs,
+      switchDisplayMode: "auto",
+      preferDualView: studio.viewportWidth >= 1600,
+    });
+  };
 
   const missingSet = useMemo(() => toMissingAssetIdSet(missingAssetIds), [missingAssetIds]);
 
@@ -606,13 +630,21 @@ export function MediaPool({
             const meta = metadataMap[item.id] ?? DEFAULT_MEDIA_ASSET_METADATA;
             const colorDef = getAssetColorLabelDefinition(meta.colorLabel);
             const isMetaExpanded = !isTransitionTab && expandedMetaAssetId === item.id;
+            const canPreviewInSource = !isTransitionTab && isPlayableSourceMediaItem(item);
+            const isLoadedInSource =
+              canPreviewInSource && sourceMonitorSnapshot.source.assetId === item.id;
 
             return (
               <div
                 key={item.id}
                 data-testid={`media-asset-row-${item.id}`}
+                data-source-loaded={isLoadedInSource ? "true" : "false"}
                 className={`relative border-b border-[var(--border-subtle)] transition-colors ${
-                  isSelected ? "bg-[var(--accent-tint)]" : "hover:bg-[var(--bg-hover)]"
+                  isSelected
+                    ? "bg-[var(--accent-tint)]"
+                    : isLoadedInSource
+                      ? "bg-cyan-500/10"
+                      : "hover:bg-[var(--bg-hover)]"
                 }`}
               >
                 {meta.colorLabel !== "none" && !isTransitionTab && (
@@ -646,6 +678,14 @@ export function MediaPool({
                     onClick={(e) => {
                       if (!isTransitionTab) toggleItemSelection(item.id, e);
                     }}
+                    onDoubleClick={() => {
+                      if (canPreviewInSource) openInSourceMonitor(item);
+                    }}
+                    title={
+                      canPreviewInSource
+                        ? `${item.name}（ダブルクリックでソースモニターへ読込）`
+                        : item.name
+                    }
                     className="flex min-w-0 flex-1 items-center gap-2 text-left"
                   >
                     <AssetThumbnail
@@ -720,6 +760,23 @@ export function MediaPool({
                   </button>
 
                   <div className="flex shrink-0 items-center gap-0.5">
+                    {canPreviewInSource && (
+                      <button
+                        type="button"
+                        data-testid={`media-source-preview-${item.id}`}
+                        aria-pressed={isLoadedInSource}
+                        aria-label={`${item.name} をソースモニターで開く`}
+                        title="ソースモニターで開いて IN/OUT 範囲を指定"
+                        onClick={() => openInSourceMonitor(item)}
+                        className={`flex h-6 w-5 items-center justify-center rounded-[2px] border transition-colors ${
+                          isLoadedInSource
+                            ? "border-cyan-400/75 bg-cyan-500/20 text-cyan-200"
+                            : "border-transparent text-[var(--text-secondary)] hover:border-cyan-400/50 hover:bg-[var(--bg-surface)] hover:text-cyan-200"
+                        }`}
+                      >
+                        <Eye className="h-3 w-3" />
+                      </button>
+                    )}
                     {!isTransitionTab && (
                       <button
                         type="button"

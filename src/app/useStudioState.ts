@@ -19,6 +19,14 @@ import {
   setProxyPlaybackMode,
   useProxyPlaybackMode,
 } from "../features/timeline/proxyPlaybackEngine";
+import {
+  extractThreePointTrackClips,
+  planThreePointInsertEdit,
+  planThreePointOverwriteEdit,
+  resolveThreePointTargetTrack,
+  type ThreePointEditMode,
+  type ThreePointEditSource,
+} from "../features/timeline/sourceMonitorEngine";
 import type {
   AgentBridgeStatusDto_Serialize,
   AgentSyncEventDto,
@@ -852,6 +860,213 @@ export async function commitCompiledMulticamClipsToClient(params: {
   };
 }
 
+export interface ApplyThreePointEditResult {
+  readonly timeline: TimelineSnapshotDto_Serialize;
+  readonly trackId: string;
+  readonly trackName: string;
+  readonly placedClipId: string;
+  readonly mode: ThreePointEditMode;
+  readonly startMs: number;
+  readonly endMs: number;
+  readonly durationMs: number;
+}
+
+/**
+ * ソースモニターの IN/OUT 選択範囲を、割り込み挿入（Ripple Insert）または
+ * 上書き配置（Overwrite）として対象タイムライントラックへ正確に反映する。
+ */
+export async function executeThreePointEditOnClient(params: {
+  readonly client: StudioClient;
+  readonly project: ProjectSnapshotDto_Serialize;
+  readonly timeline: TimelineSnapshotDto_Serialize;
+  readonly mode: ThreePointEditMode;
+  readonly playheadMs: number;
+  readonly source: ThreePointEditSource;
+  readonly targetTrackId?: string | null;
+}): Promise<ApplyThreePointEditResult | null> {
+  const { client, project, timeline, mode, playheadMs, source, targetTrackId } = params;
+  const targetTrack = resolveThreePointTargetTrack(
+    timeline.tracks,
+    source.assetKind,
+    targetTrackId,
+  );
+  if (!targetTrack) return null;
+
+  const existingTrackClips = extractThreePointTrackClips(targetTrack.clips);
+  const usedIds = new Set<string>();
+  for (const track of timeline.tracks) {
+    for (const clip of track.clips) {
+      usedIds.add(clip.id);
+    }
+  }
+
+  const allocateUniqueId = (prefix: string): string => {
+    const cleanPrefix = prefix.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 32) || "clip";
+    let candidate = cleanPrefix;
+    let suffix = 2;
+    while (usedIds.has(candidate)) {
+      candidate = `${cleanPrefix}_${suffix}`;
+      suffix += 1;
+    }
+    usedIds.add(candidate);
+    return candidate;
+  };
+
+  const placedClipId = allocateUniqueId(
+    `${mode === "insert" ? "src_ins" : "src_ovw"}_${source.assetId}`,
+  );
+  let latestTimeline = timeline;
+
+  if (mode === "insert") {
+    const plan = planThreePointInsertEdit({
+      existingClips: existingTrackClips,
+      playheadMs,
+      source,
+      insertedClipId: placedClipId,
+    });
+    if (plan.newClip.durationMs <= 0) return null;
+
+    let actualSplitRightId: string | null = null;
+    if (plan.split) {
+      const requestedRightId = allocateUniqueId(`${plan.split.clipId}_r`);
+      const splitResult = await client.splitTimelineClip({
+        projectId: project.id,
+        trackId: targetTrack.id,
+        clipId: plan.split.clipId,
+        splitAtMs: plan.split.splitAtMs,
+        rightClipId: requestedRightId,
+      });
+      latestTimeline = splitResult.timeline;
+      actualSplitRightId = splitResult.rightClipId;
+    }
+
+    for (const moveOp of plan.downstreamMoves) {
+      const resolvedClipId =
+        plan.split && moveOp.clipId === plan.split.expectedRightClipId && actualSplitRightId
+          ? actualSplitRightId
+          : moveOp.clipId;
+      latestTimeline = await client.moveTimelineClip({
+        projectId: project.id,
+        fromTrackId: targetTrack.id,
+        clipId: resolvedClipId,
+        toTrackId: targetTrack.id,
+        targetStartMs: moveOp.toStartMs,
+      });
+    }
+
+    latestTimeline = await client.addTimelineClip({
+      projectId: project.id,
+      trackId: targetTrack.id,
+      placementMode: "exact",
+      clip: {
+        id: placedClipId,
+        name: plan.newClip.name,
+        sourcePath: plan.newClip.sourcePath,
+        startMs: plan.newClip.timelineStartMs,
+        durationMs: plan.newClip.durationMs,
+        sourceInMs: plan.newClip.sourceInMs,
+        transform: { ...DEFAULT_CLIP_TRANSFORM },
+        adjustment: { ...ZERO_CLIP_ADJUSTMENT },
+        transitionIn: null,
+        keyframes: [],
+        effects: [],
+        volumeDb: 0,
+        muted: false,
+      },
+    });
+
+    return {
+      timeline: latestTimeline,
+      trackId: targetTrack.id,
+      trackName: targetTrack.name,
+      placedClipId,
+      mode,
+      startMs: plan.newClip.timelineStartMs,
+      endMs: plan.newClip.timelineStartMs + plan.newClip.durationMs,
+      durationMs: plan.newClip.durationMs,
+    };
+  }
+
+  const plan = planThreePointOverwriteEdit({
+    existingClips: existingTrackClips,
+    playheadMs,
+    source,
+    insertedClipId: placedClipId,
+  });
+  if (plan.newClip.durationMs <= 0) return null;
+
+  for (const clipId of plan.removeClipIds) {
+    latestTimeline = await client.removeTimelineClip({
+      projectId: project.id,
+      trackId: targetTrack.id,
+      clipId,
+    });
+  }
+
+  for (const trimOp of plan.trimOperations) {
+    latestTimeline = await client.trimTimelineClip({
+      projectId: project.id,
+      trackId: targetTrack.id,
+      clipId: trimOp.clipId,
+      startMs: trimOp.startMs,
+      durationMs: trimOp.durationMs,
+      sourceInMs: trimOp.sourceInMs,
+    });
+  }
+
+  if (plan.enclosingSplitTrim) {
+    const requestedRightId = allocateUniqueId(`${plan.enclosingSplitTrim.clipId}_r`);
+    const splitResult = await client.splitTimelineClip({
+      projectId: project.id,
+      trackId: targetTrack.id,
+      clipId: plan.enclosingSplitTrim.clipId,
+      splitAtMs: plan.enclosingSplitTrim.splitAtMs,
+      rightClipId: requestedRightId,
+    });
+    latestTimeline = splitResult.timeline;
+    latestTimeline = await client.trimTimelineClip({
+      projectId: project.id,
+      trackId: targetTrack.id,
+      clipId: splitResult.rightClipId,
+      startMs: plan.enclosingSplitTrim.rightTrimStartMs,
+      durationMs: plan.enclosingSplitTrim.rightTrimDurationMs,
+      sourceInMs: plan.enclosingSplitTrim.rightTrimSourceInMs,
+    });
+  }
+
+  latestTimeline = await client.addTimelineClip({
+    projectId: project.id,
+    trackId: targetTrack.id,
+    placementMode: "exact",
+    clip: {
+      id: placedClipId,
+      name: plan.newClip.name,
+      sourcePath: plan.newClip.sourcePath,
+      startMs: plan.newClip.timelineStartMs,
+      durationMs: plan.newClip.durationMs,
+      sourceInMs: plan.newClip.sourceInMs,
+      transform: { ...DEFAULT_CLIP_TRANSFORM },
+      adjustment: { ...ZERO_CLIP_ADJUSTMENT },
+      transitionIn: null,
+      keyframes: [],
+      effects: [],
+      volumeDb: 0,
+      muted: false,
+    },
+  });
+
+  return {
+    timeline: latestTimeline,
+    trackId: targetTrack.id,
+    trackName: targetTrack.name,
+    placedClipId,
+    mode,
+    startMs: plan.newClip.timelineStartMs,
+    endMs: plan.newClip.timelineStartMs + plan.newClip.durationMs,
+    durationMs: plan.newClip.durationMs,
+  };
+}
+
 export async function executePhotoPsdExport(
   client: StudioClient,
   projectId: string,
@@ -1230,6 +1445,11 @@ export interface StudioStateController {
     clips: readonly CompiledMulticamTimelineClip[],
     options?: { readonly trackId?: string | null },
   ) => Promise<number>;
+  applyThreePointEdit?: (
+    mode: ThreePointEditMode,
+    source: ThreePointEditSource,
+    options?: { readonly trackId?: string | null; readonly playheadMs?: number },
+  ) => Promise<ApplyThreePointEditResult | null>;
   addTrack: (kind: TrackKindDto) => Promise<void>;
   toggleTrackMute: (trackId: string) => void;
   toggleTrackSolo: (trackId: string) => void;
@@ -2566,6 +2786,40 @@ export function useStudioState(
     [client, project, runAction, selectedTrackId, timeline],
   );
 
+  const applyThreePointEdit = useCallback(
+    async (
+      mode: ThreePointEditMode,
+      source: ThreePointEditSource,
+      options?: { readonly trackId?: string | null; readonly playheadMs?: number },
+    ): Promise<ApplyThreePointEditResult | null> => {
+      if (!project || !timeline) return null;
+      const targetPlayheadMs = options?.playheadMs ?? playheadMs;
+      const actionLabel =
+        mode === "insert" ? `割り込み挿入: ${source.assetName}` : `上書き配置: ${source.assetName}`;
+      const result = await runAction(
+        () =>
+          executeThreePointEditOnClient({
+            client,
+            project,
+            timeline,
+            mode,
+            playheadMs: targetPlayheadMs,
+            source,
+            targetTrackId: options?.trackId ?? selectedTrackId,
+          }),
+        actionLabel,
+      );
+      if (!result) return null;
+      setTimeline(result.timeline);
+      setIsDirty(true);
+      setSelectedTrackId(result.trackId);
+      setSelectedClipId(result.placedClipId);
+      setPlayheadMs(result.endMs);
+      return result;
+    },
+    [client, playheadMs, project, runAction, selectedTrackId, timeline],
+  );
+
   const addTrack = useCallback(
     async (kind: TrackKindDto) => {
       if (!project || !timeline) return;
@@ -3612,6 +3866,7 @@ export function useStudioState(
     addMediaItemToTimeline,
     appendMediaClipsToTimeline,
     commitMulticamClips,
+    applyThreePointEdit,
     addTrack,
     toggleTrackMute,
     toggleTrackSolo,
