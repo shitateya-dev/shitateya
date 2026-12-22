@@ -383,7 +383,7 @@ export function AudioAutomationEnvelopePanel({
       data-automation-lane={laneMode}
       data-volume-automation-enabled={volumeEnabled ? "true" : "false"}
       data-point-count={normalizedVolumePoints.length}
-      className={`shrink-0 overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#191b1f] text-[var(--text-primary)] ${className}`}
+      className={`shrink-0 overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] ${className}`}
     >
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1">
@@ -392,7 +392,7 @@ export function AudioAutomationEnvelopePanel({
           <span className="text-[10px] font-semibold tracking-[0.03em] text-[var(--text-primary)]">
             音量オートメーション＆自動ダッキング
           </span>
-          <span className="hidden rounded-[2px] border border-[var(--border-subtle)] bg-[#121418] px-1.5 py-[1px] text-[9px] text-[var(--text-muted)] sm:inline">
+          <span className="hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] text-[9px] text-[var(--text-muted)] sm:inline">
             オートメーション曲線
           </span>
 
@@ -433,7 +433,7 @@ export function AudioAutomationEnvelopePanel({
         <div className="flex items-center gap-1.5">
           <span
             data-testid="automation-point-count"
-            className="rounded-[2px] border border-[var(--border-subtle)] bg-[#121418] px-1.5 py-[1px] font-timecode text-[9px] text-[var(--text-secondary)]"
+            className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] font-timecode text-[9px] text-[var(--text-secondary)]"
           >
             キーフレーム {normalizedVolumePoints.length} 点
           </span>
@@ -468,7 +468,7 @@ export function AudioAutomationEnvelopePanel({
       {/* Body */}
       <div className="space-y-2 p-2">
         {/* Interactive SVG Curve Canvas */}
-        <div className="overflow-hidden rounded-[2px] border border-[var(--border-subtle)] bg-[#101216] p-1">
+        <div className="overflow-hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-1">
           <div className="mb-1 flex flex-wrap items-center justify-between gap-1 px-1 text-[9px] text-[var(--text-muted)]">
             <span>
               {laneMode === "volume"
@@ -481,7 +481,7 @@ export function AudioAutomationEnvelopePanel({
                 className="font-timecode text-[9px] text-[var(--text-secondary)]"
               >
                 選択点 #{selectedPointIndex + 1}: {(selectedPoint.timeMs / 1_000).toFixed(2)}秒 /{" "}
-                <strong className="text-[#3fb97a]">
+                <strong className="text-[var(--status-ok)]">
                   {formatSignedDb(selectedPoint.gainDb, 1)}
                 </strong>
               </span>
@@ -672,7 +672,7 @@ export function AudioAutomationEnvelopePanel({
         {laneMode === "volume" ? (
           <>
             {/* Selected Keyframe Editor & 4 Studio Curve Presets */}
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-[var(--border-subtle)] bg-[#14161a] px-2 py-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1.5">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[9.5px] font-semibold text-[var(--text-secondary)]">
                   選択点編集
@@ -694,7 +694,7 @@ export function AudioAutomationEnvelopePanel({
                       if (!Number.isFinite(sec)) return;
                       handleUpdateSelectedPoint({ timeMs: Math.round(sec * 1_000) });
                     }}
-                    className="h-[20px] w-[62px] rounded-[2px] border border-[var(--border-default)] bg-[#101216] px-1.5 text-right font-timecode text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:opacity-40"
+                    className="h-[20px] w-[62px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-subbar)] px-1.5 text-right font-timecode text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:opacity-40"
                   />
                 </label>
 
@@ -714,7 +714,7 @@ export function AudioAutomationEnvelopePanel({
                       if (!Number.isFinite(db)) return;
                       handleUpdateSelectedPoint({ gainDb: db });
                     }}
-                    className="h-[20px] w-[62px] rounded-[2px] border border-[var(--border-default)] bg-[#101216] px-1.5 text-right font-timecode text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:opacity-40"
+                    className="h-[20px] w-[62px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-subbar)] px-1.5 text-right font-timecode text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:opacity-40"
                   />
                 </label>
               </div>
@@ -735,7 +735,7 @@ export function AudioAutomationEnvelopePanel({
                   data-testid="automation-point-delete-btn"
                   disabled={disabled || !selectedPoint || normalizedVolumePoints.length <= 1}
                   onClick={handleDeleteSelectedPoint}
-                  className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9.5px] font-medium text-[var(--text-secondary)] hover:border-[#e05a5a]/60 hover:text-[#e05a5a] disabled:opacity-40"
+                  className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:text-[var(--status-danger)] disabled:opacity-40"
                 >
                   <Trash2 className="h-2.5 w-2.5" />
                   <span>選択点を削除</span>
@@ -767,17 +767,17 @@ export function AudioAutomationEnvelopePanel({
             {/* Speech Auto-Ducking Generator */}
             <div
               data-testid="audio-auto-ducking-section"
-              className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[#14161a] p-2"
+              className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-2"
             >
               <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <div className="flex items-center gap-1.5">
-                  <Wand2 className="h-3 w-3 shrink-0 text-[#3fb97a]" />
+                  <Wand2 className="h-3 w-3 shrink-0 text-[var(--status-ok)]" />
                   <span className="text-[10px] font-semibold text-[var(--text-primary)]">
                     声区間からの自動BGMダッキング
                   </span>
                   <span
                     data-testid="audio-auto-ducking-source-badge"
-                    className="rounded-[2px] border border-[var(--border-subtle)] bg-[#101216] px-1.5 py-[1px] text-[9px] text-[var(--text-muted)]"
+                    className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] text-[9px] text-[var(--text-muted)]"
                   >
                     {hasRealSpeechRanges
                       ? `声区間 ${speechRanges.length} 件検出`
@@ -790,7 +790,7 @@ export function AudioAutomationEnvelopePanel({
                   data-testid="audio-auto-ducking-generate-btn"
                   disabled={disabled}
                   onClick={handleGenerateAutoDucking}
-                  className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] bg-[#3fb97a] px-2 text-[10px] font-semibold text-[#0d0f14] transition-colors hover:brightness-110 disabled:opacity-40"
+                  className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] bg-[var(--status-ok)] px-2 text-[10px] font-semibold text-[var(--status-ok-on-solid)] transition-colors hover:brightness-110 disabled:opacity-40"
                 >
                   <Wand2 className="h-3 w-3" />
                   <span>声区間から自動ダッキング生成</span>
@@ -849,7 +849,10 @@ export function AudioAutomationEnvelopePanel({
               </div>
 
               {lastDuckingNotice && (
-                <div data-testid="audio-auto-ducking-notice" className="text-[9px] text-[#3fb97a]">
+                <div
+                  data-testid="audio-auto-ducking-notice"
+                  className="text-[9px] text-[var(--status-ok)]"
+                >
                   {lastDuckingNotice}
                 </div>
               )}

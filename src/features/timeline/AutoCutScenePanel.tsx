@@ -685,7 +685,7 @@ export function AutoCutScenePanel({
                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             }`}
           >
-            <Film className="h-3 w-3 shrink-0 text-[#f59e0b]" />
+            <Film className="h-3 w-3 shrink-0 text-[var(--tone-amber-fg)]" />
             <span>シーン自動分割</span>
           </button>
         </div>
@@ -918,7 +918,7 @@ export function AutoCutScenePanel({
                 onClick={() => void handleAnalyzeSceneCuts()}
                 className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[#f59e0b]/60 bg-[#f59e0b]/15 px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#f59e0b]/25 disabled:opacity-50"
               >
-                <Sparkles className="h-3 w-3 shrink-0 text-[#f59e0b]" />
+                <Sparkles className="h-3 w-3 shrink-0 text-[var(--tone-amber-fg)]" />
                 <span>{analyzingScene ? "解析中..." : "シーン切替を解析"}</span>
               </button>
               <button
@@ -938,7 +938,7 @@ export function AutoCutScenePanel({
                 onClick={handleAddSceneMarkers}
                 className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:opacity-45"
               >
-                <BookmarkPlus className="h-3 w-3 shrink-0 text-[#f59e0b]" />
+                <BookmarkPlus className="h-3 w-3 shrink-0 text-[var(--tone-amber-fg)]" />
                 <span>タイムラインマーカー追加</span>
               </button>
             </div>

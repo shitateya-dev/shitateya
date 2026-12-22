@@ -264,7 +264,7 @@ export function RgbHistogram({
                     type="button"
                     data-testid="histogram-retry-btn"
                     onClick={onRetry}
-                    className="inline-flex h-[20px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[#111318] hover:brightness-110"
+                    className="inline-flex h-[20px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
                   >
                     <RefreshCw className="h-2.5 w-2.5" />
                     <span>再読み込み</span>
@@ -276,13 +276,13 @@ export function RgbHistogram({
 
           <div className="mt-1 flex items-center justify-between text-[10px] text-[var(--text-muted)] tabular-nums">
             <span>
-              <strong className="font-medium text-[#d95b5b]">R</strong> {mean[0]}
+              <strong className="font-medium text-[var(--axis-x-fg)]">R</strong> {mean[0]}
             </span>
             <span>
-              <strong className="font-medium text-[#4eb873]">G</strong> {mean[1]}
+              <strong className="font-medium text-[var(--axis-y-fg)]">G</strong> {mean[1]}
             </span>
             <span>
-              <strong className="font-medium text-[#4b8df8]">B</strong> {mean[2]}
+              <strong className="font-medium text-[var(--axis-z-fg)]">B</strong> {mean[2]}
             </span>
             <span>
               <strong className="font-medium text-[var(--text-secondary)]">L</strong> {meanLuma}

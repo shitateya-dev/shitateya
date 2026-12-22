@@ -4037,7 +4037,7 @@ export function PhotoViewport({
             <button
               type="button"
               onClick={handleAddImageClick}
-              className="flex h-[28px] items-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-3 text-[11px] font-medium text-[#111318] hover:opacity-90"
+              className="flex h-[28px] items-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-3 text-[11px] font-medium text-[var(--accent-on-solid)] hover:opacity-90"
             >
               <ImagePlus className="h-3.5 w-3.5" strokeWidth={1.8} />
               <span>画像を追加</span>
@@ -4156,7 +4156,7 @@ export function PhotoViewport({
                           data-viewport-control="true"
                           disabled={retryingPreview}
                           onClick={() => void handleRetryPreview()}
-                          className="flex h-[28px] items-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[#111318] hover:brightness-110 disabled:opacity-50"
+                          className="flex h-[28px] items-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-50"
                         >
                           <RefreshCw
                             className={`h-3.5 w-3.5 ${retryingPreview ? "animate-spin" : ""}`}
@@ -4609,7 +4609,7 @@ export function PhotoViewport({
                     project.canvas.height,
                   );
                 }}
-                className="flex h-[20px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2 font-medium text-[#111318] hover:opacity-90"
+                className="flex h-[20px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2 font-medium text-[var(--accent-on-solid)] hover:opacity-90"
               >
                 <Scissors className="h-2.5 w-2.5" />
                 <span>選択範囲へ変換</span>
@@ -5698,7 +5698,7 @@ export function PhotoViewport({
                       <button
                         type="button"
                         onClick={confirmCrop}
-                        className="flex h-[18px] items-center gap-0.5 rounded-[2px] bg-[var(--accent-focus)] px-1.5 font-medium text-[#111318] hover:opacity-90"
+                        className="flex h-[18px] items-center gap-0.5 rounded-[2px] bg-[var(--accent-focus)] px-1.5 font-medium text-[var(--accent-on-solid)] hover:opacity-90"
                       >
                         <Check className="h-2.5 w-2.5" />
                         <span>確定</span>
