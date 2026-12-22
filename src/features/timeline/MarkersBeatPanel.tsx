@@ -79,6 +79,7 @@ export interface MarkersBeatPanelActions {
   readonly setOffsetMs: (offsetMs: number) => BeatGridConfig;
   readonly setTimeSignature: (numerator: TimeSignatureNumerator) => BeatGridConfig;
   readonly toggleSnapToBeat: () => BeatGridConfig;
+  readonly toggleSnapToDownbeatsOnly: () => BeatGridConfig;
   readonly setSnapThresholdMs: (thresholdMs: number) => BeatGridConfig;
   readonly applyTapTempo: (tapTimestampsMs: readonly number[]) => number | null;
   readonly snapPlayhead: () => SnapResult;
@@ -195,6 +196,14 @@ export function createMarkersBeatPanelActions(params: {
       onChangeBeatConfig(next);
       return next;
     },
+    toggleSnapToDownbeatsOnly() {
+      const next: BeatGridConfig = {
+        ...normalizedBeat,
+        snapToDownbeatsOnly: !normalizedBeat.snapToDownbeatsOnly,
+      };
+      onChangeBeatConfig(next);
+      return next;
+    },
     setSnapThresholdMs(thresholdMs) {
       const next: BeatGridConfig = {
         ...normalizedBeat,
@@ -304,6 +313,10 @@ export function MarkersBeatPanel({
   const beatTicks = useMemo(
     () => computeBeatGridTicks(liveBeatConfig, totalDurationMs),
     [liveBeatConfig, totalDurationMs],
+  );
+  const downbeatTickCount = useMemo(
+    () => beatTicks.filter((tick) => tick.isDownbeat).length,
+    [beatTicks],
   );
 
   const snapPreview = useMemo(
@@ -811,6 +824,20 @@ export function MarkersBeatPanel({
               <Magnet className="h-2.5 w-2.5" />
               <span>拍スナップ</span>
             </button>
+            <button
+              type="button"
+              data-testid="beat-downbeats-only-toggle"
+              aria-pressed={Boolean(liveBeatConfig.snapToDownbeatsOnly)}
+              title="ON にすると小節の頭（1拍目）のみ表示・スナップします"
+              onClick={() => actions.toggleSnapToDownbeatsOnly()}
+              className={`h-[20px] rounded-[2px] border px-1.5 text-[9px] font-medium transition-colors ${
+                liveBeatConfig.snapToDownbeatsOnly
+                  ? "border-[#f59e0b] bg-[#f59e0b]/15 text-[#f59e0b]"
+                  : "border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              {liveBeatConfig.snapToDownbeatsOnly ? "小節の頭のみ" : "すべての表拍"}
+            </button>
             <label className="flex items-center gap-1 text-[9px] text-[var(--text-muted)]">
               <span>幅</span>
               <input
@@ -835,7 +862,11 @@ export function MarkersBeatPanel({
         >
           <span>
             {liveBeatConfig.bpm} BPM · {beatIntervalMs}ms/拍 ·{" "}
-            {liveBeatConfig.enabled ? `${beatTicks.length} 拍` : "グリッド停止中"}
+            {liveBeatConfig.enabled
+              ? liveBeatConfig.snapToDownbeatsOnly
+                ? `小節の頭 ${downbeatTickCount} 点`
+                : `${beatTicks.length} 拍 (${downbeatTickCount} 小節)`
+              : "グリッド停止中"}
           </span>
           <button
             type="button"

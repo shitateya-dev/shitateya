@@ -1035,6 +1035,9 @@ export type DetectAudioBeatsResultDto_Deserialize = {
 	sourcePath: string,
 	estimatedBpm: number | null,
 	beatTimesMs: number[],
+	downbeatTimesMs?: number[] | null,
+	beatPositionsInBar?: number[] | null,
+	barNumbers?: number[] | null,
 	analyzedDurationMs: number,
 	timeline: TimelineSnapshotDto_Deserialize,
 };
@@ -1043,6 +1046,9 @@ export type DetectAudioBeatsResultDto_Serialize = {
 	sourcePath: string,
 	estimatedBpm: number | null,
 	beatTimesMs: number[],
+	downbeatTimesMs?: number[] | null,
+	beatPositionsInBar?: number[] | null,
+	barNumbers?: number[] | null,
 	analyzedDurationMs: number,
 	timeline: TimelineSnapshotDto_Serialize,
 };
@@ -2518,6 +2524,8 @@ export type TimelineMarkerDto_Deserialize = {
 	label: string,
 	colorHex: string,
 	kind?: TimelineMarkerKindDto | null,
+	beatInBar?: number | null,
+	barNumber?: number | null,
 };
 
 export type TimelineMarkerDto_Serialize = {
@@ -2526,6 +2534,8 @@ export type TimelineMarkerDto_Serialize = {
 	label: string,
 	colorHex: string,
 	kind?: TimelineMarkerKindDto | null,
+	beatInBar?: number,
+	barNumber?: number,
 };
 
 export type TimelineMarkerKindDto = "manual" | "beat" | "section";

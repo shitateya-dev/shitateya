@@ -23,6 +23,7 @@ import {
   type AudioSplitEditSpec,
   computeSpeedRampSummary,
   findTransitionStyleMeta,
+  getVisibleTimelineMarkers,
   mapLegacyKindToTransitionStyle,
   mapTransitionStyleToLegacyKind,
   proEditsStoreActions,
@@ -181,6 +182,11 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
   const speedRampSummary = activeSpeedRamp ? computeSpeedRampSummary(activeSpeedRamp) : null;
 
   const beatCount = proEdits.markers.filter((m) => m.kind === "beat").length;
+  const downbeatCount = proEdits.markers.filter((m) => m.kind === "beat" && m.isDownbeat).length;
+  const visibleMarkers = getVisibleTimelineMarkers(
+    proEdits.markers,
+    proEdits.beatMarkerDisplayMode,
+  );
 
   const handleSelectTransitionStyle = (style: TransitionStyleId | null) => {
     if (!selectedClip) return;
@@ -1000,7 +1006,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
               <span className="text-[var(--text-muted)]">推定テンポ</span>
               <span data-testid="estimated-bpm-readout" className="font-semibold text-[#f59e0b]">
                 {proEdits.lastBeatDetection
-                  ? `${proEdits.lastBeatDetection.estimatedBpm.toFixed(1)} BPM · ${proEdits.lastBeatDetection.beatCount} ビート`
+                  ? `${proEdits.lastBeatDetection.estimatedBpm.toFixed(1)} BPM · ${proEdits.lastBeatDetection.beatCount} 拍 (${proEdits.lastBeatDetection.downbeatCount} 小節頭)`
                   : `基準 ${proEdits.beatTargetBpm} BPM (未検出)`}
               </span>
             </div>
@@ -1049,16 +1055,64 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
               )}
             </div>
 
-            {proEdits.markers.length === 0 ? (
+            {beatCount > 0 && (
+              <div className="flex items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-1.5 py-1 text-[9px]">
+                <div className="flex items-center gap-2 text-[var(--text-secondary)]">
+                  <span className="flex items-center gap-1">
+                    <span className="h-2 w-2 rounded-[1px] bg-[#f59e0b]" />
+                    <span>小節の頭 ({downbeatCount})</span>
+                  </span>
+                  <span className="flex items-center gap-1">
+                    <span className="h-2 w-2 rounded-[1px] bg-[#38bdf8]" />
+                    <span>表拍 ({Math.max(0, beatCount - downbeatCount)})</span>
+                  </span>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid="beat-filter-all"
+                    aria-pressed={proEdits.beatMarkerDisplayMode === "all_beats"}
+                    onClick={() => proEditsStoreActions.setBeatMarkerDisplayMode("all_beats")}
+                    className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] transition-colors ${
+                      proEdits.beatMarkerDisplayMode === "all_beats"
+                        ? "border-[#38bdf8] bg-[#38bdf8]/15 text-[var(--text-primary)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    全表拍
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="beat-filter-downbeats"
+                    aria-pressed={proEdits.beatMarkerDisplayMode === "downbeats_only"}
+                    onClick={() => proEditsStoreActions.setBeatMarkerDisplayMode("downbeats_only")}
+                    className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] transition-colors ${
+                      proEdits.beatMarkerDisplayMode === "downbeats_only"
+                        ? "border-[#f59e0b] bg-[#f59e0b]/15 text-[#f59e0b]"
+                        : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    小節の頭のみ
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {visibleMarkers.length === 0 ? (
               <p className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 py-2 text-center text-[10px] text-[var(--text-muted)]">
                 マーカーは未登録です。M キーまたはビート検出でスナップ点を生成できます。
               </p>
             ) : (
               <div className="max-h-[156px] space-y-1 overflow-y-auto pr-0.5">
-                {proEdits.markers.map((marker) => (
+                {visibleMarkers.map((marker) => (
                   <div
                     key={marker.id}
-                    className="flex items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px]"
+                    data-marker-downbeat={marker.isDownbeat ? "true" : "false"}
+                    className={`flex items-center justify-between gap-1.5 rounded-[2px] border px-2 py-1 text-[10px] ${
+                      marker.isDownbeat
+                        ? "border-[#f59e0b]/50 bg-[#f59e0b]/10"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                    }`}
                   >
                     <button
                       type="button"
@@ -1067,12 +1121,17 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                       className="flex min-w-0 flex-1 items-center gap-1.5 text-left hover:text-[var(--text-primary)]"
                     >
                       <span
-                        className="h-2 w-2 shrink-0 rounded-[1px]"
+                        className={`shrink-0 rounded-[1px] ${marker.isDownbeat ? "h-2.5 w-2.5" : "h-2 w-2"}`}
                         style={{ backgroundColor: marker.colorHex }}
                       />
                       <span className="truncate font-medium text-[var(--text-primary)]">
                         {marker.label}
                       </span>
+                      {marker.isDownbeat && (
+                        <span className="shrink-0 rounded-[2px] border border-[#f59e0b]/60 bg-[#f59e0b]/15 px-1 text-[8px] font-semibold text-[#f59e0b]">
+                          1拍目
+                        </span>
+                      )}
                       <span className="ml-auto shrink-0 text-[9px] text-[var(--text-muted)] tabular-nums">
                         {formatRulerLabel(marker.timeMs)}
                       </span>

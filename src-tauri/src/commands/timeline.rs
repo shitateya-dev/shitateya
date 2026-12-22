@@ -834,10 +834,18 @@ pub async fn detect_audio_beats_to_markers(
             .into_iter()
             .map(|t| t.saturating_add(timeline_offset_ms))
             .collect();
+        let downbeat_times_ms: Vec<u32> = detected
+            .downbeat_times_ms
+            .into_iter()
+            .map(|t| t.saturating_add(timeline_offset_ms))
+            .collect();
         Ok(DetectAudioBeatsResultDto {
             source_path: detected.source_path,
             estimated_bpm: detected.estimated_bpm,
             beat_times_ms,
+            downbeat_times_ms: Some(downbeat_times_ms),
+            beat_positions_in_bar: Some(detected.beat_positions_in_bar),
+            bar_numbers: Some(detected.bar_numbers),
             analyzed_duration_ms: detected.analyzed_duration_ms,
             timeline: to_timeline_snapshot_dto(seq),
         })
@@ -1690,6 +1698,8 @@ fn from_timeline_marker_dto(dto: TimelineMarkerDto) -> TimelineMarker {
         kind: dto
             .kind
             .map_or(TimelineMarkerKind::Manual, from_timeline_marker_kind_dto),
+        beat_in_bar: dto.beat_in_bar,
+        bar_number: dto.bar_number,
     }
 }
 
@@ -1700,6 +1710,8 @@ fn to_timeline_marker_dto(marker: TimelineMarker) -> TimelineMarkerDto {
         label: marker.label,
         color_hex: marker.color_hex,
         kind: Some(to_timeline_marker_kind_dto(marker.kind)),
+        beat_in_bar: marker.beat_in_bar,
+        bar_number: marker.bar_number,
     }
 }
 

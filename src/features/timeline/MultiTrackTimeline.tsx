@@ -100,6 +100,7 @@ import {
   collectTimelineSnapPoints,
   computeSpeedRampSummary,
   findTransitionStyleMeta,
+  getVisibleTimelineMarkers,
   mapTransitionStyleToLegacyKind,
   proEditsStoreActions,
   resolveAudioSplitWindow,
@@ -1325,10 +1326,10 @@ export function MultiTrackTimeline({
   );
   const visibleBeatGridTicks = useMemo(
     () =>
-      allBeatGridTicks.length > 1500
+      activeBeatConfig.snapToDownbeatsOnly || allBeatGridTicks.length > 1500
         ? allBeatGridTicks.filter((tick) => tick.isDownbeat)
         : allBeatGridTicks,
-    [allBeatGridTicks],
+    [activeBeatConfig.snapToDownbeatsOnly, allBeatGridTicks],
   );
 
   const seekPlayheadClamped = (timeMs: number) => {
@@ -1482,19 +1483,23 @@ export function MultiTrackTimeline({
   const adjustmentRowHeight = 28;
   const hasAdjustmentClips = proEdits.adjustmentClips.length > 0;
   const beatMarkerCount = proEdits.markers.filter((m) => m.kind === "beat").length;
+  const visibleProEditsMarkers = getVisibleTimelineMarkers(
+    proEdits.markers,
+    proEdits.beatMarkerDisplayMode,
+  );
 
   const snapPointsMs = (ignoreClipId?: string): number[] =>
     collectTimelineSnapPoints(
       timeline,
       studio.playheadMs,
-      proEdits.markers,
+      visibleProEditsMarkers,
       proEdits.adjustmentClips,
       ignoreClipId,
     );
 
   const subtitleSnapPointsMs = (ignoreCueId: string): number[] => {
     const extraSnapPoints: number[] = [];
-    for (const marker of proEdits.markers) {
+    for (const marker of visibleProEditsMarkers) {
       extraSnapPoints.push(marker.timeMs);
     }
     for (const marker of activeMarkers) {
@@ -1538,7 +1543,7 @@ export function MultiTrackTimeline({
     const markerAndClipPoints = collectTimelineSnapPoints(
       timeline,
       0,
-      proEdits.markers,
+      visibleProEditsMarkers,
       proEdits.adjustmentClips,
     );
     const { snappedMs, guideMs } = resolveTimelineScrubSnap({
@@ -3901,13 +3906,14 @@ export function MultiTrackTimeline({
                         />
                       ))}
 
-                  {/* Ruler Marker Pins (Manual Blue + BGM Auto Beat Amber/Cyan) */}
-                  {proEdits.markers.map((marker) => (
+                  {/* Ruler Marker Pins (Manual Blue + BGM Auto Beat Amber Downbeat / Cyan On-Beat) */}
+                  {visibleProEditsMarkers.map((marker) => (
                     <button
                       key={marker.id}
                       type="button"
                       data-testid={`timeline-marker-${marker.id}`}
                       data-marker-kind={marker.kind}
+                      data-beat-downbeat={marker.isDownbeat ? "true" : "false"}
                       aria-label={`マーカー ${marker.label} (${formatRulerLabel(marker.timeMs)})`}
                       title={`${marker.label} · ${formatRulerLabel(marker.timeMs)}`}
                       onPointerDown={(e) => {
@@ -3923,8 +3929,8 @@ export function MultiTrackTimeline({
                           marker.kind === "manual"
                             ? "mt-[1px] h-[9px] w-[9px]"
                             : marker.isDownbeat
-                              ? "mt-[2px] h-[8px] w-[8px]"
-                              : "mt-[4px] h-[6px] w-[6px]"
+                              ? "mt-[1px] h-[10px] w-[10px] ring-1 ring-white/40"
+                              : "mt-[5px] h-[6px] w-[6px]"
                         } [clip-path:polygon(0_0,100%_0,50%_100%)]`}
                       />
                     </button>
@@ -4148,20 +4154,23 @@ export function MultiTrackTimeline({
                 })}
 
                 {/* Marker & Beat Vertical Snap Guidelines */}
-                {proEdits.markers.map((marker) => (
+                {visibleProEditsMarkers.map((marker) => (
                   <div
                     key={`${marker.id}-guide`}
                     data-marker-guide={marker.kind}
+                    data-marker-guide-downbeat={marker.isDownbeat ? "true" : "false"}
                     style={{
                       left: `${msToPx(marker.timeMs)}px`,
                       backgroundColor:
                         marker.kind === "manual"
                           ? "rgba(75, 141, 248, 0.35)"
                           : marker.isDownbeat
-                            ? "rgba(245, 158, 11, 0.34)"
-                            : "rgba(56, 189, 248, 0.24)",
+                            ? "rgba(245, 158, 11, 0.45)"
+                            : "rgba(56, 189, 248, 0.20)",
                     }}
-                    className="pointer-events-none absolute bottom-0 top-[22px] z-[6] w-[1px]"
+                    className={`pointer-events-none absolute bottom-0 top-[22px] z-[6] ${
+                      marker.isDownbeat ? "w-[1.5px]" : "w-[1px]"
+                    }`}
                   />
                 ))}
 

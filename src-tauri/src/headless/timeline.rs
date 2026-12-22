@@ -1042,7 +1042,15 @@ impl ShitateyaMcpExecutor<'_> {
             validate_object_keys(
                 "parameter 'marker'",
                 obj,
-                &["color_hex", "id", "kind", "label", "time_ms"],
+                &[
+                    "bar_number",
+                    "beat_in_bar",
+                    "color_hex",
+                    "id",
+                    "kind",
+                    "label",
+                    "time_ms",
+                ],
             )?;
         }
         let src = nested_marker.unwrap_or(args);
@@ -1050,12 +1058,16 @@ impl ShitateyaMcpExecutor<'_> {
             Some(key) => parse_marker_kind(key)?,
             None => TimelineMarkerKind::Manual,
         };
+        let beat_in_bar = opt_u32(src, "beat_in_bar")?.and_then(|v| u8::try_from(v).ok());
+        let bar_number = opt_u32(src, "bar_number")?;
         let marker = TimelineMarker {
             id: required_str(src, "id")?.to_string(),
             time_ms: required_u32(src, "time_ms")?,
             label: opt_str(src, "label")?.unwrap_or_default().to_string(),
             color_hex: opt_str(src, "color_hex")?.unwrap_or("#4b8df8").to_string(),
             kind,
+            beat_in_bar,
+            bar_number,
         };
         let project_id = self.ensure_loaded(project_path)?;
         self.app

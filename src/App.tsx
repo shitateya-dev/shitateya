@@ -435,6 +435,9 @@ export function createTauriProEditsIpcBridge(
             ? res.estimatedBpm
             : (req.targetBpm ?? 120),
         beatTimesMs: res.beatTimesMs,
+        downbeatTimesMs: res.downbeatTimesMs ?? undefined,
+        beatPositionsInBar: res.beatPositionsInBar ?? undefined,
+        barNumbers: res.barNumbers ?? undefined,
         sourceName: req.sourceName,
       };
     },
