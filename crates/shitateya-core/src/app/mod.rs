@@ -92,12 +92,13 @@ use crate::features::timeline::application::flows::{
 };
 use crate::features::timeline::domain::{
     AdjustmentClip, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipAudioDspSpec,
-    ClipColorAdjustment, ClipFitMode, ClipPlacementMode, ClipTransform, DetectedBeats, DuckingRule,
-    EffectSpec, ExportedVideoVariantResult, KeyframeSpec, Model3dClipMotionPatch, Model3dClipSpec,
-    RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue,
-    TimelineClip, TimelineError, TimelineMarker, TimelineSequence, TrackKind, TransitionSpec,
-    VideoEncodingSettings, VideoExportOutcome, VideoExportProgress, VideoExportSpec,
-    VideoVariantTargetSpec,
+    ClipColorAdjustment, ClipFitMode, ClipPlacementMode, ClipSceneSettingRefs, ClipTransform,
+    CompoundClipDefinition, CompoundClipSelectionRef, CreateCompoundClipSpec, DetectedBeats,
+    DuckingRule, EffectSpec, ExportedVideoVariantResult, KeyframeSpec, Model3dClipMotionPatch,
+    Model3dClipSpec, NestedClipPatch, RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec,
+    StyledTransitionSpec, SubtitleCue, TimelineClip, TimelineError, TimelineMarker,
+    TimelineSequence, TrackKind, TransitionSpec, VideoEncodingSettings, VideoExportOutcome,
+    VideoExportProgress, VideoExportSpec, VideoVariantTargetSpec,
 };
 use crate::shared::font_catalog::FontResolution;
 
@@ -1652,6 +1653,94 @@ impl ShitateyaApp {
                 .timeline_flows()
                 .remove_clip(project_id, track_id, clip_id)?)
         })
+    }
+
+    pub fn create_compound_clip(
+        &self,
+        project_id: &str,
+        spec: CreateCompoundClipSpec,
+        source: &str,
+    ) -> Result<(TimelineSequence, CompoundClipDefinition), CoreError> {
+        let before = self.timeline_flows().get_timeline(project_id)?;
+        let (after, definition) = self
+            .timeline_flows()
+            .create_compound_clip(project_id, spec)?;
+        self.edit_history
+            .record_timeline_edit(project_id, before, after.clone());
+        self.record_sync(
+            project_id,
+            after.revision,
+            source,
+            &format!("Compound clip '{}' created", definition.name),
+        )?;
+        Ok((after, definition))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_compound_nested_clip(
+        &self,
+        project_id: &str,
+        compound_id: &str,
+        track_id: &str,
+        clip_id: &str,
+        patch: NestedClipPatch,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(
+            project_id,
+            source,
+            &format!("Compound clip '{compound_id}' nested clip '{clip_id}' updated"),
+            || {
+                Ok(self.timeline_flows().update_compound_nested_clip(
+                    project_id,
+                    compound_id,
+                    track_id,
+                    clip_id,
+                    patch,
+                )?)
+            },
+        )
+    }
+
+    pub fn decompose_compound_clip(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: &str,
+        source: &str,
+    ) -> Result<(TimelineSequence, Vec<CompoundClipSelectionRef>), CoreError> {
+        let before = self.timeline_flows().get_timeline(project_id)?;
+        let (after, restored) = self
+            .timeline_flows()
+            .decompose_compound_clip(project_id, track_id, clip_id)?;
+        self.edit_history
+            .record_timeline_edit(project_id, before, after.clone());
+        self.record_sync(
+            project_id,
+            after.revision,
+            source,
+            &format!("Compound clip '{clip_id}' decomposed"),
+        )?;
+        Ok((after, restored))
+    }
+
+    pub fn set_clip_scene_settings(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        settings: Option<ClipSceneSettingRefs>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(
+            project_id,
+            source,
+            &format!("Clip '{clip_id}' scene settings updated"),
+            || {
+                Ok(self
+                    .timeline_flows()
+                    .set_clip_scene_settings(project_id, clip_id, settings)?)
+            },
+        )
     }
 
     pub fn update_clip_transform(
