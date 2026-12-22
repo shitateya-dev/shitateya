@@ -225,7 +225,7 @@ impl FfmpegVideoExporter {
         progress.emit(98, "出力ファイルを検証中...", export_duration_ms, Some(0.0));
         let loudness = loudness_step.into_applied(&ffmpeg.path, partial.path());
         partial.publish(&output_path)?;
-        verify_published_output(&output_path)?;
+        let file_size_bytes = verify_published_output(&output_path)?;
         progress.emit(100, "書き出し完了", export_duration_ms, Some(0.0));
 
         // 利用者へ返す引数は、一時ファイルではなく実際の出力先で終わる形にする（引数の最後が出力先）。
@@ -244,6 +244,7 @@ impl FfmpegVideoExporter {
             subtitles_burned_in,
             ffmpeg_args: reported_args,
             encoding: Some(AppliedVideoEncoding::from_resolved(encoding, loudness)),
+            file_size_bytes,
         })
     }
 
@@ -333,7 +334,7 @@ impl FfmpegVideoExporter {
 
         check_ffmpeg_finished(command_result, &ffmpeg.path, partial.path())?;
         partial.publish(output_path)?;
-        verify_published_output(output_path)?;
+        let _ = verify_published_output(output_path)?;
         Ok(())
     }
 
@@ -1015,7 +1016,7 @@ fn check_ffmpeg_finished(
     Ok(())
 }
 
-fn verify_published_output(output_path: &Path) -> Result<(), TimelineError> {
+fn verify_published_output(output_path: &Path) -> Result<u64, TimelineError> {
     let metadata = fs::metadata(output_path).map_err(|err| {
         TimelineError::Export(format!(
             "書き出した動画ファイル（{}）が見つかりません: {err}",
@@ -1028,7 +1029,7 @@ fn verify_published_output(output_path: &Path) -> Result<(), TimelineError> {
             output_path.display()
         )));
     }
-    Ok(())
+    Ok(metadata.len())
 }
 fn create_temp_overlay_dir(project_id: &str) -> PathBuf {
     let seq = TEMP_OVERLAY_COUNTER.fetch_add(1, Ordering::Relaxed);

@@ -106,6 +106,7 @@ export const commands = {
 	preparePreviewCache: (input: PreparePreviewCacheInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PreviewCachePlanDto_Serialize>("prepare_preview_cache", { input }, options),
 	cancelPreviewCache: (input: CancelPreviewCacheInput, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_preview_cache", { input }, options),
 	exportVideo: (input: ExportVideoInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ExportVideoResultDto>("export_video", { input }, options),
+	exportTimelineVideoVariants: (input: ExportTimelineVideoVariantsInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ExportedVideoVariantResultDto[]>("export_timeline_video_variants", { input }, options),
 	upsertAdjustmentClip: (input: UpsertAdjustmentClipInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("upsert_adjustment_clip", { input }, options),
 	removeAdjustmentClip: (input: RemoveAdjustmentClipInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_adjustment_clip", { input }, options),
 	setAudioSplitEdit: (input: SetAudioSplitEditInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_audio_split_edit", { input }, options),
@@ -1612,6 +1613,38 @@ export type ExportSubtitlesSrtInput_Serialize = {
 	trackId: string | null,
 };
 
+export type ExportTimelineVideoVariantsInput = ExportTimelineVideoVariantsInput_Serialize | ExportTimelineVideoVariantsInput_Deserialize;
+
+export type ExportTimelineVideoVariantsInput_Deserialize = {
+	projectId: string,
+	outputDir: string,
+	baseName: string,
+	fps: number,
+	mixPreset: AudioMixPresetDto,
+	includeSubtitles: boolean,
+	variants: VideoVariantTargetSpecDto[],
+	rangeStartMs?: number | null,
+	rangeEndMs?: number | null,
+	qualityPreset?: string | null,
+	videoBitrateKbps?: number | null,
+	loudnessTargetLufs?: number | null,
+};
+
+export type ExportTimelineVideoVariantsInput_Serialize = {
+	projectId: string,
+	outputDir: string,
+	baseName: string,
+	fps: number,
+	mixPreset: AudioMixPresetDto,
+	includeSubtitles: boolean,
+	variants: VideoVariantTargetSpecDto[],
+	rangeStartMs?: number | null,
+	rangeEndMs?: number | null,
+	qualityPreset?: string | null,
+	videoBitrateKbps?: number | null,
+	loudnessTargetLufs?: number | null,
+};
+
 export type ExportVideoInput = ExportVideoInput_Serialize | ExportVideoInput_Deserialize;
 
 export type ExportVideoInput_Deserialize = {
@@ -1627,6 +1660,8 @@ export type ExportVideoInput_Deserialize = {
 	qualityPreset?: string | null,
 	videoBitrateKbps?: number | null,
 	loudnessTargetLufs?: number | null,
+	reframeMode?: VideoAspectReframeModeDto | null,
+	subtitleSafeReflow?: boolean | null,
 };
 
 export type ExportVideoInput_Serialize = {
@@ -1642,6 +1677,8 @@ export type ExportVideoInput_Serialize = {
 	qualityPreset?: string | null,
 	videoBitrateKbps?: number | null,
 	loudnessTargetLufs?: number | null,
+	reframeMode?: VideoAspectReframeModeDto | null,
+	subtitleSafeReflow?: boolean | null,
 };
 
 export type ExportVideoResultDto = {
@@ -1650,6 +1687,16 @@ export type ExportVideoResultDto = {
 	durationMs: number,
 	audibleTrackIds: string[],
 	ffmpegFilterSummary: string,
+};
+
+export type ExportedVideoVariantResultDto = {
+	variantId: string,
+	label: string,
+	width: number,
+	height: number,
+	outputPath: string,
+	durationMs: number,
+	fileSizeBytes: number | null,
 };
 
 export type FilmGrainSizeDto = "35mm" | "16mm" | "8mm";
@@ -3736,6 +3783,18 @@ export type Vec3Dto = {
 	x: number | null,
 	y: number | null,
 	z: number | null,
+};
+
+export type VideoAspectReframeModeDto = "cover_crop" | "blur_fill" | "contain_letterbox";
+
+export type VideoVariantTargetSpecDto = {
+	id: string,
+	label: string,
+	width: number,
+	height: number,
+	reframeMode: VideoAspectReframeModeDto,
+	outputSuffix: string,
+	subtitleSafeReflow: boolean,
 };
 
 export type VoiceCleanupSpecDto = VoiceCleanupSpecDto_Serialize | VoiceCleanupSpecDto_Deserialize;
