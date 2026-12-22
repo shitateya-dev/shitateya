@@ -4,14 +4,19 @@ import {
   CheckCircle2,
   Crop,
   Crosshair,
+  Eye,
+  EyeOff,
   Grid3x3,
   Image,
   KeyRound,
   Lock,
+  Plus,
   Power,
   RotateCcw,
   SkipBack,
   SkipForward,
+  SlidersHorizontal,
+  Trash2,
   Type,
   ZoomIn,
 } from "lucide-react";
@@ -26,7 +31,10 @@ import {
   createDefaultFollowAttachment,
   createDefaultStabilizationConfig,
   FOLLOW_TARGET_DEFAULTS,
+  type MotionTrackManualOverride,
+  type MotionTrackOverrideMode,
   normalizeFollowAttachment,
+  normalizeManualOverride,
   normalizeStabilizationConfig,
   type RgbaFrame,
   type StabilizationConfig,
@@ -61,6 +69,14 @@ export interface MotionTrackingPanelProps {
   attachment?: TrackingFollowAttachment;
   defaultAttachment?: Partial<TrackingFollowAttachment>;
   onAttachmentChange?: (attachment: TrackingFollowAttachment) => void;
+  /** Controlled non-destructive partial-interval manual overrides layered over auto-track points */
+  manualOverrides?: readonly MotionTrackManualOverride[];
+  defaultManualOverrides?: readonly MotionTrackManualOverride[];
+  onManualOverridesChange?: (overrides: readonly MotionTrackManualOverride[]) => void;
+  /** Optional clip duration (ms) used to bound manual override interval inputs */
+  clipDurationMs?: number;
+  /** Optional current clip-local playhead time (ms) used to seed new override ranges */
+  currentLocalTimeMs?: number;
   /** Fires after a forward / backward / bidirectional tracking run completes */
   onTrackingComplete?: (result: TrackRegionResult) => void;
   /** Fires when user bakes the tracked path into timeline keyframes */
@@ -260,6 +276,11 @@ export function MotionTrackingPanel({
   attachment,
   defaultAttachment,
   onAttachmentChange,
+  manualOverrides,
+  defaultManualOverrides,
+  onManualOverridesChange,
+  clipDurationMs,
+  currentLocalTimeMs,
   onTrackingComplete,
   onBakeKeyframes,
   cameraSamples,
@@ -294,6 +315,32 @@ export function MotionTrackingPanel({
   const [internalAttachment, setInternalAttachment] = useState<TrackingFollowAttachment>(() =>
     normalizeFollowAttachment(defaultAttachment),
   );
+  const [internalManualOverrides, setInternalManualOverrides] = useState<
+    readonly MotionTrackManualOverride[]
+  >(() => (defaultManualOverrides ?? []).map((ov) => normalizeManualOverride(ov, clipDurationMs)));
+  const [draftOverrideStartMs, setDraftOverrideStartMs] = useState<number>(() => {
+    const seed =
+      typeof currentLocalTimeMs === "number" && Number.isFinite(currentLocalTimeMs)
+        ? currentLocalTimeMs
+        : 1000;
+    return Math.max(0, Math.round(seed));
+  });
+  const [draftOverrideEndMs, setDraftOverrideEndMs] = useState<number>(() => {
+    const seed =
+      typeof currentLocalTimeMs === "number" && Number.isFinite(currentLocalTimeMs)
+        ? currentLocalTimeMs
+        : 1000;
+    const start = Math.max(0, Math.round(seed));
+    const safeDur =
+      typeof clipDurationMs === "number" && Number.isFinite(clipDurationMs) ? clipDurationMs : 3000;
+    const maxDur = Math.max(start + 200, safeDur);
+    return Math.min(maxDur, start + 1000);
+  });
+  const [draftOverrideOffsetX, setDraftOverrideOffsetX] = useState<number>(24);
+  const [draftOverrideOffsetY, setDraftOverrideOffsetY] = useState<number>(-16);
+  const [draftOverrideMode, setDraftOverrideMode] =
+    useState<MotionTrackOverrideMode>("relative_offset");
+  const [draftOverrideFeatherMs, setDraftOverrideFeatherMs] = useState<number>(0);
   const [internalTrackResult, setInternalTrackResult] = useState<TrackRegionResult | null>(null);
   const [lastBakedCount, setLastBakedCount] = useState<number | null>(null);
 
@@ -304,6 +351,7 @@ export function MotionTrackingPanel({
   const activeTab = tab ?? internalTab;
   const activeRegion = region ?? internalRegion;
   const activeAttachment = attachment ? normalizeFollowAttachment(attachment) : internalAttachment;
+  const activeManualOverrides = manualOverrides ?? internalManualOverrides;
   const activeStabConfig = stabilization
     ? normalizeStabilizationConfig(stabilization)
     : internalStabilization;
@@ -331,6 +379,83 @@ export function MotionTrackingPanel({
     () => buildConfidenceGraphPaths(trackResult, 240, 74, 10, 8),
     [trackResult],
   );
+
+  const trackDurationMs = useMemo(() => {
+    const lastPtTime = trackResult.points[trackResult.points.length - 1]?.timeMs ?? 0;
+    return Math.max(100, clipDurationMs ?? 0, lastPtTime);
+  }, [clipDurationMs, trackResult.points]);
+
+  const overrideBands = useMemo(() => {
+    if (trackResult.points.length === 0) return [];
+    const firstMs = trackResult.points[0]?.timeMs ?? 0;
+    const lastMs = trackResult.points[trackResult.points.length - 1]?.timeMs ?? trackDurationMs;
+    const spanMs = Math.max(1, lastMs - firstMs);
+    const padX = 10;
+    const innerW = 220;
+    return activeManualOverrides
+      .filter((ov) => ov.enabled)
+      .map((ov) => {
+        const x0 = padX + Math.max(0, Math.min(1, (ov.startMs - firstMs) / spanMs)) * innerW;
+        const x1 = padX + Math.max(0, Math.min(1, (ov.endMs - firstMs) / spanMs)) * innerW;
+        return {
+          id: ov.id,
+          x: Number(x0.toFixed(2)),
+          width: Number(Math.max(3, x1 - x0).toFixed(2)),
+        };
+      });
+  }, [activeManualOverrides, trackDurationMs, trackResult.points]);
+
+  const commitManualOverrides = (next: readonly MotionTrackManualOverride[]) => {
+    if (disabled) return;
+    const normalized = next
+      .map((ov) => normalizeManualOverride(ov, trackDurationMs))
+      .sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs || a.id.localeCompare(b.id));
+    if (!manualOverrides) {
+      setInternalManualOverrides(normalized);
+    }
+    onManualOverridesChange?.(normalized);
+  };
+
+  const handleAddManualOverride = () => {
+    if (disabled) return;
+    const startMs = Math.max(0, Math.min(draftOverrideStartMs, draftOverrideEndMs));
+    const endMs = Math.max(startMs, Math.max(draftOverrideStartMs, draftOverrideEndMs));
+    const nextOverride = normalizeManualOverride(
+      {
+        id: `ov_${Math.round(startMs)}_${Math.round(endMs)}_${Date.now().toString(36).slice(-3)}`,
+        startMs,
+        endMs,
+        offsetX: draftOverrideOffsetX,
+        offsetY: draftOverrideOffsetY,
+        mode: draftOverrideMode,
+        keyframes: [],
+        featherMs: draftOverrideFeatherMs,
+        enabled: true,
+        label: `区間 ${(startMs / 1000).toFixed(2)}s–${(endMs / 1000).toFixed(2)}s`,
+      },
+      trackDurationMs,
+    );
+    commitManualOverrides([...activeManualOverrides, nextOverride]);
+  };
+
+  const handleUpdateManualOverride = (
+    overrideId: string,
+    patch: Partial<MotionTrackManualOverride>,
+  ) => {
+    commitManualOverrides(
+      activeManualOverrides.map((ov) =>
+        ov.id === overrideId ? normalizeManualOverride({ ...ov, ...patch }, trackDurationMs) : ov,
+      ),
+    );
+  };
+
+  const handleRemoveManualOverride = (overrideId: string) => {
+    commitManualOverrides(activeManualOverrides.filter((ov) => ov.id !== overrideId));
+  };
+
+  const handleClearManualOverrides = () => {
+    commitManualOverrides([]);
+  };
 
   const stabilizationGraph = useMemo(
     () => buildStabilizationGraphPaths(stabilizationResult, 240, 82, 10, 8),
@@ -422,6 +547,7 @@ export function MotionTrackingPanel({
         width: activeRegion.width,
         height: activeRegion.height,
       },
+      manualOverrides: activeManualOverrides,
     });
     setLastBakedCount(baked.keyframes.length);
     onBakeKeyframes?.(baked);
@@ -452,8 +578,10 @@ export function MotionTrackingPanel({
       setSubpixelRefinement(true);
       setInternalTrackResult(null);
       setLastBakedCount(null);
+      if (!manualOverrides) setInternalManualOverrides([]);
       onRegionChange?.(nextRegion);
       onAttachmentChange?.(nextAttachment);
+      onManualOverridesChange?.([]);
       return;
     }
     const nextStab = createDefaultStabilizationConfig();
@@ -875,6 +1003,249 @@ export function MotionTrackingPanel({
             ) : null}
           </div>
 
+          {/* Partial-Interval Manual Override Section (Non-destructive over base auto-track) */}
+          <div
+            data-testid="tracking-manual-overrides-section"
+            className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span className="flex items-center gap-1 whitespace-nowrap text-[10px] font-medium text-[var(--text-secondary)]">
+                <SlidersHorizontal
+                  className="h-3 w-3 shrink-0 text-[var(--accent-focus)]"
+                  strokeWidth={1.75}
+                />
+                部分区間の手動補正
+              </span>
+              <span
+                data-testid="tracking-override-count-badge"
+                className="whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-timecode text-[9px] text-[var(--text-secondary)]"
+              >
+                {activeManualOverrides.filter((ov) => ov.enabled).length} /{" "}
+                {activeManualOverrides.length} 区間有効
+              </span>
+            </div>
+            <p className="m-0 text-[9px] leading-snug text-[var(--text-muted)]">
+              自動追跡の元軌跡を保ったまま、隠れて外れた区間だけ位置補正を重ねます。補正を解除すれば再追跡なしで元に戻ります。
+            </p>
+
+            {/* Draft interval builder */}
+            <div className="grid grid-cols-2 gap-1.5">
+              <label className="flex flex-col gap-0.5 text-[9px] text-[var(--text-secondary)]">
+                <span>開始時刻 (ms)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={Math.round(trackDurationMs)}
+                  step={50}
+                  disabled={disabled}
+                  data-testid="tracking-override-start-input"
+                  value={draftOverrideStartMs}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (Number.isFinite(val)) setDraftOverrideStartMs(Math.max(0, val));
+                  }}
+                  className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 font-timecode text-[10px] text-[var(--text-primary)] outline-none"
+                />
+              </label>
+              <label className="flex flex-col gap-0.5 text-[9px] text-[var(--text-secondary)]">
+                <span>終了時刻 (ms)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={Math.round(trackDurationMs)}
+                  step={50}
+                  disabled={disabled}
+                  data-testid="tracking-override-end-input"
+                  value={draftOverrideEndMs}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (Number.isFinite(val)) setDraftOverrideEndMs(Math.max(0, val));
+                  }}
+                  className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 font-timecode text-[10px] text-[var(--text-primary)] outline-none"
+                />
+              </label>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                disabled={disabled}
+                data-override-mode="relative_offset"
+                aria-pressed={draftOverrideMode === "relative_offset"}
+                onClick={() => setDraftOverrideMode("relative_offset")}
+                className={`whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[9px] font-medium transition-colors ${
+                  draftOverrideMode === "relative_offset"
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                相対オフセット
+              </button>
+              <button
+                type="button"
+                disabled={disabled}
+                data-override-mode="absolute_offset"
+                aria-pressed={draftOverrideMode === "absolute_offset"}
+                onClick={() => setDraftOverrideMode("absolute_offset")}
+                className={`whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[9px] font-medium transition-colors ${
+                  draftOverrideMode === "absolute_offset"
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                絶対変位指定
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-0.5">
+              <PrecisionSlider
+                label="区間補正 X"
+                value={draftOverrideOffsetX}
+                min={-400}
+                max={400}
+                step={1}
+                defaultValue={0}
+                bipolar
+                precision={0}
+                unit="px"
+                disabled={disabled}
+                onChange={(val) => setDraftOverrideOffsetX(val)}
+              />
+              <PrecisionSlider
+                label="区間補正 Y"
+                value={draftOverrideOffsetY}
+                min={-400}
+                max={400}
+                step={1}
+                defaultValue={0}
+                bipolar
+                precision={0}
+                unit="px"
+                disabled={disabled}
+                onChange={(val) => setDraftOverrideOffsetY(val)}
+              />
+              <PrecisionSlider
+                label="境界フェザー"
+                value={draftOverrideFeatherMs}
+                min={0}
+                max={500}
+                step={10}
+                defaultValue={0}
+                precision={0}
+                unit="ms"
+                disabled={disabled}
+                onChange={(val) => setDraftOverrideFeatherMs(val)}
+              />
+            </div>
+
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="tracking-add-override-button"
+              onClick={handleAddManualOverride}
+              className="flex w-full items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-1 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--accent-focus)]/25 disabled:opacity-50"
+            >
+              <Plus className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" strokeWidth={2} />
+              <span>この区間の手動補正を追加</span>
+            </button>
+
+            {activeManualOverrides.length > 0 ? (
+              <div data-testid="tracking-override-list" className="flex flex-col gap-1.5 pt-0.5">
+                {activeManualOverrides.map((ov) => (
+                  <div
+                    key={ov.id}
+                    data-override-id={ov.id}
+                    className={`flex flex-col gap-1 rounded-[2px] border p-1.5 ${
+                      ov.enabled
+                        ? "border-[var(--accent-focus)]/60 bg-[var(--bg-surface)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-panel)] opacity-70"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="truncate font-timecode text-[9px] font-medium text-[var(--text-primary)]">
+                        {(ov.startMs / 1000).toFixed(2)}s–{(ov.endMs / 1000).toFixed(2)}s ·{" "}
+                        {ov.mode === "absolute_offset" ? "絶対" : "相対"}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          data-testid={`tracking-override-toggle-${ov.id}`}
+                          aria-pressed={ov.enabled}
+                          title={ov.enabled ? "この補正区間を一時無効化" : "この補正区間を有効化"}
+                          onClick={() =>
+                            handleUpdateManualOverride(ov.id, { enabled: !ov.enabled })
+                          }
+                          className={`flex h-5 items-center gap-0.5 rounded-[2px] border px-1 text-[9px] font-medium ${
+                            ov.enabled
+                              ? "border-[var(--status-ok)] bg-[var(--bg-canvas)] text-[var(--status-ok)]"
+                              : "border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-muted)]"
+                          }`}
+                        >
+                          {ov.enabled ? (
+                            <Eye className="h-2.5 w-2.5" strokeWidth={2} />
+                          ) : (
+                            <EyeOff className="h-2.5 w-2.5" strokeWidth={2} />
+                          )}
+                          <span>{ov.enabled ? "ON" : "OFF"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          data-testid={`tracking-override-delete-${ov.id}`}
+                          aria-label={`手動補正区間 ${ov.id} を削除`}
+                          onClick={() => handleRemoveManualOverride(ov.id)}
+                          className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:text-[var(--status-danger)]"
+                        >
+                          <Trash2 className="h-2.5 w-2.5" strokeWidth={2} />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex flex-col gap-0.5">
+                      <PrecisionSlider
+                        label="補正 X"
+                        value={ov.offsetX}
+                        min={-400}
+                        max={400}
+                        step={1}
+                        defaultValue={0}
+                        bipolar
+                        precision={0}
+                        unit="px"
+                        disabled={disabled || !ov.enabled}
+                        onChange={(val) => handleUpdateManualOverride(ov.id, { offsetX: val })}
+                      />
+                      <PrecisionSlider
+                        label="補正 Y"
+                        value={ov.offsetY}
+                        min={-400}
+                        max={400}
+                        step={1}
+                        defaultValue={0}
+                        bipolar
+                        precision={0}
+                        unit="px"
+                        disabled={disabled || !ov.enabled}
+                        onChange={(val) => handleUpdateManualOverride(ov.id, { offsetY: val })}
+                      />
+                    </div>
+                  </div>
+                ))}
+
+                <button
+                  type="button"
+                  disabled={disabled}
+                  data-testid="tracking-clear-overrides-button"
+                  onClick={handleClearManualOverrides}
+                  className="flex w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--status-danger)] hover:text-[var(--status-danger)]"
+                >
+                  <RotateCcw className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+                  <span>補正をすべて解除（元の追跡軌跡へ戻す）</span>
+                </button>
+              </div>
+            ) : null}
+          </div>
+
           {/* Confidence Graph SVG */}
           <div className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
             <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10px]">
@@ -908,6 +1279,20 @@ export function MotionTrackingPanel({
                 opacity="0.7"
               />
               <line x1="10" y1="66" x2="230" y2="66" stroke="#262a33" strokeWidth="1" />
+
+              {overrideBands.map((band) => (
+                <rect
+                  key={band.id}
+                  data-testid="tracking-override-band"
+                  x={band.x}
+                  y={8}
+                  width={band.width}
+                  height={58}
+                  fill="rgba(75, 141, 248, 0.24)"
+                  stroke="#4b8df8"
+                  strokeWidth="0.75"
+                />
+              ))}
 
               {confidenceGraph.areaPath ? (
                 <path d={confidenceGraph.areaPath} fill="rgba(63, 185, 122, 0.18)" />

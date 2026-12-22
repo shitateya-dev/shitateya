@@ -96,6 +96,8 @@ export const commands = {
 	updateClipAdjustment: (input: UpdateClipAdjustmentInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("update_clip_adjustment", { input }, options),
 	setClipTransition: (input: SetTransitionInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_transition", { input }, options),
 	setClipBlendMode: (input: SetClipBlendModeInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_blend_mode", { input }, options),
+	setClipAnchor: (input: SetClipAnchorInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_anchor", { input }, options),
+	setClipParent: (input: SetClipParentInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_parent", { input }, options),
 	setClipAdvancedColor: (input: SetClipAdvancedColorInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_advanced_color", { input }, options),
 	setClipKeyer: (input: SetClipKeyerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_keyer", { input }, options),
 	setClipMotionTracking: (input: SetClipMotionTrackingInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_motion_tracking", { input }, options),
@@ -1091,6 +1093,7 @@ export type ClipMotionTrackSpecDto_Deserialize = {
 	points?: TrackPointSpecDto_Deserialize[],
 	attachment: MotionTrackAttachmentSpecDto_Deserialize,
 	bypassed?: boolean,
+	manualOverrides?: MotionTrackManualOverrideSpecDto_Deserialize[],
 };
 
 export type ClipMotionTrackSpecDto_Serialize = {
@@ -1101,6 +1104,7 @@ export type ClipMotionTrackSpecDto_Serialize = {
 	points: TrackPointSpecDto_Serialize[],
 	attachment: MotionTrackAttachmentSpecDto_Serialize,
 	bypassed: boolean,
+	manualOverrides?: MotionTrackManualOverrideSpecDto_Serialize[],
 };
 
 export type ClipMotionTrackingSpecDto = ClipMotionTrackingSpecDto_Serialize | ClipMotionTrackingSpecDto_Deserialize;
@@ -2474,6 +2478,42 @@ export type MotionTrackAttachmentSpecDto_Serialize = {
 	lockY: boolean,
 };
 
+export type MotionTrackManualOverrideSpecDto = MotionTrackManualOverrideSpecDto_Serialize | MotionTrackManualOverrideSpecDto_Deserialize;
+
+export type MotionTrackManualOverrideSpecDto_Deserialize = {
+	id: string,
+	startMs: number | null,
+	endMs: number | null,
+	offsetX: number | null,
+	offsetY: number | null,
+	mode?: MotionTrackOverrideModeDto,
+	keyframes?: MotionTrackOverrideKeyframeSpecDto[],
+	featherMs?: number | null,
+	enabled?: boolean,
+	label?: string,
+};
+
+export type MotionTrackManualOverrideSpecDto_Serialize = {
+	id: string,
+	startMs: number | null,
+	endMs: number | null,
+	offsetX: number | null,
+	offsetY: number | null,
+	mode?: MotionTrackOverrideModeDto,
+	keyframes?: MotionTrackOverrideKeyframeSpecDto[],
+	featherMs?: number | null,
+	enabled?: boolean,
+	label?: string,
+};
+
+export type MotionTrackOverrideKeyframeSpecDto = {
+	timeMs: number | null,
+	offsetX: number | null,
+	offsetY: number | null,
+};
+
+export type MotionTrackOverrideModeDto = "relative_offset" | "absolute_offset";
+
 export type MotionTrackPinSpecDto = {
 	sourceClipId: string,
 	offsetX: number | null,
@@ -3361,6 +3401,26 @@ export type SetClipAdvancedColorInput_Serialize = {
 	advancedColor?: ClipAdvancedColorSpecDto_Serialize,
 };
 
+export type SetClipAnchorInput = SetClipAnchorInput_Serialize | SetClipAnchorInput_Deserialize;
+
+export type SetClipAnchorInput_Deserialize = {
+	projectId: string,
+	clipId: string,
+	anchorX: number | null,
+	anchorY: number | null,
+	preserveVisualPosition?: boolean | null,
+	atTimeMs?: number | null,
+};
+
+export type SetClipAnchorInput_Serialize = {
+	projectId: string,
+	clipId: string,
+	anchorX: number | null,
+	anchorY: number | null,
+	preserveVisualPosition?: boolean | null,
+	atTimeMs?: number,
+};
+
 export type SetClipAudioMixInput = SetClipAudioMixInput_Serialize | SetClipAudioMixInput_Deserialize;
 
 export type SetClipAudioMixInput_Deserialize = {
@@ -3447,6 +3507,24 @@ export type SetClipMotionTrackingInput_Serialize = {
 	projectId: string,
 	clipId: string,
 	motionTracking?: ClipMotionTrackingSpecDto_Serialize,
+};
+
+export type SetClipParentInput = SetClipParentInput_Serialize | SetClipParentInput_Deserialize;
+
+export type SetClipParentInput_Deserialize = {
+	projectId: string,
+	clipId: string,
+	parentClipId?: string | null,
+	preserveVisualPose?: boolean | null,
+	atTimeMs?: number | null,
+};
+
+export type SetClipParentInput_Serialize = {
+	projectId: string,
+	clipId: string,
+	parentClipId?: string,
+	preserveVisualPose?: boolean | null,
+	atTimeMs?: number,
 };
 
 export type SetClipSceneSettingsInput = SetClipSceneSettingsInput_Serialize | SetClipSceneSettingsInput_Deserialize;
@@ -3867,6 +3945,9 @@ export type TimelineClipDto_Deserialize = {
 	motionTracking?: ClipMotionTrackingSpecDto_Deserialize | null,
 	compoundClipId?: string | null,
 	sceneSettingRefs?: ClipSceneSettingRefsDto_Deserialize | null,
+	anchorX?: number | null,
+	anchorY?: number | null,
+	parentClipId?: string | null,
 };
 
 export type TimelineClipDto_Serialize = {
@@ -3897,6 +3978,9 @@ export type TimelineClipDto_Serialize = {
 	motionTracking?: ClipMotionTrackingSpecDto_Serialize,
 	compoundClipId?: string,
 	sceneSettingRefs?: ClipSceneSettingRefsDto_Serialize,
+	anchorX?: number | null,
+	anchorY?: number | null,
+	parentClipId?: string,
 };
 
 export type TimelineFrameMetaDto = TimelineFrameMetaDto_Serialize | TimelineFrameMetaDto_Deserialize;

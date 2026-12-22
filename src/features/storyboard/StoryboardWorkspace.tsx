@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  AudioLines,
   BookOpen,
   CheckCircle2,
   Clapperboard,
@@ -13,9 +14,16 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { MediaPoolItem } from "../../app/studioTypes";
-import { isEntryVisibleInContext, useWorldBibleState, type WorldBibleEntry } from "../bible";
+import {
+  isEntryVisibleInContext,
+  useBibleVersionState,
+  useShotCastingState,
+  useWorldBibleState,
+  type WorldBibleEntry,
+} from "../bible";
 import { CutReviewComparePanel } from "./CutReviewComparePanel";
 import { countOutOfRangeAnnotations } from "./cutReviewEngine";
+import { LipsyncEvalPanel } from "./LipsyncEvalPanel";
 import { ScriptStoryboardPanel } from "./ScriptStoryboardPanel";
 import { StoryboardAnimaticMonitor } from "./StoryboardAnimaticMonitor";
 import { StoryboardCutEditor } from "./StoryboardCutEditor";
@@ -29,7 +37,7 @@ import {
 } from "./storyboardEngine";
 import { storyboardActions, useStoryboardState } from "./storyboardStore";
 
-export type StoryboardViewMode = "animatic" | "script" | "review";
+export type StoryboardViewMode = "animatic" | "script" | "review" | "lipsync";
 
 export interface StoryboardWorkspaceProps {
   projectId?: string | null;
@@ -69,6 +77,8 @@ export function StoryboardWorkspace({
 }: StoryboardWorkspaceProps) {
   const { session } = useStoryboardState();
   const worldBibleState = useWorldBibleState();
+  const bibleVersionState = useBibleVersionState();
+  const shotCastingState = useShotCastingState();
   const [syncing, setSyncing] = useState(false);
   const [viewMode, setViewMode] = useState<StoryboardViewMode>(initialViewMode);
 
@@ -234,6 +244,21 @@ export function StoryboardWorkspace({
                 </span>
               ) : null}
             </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="storyboard-mode-lipsync-btn"
+              aria-selected={viewMode === "lipsync"}
+              onClick={() => setViewMode("lipsync")}
+              className={`flex h-[20px] items-center gap-1 whitespace-nowrap rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
+                viewMode === "lipsync"
+                  ? "bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <AudioLines className="h-3 w-3" />
+              <span>口パク・まばたき評価</span>
+            </button>
           </div>
           <span
             data-testid="storyboard-total-duration-badge"
@@ -323,159 +348,174 @@ export function StoryboardWorkspace({
         </div>
       </div>
 
-      {/* Upper Split: Animatic + Cut Editor OR Script Import/Revision OR Version Compare & Review */}
-      <div className="flex min-h-0 flex-[58] overflow-hidden">
-        {viewMode === "script" ? (
-          <ScriptStoryboardPanel
-            scriptDocument={session.scriptDocument}
-            cuts={session.cuts}
-            selectedCutId={selectedEntry?.cut.cutId ?? null}
-            bibleEntries={visibleBibleEntries}
-            highlightedTarget={session.highlightedScriptTarget}
-            onImportScriptText={(rawText, options) =>
-              storyboardActions.importScriptFromText(rawText, options)
-            }
-            onReviseScriptText={(rawText, options) =>
-              storyboardActions.reviseScriptFromText(rawText, options)
-            }
-            onEditBeatText={(sceneId, beatId, nextText) =>
-              storyboardActions.editScriptBeatText(sceneId, beatId, nextText)
-            }
-            onEditSceneMeta={(sceneId, patch) =>
-              storyboardActions.editScriptSceneMeta(sceneId, patch)
-            }
-            onBindLocation={(sceneId, bibleEntryId) =>
-              storyboardActions.bindScriptLocation(sceneId, bibleEntryId)
-            }
-            onBindCharacter={(sceneId, speakerName, bibleEntryId) =>
-              storyboardActions.bindScriptCharacter(sceneId, speakerName, bibleEntryId)
-            }
-            onAutoBindBible={(entries) => storyboardActions.autoBindScriptToBible(entries)}
-            onAssignBeatsToNewCut={(sceneId, beatIds, entries) =>
-              storyboardActions.assignScriptBeatsToNewCut(sceneId, beatIds, {
-                bibleEntries: entries,
-              })
-            }
-            onAssignBeatsToExistingCut={(cutId, sceneId, beatIds, entries) =>
-              storyboardActions.assignScriptBeatsToExistingCut(cutId, sceneId, beatIds, {
-                bibleEntries: entries,
-                mode: "append",
-              })
-            }
-            onUnassignBeatFromCut={(cutId, beatId) =>
-              storyboardActions.unassignScriptBeatFromCut(cutId, beatId)
-            }
-            onSetCutDialogueApproved={(cutId, approved) =>
-              storyboardActions.setCutDialogueApproved(cutId, approved)
-            }
-            onApplyRevisionDecisions={(decisions, entries) =>
-              storyboardActions.applyScriptRevisionDecisions(decisions, entries)
-            }
-            onSelectCut={(cutId) => storyboardActions.selectCut(cutId, { seekToCutStart: true })}
-            onJumpToCutSource={handleJumpToCutScriptSource}
-            onClearHighlight={() => storyboardActions.clearHighlightedScriptTarget()}
-          />
-        ) : viewMode === "review" ? (
-          <CutReviewComparePanel
-            cuts={session.cuts}
-            selectedCutId={selectedEntry?.cut.cutId ?? null}
-            playheadMs={session.playheadMs}
-            fps={fps}
-            annotations={session.annotations}
-            sharedReferenceMaster={session.sharedReferenceMaster}
-            onSelectCut={(cutId) => storyboardActions.selectCut(cutId)}
-            onSetPlayheadMs={(ms) => storyboardActions.setPlayheadMs(ms)}
-            onRegisterCutVersion={(cutId, input) =>
-              storyboardActions.registerCutVersion(cutId, input)
-            }
-            onAdoptCutVersion={(cutId, versionId, options) =>
-              storyboardActions.adoptCutVersion(cutId, versionId, options)
-            }
-            onRollbackCutVersion={(cutId, targetVersionId, note) =>
-              storyboardActions.rollbackCutVersion(cutId, targetVersionId, note)
-            }
-            onSetCutVersionStatus={(cutId, versionId, status) =>
-              storyboardActions.setCutVersionStatus(cutId, versionId, status)
-            }
-            onAddAnnotation={(input) => storyboardActions.addReviewAnnotation(input)}
-            onSetAnnotationStatus={(id, status) =>
-              storyboardActions.setReviewAnnotationStatus(id, status)
-            }
-            onRemoveAnnotation={(id) => storyboardActions.removeReviewAnnotation(id)}
-            onJumpToAnnotation={(id, currentFps) =>
-              storyboardActions.jumpToReviewAnnotation(id, currentFps)
-            }
-          />
-        ) : (
-          <>
-            <StoryboardAnimaticMonitor
-              cuts={session.cuts}
-              fps={fps}
-              playheadMs={session.playheadMs}
-              isPlaying={session.isPlaying}
-              loopPlayback={session.loopPlayback}
-              onSetPlayheadMs={(ms) => storyboardActions.setPlayheadMs(ms)}
-              onTogglePlayback={() => storyboardActions.togglePlayback()}
-              onSetIsPlaying={(playing) => storyboardActions.setIsPlaying(playing)}
-              onStepCut={(delta) => storyboardActions.stepCut(delta)}
-              onSetLoopPlayback={(loop) => storyboardActions.setLoopPlayback(loop)}
-              onSelectCut={(cutId) => storyboardActions.selectCut(cutId)}
-            />
+      {/* Upper Split: Animatic + Cut Editor OR Script Import/Revision OR Version Compare & Review OR Lipsync Eval */}
+      {viewMode === "lipsync" ? (
+        <LipsyncEvalPanel
+          activeCutId={selectedEntry?.cut.cutId ?? null}
+          bibleEntries={visibleBibleEntries}
+          bibleVersionDoc={bibleVersionState.document}
+          castingDoc={shotCastingState.document}
+        />
+      ) : (
+        <>
+          <div className="flex min-h-0 flex-[58] overflow-hidden">
+            {viewMode === "script" ? (
+              <ScriptStoryboardPanel
+                scriptDocument={session.scriptDocument}
+                cuts={session.cuts}
+                selectedCutId={selectedEntry?.cut.cutId ?? null}
+                bibleEntries={visibleBibleEntries}
+                highlightedTarget={session.highlightedScriptTarget}
+                onImportScriptText={(rawText, options) =>
+                  storyboardActions.importScriptFromText(rawText, options)
+                }
+                onReviseScriptText={(rawText, options) =>
+                  storyboardActions.reviseScriptFromText(rawText, options)
+                }
+                onEditBeatText={(sceneId, beatId, nextText) =>
+                  storyboardActions.editScriptBeatText(sceneId, beatId, nextText)
+                }
+                onEditSceneMeta={(sceneId, patch) =>
+                  storyboardActions.editScriptSceneMeta(sceneId, patch)
+                }
+                onBindLocation={(sceneId, bibleEntryId) =>
+                  storyboardActions.bindScriptLocation(sceneId, bibleEntryId)
+                }
+                onBindCharacter={(sceneId, speakerName, bibleEntryId) =>
+                  storyboardActions.bindScriptCharacter(sceneId, speakerName, bibleEntryId)
+                }
+                onAutoBindBible={(entries) => storyboardActions.autoBindScriptToBible(entries)}
+                onAssignBeatsToNewCut={(sceneId, beatIds, entries) =>
+                  storyboardActions.assignScriptBeatsToNewCut(sceneId, beatIds, {
+                    bibleEntries: entries,
+                  })
+                }
+                onAssignBeatsToExistingCut={(cutId, sceneId, beatIds, entries) =>
+                  storyboardActions.assignScriptBeatsToExistingCut(cutId, sceneId, beatIds, {
+                    bibleEntries: entries,
+                    mode: "append",
+                  })
+                }
+                onUnassignBeatFromCut={(cutId, beatId) =>
+                  storyboardActions.unassignScriptBeatFromCut(cutId, beatId)
+                }
+                onSetCutDialogueApproved={(cutId, approved) =>
+                  storyboardActions.setCutDialogueApproved(cutId, approved)
+                }
+                onApplyRevisionDecisions={(decisions, entries) =>
+                  storyboardActions.applyScriptRevisionDecisions(decisions, entries)
+                }
+                onSelectCut={(cutId) =>
+                  storyboardActions.selectCut(cutId, { seekToCutStart: true })
+                }
+                onJumpToCutSource={handleJumpToCutScriptSource}
+                onClearHighlight={() => storyboardActions.clearHighlightedScriptTarget()}
+              />
+            ) : viewMode === "review" ? (
+              <CutReviewComparePanel
+                cuts={session.cuts}
+                selectedCutId={selectedEntry?.cut.cutId ?? null}
+                playheadMs={session.playheadMs}
+                fps={fps}
+                annotations={session.annotations}
+                sharedReferenceMaster={session.sharedReferenceMaster}
+                onSelectCut={(cutId) => storyboardActions.selectCut(cutId)}
+                onSetPlayheadMs={(ms) => storyboardActions.setPlayheadMs(ms)}
+                onRegisterCutVersion={(cutId, input) =>
+                  storyboardActions.registerCutVersion(cutId, input)
+                }
+                onAdoptCutVersion={(cutId, versionId, options) =>
+                  storyboardActions.adoptCutVersion(cutId, versionId, options)
+                }
+                onRollbackCutVersion={(cutId, targetVersionId, note) =>
+                  storyboardActions.rollbackCutVersion(cutId, targetVersionId, note)
+                }
+                onSetCutVersionStatus={(cutId, versionId, status) =>
+                  storyboardActions.setCutVersionStatus(cutId, versionId, status)
+                }
+                onAddAnnotation={(input) => storyboardActions.addReviewAnnotation(input)}
+                onSetAnnotationStatus={(id, status) =>
+                  storyboardActions.setReviewAnnotationStatus(id, status)
+                }
+                onRemoveAnnotation={(id) => storyboardActions.removeReviewAnnotation(id)}
+                onJumpToAnnotation={(id, currentFps) =>
+                  storyboardActions.jumpToReviewAnnotation(id, currentFps)
+                }
+              />
+            ) : (
+              <>
+                <StoryboardAnimaticMonitor
+                  cuts={session.cuts}
+                  fps={fps}
+                  playheadMs={session.playheadMs}
+                  isPlaying={session.isPlaying}
+                  loopPlayback={session.loopPlayback}
+                  onSetPlayheadMs={(ms) => storyboardActions.setPlayheadMs(ms)}
+                  onTogglePlayback={() => storyboardActions.togglePlayback()}
+                  onSetIsPlaying={(playing) => storyboardActions.setIsPlaying(playing)}
+                  onStepCut={(delta) => storyboardActions.stepCut(delta)}
+                  onSetLoopPlayback={(loop) => storyboardActions.setLoopPlayback(loop)}
+                  onSelectCut={(cutId) => storyboardActions.selectCut(cutId)}
+                />
 
-            <StoryboardCutEditor
-              cut={selectedEntry?.cut ?? null}
-              screeningOrder={(selectedEntry?.index ?? 0) + 1}
+                <StoryboardCutEditor
+                  cut={selectedEntry?.cut ?? null}
+                  screeningOrder={(selectedEntry?.index ?? 0) + 1}
+                  fps={fps}
+                  mediaPool={mediaPool}
+                  mediaThumbUrls={mediaThumbUrls}
+                  onOpenReviewCompare={() => setViewMode("review")}
+                  onJumpToScriptSource={handleJumpToCutScriptSource}
+                  onUpdateCut={(cutId, patch, label) =>
+                    storyboardActions.updateCut(cutId, patch, label)
+                  }
+                  onSetDurationMs={(cutId, durationMs) =>
+                    storyboardActions.setCutDuration(cutId, durationMs)
+                  }
+                  onNudgeDurationMs={(cutId, deltaMs) =>
+                    storyboardActions.nudgeCutDuration(cutId, deltaMs)
+                  }
+                  onSetRoughBoard={(cutId, url, name) =>
+                    storyboardActions.setCutRoughBoard(cutId, url, name)
+                  }
+                  onReplaceWithFinalMedia={(cutId, media) =>
+                    storyboardActions.replaceWithFinalMedia(cutId, media)
+                  }
+                  onToggleFinalMedia={(cutId, useFinal) =>
+                    storyboardActions.toggleCutFinalMedia(cutId, useFinal)
+                  }
+                  onClearFinalMedia={(cutId) => storyboardActions.clearFinalMedia(cutId)}
+                  onUpdateStoryContext={(cutId, ctx) =>
+                    storyboardActions.updateCutStoryContext(cutId, ctx)
+                  }
+                />
+              </>
+            )}
+          </div>
+
+          {/* Lower Strip: Storyboard Cut Board */}
+          <div className="flex min-h-[210px] flex-[42] flex-col overflow-hidden">
+            <StoryboardCutStrip
+              cuts={session.cuts}
+              annotations={session.annotations}
+              impactedScriptCutIds={impactedScriptCutIdSet}
+              selectedCutId={selectedEntry?.cut.cutId ?? null}
+              activePlaybackCutId={frame.activeEntry?.cut.cutId ?? null}
               fps={fps}
-              mediaPool={mediaPool}
-              mediaThumbUrls={mediaThumbUrls}
-              onOpenReviewCompare={() => setViewMode("review")}
+              onSelectCut={(cutId) => storyboardActions.selectCut(cutId, { seekToCutStart: true })}
               onJumpToScriptSource={handleJumpToCutScriptSource}
-              onUpdateCut={(cutId, patch, label) =>
-                storyboardActions.updateCut(cutId, patch, label)
-              }
-              onSetDurationMs={(cutId, durationMs) =>
-                storyboardActions.setCutDuration(cutId, durationMs)
-              }
+              onReorderCut={(from, to) => storyboardActions.reorderCut(from, to)}
+              onMoveCut={(cutId, delta) => storyboardActions.moveCut(cutId, delta)}
               onNudgeDurationMs={(cutId, deltaMs) =>
                 storyboardActions.nudgeCutDuration(cutId, deltaMs)
               }
-              onSetRoughBoard={(cutId, url, name) =>
-                storyboardActions.setCutRoughBoard(cutId, url, name)
-              }
-              onReplaceWithFinalMedia={(cutId, media) =>
-                storyboardActions.replaceWithFinalMedia(cutId, media)
-              }
-              onToggleFinalMedia={(cutId, useFinal) =>
-                storyboardActions.toggleCutFinalMedia(cutId, useFinal)
-              }
-              onClearFinalMedia={(cutId) => storyboardActions.clearFinalMedia(cutId)}
-              onUpdateStoryContext={(cutId, ctx) =>
-                storyboardActions.updateCutStoryContext(cutId, ctx)
-              }
+              onDuplicateCut={(cutId) => storyboardActions.duplicateCut(cutId)}
+              onRemoveCut={(cutId) => storyboardActions.removeCut(cutId)}
+              onAddPictureFirstCut={() => storyboardActions.addPictureFirstCut()}
             />
-          </>
-        )}
-      </div>
-
-      {/* Lower Strip: Storyboard Cut Board */}
-      <div className="flex min-h-[210px] flex-[42] flex-col overflow-hidden">
-        <StoryboardCutStrip
-          cuts={session.cuts}
-          annotations={session.annotations}
-          impactedScriptCutIds={impactedScriptCutIdSet}
-          selectedCutId={selectedEntry?.cut.cutId ?? null}
-          activePlaybackCutId={frame.activeEntry?.cut.cutId ?? null}
-          fps={fps}
-          onSelectCut={(cutId) => storyboardActions.selectCut(cutId, { seekToCutStart: true })}
-          onJumpToScriptSource={handleJumpToCutScriptSource}
-          onReorderCut={(from, to) => storyboardActions.reorderCut(from, to)}
-          onMoveCut={(cutId, delta) => storyboardActions.moveCut(cutId, delta)}
-          onNudgeDurationMs={(cutId, deltaMs) => storyboardActions.nudgeCutDuration(cutId, deltaMs)}
-          onDuplicateCut={(cutId) => storyboardActions.duplicateCut(cutId)}
-          onRemoveCut={(cutId) => storyboardActions.removeCut(cutId)}
-          onAddPictureFirstCut={() => storyboardActions.addPictureFirstCut()}
-        />
-      </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }

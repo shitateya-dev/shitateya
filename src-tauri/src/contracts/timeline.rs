@@ -1000,6 +1000,15 @@ pub struct TimelineClipDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub scene_setting_refs: Option<ClipSceneSettingRefsDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub anchor_x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub anchor_y: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub parent_clip_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
@@ -1356,6 +1365,37 @@ pub struct SetClipBlendModeInput {
     pub project_id: String,
     pub clip_id: String,
     pub blend_mode: TimelineBlendModeDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetClipAnchorInput {
+    pub project_id: String,
+    pub clip_id: String,
+    pub anchor_x: f64,
+    pub anchor_y: f64,
+    #[serde(default)]
+    #[specta(optional)]
+    pub preserve_visual_position: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub at_time_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetClipParentInput {
+    pub project_id: String,
+    pub clip_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub parent_clip_id: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub preserve_visual_pose: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub at_time_ms: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -2018,6 +2058,51 @@ pub struct MotionTrackAttachmentSpecDto {
     pub lock_y: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum MotionTrackOverrideModeDto {
+    #[default]
+    RelativeOffset,
+    AbsoluteOffset,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MotionTrackOverrideKeyframeSpecDto {
+    pub time_ms: f64,
+    pub offset_x: f64,
+    pub offset_y: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MotionTrackManualOverrideSpecDto {
+    pub id: String,
+    pub start_ms: f64,
+    pub end_ms: f64,
+    pub offset_x: f64,
+    pub offset_y: f64,
+    #[serde(default)]
+    #[specta(optional)]
+    pub mode: MotionTrackOverrideModeDto,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub keyframes: Vec<MotionTrackOverrideKeyframeSpecDto>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub feather_ms: f64,
+    #[serde(default = "default_override_enabled")]
+    #[specta(optional)]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[specta(optional)]
+    pub label: String,
+}
+
+fn default_override_enabled() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipMotionTrackSpecDto {
@@ -2030,6 +2115,9 @@ pub struct ClipMotionTrackSpecDto {
     pub attachment: MotionTrackAttachmentSpecDto,
     #[serde(default)]
     pub bypassed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub manual_overrides: Vec<MotionTrackManualOverrideSpecDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
