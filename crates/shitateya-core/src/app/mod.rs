@@ -770,7 +770,13 @@ impl ShitateyaApp {
         source: &str,
     ) -> Result<(ProjectSnapshot, TimelineSequence), CoreError> {
         let before_timeline = self.timeline_flows().get_timeline(project_id)?;
-        let rate = if before_timeline.rational_fps().nominal_int_fps() == fps
+        let rate = if fps == 0 {
+            return Err(CoreError::Timeline(
+                crate::features::timeline::domain::TimelineError::InvalidSpec(
+                    "Frame rate must be at least 1 fps (got 0)".to_string(),
+                ),
+            ));
+        } else if before_timeline.rational_fps().nominal_int_fps() == fps
             && before_timeline.fps_num.is_some()
         {
             before_timeline.rational_fps()
