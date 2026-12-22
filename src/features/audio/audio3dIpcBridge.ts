@@ -25,6 +25,7 @@ import {
   type Scene3DMeshInfoDto_Serialize,
   type Scene3DVideoFormatDto,
 } from "../../generated/bindings";
+import type { StudioEnvPresetId } from "../scene3d/scene3dEnvironment";
 import { computeCameraEye, type EasingKind, type Mesh3D, type Vec3 } from "../scene3d/scene3dMath";
 import type { Scene3DState } from "../scene3d/scene3dStore";
 import {
@@ -210,6 +211,12 @@ export interface RustLightingRigDto {
     range: number;
     enabled: boolean;
   }>;
+  environment_preset: StudioEnvPresetId;
+  environment_intensity: number;
+  rim_light_intensity: number;
+  ground_shadow_enabled: boolean;
+  ground_shadow_opacity: number;
+  ground_shadow_softness: number;
 }
 
 /** Rust `scene3d::domain::Scene3D` */
@@ -648,6 +655,12 @@ export function toRustScene3DDto(scene: Scene3DState): RustScene3DDto {
           enabled: scene.lighting.point.enabled,
         },
       ],
+      environment_preset: scene.environment.environmentPreset,
+      environment_intensity: clampFinite(scene.environment.environmentIntensity, 0, 2, 0.85),
+      rim_light_intensity: clampFinite(scene.environment.rimLightIntensity, 0, 2, 0),
+      ground_shadow_enabled: Boolean(scene.environment.contactShadowEnabled),
+      ground_shadow_opacity: clampFinite(scene.environment.shadowOpacity, 0, 1, 0.52),
+      ground_shadow_softness: clampFinite(scene.environment.shadowBlur, 0, 1, 0.45),
     },
     duration_sec: Math.max(0.1, clampFinite(scene.timelineDurationMs / 1000, 0.1, 3600, 6.0)),
   };

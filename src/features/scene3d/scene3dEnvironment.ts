@@ -6,16 +6,270 @@
 import {
   clampNumber,
   computeMeshBounds,
+  dotVec3,
   hexToRgb,
   lerpNumber,
   type Mat4,
   mat4FromTransform,
   mat4ProjectPoint,
   mat4TransformPoint,
+  normalizeVec3,
   rgbToCss,
   type Vec3,
 } from "./scene3dMath";
 import type { StudioLightingRig } from "./scene3dMotionLighting";
+
+export type StudioEnvPresetId =
+  "none" | "studio_softbox" | "warm_sunset" | "cyber_neon" | "natural_daylight";
+
+export interface StudioEnvPresetSpec {
+  readonly id: StudioEnvPresetId;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly description: string;
+  readonly swatchStyle: string;
+  readonly defaultRimIntensity: number;
+}
+
+export const STUDIO_ENV_PRESETS: readonly StudioEnvPresetSpec[] = [
+  {
+    id: "none",
+    label: "なし",
+    shortLabel: "なし",
+    description: "環境映り込みを使わず、基本照明のみで描画します",
+    swatchStyle: "linear-gradient(135deg, #272b33 0%, #15181e 100%)",
+    defaultRimIntensity: 0,
+  },
+  {
+    id: "studio_softbox",
+    label: "スタジオソフトボックス",
+    shortLabel: "ソフトボックス",
+    description: "天井と左右の大型ソフトボックスによる商品撮影向けスタジオ映り込み",
+    swatchStyle: "linear-gradient(135deg, #f2f5fa 0%, #98a8c2 52%, #1d222c 100%)",
+    defaultRimIntensity: 0.42,
+  },
+  {
+    id: "warm_sunset",
+    label: "暖色サンセット",
+    shortLabel: "サンセット",
+    description: "黄金色の夕日と藍色の黄昏空が金属・ガラスへ暖かく映り込む夕景環境",
+    swatchStyle: "linear-gradient(135deg, #201c48 0%, #a04458 44%, #ff9d3b 100%)",
+    defaultRimIntensity: 0.58,
+  },
+  {
+    id: "cyber_neon",
+    label: "ネオン夜景",
+    shortLabel: "ネオン夜景",
+    description: "シアンとマゼンタのデュアルネオン管が艶やかに反射する暗室スタジオ",
+    swatchStyle: "linear-gradient(135deg, #00e8ff 0%, #1d1246 50%, #ff2bd6 100%)",
+    defaultRimIntensity: 0.72,
+  },
+  {
+    id: "natural_daylight",
+    label: "自然光デイライト",
+    shortLabel: "自然光",
+    description: "澄んだ青空ドームと柔らかな太陽光による自然な屋外映り込み",
+    swatchStyle: "linear-gradient(180deg, #3c88e8 0%, #c8e2ff 55%, #88847a 100%)",
+    defaultRimIntensity: 0.34,
+  },
+];
+
+const STUDIO_ENV_PRESET_MAP = new Map<StudioEnvPresetId, StudioEnvPresetSpec>(
+  STUDIO_ENV_PRESETS.map((preset) => [preset.id, preset]),
+);
+
+export function isStudioEnvPresetId(value: unknown): value is StudioEnvPresetId {
+  return typeof value === "string" && STUDIO_ENV_PRESET_MAP.has(value as StudioEnvPresetId);
+}
+
+export function getStudioEnvPreset(id: StudioEnvPresetId): StudioEnvPresetSpec {
+  return STUDIO_ENV_PRESET_MAP.get(id) ?? STUDIO_ENV_PRESETS[0];
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const denom = Math.max(1e-5, edge1 - edge0);
+  const t = clampNumber((x - edge0) / denom, 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+function analyticalPanel(dir: Vec3, panelDir: Vec3, halfCos: number, softness: number): number {
+  const d = dotVec3(dir, panelDir);
+  return smoothstep(halfCos - softness, halfCos + softness * 0.35, d);
+}
+
+/**
+ * Rust `scene3d::domain::sample_studio_environment` と同一数式の解析的 HDRI 環境映り込みサンプラー。
+ */
+export function sampleStudioEnvironmentRgb(
+  preset: StudioEnvPresetId,
+  dir: Vec3,
+  roughness: number,
+): [number, number, number] {
+  if (preset === "none") return [0, 0, 0];
+
+  const d = normalizeVec3(dir);
+  const r = clampNumber(roughness, 0.04, 1);
+  const panelSoft = 0.08 + r * 0.46;
+  const panelEnergy = 1 / (1 + r * 1.9);
+  const y = clampNumber(d.y, -1, 1);
+
+  if (preset === "studio_softbox") {
+    const skyT = smoothstep(-0.15, 0.75, y);
+    const floorT = smoothstep(-0.65, 0, y);
+    let er = y >= 0 ? lerpNumber(0.16, 0.28, skyT) : lerpNumber(0.05, 0.16, floorT);
+    let eg = y >= 0 ? lerpNumber(0.18, 0.31, skyT) : lerpNumber(0.055, 0.18, floorT);
+    let eb = y >= 0 ? lerpNumber(0.22, 0.36, skyT) : lerpNumber(0.07, 0.22, floorT);
+
+    const topP = analyticalPanel(d, { x: 0.07, y: 0.93, z: 0.36 }, 0.7, panelSoft) * panelEnergy;
+    const leftP = analyticalPanel(d, { x: -0.78, y: 0.31, z: 0.54 }, 0.76, panelSoft) * panelEnergy;
+    const rightP = analyticalPanel(d, { x: 0.81, y: 0.24, z: 0.53 }, 0.78, panelSoft) * panelEnergy;
+    const rimP = analyticalPanel(d, { x: -0.22, y: 0.5, z: -0.84 }, 0.8, panelSoft) * panelEnergy;
+
+    er += 2.25 * topP + 1.7 * leftP + 1.28 * rightP + 1.1 * rimP;
+    eg += 2.3 * topP + 1.62 * leftP + 1.44 * rightP + 1.18 * rimP;
+    eb += 2.38 * topP + 1.5 * leftP + 1.68 * rightP + 1.32 * rimP;
+    return [er, eg, eb];
+  }
+
+  if (preset === "warm_sunset") {
+    const bandDenom = 0.28 + r * 0.18;
+    const horizonBand = Math.exp(-(((y - 0.08) / bandDenom) ** 2));
+    const upT = smoothstep(0.14, 0.82, y);
+    const downT = smoothstep(-0.65, 0, y);
+    let er = y >= 0 ? lerpNumber(0.72, 0.14, upT) : lerpNumber(0.24, 0.518, downT);
+    let eg = y >= 0 ? lerpNumber(0.3, 0.09, upT) : lerpNumber(0.11, 0.216, downT);
+    let eb = y >= 0 ? lerpNumber(0.12, 0.22, upT) : lerpNumber(0.04, 0.086, downT);
+
+    const hScale = horizonBand * (0.72 + 0.28 * Math.max(0, d.x));
+    er += 2.15 * hScale;
+    eg += 0.9 * hScale;
+    eb += 0.18 * hScale;
+
+    const sunP = analyticalPanel(d, { x: 0.68, y: 0.24, z: 0.69 }, 0.78, panelSoft) * panelEnergy;
+    const glowP =
+      analyticalPanel(d, { x: 0.28, y: 0.34, z: 0.9 }, 0.48, panelSoft + 0.14) * panelEnergy * 0.7;
+    const duskP = analyticalPanel(d, { x: -0.78, y: 0.36, z: 0.51 }, 0.66, panelSoft) * panelEnergy;
+
+    er += 3.45 * sunP + 1.65 * glowP + 0.62 * duskP;
+    eg += 1.5 * sunP + 0.74 * glowP + 0.26 * duskP;
+    eb += 0.26 * sunP + 0.16 * glowP + 0.34 * duskP;
+    return [er, eg, eb];
+  }
+
+  if (preset === "cyber_neon") {
+    const baseT = smoothstep(-0.4, 0.5, y);
+    let er = lerpNumber(0.018, 0.025, baseT);
+    let eg = lerpNumber(0.022, 0.025, baseT);
+    let eb = lerpNumber(0.055, 0.085, baseT);
+
+    const bandDenom = 0.24 + r * 0.18;
+    const horizonBand = Math.exp(-(((y - 0.02) / bandDenom) ** 2));
+    const leftW = smoothstep(-0.85, 0.15, -d.x) * horizonBand * 0.55;
+    const rightW = smoothstep(-0.85, 0.15, d.x) * horizonBand * 0.55;
+    er += 0.08 * leftW + 1.15 * rightW;
+    eg += 0.82 * leftW + 0.12 * rightW;
+    eb += 1.15 * leftW + 0.88 * rightW;
+
+    const cyanP = analyticalPanel(d, { x: -0.74, y: 0.24, z: 0.63 }, 0.74, panelSoft) * panelEnergy;
+    const magP = analyticalPanel(d, { x: 0.74, y: 0.22, z: 0.64 }, 0.74, panelSoft) * panelEnergy;
+    const uvP = analyticalPanel(d, { x: 0, y: 0.88, z: 0.47 }, 0.72, panelSoft) * panelEnergy;
+    const frontP =
+      analyticalPanel(d, { x: 0.32, y: 0.12, z: 0.94 }, 0.78, panelSoft) * panelEnergy * 0.7;
+
+    er += 0.08 * cyanP + 2.95 * magP + 0.68 * uvP + 2.15 * frontP;
+    eg += 2.45 * cyanP + 0.16 * magP + 0.24 * uvP + 0.18 * frontP;
+    eb += 3.05 * cyanP + 2.35 * magP + 1.85 * uvP + 1.95 * frontP;
+    return [er, eg, eb];
+  }
+
+  // natural_daylight
+  const upT = smoothstep(0.04, 0.78, y);
+  const downT = smoothstep(-0.55, 0, y);
+  let er = y >= 0 ? lerpNumber(0.92, 0.24, upT) : lerpNumber(0.36, 0.754, downT);
+  let eg = y >= 0 ? lerpNumber(1.0, 0.58, upT) : lerpNumber(0.35, 0.82, downT);
+  let eb = y >= 0 ? lerpNumber(1.12, 1.32, upT) : lerpNumber(0.31, 0.918, downT);
+
+  const sunP = analyticalPanel(d, { x: 0.46, y: 0.72, z: 0.52 }, 0.82, panelSoft) * panelEnergy;
+  const skyP =
+    analyticalPanel(d, { x: -0.48, y: 0.66, z: 0.58 }, 0.62, panelSoft) * panelEnergy * 0.75;
+
+  er += 2.65 * sunP + 0.55 * skyP;
+  eg += 2.48 * sunP + 0.85 * skyP;
+  eb += 2.08 * sunP + 1.35 * skyP;
+  return [er, eg, eb];
+}
+
+export function sampleStudioEnvironmentIrradianceRgb(
+  preset: StudioEnvPresetId,
+  normal: Vec3,
+): [number, number, number] {
+  if (preset === "none") return [0, 0, 0];
+  const yT = clampNumber(normal.y * 0.5 + 0.5, 0, 1);
+  const xT = clampNumber(normal.x * 0.5 + 0.5, 0, 1);
+
+  if (preset === "studio_softbox") {
+    return [lerpNumber(0.14, 0.68, yT), lerpNumber(0.15, 0.71, yT), lerpNumber(0.18, 0.76, yT)];
+  }
+  if (preset === "warm_sunset") {
+    const sR = lerpNumber(0.24, 0.88, xT);
+    const sG = lerpNumber(0.18, 0.44, xT);
+    const sB = lerpNumber(0.36, 0.18, xT);
+    const w = 0.35 + 0.65 * yT;
+    return [lerpNumber(0.22, sR, w), lerpNumber(0.12, sG, w), lerpNumber(0.08, sB, w)];
+  }
+  if (preset === "cyber_neon") {
+    const w = 0.45 + 0.55 * yT;
+    return [
+      lerpNumber(0.08, 0.82, xT) * w,
+      lerpNumber(0.66, 0.14, xT) * w,
+      lerpNumber(0.85, 0.72, xT) * w,
+    ];
+  }
+  return [lerpNumber(0.38, 0.54, yT), lerpNumber(0.37, 0.76, yT), lerpNumber(0.33, 1.08, yT)];
+}
+
+export function evaluateStudioRimAndFillRgb(
+  preset: StudioEnvPresetId,
+  normal: Vec3,
+  ndotv: number,
+  rimIntensity: number,
+): [number, number, number] {
+  if (rimIntensity <= 0) return [0, 0, 0];
+  const om = clampNumber(1 - ndotv, 0, 1);
+  const fresnelRim = om * om * om;
+
+  let rimDir: Vec3 = { x: -0.34, y: 0.58, z: -0.74 };
+  let rimCol: [number, number, number] = [0.95, 0.98, 1.05];
+  let fillDir: Vec3 = { x: 0.75, y: 0.25, z: 0.61 };
+  let fillCol: [number, number, number] = [0.18, 0.21, 0.26];
+
+  if (preset === "warm_sunset") {
+    rimDir = { x: -0.42, y: 0.45, z: -0.79 };
+    rimCol = [1.35, 0.72, 0.3];
+    fillDir = { x: -0.72, y: 0.3, z: 0.62 };
+    fillCol = [0.16, 0.12, 0.26];
+  } else if (preset === "cyber_neon") {
+    rimDir = { x: 0.48, y: 0.42, z: -0.77 };
+    rimCol = [1.35, 0.22, 1.18];
+    fillDir = { x: -0.76, y: 0.25, z: 0.6 };
+    fillCol = [0.08, 0.38, 0.48];
+  } else if (preset === "natural_daylight") {
+    rimDir = { x: -0.3, y: 0.68, z: -0.67 };
+    rimCol = [0.9, 1.02, 1.18];
+    fillDir = { x: -0.68, y: 0.36, z: 0.64 };
+    fillCol = [0.18, 0.24, 0.32];
+  }
+
+  const rimAlign = clampNumber(dotVec3(normal, rimDir) * 0.5 + 0.5, 0.15, 1);
+  const rimScale = fresnelRim * rimAlign * rimIntensity * 0.85;
+  const fillScale = Math.max(0, dotVec3(normal, fillDir)) * rimIntensity * 0.28;
+
+  return [
+    rimCol[0] * rimScale + fillCol[0] * fillScale,
+    rimCol[1] * rimScale + fillCol[1] * fillScale,
+    rimCol[2] * rimScale + fillCol[2] * fillScale,
+  ];
+}
 
 export type Scene3DBackdropPresetId =
   "studio_dark" | "cyclorama_white" | "cyber_neon" | "sunset_sky" | "product_stage" | "transparent";
@@ -34,6 +288,9 @@ export interface Scene3DBackdropPreset {
 
 export interface Scene3DEnvironmentConfig {
   backdropId: Scene3DBackdropPresetId;
+  environmentPreset: StudioEnvPresetId;
+  environmentIntensity: number;
+  rimLightIntensity: number;
   contactShadowEnabled: boolean;
   shadowOpacity: number;
   shadowBlur: number;
@@ -161,6 +418,9 @@ export const SCENE3D_ENVIRONMENT_BACKDROPS: readonly Scene3DBackdropPreset[] = [
 
 export const DEFAULT_SCENE3D_ENVIRONMENT: Scene3DEnvironmentConfig = {
   backdropId: "studio_dark",
+  environmentPreset: "none",
+  environmentIntensity: 0.85,
+  rimLightIntensity: 0,
   contactShadowEnabled: true,
   shadowOpacity: 0.48,
   shadowBlur: 0.55,
@@ -192,6 +452,9 @@ export function createDefaultScene3DEnvironment(): Scene3DEnvironmentConfig {
 export function cloneScene3DEnvironment(env: Scene3DEnvironmentConfig): Scene3DEnvironmentConfig {
   return {
     backdropId: isScene3DBackdropPresetId(env.backdropId) ? env.backdropId : "studio_dark",
+    environmentPreset: isStudioEnvPresetId(env.environmentPreset) ? env.environmentPreset : "none",
+    environmentIntensity: clampNumber(env.environmentIntensity ?? 0.85, 0, 2),
+    rimLightIntensity: clampNumber(env.rimLightIntensity ?? 0, 0, 2),
     contactShadowEnabled: Boolean(env.contactShadowEnabled),
     shadowOpacity: clampNumber(env.shadowOpacity, 0, 1),
     shadowBlur: clampNumber(env.shadowBlur, 0, 1),
@@ -209,6 +472,23 @@ export function normalizeScene3DEnvironment(
     backdropId: isScene3DBackdropPresetId(raw.backdropId)
       ? raw.backdropId
       : DEFAULT_SCENE3D_ENVIRONMENT.backdropId,
+    environmentPreset: isStudioEnvPresetId(raw.environmentPreset)
+      ? raw.environmentPreset
+      : DEFAULT_SCENE3D_ENVIRONMENT.environmentPreset,
+    environmentIntensity: clampNumber(
+      typeof raw.environmentIntensity === "number"
+        ? raw.environmentIntensity
+        : DEFAULT_SCENE3D_ENVIRONMENT.environmentIntensity,
+      0,
+      2,
+    ),
+    rimLightIntensity: clampNumber(
+      typeof raw.rimLightIntensity === "number"
+        ? raw.rimLightIntensity
+        : DEFAULT_SCENE3D_ENVIRONMENT.rimLightIntensity,
+      0,
+      2,
+    ),
     contactShadowEnabled:
       typeof raw.contactShadowEnabled === "boolean"
         ? raw.contactShadowEnabled

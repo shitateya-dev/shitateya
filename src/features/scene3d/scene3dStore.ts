@@ -10,10 +10,12 @@ import {
   createDefaultText3DExtrusionStyle,
   DEFAULT_TEXT3D_EXTRUSION_STYLE,
   getScene3DBackdropPreset,
+  getStudioEnvPreset,
   normalizeScene3DEnvironment,
   normalizeText3DExtrusionStyle,
   type Scene3DBackdropPresetId,
   type Scene3DEnvironmentConfig,
+  type StudioEnvPresetId,
   type Text3DExtrusionStyle,
 } from "./scene3dEnvironment";
 import {
@@ -1489,6 +1491,18 @@ export const scene3dActions = {
       },
       backgroundMode: preset.id === "transparent" ? "checker" : "studio",
       statusMessage: `環境背景を「${preset.label}」へ切り替えました`,
+    }));
+  },
+
+  setStudioEnvPreset(presetId: StudioEnvPresetId): void {
+    const preset = getStudioEnvPreset(presetId);
+    setState((prev) => ({
+      ...prev,
+      environment: normalizeScene3DEnvironment({
+        ...prev.environment,
+        environmentPreset: preset.id,
+      }),
+      statusMessage: `スタジオ環境映り込みを「${preset.label}」へ切り替えました`,
     }));
   },
 
