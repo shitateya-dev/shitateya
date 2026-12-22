@@ -39,6 +39,12 @@ import {
 } from "./colorNodeGraphEngine";
 import { resolveClipColorNodeGraph, useColorNodeGraphStore } from "./colorNodeGraphStore";
 import { isClipColorAdjustmentModified } from "./colorWheelsModel";
+import {
+  applyFilmLookToImageData,
+  type FilmLookSpec,
+  hasActiveFilmLookEffect,
+} from "./filmLookEngine";
+import { resolveActiveFilmLookForFrame, useFilmLookStore } from "./filmLookStore";
 import { applyHslQualifierToRgba, type HslQualifierConfig } from "./hslQualifierEngine";
 import {
   buildSubtitleOutlineShadow,
@@ -587,6 +593,26 @@ export function applyClipLutPostProcessToCanvas(
   }
 }
 
+export function applyFilmLookPostProcessToCanvas(
+  canvas: HTMLCanvasElement,
+  spec: FilmLookSpec | null | undefined,
+  frameSeed = 0,
+): boolean {
+  if (!hasActiveFilmLookEffect(spec) || canvas.width <= 0 || canvas.height <= 0) {
+    return false;
+  }
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return false;
+  try {
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    applyFilmLookToImageData(imgData, spec, frameSeed);
+    ctx.putImageData(imgData, 0, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const powerWindowOverlayCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -628,6 +654,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const proEditsState = useProEditsState();
   const colorNodeGraphState = useColorNodeGraphStore();
   const clipLutState = useClipLutStore();
+  const filmLookState = useFilmLookStore();
   const karaokeSnapshot = useKaraokeSubtitleStore();
   const project = studio.project;
   const timeline = studio.timeline;
@@ -1182,6 +1209,22 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     return resolveClipActiveLut(clipLutState, activeColorClip.id);
   }, [activeColorClip, activeColorNodeSummary.lutBypassed, clipLutState]);
 
+  const activeFilmLook = useMemo(() => {
+    if (activeColorNodeSummary.lutBypassed) return null;
+    return resolveActiveFilmLookForFrame(
+      filmLookState,
+      project?.id,
+      activeVideoClips,
+      studio.selectedClipId,
+    );
+  }, [
+    activeColorNodeSummary.lutBypassed,
+    activeVideoClips,
+    filmLookState,
+    project?.id,
+    studio.selectedClipId,
+  ]);
+
   const activePowerWindow = useMemo(() => {
     if (activeColorNodeSummary.powerWindowBypassed) return null;
     return resolveActivePowerWindowForFrame(
@@ -1211,7 +1254,14 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   ]);
 
   const hasActiveSecondaryGradePostProcess = Boolean(
-    activePowerWindow?.enabled || activeHslQualifier?.enabled || activeClipLut,
+    activePowerWindow?.enabled ||
+      activeHslQualifier?.enabled ||
+      activeClipLut ||
+      hasActiveFilmLookEffect(activeFilmLook),
+  );
+
+  const filmLookFrameSeed = Math.floor(
+    studio.playheadMs / Math.max(1, 1000 / Math.max(1, timeline?.fps ?? 30)),
   );
 
   const activeSubtitleCues = useMemo(() => {
@@ -1557,6 +1607,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       applyPowerWindowPostProcessToCanvas(canvas, activePowerWindow);
       applyHslQualifierPostProcessToCanvas(canvas, activeHslQualifier);
       applyClipLutPostProcessToCanvas(canvas, activeClipLut);
+      applyFilmLookPostProcessToCanvas(canvas, activeFilmLook, filmLookFrameSeed);
       return;
     }
 
@@ -1604,15 +1655,18 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     applyPowerWindowPostProcessToCanvas(canvas, activePowerWindow);
     applyHslQualifierPostProcessToCanvas(canvas, activeHslQualifier);
     applyClipLutPostProcessToCanvas(canvas, activeClipLut);
+    applyFilmLookPostProcessToCanvas(canvas, activeFilmLook, filmLookFrameSeed);
   }, [
     activeClipLut,
     activeEffectiveColorGrade,
+    activeFilmLook,
     activeHslQualifier,
     activePowerWindow,
     activePreset.height,
     activePreset.width,
     activeVideoClips,
     colorNodeGraphState,
+    filmLookFrameSeed,
     isMulticamMode,
     isSourceOnlyMode,
     project,
@@ -1660,14 +1714,17 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     applyPowerWindowPostProcessToCanvas(overlayCanvas, activePowerWindow);
     applyHslQualifierPostProcessToCanvas(overlayCanvas, activeHslQualifier);
     applyClipLutPostProcessToCanvas(overlayCanvas, activeClipLut);
+    applyFilmLookPostProcessToCanvas(overlayCanvas, activeFilmLook, filmLookFrameSeed);
   }, [
     activeClipLut,
+    activeFilmLook,
     activeHslQualifier,
     activePowerWindow,
     activePreset.height,
     activePreset.width,
     currentFrameKey,
     displayedFrameUri,
+    filmLookFrameSeed,
     hasActiveSecondaryGradePostProcess,
     isMulticamMode,
     isSourceOnlyMode,
