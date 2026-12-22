@@ -2,7 +2,7 @@
 //!
 //! 正本は `docs/system/scenarios/mcp-strict-validation.md`。
 //! 実 MCP サーバー入口（`McpSession` の `tools/list` / `tools/call`）を通して、
-//! Photo ツール・Timeline ツール・Audio/Subtitle/Preset/Batch ツール、さらに全 84 ツール網羅で、
+//! Photo ツール・Timeline ツール・Audio/Subtitle/Preset/Batch ツール、さらに全 86 ツール網羅で、
 //! 文字列の真偽値・文字列の数値・不正な入れ子オブジェクト・未知／誤記パラメータが
 //! 明確なフィールド名付きエラーで拒否され、メモリ上のプロジェクト状態も
 //! ディスク上の `.sht` ファイルも 1 バイトも変わらないことを検証する。
@@ -917,14 +917,14 @@ fn scenario_timeline_audio_subtitle_and_batch_reject_malformed_args_without_muta
     assert_eq!(clip["fade_in_ms"], 250);
 }
 
-/// シナリオ 3（全 84 ツール網羅検証）:
-/// `tools/list` に並ぶ全 84 ツールすべてについて、
+/// シナリオ 3（全 86 ツール網羅検証）:
+/// `tools/list` に並ぶ全 86 ツールすべてについて、
 /// (1) 未知パラメータ名を渡すと必ずエラーになりその名前が返ること、
 /// (2) `inputSchema.properties` に宣言された各 boolean / integer / number / string / array / object に
 ///     誤った型を渡すと 1 つも成功にならず、メモリ状態も `.sht` ファイルも変わらないこと。
 #[test]
-fn scenario_all_84_mcp_tools_reject_wrong_types_and_unknown_keys_without_mutating_project() {
-    let dir = ScratchDir::new("all_84_sweep");
+fn scenario_all_86_mcp_tools_reject_wrong_types_and_unknown_keys_without_mutating_project() {
+    let dir = ScratchDir::new("all_86_sweep");
     let app = ShitateyaApp::with_in_memory_presets();
     let mcp = McpClient::new(&app);
     let base = setup_baseline(&dir, &mcp);
@@ -933,8 +933,8 @@ fn scenario_all_84_mcp_tools_reject_wrong_types_and_unknown_keys_without_mutatin
     let tools = listed["result"]["tools"].as_array().expect("tools array");
     assert_eq!(
         tools.len(),
-        84,
-        "expected exact 84 MCP tools in tools/list, got {}",
+        86,
+        "expected exact 86 MCP tools in tools/list, got {}",
         tools.len()
     );
 
@@ -1011,7 +1011,7 @@ fn scenario_all_84_mcp_tools_reject_wrong_types_and_unknown_keys_without_mutatin
             map
         };
 
-        // (1) Unknown/misspelled parameter key must fail on EVERY one of the 84 tools
+        // (1) Unknown/misspelled parameter key must fail on EVERY one of the 86 tools
         let mut unknown_args = build_valid_required();
         unknown_args.insert("totally_unknown_typo_key".to_string(), json!(1));
         let unknown_err = mcp.call_err(name, Value::Object(unknown_args));
@@ -1050,14 +1050,14 @@ fn scenario_all_84_mcp_tools_reject_wrong_types_and_unknown_keys_without_mutatin
 
     assert!(
         checked_properties >= 250,
-        "expected comprehensive sweep over 250+ schema properties across 84 tools, checked {checked_properties}"
+        "expected comprehensive sweep over 250+ schema properties across 86 tools, checked {checked_properties}"
     );
 
-    // 84 ツール全件の異常呼び出しを浴びせた後も、メモリ状態も .sht も 1 バイトも変わっていない！
+    // 86 ツール全件の異常呼び出しを浴びせた後も、メモリ状態も .sht も 1 バイトも変わっていない！
     assert_eq!(
-        fs::read(&base.project_path).expect("read .sht after 84-tool sweep"),
+        fs::read(&base.project_path).expect("read .sht after 86-tool sweep"),
         before_bytes,
-        "on-disk .sht must remain byte-for-byte identical after full 84-tool invalid-arg sweep"
+        "on-disk .sht must remain byte-for-byte identical after full 86-tool invalid-arg sweep"
     );
     let after_sweep_state = mcp.call_ok(
         "inspect_project",

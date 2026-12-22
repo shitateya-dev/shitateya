@@ -626,7 +626,10 @@ fn validate_value_against_property(
 ) -> Option<String> {
     if let Some(expected_type) = prop_schema.get("type").and_then(Value::as_str) {
         let valid_type = match expected_type {
-            "string" => value.as_str().is_some_and(|s| !s.trim().is_empty()),
+            "string" => {
+                value.as_str().is_some_and(|s| !s.trim().is_empty())
+                    || (field == "easing" && value.is_object())
+            }
             "integer" => value.as_u64().is_some(),
             "number" => value.as_f64().is_some_and(f64::is_finite),
             "boolean" => value.is_boolean(),
@@ -643,12 +646,11 @@ fn validate_value_against_property(
     }
 
     if let Some(arr) = value.as_array() {
-        if prop_schema
+        let item_type = prop_schema
             .get("items")
             .and_then(|items| items.get("type"))
-            .and_then(Value::as_str)
-            == Some("string")
-        {
+            .and_then(Value::as_str);
+        if item_type == Some("string") {
             for (idx, item) in arr.iter().enumerate() {
                 if !item.is_string() {
                     return Some(format!(
@@ -657,19 +659,30 @@ fn validate_value_against_property(
                     ));
                 }
             }
+        } else if item_type == Some("number") {
+            for (idx, item) in arr.iter().enumerate() {
+                if !item.as_f64().is_some_and(f64::is_finite) {
+                    return Some(format!(
+                        "parameter '{field}[{idx}]' must be a finite number, got {} {item}",
+                        json_type_label(item)
+                    ));
+                }
+            }
         }
     }
 
-    if let Some(allowed) = prop_schema.get("enum").and_then(Value::as_array) {
-        if !allowed.iter().any(|candidate| candidate == value) {
-            let choices: Vec<String> = allowed
-                .iter()
-                .map(|c| c.as_str().map_or_else(|| c.to_string(), str::to_string))
-                .collect();
-            return Some(format!(
-                "parameter '{field}' has invalid value {value}; expected one of [{}]",
-                choices.join(", ")
-            ));
+    if !(field == "easing" && value.is_object()) {
+        if let Some(allowed) = prop_schema.get("enum").and_then(Value::as_array) {
+            if !allowed.iter().any(|candidate| candidate == value) {
+                let choices: Vec<String> = allowed
+                    .iter()
+                    .map(|c| c.as_str().map_or_else(|| c.to_string(), str::to_string))
+                    .collect();
+                return Some(format!(
+                    "parameter '{field}' has invalid value {value}; expected one of [{}]",
+                    choices.join(", ")
+                ));
+            }
         }
     }
 

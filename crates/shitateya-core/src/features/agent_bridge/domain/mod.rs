@@ -685,7 +685,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "upsert_clip_keyframe",
-            "Create or update a generic keyframe (pan_x, pan_y, zoom, rotation, opacity, crop_*) on a timeline clip",
+            "Create or update a generic keyframe (pan_x, pan_y, zoom, rotation, opacity, crop_*) on a timeline clip, supporting linear/ease_in/ease_out/ease_in_out and custom cubic_bezier easing",
             json!({
                 "type": "object",
                 "required": ["project_path", "track_id", "clip_id", "id", "property", "time_ms", "value"],
@@ -697,7 +697,43 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "property": { "type": "string", "enum": ["pan_x", "pan_y", "zoom", "rotation", "opacity", "crop_x", "crop_y", "crop_width", "crop_height"] },
                     "time_ms": { "type": "integer" },
                     "value": { "type": "number" },
-                    "easing": { "type": "string", "enum": ["linear", "ease_in", "ease_out", "ease_in_out"], "default": "linear" }
+                    "easing": { "type": "string", "enum": ["linear", "ease_in", "ease_out", "ease_in_out", "cubic_bezier"], "default": "linear", "description": "Easing mode ('cubic_bezier' pairs with 'bezier': [x1, y1, x2, y2]; a structured easing object {\"cubic_bezier\": {\"x1\":..,\"y1\":..,\"x2\":..,\"y2\":..}} is also accepted)" },
+                    "bezier": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4, "description": "Cubic Bezier control points [x1, y1, x2, y2] with x1, x2 in [0, 1] and y1, y2 in [-2.5, 3.5]" }
+                }
+            }),
+        ),
+        tool(
+            "update_clip_keyframe",
+            "Update an existing timeline clip keyframe in place (timestamp, value, and/or easing including cubic_bezier) without deleting it, identified by (property + old_offset_ms) or keyframe_id",
+            json!({
+                "type": "object",
+                "required": ["project_path", "track_id", "clip_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "track_id": { "type": "string" },
+                    "clip_id": { "type": "string" },
+                    "keyframe_id": { "type": "string", "description": "Existing keyframe ID (alternative to property + old_offset_ms)" },
+                    "property": { "type": "string", "enum": ["pan_x", "pan_y", "zoom", "rotation", "opacity", "crop_x", "crop_y", "crop_width", "crop_height"] },
+                    "old_offset_ms": { "type": "integer", "description": "Existing keyframe timestamp in ms (used with property when keyframe_id is omitted)" },
+                    "new_offset_ms": { "type": "integer", "description": "New keyframe timestamp in ms (alias: time_ms)" },
+                    "time_ms": { "type": "integer", "description": "New keyframe timestamp in ms (alias: new_offset_ms)" },
+                    "value": { "type": "number" },
+                    "easing": { "type": "string", "enum": ["linear", "ease_in", "ease_out", "ease_in_out", "cubic_bezier"], "description": "New easing mode ('cubic_bezier' pairs with 'bezier': [x1, y1, x2, y2]; a structured easing object {\"cubic_bezier\": {\"x1\":..,\"y1\":..,\"x2\":..,\"y2\":..}} is also accepted)" },
+                    "bezier": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4, "description": "Cubic Bezier control points [x1, y1, x2, y2] with x1, x2 in [0, 1] and y1, y2 in [-2.5, 3.5]" }
+                }
+            }),
+        ),
+        tool(
+            "set_clip_blend_mode",
+            "Set the compositing blend mode (normal, screen, add, multiply, overlay, darken, lighten) of a timeline video clip",
+            json!({
+                "type": "object",
+                "required": ["project_path", "clip_id", "blend_mode"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "track_id": { "type": "string", "description": "Optional video track ID owning the clip (verified when supplied)" },
+                    "clip_id": { "type": "string" },
+                    "blend_mode": { "type": "string", "enum": ["normal", "screen", "add", "multiply", "overlay", "darken", "lighten"] }
                 }
             }),
         ),
@@ -1715,7 +1751,10 @@ pub fn validate_tool_arguments_against_schema(
             "boolean" => (value.is_boolean(), "a boolean (true or false)"),
             "integer" => (value.as_u64().is_some(), "a non-negative integer"),
             "number" => (value.as_f64().is_some_and(f64::is_finite), "a number"),
-            "string" => (value.is_string(), "a string"),
+            "string" => (
+                value.is_string() || (key == "easing" && value.is_object()),
+                "a string",
+            ),
             "array" => (value.is_array(), "an array"),
             "object" => (
                 value.is_object() || (key == "curve" && value.is_string()),

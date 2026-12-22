@@ -96,6 +96,7 @@ pub(super) fn apply_styled_transition(
             colorbalance_gs,
             colorbalance_bs,
             colorbalance_rh,
+            grain_strength,
             vignette_angle,
             ..
         } => {
@@ -107,6 +108,7 @@ pub(super) fn apply_styled_transition(
                 colorbalance_bs,
                 colorbalance_rh,
             );
+            apply_film_burn_grain(&mut img, grain_strength);
             apply_ffmpeg_vignette(&mut img, vignette_angle);
             img
         }
@@ -283,6 +285,40 @@ fn apply_rgb_shift(src: &RgbaImage, rh: f64, gv: f64, bh: f64) -> RgbaImage {
         }
     }
     out
+}
+
+/// FFmpeg `noise=alls={grain_strength}:allf=t` と整合する繊細な決定的フィルム粒子を適用する。
+pub(super) fn apply_film_burn_grain(img: &mut RgbaImage, grain_strength: u32) {
+    if grain_strength == 0 {
+        return;
+    }
+    let scale = f64::from(grain_strength) * 0.45;
+    for (x, y, px) in img.enumerate_pixels_mut() {
+        if px[3] == 0 {
+            continue;
+        }
+        // 2 つの独立ハッシュ差分でゼロ平均の三角分布ノイズを生成し、自然な粒子質感を与える。
+        let n1 = pixel_hash_unit(x, y, 0x9E37_79B9);
+        let n2 = pixel_hash_unit(x, y, 0x85EB_CA6B);
+        let delta = ((n1 - n2) * scale).round() as i32;
+        px[0] = (i32::from(px[0]) + delta).clamp(0, 255) as u8;
+        px[1] = (i32::from(px[1]) + delta).clamp(0, 255) as u8;
+        px[2] = (i32::from(px[2]) + delta).clamp(0, 255) as u8;
+    }
+}
+
+#[inline]
+fn pixel_hash_unit(x: u32, y: u32, seed: u32) -> f64 {
+    let mut h = x
+        .wrapping_mul(0x27D4_EB2D)
+        .wrapping_add(y.wrapping_mul(0x1656_67B1))
+        .wrapping_add(seed);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    h = h.wrapping_mul(0x297A_2D39);
+    h ^= h >> 15;
+    f64::from(h) / f64::from(u32::MAX)
 }
 
 /// FFmpeg `vignette=angle=...` と同一の `cos^4` 自然周辺減光を適用する。

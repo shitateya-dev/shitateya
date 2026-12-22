@@ -13,12 +13,12 @@ use super::{
 /// クリップが単一パス・サブピクセル補間（ズームおよび回転の統一レンダラ）の対象かを判定する。
 ///
 /// 対象:
-/// - ズームのキーフレームが 2 点以上あるクリップ（静的／動的回転の併用を含む）
-/// - 回転のキーフレームが 2 点以上あるクリップ、または 0.05 度超の静的回転を持つクリップ
+/// - ズームのキーフレームが 2 点以上あるクリップ（動的パン・静的／動的回転の併用を含む）
+/// - 回転のキーフレームが 2 点以上あるクリップ、または 0.05 度超の静的回転を持つクリップ（動的パン併用を含む）
 ///
 /// 対象外:
 /// - 回転なし・ズームアニメーションなしの静的クリップ（従来の経路を保ち、変更前後で画素不変にする）
-/// - パン・クロップのアニメーション併用（重ね合わせ位置や動的マスクを FFmpeg 側で扱うため）
+/// - クロップのアニメーション併用（動的アルファマスクを FFmpeg 側で扱うため）
 /// - 枠線／ドロップシャドウ（クリップ外枠基準の装飾を保つため）
 /// - スピードランプ・スライド・回転／ホイップ系スタイル遷移
 pub fn is_smooth_zoom_eligible(
@@ -40,9 +40,7 @@ pub fn is_smooth_zoom_eligible(
         return false;
     }
 
-    let animated_geom = [
-        KeyframeProperty::PanX,
-        KeyframeProperty::PanY,
+    let animated_crop = [
         KeyframeProperty::CropX,
         KeyframeProperty::CropY,
         KeyframeProperty::CropWidth,
@@ -50,7 +48,7 @@ pub fn is_smooth_zoom_eligible(
     ]
     .into_iter()
     .any(|prop| count_property_keyframes(keyframes, prop) >= 2);
-    if animated_geom {
+    if animated_crop {
         return false;
     }
 
