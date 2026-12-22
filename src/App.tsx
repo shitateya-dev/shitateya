@@ -281,6 +281,9 @@ export function createTauriProEditsIpcBridge(
             flashIntensity: clip.flashIntensity,
             flashColorHex: clip.flashColorHex,
             transitionStyle: clip.transitionStyle,
+            targetTrackIds:
+              clip.targetTrackIds && clip.targetTrackIds.length > 0 ? clip.targetTrackIds : null,
+            applyBelowTrackId: clip.applyBelowTrackId ?? null,
           },
         });
       } catch (err) {

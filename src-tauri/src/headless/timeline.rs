@@ -865,6 +865,7 @@ impl ShitateyaMcpExecutor<'_> {
                 "parameter 'adjustment'",
                 obj,
                 &[
+                    "apply_below_track_id",
                     "color_adjustment",
                     "duration_ms",
                     "enabled",
@@ -877,6 +878,7 @@ impl ShitateyaMcpExecutor<'_> {
                     "name",
                     "rgb_glitch_px",
                     "start_ms",
+                    "target_track_ids",
                     "transition_style",
                     "vignette_intensity",
                     "zoom",
@@ -893,6 +895,11 @@ impl ShitateyaMcpExecutor<'_> {
             Some(key) if !key.trim().is_empty() => Some(parse_transition_style(key)?),
             _ => None,
         };
+        let target_track_ids = opt_string_vec(src, "target_track_ids")?;
+        let apply_below_track_id = opt_str(src, "apply_below_track_id")?
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         let adjustment = AdjustmentClip {
             id: required_str(src, "id")?.to_string(),
             name: required_str(src, "name")?.to_string(),
@@ -909,6 +916,8 @@ impl ShitateyaMcpExecutor<'_> {
             flash_intensity: opt_f64(src, "flash_intensity")?.unwrap_or(0.0),
             flash_color_hex: opt_str(src, "flash_color_hex")?.map(str::to_string),
             transition_style,
+            target_track_ids,
+            apply_below_track_id,
         };
         let project_id = self.ensure_loaded(project_path)?;
         self.app

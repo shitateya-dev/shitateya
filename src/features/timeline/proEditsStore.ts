@@ -196,6 +196,10 @@ export interface AdjustmentClipSpec {
   flashIntensity: number;
   flashColorHex: string | null;
   transitionStyle: TransitionStyleId | null;
+  /** Optional targeted video track IDs (empty = all video tracks unless applyBelowTrackId is set). */
+  targetTrackIds?: string[];
+  /** Optional upper-bound video track ID (applies only to video tracks below this track). */
+  applyBelowTrackId?: string | null;
 }
 
 export interface AudioSplitEditSpec {
@@ -380,11 +384,21 @@ export function createDefaultAdjustmentClip(
     flashIntensity: 0,
     flashColorHex: "#ffffff",
     transitionStyle: null,
+    targetTrackIds: [],
+    applyBelowTrackId: null,
   };
 }
 
 export function summarizeAdjustmentEffects(clip: AdjustmentClipSpec): string[] {
   const tags: string[] = [];
+  if (clip.applyBelowTrackId) {
+    tags.push(`${clip.applyBelowTrackId}より下`);
+  } else if (clip.targetTrackIds && clip.targetTrackIds.length > 0) {
+    tags.push(`${clip.targetTrackIds.join(",")}のみ`);
+  }
+  if (clip.vignetteIntensity > 0.01) {
+    tags.push(`Vignette ${Math.round(clip.vignetteIntensity * 100)}%`);
+  }
   if (clip.flashIntensity > 0.01) tags.push(`Flash ${Math.round(clip.flashIntensity * 100)}%`);
   if (clip.gaussianBlurSigma > 0.1) tags.push(`Blur ${clip.gaussianBlurSigma.toFixed(1)}`);
   if (clip.lightLeakIntensity > 0.01)
@@ -942,6 +956,10 @@ export const proEditsStoreActions = {
       rgbGlitchPx: Number(clampNumber(clip.rgbGlitchPx, 0, 60).toFixed(1)),
       vignetteIntensity: Number(clampNumber(clip.vignetteIntensity, 0, 1).toFixed(2)),
       flashIntensity: Number(clampNumber(clip.flashIntensity, 0, 1).toFixed(2)),
+      targetTrackIds: Array.isArray(clip.targetTrackIds)
+        ? clip.targetTrackIds.map((id) => id.trim()).filter((id) => id.length > 0)
+        : [],
+      applyBelowTrackId: clip.applyBelowTrackId?.trim() || null,
     };
     updateState((prev) => {
       const next = prev.adjustmentClips.filter((item) => item.id !== normalized.id);

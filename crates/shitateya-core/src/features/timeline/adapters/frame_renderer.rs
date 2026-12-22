@@ -18,9 +18,10 @@ use crate::features::timeline::application::ports::{
 };
 use crate::features::timeline::domain::{
     angled_wipe_mask_alpha, dip_to_color_channel, fit_target_box, is_model3d_path, slide_in_x_px,
-    ActiveFrameLayer, ClipColorAdjustment, ClipFitMode, ClipTransform, EffectKind, EffectSpec,
-    Model3dClipSpec, PreviewTransitionMode, RenderedTimelineFrame, SmoothZoomMapping,
-    SubtitleMotionPlan, TimelineBlendMode, TimelineError, TimelineFrameSpec,
+    vignette_angle_for_intensity, ActiveFrameLayer, AdjustmentClip, AdjustmentPlacement,
+    ClipColorAdjustment, ClipFitMode, ClipTransform, EffectKind, EffectSpec, Model3dClipSpec,
+    PreviewTransitionMode, RenderedTimelineFrame, SmoothZoomMapping, SubtitleMotionPlan,
+    TimelineBlendMode, TimelineError, TimelineFrameSpec,
 };
 use crate::media_binaries::{resolve_media_binary, MediaBinary};
 
@@ -111,106 +112,105 @@ impl RealTimelineFrameRenderer {
         let bg = parse_hex_rgba(&spec.background_hex).unwrap_or(Rgba([20, 21, 24, 255]));
         let mut canvas = RgbaImage::from_pixel(spec.width, spec.height, bg);
         let mut active_clip_ids = Vec::new();
+        let preview_scale = normalize_preview_scale(spec.preview_scale);
 
-        let mut idx = 0usize;
-        while idx < spec.layers.len() {
-            let next_paired_mode = spec
-                .layers
-                .get(idx + 1)
-                .and_then(|next| next.transition.as_ref())
-                .filter(|tr| tr.blend_with_previous)
-                .map(|tr| tr.mode);
+        // Resolve renderable video track ordering and classify adjustment clips by placement.
+        let renderable_track_ids: Vec<String> = if !spec.video_track_ids.is_empty() {
+            spec.video_track_ids.clone()
+        } else {
+            let mut ids = Vec::new();
+            for layer in &spec.layers {
+                if !ids.contains(&layer.track_id) {
+                    ids.push(layer.track_id.clone());
+                }
+            }
+            ids
+        };
+        let all_track_ids: &[String] = if !spec.all_video_track_ids.is_empty() {
+            &spec.all_video_track_ids
+        } else {
+            &renderable_track_ids
+        };
 
-            if let Some(mode) = next_paired_mode {
-                let outgoing = &spec.layers[idx];
-                let incoming = &spec.layers[idx + 1];
-                match mode {
-                    PreviewTransitionMode::SlideInFromRight
-                    | PreviewTransitionMode::AngledWipe
-                    | PreviewTransitionMode::WhipZoomIn
-                    | PreviewTransitionMode::WhipZoomOut
-                    | PreviewTransitionMode::Spin
-                    | PreviewTransitionMode::LightLeak
-                    | PreviewTransitionMode::GlitchRgb
-                    | PreviewTransitionMode::FilmBurn => {
-                        if render_standalone_layer_onto_canvas(
-                            &mut canvas,
-                            outgoing,
-                            spec.width,
-                            spec.height,
-                            spec.preview_scale,
-                            model3d_renderer,
-                        ) {
-                            active_clip_ids.push(outgoing.clip_id.clone());
-                        }
-                        if render_standalone_layer_onto_canvas(
-                            &mut canvas,
-                            incoming,
-                            spec.width,
-                            spec.height,
-                            spec.preview_scale,
-                            model3d_renderer,
-                        ) {
-                            active_clip_ids.push(incoming.clip_id.clone());
-                        }
-                    }
-                    PreviewTransitionMode::CrossDissolve | PreviewTransitionMode::DipToColor => {
-                        let tr = incoming
-                            .transition
-                            .as_ref()
-                            .expect("checked blend_with_previous above");
-                        let out_canvas = render_layer_onto_transparent_canvas(
-                            outgoing,
-                            spec.width,
-                            spec.height,
-                            spec.preview_scale,
-                            0.0,
-                            None,
-                            model3d_renderer,
-                        );
-                        let in_canvas = render_layer_onto_transparent_canvas(
-                            incoming,
-                            spec.width,
-                            spec.height,
-                            spec.preview_scale,
-                            tr.blur_sigma,
-                            None,
-                            model3d_renderer,
-                        );
-                        if out_canvas.is_some() {
-                            active_clip_ids.push(outgoing.clip_id.clone());
-                        }
-                        if in_canvas.is_some() {
-                            active_clip_ids.push(incoming.clip_id.clone());
-                        }
-                        composite_cross_dissolve(
-                            &mut canvas,
-                            out_canvas.as_ref(),
-                            in_canvas.as_ref(),
-                            tr.progress,
-                        );
+        let mut after_track_adjs: Vec<Vec<&AdjustmentClip>> =
+            vec![Vec::new(); renderable_track_ids.len()];
+        let mut isolated_adjs: Vec<(Vec<usize>, &AdjustmentClip)> = Vec::new();
+        let mut global_adjs: Vec<&AdjustmentClip> = Vec::new();
+
+        for adj in &spec.adjustment_clips {
+            match adj.resolve_placement(all_track_ids, &renderable_track_ids) {
+                AdjustmentPlacement::AfterAllVideoTracks => global_adjs.push(adj),
+                AdjustmentPlacement::AfterTrackOrder(order) => {
+                    if let Some(slot) = after_track_adjs.get_mut(order) {
+                        slot.push(adj);
                     }
                 }
-                idx += 2;
-                continue;
+                AdjustmentPlacement::IsolatedTrackOrders(orders) => {
+                    isolated_adjs.push((orders, adj));
+                }
+                AdjustmentPlacement::NoTargetTracks => {}
             }
-
-            let layer = &spec.layers[idx];
-            if render_standalone_layer_onto_canvas(
-                &mut canvas,
-                layer,
-                spec.width,
-                spec.height,
-                spec.preview_scale,
-                model3d_renderer,
-            ) {
-                active_clip_ids.push(layer.clip_id.clone());
-            }
-            idx += 1;
         }
 
-        let preview_scale = normalize_preview_scale(spec.preview_scale);
-        for adj in &spec.adjustment_clips {
+        let resolve_layer_order = |layer: &ActiveFrameLayer| -> usize {
+            renderable_track_ids
+                .iter()
+                .position(|id| id == &layer.track_id)
+                .unwrap_or(layer.track_order)
+        };
+
+        let track_count = renderable_track_ids.len().max(
+            spec.layers
+                .iter()
+                .map(&resolve_layer_order)
+                .max()
+                .map_or(0, |m| m + 1),
+        );
+
+        let mut layer_cursor = 0usize;
+        for track_order in 0..track_count {
+            let isolated_for_track: Vec<&AdjustmentClip> = isolated_adjs
+                .iter()
+                .filter(|(orders, _)| orders.contains(&track_order))
+                .map(|(_, adj)| *adj)
+                .collect();
+
+            if isolated_for_track.is_empty() {
+                render_track_layers_onto_canvas(
+                    &mut canvas,
+                    spec,
+                    &mut layer_cursor,
+                    track_order,
+                    &resolve_layer_order,
+                    &mut active_clip_ids,
+                    model3d_renderer,
+                );
+            } else {
+                let mut track_buf =
+                    RgbaImage::from_pixel(spec.width, spec.height, Rgba([0, 0, 0, 0]));
+                render_track_layers_onto_canvas(
+                    &mut track_buf,
+                    spec,
+                    &mut layer_cursor,
+                    track_order,
+                    &resolve_layer_order,
+                    &mut active_clip_ids,
+                    model3d_renderer,
+                );
+                for adj in isolated_for_track {
+                    track_buf = apply_adjustment_clip(track_buf, adj, spec.time_ms, preview_scale);
+                }
+                composite_full_canvas(&mut canvas, &track_buf, 1.0, TimelineBlendMode::Normal);
+            }
+
+            if let Some(adjs) = after_track_adjs.get(track_order) {
+                for adj in adjs {
+                    canvas = apply_adjustment_clip(canvas, adj, spec.time_ms, preview_scale);
+                }
+            }
+        }
+
+        for adj in global_adjs {
             canvas = apply_adjustment_clip(canvas, adj, spec.time_ms, preview_scale);
         }
 
@@ -245,6 +245,116 @@ impl RealTimelineFrameRenderer {
             bytes: cursor.into_inner(),
             active_clip_ids,
         })
+    }
+}
+
+fn render_track_layers_onto_canvas(
+    canvas: &mut RgbaImage,
+    spec: &TimelineFrameSpec,
+    idx: &mut usize,
+    target_track_order: usize,
+    resolve_layer_order: &dyn Fn(&ActiveFrameLayer) -> usize,
+    active_clip_ids: &mut Vec<String>,
+    model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
+) {
+    while *idx < spec.layers.len() {
+        if resolve_layer_order(&spec.layers[*idx]) != target_track_order {
+            break;
+        }
+        let next_paired_mode = spec
+            .layers
+            .get(*idx + 1)
+            .filter(|next| resolve_layer_order(next) == target_track_order)
+            .and_then(|next| next.transition.as_ref())
+            .filter(|tr| tr.blend_with_previous)
+            .map(|tr| tr.mode);
+
+        if let Some(mode) = next_paired_mode {
+            let outgoing = &spec.layers[*idx];
+            let incoming = &spec.layers[*idx + 1];
+            match mode {
+                PreviewTransitionMode::SlideInFromRight
+                | PreviewTransitionMode::AngledWipe
+                | PreviewTransitionMode::WhipZoomIn
+                | PreviewTransitionMode::WhipZoomOut
+                | PreviewTransitionMode::Spin
+                | PreviewTransitionMode::LightLeak
+                | PreviewTransitionMode::GlitchRgb
+                | PreviewTransitionMode::FilmBurn => {
+                    if render_standalone_layer_onto_canvas(
+                        canvas,
+                        outgoing,
+                        spec.width,
+                        spec.height,
+                        spec.preview_scale,
+                        model3d_renderer,
+                    ) {
+                        active_clip_ids.push(outgoing.clip_id.clone());
+                    }
+                    if render_standalone_layer_onto_canvas(
+                        canvas,
+                        incoming,
+                        spec.width,
+                        spec.height,
+                        spec.preview_scale,
+                        model3d_renderer,
+                    ) {
+                        active_clip_ids.push(incoming.clip_id.clone());
+                    }
+                }
+                PreviewTransitionMode::CrossDissolve | PreviewTransitionMode::DipToColor => {
+                    let tr = incoming
+                        .transition
+                        .as_ref()
+                        .expect("checked blend_with_previous above");
+                    let out_canvas = render_layer_onto_transparent_canvas(
+                        outgoing,
+                        spec.width,
+                        spec.height,
+                        spec.preview_scale,
+                        0.0,
+                        None,
+                        model3d_renderer,
+                    );
+                    let in_canvas = render_layer_onto_transparent_canvas(
+                        incoming,
+                        spec.width,
+                        spec.height,
+                        spec.preview_scale,
+                        tr.blur_sigma,
+                        None,
+                        model3d_renderer,
+                    );
+                    if out_canvas.is_some() {
+                        active_clip_ids.push(outgoing.clip_id.clone());
+                    }
+                    if in_canvas.is_some() {
+                        active_clip_ids.push(incoming.clip_id.clone());
+                    }
+                    composite_cross_dissolve(
+                        canvas,
+                        out_canvas.as_ref(),
+                        in_canvas.as_ref(),
+                        tr.progress,
+                    );
+                }
+            }
+            *idx += 2;
+            continue;
+        }
+
+        let layer = &spec.layers[*idx];
+        if render_standalone_layer_onto_canvas(
+            canvas,
+            layer,
+            spec.width,
+            spec.height,
+            spec.preview_scale,
+            model3d_renderer,
+        ) {
+            active_clip_ids.push(layer.clip_id.clone());
+        }
+        *idx += 1;
     }
 }
 
@@ -1128,17 +1238,23 @@ fn apply_visual_effects_with_filter(
             }
             EffectKind::Vignette if effect.intensity > 0.01 => {
                 let (w, h) = img.dimensions();
-                let cx = f64::from(w) * 0.5;
-                let cy = f64::from(h) * 0.5;
-                let max_r = (cx * cx + cy * cy).sqrt().max(1.0);
-                for (x, y, px) in img.enumerate_pixels_mut() {
-                    let dx = f64::from(x) - cx;
-                    let dy = f64::from(y) - cy;
-                    let dist = ((dx * dx + dy * dy).sqrt() / max_r).clamp(0.0, 1.0);
-                    let factor = (1.0 - dist * dist * effect.intensity * 0.85).clamp(0.0, 1.0);
-                    px[0] = (f64::from(px[0]) * factor).round() as u8;
-                    px[1] = (f64::from(px[1]) * factor).round() as u8;
-                    px[2] = (f64::from(px[2]) * factor).round() as u8;
+                if w > 0 && h > 0 {
+                    let angle = vignette_angle_for_intensity(effect.intensity);
+                    let x0 = f64::from(w) * 0.5;
+                    let y0 = f64::from(h) * 0.5;
+                    let dmax = x0.hypot(y0).max(1.0);
+                    let angle_div_dmax = angle / dmax;
+                    for (x, y, px) in img.enumerate_pixels_mut() {
+                        let dx = f64::from(x) - x0;
+                        let dy = f64::from(y) - y0;
+                        let theta =
+                            (dx.hypot(dy) * angle_div_dmax).min(std::f64::consts::FRAC_PI_2);
+                        let c = theta.cos();
+                        let factor = c * c * c * c;
+                        px[0] = (f64::from(px[0]) * factor).round().clamp(0.0, 255.0) as u8;
+                        px[1] = (f64::from(px[1]) * factor).round().clamp(0.0, 255.0) as u8;
+                        px[2] = (f64::from(px[2]) * factor).round().clamp(0.0, 255.0) as u8;
+                    }
                 }
             }
             EffectKind::ChromaKey => {

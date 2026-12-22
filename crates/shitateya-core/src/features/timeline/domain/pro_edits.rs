@@ -134,9 +134,37 @@ impl StyledTransitionSpec {
     }
 }
 
-/// Time-ranged global adjustment clip spanning across cut boundaries to apply
+/// Resolved placement of an [`AdjustmentClip`] relative to the bottom-to-top
+/// renderable video tracks `[t_0, t_1, ..., t_{n-1}]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdjustmentPlacement {
+    /// Applies after all video tracks have been composited (legacy global behavior).
+    AfterAllVideoTracks,
+    /// Applies right after compositing video tracks `0..=after_track_order` (inclusive)
+    /// and before any higher video tracks (`> after_track_order`) or subtitles.
+    AfterTrackOrder(usize),
+    /// Applies only to a non-prefix subset of tracks (e.g. `["v2"]` without `"v1"`),
+    /// leaving lower non-targeted tracks and upper tracks untouched.
+    IsolatedTrackOrders(Vec<usize>),
+    /// Scope resolves to zero renderable video tracks (skip applying).
+    NoTargetTracks,
+}
+
+/// Maps vignette intensity in `[0.0, 1.0]` to FFmpeg `vignette=angle=...` radians
+/// so corner attenuation `cos^4(angle)` equals `1.0 - 0.85 * intensity`.
+///
+/// Both Preview (`frame_renderer` / `adjustment_clip_renderer`) and Export (`render_plan`)
+/// call this single source of truth so weak (`0.22`), medium (`0.50`), and strong (`0.85`)
+/// vignette levels match within `<= 2 / 255` across center, midpoint, and corners.
+pub fn vignette_angle_for_intensity(intensity: f64) -> f64 {
+    let clamped = intensity.clamp(0.0, 1.0);
+    let corner_factor = (1.0 - 0.85 * clamped).clamp(0.05, 1.0);
+    corner_factor.powf(0.25).acos().clamp(0.0, 1.5)
+}
+
+/// Time-ranged global or track-scoped adjustment clip spanning across cut boundaries to apply
 /// color grading, zoom, Gaussian blur, light leak, RGB glitch, vignette, flash,
-/// or transition styling to the entire composited video stream.
+/// or transition styling to the targeted composited video stream.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AdjustmentClip {
     pub id: String,
@@ -165,6 +193,13 @@ pub struct AdjustmentClip {
     pub flash_color_hex: Option<String>,
     #[serde(default)]
     pub transition_style: Option<TransitionStyle>,
+    /// Optional list of video track IDs targeted by this adjustment clip (empty = all video tracks).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub target_track_ids: Vec<String>,
+    /// Optional upper-bound video track ID: when set, applies only to video tracks stacked
+    /// strictly below this track (e.g. `"v2"` applies to `"v1"` while keeping titles on `"v2"` untouched).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apply_below_track_id: Option<String>,
 }
 
 impl AdjustmentClip {
@@ -190,6 +225,71 @@ impl AdjustmentClip {
             flash_intensity: 0.0,
             flash_color_hex: None,
             transition_style: None,
+            target_track_ids: Vec::new(),
+            apply_below_track_id: None,
+        }
+    }
+
+    /// Resolves where in the bottom-to-top video track stack this adjustment clip applies.
+    pub fn resolve_placement(
+        &self,
+        all_video_track_ids: &[String],
+        renderable_video_track_ids: &[String],
+    ) -> AdjustmentPlacement {
+        let below_id = self
+            .apply_below_track_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if self.target_track_ids.is_empty() && below_id.is_none() {
+            return AdjustmentPlacement::AfterAllVideoTracks;
+        }
+        if renderable_video_track_ids.is_empty() {
+            return AdjustmentPlacement::NoTargetTracks;
+        }
+
+        let reference_tracks = if all_video_track_ids.is_empty() {
+            renderable_video_track_ids
+        } else {
+            all_video_track_ids
+        };
+        let cutoff_len = match below_id {
+            Some(bound) => reference_tracks
+                .iter()
+                .position(|id| id == bound)
+                .unwrap_or(reference_tracks.len()),
+            None => reference_tracks.len(),
+        };
+        let below_tracks = &reference_tracks[..cutoff_len];
+
+        let mut matched_orders = Vec::new();
+        for (order, track_id) in renderable_video_track_ids.iter().enumerate() {
+            let under_cutoff = below_tracks.iter().any(|id| id == track_id);
+            if !under_cutoff {
+                continue;
+            }
+            if !self.target_track_ids.is_empty()
+                && !self.target_track_ids.iter().any(|t| t == track_id)
+            {
+                continue;
+            }
+            matched_orders.push(order);
+        }
+
+        if matched_orders.is_empty() {
+            return AdjustmentPlacement::NoTargetTracks;
+        }
+        if matched_orders.len() == renderable_video_track_ids.len() {
+            return AdjustmentPlacement::AfterAllVideoTracks;
+        }
+        let is_prefix = matched_orders
+            .iter()
+            .enumerate()
+            .all(|(i, &order)| order == i);
+        if is_prefix {
+            AdjustmentPlacement::AfterTrackOrder(matched_orders.len() - 1)
+        } else {
+            AdjustmentPlacement::IsolatedTrackOrders(matched_orders)
         }
     }
 
@@ -273,6 +373,19 @@ impl AdjustmentClip {
         }
         if let Some(ref hex) = self.flash_color_hex {
             validate_hex_color("AdjustmentClip flash_color_hex", hex)?;
+        }
+        if self.target_track_ids.iter().any(|id| id.trim().is_empty()) {
+            return Err(TimelineError::InvalidSpec(
+                "AdjustmentClip target_track_ids must not contain empty track IDs".to_string(),
+            ));
+        }
+        if let Some(ref below) = self.apply_below_track_id {
+            if below.trim().is_empty() {
+                return Err(TimelineError::InvalidSpec(
+                    "AdjustmentClip apply_below_track_id must not be empty when specified"
+                        .to_string(),
+                ));
+            }
         }
         Ok(())
     }

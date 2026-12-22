@@ -116,6 +116,12 @@ pub struct AdjustmentClipDto {
     #[serde(default)]
     #[specta(optional)]
     pub transition_style: Option<TransitionStyleDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub target_track_ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub apply_below_track_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
