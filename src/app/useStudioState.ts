@@ -22,6 +22,11 @@ import {
 } from "../features/presets/presetCatalog";
 import { getRecoveryState, recoveryStoreActions } from "../features/recovery/recoveryStore";
 import {
+  executeStoryboardTimelineSync,
+  type StoryboardCut,
+  type SyncStoryboardToTimelineResult,
+} from "../features/storyboard";
+import {
   buildClipAdvancedColorDtoFromStores,
   buildCustomLutEntryDto,
   clipKeyerSpecToDto,
@@ -1604,7 +1609,7 @@ function mediaAssetToPoolItem(
   };
 }
 
-export type StudioWorkspaceMode = "photo" | "timeline" | "audio" | "scene3d";
+export type StudioWorkspaceMode = "photo" | "timeline" | "audio" | "scene3d" | "storyboard";
 
 export interface UseStudioStateOptions {
   activeStudioMode?: StudioWorkspaceMode;
@@ -1883,6 +1888,9 @@ export interface StudioStateController {
     dataUrl: string,
     options?: { durationMs?: number; placementMode?: ClipPlacementModeDto },
   ) => Promise<void>;
+  syncStoryboardCutsToTimeline?: (
+    cuts: readonly StoryboardCut[],
+  ) => Promise<SyncStoryboardToTimelineResult | null>;
   addImageViaDialog: () => Promise<void>;
   addLayerOfKind: (kind: LayerKindDto, name: string) => Promise<void>;
   addTextLayer?: (
@@ -2751,6 +2759,31 @@ export function useStudioState(
       }
     },
     [],
+  );
+
+  const syncStoryboardCutsToTimeline = useCallback(
+    async (cuts: readonly StoryboardCut[]): Promise<SyncStoryboardToTimelineResult | null> => {
+      if (!project) return null;
+      const activeTimeline = timeline ?? (await client.getTimeline(project.id).catch(() => null));
+      if (!activeTimeline) return null;
+      const result = await runAction(
+        () =>
+          executeStoryboardTimelineSync({
+            client,
+            project,
+            timeline: activeTimeline,
+            cuts,
+            registerBrowserImage,
+          }),
+        `絵コンテ ${cuts.length} カットを本編タイムラインへ反映しました`,
+      );
+      if (!result) return null;
+      setProject(result.project);
+      setTimeline(result.timeline);
+      setIsDirty(true);
+      return result;
+    },
+    [client, project, registerBrowserImage, runAction, timeline],
   );
 
   const syncAdjustmentClipsToTimeline = useCallback(
@@ -5310,6 +5343,7 @@ export function useStudioState(
     addImageFromFile,
     addImageFromDataUrl,
     addMediaImageToTimelineFromDataUrl,
+    syncStoryboardCutsToTimeline,
     addImageViaDialog,
     addLayerOfKind,
     addTextLayer,

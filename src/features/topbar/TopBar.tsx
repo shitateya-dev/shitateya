@@ -3,6 +3,7 @@ import {
   Box,
   ChevronDown,
   CircleHelp,
+  Clapperboard,
   Download,
   FilePlus2,
   Film,
@@ -32,7 +33,7 @@ import type { AudioSampleRateHz } from "./exportEstimator";
 import type { ProjectColorSpace } from "./ProjectSettingsModal";
 import { ShitateyaMark } from "./ShitateyaMark";
 
-export type ProStudioMode = "photo" | "timeline" | "audio" | "scene3d";
+export type ProStudioMode = "photo" | "timeline" | "audio" | "scene3d" | "storyboard";
 
 export interface TopBarProjectSettingsSummary {
   width: number;
@@ -629,6 +630,23 @@ export function TopBar({
           >
             <Box className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
             <span>{isCompact || isLaptop ? "3D" : "3D / Fusion"}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-testid="workspace-tab-storyboard"
+            data-tauri-drag-region="false"
+            aria-selected={resolvedStudioMode === "storyboard"}
+            onClick={() => handleSelectStudioMode("storyboard")}
+            title="絵コンテ / アニマティック ワークスペース (Alt+5)"
+            className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
+              resolvedStudioMode === "storyboard"
+                ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Clapperboard className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+            <span>絵コンテ</span>
           </button>
         </div>
 
