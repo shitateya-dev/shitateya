@@ -9,10 +9,13 @@ import {
   Download,
   FileUp,
   FolderOpen,
+  Merge,
   MessageSquareText,
   Paintbrush,
   Plus,
+  Replace,
   Scissors,
+  Search,
   Sparkles,
   Trash2,
   Wand2,
@@ -67,6 +70,17 @@ import {
   type JumpCutPlan,
   type SpeechRegionDetectionResult,
 } from "./speechSubtitleAligner";
+import {
+  analyzeSubtitleReadability,
+  DEFAULT_QC_THRESHOLDS,
+  findNextAdjacentSubtitleCue,
+  findNextCyclicCueId,
+  mergeSubtitleCueWithNext,
+  replaceAllSubtitleCuesText,
+  replaceSubtitleCueText,
+  searchSubtitleCues,
+  splitSubtitleCue,
+} from "./subtitleBatchEngine";
 import {
   applyStyleToAllCues,
   countOverlappingSubtitlePairs,
@@ -339,7 +353,7 @@ export function SpeechAutoCapSection({
           ) : (
             <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
           )}
-          <AudioWaveform className="h-3 w-3 shrink-0 text-[#65b5ff]" />
+          <AudioWaveform className="h-3 w-3 shrink-0 text-[var(--tone-blue-fg)]" />
           <span className="truncate">音声から自動字幕配置（台本整列・無音検出）</span>
         </span>
         {speechCount > 0 && (
@@ -440,7 +454,7 @@ export function SpeechAutoCapSection({
             onClick={onTriggerAudioSelect}
             className="flex h-[24px] w-full items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:opacity-40"
           >
-            <AudioWaveform className="h-3 w-3 text-[#65b5ff]" />
+            <AudioWaveform className="h-3 w-3 text-[var(--tone-blue-fg)]" />
             <span>音声ファイルから発話区間を解析</span>
           </button>
 
@@ -459,7 +473,7 @@ export function SpeechAutoCapSection({
                   {jumpCutPlan && (
                     <span
                       data-testid="speech-autocap-deadair-summary"
-                      className="flex items-center gap-1 rounded-[2px] bg-[#1e3a2f] px-1.5 py-0.5 font-medium text-[#6ee7b7] tabular-nums"
+                      className="flex items-center gap-1 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 font-medium text-[var(--tone-emerald-fg)] tabular-nums"
                     >
                       <Scissors className="h-2.5 w-2.5" />
                       <span>{jumpCutPlan.summaryLabel}</span>
@@ -490,7 +504,7 @@ export function SpeechAutoCapSection({
                         <span
                           key={`${region.startMs}-${region.endMs}`}
                           style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                          className="absolute top-0 bottom-0 bg-[#38bdf8]/80"
+                          className="absolute top-0 bottom-0 bg-[var(--accent-focus)]/80"
                         />
                       );
                     })}
@@ -511,7 +525,7 @@ export function SpeechAutoCapSection({
                     key={cue.id}
                     className="flex items-baseline justify-between gap-1.5 text-[9px]"
                   >
-                    <span className="shrink-0 text-[#e0a84f] tabular-nums">
+                    <span className="shrink-0 text-[var(--status-warn)] tabular-nums">
                       {formatRulerLabel(cue.startMs)}–{formatRulerLabel(cue.endMs)}
                     </span>
                     <span className="min-w-0 flex-1 truncate text-[var(--text-primary)]">
@@ -618,6 +632,20 @@ export function SubtitleInspectorTab({
     () => subtitleDefaultPresetOptions[0]?.id ?? "builtin_subtitle_standard_bottom",
   );
   const [applyDefaultToExisting, setApplyDefaultToExisting] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [replaceText, setReplaceText] = useState("");
+  const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
+  const [filterSearchOnly, setFilterSearchOnly] = useState(false);
+  const [filterQcOnly, setFilterQcOnly] = useState(false);
+  const [qcSettingsOpen, setQcSettingsOpen] = useState(false);
+  const [qcMaxCps, setQcMaxCps] = useState(DEFAULT_QC_THRESHOLDS.maxCps);
+  const [qcMaxCharsPerLine, setQcMaxCharsPerLine] = useState(DEFAULT_QC_THRESHOLDS.maxCharsPerLine);
+  const [qcMinDurationMs, setQcMinDurationMs] = useState(DEFAULT_QC_THRESHOLDS.minDurationMs);
+  const [batchEditNotice, setBatchEditNotice] = useState<{
+    tone: "ok" | "warn";
+    message: string;
+  } | null>(null);
+  const cueTextAreaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const audioFileInputRef = useRef<HTMLInputElement>(null);
 
@@ -641,6 +669,33 @@ export function SubtitleInspectorTab({
     selectedCue ? fontDiagnosticOverride : undefined,
   );
   const overlapCount = countOverlappingSubtitlePairs(cues);
+
+  const searchSummary = useMemo(
+    () => searchSubtitleCues(cues, searchQuery, { caseSensitive: searchCaseSensitive }),
+    [cues, searchQuery, searchCaseSensitive],
+  );
+  const qcReport = useMemo(
+    () =>
+      analyzeSubtitleReadability(cues, {
+        maxCps: qcMaxCps,
+        maxCharsPerLine: qcMaxCharsPerLine,
+        minDurationMs: qcMinDurationMs,
+      }),
+    [cues, qcMaxCps, qcMaxCharsPerLine, qcMinDurationMs],
+  );
+  const nextAdjacentCue = useMemo(
+    () => (selectedCue ? findNextAdjacentSubtitleCue(cues, selectedCue.id) : null),
+    [cues, selectedCue],
+  );
+  const visibleCues = useMemo(() => {
+    const matchedSet = new Set(searchSummary.matchedCueIds);
+    const issueSet = new Set(qcReport.issueCueIds);
+    return cues.filter((cue) => {
+      if (filterSearchOnly && searchSummary.query && !matchedSet.has(cue.id)) return false;
+      if (filterQcOnly && !issueSet.has(cue.id)) return false;
+      return true;
+    });
+  }, [cues, filterSearchOnly, filterQcOnly, searchSummary, qcReport]);
 
   const fallbackTimelineDurationMs =
     timeline && timeline.totalDurationMs > 0
@@ -1231,6 +1286,182 @@ export function SubtitleInspectorTab({
     setKaraokeStatus("標準字幕表示へ戻しました");
   };
 
+  const handleJumpToNextSearchMatch = () => {
+    const nextId = findNextCyclicCueId(searchSummary.matchedCueIds, selectedCue?.id ?? null);
+    if (!nextId) {
+      setBatchEditNotice({ tone: "warn", message: "一致する字幕がありません" });
+      return;
+    }
+    const target = cues.find((c) => c.id === nextId);
+    if (target) {
+      studio.setSelectedSubtitleCueId(target.id);
+      studio.setPlayheadMs(target.startMs);
+    }
+  };
+
+  const handleJumpToNextQcIssue = () => {
+    const nextId = findNextCyclicCueId(qcReport.issueCueIds, selectedCue?.id ?? null);
+    if (!nextId) {
+      setBatchEditNotice({ tone: "ok", message: "要確認の字幕はありません" });
+      return;
+    }
+    const target = cues.find((c) => c.id === nextId);
+    if (target) {
+      studio.setSelectedSubtitleCueId(target.id);
+      studio.setPlayheadMs(target.startMs);
+      const issues = qcReport.issuesByCueId[target.id] ?? [];
+      setBatchEditNotice({
+        tone: "warn",
+        message: `要確認字幕へ移動: ${issues.map((i) => i.labelJa).join("・")}`,
+      });
+    }
+  };
+
+  const handleReplaceSelectedCue = async () => {
+    if (!selectedCue || batchBusy) return;
+    const result = replaceSubtitleCueText(cues, selectedCue.id, searchQuery, replaceText, {
+      caseSensitive: searchCaseSensitive,
+    });
+    if (result.rejectedReason === "empty_query") {
+      setBatchEditNotice({ tone: "warn", message: "検索語句を入力してください" });
+      return;
+    }
+    if (result.rejectedReason === "no_match") {
+      setBatchEditNotice({ tone: "warn", message: "選択中の字幕に一致する語句がありません" });
+      return;
+    }
+    if (result.rejectedReason === "no_change") {
+      setBatchEditNotice({ tone: "warn", message: "置換前後が同じ内容です" });
+      return;
+    }
+    if (result.rejectedReason === "would_become_empty") {
+      setBatchEditNotice({
+        tone: "warn",
+        message: "置換すると字幕が空になるため中止しました（削除はゴミ箱ボタンを使用）",
+      });
+      return;
+    }
+    if (!result.updatedCue) return;
+    setBatchBusy(true);
+    try {
+      await studio.upsertSubtitleCue(result.updatedCue);
+      studio.setSelectedSubtitleCueId(result.updatedCue.id);
+      setBatchEditNotice({
+        tone: "ok",
+        message: `選択中の字幕を ${result.replacedCount} 箇所置換しました`,
+      });
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleReplaceAllCues = async () => {
+    if (batchBusy) return;
+    const result = replaceAllSubtitleCuesText(cues, searchQuery, replaceText, {
+      caseSensitive: searchCaseSensitive,
+    });
+    if (result.rejectedReason === "empty_query") {
+      setBatchEditNotice({ tone: "warn", message: "検索語句を入力してください" });
+      return;
+    }
+    if (result.rejectedReason === "no_match") {
+      setBatchEditNotice({ tone: "warn", message: "一致する字幕が見つかりません" });
+      return;
+    }
+    if (result.rejectedReason === "no_change") {
+      setBatchEditNotice({ tone: "warn", message: "置換前後が同じ内容です" });
+      return;
+    }
+    if (result.rejectedReason === "would_become_empty") {
+      setBatchEditNotice({
+        tone: "warn",
+        message: `置換すると空になるため ${result.skippedEmptyCount} 件をスキップしました`,
+      });
+      return;
+    }
+    setBatchBusy(true);
+    try {
+      for (const updated of result.updatedCues) {
+        await studio.upsertSubtitleCue(updated);
+      }
+      if (selectedCue) {
+        studio.setSelectedSubtitleCueId(selectedCue.id);
+      }
+      const skipNote =
+        result.skippedEmptyCount > 0 ? `（空になる ${result.skippedEmptyCount} 件はスキップ）` : "";
+      setBatchEditNotice({
+        tone: "ok",
+        message: `${result.updatedCueCount} 件・計 ${result.totalReplacedCount} 箇所を一括置換しました${skipNote}`,
+      });
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleSplitSelectedCue = async () => {
+    if (!selectedCue || batchBusy) return;
+    const textarea = cueTextAreaRef.current;
+    const cursorIndex =
+      textarea &&
+      document.activeElement === textarea &&
+      textarea.selectionStart === textarea.selectionEnd
+        ? textarea.selectionStart
+        : null;
+    const result = splitSubtitleCue(selectedCue, cues, {
+      playheadMs: studio.playheadMs,
+      textCursorIndex: cursorIndex,
+    });
+    if (result.rejectedReason === "too_short") {
+      setBatchEditNotice({
+        tone: "warn",
+        message: "表示時間が短すぎるため分割できません（400ms 以上必要）",
+      });
+      return;
+    }
+    if (result.rejectedReason === "text_too_short" || !result.first || !result.second) {
+      setBatchEditNotice({
+        tone: "warn",
+        message: "本文が短すぎるため 2 件へ分割できません",
+      });
+      return;
+    }
+    setBatchBusy(true);
+    try {
+      await studio.upsertSubtitleCue(result.first);
+      await studio.upsertSubtitleCue(result.second);
+      studio.setSelectedSubtitleCueId(result.second.id);
+      studio.setPlayheadMs(result.second.startMs);
+      setBatchEditNotice({
+        tone: "ok",
+        message: `字幕を ${formatRulerLabel(result.splitMs ?? result.second.startMs)} で 2 件に分割しました`,
+      });
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleMergeSelectedWithNext = async () => {
+    if (!selectedCue || !nextAdjacentCue || batchBusy) return;
+    const result = mergeSubtitleCueWithNext(cues, selectedCue.id, { separator: "\n" });
+    if (result.rejectedReason || !result.merged || !result.removedCueId) {
+      setBatchEditNotice({ tone: "warn", message: "結合できる次の字幕がありません" });
+      return;
+    }
+    setBatchBusy(true);
+    try {
+      await studio.upsertSubtitleCue(result.merged);
+      await studio.removeSubtitleCue(result.removedCueId);
+      studio.setSelectedSubtitleCueId(result.merged.id);
+      studio.setPlayheadMs(result.merged.startMs);
+      setBatchEditNotice({
+        tone: "ok",
+        message: `隣接する字幕と結合しました（${formatRulerLabel(result.merged.startMs)}–${formatRulerLabel(result.merged.endMs)}）`,
+      });
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
   const canvasDimensions = resolveSubtitleCanvasDimensions(studio);
   const currentPlayheadMs = Math.max(0, Math.round(studio.playheadMs));
 
@@ -1256,7 +1487,7 @@ export function SubtitleInspectorTab({
               : "bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <MessageSquareText className="h-3 w-3 shrink-0 text-[#c78d36]" />
+          <MessageSquareText className="h-3 w-3 shrink-0 text-[var(--status-warn)]" />
           <span className="whitespace-nowrap">
             字幕{cues.length > 0 ? ` (${cues.length})` : ""}
           </span>
@@ -1280,7 +1511,7 @@ export function SubtitleInspectorTab({
               : "bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <AudioWaveform className="h-3 w-3 shrink-0 text-[#65b5ff]" />
+          <AudioWaveform className="h-3 w-3 shrink-0 text-[var(--tone-blue-fg)]" />
           <span className="whitespace-nowrap">音声同期</span>
         </button>
         <button
@@ -1311,7 +1542,7 @@ export function SubtitleInspectorTab({
                 className="flex items-center justify-between gap-1.5 rounded-[3px] border border-[var(--accent-focus)]/60 bg-[var(--accent-tint)] px-2 py-1.5 text-[10px] text-[var(--text-primary)]"
               >
                 <div className="flex min-w-0 items-center gap-1.5">
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#34d399]" />
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]" />
                   <span className="truncate">{titleInsertFeedback.notice}</span>
                 </div>
                 <button
@@ -1401,7 +1632,7 @@ export function SubtitleInspectorTab({
                     title="WebVTT 形式でワンクリック書き出し"
                     className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
                   >
-                    <Download className="h-3 w-3 text-[#65b5ff]" />
+                    <Download className="h-3 w-3 text-[var(--tone-blue-fg)]" />
                     <span>VTT 書き出し</span>
                   </button>
                 </div>
@@ -1603,7 +1834,7 @@ export function SubtitleInspectorTab({
                   ) : (
                     <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
                   )}
-                  <Sparkles className="h-3 w-3 shrink-0 text-[#f5b942]" />
+                  <Sparkles className="h-3 w-3 shrink-0 text-[var(--status-warn)]" />
                   <span className="truncate whitespace-nowrap">カラオケ強調・テロップ装飾</span>
                 </span>
                 <span className="flex shrink-0 items-center gap-1">
@@ -1651,7 +1882,7 @@ export function SubtitleInspectorTab({
                   <span>全字幕の時間オフセット調整（±ms）</span>
                 </span>
                 {overlapCount > 0 && (
-                  <span className="rounded-[2px] bg-[#5a3b18] px-1.5 py-0.5 text-[9px] text-[#ffd08a] tabular-nums">
+                  <span className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[9px] text-[var(--tone-amber-fg)] tabular-nums">
                     重なり {overlapCount} 件
                   </span>
                 )}
@@ -1700,27 +1931,293 @@ export function SubtitleInspectorTab({
                 onClick={() => void handleResolveOverlaps()}
                 className="flex h-[24px] w-full items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:opacity-40"
               >
-                <Sparkles className="h-3 w-3 text-[#e0a84f]" />
+                <Sparkles className="h-3 w-3 text-[var(--status-warn)]" />
                 <span>重なり字幕を自動整理</span>
               </button>
             </div>
 
+            {/* Readability QC Summary Bar */}
+            <div
+              data-testid="subtitle-qc-bar"
+              className="space-y-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
+                <span className="flex items-center gap-1 font-semibold text-[var(--text-primary)]">
+                  <CheckCircle2
+                    className={`h-3 w-3 shrink-0 ${
+                      qcReport.counts.totalIssueCues > 0
+                        ? "text-[var(--status-warn)]"
+                        : "text-[var(--status-ok)]"
+                    }`}
+                  />
+                  <span>読みやすさ品質チェック</span>
+                </span>
+                <span
+                  data-testid="subtitle-qc-summary-badge"
+                  className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-semibold tabular-nums ${
+                    qcReport.counts.totalIssueCues > 0
+                      ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                      : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                  }`}
+                >
+                  {qcReport.counts.totalIssueCues > 0
+                    ? `要確認 ${qcReport.counts.totalIssueCues} 件`
+                    : "問題 0 件"}
+                </span>
+              </div>
+
+              {qcReport.counts.totalIssueCues > 0 && (
+                <div className="flex flex-wrap gap-1 text-[9px] tabular-nums">
+                  {qcReport.counts.cpsExceeded > 0 && (
+                    <span className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[var(--tone-amber-fg)]">
+                      速すぎ {qcReport.counts.cpsExceeded}
+                    </span>
+                  )}
+                  {qcReport.counts.lineTooLong > 0 && (
+                    <span className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[var(--tone-amber-fg)]">
+                      行長すぎ {qcReport.counts.lineTooLong}
+                    </span>
+                  )}
+                  {qcReport.counts.tooShort > 0 && (
+                    <span className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 py-0.5 text-[var(--btn-danger-fg)]">
+                      短すぎ {qcReport.counts.tooShort}
+                    </span>
+                  )}
+                  {qcReport.counts.overlap > 0 && (
+                    <span className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 py-0.5 text-[var(--btn-danger-fg)]">
+                      重なり {qcReport.counts.overlap}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="subtitle-qc-filter-btn"
+                  aria-pressed={filterQcOnly}
+                  onClick={() => setFilterQcOnly((prev) => !prev)}
+                  className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-medium ${
+                    filterQcOnly
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  要確認のみ表示
+                </button>
+                <button
+                  type="button"
+                  data-testid="subtitle-qc-next-btn"
+                  disabled={qcReport.counts.totalIssueCues === 0}
+                  onClick={handleJumpToNextQcIssue}
+                  className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:opacity-40"
+                >
+                  次の問題へ
+                </button>
+                <button
+                  type="button"
+                  aria-expanded={qcSettingsOpen}
+                  onClick={() => setQcSettingsOpen((prev) => !prev)}
+                  className="ml-auto h-[22px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 text-[9px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  基準調整
+                </button>
+              </div>
+
+              {qcSettingsOpen && (
+                <div className="grid grid-cols-3 gap-1 border-t border-[var(--border-subtle)] pt-1.5 text-[9px]">
+                  <label className="space-y-0.5">
+                    <span className="block text-[var(--text-muted)]">上限(字/秒)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={40}
+                      value={qcMaxCps}
+                      onChange={(e) => {
+                        const v = Number.parseFloat(e.target.value);
+                        if (!Number.isNaN(v) && v >= 1) setQcMaxCps(v);
+                      }}
+                      className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-[10px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="block text-[var(--text-muted)]">1行上限字</span>
+                    <input
+                      type="number"
+                      min={4}
+                      max={60}
+                      value={qcMaxCharsPerLine}
+                      onChange={(e) => {
+                        const v = Number.parseInt(e.target.value, 10);
+                        if (!Number.isNaN(v) && v >= 4) setQcMaxCharsPerLine(v);
+                      }}
+                      className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-[10px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="block text-[var(--text-muted)]">最短(ms)</span>
+                    <input
+                      type="number"
+                      min={100}
+                      step={100}
+                      max={5000}
+                      value={qcMinDurationMs}
+                      onChange={(e) => {
+                        const v = Number.parseInt(e.target.value, 10);
+                        if (!Number.isNaN(v) && v >= 100) setQcMinDurationMs(v);
+                      }}
+                      className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-[10px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+
+            {/* Cross-Subtitle Search & Batch Replace Bar */}
+            <div
+              data-testid="subtitle-search-replace-bar"
+              className="space-y-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
+                <span className="flex items-center gap-1 font-semibold text-[var(--text-primary)]">
+                  <Search className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+                  <span>検索・一括置換</span>
+                </span>
+                <span
+                  data-testid="subtitle-search-count"
+                  className="text-[9px] text-[var(--text-secondary)] tabular-nums"
+                >
+                  {searchSummary.query
+                    ? `一致 ${searchSummary.matchedCueCount} 件 / ${searchSummary.totalMatches} 箇所`
+                    : "全字幕を対象に検索"}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1">
+                <input
+                  type="text"
+                  data-testid="subtitle-search-input"
+                  aria-label="字幕を検索"
+                  value={searchQuery}
+                  onChange={(e) => {
+                    setBatchEditNotice(null);
+                    setSearchQuery(e.target.value);
+                  }}
+                  placeholder="検索する語句..."
+                  className="h-[24px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)]"
+                />
+                <button
+                  type="button"
+                  data-testid="subtitle-search-case-btn"
+                  aria-pressed={searchCaseSensitive}
+                  title="大文字・小文字を区別"
+                  onClick={() => setSearchCaseSensitive((prev) => !prev)}
+                  className={`h-[24px] shrink-0 rounded-[2px] border px-1.5 font-mono text-[10px] font-semibold ${
+                    searchCaseSensitive
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+                  }`}
+                >
+                  Aa
+                </button>
+                <button
+                  type="button"
+                  data-testid="subtitle-search-filter-btn"
+                  aria-pressed={filterSearchOnly}
+                  onClick={() => setFilterSearchOnly((prev) => !prev)}
+                  className={`h-[24px] shrink-0 rounded-[2px] border px-1.5 text-[9.5px] font-medium ${
+                    filterSearchOnly
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+                  }`}
+                >
+                  絞込
+                </button>
+                <button
+                  type="button"
+                  data-testid="subtitle-search-next-btn"
+                  disabled={searchSummary.matchedCueCount === 0}
+                  onClick={handleJumpToNextSearchMatch}
+                  className="h-[24px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:opacity-40"
+                >
+                  次へ
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1">
+                <input
+                  type="text"
+                  data-testid="subtitle-replace-input"
+                  aria-label="置換後の語句"
+                  value={replaceText}
+                  onChange={(e) => {
+                    setBatchEditNotice(null);
+                    setReplaceText(e.target.value);
+                  }}
+                  placeholder="置換後の語句（空欄で語句削除）"
+                  className="h-[24px] min-w-[120px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)]"
+                />
+                <button
+                  type="button"
+                  data-testid="subtitle-replace-one-btn"
+                  disabled={!searchSummary.query || !selectedCue || batchBusy}
+                  onClick={() => void handleReplaceSelectedCue()}
+                  className="inline-flex h-[24px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[9.5px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:opacity-40"
+                >
+                  <Replace className="h-3 w-3" />
+                  <span>1件置換</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="subtitle-replace-all-btn"
+                  disabled={
+                    !searchSummary.query || searchSummary.matchedCueCount === 0 || batchBusy
+                  }
+                  onClick={() => void handleReplaceAllCues()}
+                  className="inline-flex h-[24px] shrink-0 items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2 text-[9.5px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-40"
+                >
+                  <span>すべて置換</span>
+                </button>
+              </div>
+
+              {batchEditNotice && (
+                <p
+                  role="status"
+                  data-testid="subtitle-batch-status"
+                  className={`m-0 text-[9.5px] leading-snug ${
+                    batchEditNotice.tone === "warn"
+                      ? "text-[var(--status-warn)]"
+                      : "text-[var(--status-ok)]"
+                  }`}
+                >
+                  {batchEditNotice.message}
+                </p>
+              )}
+            </div>
+
             {/* Subtitle Cue List */}
-            <div className="max-h-[120px] space-y-1 overflow-y-auto">
-              {cues.length === 0 ? (
+            <div className="max-h-[140px] space-y-1 overflow-y-auto">
+              {visibleCues.length === 0 ? (
                 <p className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 py-2.5 text-center text-[10px] text-[var(--text-muted)]">
-                  字幕はまだありません。上の入力欄または字幕ファイル読込から追加してください。
+                  {cues.length === 0
+                    ? "字幕はまだありません。上の入力欄または字幕ファイル読込から追加してください。"
+                    : "条件に一致する字幕がありません。絞り込みを解除して確認してください。"}
                 </p>
               ) : (
-                cues.map((cue) => {
+                visibleCues.map((cue) => {
                   const active = selectedCue?.id === cue.id;
+                  const cueIssues = qcReport.issuesByCueId[cue.id] ?? [];
+                  const matchCount = searchSummary.matchCountByCueId[cue.id] ?? 0;
                   return (
                     <div
                       key={cue.id}
+                      data-testid={`subtitle-cue-row-${cue.id}`}
                       className={`flex items-center justify-between gap-1.5 rounded-[2px] border px-2 py-1 text-[11px] ${
                         active
                           ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
-                          : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]"
+                          : matchCount > 0
+                            ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]"
                       }`}
                     >
                       <button
@@ -1731,9 +2228,29 @@ export function SubtitleInspectorTab({
                         }}
                         className="min-w-0 flex-1 text-left"
                       >
-                        <div className="text-[9px] text-[#e0a84f] tabular-nums">
-                          {formatRulerLabel(cue.startMs)} – {formatRulerLabel(cue.endMs)} ·{" "}
-                          {cue.style.position}
+                        <div className="flex flex-wrap items-center gap-1 text-[9px] tabular-nums">
+                          <span className="text-[var(--status-warn)]">
+                            {formatRulerLabel(cue.startMs)} – {formatRulerLabel(cue.endMs)} ·{" "}
+                            {cue.style.position}
+                          </span>
+                          {matchCount > 0 && (
+                            <span className="rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--bg-surface)] px-1 text-[8.5px] font-semibold text-[var(--tone-blue-fg)]">
+                              一致 {matchCount}
+                            </span>
+                          )}
+                          {cueIssues.map((issue) => (
+                            <span
+                              key={`${issue.code}-${issue.detailJa}`}
+                              title={issue.detailJa}
+                              className={`rounded-[2px] border px-1 text-[8.5px] font-semibold ${
+                                issue.code === "overlap" || issue.code === "too_short"
+                                  ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                                  : "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                              }`}
+                            >
+                              {issue.labelJa}
+                            </span>
+                          ))}
                         </div>
                         <div className="truncate text-[11px] text-[var(--text-primary)]">
                           {cue.text}
@@ -1741,7 +2258,7 @@ export function SubtitleInspectorTab({
                       </button>
                       <button
                         type="button"
-                        aria-label={`字幕 ${cue.id} を削除`}
+                        aria-label="この字幕を削除"
                         onClick={() => void studio.removeSubtitleCue(cue.id)}
                         className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-canvas)] hover:text-[var(--status-danger)]"
                       >
@@ -1760,19 +2277,44 @@ export function SubtitleInspectorTab({
                   <span className="whitespace-nowrap text-[10px] font-semibold text-[var(--text-secondary)]">
                     選択字幕の編集
                   </span>
-                  <button
-                    type="button"
-                    disabled={cues.length === 0 || batchBusy}
-                    onClick={() => void handleApplyStyleToAll()}
-                    title="現在の書体・サイズ・色・縁取り・背景帯・配置・アニメーションを全字幕へ統一適用"
-                    className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-40"
-                  >
-                    <Paintbrush className="h-3 w-3 shrink-0" />
-                    <span>このスタイルを全字幕へ一括適用</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <button
+                      type="button"
+                      data-testid="subtitle-split-btn"
+                      disabled={batchBusy}
+                      onClick={() => void handleSplitSelectedCue()}
+                      title="再生位置（区間内）または本文の中央・句読点で 2 件に分割"
+                      className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:opacity-40"
+                    >
+                      <Scissors className="h-3 w-3 shrink-0" />
+                      <span>分割</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="subtitle-merge-next-btn"
+                      disabled={!nextAdjacentCue || batchBusy}
+                      onClick={() => void handleMergeSelectedWithNext()}
+                      title="直後の字幕と 1 件に結合"
+                      className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:opacity-40"
+                    >
+                      <Merge className="h-3 w-3 shrink-0" />
+                      <span>次と結合</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={cues.length === 0 || batchBusy}
+                      onClick={() => void handleApplyStyleToAll()}
+                      title="現在の書体・サイズ・色・縁取り・背景帯・配置・アニメーションを全字幕へ統一適用"
+                      className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-40"
+                    >
+                      <Paintbrush className="h-3 w-3 shrink-0" />
+                      <span>このスタイルを全字幕へ一括適用</span>
+                    </button>
+                  </div>
                 </div>
 
                 <textarea
+                  ref={cueTextAreaRef}
                   rows={2}
                   value={selectedCue.text}
                   aria-label="選択字幕テキスト"
