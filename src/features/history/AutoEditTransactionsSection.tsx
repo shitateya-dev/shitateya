@@ -3,6 +3,7 @@ import { useState } from "react";
 import {
   AUTO_EDIT_TX_STATUS_LABEL_JA,
   autoEditTxActions,
+  normalizeAutoEditSourceLabel,
   useAutoEditTxState,
 } from "./autoEditTxStore";
 
@@ -108,7 +109,7 @@ export function AutoEditTransactionsSection({ className = "" }: AutoEditTransact
                     {tx.stepCount} ステップ
                   </span>
                   <span className="text-[10px] text-[var(--text-secondary)]">
-                    元: {tx.sourceLabel}
+                    元: {normalizeAutoEditSourceLabel(tx.sourceLabel)}
                   </span>
                 </div>
 

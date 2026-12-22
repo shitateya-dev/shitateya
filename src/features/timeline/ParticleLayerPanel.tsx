@@ -77,7 +77,7 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
         type="button"
         data-testid="particle-section-toggle"
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center justify-between gap-2 bg-[var(--bg-surface)] px-2.5 py-2 text-left text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"
+        className="flex w-full items-center justify-between gap-2 bg-[var(--bg-surface)] px-2.5 py-2 text-left text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
       >
         <span className="flex min-w-0 items-center gap-1.5">
           {open ? (
@@ -137,7 +137,7 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
               disabled={!canUndo}
               onClick={() => particleStoreActions.undo()}
               title="直前のパーティクル変更を取り消す"
-              className="ml-auto flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
+              className="ml-auto flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Undo2 className="h-3 w-3" />
               <span>元に戻す</span>
@@ -177,7 +177,7 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
                     data-testid="particle-layer-row"
                     className={`flex items-center gap-1.5 rounded-[2px] border px-2 py-1 ${
                       isSelected
-                        ? "border-[var(--accent-focus)] bg-[var(--bg-elevated)]"
+                        ? "border-[var(--accent-focus)] bg-[var(--bg-active)]"
                         : "border-[var(--border-subtle)] bg-[var(--bg-surface)]"
                     }`}
                   >
@@ -280,7 +280,7 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
                     }
                     className={`rounded-[2px] border px-2 py-1 text-[10px] font-medium ${
                       selected.kind === kind
-                        ? "border-[var(--accent-focus)] bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+                        ? "border-[var(--accent-focus)] bg-[var(--bg-active)] text-[var(--text-primary)]"
                         : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
                     }`}
                   >
@@ -303,7 +303,7 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
                     }
                     className={`rounded-[2px] border px-1.5 py-1 text-[10px] font-medium ${
                       selected.depth === depth
-                        ? "border-[var(--accent-focus)] bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+                        ? "border-[var(--accent-focus)] bg-[var(--bg-active)] text-[var(--text-primary)]"
                         : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
                     }`}
                   >

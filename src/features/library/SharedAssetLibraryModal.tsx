@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { AssetLibraryEntryDto_Serialize, AssetLibraryKindDto } from "../../generated/bindings";
 import {
@@ -255,24 +256,31 @@ export function SharedAssetLibraryModal({
     }
   }, [open, state.initialized]);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
+  const registerFormOpenRef = useRef(state.registerFormOpen);
+  registerFormOpenRef.current = state.registerFormOpen;
+  const mutatingRef = useRef(state.mutating);
+  mutatingRef.current = state.mutating;
+
   useEffect(() => {
-    if (!open || typeof window === "undefined") return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      if (editing) {
+    if (!open) return;
+    return registerModalEscapeHandler(() => {
+      if (mutatingRef.current) return;
+      if (editingRef.current) {
         setEditing(false);
         setEditDraft(null);
         return;
       }
-      if (state.registerFormOpen) {
+      if (registerFormOpenRef.current) {
         assetLibraryActions.setRegisterFormOpen(false);
         return;
       }
-      onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [editing, onClose, open, state.registerFormOpen]);
+      onCloseRef.current();
+    });
+  }, [open]);
 
   const filteredEntries = useMemo(
     () =>
@@ -614,7 +622,7 @@ export function SharedAssetLibraryModal({
       aria-label="共有素材ライブラリー"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 p-3 backdrop-blur-[2px]"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) {
+        if (event.target === event.currentTarget && !state.mutating) {
           onClose();
         }
       }}
@@ -672,9 +680,12 @@ export function SharedAssetLibraryModal({
             <button
               type="button"
               data-testid="asset-library-close-btn"
-              onClick={onClose}
+              disabled={state.mutating}
+              onClick={() => {
+                if (!state.mutating) onClose();
+              }}
               aria-label="共有素材ライブラリーを閉じる"
-              className="flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <X className="h-3.5 w-3.5" strokeWidth={1.8} />
             </button>
@@ -1063,7 +1074,7 @@ export function SharedAssetLibraryModal({
                       data-testid="asset-library-batch-import-btn"
                       disabled={state.mutating}
                       onClick={() => void handleBatchImportToCurrentProject(pickedEntries)}
-                      className="flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[4px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] shadow-sm transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+                      className="flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[4px] border enabled:border-transparent bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] shadow-sm transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <Download className="h-3 w-3 shrink-0" strokeWidth={2.1} />
                       <span>選択した {pickedEntries.length} 件をまとめて取り込む</span>
@@ -1074,7 +1085,7 @@ export function SharedAssetLibraryModal({
                     data-testid="asset-library-open-compare-btn"
                     disabled={pickedEntries.length < 2}
                     onClick={() => assetLibraryActions.openCompareMode()}
-                    className={`flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[4px] border px-2.5 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                    className={`flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[4px] border px-2.5 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                       state.inspectorMode === "compare" && !state.registerFormOpen
                         ? "border-[var(--accent-focus)] bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
                         : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
@@ -1088,7 +1099,7 @@ export function SharedAssetLibraryModal({
                     data-testid="asset-library-open-style-bible-btn"
                     disabled={pickedEntries.length < 2}
                     onClick={() => assetLibraryActions.openStyleBibleMode()}
-                    className={`flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[4px] border px-2.5 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                    className={`flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[4px] border px-2.5 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                       state.inspectorMode === "style_bible" && !state.registerFormOpen
                         ? "border-[var(--accent-focus)] bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
                         : "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25"
@@ -1489,7 +1500,7 @@ export function SharedAssetLibraryModal({
                       !registerDraft.sourcePath.trim()
                     }
                     onClick={() => void handleRegisterSubmit()}
-                    className="flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] bg-[var(--accent-focus)] px-3.5 text-[11.5px] font-semibold text-[var(--accent-on-solid)] transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+                    className="flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] border enabled:border-transparent bg-[var(--accent-focus)] px-3.5 text-[11.5px] font-semibold text-[var(--accent-on-solid)] transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <Plus className="h-3.5 w-3.5" strokeWidth={2} />
                     <span>共有ライブラリーへ保存</span>
@@ -1793,7 +1804,7 @@ export function SharedAssetLibraryModal({
                             data-testid="asset-library-edit-save-btn"
                             disabled={state.mutating}
                             onClick={() => void handleSaveEdit()}
-                            className="h-[22px] whitespace-nowrap rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10.5px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-45"
+                            className="h-[22px] whitespace-nowrap rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-2.5 text-[10.5px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                           >
                             保存
                           </button>
@@ -2042,7 +2053,7 @@ export function SharedAssetLibraryModal({
                     data-testid="asset-library-import-btn"
                     disabled={state.mutating}
                     onClick={() => void handleImportToCurrentProject(selectedEntry)}
-                    className="flex h-[32px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] bg-[var(--accent-focus)] px-3.5 text-[12px] font-semibold text-[var(--accent-on-solid)] shadow-sm transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+                    className="flex h-[32px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] border enabled:border-transparent bg-[var(--accent-focus)] px-3.5 text-[12px] font-semibold text-[var(--accent-on-solid)] shadow-sm transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <Download className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
                     <span>この作品へ取り込む</span>

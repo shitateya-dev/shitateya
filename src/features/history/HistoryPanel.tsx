@@ -80,7 +80,7 @@ function WorkspaceBadge({ workspace }: { workspace: HistoryWorkspaceKind }) {
   return (
     <span
       data-workspace-badge={workspace}
-      className="inline-flex h-[16px] shrink-0 items-center rounded-[2px] border px-1 text-[9px] font-semibold leading-none tracking-[0.02em]"
+      className="inline-flex h-[16px] shrink-0 items-center rounded-[2px] border px-1 text-[10px] font-semibold leading-none tracking-[0.02em]"
       style={{
         backgroundColor: meta.badgeBg,
         color: meta.badgeText,
@@ -256,12 +256,10 @@ export function HistoryPanel<TSnapshot = unknown>({
                 ? `元に戻す: ${summary.nextUndoLabel} (${undoShortcut})`
                 : `元に戻す (${undoShortcut})`
             }
-            className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-35"
+            className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Undo2 className="h-3 w-3 shrink-0" strokeWidth={1.7} />
-            <span className="font-timecode text-[9px] text-[var(--text-muted)]">
-              {undoShortcut}
-            </span>
+            <span className="font-timecode text-[10px] text-current">{undoShortcut}</span>
           </button>
 
           <button
@@ -275,12 +273,10 @@ export function HistoryPanel<TSnapshot = unknown>({
                 ? `やり直し: ${summary.nextRedoLabel} (${redoShortcut})`
                 : `やり直し (${redoShortcut})`
             }
-            className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-35"
+            className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Redo2 className="h-3 w-3 shrink-0" strokeWidth={1.7} />
-            <span className="font-timecode text-[9px] text-[var(--text-muted)]">
-              {redoShortcut}
-            </span>
+            <span className="font-timecode text-[10px] text-current">{redoShortcut}</span>
           </button>
 
           <button
@@ -290,7 +286,7 @@ export function HistoryPanel<TSnapshot = unknown>({
             onClick={handleClearHistory}
             aria-label="履歴をクリア"
             title="操作履歴をクリア（名前付きスナップショットは保持）"
-            className="flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-transparent text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)] disabled:cursor-not-allowed disabled:opacity-35"
+            className="flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-transparent text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Trash2 className="h-3 w-3" strokeWidth={1.7} />
           </button>
@@ -334,7 +330,7 @@ export function HistoryPanel<TSnapshot = unknown>({
           <GitCompareArrows className="h-3 w-3 shrink-0" strokeWidth={1.7} />
           <span>スナップショット・A/B比較</span>
           {compareState.snapshots.length > 0 && (
-            <span className="tabular-nums rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] leading-none text-[var(--text-secondary)]">
+            <span className="tabular-nums rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] leading-none text-[var(--text-secondary)]">
               {compareState.snapshots.length}
             </span>
           )}
@@ -355,7 +351,7 @@ export function HistoryPanel<TSnapshot = unknown>({
           <Layers className="h-3 w-3 shrink-0" strokeWidth={1.7} />
           <span>自動編集</span>
           {autoEditTxState.transactions.length > 0 && (
-            <span className="tabular-nums rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] leading-none text-[var(--text-secondary)]">
+            <span className="tabular-nums rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] leading-none text-[var(--text-secondary)]">
               {autoEditTxState.transactions.length}
             </span>
           )}
@@ -390,7 +386,7 @@ export function HistoryPanel<TSnapshot = unknown>({
                 onClick={handleSaveSnapshot}
                 aria-label="現在の状態をスナップショット保存"
                 title="現在の編集状態を名前付きスナップショットとして保存"
-                className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-35"
+                className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Camera className="h-2.5 w-2.5 text-[var(--status-ok)]" strokeWidth={1.8} />
                 <span>保存</span>
@@ -414,7 +410,7 @@ export function HistoryPanel<TSnapshot = unknown>({
                 disabled={!canCreateSnapshot}
                 placeholder="スナップショット名（省略で自動採番）..."
                 aria-label="スナップショット名"
-                className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-45"
+                className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:placeholder:text-[var(--select-fg-disabled)] disabled:opacity-100"
               />
             </div>
 
@@ -458,7 +454,7 @@ export function HistoryPanel<TSnapshot = unknown>({
                         <span className="min-w-0 flex-1 truncate font-medium text-[var(--text-primary)]">
                           {snap.name}
                         </span>
-                        <span className="font-timecode shrink-0 text-[9px] text-[var(--text-muted)]">
+                        <span className="font-timecode shrink-0 text-[10px] text-[var(--text-muted)]">
                           {formatHistoryTimestamp(snap.createdAtMs)}
                         </span>
                       </button>
@@ -496,7 +492,7 @@ export function HistoryPanel<TSnapshot = unknown>({
                     aria-selected={active}
                     data-history-filter={tab.id}
                     onClick={() => setWorkspaceFilter(tab.id)}
-                    className={`h-[19px] truncate rounded-[2px] px-1 text-[9px] font-medium transition-colors ${
+                    className={`h-[20px] truncate rounded-[2px] px-1 text-[10px] font-medium transition-colors ${
                       active
                         ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
                         : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -578,7 +574,7 @@ export function HistoryPanel<TSnapshot = unknown>({
                       isCurrent
                         ? "border-l-2 border-l-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                         : isFuture
-                          ? "bg-[var(--bg-canvas)]/45 text-[var(--text-muted)] opacity-45 hover:bg-[var(--bg-hover)] hover:opacity-75"
+                          ? "bg-[var(--bg-canvas)]/55 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                           : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     }`}
                   >
@@ -602,7 +598,7 @@ export function HistoryPanel<TSnapshot = unknown>({
                             strokeWidth={2.2}
                           />
                         ) : (
-                          <span className="tabular-nums text-[9px] text-[var(--text-muted)]">
+                          <span className="tabular-nums text-[10px] text-[var(--text-muted)]">
                             {index + 1}
                           </span>
                         )}
@@ -615,7 +611,7 @@ export function HistoryPanel<TSnapshot = unknown>({
                             <span
                               data-history-origin="agent"
                               title="AI エージェントによる操作"
-                              className="inline-flex h-[15px] shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 text-[9px] font-semibold leading-none text-[var(--tone-amber-fg)]"
+                              className="inline-flex h-[15px] shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 text-[10px] font-semibold leading-none text-[var(--tone-amber-fg)]"
                             >
                               <Bot className="h-2.5 w-2.5" strokeWidth={1.8} />
                               <span>AI</span>
@@ -636,7 +632,7 @@ export function HistoryPanel<TSnapshot = unknown>({
                             <span
                               data-coalesced-count={entry.coalescedCount}
                               title={`連続操作 ${entry.coalescedCount} 回を 1 手に統合`}
-                              className="tabular-nums shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] text-[var(--text-secondary)]"
+                              className="tabular-nums shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-secondary)]"
                             >
                               ×{entry.coalescedCount}
                             </span>
@@ -650,7 +646,7 @@ export function HistoryPanel<TSnapshot = unknown>({
                         )}
                       </div>
 
-                      <span className="font-timecode mt-0.5 inline-flex shrink-0 items-center gap-0.5 text-[9px] text-[var(--text-muted)]">
+                      <span className="font-timecode mt-0.5 inline-flex shrink-0 items-center gap-0.5 text-[10px] text-[var(--text-muted)]">
                         <Clock className="h-2.5 w-2.5 opacity-60" strokeWidth={1.6} />
                         <span>{formatHistoryTimestamp(entry.timestampMs)}</span>
                       </span>

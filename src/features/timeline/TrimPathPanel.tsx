@@ -95,7 +95,7 @@ export function TrimPathPanel({ studio }: TrimPathPanelProps) {
         type="button"
         data-testid="trim-path-section-toggle"
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center justify-between gap-2 bg-[var(--bg-surface)] px-2.5 py-2 text-left text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"
+        className="flex w-full items-center justify-between gap-2 bg-[var(--bg-surface)] px-2.5 py-2 text-left text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
       >
         <span className="flex min-w-0 items-center gap-1.5">
           {open ? (

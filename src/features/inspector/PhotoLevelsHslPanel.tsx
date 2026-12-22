@@ -894,10 +894,7 @@ export function PhotoLevelsHslPanel({
   const previewBeforeHex = useMemo(() => formatRgbHex(previewBaseRgb), [previewBaseRgb]);
 
   return (
-    <div
-      data-testid="photo-levels-hsl-panel"
-      className={`space-y-3 px-2.5 py-2 ${disabled ? "opacity-55" : ""}`}
-    >
+    <div data-testid="photo-levels-hsl-panel" className="space-y-3 px-2.5 py-2">
       {/* =================================================================== */}
       {/* Section 1: Levels (レベル補正)                                        */}
       {/* =================================================================== */}
@@ -921,7 +918,7 @@ export function PhotoLevelsHslPanel({
               data-testid="levels-auto-btn"
               onClick={handleAutoLevels}
               title="ヒストグラムの黒点・白点から自動レベル補正を適用"
-              className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+              className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Sparkles className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
               <span>自動レベル補正</span>
@@ -933,7 +930,7 @@ export function PhotoLevelsHslPanel({
               onClick={handleResetAllLevels}
               title="全チャンネルのレベル補正をリセット"
               aria-label="レベル補正を全リセット"
-              className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+              className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <RotateCcw className="h-2.5 w-2.5" />
             </button>
@@ -958,7 +955,7 @@ export function PhotoLevelsHslPanel({
                 aria-pressed={isArmed}
                 title={opt.title}
                 onClick={() => photoCompareEyedropperActions.armEyedropper(opt.id)}
-                className={`flex h-[20px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1 text-[9.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+                className={`flex h-[20px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   isArmed
                     ? "border-cyan-400 bg-cyan-500/20 text-cyan-100 ring-1 ring-inset ring-cyan-400/70"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1016,7 +1013,7 @@ export function PhotoLevelsHslPanel({
             type="button"
             disabled={disabled || activeChannelNeutral}
             onClick={handleResetCurrentLevelsChannel}
-            className="text-[9px] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-30"
+            className="text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             {activeChannelMeta.label} 初期化
           </button>
@@ -1353,7 +1350,7 @@ export function PhotoLevelsHslPanel({
               data-testid="hsl-reset-band-btn"
               onClick={() => commitHsl(resetHslBand(hsl, activeHslBand))}
               title={`${activeBandMeta.label}の色相・彩度・輝度をリセット`}
-              className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+              className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <span>色帯リセット</span>
             </button>
@@ -1364,7 +1361,7 @@ export function PhotoLevelsHslPanel({
               onClick={() => commitHsl(createDefaultHslMixerState())}
               title="すべての色帯の HSL 調整を初期化"
               aria-label="HSL をすべてリセット"
-              className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+              className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <RotateCcw className="h-2.5 w-2.5" />
               <span>全リセット</span>
@@ -1390,7 +1387,7 @@ export function PhotoLevelsHslPanel({
                 className={`relative flex h-[22px] items-center gap-1 rounded-full border px-2 text-[10px] font-medium transition-colors ${
                   active
                     ? "border-[var(--accent-focus)] bg-[var(--bg-active)] text-[var(--text-primary)]"
-                    : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--select-border-hover)] hover:text-[var(--text-primary)]"
                 }`}
               >
                 <span

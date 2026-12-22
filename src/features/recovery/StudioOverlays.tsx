@@ -134,7 +134,7 @@ export function StudioOverlays({ studio }: StudioOverlaysProps) {
                 if (!recovery.pendingRecoveryDraft) return;
                 void restoreDraftIntoStudio(recovery.pendingRecoveryDraft, studio).catch(() => {});
               }}
-              className="flex h-[28px] items-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-50"
+              className="flex h-[28px] items-center gap-1.5 rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               <span>{recovery.restoringDraft ? "復元中..." : "前回の作業を復元"}</span>
@@ -144,7 +144,7 @@ export function StudioOverlays({ studio }: StudioOverlaysProps) {
               data-testid="recovery-discard-btn"
               disabled={recovery.restoringDraft}
               onClick={() => recoveryStoreActions.discardPendingRecoveryDraft()}
-              className="flex h-[28px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+              className="flex h-[28px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Trash2 className="h-3.5 w-3.5" />
               <span>破棄</span>
@@ -217,7 +217,7 @@ export function StudioOverlays({ studio }: StudioOverlaysProps) {
                 disabled={recovery.guardBusy}
                 onClick={() => recoveryStoreActions.cancelUnsavedGuard()}
                 aria-label="キャンセルして閉じる"
-                className="flex h-6 w-6 items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                className="flex h-6 w-6 items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -238,7 +238,7 @@ export function StudioOverlays({ studio }: StudioOverlaysProps) {
                 data-testid="unsaved-guard-cancel-btn"
                 disabled={recovery.guardBusy}
                 onClick={() => recoveryStoreActions.cancelUnsavedGuard()}
-                className="h-[28px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                className="h-[28px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 キャンセル
               </button>
@@ -247,7 +247,7 @@ export function StudioOverlays({ studio }: StudioOverlaysProps) {
                 data-testid="unsaved-guard-discard-btn"
                 disabled={recovery.guardBusy}
                 onClick={() => void recoveryStoreActions.confirmDiscardAndContinue()}
-                className="flex h-[28px] items-center gap-1.5 rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-3 text-[11px] font-medium text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)] disabled:opacity-40"
+                className="flex h-[28px] items-center gap-1.5 rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-3 text-[11px] font-medium text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 <span>破棄して続行</span>
@@ -257,7 +257,7 @@ export function StudioOverlays({ studio }: StudioOverlaysProps) {
                 data-testid="unsaved-guard-save-btn"
                 disabled={recovery.guardBusy}
                 onClick={() => void recoveryStoreActions.confirmSaveAndContinue()}
-                className="flex h-[28px] items-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-40"
+                className="flex h-[28px] items-center gap-1.5 rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Save className="h-3.5 w-3.5" />
                 <span>{recovery.guardBusy ? "保存中..." : "保存して続行"}</span>
@@ -275,6 +275,11 @@ export function StudioOverlays({ studio }: StudioOverlaysProps) {
           aria-modal="true"
           aria-label="キーボードショートカット一覧"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              recoveryStoreActions.setShortcutsModalOpen(false);
+            }
+          }}
         >
           <div className="flex max-h-[85vh] w-full max-w-[760px] flex-col overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] shadow-2xl">
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] px-3.5 py-2.5">

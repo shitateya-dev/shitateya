@@ -22,7 +22,8 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
   DiscoveredProjectFileDto_Serialize,
@@ -168,6 +169,57 @@ export function OpenProjectModal({
   );
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const inlineStateRef = useRef({
+    editingDefaultDir,
+    addingFolder,
+    addingSeries,
+    editingCardPath,
+    tagEditorPath,
+  });
+  inlineStateRef.current = {
+    editingDefaultDir,
+    addingFolder,
+    addingSeries,
+    editingCardPath,
+    tagEditorPath,
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    return registerModalEscapeHandler(() => {
+      if (busyRef.current) return;
+      const inline = inlineStateRef.current;
+      if (inline.editingDefaultDir) {
+        setEditingDefaultDir(false);
+        return;
+      }
+      if (inline.addingFolder) {
+        setAddingFolder(false);
+        return;
+      }
+      if (inline.addingSeries) {
+        setAddingSeries(false);
+        return;
+      }
+      if (inline.editingCardPath) {
+        setEditingCardPath(null);
+        setCardAssignmentDraft(null);
+        return;
+      }
+      if (inline.tagEditorPath) {
+        setTagEditorPath(null);
+        setNewTagDraft("");
+        setTagError(null);
+        return;
+      }
+      onCloseRef.current();
+    });
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -642,7 +694,7 @@ export function OpenProjectModal({
       aria-label="プロジェクトを開く"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px]"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) {
+        if (event.target === event.currentTarget && !busy) {
           onClose();
         }
       }}
@@ -683,7 +735,7 @@ export function OpenProjectModal({
                 }
               }}
               title="フォルダを再スキャン"
-              className="flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
+              className="flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <RefreshCw className="h-3 w-3" />
               <span>再読み込み</span>
@@ -692,8 +744,11 @@ export function OpenProjectModal({
               type="button"
               data-testid="open-project-modal-close"
               aria-label="プロジェクトを開くダイアログを閉じる"
-              onClick={onClose}
-              className="flex h-[26px] w-[26px] items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              disabled={busy}
+              onClick={() => {
+                if (!busy) onClose();
+              }}
+              className="flex h-[26px] w-[26px] items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <X className="h-4 w-4" />
             </button>
@@ -729,7 +784,7 @@ export function OpenProjectModal({
                 data-testid="project-hub-change-default-btn"
                 disabled={busy}
                 onClick={() => void handleClickChangeDefaultDir()}
-                className="flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                className="flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Settings2 className="h-3 w-3 text-[var(--text-secondary)]" />
                 <span>保存先を変更</span>
@@ -739,7 +794,7 @@ export function OpenProjectModal({
                 data-testid="project-hub-add-folder-btn"
                 disabled={busy}
                 onClick={() => void handleClickAddFolder()}
-                className="flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                className="flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <FolderPlus className="h-3 w-3 text-[var(--accent-focus)]" />
                 <span>+ 案件フォルダを追加</span>
@@ -750,7 +805,7 @@ export function OpenProjectModal({
                 disabled={busy}
                 onClick={() => void handleBrowseOther()}
                 title="既定の保存先や登録済みフォルダ以外の場所から .sht ファイルを選択します"
-                className="flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                className="flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <FolderOpen className="h-3 w-3" />
                 <span>別の場所からファイルを選択...</span>
@@ -789,7 +844,7 @@ export function OpenProjectModal({
                 data-testid="project-hub-default-dir-save-btn"
                 disabled={busy}
                 onClick={() => void applyDefaultDir(defaultDirDraft)}
-                className="h-[26px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-45"
+                className="h-[26px] rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 適用
               </button>
@@ -835,7 +890,7 @@ export function OpenProjectModal({
                 data-testid="project-hub-new-folder-confirm-btn"
                 disabled={busy}
                 onClick={() => void applyAddFolder(newFolderPath, newFolderLabel)}
-                className="h-[26px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-45"
+                className="h-[26px] rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 登録
               </button>
@@ -1005,7 +1060,7 @@ export function OpenProjectModal({
                     data-testid="project-hub-new-series-confirm-btn"
                     disabled={busy || !newSeriesTitle.trim()}
                     onClick={() => void handleCreateSeries(newSeriesTitle)}
-                    className="h-[22px] rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] disabled:opacity-45"
+                    className="h-[22px] rounded-[2px] border enabled:border-transparent bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     作成
                   </button>
@@ -1174,7 +1229,7 @@ export function OpenProjectModal({
                     disabled={busy}
                     onClick={() => void handleCreateFromTemplate(tpl.id)}
                     title={`${tpl.label}（${tpl.specLabel}）で新規作成`}
-                    className="inline-flex h-[24px] shrink-0 items-center gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                    className="inline-flex h-[24px] shrink-0 items-center gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <Plus className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
                     <span className="font-medium">{tpl.label}</span>
@@ -1246,7 +1301,7 @@ export function OpenProjectModal({
                   data-testid="project-hub-resume-last-btn"
                   disabled={busy}
                   onClick={() => void handleOpenProjectPath(lastOpenedEntry.path)}
-                  className="h-[26px] shrink-0 rounded-[3px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-45"
+                  className="h-[26px] shrink-0 rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   続きから開く
                 </button>
@@ -1490,7 +1545,7 @@ export function OpenProjectModal({
                             disabled={busy}
                             title="元作品を変えずに複製"
                             onClick={() => void handleDuplicateProject(item)}
-                            className="flex h-[28px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                            className="flex h-[28px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                           >
                             <Copy className="h-3 w-3" />
                             <span>複製</span>
@@ -1501,7 +1556,7 @@ export function OpenProjectModal({
                             disabled={busy}
                             onClick={() => openCardInlineEditor(item)}
                             title="シリーズ・話・本編/予告の所属を設定"
-                            className="flex h-[28px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                            className="flex h-[28px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                           >
                             <SlidersHorizontal className="h-3 w-3" />
                             <span>所属</span>
@@ -1511,7 +1566,7 @@ export function OpenProjectModal({
                             data-testid="project-hub-open-card-btn"
                             disabled={busy}
                             onClick={() => void handleOpenProjectPath(item.path)}
-                            className="h-[28px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--accent-focus)] hover:text-[var(--accent-on-solid)] disabled:opacity-45"
+                            className="h-[28px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--accent-focus)] hover:text-[var(--accent-on-solid)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                           >
                             開く
                           </button>

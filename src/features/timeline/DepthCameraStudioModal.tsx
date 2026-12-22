@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatRulerLabel } from "../../app/timecode";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { TimelineClipDto_Serialize } from "../../generated/bindings";
 import {
@@ -330,6 +331,16 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
     videoEntries,
   ]);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (!open) return;
+    return registerModalEscapeHandler(() => {
+      onCloseRef.current();
+    });
+  }, [open]);
+
   if (!open) return null;
 
   const activePlaneCount = Object.values(depthState.clipPlanes).filter((p) => p.enabled).length;
@@ -377,6 +388,11 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
       aria-modal="true"
       aria-label="多層カメラ・ピントスタジオ"
       className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) {
+          onClose();
+        }
+      }}
     >
       <div className="flex max-h-[90vh] w-full max-w-[1160px] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl">
         {/* ヘッダー */}

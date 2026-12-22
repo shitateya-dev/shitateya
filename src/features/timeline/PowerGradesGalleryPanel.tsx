@@ -174,7 +174,7 @@ export function PowerGradesGalleryPanel({
               handleGrabClick();
             }
           }}
-          className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:opacity-45"
+          className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:placeholder:text-[var(--select-fg-disabled)] disabled:opacity-100"
         />
         <select
           value={stillCategory}
@@ -182,7 +182,7 @@ export function PowerGradesGalleryPanel({
           data-testid="powergrades-still-category-select"
           aria-label="スチルカテゴリ"
           onChange={(e) => setStillCategory(e.target.value as PowerGradeCategory)}
-          className="h-[22px] w-[68px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-[10px] text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:opacity-45"
+          className="h-[22px] w-[68px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-[10px] text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           {POWER_GRADE_CATEGORIES.map((cat) => (
             <option key={cat.id} value={cat.id}>
@@ -200,7 +200,7 @@ export function PowerGradesGalleryPanel({
           data-testid="powergrades-grab-still-btn"
           onClick={handleGrabClick}
           title="現在のクリップの色調・LUT・WB をスチル保存"
-          className="flex h-[24px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)]/70 bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25 disabled:cursor-not-allowed disabled:border-[var(--border-default)] disabled:bg-[var(--bg-panel)] disabled:text-[var(--text-muted)] disabled:opacity-45"
+          className="flex h-[24px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)]/70 bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           <BookmarkPlus className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
           <span>スチル保存</span>
@@ -214,7 +214,7 @@ export function PowerGradesGalleryPanel({
         data-testid="powergrades-batch-track-btn"
         onClick={onBatchApplyCurrentToTrack}
         title={`現在のクリップの色調 (${maskSummary}) を同トラック全 ${trackClipCount} クリップへ一括適用`}
-        className="flex h-[24px] w-full min-w-0 items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+        className="flex h-[24px] w-full min-w-0 items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
       >
         <span className="flex min-w-0 items-center gap-1">
           <Layers className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
@@ -244,7 +244,7 @@ export function PowerGradesGalleryPanel({
         <div
           role="alert"
           data-testid="powergrades-import-error"
-          className="rounded-[2px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/10 px-1.5 py-1 text-[9px] leading-snug text-[#fecaca]"
+          className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 py-1 text-[10px] leading-snug text-[var(--btn-danger-fg)]"
         >
           {visibleError}
         </div>
@@ -367,7 +367,7 @@ export function PowerGradesGalleryPanel({
                     data-testid={`powergrade-apply-${still.id}`}
                     onClick={() => onApplyStill(still)}
                     title={`「${still.name}」を選択クリップへ適用 (${maskSummary})`}
-                    className="h-[20px] min-w-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--accent-tint)] disabled:cursor-not-allowed disabled:opacity-40"
+                    className="h-[20px] min-w-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--accent-tint)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     適用
                   </button>
@@ -377,7 +377,7 @@ export function PowerGradesGalleryPanel({
                     data-testid={`powergrade-apply-track-${still.id}`}
                     onClick={() => onApplyStillToTrack(still)}
                     title={`「${still.name}」をアクティブトラック全 ${trackClipCount} クリップへ適用`}
-                    className="h-[20px] min-w-0 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 text-[9px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+                    className="h-[20px] min-w-0 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     全体適用
                   </button>
