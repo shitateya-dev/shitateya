@@ -11,12 +11,13 @@ use shitateya_core::features::timeline::domain::{
     ClipMotionTrackSpec, ClipMotionTrackingSpec, ClipPlacementMode, ClipSceneSettingRefs,
     ClipStabilizationSpec, ClipTransform, ColorCurvePoint, ColorCurvesSpec, ColorNodeGraphSpec,
     ColorNodeKind, ColorNodeTopology, ColorPipelineNode, CompoundClipDefinition,
-    CompoundClipSelectionRef, CreateCompoundClipSpec, CustomLutEntry, DuckingRule, EasingKind,
-    EffectKind, EffectSpec, ExportQuality, FilmGrainSize, FilmLookSpec, HslQualifierGrade,
-    HslQualifierSpec, HumRemovalMode, KaraokeMode, KaraokeSubtitleSpec, KeyerMode, KeyframePatch,
-    KeyframeProperty, KeyframeSpec, LoudnessPreset, LumaKeyMode, Model3dClipSpec,
-    Model3dEnvironmentPreset, MotionTrackAnalysisOptions, MotionTrackAttachmentSpec,
-    MotionTrackPinSpec, NestedClipPatch, PowerWindowGrade, PowerWindowShape, PowerWindowSpec,
+    CompoundClipSelectionRef, CompoundInstanceMeta, CreateCompoundClipSpec, CustomLutEntry,
+    DuckingRule, DuplicateCompoundIndependentSpec, EasingKind, EffectKind, EffectSpec,
+    ExportQuality, FilmGrainSize, FilmLookSpec, HslQualifierGrade, HslQualifierSpec,
+    HumRemovalMode, KaraokeMode, KaraokeSubtitleSpec, KeyerMode, KeyframePatch, KeyframeProperty,
+    KeyframeSpec, LoudnessPreset, LumaKeyMode, Model3dClipSpec, Model3dEnvironmentPreset,
+    MotionTrackAnalysisOptions, MotionTrackAttachmentSpec, MotionTrackPinSpec, NestedClipPatch,
+    PlaceCompoundReferenceSpec, PowerWindowGrade, PowerWindowShape, PowerWindowSpec,
     PreviewCachePlan, PreviewCacheSegmentState, PreviewCacheSegmentStatus, SerialCustomGradeDelta,
     SpeedRampSegment, SpeedRampSpec, StabilizationAnalysisOptions, StabilizationMode,
     StabilizationSmoothingKernel, StyledTransitionSpec, SubtitleAnimation, SubtitleCue,
@@ -41,36 +42,40 @@ use crate::contracts::{
     ClipPlacementModeDto, ClipSceneSettingRefsDto, ClipStabilizationSpecDto, ClipTransformDto,
     ColorCurvePointDto, ColorCurvesSpecDto, ColorNodeGraphSpecDto, ColorNodeKindDto,
     ColorNodeTopologyDto, ColorPipelineNodeDto, CompoundClipDefinitionDto,
-    CompoundClipSelectionRefDto, CreateCompoundClipInput, CreateCompoundClipResultDto,
-    CustomLutEntryDto, DecomposeCompoundClipInput, DecomposeCompoundClipResultDto,
-    DeleteCustomLutInput, DetectAudioBeatsInput, DetectAudioBeatsResultDto, DuckingRuleDto,
-    EasingKindDto, EffectKindDto, EffectSpecDto, ExportProgressEventDto, ExportSubtitlesSrtInput,
-    ExportTimelineVideoVariantsInput, ExportVideoInput, ExportVideoResultDto,
-    ExportedVideoVariantResultDto, FilmGrainSizeDto, FilmLookSpecDto, HslQualifierGradeDto,
-    HslQualifierSpecDto, HumRemovalModeDto, ImportSubtitlesSrtInput, InspectPreviewCacheInput,
-    KaraokeModeDto, KaraokeSubtitleSpecDto, KeyerModeDto, KeyframePropertyDto, KeyframeSpecDto,
-    LumaKeyModeDto, Model3dCameraKeyframeDto, Model3dClipSpecDto, Model3dEnvironmentPresetDto,
-    Model3dTransformKeyframeDto, MotionTrackAttachmentSpecDto, MotionTrackPinSpecDto,
-    MoveTimelineClipInput, PowerWindowGradeDto, PowerWindowShapeDto, PowerWindowSpecDto,
-    PreparePreviewCacheInput, PreviewCachePlanDto, PreviewCacheSegmentStateDto,
-    PreviewCacheSegmentStatusDto, RemoveAdjustmentClipInput, RemoveAudioSplitEditInput,
-    RemoveClipEffectInput, RemoveClipKeyframeInput, RemoveClipSpeedRampInput,
-    RemoveStyledTransitionInput, RemoveSubtitleCueInput, RemoveTimelineClipInput,
-    RemoveTimelineMarkerInput, RenderTimelineFrameInput, SerialCustomGradeDeltaDto,
-    SetAudioMixPresetInput, SetAudioSplitEditInput, SetClipAdvancedColorInput,
-    SetClipAudioMixInput, SetClipBlendModeInput, SetClipKeyerInput, SetClipMotionTrackingInput,
-    SetClipSceneSettingsInput, SetClipSpeedRampInput, SetDefaultKaraokeSubtitleInput,
-    SetStyledTransitionInput, SetSubtitleKaraokeInput, SetTrackAudioMixInput, SetTrackStateInput,
-    SetTrackVoiceCleanupInput, SetTransitionInput, SnapToNearestMarkerInput,
-    SnapToNearestMarkerResultDto, SpeedRampSegmentDto, SpeedRampSpecDto, SplitTimelineClipInput,
-    SplitTimelineClipResultDto, StabilizationModeDto, StabilizationSmoothingKernelDto,
-    StyledTransitionSpecDto, SubtitleAnimationDto, SubtitleCueDto, SubtitlePositionDto,
-    SubtitleStyleDto, TimelineBlendModeDto, TimelineClipDto, TimelineFrameMetaDto,
-    TimelineMarkerDto, TimelineMarkerKindDto, TimelineSnapshotDto, TimelineTrackDto, TrackKindDto,
-    TrackPointSpecDto, TrackingFollowTargetKindDto, TrackingRegionSpecDto, TransitionKindDto,
-    TransitionSpecDto, TransitionStyleDto, TrimTimelineClipInput, UpdateClipAdjustmentInput,
-    UpdateClipKeyframeInput, UpdateClipTransformInput, UpdateCompoundNestedClipInput,
-    UpsertAdjustmentClipInput, UpsertClipKeyframeInput, UpsertCustomLutInput,
+    CompoundClipSelectionRefDto, CompoundInstanceMetaDto, CreateCompoundClipInput,
+    CreateCompoundClipResultDto, CustomLutEntryDto, DecomposeCompoundClipInput,
+    DecomposeCompoundClipResultDto, DeleteCustomLutInput, DetectAudioBeatsInput,
+    DetectAudioBeatsResultDto, DuckingRuleDto, DuplicateCompoundClipIndependentInput,
+    DuplicateCompoundClipIndependentResultDto, EasingKindDto, EffectKindDto, EffectSpecDto,
+    ExportProgressEventDto, ExportSubtitlesSrtInput, ExportTimelineVideoVariantsInput,
+    ExportVideoInput, ExportVideoResultDto, ExportedVideoVariantResultDto, FilmGrainSizeDto,
+    FilmLookSpecDto, HslQualifierGradeDto, HslQualifierSpecDto, HumRemovalModeDto,
+    ImportSubtitlesSrtInput, InspectPreviewCacheInput, KaraokeModeDto, KaraokeSubtitleSpecDto,
+    KeyerModeDto, KeyframePropertyDto, KeyframeSpecDto, LumaKeyModeDto, Model3dCameraKeyframeDto,
+    Model3dClipSpecDto, Model3dEnvironmentPresetDto, Model3dTransformKeyframeDto,
+    MotionTrackAttachmentSpecDto, MotionTrackPinSpecDto, MoveTimelineClipInput,
+    PlaceCompoundClipReferenceInput, PlaceCompoundClipReferenceResultDto, PowerWindowGradeDto,
+    PowerWindowShapeDto, PowerWindowSpecDto, PreparePreviewCacheInput, PreviewCachePlanDto,
+    PreviewCacheSegmentStateDto, PreviewCacheSegmentStatusDto, RemoveAdjustmentClipInput,
+    RemoveAudioSplitEditInput, RemoveClipEffectInput, RemoveClipKeyframeInput,
+    RemoveClipSpeedRampInput, RemoveStyledTransitionInput, RemoveSubtitleCueInput,
+    RemoveTimelineClipInput, RemoveTimelineMarkerInput, RenderTimelineFrameInput,
+    SerialCustomGradeDeltaDto, SetAudioMixPresetInput, SetAudioSplitEditInput,
+    SetClipAdvancedColorInput, SetClipAudioMixInput, SetClipBlendModeInput, SetClipKeyerInput,
+    SetClipMotionTrackingInput, SetClipSceneSettingsInput, SetClipSpeedRampInput,
+    SetCompoundInstanceMetadataInput, SetDefaultKaraokeSubtitleInput, SetStyledTransitionInput,
+    SetSubtitleKaraokeInput, SetTrackAudioMixInput, SetTrackStateInput, SetTrackVoiceCleanupInput,
+    SetTransitionInput, SnapToNearestMarkerInput, SnapToNearestMarkerResultDto,
+    SpeedRampSegmentDto, SpeedRampSpecDto, SplitTimelineClipInput, SplitTimelineClipResultDto,
+    StabilizationModeDto, StabilizationSmoothingKernelDto, StyledTransitionSpecDto,
+    SubtitleAnimationDto, SubtitleCueDto, SubtitlePositionDto, SubtitleStyleDto,
+    TimelineBlendModeDto, TimelineClipDto, TimelineFrameMetaDto, TimelineMarkerDto,
+    TimelineMarkerKindDto, TimelineSnapshotDto, TimelineTrackDto, TrackKindDto, TrackPointSpecDto,
+    TrackingFollowTargetKindDto, TrackingRegionSpecDto, TransitionKindDto, TransitionSpecDto,
+    TransitionStyleDto, TrimTimelineClipInput, UnlinkCompoundClipInstanceInput,
+    UnlinkCompoundClipInstanceResultDto, UpdateClipAdjustmentInput, UpdateClipKeyframeInput,
+    UpdateClipTransformInput, UpdateCompoundNestedClipInput, UpsertAdjustmentClipInput,
+    UpsertClipKeyframeInput, UpsertCompoundNestedSubtitleCueInput, UpsertCustomLutInput,
     UpsertDuckingRuleInput, UpsertSubtitleCueInput, VideoAspectReframeModeDto,
     VideoVariantTargetSpecDto, VoiceCleanupSpecDto,
 };
@@ -2470,6 +2475,8 @@ fn from_clip_scene_setting_refs_dto(dto: ClipSceneSettingRefsDto) -> ClipSceneSe
         character_ids: dto.character_ids,
         location_id: dto.location_id,
         costume_id: dto.costume_id,
+        setting_version: dto.setting_version,
+        costume_override: dto.costume_override,
     }
     .normalized()
 }
@@ -2479,6 +2486,23 @@ fn to_clip_scene_setting_refs_dto(refs: &ClipSceneSettingRefs) -> ClipSceneSetti
         character_ids: refs.character_ids.clone(),
         location_id: refs.location_id.clone(),
         costume_id: refs.costume_id.clone(),
+        setting_version: refs.setting_version.clone(),
+        costume_override: refs.costume_override.clone(),
+    }
+}
+
+fn from_compound_instance_meta_dto(dto: CompoundInstanceMetaDto) -> CompoundInstanceMeta {
+    CompoundInstanceMeta {
+        usage_label: dto.usage_label,
+        episode_label: dto.episode_label,
+    }
+    .normalized()
+}
+
+fn to_compound_instance_meta_dto(meta: CompoundInstanceMeta) -> CompoundInstanceMetaDto {
+    CompoundInstanceMetaDto {
+        usage_label: meta.usage_label,
+        episode_label: meta.episode_label,
     }
 }
 
@@ -2845,6 +2869,11 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
         .into_iter()
         .map(|(k, v)| (k, to_compound_definition_dto(v)))
         .collect();
+    let compound_instance_metadata: BTreeMap<String, CompoundInstanceMetaDto> = seq
+        .compound_instance_metadata
+        .into_iter()
+        .map(|(k, v)| (k, to_compound_instance_meta_dto(v)))
+        .collect();
     let custom_luts: Vec<CustomLutEntryDto> = seq
         .custom_luts
         .into_values()
@@ -2914,6 +2943,8 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
         default_karaoke_subtitle,
         track_voice_cleanup: (!track_voice_cleanup.is_empty()).then_some(track_voice_cleanup),
         compound_definitions: (!compound_definitions.is_empty()).then_some(compound_definitions),
+        compound_instance_metadata: (!compound_instance_metadata.is_empty())
+            .then_some(compound_instance_metadata),
         revision: seq.revision,
     }
 }
@@ -3015,6 +3046,117 @@ pub fn set_clip_scene_settings(
         state
             .core
             .set_clip_scene_settings(&input.project_id, &input.clip_id, settings, "gui")?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn place_compound_clip_reference(
+    state: State<'_, AppState>,
+    input: PlaceCompoundClipReferenceInput,
+) -> Result<PlaceCompoundClipReferenceResultDto, AppError> {
+    let spec = PlaceCompoundReferenceSpec {
+        compound_id: input.compound_id.clone(),
+        target_track_id: input.target_track_id,
+        start_ms: input.start_ms,
+        clip_id: input.clip_id,
+        name: input.name,
+        usage_label: input.usage_label,
+        episode_label: input.episode_label,
+        scene_settings: input
+            .scene_setting_refs
+            .map(from_clip_scene_setting_refs_dto),
+    };
+    let (seq, proxy) = state
+        .core
+        .place_compound_clip_reference(&input.project_id, spec, "gui")?;
+    Ok(PlaceCompoundClipReferenceResultDto {
+        timeline: to_timeline_snapshot_dto(seq),
+        clip_id: proxy.id,
+        compound_id: input.compound_id,
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn duplicate_compound_clip_independent(
+    state: State<'_, AppState>,
+    input: DuplicateCompoundClipIndependentInput,
+) -> Result<DuplicateCompoundClipIndependentResultDto, AppError> {
+    let spec = DuplicateCompoundIndependentSpec {
+        source_compound_id: input.source_compound_id,
+        source_clip_id: input.source_clip_id,
+        target_track_id: input.target_track_id,
+        start_ms: input.start_ms,
+        new_compound_id: input.new_compound_id,
+        new_clip_id: input.new_clip_id,
+        name: input.name,
+        usage_label: input.usage_label,
+        episode_label: input.episode_label,
+        scene_settings_override: input
+            .scene_setting_refs_override
+            .map(from_clip_scene_setting_refs_dto),
+    };
+    let (seq, def, proxy) =
+        state
+            .core
+            .duplicate_compound_clip_independent(&input.project_id, spec, "gui")?;
+    Ok(DuplicateCompoundClipIndependentResultDto {
+        timeline: to_timeline_snapshot_dto(seq),
+        compound_id: def.id,
+        clip_id: proxy.id,
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn unlink_compound_clip_instance(
+    state: State<'_, AppState>,
+    input: UnlinkCompoundClipInstanceInput,
+) -> Result<UnlinkCompoundClipInstanceResultDto, AppError> {
+    let (seq, def) = state.core.unlink_compound_clip_instance(
+        &input.project_id,
+        &input.track_id,
+        &input.clip_id,
+        input.new_name,
+        "gui",
+    )?;
+    Ok(UnlinkCompoundClipInstanceResultDto {
+        timeline: to_timeline_snapshot_dto(seq),
+        compound_id: def.id,
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn upsert_compound_nested_subtitle_cue(
+    state: State<'_, AppState>,
+    input: UpsertCompoundNestedSubtitleCueInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let cue = from_subtitle_cue_dto(input.cue);
+    let seq = state.core.upsert_compound_nested_subtitle_cue(
+        &input.project_id,
+        &input.compound_id,
+        &input.track_id,
+        cue,
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_compound_instance_metadata(
+    state: State<'_, AppState>,
+    input: SetCompoundInstanceMetadataInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let meta = input.meta.map(from_compound_instance_meta_dto);
+    let seq = state.core.set_compound_instance_metadata(
+        &input.project_id,
+        &input.clip_id,
+        meta,
+        "gui",
+    )?;
     Ok(to_timeline_snapshot_dto(seq))
 }
 

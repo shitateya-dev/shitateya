@@ -2079,6 +2079,54 @@ export interface StudioStateController {
     timeline: TimelineSnapshotDto_Serialize;
     restoredClips: { trackId: string; clipId: string }[];
   } | null>;
+  placeCompoundClipReference?: (
+    compoundId: string,
+    targetTrackId: string,
+    startMs: number,
+    options?: {
+      clipId?: string;
+      name?: string;
+      usageLabel?: string;
+      episodeLabel?: string;
+      sceneSettingRefs?: ClipSceneSettingRefsDto_Deserialize;
+    },
+  ) => Promise<{
+    timeline: TimelineSnapshotDto_Serialize;
+    clipId: string;
+    compoundId: string;
+  } | null>;
+  duplicateCompoundClipIndependent?: (
+    sourceCompoundId: string,
+    targetTrackId: string,
+    startMs: number,
+    options?: {
+      sourceClipId?: string;
+      newCompoundId?: string;
+      newClipId?: string;
+      name?: string;
+      usageLabel?: string;
+      episodeLabel?: string;
+      sceneSettingRefsOverride?: ClipSceneSettingRefsDto_Deserialize;
+    },
+  ) => Promise<{
+    timeline: TimelineSnapshotDto_Serialize;
+    compoundId: string;
+    clipId: string;
+  } | null>;
+  unlinkCompoundClipInstance?: (
+    trackId: string,
+    clipId: string,
+    newName?: string,
+  ) => Promise<{ timeline: TimelineSnapshotDto_Serialize; compoundId: string } | null>;
+  upsertCompoundNestedSubtitleCue?: (
+    compoundId: string,
+    trackId: string,
+    cue: SubtitleCueDto,
+  ) => Promise<TimelineSnapshotDto_Serialize | null>;
+  setCompoundInstanceMetadata?: (
+    clipId: string,
+    meta: { usageLabel?: string; episodeLabel?: string } | null,
+  ) => Promise<TimelineSnapshotDto_Serialize | null>;
   setClipSceneSettings?: (
     clipId: string,
     sceneSettingRefs: ClipSceneSettingRefsDto_Deserialize | null,
@@ -4609,6 +4657,178 @@ export function useStudioState(
     [client, project, runAction],
   );
 
+  const placeCompoundClipReference = useCallback(
+    async (
+      compoundId: string,
+      targetTrackId: string,
+      startMs: number,
+      options?: {
+        clipId?: string;
+        name?: string;
+        usageLabel?: string;
+        episodeLabel?: string;
+        sceneSettingRefs?: ClipSceneSettingRefsDto_Deserialize;
+      },
+    ) => {
+      if (!project) return null;
+      const fn = (client as ExtendedStudioClient).placeCompoundClipReference;
+      if (!fn) return null;
+      const result = await runAction(
+        () =>
+          fn({
+            projectId: project.id,
+            compoundId,
+            targetTrackId,
+            startMs: Math.max(0, Math.round(startMs)),
+            ...(options?.clipId ? { clipId: options.clipId } : {}),
+            ...(options?.name ? { name: options.name } : {}),
+            ...(options?.usageLabel ? { usageLabel: options.usageLabel } : {}),
+            ...(options?.episodeLabel ? { episodeLabel: options.episodeLabel } : {}),
+            ...(options?.sceneSettingRefs ? { sceneSettingRefs: options.sceneSettingRefs } : {}),
+          }),
+        "同じ場面を共有参照（連動）として配置しました",
+      );
+      if (result) {
+        setTimeline(result.timeline);
+        const refreshedProject = await client.getProject(project.id).catch(() => null);
+        if (refreshedProject) setProject(refreshedProject);
+        setIsDirty(true);
+        return result;
+      }
+      return null;
+    },
+    [client, project, runAction],
+  );
+
+  const duplicateCompoundClipIndependent = useCallback(
+    async (
+      sourceCompoundId: string,
+      targetTrackId: string,
+      startMs: number,
+      options?: {
+        sourceClipId?: string;
+        newCompoundId?: string;
+        newClipId?: string;
+        name?: string;
+        usageLabel?: string;
+        episodeLabel?: string;
+        sceneSettingRefsOverride?: ClipSceneSettingRefsDto_Deserialize;
+      },
+    ) => {
+      if (!project) return null;
+      const fn = (client as ExtendedStudioClient).duplicateCompoundClipIndependent;
+      if (!fn) return null;
+      const result = await runAction(
+        () =>
+          fn({
+            projectId: project.id,
+            sourceCompoundId,
+            targetTrackId,
+            startMs: Math.max(0, Math.round(startMs)),
+            ...(options?.sourceClipId ? { sourceClipId: options.sourceClipId } : {}),
+            ...(options?.newCompoundId ? { newCompoundId: options.newCompoundId } : {}),
+            ...(options?.newClipId ? { newClipId: options.newClipId } : {}),
+            ...(options?.name ? { name: options.name } : {}),
+            ...(options?.usageLabel ? { usageLabel: options.usageLabel } : {}),
+            ...(options?.episodeLabel ? { episodeLabel: options.episodeLabel } : {}),
+            ...(options?.sceneSettingRefsOverride
+              ? { sceneSettingRefsOverride: options.sceneSettingRefsOverride }
+              : {}),
+          }),
+        "独立した写し（個別編集用）を作成して配置しました",
+      );
+      if (result) {
+        setTimeline(result.timeline);
+        const refreshedProject = await client.getProject(project.id).catch(() => null);
+        if (refreshedProject) setProject(refreshedProject);
+        setIsDirty(true);
+        return result;
+      }
+      return null;
+    },
+    [client, project, runAction],
+  );
+
+  const unlinkCompoundClipInstance = useCallback(
+    async (trackId: string, clipId: string, newName?: string) => {
+      if (!project) return null;
+      const fn = (client as ExtendedStudioClient).unlinkCompoundClipInstance;
+      if (!fn) return null;
+      const result = await runAction(
+        () =>
+          fn({
+            projectId: project.id,
+            trackId,
+            clipId,
+            ...(newName ? { newName } : {}),
+          }),
+        "この箇所の連動を解除して独立化しました",
+      );
+      if (result) {
+        setTimeline(result.timeline);
+        const refreshedProject = await client.getProject(project.id).catch(() => null);
+        if (refreshedProject) setProject(refreshedProject);
+        setIsDirty(true);
+        return result;
+      }
+      return null;
+    },
+    [client, project, runAction],
+  );
+
+  const upsertCompoundNestedSubtitleCue = useCallback(
+    async (compoundId: string, trackId: string, cue: SubtitleCueDto) => {
+      if (!project) return null;
+      const fn = (client as ExtendedStudioClient).upsertCompoundNestedSubtitleCue;
+      if (!fn) return null;
+      const updated = await runAction(
+        () =>
+          fn({
+            projectId: project.id,
+            compoundId,
+            trackId,
+            cue,
+          }),
+        "複合クリップ内の字幕を更新しました",
+      );
+      if (updated) {
+        setTimeline(updated);
+        const refreshedProject = await client.getProject(project.id).catch(() => null);
+        if (refreshedProject) setProject(refreshedProject);
+        setIsDirty(true);
+        return updated;
+      }
+      return null;
+    },
+    [client, project, runAction],
+  );
+
+  const setCompoundInstanceMetadata = useCallback(
+    async (clipId: string, meta: { usageLabel?: string; episodeLabel?: string } | null) => {
+      if (!project) return null;
+      const fn = (client as ExtendedStudioClient).setCompoundInstanceMetadata;
+      if (!fn) return null;
+      const updated = await runAction(
+        () =>
+          fn({
+            projectId: project.id,
+            clipId,
+            meta,
+          }),
+        "配置箇所ラベルを更新しました",
+      );
+      if (updated) {
+        setTimeline(updated);
+        const refreshedProject = await client.getProject(project.id).catch(() => null);
+        if (refreshedProject) setProject(refreshedProject);
+        setIsDirty(true);
+        return updated;
+      }
+      return null;
+    },
+    [client, project, runAction],
+  );
+
   const setClipSceneSettings = useCallback(
     async (clipId: string, sceneSettingRefs: ClipSceneSettingRefsDto_Deserialize | null) => {
       if (!project) return null;
@@ -5867,6 +6087,11 @@ export function useStudioState(
     createCompoundClip,
     updateCompoundNestedClip,
     decomposeCompoundClip,
+    placeCompoundClipReference,
+    duplicateCompoundClipIndependent,
+    unlinkCompoundClipInstance,
+    upsertCompoundNestedSubtitleCue,
+    setCompoundInstanceMetadata,
     setClipSceneSettings,
     updateSelectedClipTransform,
     updateSelectedClipAdjustment,

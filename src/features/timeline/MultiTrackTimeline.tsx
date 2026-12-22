@@ -68,13 +68,16 @@ import {
 } from "./clipAttributesTagsStore";
 import {
   type ActiveEditableContext,
+  type CompoundUsageSummary,
   compoundSequenceStoreActions,
   createProjectSequencesState,
   createSequenceFromTimelineSnapshot,
   extractCompoundIdFromClip,
+  findNextNonOverlappingStartMs,
   getActiveEditableContext,
   getActiveSequence,
   getCompoundSequenceState,
+  getCompoundUsageSummary,
   isCompoundProxyClip,
   type ProjectSequencesState,
   removeClipFromCompound,
@@ -936,26 +939,71 @@ export function MultiTrackTimeline({
     return [];
   }, [editingSession.selectedClips, studio.selectedClipId, studio.selectedTrackId, timeline]);
 
-  const selectedCompoundClipId = useMemo<string | null>(() => {
-    if (!activeContext) return null;
+  const selectedProxyClip = useMemo<{
+    trackId: string;
+    clipId: string;
+    compoundId: string;
+  } | null>(() => {
+    if (!activeContext || activeContext.currentCompound) return null;
     const compounds = activeContext.sequence.compoundClips;
-    if (effectiveSelectedClips.length === 1) {
-      const onlyRef = effectiveSelectedClips[0];
-      if (compounds[onlyRef.clipId]) {
-        return onlyRef.clipId;
-      }
-      const track = timeline?.tracks.find((item) => item.id === onlyRef.trackId);
-      const clip = track?.clips.find((item) => item.id === onlyRef.clipId);
-      const extracted = clip ? extractCompoundIdFromClip(clip) : null;
-      if (extracted && compounds[extracted]) {
-        return extracted;
-      }
+    const ref =
+      effectiveSelectedClips.length === 1
+        ? effectiveSelectedClips[0]
+        : studio.selectedTrackId && studio.selectedClipId
+          ? { trackId: studio.selectedTrackId, clipId: studio.selectedClipId }
+          : null;
+    if (!ref) return null;
+    const track = timeline?.tracks.find((item) => item.id === ref.trackId);
+    const clip = track?.clips.find((item) => item.id === ref.clipId);
+    if (!track || !clip) return null;
+    const extracted = clip.compoundClipId ?? extractCompoundIdFromClip(clip);
+    if (extracted && compounds[extracted]) {
+      return { trackId: track.id, clipId: clip.id, compoundId: extracted };
     }
-    if (studio.selectedClipId && compounds[studio.selectedClipId]) {
-      return studio.selectedClipId;
+    if (compounds[clip.id]) {
+      return { trackId: track.id, clipId: clip.id, compoundId: clip.id };
     }
     return null;
-  }, [activeContext, effectiveSelectedClips, studio.selectedClipId, timeline]);
+  }, [
+    activeContext,
+    effectiveSelectedClips,
+    studio.selectedClipId,
+    studio.selectedTrackId,
+    timeline,
+  ]);
+
+  const selectedCompoundClipId = selectedProxyClip?.compoundId ?? null;
+
+  const fallbackEpisodeLabel = useMemo(() => {
+    const prod = studio.project?.productionContext;
+    if (!prod?.seriesId) return studio.project?.name || undefined;
+    const epNum = prod.episodeNumber != null ? `第${prod.episodeNumber}話` : "";
+    const role =
+      prod.deliverableKind === "trailer" || prod.deliverableKind === "teaser" ? "予告" : "本編";
+    return [epNum, role].filter(Boolean).join(" ") || prod.episodeTitle || studio.project?.name;
+  }, [studio.project?.name, studio.project?.productionContext]);
+
+  const activeCompoundUsageSummary = useMemo<CompoundUsageSummary | null>(() => {
+    if (!activeContext) return null;
+    const targetId = activeContext.currentCompound?.id ?? selectedCompoundClipId;
+    if (!targetId) return null;
+    return getCompoundUsageSummary(activeContext.sequence, targetId, fallbackEpisodeLabel);
+  }, [activeContext, fallbackEpisodeLabel, selectedCompoundClipId]);
+
+  const compoundUsageCountMap = useMemo(() => {
+    const counts = new Map<string, number>();
+    if (!activeContext) return counts;
+    for (const track of activeContext.sequence.tracks) {
+      for (const clip of track.clips) {
+        const cid = clip.compoundClipId ?? extractCompoundIdFromClip(clip);
+        if (!cid) continue;
+        counts.set(cid, (counts.get(cid) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [activeContext]);
+
+  const [compoundErrorMessage, setCompoundErrorMessage] = useState<string | null>(null);
 
   const ensureStoreSyncedForProject = (): ProjectSequencesState | null => {
     if (!studioTimeline) return null;
@@ -1080,9 +1128,70 @@ export function MultiTrackTimeline({
     if (!current) return;
     const isPrimary = current.activeSequenceId === current.sequences[0]?.id;
     const primaryCompound = current.sequences[0]?.compoundClips[compoundId];
-    if (isPrimary && primaryCompound && studio.decomposeCompoundClip) {
+    const targetTrackId =
+      selectedProxyClip?.compoundId === compoundId
+        ? selectedProxyClip.trackId
+        : primaryCompound?.hostTrackId;
+    const targetClipId =
+      selectedProxyClip?.compoundId === compoundId
+        ? selectedProxyClip.clipId
+        : primaryCompound?.hostClipId;
+    if (isPrimary && targetTrackId && targetClipId && studio.decomposeCompoundClip) {
+      void studio.decomposeCompoundClip(targetTrackId, targetClipId).then((result) => {
+        if (!result) return;
+        const synced = syncPrimarySequenceWithStudioTimeline(
+          getCompoundSequenceState(),
+          result.timeline,
+        );
+        if (synced) {
+          lastSyncedTimelineRef.current = result.timeline;
+          compoundSequenceStoreActions.hydrate(synced);
+        }
+        if (result.restoredClips.length > 0) {
+          timelineEditingStoreActions.setSelectedClips(result.restoredClips);
+          studio.selectClip(result.restoredClips[0].trackId, result.restoredClips[0].clipId);
+        } else {
+          timelineEditingStoreActions.clearClipSelection();
+          studio.clearClipSelection();
+        }
+      });
+      return;
+    }
+    const restored = compoundSequenceStoreActions.decomposeCompoundClip(compoundId, {
+      targetClipId: targetClipId ?? undefined,
+    });
+    if (restored.length > 0) {
+      timelineEditingStoreActions.setSelectedClips(restored);
+      studio.selectClip(restored[0].trackId, restored[0].clipId);
+    } else {
+      timelineEditingStoreActions.clearClipSelection();
+      studio.clearClipSelection();
+    }
+  };
+
+  const handlePlaceLinkedCompound = (compoundId: string) => {
+    const current = ensureStoreSyncedForProject();
+    if (!current) return;
+    setCompoundErrorMessage(null);
+    const seq = getActiveSequence(current);
+    const spec = seq.compoundClips[compoundId];
+    if (!spec) return;
+    const targetTrack =
+      seq.tracks.find((t) => t.id === (selectedProxyClip?.trackId ?? spec.hostTrackId)) ??
+      seq.tracks.find((t) => t.kind === "video");
+    if (!targetTrack) return;
+    const nextStartMs = findNextNonOverlappingStartMs(targetTrack, spec.durationMs);
+    const nextIdx = (compoundUsageCountMap.get(compoundId) ?? 1) + 1;
+    const usageLabel = nextIdx === 2 ? "本編 末尾" : `共有配置 #${nextIdx}`;
+
+    const isPrimaryRoot =
+      current.activeSequenceId === current.sequences[0]?.id && current.breadcrumbStack.length === 0;
+    if (isPrimaryRoot && studio.placeCompoundClipReference) {
       void studio
-        .decomposeCompoundClip(primaryCompound.hostTrackId, primaryCompound.hostClipId)
+        .placeCompoundClipReference(compoundId, targetTrack.id, nextStartMs, {
+          usageLabel,
+          episodeLabel: fallbackEpisodeLabel,
+        })
         .then((result) => {
           if (!result) return;
           const synced = syncPrimarySequenceWithStudioTimeline(
@@ -1093,24 +1202,104 @@ export function MultiTrackTimeline({
             lastSyncedTimelineRef.current = result.timeline;
             compoundSequenceStoreActions.hydrate(synced);
           }
-          if (result.restoredClips.length > 0) {
-            timelineEditingStoreActions.setSelectedClips(result.restoredClips);
-            studio.selectClip(result.restoredClips[0].trackId, result.restoredClips[0].clipId);
-          } else {
-            timelineEditingStoreActions.clearClipSelection();
-            studio.clearClipSelection();
-          }
+          timelineEditingStoreActions.setSelectedClips([
+            { trackId: targetTrack.id, clipId: result.clipId },
+          ]);
+          studio.selectClip(targetTrack.id, result.clipId);
         });
       return;
     }
-    const restored = compoundSequenceStoreActions.decomposeCompoundClip(compoundId);
-    if (restored.length > 0) {
-      timelineEditingStoreActions.setSelectedClips(restored);
-      studio.selectClip(restored[0].trackId, restored[0].clipId);
-    } else {
-      timelineEditingStoreActions.clearClipSelection();
-      studio.clearClipSelection();
+    const placed = compoundSequenceStoreActions.placeCompoundReference(compoundId, {
+      targetTrackId: targetTrack.id,
+      startMs: nextStartMs,
+      usageLabel,
+      episodeLabel: fallbackEpisodeLabel,
+    });
+    if (placed) {
+      timelineEditingStoreActions.setSelectedClips([
+        { trackId: targetTrack.id, clipId: placed.id },
+      ]);
+      studio.selectClip(targetTrack.id, placed.id);
     }
+  };
+
+  const handleDuplicateIndependentCompound = (compoundId: string, sourceClipId?: string) => {
+    const current = ensureStoreSyncedForProject();
+    if (!current) return;
+    setCompoundErrorMessage(null);
+    const seq = getActiveSequence(current);
+    const spec = seq.compoundClips[compoundId];
+    if (!spec) return;
+    const targetTrack =
+      seq.tracks.find((t) => t.id === (selectedProxyClip?.trackId ?? spec.hostTrackId)) ??
+      seq.tracks.find((t) => t.kind === "video");
+    if (!targetTrack) return;
+    const nextStartMs = findNextNonOverlappingStartMs(targetTrack, spec.durationMs);
+
+    const isPrimaryRoot =
+      current.activeSequenceId === current.sequences[0]?.id && current.breadcrumbStack.length === 0;
+    if (isPrimaryRoot && studio.duplicateCompoundClipIndependent) {
+      void studio
+        .duplicateCompoundClipIndependent(compoundId, targetTrack.id, nextStartMs, {
+          sourceClipId,
+          usageLabel: "独立写し",
+          episodeLabel: fallbackEpisodeLabel,
+        })
+        .then((result) => {
+          if (!result) return;
+          const synced = syncPrimarySequenceWithStudioTimeline(
+            getCompoundSequenceState(),
+            result.timeline,
+          );
+          if (synced) {
+            lastSyncedTimelineRef.current = result.timeline;
+            compoundSequenceStoreActions.hydrate(synced);
+          }
+          timelineEditingStoreActions.setSelectedClips([
+            { trackId: targetTrack.id, clipId: result.clipId },
+          ]);
+          studio.selectClip(targetTrack.id, result.clipId);
+        });
+      return;
+    }
+    const res = compoundSequenceStoreActions.duplicateCompoundIndependent(compoundId, {
+      sourceClipId,
+      targetTrackId: targetTrack.id,
+      startMs: nextStartMs,
+      usageLabel: "独立写し",
+      episodeLabel: fallbackEpisodeLabel,
+    });
+    if (res.clip) {
+      timelineEditingStoreActions.setSelectedClips([
+        { trackId: targetTrack.id, clipId: res.clip.id },
+      ]);
+      studio.selectClip(targetTrack.id, res.clip.id);
+    }
+  };
+
+  const handleUnlinkCompoundInstance = (trackId: string, clipId: string) => {
+    const current = ensureStoreSyncedForProject();
+    if (!current) return;
+    setCompoundErrorMessage(null);
+    const isPrimaryRoot =
+      current.activeSequenceId === current.sequences[0]?.id && current.breadcrumbStack.length === 0;
+    if (isPrimaryRoot && studio.unlinkCompoundClipInstance) {
+      void studio.unlinkCompoundClipInstance(trackId, clipId).then((result) => {
+        if (!result) return;
+        const synced = syncPrimarySequenceWithStudioTimeline(
+          getCompoundSequenceState(),
+          result.timeline,
+        );
+        if (synced) {
+          lastSyncedTimelineRef.current = result.timeline;
+          compoundSequenceStoreActions.hydrate(synced);
+        }
+        timelineEditingStoreActions.setSelectedClips([{ trackId, clipId }]);
+        studio.selectClip(trackId, clipId);
+      });
+      return;
+    }
+    compoundSequenceStoreActions.unlinkCompoundInstance(trackId, clipId);
   };
 
   const handleExitCompoundClip = () => {
@@ -3226,6 +3415,12 @@ export function MultiTrackTimeline({
           state={effectiveCompoundState}
           selectedClips={effectiveSelectedClips}
           selectedCompoundClipId={selectedCompoundClipId}
+          selectedProxyClip={selectedProxyClip}
+          compoundUsageSummary={activeCompoundUsageSummary}
+          compoundErrorMessage={
+            compoundErrorMessage ?? (studio.lastError?.includes("循環") ? studio.lastError : null)
+          }
+          onDismissCompoundError={() => setCompoundErrorMessage(null)}
           onSwitchSequence={handleSwitchSequence}
           onCreateSequence={handleCreateSequence}
           onDuplicateSequence={handleDuplicateSequence}
@@ -3235,6 +3430,9 @@ export function MultiTrackTimeline({
           onCreateCompoundClip={handleCreateCompoundClip}
           onOpenCompoundClip={handleOpenCompoundClip}
           onDecomposeCompoundClip={handleDecomposeCompoundClip}
+          onPlaceLinkedCompound={handlePlaceLinkedCompound}
+          onDuplicateIndependentCompound={handleDuplicateIndependentCompound}
+          onUnlinkCompoundInstance={handleUnlinkCompoundInstance}
           onExitCompoundClip={handleExitCompoundClip}
           onExitToBreadcrumbDepth={handleExitToBreadcrumbDepth}
         />
@@ -4855,13 +5053,35 @@ export function MultiTrackTimeline({
                             >
                               <span className="flex min-w-0 items-center gap-1 truncate text-[10px] font-medium text-[var(--text-primary)]">
                                 {compoundSpec && (
-                                  <span
-                                    data-testid={`compound-clip-badge-${compoundSpec.id}`}
-                                    className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[#a78bfa]/70 bg-[#2e1065]/80 px-1 text-[8px] font-semibold text-[#ede9fe] tabular-nums"
-                                  >
-                                    <Layers className="h-2.5 w-2.5 text-[#c4b5fd]" />
-                                    <span>複合·{compoundSpec.containedClips.length}</span>
-                                  </span>
+                                  <>
+                                    <span
+                                      data-testid={`compound-clip-badge-${compoundSpec.id}`}
+                                      className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[#a78bfa]/70 bg-[#2e1065]/80 px-1 text-[8px] font-semibold text-[#ede9fe] tabular-nums"
+                                    >
+                                      <Layers className="h-2.5 w-2.5 text-[#c4b5fd]" />
+                                      <span>複合·{compoundSpec.containedClips.length}</span>
+                                    </span>
+                                    {(() => {
+                                      const count = compoundUsageCountMap.get(compoundSpec.id) ?? 1;
+                                      const isShared = count > 1;
+                                      const meta =
+                                        activeContext?.sequence.compoundInstanceMetadata?.[clip.id];
+                                      return (
+                                        <span
+                                          data-testid={`compound-link-badge-${clip.id}`}
+                                          data-compound-shared={isShared ? "true" : "false"}
+                                          className={`inline-flex shrink-0 items-center rounded-[2px] border px-1 text-[8px] font-semibold tabular-nums ${
+                                            isShared
+                                              ? "border-[#38bdf8]/70 bg-[#0c4a6e]/85 text-[#e0f2fe]"
+                                              : "border-[#10b981]/65 bg-[#064e3b]/85 text-[#d1fae5]"
+                                          }`}
+                                        >
+                                          {isShared ? `連動×${count}` : "独立"}
+                                          {meta?.usageLabel ? `·${meta.usageLabel}` : ""}
+                                        </span>
+                                      );
+                                    })()}
+                                  </>
                                 )}
                                 <span className="truncate">{clip.name}</span>
                               </span>

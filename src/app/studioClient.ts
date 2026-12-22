@@ -59,6 +59,8 @@ import {
   type ClipSceneSettingRefsDto_Deserialize,
   type ClipSceneSettingRefsDto_Serialize,
   type CompoundClipDefinitionDto_Serialize,
+  type CompoundInstanceMetaDto_Deserialize,
+  type CompoundInstanceMetaDto_Serialize,
   type CreateCompoundClipInput_Deserialize,
   type CreateCompoundClipResultDto_Serialize,
   type CreateProjectInput,
@@ -71,6 +73,8 @@ import {
   type DialogDirsDto_Serialize,
   type DialogKindDto,
   type DiscoveredProjectFileDto_Serialize,
+  type DuplicateCompoundClipIndependentInput_Deserialize,
+  type DuplicateCompoundClipIndependentResultDto_Serialize,
   type ExportedVideoVariantResultDto,
   type ExportImageInput_Deserialize,
   type ExportImageResultDto,
@@ -91,6 +95,8 @@ import {
   type MediaAssetKindDto,
   type MoveTimelineClipInput,
   type OpenProjectInput,
+  type PlaceCompoundClipReferenceInput_Deserialize,
+  type PlaceCompoundClipReferenceResultDto_Serialize,
   type PreparePreviewCacheInput_Deserialize,
   type PreviewCachePlanDto_Serialize,
   type ProjectHubSnapshotDto_Serialize,
@@ -117,6 +123,7 @@ import {
   type SetClipKeyerInput_Deserialize,
   type SetClipMotionTrackingInput_Deserialize,
   type SetClipSceneSettingsInput_Deserialize,
+  type SetCompoundInstanceMetadataInput_Deserialize,
   type SetDefaultKaraokeSubtitleInput_Deserialize,
   type SetDefaultProjectsDirInput,
   type SetDialogDirInput,
@@ -135,6 +142,8 @@ import {
   type TimelineTrackDto_Serialize,
   type TrackKindDto,
   type TrimTimelineClipInput_Deserialize,
+  type UnlinkCompoundClipInstanceInput_Deserialize,
+  type UnlinkCompoundClipInstanceResultDto_Serialize,
   type UpdateClipAdjustmentInput,
   type UpdateClipKeyframeInput_Deserialize,
   type UpdateClipTransformInput,
@@ -145,6 +154,7 @@ import {
   type UpdateShapeLayerInput_Deserialize,
   type UpdateTextLayerInput_Deserialize,
   type UpsertClipKeyframeInput,
+  type UpsertCompoundNestedSubtitleCueInput_Deserialize,
   type UpsertCustomLutInput,
   type UpsertDuckingRuleInput,
   type UpsertSubtitleCueInput,
@@ -228,6 +238,21 @@ export interface ExtendedStudioClient extends StudioClient {
   decomposeCompoundClip?: (
     input: DecomposeCompoundClipInput,
   ) => Promise<DecomposeCompoundClipResultDto_Serialize>;
+  placeCompoundClipReference?: (
+    input: PlaceCompoundClipReferenceInput_Deserialize,
+  ) => Promise<PlaceCompoundClipReferenceResultDto_Serialize>;
+  duplicateCompoundClipIndependent?: (
+    input: DuplicateCompoundClipIndependentInput_Deserialize,
+  ) => Promise<DuplicateCompoundClipIndependentResultDto_Serialize>;
+  unlinkCompoundClipInstance?: (
+    input: UnlinkCompoundClipInstanceInput_Deserialize,
+  ) => Promise<UnlinkCompoundClipInstanceResultDto_Serialize>;
+  upsertCompoundNestedSubtitleCue?: (
+    input: UpsertCompoundNestedSubtitleCueInput_Deserialize,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
+  setCompoundInstanceMetadata?: (
+    input: SetCompoundInstanceMetadataInput_Deserialize,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
   setClipSceneSettings?: (
     input: SetClipSceneSettingsInput_Deserialize,
   ) => Promise<TimelineSnapshotDto_Serialize>;
@@ -2281,6 +2306,12 @@ export function createBrowserStudioClient(options?: {
               ...(input.clip.sceneSettingRefs.costumeId
                 ? { costumeId: input.clip.sceneSettingRefs.costumeId }
                 : {}),
+              ...(input.clip.sceneSettingRefs.settingVersion
+                ? { settingVersion: input.clip.sceneSettingRefs.settingVersion }
+                : {}),
+              ...(input.clip.sceneSettingRefs.costumeOverride
+                ? { costumeOverride: input.clip.sceneSettingRefs.costumeOverride }
+                : {}),
             }
           : undefined,
         audioDsp: input.clip.audioDsp
@@ -3108,8 +3139,16 @@ export function createBrowserStudioClient(options?: {
         throw new Error(`Compound clip not found: ${input.compoundId}`);
       }
       if (input.sourcePath?.trim().startsWith("compound://")) {
+        const nestedCid = input.sourcePath.trim().slice("compound://".length).trim();
+        if (nestedCid === input.compoundId) {
+          throw new Error(
+            `場面「${def.name}」を自分自身の中へ入れると循環するため反映できません (1-level nesting only)`,
+          );
+        }
+        const targetDef = nestedCid ? defs?.[nestedCid] : undefined;
+        const targetLabel = targetDef?.name ?? nestedCid;
         throw new Error(
-          "Cannot assign compound:// source inside a compound clip (only 1-level nesting is supported)",
+          `場面「${def.name}」の中へ別の場面「${targetLabel}」は入れられません (1-level nesting only)`,
         );
       }
 
@@ -3167,6 +3206,12 @@ export function createBrowserStudioClient(options?: {
                   : {}),
                 ...(input.sceneSettingRefs.costumeId
                   ? { costumeId: input.sceneSettingRefs.costumeId }
+                  : {}),
+                ...(input.sceneSettingRefs.settingVersion
+                  ? { settingVersion: input.sceneSettingRefs.settingVersion }
+                  : {}),
+                ...(input.sceneSettingRefs.costumeOverride
+                  ? { costumeOverride: input.sceneSettingRefs.costumeOverride }
                   : {}),
               };
             } else {
@@ -3228,9 +3273,9 @@ export function createBrowserStudioClient(options?: {
         : tl.tracks.find((t) =>
             t.clips.some((c) => c.id === input.clipId || c.compoundClipId === input.clipId),
           );
-      const proxy = hostTrack?.clips.find(
-        (c) => c.id === input.clipId || c.compoundClipId === input.clipId,
-      );
+      const proxy =
+        hostTrack?.clips.find((c) => c.id === input.clipId) ??
+        hostTrack?.clips.find((c) => c.compoundClipId === input.clipId);
       const compoundId =
         proxy?.compoundClipId ??
         (proxy?.sourcePath.startsWith("compound://")
@@ -3249,6 +3294,12 @@ export function createBrowserStudioClient(options?: {
       record.redoStack = [];
 
       hostTrack.clips = hostTrack.clips.filter((c) => c.id !== proxy.id);
+      if (tl.compoundInstanceMetadata) {
+        delete tl.compoundInstanceMetadata[proxy.id];
+        if (Object.keys(tl.compoundInstanceMetadata).length === 0) {
+          delete tl.compoundInstanceMetadata;
+        }
+      }
       const restoredClips: { trackId: string; clipId: string }[] = [];
       for (const nestedTrack of def.tracks) {
         let targetTrack = tl.tracks.find((t) => t.id === nestedTrack.id);
@@ -3283,6 +3334,447 @@ export function createBrowserStudioClient(options?: {
       return { timeline: deepClone(tl), restoredClips };
     },
 
+    async placeCompoundClipReference(
+      input: PlaceCompoundClipReferenceInput_Deserialize,
+    ): Promise<PlaceCompoundClipReferenceResultDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const def = tl.compoundDefinitions?.[input.compoundId];
+      if (!def) {
+        throw new Error(`Compound clip not found: ${input.compoundId}`);
+      }
+      const track = tl.tracks.find((t) => t.id === input.targetTrackId);
+      if (track?.kind !== "video") {
+        throw new Error(`Target track must be a video track: ${input.targetTrackId}`);
+      }
+      const startMs = Math.max(0, Math.round(input.startMs));
+      const endMs = startMs + def.durationMs;
+      const overlaps = track.clips.some(
+        (c) => c.startMs < endMs && startMs < c.startMs + c.durationMs,
+      );
+      if (overlaps) {
+        throw new Error(
+          `トラック '${input.targetTrackId}' の指定位置 (${startMs}ms) には既存クリップが重なっているため配置できません`,
+        );
+      }
+
+      record.undoStack.push({
+        snapshot: deepClone(record.snapshot),
+        timeline: deepClone(record.timeline),
+      });
+      if (record.undoStack.length > 50) record.undoStack.shift();
+      record.redoStack = [];
+
+      const existingIds = new Set(tl.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+      let clipId = input.clipId?.trim() || "";
+      if (!clipId) {
+        let idx = 1;
+        while (existingIds.has(`${input.compoundId}_ref_${idx}`)) idx += 1;
+        clipId = `${input.compoundId}_ref_${idx}`;
+      }
+      const normalizedScene = (() => {
+        const refs = input.sceneSettingRefs;
+        if (!refs) return undefined;
+        const characterIds = (refs.characterIds ?? []).map((s) => s.trim()).filter(Boolean);
+        const locationId = refs.locationId?.trim() || undefined;
+        const costumeId = refs.costumeId?.trim() || undefined;
+        const settingVersion = refs.settingVersion?.trim() || undefined;
+        const costumeOverride = refs.costumeOverride?.trim() || undefined;
+        if (
+          characterIds.length === 0 &&
+          !locationId &&
+          !costumeId &&
+          !settingVersion &&
+          !costumeOverride
+        ) {
+          return undefined;
+        }
+        return {
+          characterIds,
+          ...(locationId ? { locationId } : {}),
+          ...(costumeId ? { costumeId } : {}),
+          ...(settingVersion ? { settingVersion } : {}),
+          ...(costumeOverride ? { costumeOverride } : {}),
+        };
+      })();
+      const proxy: TimelineClipDto_Serialize = {
+        id: clipId,
+        name: input.name?.trim() || def.name,
+        sourcePath: `compound://${input.compoundId}`,
+        compoundClipId: input.compoundId,
+        startMs,
+        durationMs: def.durationMs,
+        sourceInMs: 0,
+        transform: { ...DEFAULT_CLIP_TRANSFORM },
+        adjustment: { ...ZERO_CLIP_ADJUSTMENT },
+        transitionIn: null,
+        keyframes: [],
+        effects: [],
+        volumeDb: 0,
+        audioGainDb: 0,
+        fadeInMs: 0,
+        fadeOutMs: 0,
+        muted: false,
+        ...(normalizedScene ? { sceneSettingRefs: normalizedScene } : {}),
+      };
+      track.clips.push(proxy);
+      track.clips.sort((a, b) => a.startMs - b.startMs);
+
+      const usageLabel = input.usageLabel?.trim() || undefined;
+      const episodeLabel = input.episodeLabel?.trim() || undefined;
+      if (usageLabel || episodeLabel) {
+        const metaMap: Record<string, CompoundInstanceMetaDto_Serialize> = {
+          ...(tl.compoundInstanceMetadata ?? {}),
+        };
+        metaMap[clipId] = {
+          ...(usageLabel ? { usageLabel } : {}),
+          ...(episodeLabel ? { episodeLabel } : {}),
+        };
+        tl.compoundInstanceMetadata = metaMap;
+      }
+      tl.totalDurationMs = computeTotalDurationMs(tl.tracks);
+      tl.revision += 1;
+      record.snapshot.canUndo = record.undoStack.length > 0;
+      record.snapshot.canRedo = false;
+      return { timeline: deepClone(tl), clipId, compoundId: input.compoundId };
+    },
+
+    async duplicateCompoundClipIndependent(
+      input: DuplicateCompoundClipIndependentInput_Deserialize,
+    ): Promise<DuplicateCompoundClipIndependentResultDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const sourceDef = tl.compoundDefinitions?.[input.sourceCompoundId];
+      if (!sourceDef) {
+        throw new Error(`Compound clip not found: ${input.sourceCompoundId}`);
+      }
+      const track = tl.tracks.find((t) => t.id === input.targetTrackId);
+      if (track?.kind !== "video") {
+        throw new Error(`Target track must be a video track: ${input.targetTrackId}`);
+      }
+      const startMs = Math.max(0, Math.round(input.startMs));
+      const endMs = startMs + sourceDef.durationMs;
+      const overlaps = track.clips.some(
+        (c) => c.startMs < endMs && startMs < c.startMs + c.durationMs,
+      );
+      if (overlaps) {
+        throw new Error(
+          `トラック '${input.targetTrackId}' の指定位置 (${startMs}ms) には既存クリップが重なっているため配置できません`,
+        );
+      }
+
+      record.undoStack.push({
+        snapshot: deepClone(record.snapshot),
+        timeline: deepClone(record.timeline),
+      });
+      if (record.undoStack.length > 50) record.undoStack.shift();
+      record.redoStack = [];
+
+      const defs: Record<string, CompoundClipDefinitionDto_Serialize> = {
+        ...(tl.compoundDefinitions ?? {}),
+      };
+      let newCompoundId = input.newCompoundId?.trim() || "";
+      if (!newCompoundId) {
+        let idx = Object.keys(defs).length + 1;
+        while (defs[`compound_${idx}`]) idx += 1;
+        newCompoundId = `compound_${idx}`;
+      }
+      const newName = input.name?.trim() || `${sourceDef.name} (独立コピー)`;
+      const mergeScene = (
+        base: ClipSceneSettingRefsDto_Serialize | undefined,
+        ovr: ClipSceneSettingRefsDto_Deserialize | null | undefined,
+      ): ClipSceneSettingRefsDto_Serialize | undefined => {
+        if (!base && !ovr) return undefined;
+        const characterIds =
+          ovr?.characterIds && ovr.characterIds.length > 0
+            ? ovr.characterIds.map((s) => s.trim()).filter(Boolean)
+            : [...(base?.characterIds ?? [])];
+        const locationId = ovr?.locationId?.trim() || base?.locationId || undefined;
+        const costumeId = ovr?.costumeId?.trim() || base?.costumeId || undefined;
+        const settingVersion = ovr?.settingVersion?.trim() || base?.settingVersion || undefined;
+        const costumeOverride = ovr?.costumeOverride?.trim() || base?.costumeOverride || undefined;
+        if (
+          characterIds.length === 0 &&
+          !locationId &&
+          !costumeId &&
+          !settingVersion &&
+          !costumeOverride
+        ) {
+          return undefined;
+        }
+        return {
+          characterIds,
+          ...(locationId ? { locationId } : {}),
+          ...(costumeId ? { costumeId } : {}),
+          ...(settingVersion ? { settingVersion } : {}),
+          ...(costumeOverride ? { costumeOverride } : {}),
+        };
+      };
+
+      const clonedTracks = deepClone(sourceDef.tracks).map((t) => ({
+        ...t,
+        clips: t.clips.map((c) => {
+          const merged = mergeScene(c.sceneSettingRefs, input.sceneSettingRefsOverride);
+          return {
+            ...c,
+            id: `${c.id}_${newCompoundId}`,
+            ...(merged ? { sceneSettingRefs: merged } : {}),
+          };
+        }),
+        subtitleCues: t.subtitleCues.map((cue) => ({
+          ...cue,
+          id: `${cue.id}_${newCompoundId}`,
+        })),
+      }));
+
+      defs[newCompoundId] = {
+        id: newCompoundId,
+        name: newName,
+        durationMs: sourceDef.durationMs,
+        tracks: clonedTracks,
+        revision: 1,
+      };
+      tl.compoundDefinitions = defs;
+
+      const existingIds = new Set(tl.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+      let newClipId = input.newClipId?.trim() || "";
+      if (!newClipId) {
+        let idx = 1;
+        while (existingIds.has(`${newCompoundId}_ref_${idx}`)) idx += 1;
+        newClipId = `${newCompoundId}_ref_${idx}`;
+      }
+      const sourceProxy = input.sourceClipId
+        ? tl.tracks.flatMap((t) => t.clips).find((c) => c.id === input.sourceClipId)
+        : undefined;
+      const proxyScene = mergeScene(sourceProxy?.sceneSettingRefs, input.sceneSettingRefsOverride);
+      const proxy: TimelineClipDto_Serialize = {
+        id: newClipId,
+        name: newName,
+        sourcePath: `compound://${newCompoundId}`,
+        compoundClipId: newCompoundId,
+        startMs,
+        durationMs: sourceDef.durationMs,
+        sourceInMs: 0,
+        transform: { ...DEFAULT_CLIP_TRANSFORM },
+        adjustment: { ...ZERO_CLIP_ADJUSTMENT },
+        transitionIn: null,
+        keyframes: [],
+        effects: [],
+        volumeDb: 0,
+        audioGainDb: 0,
+        fadeInMs: 0,
+        fadeOutMs: 0,
+        muted: false,
+        ...(proxyScene ? { sceneSettingRefs: proxyScene } : {}),
+      };
+      track.clips.push(proxy);
+      track.clips.sort((a, b) => a.startMs - b.startMs);
+
+      const usageLabel = input.usageLabel?.trim() || undefined;
+      const episodeLabel = input.episodeLabel?.trim() || undefined;
+      if (usageLabel || episodeLabel) {
+        const metaMap: Record<string, CompoundInstanceMetaDto_Serialize> = {
+          ...(tl.compoundInstanceMetadata ?? {}),
+        };
+        metaMap[newClipId] = {
+          ...(usageLabel ? { usageLabel } : {}),
+          ...(episodeLabel ? { episodeLabel } : {}),
+        };
+        tl.compoundInstanceMetadata = metaMap;
+      }
+      tl.totalDurationMs = computeTotalDurationMs(tl.tracks);
+      tl.revision += 1;
+      record.snapshot.canUndo = record.undoStack.length > 0;
+      record.snapshot.canRedo = false;
+      return { timeline: deepClone(tl), compoundId: newCompoundId, clipId: newClipId };
+    },
+
+    async unlinkCompoundClipInstance(
+      input: UnlinkCompoundClipInstanceInput_Deserialize,
+    ): Promise<UnlinkCompoundClipInstanceResultDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const hostTrack = tl.tracks.find((t) => t.id === input.trackId);
+      const proxy = hostTrack?.clips.find((c) => c.id === input.clipId);
+      const sourceCompoundId =
+        proxy?.compoundClipId ??
+        (proxy?.sourcePath.startsWith("compound://")
+          ? proxy.sourcePath.slice("compound://".length)
+          : null);
+      const sourceDef = sourceCompoundId ? tl.compoundDefinitions?.[sourceCompoundId] : undefined;
+      if (!hostTrack || !proxy || !sourceCompoundId || !sourceDef) {
+        throw new Error(`Compound clip instance not found: ${input.clipId}`);
+      }
+
+      record.undoStack.push({
+        snapshot: deepClone(record.snapshot),
+        timeline: deepClone(record.timeline),
+      });
+      if (record.undoStack.length > 50) record.undoStack.shift();
+      record.redoStack = [];
+
+      const usageCount = tl.tracks
+        .flatMap((t) => t.clips)
+        .filter(
+          (c) =>
+            c.compoundClipId === sourceCompoundId ||
+            c.sourcePath === `compound://${sourceCompoundId}`,
+        ).length;
+      if (usageCount <= 1) {
+        if (input.newName?.trim()) {
+          sourceDef.name = input.newName.trim();
+          proxy.name = input.newName.trim();
+          sourceDef.revision += 1;
+        }
+        tl.revision += 1;
+        return { timeline: deepClone(tl), compoundId: sourceCompoundId };
+      }
+
+      const defs: Record<string, CompoundClipDefinitionDto_Serialize> = {
+        ...(tl.compoundDefinitions ?? {}),
+      };
+      let idx = Object.keys(defs).length + 1;
+      while (defs[`compound_${idx}`]) idx += 1;
+      const newCompoundId = `compound_${idx}`;
+      const nextName = input.newName?.trim() || `${sourceDef.name} (独立化)`;
+      const instanceScene = proxy.sceneSettingRefs;
+
+      defs[newCompoundId] = {
+        id: newCompoundId,
+        name: nextName,
+        durationMs: sourceDef.durationMs,
+        tracks: deepClone(sourceDef.tracks).map((t) => ({
+          ...t,
+          clips: t.clips.map((c) => {
+            const base = c.sceneSettingRefs;
+            const merged =
+              base || instanceScene
+                ? {
+                    characterIds: instanceScene?.characterIds?.length
+                      ? [...instanceScene.characterIds]
+                      : [...(base?.characterIds ?? [])],
+                    ...(instanceScene?.locationId || base?.locationId
+                      ? { locationId: instanceScene?.locationId || base?.locationId }
+                      : {}),
+                    ...(instanceScene?.costumeId || base?.costumeId
+                      ? { costumeId: instanceScene?.costumeId || base?.costumeId }
+                      : {}),
+                    ...(instanceScene?.settingVersion || base?.settingVersion
+                      ? { settingVersion: instanceScene?.settingVersion || base?.settingVersion }
+                      : {}),
+                    ...(instanceScene?.costumeOverride || base?.costumeOverride
+                      ? {
+                          costumeOverride: instanceScene?.costumeOverride || base?.costumeOverride,
+                        }
+                      : {}),
+                  }
+                : undefined;
+            return {
+              ...c,
+              id: `${c.id}_${newCompoundId}`,
+              ...(merged ? { sceneSettingRefs: merged } : {}),
+            };
+          }),
+          subtitleCues: t.subtitleCues.map((cue) => ({
+            ...cue,
+            id: `${cue.id}_${newCompoundId}`,
+          })),
+        })),
+        revision: 1,
+      };
+      tl.compoundDefinitions = defs;
+      proxy.sourcePath = `compound://${newCompoundId}`;
+      proxy.compoundClipId = newCompoundId;
+      proxy.name = nextName;
+      tl.revision += 1;
+      record.snapshot.canUndo = record.undoStack.length > 0;
+      record.snapshot.canRedo = false;
+      return { timeline: deepClone(tl), compoundId: newCompoundId };
+    },
+
+    async upsertCompoundNestedSubtitleCue(
+      input: UpsertCompoundNestedSubtitleCueInput_Deserialize,
+    ): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const def = tl.compoundDefinitions?.[input.compoundId];
+      if (!def) {
+        throw new Error(`Compound clip not found: ${input.compoundId}`);
+      }
+      record.undoStack.push({
+        snapshot: deepClone(record.snapshot),
+        timeline: deepClone(record.timeline),
+      });
+      if (record.undoStack.length > 50) record.undoStack.shift();
+      record.redoStack = [];
+
+      const normalizedCue: SubtitleCueDto = {
+        id: input.cue.id,
+        startMs: Math.max(0, Math.round(input.cue.startMs)),
+        endMs: Math.max(1, Math.round(input.cue.endMs)),
+        text: input.cue.text,
+        style: input.cue.style ?? { ...DEFAULT_SUBTITLE_STYLE },
+      };
+      let track = def.tracks.find((t) => t.id === input.trackId);
+      if (!track) {
+        track = {
+          id: input.trackId,
+          name: "Nested Subtitles",
+          kind: "subtitle",
+          muted: false,
+          solo: false,
+          visible: true,
+          volumeDb: 0,
+          gainDb: 0,
+          pan: 0,
+          clips: [],
+          subtitleCues: [],
+        };
+        def.tracks.push(track);
+      }
+      const existingIdx = track.subtitleCues.findIndex((c) => c.id === normalizedCue.id);
+      if (existingIdx >= 0) {
+        track.subtitleCues[existingIdx] = normalizedCue;
+      } else {
+        track.subtitleCues.push(normalizedCue);
+      }
+      track.subtitleCues.sort((a, b) => a.startMs - b.startMs);
+      def.revision += 1;
+      tl.revision += 1;
+      record.snapshot.canUndo = record.undoStack.length > 0;
+      record.snapshot.canRedo = false;
+      return deepClone(tl);
+    },
+
+    async setCompoundInstanceMetadata(
+      input: SetCompoundInstanceMetadataInput_Deserialize,
+    ): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const meta: CompoundInstanceMetaDto_Deserialize | null | undefined = input.meta;
+      const usageLabel = meta?.usageLabel?.trim() || undefined;
+      const episodeLabel = meta?.episodeLabel?.trim() || undefined;
+      const map: Record<string, CompoundInstanceMetaDto_Serialize> = {
+        ...(tl.compoundInstanceMetadata ?? {}),
+      };
+      if (usageLabel || episodeLabel) {
+        map[input.clipId] = {
+          ...(usageLabel ? { usageLabel } : {}),
+          ...(episodeLabel ? { episodeLabel } : {}),
+        };
+        tl.compoundInstanceMetadata = map;
+      } else {
+        delete map[input.clipId];
+        if (Object.keys(map).length === 0) {
+          delete tl.compoundInstanceMetadata;
+        } else {
+          tl.compoundInstanceMetadata = map;
+        }
+      }
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
     async setClipSceneSettings(
       input: SetClipSceneSettingsInput_Deserialize,
     ): Promise<TimelineSnapshotDto_Serialize> {
@@ -3295,11 +3787,23 @@ export function createBrowserStudioClient(options?: {
         const characterIds = (refs.characterIds ?? []).map((s) => s.trim()).filter(Boolean);
         const locationId = refs.locationId?.trim() || undefined;
         const costumeId = refs.costumeId?.trim() || undefined;
-        if (characterIds.length === 0 && !locationId && !costumeId) return undefined;
+        const settingVersion = refs.settingVersion?.trim() || undefined;
+        const costumeOverride = refs.costumeOverride?.trim() || undefined;
+        if (
+          characterIds.length === 0 &&
+          !locationId &&
+          !costumeId &&
+          !settingVersion &&
+          !costumeOverride
+        ) {
+          return undefined;
+        }
         return {
           characterIds,
           ...(locationId ? { locationId } : {}),
           ...(costumeId ? { costumeId } : {}),
+          ...(settingVersion ? { settingVersion } : {}),
+          ...(costumeOverride ? { costumeOverride } : {}),
         };
       };
       const normalized = normalizeRefs(input.sceneSettingRefs);
@@ -4051,6 +4555,13 @@ export function createTauriStudioClient(
     createCompoundClip: (input) => tauriCommands.createCompoundClip(input),
     updateCompoundNestedClip: (input) => tauriCommands.updateCompoundNestedClip(input),
     decomposeCompoundClip: (input) => tauriCommands.decomposeCompoundClip(input),
+    placeCompoundClipReference: (input) => tauriCommands.placeCompoundClipReference(input),
+    duplicateCompoundClipIndependent: (input) =>
+      tauriCommands.duplicateCompoundClipIndependent(input),
+    unlinkCompoundClipInstance: (input) => tauriCommands.unlinkCompoundClipInstance(input),
+    upsertCompoundNestedSubtitleCue: (input) =>
+      tauriCommands.upsertCompoundNestedSubtitleCue(input),
+    setCompoundInstanceMetadata: (input) => tauriCommands.setCompoundInstanceMetadata(input),
     setClipSceneSettings: (input) => tauriCommands.setClipSceneSettings(input),
     updateClipTransform: (input) => tauriCommands.updateClipTransform(input),
     updateClipAdjustment: (input) => tauriCommands.updateClipAdjustment(input),
