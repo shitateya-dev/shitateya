@@ -359,7 +359,7 @@ export function AudioSpatialPitchPanel({
       data-echo-pingpong={echo.pingPong ? "true" : "false"}
       data-pitch-semitones={effectivePitchSemitones}
       data-pan-enabled={panEnabled ? "true" : "false"}
-      className={`shrink-0 overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#17191d] text-[var(--text-primary)] ${className}`}
+      className={`shrink-0 overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] ${className}`}
     >
       <summary
         data-testid="audio-spatial-pitch-summary"
@@ -371,7 +371,7 @@ export function AudioSpatialPitchPanel({
           ) : (
             <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
           )}
-          <Sparkles className="h-3 w-3 shrink-0 text-[#a78bfa]" />
+          <Sparkles className="h-3 w-3 shrink-0 text-[var(--tone-purple-fg)]" />
           <span className="whitespace-nowrap text-[10px] font-semibold tracking-[0.04em] text-[var(--text-primary)]">
             空間リバーブ・エコー・音程・左右定位
           </span>
@@ -381,7 +381,7 @@ export function AudioSpatialPitchPanel({
           {reverb.enabled && (
             <span
               data-testid="spatial-summary-reverb-badge"
-              className="whitespace-nowrap rounded-[2px] border border-[#3e3168] bg-[#211a38] px-1.5 py-[1px] text-[9px] font-medium text-[#c4b5fd]"
+              className="whitespace-nowrap rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-1.5 py-[1px] text-[9px] font-medium text-[var(--tone-purple-fg)]"
             >
               残響: {activeReverbPresetLabel}
             </span>
@@ -389,7 +389,7 @@ export function AudioSpatialPitchPanel({
           {echo.enabled && (
             <span
               data-testid="spatial-summary-echo-badge"
-              className="whitespace-nowrap rounded-[2px] border border-[#1f4d63] bg-[#132936] px-1.5 py-[1px] text-[9px] font-medium text-[#7dd3fc]"
+              className="whitespace-nowrap rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1.5 py-[1px] text-[9px] font-medium text-[var(--tone-cyan-fg)]"
             >
               エコー{echo.pingPong ? "・ピンポン" : ""} {Math.round(echo.delayMs)}ms
             </span>
@@ -397,7 +397,7 @@ export function AudioSpatialPitchPanel({
           {pitchActive && (
             <span
               data-testid="spatial-summary-pitch-badge"
-              className="whitespace-nowrap rounded-[2px] border border-[#5e441c] bg-[#2e2210] px-1.5 py-[1px] text-[9px] font-medium text-[#fcd34d]"
+              className="whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-[1px] text-[9px] font-medium text-[var(--tone-amber-fg)]"
             >
               音程{" "}
               {effectivePitchSemitones > 0
@@ -409,13 +409,13 @@ export function AudioSpatialPitchPanel({
           {panEnabled && (
             <span
               data-testid="spatial-summary-pan-badge"
-              className="whitespace-nowrap rounded-[2px] border border-[#2a5c43] bg-[#163125] px-1.5 py-[1px] text-[9px] font-medium text-[#6ee7b7]"
+              className="whitespace-nowrap rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-[1px] text-[9px] font-medium text-[var(--tone-emerald-fg)]"
             >
               左右定位 {panPoints.length}点
             </span>
           )}
           {!hasAnyActive && (
-            <span className="whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[#121418] px-1.5 py-[1px] text-[9px] text-[var(--text-muted)]">
+            <span className="whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] text-[9px] text-[var(--text-muted)]">
               待機中（作品へ自動同期）
             </span>
           )}
@@ -424,17 +424,17 @@ export function AudioSpatialPitchPanel({
 
       <div
         data-testid="audio-spatial-pitch-body"
-        className="grid grid-cols-1 gap-2 border-t border-[var(--border-subtle)] bg-[#14171c] p-2 lg:grid-cols-2"
+        className="grid grid-cols-1 gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-2 lg:grid-cols-2"
       >
         {/* 1. 空間リバーブ */}
         <section
           data-testid="spatial-reverb-card"
           aria-label="空間リバーブ"
-          className="flex min-w-0 flex-col gap-2 rounded-[2px] border border-[var(--border-default)] bg-[#191b1f] p-2"
+          className="flex min-w-0 flex-col gap-2 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2"
         >
           <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-1.5">
             <div className="flex min-w-0 items-center gap-1.5">
-              <Sparkles className="h-3 w-3 shrink-0 text-[#a78bfa]" />
+              <Sparkles className="h-3 w-3 shrink-0 text-[var(--tone-purple-fg)]" />
               <span className="whitespace-nowrap text-[10px] font-semibold text-[var(--text-primary)]">
                 空間リバーブ
               </span>
@@ -482,9 +482,9 @@ export function AudioSpatialPitchPanel({
                   }
                   className={`h-[22px] shrink-0 whitespace-nowrap rounded-[2px] px-1.5 text-[9.5px] font-medium transition-colors ${
                     active && reverb.enabled
-                      ? "bg-[#a78bfa]/25 text-[#ddd6fe] ring-1 ring-inset ring-[#a78bfa]"
+                      ? "bg-[var(--tone-purple-bg)] text-[var(--tone-purple-fg)] ring-1 ring-inset ring-[#a78bfa]"
                       : active
-                        ? "border border-[#5a4e84] bg-[#211d30] text-[#c4b5fd]"
+                        ? "border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] text-[var(--tone-purple-fg)]"
                         : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -582,11 +582,11 @@ export function AudioSpatialPitchPanel({
         <section
           data-testid="spatial-echo-card"
           aria-label="ステレオエコー"
-          className="flex min-w-0 flex-col gap-2 rounded-[2px] border border-[var(--border-default)] bg-[#191b1f] p-2"
+          className="flex min-w-0 flex-col gap-2 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2"
         >
           <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-1.5">
             <div className="flex min-w-0 items-center gap-1.5">
-              <Radio className="h-3 w-3 shrink-0 text-[#38bdf8]" />
+              <Radio className="h-3 w-3 shrink-0 text-[var(--tone-cyan-fg)]" />
               <span className="whitespace-nowrap text-[10px] font-semibold text-[var(--text-primary)]">
                 ステレオエコー
               </span>
@@ -606,7 +606,7 @@ export function AudioSpatialPitchPanel({
                 }
                 className={`flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[9px] font-semibold ${
                   echo.pingPong
-                    ? "bg-[#38bdf8]/20 text-[#7dd3fc] ring-1 ring-inset ring-[#38bdf8]/60"
+                    ? "bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)] ring-1 ring-inset ring-[#38bdf8]/60"
                     : "border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
                 }`}
               >
@@ -703,11 +703,11 @@ export function AudioSpatialPitchPanel({
         <section
           data-testid="spatial-pitch-card"
           aria-label="音程調整（尺維持）"
-          className="flex min-w-0 flex-col gap-2 rounded-[2px] border border-[var(--border-default)] bg-[#191b1f] p-2"
+          className="flex min-w-0 flex-col gap-2 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2"
         >
           <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-1.5">
             <div className="flex min-w-0 items-center gap-1.5">
-              <Music className="h-3 w-3 shrink-0 text-[#f59e0b]" />
+              <Music className="h-3 w-3 shrink-0 text-[var(--tone-amber-fg)]" />
               <span className="whitespace-nowrap text-[10px] font-semibold text-[var(--text-primary)]">
                 音程調整（尺維持）
               </span>
@@ -716,8 +716,8 @@ export function AudioSpatialPitchPanel({
               data-testid="spatial-pitch-readout"
               className={`whitespace-nowrap rounded-[2px] border px-1.5 py-[1px] font-timecode text-[9.5px] font-semibold ${
                 pitchActive
-                  ? "border-[#78531b] bg-[#2e2210] text-[#fcd34d]"
-                  : "border-[var(--border-subtle)] bg-[#121418] text-[var(--text-muted)]"
+                  ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-subbar)] text-[var(--text-muted)]"
               }`}
             >
               {formatPitchReadout(effectivePitchSemitones, chain.pitchTime.enabled)}
@@ -764,7 +764,7 @@ export function AudioSpatialPitchPanel({
                   }
                   className={`h-[22px] shrink-0 whitespace-nowrap rounded-[2px] px-2 text-[9.5px] font-medium transition-colors ${
                     isSelected
-                      ? "bg-[#f59e0b]/20 text-[#fcd34d] ring-1 ring-inset ring-[#f59e0b]/70"
+                      ? "bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)] ring-1 ring-inset ring-[#f59e0b]/70"
                       : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -779,11 +779,11 @@ export function AudioSpatialPitchPanel({
         <section
           data-testid="spatial-pan-card"
           aria-label="左右定位（パン）オートメーション"
-          className="flex min-w-0 flex-col gap-2 rounded-[2px] border border-[var(--border-default)] bg-[#191b1f] p-2"
+          className="flex min-w-0 flex-col gap-2 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2"
         >
           <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-1.5">
             <div className="flex min-w-0 items-center gap-1.5">
-              <Compass className="h-3 w-3 shrink-0 text-[#3fb97a]" />
+              <Compass className="h-3 w-3 shrink-0 text-[var(--status-ok)]" />
               <span className="whitespace-nowrap text-[10px] font-semibold text-[var(--text-primary)]">
                 左右定位（パン）オートメーション
               </span>
@@ -791,7 +791,7 @@ export function AudioSpatialPitchPanel({
             <div className="flex shrink-0 items-center gap-1">
               <span
                 data-testid="spatial-pan-point-count"
-                className="whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[#121418] px-1.5 py-[1px] font-timecode text-[9px] text-[var(--text-secondary)]"
+                className="whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] font-timecode text-[9px] text-[var(--text-secondary)]"
               >
                 {panEnabled ? `${panPoints.length}点` : "固定"}
               </span>
@@ -815,7 +815,7 @@ export function AudioSpatialPitchPanel({
           </div>
 
           {/* Interactive Mini L-C-R Pan Curve SVG */}
-          <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[#101216] p-1">
+          <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-1">
             <svg
               ref={panSvgRef}
               data-testid="spatial-pan-svg"
@@ -943,7 +943,7 @@ export function AudioSpatialPitchPanel({
               data-testid="spatial-pan-add-point"
               disabled={disabled}
               onClick={handleAddPanPoint}
-              className="ml-auto flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[#2a5c43] bg-[#163125] px-1.5 text-[9px] font-semibold text-[#6ee7b7] hover:bg-[#1d4231]"
+              className="ml-auto flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 text-[9px] font-semibold text-[var(--tone-emerald-fg)] hover:bg-[var(--tone-emerald-bg-strong)]"
             >
               <Plus className="h-2.5 w-2.5 shrink-0" />
               <span>変化点を追加</span>
@@ -960,7 +960,7 @@ export function AudioSpatialPitchPanel({
                 <div
                   key={`pan-kf-row-${pt.timeMs}`}
                   data-testid={`spatial-pan-kf-row-${idx}`}
-                  className="flex items-center gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[#12151a] px-1.5 py-1 text-[9px]"
+                  className="flex items-center gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-1 text-[9px]"
                 >
                   <span className="w-[38px] shrink-0 whitespace-nowrap font-timecode text-[var(--text-muted)]">
                     {formatTimeSec(pt.timeMs)}
@@ -1007,7 +1007,7 @@ export function AudioSpatialPitchPanel({
                         true,
                       )
                     }
-                    className="h-[18px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[#181b21] px-1 text-[8.5px] text-[var(--text-secondary)]"
+                    className="h-[18px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[8.5px] text-[var(--text-secondary)]"
                   >
                     {AUDIO_PAN_EASING_OPTIONS.map((opt) => (
                       <option key={opt.id} value={opt.id}>
@@ -1021,7 +1021,7 @@ export function AudioSpatialPitchPanel({
                     aria-label={`変化点 ${idx + 1} を削除`}
                     disabled={disabled}
                     onClick={() => handleRemovePanPoint(idx)}
-                    className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[#181b21] text-[var(--text-muted)] hover:border-[#7a2e2e] hover:text-[#f27474]"
+                    className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:border-[#7a2e2e] hover:text-[var(--btn-danger-fg)]"
                   >
                     <Trash2 className="h-2.5 w-2.5" />
                   </button>

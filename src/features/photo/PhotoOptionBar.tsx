@@ -289,7 +289,7 @@ export function PhotoOptionBar({
                 }
                 selectTool("select");
               }}
-              className="ml-1 flex items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2 py-0.5 font-medium text-[#111318]"
+              className="ml-1 flex items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2 py-0.5 font-medium text-[var(--accent-on-solid)]"
             >
               <Check className="h-3 w-3" />
               確定
@@ -516,7 +516,7 @@ export function PhotoOptionBar({
                     <button
                       type="button"
                       onClick={() => photoProActions.commitPolygonalLasso()}
-                      className="flex h-[20px] items-center gap-0.5 rounded-[2px] bg-[var(--accent-focus)] px-1.5 text-[10px] font-medium text-[#111318]"
+                      className="flex h-[20px] items-center gap-0.5 rounded-[2px] bg-[var(--accent-focus)] px-1.5 text-[10px] font-medium text-[var(--accent-on-solid)]"
                     >
                       <Check className="h-2.5 w-2.5" />
                       <span>確定</span>
@@ -878,7 +878,7 @@ export function PhotoOptionBar({
                   type="button"
                   disabled={proState.draftPenPath.anchors.length < 3}
                   onClick={() => photoProActions.commitPenPath()}
-                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] bg-[var(--accent-focus)] px-1.5 text-[10px] font-medium text-[#111318] disabled:cursor-not-allowed disabled:opacity-45"
+                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] bg-[var(--accent-focus)] px-1.5 text-[10px] font-medium text-[var(--accent-on-solid)] disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <Check className="h-2.5 w-2.5" />
                   <span>パス確定</span>
@@ -1141,7 +1141,7 @@ export function PhotoOptionBar({
                   proState.textDraft,
                 )
               }
-              className="flex h-[20px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[#111318] hover:opacity-90"
+              className="flex h-[20px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[var(--accent-on-solid)] hover:opacity-90"
             >
               <Plus className="h-3 w-3" />
               <span>テキストレイヤーを追加</span>
@@ -1194,7 +1194,7 @@ export function PhotoOptionBar({
                   "シェイプ";
                 void executeAddShapeLayer(studio, `${label}シェイプ`, proState.shapeDraft);
               }}
-              className="flex h-[20px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[#111318] hover:opacity-90"
+              className="flex h-[20px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[var(--accent-on-solid)] hover:opacity-90"
             >
               <Plus className="h-3 w-3" />
               <span>シェイプを追加</span>

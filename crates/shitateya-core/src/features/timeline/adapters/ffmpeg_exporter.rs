@@ -201,19 +201,21 @@ impl FfmpegVideoExporter {
                     slice_pcm_for_range(&rendered_audio.samples, plan.active_range_ms());
                 let pcm_path = write_mixed_pcm_temp(&plan.project_id, pcm_slice)?;
                 mixed_audio_scratch.pcm_path = Some(pcm_path.clone());
-                let has_trim_path_stream = !plan.trim_paths.is_empty();
-                let has_particles_behind = particles_active_frame_span(
-                    &plan.particle_layers,
-                    ParticleLayerDepth::Behind,
-                    plan.fps,
-                )
-                .is_some();
-                let has_particles_front = particles_active_frame_span(
-                    &plan.particle_layers,
-                    ParticleLayerDepth::Front,
-                    plan.fps,
-                )
-                .is_some();
+                let has_trim_path_stream = cfg!(unix) && !plan.trim_paths.is_empty();
+                let has_particles_behind = cfg!(unix)
+                    && particles_active_frame_span(
+                        &plan.particle_layers,
+                        ParticleLayerDepth::Behind,
+                        plan.fps,
+                    )
+                    .is_some();
+                let has_particles_front = cfg!(unix)
+                    && particles_active_frame_span(
+                        &plan.particle_layers,
+                        ParticleLayerDepth::Front,
+                        plan.fps,
+                    )
+                    .is_some();
                 let audio_input_idx = plan.video_inputs().len()
                     + subtitle_overlays.len()
                     + usize::from(has_trim_path_stream)
@@ -1075,6 +1077,12 @@ fn run_export_ffmpeg(
         if !plan.model3d_layer_indices().is_empty() {
             return Err(TimelineError::Export(
                 "3D モデルクリップのストリーミング書き出しはこのプラットフォームでは未対応です"
+                    .to_string(),
+            ));
+        }
+        if !plan.particle_layers.is_empty() {
+            return Err(TimelineError::Export(
+                "パーティクル演出のストリーミング書き出しはこのプラットフォームでは未対応です"
                     .to_string(),
             ));
         }

@@ -801,7 +801,7 @@ export function ClipAttributesTagsPanel({
             data-testid="clip-gap-close-btn"
             disabled={closeGapsPlan.shifts.length === 0 || busy}
             onClick={() => void handleCloseGaps()}
-            className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[#38bdf8]/60 bg-[#38bdf8]/15 px-1.5 text-[9.5px] font-semibold text-[#e0f2fe] hover:bg-[#38bdf8]/25 disabled:opacity-40"
+            className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1.5 text-[9.5px] font-semibold text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)] disabled:opacity-40"
           >
             <ArrowLeftToLine className="h-3 w-3 shrink-0" />
             <span>ギャップを一括で詰める</span>

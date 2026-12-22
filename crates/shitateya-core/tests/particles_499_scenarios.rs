@@ -11,9 +11,10 @@ use image::{Rgb, RgbImage, Rgba, RgbaImage};
 use shitateya_core::app::ShitateyaApp;
 use shitateya_core::features::project::domain::CanvasSpec;
 use shitateya_core::features::timeline::domain::{
-    evaluate_particle_layer_at_frame, AudioMixPreset, ClipColorAdjustment, ClipPlacementMode,
-    ClipTransform, ParticleDensityOverride, ParticleKind, ParticleLayer, ParticleLayerDepth,
-    TimelineClip, VideoExportSpec,
+    evaluate_particle_layer_at_frame, slice_sequence_for_preview_segment, AudioMixPreset,
+    ClipColorAdjustment, ClipPlacementMode, ClipTransform, ParticleDensityOverride, ParticleKind,
+    ParticleLayer, ParticleLayerDepth, PreviewCachePlanner, PreviewCacheSegmentState, TimelineClip,
+    VideoExportSpec,
 };
 
 const BG_RGB: [u8; 3] = [0x12, 0x18, 0x26];
@@ -394,6 +395,117 @@ fn scenario_particles_depth_determinism_density_override_and_undo() {
     assert_eq!(
         count_diff_pixels(&base_f22, &render_preview_frame(&app, &project_id, 22)),
         0
+    );
+
+    // -------------------------------------------------------------------------
+    // 3b. スマートレンダーキャッシュのハッシュ無効化 & seg_start_ms > 0 位相・区間一致
+    // -------------------------------------------------------------------------
+    let seq_before_cache = app.get_timeline(&project_id).unwrap();
+    let plan_base = PreviewCachePlanner::build_plan(
+        &seq_before_cache,
+        WIDTH,
+        HEIGHT,
+        Some("#121826"),
+        2_000,
+        &Default::default(),
+        |_| PreviewCacheSegmentState::Pending,
+    );
+    let base_seg1_hash = plan_base.segments[1].hash.clone();
+
+    let mut boosted_for_cache = confetti_front.clone();
+    boosted_for_cache.density_overrides = vec![ParticleDensityOverride {
+        id: "cache_boost".to_string(),
+        start_ms: 2_000,
+        end_ms: 3_000,
+        density: 120,
+    }];
+    app.upsert_particle_layer(&project_id, boosted_for_cache.clone(), "gui")
+        .unwrap();
+    let seq_after_cache = app.get_timeline(&project_id).unwrap();
+    let plan_boosted = PreviewCachePlanner::build_plan(
+        &seq_after_cache,
+        WIDTH,
+        HEIGHT,
+        Some("#121826"),
+        2_000,
+        &Default::default(),
+        |_| PreviewCacheSegmentState::Pending,
+    );
+    assert_ne!(
+        plan_boosted.segments[1].hash, base_seg1_hash,
+        "パーティクル変更で後半セグメントのキャッシュハッシュが無効化されるべき"
+    );
+    assert_eq!(
+        plan_boosted.segments[0].hash, plan_base.segments[0].hash,
+        "変更のない前半セグメント [0..2000ms) 自体は区間外の変更でハッシュ変化しない"
+    );
+
+    // seg_start_ms = 2000ms のスライスでも t_sec 位相・density_overrides が元の 2200ms と完全一致する
+    let sliced = slice_sequence_for_preview_segment(&seq_after_cache, 2_000, 3_000);
+    let sliced_confetti = sliced
+        .sequence
+        .particle_layers
+        .iter()
+        .find(|p| p.id == "confetti_fg")
+        .expect("sliced confetti exists");
+    let expected_at_22 =
+        evaluate_particle_layer_at_frame(&boosted_for_cache, 22, FPS, WIDTH, HEIGHT, 1.0);
+    let sliced_frame_22 = 22u64
+        - shitateya_core::features::timeline::domain::TimelineSequence::frame_index_for_time_ms(
+            2_000 - sliced.local_range_start_ms,
+            FPS,
+        );
+    let actual_sliced_22 =
+        evaluate_particle_layer_at_frame(sliced_confetti, sliced_frame_22, FPS, WIDTH, HEIGHT, 1.0);
+    assert_eq!(
+        actual_sliced_22, expected_at_22,
+        "seg_start_ms > 0 のキャッシュスライスでも粒の位置・回転・色・区間粒数が完全一致"
+    );
+
+    // 不正値拒否後に Undo スタックが壊れていないことも確認（直前の有効編集を取り消して base へ戻せる）
+    let mut bad_after_cache = boosted_for_cache.clone();
+    bad_after_cache.angle_deg = f64::NAN;
+    assert!(app
+        .upsert_particle_layer(&project_id, bad_after_cache, "gui")
+        .is_err());
+    app.undo(&project_id, "gui")
+        .expect("undo after invalid edit should cleanly restore base");
+    assert_eq!(
+        count_diff_pixels(&base_f22, &render_preview_frame(&app, &project_id, 22)),
+        0,
+        "不正値拒否後も Undo で変更前状態へ完全復元"
+    );
+    // Undo 後の .sht 保存再読込 & 実 MP4 もベースラインと完全一致
+    let undo_sht = work_dir.join("particles_after_undo.sht");
+    let undo_sht_str = undo_sht.to_string_lossy().to_string();
+    app.save_project_to_path(&project_id, &undo_sht_str)
+        .expect("save undone project");
+    let undo_reloaded_app = ShitateyaApp::new();
+    let undo_reloaded_pid = undo_reloaded_app
+        .open_project_from_path(&undo_sht_str, "gui")
+        .expect("reload undone project")
+        .document
+        .id;
+    assert_eq!(
+        count_diff_pixels(
+            &base_f22,
+            &render_preview_frame(&undo_reloaded_app, &undo_reloaded_pid, 22)
+        ),
+        0
+    );
+    let mp4_after_undo = export_mp4(
+        &undo_reloaded_app,
+        &undo_reloaded_pid,
+        &work_dir,
+        "particles_undo.mp4",
+    );
+    let (undo_mp4_psnr, _) = compute_psnr_ssim(
+        &extract_mp4_frame_by_index(&mp4_run1, 22),
+        &extract_mp4_frame_by_index(&mp4_after_undo, 22),
+    );
+    assert!(
+        undo_mp4_psnr >= 90.0,
+        "Undo 後の実 MP4 は元の MP4 と完全一致するべき (PSNR={undo_mp4_psnr:.2}dB)"
     );
 
     // -------------------------------------------------------------------------

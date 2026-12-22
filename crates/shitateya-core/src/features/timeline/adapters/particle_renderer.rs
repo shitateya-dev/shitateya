@@ -96,11 +96,15 @@ pub fn render_particle_layers_frame_rgba(
             let mut pb = PathBuilder::new();
             match p.kind {
                 ParticleKind::Rain => {
-                    // 細長い筋を丸みのある矩形として描画し、高解像度でも低解像度でもくっきり見せる。
-                    pb.move_to(-hw, -hh);
-                    pb.line_to(hw, -hh);
-                    pb.line_to(hw, hh);
-                    pb.line_to(-hw, hh);
+                    // 進行方向に沿った丸みのあるカプセル形状で描き、低解像度でも高解像度でも滑らかに見せる。
+                    let r = hw.min(hh);
+                    let body_hh = (hh - r).max(0.0);
+                    pb.move_to(-hw, -body_hh);
+                    pb.quad_to(-hw, -hh, 0.0, -hh);
+                    pb.quad_to(hw, -hh, hw, -body_hh);
+                    pb.line_to(hw, body_hh);
+                    pb.quad_to(hw, hh, 0.0, hh);
+                    pb.quad_to(-hw, hh, -hw, body_hh);
                     pb.close();
                 }
                 ParticleKind::Confetti => {

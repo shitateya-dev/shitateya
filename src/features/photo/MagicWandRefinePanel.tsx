@@ -418,7 +418,7 @@ export function MagicWandRefinePanel({
             {effectiveSeedPickActive && (
               <span
                 data-testid="magic-wand-canvas-seed-pick-active-badge"
-                className="shrink-0 rounded-[2px] bg-[var(--accent-focus)] px-1 py-0 text-[9px] font-semibold text-[#111318]"
+                className="shrink-0 rounded-[2px] bg-[var(--accent-focus)] px-1 py-0 text-[9px] font-semibold text-[var(--accent-on-solid)]"
               >
                 指定中
               </span>

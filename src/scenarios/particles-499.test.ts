@@ -82,8 +82,8 @@ describe("Issue #499: 決定論的・再現可能な雨／紙吹雪パーティ�
   });
 
   it("途中区間の量変更（増量・減量）でも変更前区間と既存粒は不変で、Undo で完全復元され IPC ペイロードへ反映される", () => {
-    const upsertSpy = vi.fn(async (_layer: ParticleLayerSpec) => {});
-    const removeSpy = vi.fn(async (_id: string) => {});
+    const upsertSpy = vi.fn(async (_layer: ParticleLayerSpec) => true);
+    const removeSpy = vi.fn(async (_id: string) => true);
     particleStoreActions.setIpcBridge({
       upsertParticleLayer: upsertSpy,
       removeParticleLayer: removeSpy,
@@ -155,5 +155,42 @@ describe("Issue #499: 決定論的・再現可能な雨／紙吹雪パーティ�
     // 削除時に removeParticleLayer IPC が呼ばれる
     particleStoreActions.removeLayer(created.id);
     expect(removeSpy).toHaveBeenCalledWith(created.id);
+  });
+
+  it("プロジェクト切替時の Undo リセット・IPC 失敗時ロールバック・不正区間エラー・最大粒数 2000 に対応できる", async () => {
+    // 不正区間エラーは直前の有効状態と Undo 履歴を壊さない
+    const layer = particleStoreActions.addPreset("rain", "behind", 0, 3000);
+    particleStoreActions.addDensityOverride(layer.id);
+    const ov = getParticleStoreState().particleLayers[0].densityOverrides[0];
+    const invalidRes = particleStoreActions.updateDensityOverride(layer.id, ov.id, {
+      startMs: 2500,
+      endMs: 1000,
+    });
+    expect(invalidRes.ok).toBe(false);
+    expect(invalidRes.error).toContain("終了時刻");
+    expect(getParticleStoreState().particleLayers[0].densityOverrides[0]).toEqual(ov);
+
+    // 最大粒数 2000 まで欠損なく保持される
+    particleStoreActions.updateLayer(layer.id, (prev) => ({ ...prev, density: 1800 }));
+    expect(getParticleStoreState().particleLayers[0].density).toBe(1800);
+
+    // IPC 失敗時は楽観更新と Undo 履歴をロールバックする
+    particleStoreActions.setIpcBridge({
+      upsertParticleLayer: async () => false,
+    });
+    const beforeFail = getParticleStoreState().particleLayers[0];
+    particleStoreActions.updateLayer(layer.id, (prev) => ({ ...prev, density: 120 }));
+    await Promise.resolve();
+    expect(getParticleStoreState().particleLayers[0].density).toBe(beforeFail.density);
+
+    // プロジェクト切替リセット（hydrateFromTimeline の projectId 切替と reset の両方）で履歴を完全消去する
+    particleStoreActions.hydrateFromTimeline([], "proj-other");
+    expect(getParticleStoreState().particleLayers).toEqual([]);
+    expect(getParticleStoreState().canUndo).toBe(false);
+    expect(particleStoreActions.undo()).toBe(false);
+
+    particleStoreActions.reset();
+    expect(getParticleStoreState().particleLayers).toEqual([]);
+    expect(getParticleStoreState().canUndo).toBe(false);
   });
 });

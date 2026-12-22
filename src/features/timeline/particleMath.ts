@@ -216,7 +216,7 @@ export function evaluateParticleLayerAtFrame(
       0,
       Math.min(1, (baseRgba[3] / 255) * layer.opacity * (0.65 + 0.35 * uAlpha)),
     );
-    if (alpha <= 0.002) continue;
+    if (Math.round(alpha * 255) === 0) continue;
 
     if (layer.kind === "rain") {
       const heightPx = Math.max(2.0, layer.sizePx * safeScale * (0.75 + 0.55 * uSize));

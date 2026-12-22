@@ -140,6 +140,7 @@ import {
   adjustmentClipDtoToSpec,
   adjustmentClipSpecToDto,
 } from "./features/timeline/adjustmentClipPreview";
+import { imageSequenceStoreActions } from "./features/timeline/imageSequenceStore";
 import { MediaPool } from "./features/timeline/MediaPool";
 import { MultiTrackTimeline } from "./features/timeline/MultiTrackTimeline";
 import { ProgramMonitor } from "./features/timeline/ProgramMonitor";
@@ -1343,13 +1344,18 @@ export function App({
     if (studio.timeline?.trimPaths) {
       trimPathStoreActions.hydrateFromTimeline(studio.timeline.trimPaths);
     }
-  }, [studio.timeline?.trimPaths]);
+    if (studio.timeline?.tracks) {
+      imageSequenceStoreActions.hydrateFromTimelineClips(studio.timeline.tracks);
+    }
+  }, [studio.timeline?.trimPaths, studio.timeline?.tracks]);
 
   useEffect(() => {
     if (studio.timeline?.particleLayers) {
-      particleStoreActions.hydrateFromTimeline(studio.timeline.particleLayers);
+      particleStoreActions.hydrateFromTimeline(studio.timeline.particleLayers, activeProjectId);
+    } else if (activeProjectId === null) {
+      particleStoreActions.reset();
     }
-  }, [studio.timeline?.particleLayers]);
+  }, [activeProjectId, studio.timeline?.particleLayers]);
 
   const effectiveFairlightMixerState = useMemo(() => {
     if (!studio.timeline) {
@@ -2365,13 +2371,14 @@ export function App({
       particleStoreActions.setIpcBridge({
         async upsertParticleLayer(layer) {
           const projectId = latestProjectIdRef.current;
-          if (!projectId) return;
+          if (!projectId) return true;
           try {
             const updated = await commands.upsertParticleLayer({
               projectId,
               particleLayer: particleLayerSpecToDto(layer),
             });
             syncTimelineSnapshotRef.current?.(updated);
+            return true;
           } catch (err) {
             recoveryStoreActions.pushToast({
               severity: "warning",
@@ -2379,14 +2386,16 @@ export function App({
               message: err instanceof Error ? err.message : "バックエンドへの保存に失敗しました",
               autoDismissMs: 5000,
             });
+            return false;
           }
         },
         async removeParticleLayer(particleLayerId) {
           const projectId = latestProjectIdRef.current;
-          if (!projectId) return;
+          if (!projectId) return true;
           try {
             const updated = await commands.removeParticleLayer({ projectId, particleLayerId });
             syncTimelineSnapshotRef.current?.(updated);
+            return true;
           } catch (err) {
             recoveryStoreActions.pushToast({
               severity: "warning",
@@ -2394,7 +2403,91 @@ export function App({
               message: err instanceof Error ? err.message : "バックエンドへの保存に失敗しました",
               autoDismissMs: 5000,
             });
+            return false;
           }
+        },
+      });
+      imageSequenceStoreActions.setIpcBridge({
+        async importImageSequenceClip(params) {
+          const projectId = latestProjectIdRef.current;
+          if (!projectId) return;
+          try {
+            const updated = await commands.importImageSequenceClip({
+              projectId,
+              trackId: params.trackId,
+              clipId: params.clipId,
+              name: params.name,
+              dirPath: params.dirPath ?? undefined,
+              paths: params.paths ?? undefined,
+              gapPolicy: params.gapPolicy,
+              substitutePath: params.substitutePath ?? undefined,
+              startFrame: params.startFrame ?? 0,
+            });
+            syncTimelineSnapshotRef.current?.(updated);
+          } catch (err) {
+            recoveryStoreActions.pushToast({
+              severity: "warning",
+              title: "透過PNG連番の読み込みに失敗しました",
+              message: err instanceof Error ? err.message : "バックエンドへの保存に失敗しました",
+              autoDismissMs: 5000,
+            });
+          }
+        },
+        async setClipImageSequenceGapPolicy(params) {
+          const projectId = latestProjectIdRef.current;
+          if (!projectId) return;
+          try {
+            const updated = await commands.setClipImageSequenceGapPolicy({
+              projectId,
+              clipId: params.clipId,
+              gapPolicy: params.gapPolicy,
+              substitutePath: params.substitutePath ?? undefined,
+            });
+            syncTimelineSnapshotRef.current?.(updated);
+          } catch (err) {
+            recoveryStoreActions.pushToast({
+              severity: "warning",
+              title: "欠番ポリシーの更新に失敗しました",
+              message: err instanceof Error ? err.message : "バックエンドへの保存に失敗しました",
+              autoDismissMs: 5000,
+            });
+          }
+        },
+        async replaceClipImageSequenceFrame(params) {
+          const projectId = latestProjectIdRef.current;
+          if (!projectId) return;
+          try {
+            const updated = await commands.replaceClipImageSequenceFrame({
+              projectId,
+              clipId: params.clipId,
+              frameNumber: params.frameNumber,
+              newPath: params.newPath,
+            });
+            syncTimelineSnapshotRef.current?.(updated);
+          } catch (err) {
+            recoveryStoreActions.pushToast({
+              severity: "warning",
+              title: "連番フレームの差し替えに失敗しました",
+              message: err instanceof Error ? err.message : "バックエンドへの保存に失敗しました",
+              autoDismissMs: 5000,
+            });
+          }
+        },
+        async exportTimelinePngSequence(params) {
+          const projectId = latestProjectIdRef.current;
+          if (!projectId) return null;
+          const outcome = await commands.exportTimelinePngSequence({
+            projectId,
+            outputDir: params.outputDir,
+            prefix: params.prefix,
+            startNumber: params.startNumber,
+            padWidth: params.padWidth,
+            transparentBackground: params.transparentBackground,
+          });
+          return {
+            frameCount: outcome.frameCount,
+            exportedPaths: outcome.exportedPaths,
+          };
         },
       });
       return () => {
@@ -2403,12 +2496,14 @@ export function App({
         proEditsStoreActions.setIpcBridge(null);
         trimPathStoreActions.setIpcBridge(null);
         particleStoreActions.setIpcBridge(null);
+        imageSequenceStoreActions.setIpcBridge(null);
       };
     }
     presetStoreActions.setIpcBridge(null);
     photoProActions.setRetouchIpcBridge(null);
     trimPathStoreActions.setIpcBridge(null);
     particleStoreActions.setIpcBridge(null);
+    imageSequenceStoreActions.setIpcBridge(null);
     proEditsStoreActions.setIpcBridge({
       async upsertAdjustmentClip() {
         syncAdjustmentClipsToTimelineRef.current?.(

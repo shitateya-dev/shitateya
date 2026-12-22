@@ -104,19 +104,19 @@ impl ParticleDensityOverride {
     pub fn validate(&self, layer_name: &str) -> Result<(), TimelineError> {
         if self.id.trim().is_empty() {
             return Err(TimelineError::InvalidSpec(format!(
-                "Particle layer '{layer_name}' density override id must not be empty"
+                "パーティクル「{layer_name}」の区間識別子が空です"
             )));
         }
         if self.end_ms <= self.start_ms {
             return Err(TimelineError::InvalidSpec(format!(
-                "Particle layer '{layer_name}' density override '{}' end_ms ({}) must be greater than start_ms ({})",
-                self.id, self.end_ms, self.start_ms
+                "パーティクル「{layer_name}」の途中区間の終了時刻（{}ms）は開始時刻（{}ms）より後にしてください",
+                self.end_ms, self.start_ms
             )));
         }
         if self.density > MAX_PARTICLE_DENSITY {
             return Err(TimelineError::InvalidSpec(format!(
-                "Particle layer '{layer_name}' density override '{}' density ({}) must be within [0, {MAX_PARTICLE_DENSITY}]",
-                self.id, self.density
+                "パーティクル「{layer_name}」の途中区間の粒数（{}）は 0〜{MAX_PARTICLE_DENSITY} の範囲にしてください",
+                self.density
             )));
         }
         Ok(())
@@ -202,23 +202,23 @@ impl ParticleLayer {
     pub fn validate(&self) -> Result<(), TimelineError> {
         if self.id.trim().is_empty() {
             return Err(TimelineError::InvalidSpec(
-                "Particle layer id must not be empty".to_string(),
+                "パーティクル演出の識別子が空です".to_string(),
             ));
         }
         if self.name.trim().is_empty() {
             return Err(TimelineError::InvalidSpec(
-                "Particle layer name must not be empty".to_string(),
+                "パーティクル演出の名前が空です".to_string(),
             ));
         }
         if self.duration_ms == 0 {
             return Err(TimelineError::InvalidSpec(format!(
-                "Particle layer '{}' duration_ms must be greater than 0",
+                "パーティクル「{}」の表示尺は 1ms 以上にしてください",
                 self.name
             )));
         }
         if self.density > MAX_PARTICLE_DENSITY {
             return Err(TimelineError::InvalidSpec(format!(
-                "Particle layer '{}' density ({}) must be within [0, {MAX_PARTICLE_DENSITY}]",
+                "パーティクル「{}」の粒数（{}）は 0〜{MAX_PARTICLE_DENSITY} の範囲にしてください",
                 self.name, self.density
             )));
         }
@@ -226,7 +226,7 @@ impl ParticleLayer {
             || !(MIN_PARTICLE_ANGLE_DEG..=MAX_PARTICLE_ANGLE_DEG).contains(&self.angle_deg)
         {
             return Err(TimelineError::InvalidSpec(format!(
-                "Particle layer '{}' angle_deg ({}) must be finite within [{MIN_PARTICLE_ANGLE_DEG}, {MAX_PARTICLE_ANGLE_DEG}]",
+                "パーティクル「{}」の向き（{}°）は {MIN_PARTICLE_ANGLE_DEG}°〜{MAX_PARTICLE_ANGLE_DEG}° の範囲にしてください",
                 self.name, self.angle_deg
             )));
         }
@@ -234,7 +234,7 @@ impl ParticleLayer {
             || !(MIN_PARTICLE_WIND_SPEED..=MAX_PARTICLE_WIND_SPEED).contains(&self.wind_speed)
         {
             return Err(TimelineError::InvalidSpec(format!(
-                "Particle layer '{}' wind_speed ({}) must be finite within [{MIN_PARTICLE_WIND_SPEED}, {MAX_PARTICLE_WIND_SPEED}]",
+                "パーティクル「{}」の横風（{}）は {MIN_PARTICLE_WIND_SPEED}〜{MAX_PARTICLE_WIND_SPEED} の範囲にしてください",
                 self.name, self.wind_speed
             )));
         }
@@ -242,7 +242,7 @@ impl ParticleLayer {
             || !(MIN_PARTICLE_SIZE_PX..=MAX_PARTICLE_SIZE_PX).contains(&self.size_px)
         {
             return Err(TimelineError::InvalidSpec(format!(
-                "Particle layer '{}' size_px ({}) must be finite within [{MIN_PARTICLE_SIZE_PX}, {MAX_PARTICLE_SIZE_PX}]",
+                "パーティクル「{}」の大きさ（{}px）は {MIN_PARTICLE_SIZE_PX}〜{MAX_PARTICLE_SIZE_PX}px の範囲にしてください",
                 self.name, self.size_px
             )));
         }
@@ -250,19 +250,19 @@ impl ParticleLayer {
             || !(MIN_PARTICLE_SPEED..=MAX_PARTICLE_SPEED).contains(&self.speed)
         {
             return Err(TimelineError::InvalidSpec(format!(
-                "Particle layer '{}' speed ({}) must be finite within [{MIN_PARTICLE_SPEED}, {MAX_PARTICLE_SPEED}]",
+                "パーティクル「{}」の落下速度（{}）は {MIN_PARTICLE_SPEED}〜{MAX_PARTICLE_SPEED} の範囲にしてください",
                 self.name, self.speed
             )));
         }
         if !self.opacity.is_finite() || !(0.0..=1.0).contains(&self.opacity) {
             return Err(TimelineError::InvalidSpec(format!(
-                "Particle layer '{}' opacity ({}) must be finite within [0.0, 1.0]",
+                "パーティクル「{}」の不透明度（{}）は 0.0〜1.0 の範囲にしてください",
                 self.name, self.opacity
             )));
         }
         if parse_particle_hex_rgba(&self.color_hex).is_none() {
             return Err(TimelineError::InvalidSpec(format!(
-                "Invalid particle layer '{}' color_hex: {}",
+                "パーティクル「{}」の色指定（{}）が不正です",
                 self.name, self.color_hex
             )));
         }

@@ -9,8 +9,9 @@ import {
 } from "./particleMath";
 
 export interface ParticleIpcBridge {
-  upsertParticleLayer?: (layer: ParticleLayerSpec) => Promise<void>;
-  removeParticleLayer?: (particleLayerId: string) => Promise<void>;
+  /** 同期成功時 `true`/`void`、失敗時は `false` を返すと直前の有効状態と Undo 履歴へ巻き戻す。 */
+  upsertParticleLayer?: (layer: ParticleLayerSpec) => Promise<boolean | undefined>;
+  removeParticleLayer?: (particleLayerId: string) => Promise<boolean | undefined>;
 }
 
 export interface ParticleStoreSnapshot {
@@ -25,6 +26,7 @@ let state: ParticleStoreSnapshot = {
   canUndo: false,
 };
 
+let currentProjectId: string | null = null;
 let historyPast: ParticleLayerSpec[][] = [];
 let ipcBridge: ParticleIpcBridge | null = null;
 let idCounter = 1;
@@ -208,12 +210,18 @@ export const particleStoreActions = {
   },
 
   reset(): void {
+    currentProjectId = null;
     historyPast = [];
     state = { particleLayers: [], selectedId: null, canUndo: false };
     emit();
   },
 
-  hydrateFromTimeline(dtos: ParticleLayerDto[]): void {
+  hydrateFromTimeline(dtos: ParticleLayerDto[], projectId?: string | null): void {
+    const normalizedProjectId = projectId ?? null;
+    if (normalizedProjectId !== currentProjectId) {
+      currentProjectId = normalizedProjectId;
+      historyPast = [];
+    }
     const nextList = dtos.map(particleLayerDtoToSpec);
     const nextSelected =
       state.selectedId && nextList.some((p) => p.id === state.selectedId)
@@ -239,6 +247,8 @@ export const particleStoreActions = {
     startMs: number,
     durationMs = 3000,
   ): ParticleLayerSpec {
+    const prevSnapshot = cloneLayers(state.particleLayers);
+    const prevSelected = state.selectedId;
     pushUndoSnapshot();
     const spec = normalizeLayer(
       createPresetParticleLayer(kind, depth, startMs, durationMs, state.particleLayers.length + 1),
@@ -252,12 +262,36 @@ export const particleStoreActions = {
       canUndo: historyPast.length > 0,
     };
     emit();
-    void ipcBridge?.upsertParticleLayer?.(spec);
+    const promise = ipcBridge?.upsertParticleLayer?.(spec);
+    if (promise) {
+      void promise.then((ok) => {
+        if (ok === false) {
+          historyPast.pop();
+          state = {
+            particleLayers: prevSnapshot,
+            selectedId: prevSelected,
+            canUndo: historyPast.length > 0,
+          };
+          emit();
+        }
+      });
+    }
     return spec;
   },
 
-  upsertLayer(spec: ParticleLayerSpec): void {
+  beginHistoryGesture(): void {
     pushUndoSnapshot();
+    state = { ...state, canUndo: historyPast.length > 0 };
+    emit();
+  },
+
+  upsertLayer(spec: ParticleLayerSpec, options?: { recordHistory?: boolean }): void {
+    const recordHistory = options?.recordHistory ?? true;
+    const prevSnapshot = cloneLayers(state.particleLayers);
+    const prevSelected = state.selectedId;
+    if (recordHistory) {
+      pushUndoSnapshot();
+    }
     const normalized = normalizeLayer(spec);
     const exists = state.particleLayers.some((p) => p.id === normalized.id);
     const nextList = (
@@ -271,17 +305,36 @@ export const particleStoreActions = {
       canUndo: historyPast.length > 0,
     };
     emit();
-    void ipcBridge?.upsertParticleLayer?.(normalized);
+    const promise = ipcBridge?.upsertParticleLayer?.(normalized);
+    if (promise) {
+      void promise.then((ok) => {
+        if (ok === false) {
+          if (recordHistory) historyPast.pop();
+          state = {
+            particleLayers: prevSnapshot,
+            selectedId: prevSelected,
+            canUndo: historyPast.length > 0,
+          };
+          emit();
+        }
+      });
+    }
   },
 
-  updateLayer(id: string, updater: (prev: ParticleLayerSpec) => ParticleLayerSpec): void {
+  updateLayer(
+    id: string,
+    updater: (prev: ParticleLayerSpec) => ParticleLayerSpec,
+    options?: { recordHistory?: boolean },
+  ): void {
     const current = state.particleLayers.find((p) => p.id === id);
     if (!current) return;
-    particleStoreActions.upsertLayer(updater(current));
+    particleStoreActions.upsertLayer(updater(current), options);
   },
 
   removeLayer(id: string): void {
     if (!state.particleLayers.some((p) => p.id === id)) return;
+    const prevSnapshot = cloneLayers(state.particleLayers);
+    const prevSelected = state.selectedId;
     pushUndoSnapshot();
     const nextList = state.particleLayers.filter((p) => p.id !== id);
     state = {
@@ -290,7 +343,20 @@ export const particleStoreActions = {
       canUndo: historyPast.length > 0,
     };
     emit();
-    void ipcBridge?.removeParticleLayer?.(id);
+    const promise = ipcBridge?.removeParticleLayer?.(id);
+    if (promise) {
+      void promise.then((ok) => {
+        if (ok === false) {
+          historyPast.pop();
+          state = {
+            particleLayers: prevSnapshot,
+            selectedId: prevSelected,
+            canUndo: historyPast.length > 0,
+          };
+          emit();
+        }
+      });
+    }
   },
 
   addDensityOverride(layerId: string): void {
@@ -314,13 +380,39 @@ export const particleStoreActions = {
     layerId: string,
     overrideId: string,
     patch: Partial<ParticleDensityOverrideSpec>,
-  ): void {
+  ): { ok: boolean; error?: string } {
+    const layer = state.particleLayers.find((p) => p.id === layerId);
+    const target = layer?.densityOverrides.find((ov) => ov.id === overrideId);
+    if (!layer || !target) return { ok: false, error: "対象の区間が見つかりません。" };
+    const nextStart = patch.startMs ?? target.startMs;
+    const nextEnd = patch.endMs ?? target.endMs;
+    const nextDensity = patch.density ?? target.density;
+    if (!Number.isFinite(nextStart) || nextStart < 0) {
+      return { ok: false, error: "開始時刻は 0 以上で入力してください。" };
+    }
+    if (!Number.isFinite(nextEnd) || nextEnd <= nextStart) {
+      return { ok: false, error: "終了時刻は開始時刻より後にしてください。" };
+    }
+    if (!Number.isFinite(nextDensity) || nextDensity < 0 || nextDensity > MAX_PARTICLE_DENSITY) {
+      return {
+        ok: false,
+        error: `粒数は 0〜${MAX_PARTICLE_DENSITY} の範囲で入力してください。`,
+      };
+    }
     particleStoreActions.updateLayer(layerId, (prev) => ({
       ...prev,
       densityOverrides: prev.densityOverrides.map((ov) =>
-        ov.id === overrideId ? { ...ov, ...patch } : ov,
+        ov.id === overrideId
+          ? {
+              ...ov,
+              startMs: Math.round(nextStart),
+              endMs: Math.round(nextEnd),
+              density: Math.round(nextDensity),
+            }
+          : ov,
       ),
     }));
+    return { ok: true };
   },
 
   removeDensityOverride(layerId: string, overrideId: string): void {

@@ -37,6 +37,7 @@ const DEPTH_LABELS: Record<ParticleLayerDepth, string> = {
 export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
   const { particleLayers, selectedId, canUndo } = useParticleLayerState();
   const [open, setOpen] = useState(true);
+  const [overrideError, setOverrideError] = useState<string | null>(null);
 
   const selected = useMemo(
     () => particleLayers.find((p) => p.id === selectedId) ?? particleLayers[0] ?? null,
@@ -175,7 +176,7 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
                       data-testid="particle-layer-remove-btn"
                       aria-label={`${layer.name} を削除`}
                       onClick={() => particleStoreActions.removeLayer(layer.id)}
-                      className="text-[var(--text-muted)] hover:text-rose-400"
+                      className="text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -300,29 +301,47 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
                   />
                 </label>
 
-                <label className="block space-y-0.5">
-                  <span className="flex justify-between text-[var(--text-secondary)]">
+                <div className="block space-y-0.5">
+                  <span className="flex items-center justify-between gap-1 text-[var(--text-secondary)]">
                     <span>基本の量（現在位置: {currentDensity} 粒）</span>
-                    <span className="tabular-nums text-[var(--text-primary)]">
-                      {selected.density}
-                    </span>
+                    <input
+                      type="number"
+                      aria-label="基本の粒数"
+                      data-testid="particle-density-input"
+                      min={0}
+                      max={MAX_PARTICLE_DENSITY}
+                      step={5}
+                      value={selected.density}
+                      onChange={(e) =>
+                        particleStoreActions.updateLayer(selected.id, (prev) => ({
+                          ...prev,
+                          density: Number(e.target.value),
+                        }))
+                      }
+                      className="w-16 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-right text-[10px] tabular-nums text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                    />
                   </span>
                   <input
                     type="range"
                     data-testid="particle-density-slider"
                     min={0}
-                    max={500}
+                    max={MAX_PARTICLE_DENSITY}
                     step={5}
-                    value={Math.min(500, selected.density)}
+                    value={selected.density}
+                    onPointerDown={() => particleStoreActions.beginHistoryGesture()}
                     onChange={(e) =>
-                      particleStoreActions.updateLayer(selected.id, (prev) => ({
-                        ...prev,
-                        density: Number(e.target.value),
-                      }))
+                      particleStoreActions.updateLayer(
+                        selected.id,
+                        (prev) => ({
+                          ...prev,
+                          density: Number(e.target.value),
+                        }),
+                        { recordHistory: false },
+                      )
                     }
                     className="w-full accent-[var(--accent-focus)]"
                   />
-                </label>
+                </div>
 
                 <label className="block space-y-0.5">
                   <span className="flex justify-between text-[var(--text-secondary)]">
@@ -445,6 +464,15 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
                 <p className="text-[9px] leading-relaxed text-[var(--text-muted)]">
                   変更前の区間の粒は位置・番号を変えずに維持されます。
                 </p>
+                {overrideError && (
+                  <div
+                    role="alert"
+                    data-testid="particle-override-error"
+                    className="rounded-[2px] border border-rose-500/40 bg-rose-500/10 px-1.5 py-1 text-[9px] text-rose-700 dark:text-rose-300"
+                  >
+                    {overrideError}
+                  </div>
+                )}
                 {selected.densityOverrides.length === 0 ? (
                   <div className="text-[9px] text-[var(--text-muted)]">
                     全体で同じ量（{selected.density} 粒）です。
@@ -464,11 +492,14 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
                           min={0}
                           step={100}
                           value={ov.startMs}
-                          onChange={(e) =>
-                            particleStoreActions.updateDensityOverride(selected.id, ov.id, {
-                              startMs: Number(e.target.value) || 0,
-                            })
-                          }
+                          onChange={(e) => {
+                            const res = particleStoreActions.updateDensityOverride(
+                              selected.id,
+                              ov.id,
+                              { startMs: Number(e.target.value) },
+                            );
+                            setOverrideError(res.ok ? null : (res.error ?? null));
+                          }}
                           className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-[9px] tabular-nums text-[var(--text-primary)]"
                         />
                         <input
@@ -478,11 +509,14 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
                           min={100}
                           step={100}
                           value={ov.endMs}
-                          onChange={(e) =>
-                            particleStoreActions.updateDensityOverride(selected.id, ov.id, {
-                              endMs: Number(e.target.value) || ov.startMs + 100,
-                            })
-                          }
+                          onChange={(e) => {
+                            const res = particleStoreActions.updateDensityOverride(
+                              selected.id,
+                              ov.id,
+                              { endMs: Number(e.target.value) },
+                            );
+                            setOverrideError(res.ok ? null : (res.error ?? null));
+                          }}
                           className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-[9px] tabular-nums text-[var(--text-primary)]"
                         />
                         <input
@@ -493,21 +527,25 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
                           max={MAX_PARTICLE_DENSITY}
                           step={5}
                           value={ov.density}
-                          onChange={(e) =>
-                            particleStoreActions.updateDensityOverride(selected.id, ov.id, {
-                              density: Number(e.target.value) || 0,
-                            })
-                          }
+                          onChange={(e) => {
+                            const res = particleStoreActions.updateDensityOverride(
+                              selected.id,
+                              ov.id,
+                              { density: Number(e.target.value) },
+                            );
+                            setOverrideError(res.ok ? null : (res.error ?? null));
+                          }}
                           className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-[9px] tabular-nums text-[var(--text-primary)]"
                         />
                         <button
                           type="button"
                           data-testid="particle-override-remove"
                           aria-label="区間を削除"
-                          onClick={() =>
-                            particleStoreActions.removeDensityOverride(selected.id, ov.id)
-                          }
-                          className="text-[var(--text-muted)] hover:text-rose-400"
+                          onClick={() => {
+                            setOverrideError(null);
+                            particleStoreActions.removeDensityOverride(selected.id, ov.id);
+                          }}
+                          className="text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400"
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>

@@ -21,8 +21,8 @@ use super::visibility::{
 };
 use super::{
     is_still_image_path, resolve_segment_easing, AdjustmentClip, EasingKind, KeyframeProperty,
-    KeyframeSpec, SubtitleCue, TimelineClip, TimelineSequence, TimelineTrack, TrackKind,
-    TrimPathMarkerKind, TrimPathOverlay,
+    KeyframeSpec, ParticleDensityOverride, ParticleLayer, SubtitleCue, TimelineClip,
+    TimelineSequence, TimelineTrack, TrackKind, TrimPathMarkerKind, TrimPathOverlay,
 };
 
 /// Default fixed segment window duration in milliseconds (2.0 seconds).
@@ -337,6 +337,11 @@ pub fn collect_visual_source_paths(sequence: &TimelineSequence) -> Vec<String> {
         if !entry.clip.source_path.trim().is_empty() {
             unique.insert(entry.clip.source_path.clone());
         }
+        if let Some(seq_spec) = sequence.clip_image_sequence(&entry.clip.id) {
+            for path in seq_spec.all_referenced_paths() {
+                unique.insert(path.to_string());
+            }
+        }
     }
     for tp in &sequence.trim_paths {
         if tp.enabled && tp.marker.kind == TrimPathMarkerKind::Image {
@@ -553,6 +558,15 @@ pub fn slice_sequence_for_preview_segment(
         }
     }
 
+    // Preserve exact deterministic particle phase & override timing across cached 2s segments.
+    for layer in &sequence.particle_layers {
+        if layer.enabled
+            && ranges_overlap(layer.start_ms, layer.end_ms(), seg_start_ms, clamped_end)
+        {
+            earliest_start_ms = earliest_start_ms.min(layer.start_ms);
+        }
+    }
+
     // 3. Determine shifted local origin so `local_range_start_ms` is close to 0.
     let origin_ms = earliest_start_ms.min(seg_start_ms);
     let local_range_start_ms = seg_start_ms.saturating_sub(origin_ms);
@@ -634,6 +648,36 @@ pub fn slice_sequence_for_preview_segment(
         })
         .collect();
 
+    let sliced_particle_layers: Vec<ParticleLayer> = sequence
+        .particle_layers
+        .iter()
+        .filter(|layer| {
+            layer.enabled
+                && ranges_overlap(layer.start_ms, layer.end_ms(), seg_start_ms, clamped_end)
+        })
+        .map(|layer| ParticleLayer {
+            start_ms: layer.start_ms.saturating_sub(origin_ms),
+            density_overrides: layer
+                .density_overrides
+                .iter()
+                .filter_map(|ov| {
+                    if ov.end_ms <= origin_ms {
+                        return None;
+                    }
+                    let start_ms = ov.start_ms.saturating_sub(origin_ms);
+                    let end_ms = ov.end_ms.saturating_sub(origin_ms);
+                    (end_ms > start_ms).then(|| ParticleDensityOverride {
+                        id: ov.id.clone(),
+                        start_ms,
+                        end_ms,
+                        density: ov.density,
+                    })
+                })
+                .collect(),
+            ..layer.clone()
+        })
+        .collect();
+
     let sliced_speed_ramps = sequence
         .speed_ramps
         .iter()
@@ -667,6 +711,13 @@ pub fn slice_sequence_for_preview_segment(
 
     let sliced_keyers = sequence
         .clip_keyers
+        .iter()
+        .filter(|(clip_id, _)| prepared_clips.contains_key(*clip_id))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+
+    let sliced_image_sequences = sequence
+        .clip_image_sequences
         .iter()
         .filter(|(clip_id, _)| prepared_clips.contains_key(*clip_id))
         .map(|(k, v)| (k.clone(), v.clone()))
@@ -710,7 +761,7 @@ pub fn slice_sequence_for_preview_segment(
         ducking_rules: Vec::new(),
         adjustment_clips: sliced_adjustments,
         trim_paths: sliced_trim_paths,
-        particle_layers: sequence.particle_layers.clone(),
+        particle_layers: sliced_particle_layers,
         audio_split_edits: Vec::new(),
         speed_ramps: sliced_speed_ramps,
         styled_transitions: sliced_styled_transitions,
@@ -724,6 +775,7 @@ pub fn slice_sequence_for_preview_segment(
         clip_motion_tracking: sliced_motion_tracking,
         clip_transform_hierarchy: sliced_transform_hierarchy,
         clip_scene_settings: BTreeMap::new(),
+        clip_image_sequences: sliced_image_sequences,
         custom_luts: sequence.custom_luts.clone(),
         default_karaoke_subtitle: sequence.default_karaoke_subtitle.clone(),
         track_voice_cleanup: BTreeMap::new(),
@@ -1118,6 +1170,20 @@ fn compute_segment_content_hash(
         hasher.update_json(&sequence.clip_keyer(&clip.id));
         hasher.update_json(&sequence.clip_motion_tracking(&clip.id));
         hasher.update_json(&sequence.resolve_track_pin_for_clip(&clip.id));
+        if let Some(seq_spec) = sequence.clip_image_sequence(&clip.id) {
+            hasher.update_str("IMG_SEQ");
+            hasher.update_json(seq_spec);
+            for seq_path in seq_spec.all_referenced_paths() {
+                if let Some(fp) = fingerprints.get(seq_path) {
+                    hasher.update_str(&fp.path);
+                    hasher.update_u64(fp.byte_len);
+                    hasher.update_u64(fp.modified_unix_ms);
+                } else {
+                    hasher.update_str(seq_path);
+                    hasher.update_str("NO_SEQ_FP");
+                }
+            }
+        }
         hasher.update_json(&sequence.clip_transform_hierarchy(&clip.id));
         hasher.update_json(&sequence.resolve_clip_hierarchy(&clip.id));
         if let Some(lut_id) = sequence
@@ -1171,6 +1237,30 @@ fn compute_segment_content_hash(
                 }
             }
         }
+    }
+
+    // Enabled particle layers overlapping [seg_start_ms, seg_end_ms).
+    hasher.update_str("PARTICLE_LAYERS");
+    let mut particle_layers: Vec<&ParticleLayer> = sequence
+        .particle_layers
+        .iter()
+        .filter(|layer| {
+            layer.enabled
+                && ranges_overlap(layer.start_ms, layer.end_ms(), seg_start_ms, seg_end_ms)
+        })
+        .collect();
+    particle_layers.sort_by_key(|layer| (layer.start_ms, layer.id.as_str()));
+    for layer in particle_layers {
+        let relevant_overrides: Vec<&ParticleDensityOverride> = layer
+            .density_overrides
+            .iter()
+            .filter(|ov| ranges_overlap(ov.start_ms, ov.end_ms, seg_start_ms, seg_end_ms))
+            .collect();
+        let scoped = ParticleLayer {
+            density_overrides: relevant_overrides.into_iter().cloned().collect(),
+            ..layer.clone()
+        };
+        hasher.update_json(&scoped);
     }
 
     // Renderable subtitle cues overlapping [seg_start_ms, seg_end_ms).

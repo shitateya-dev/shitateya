@@ -4037,7 +4037,7 @@ export function PhotoViewport({
             <button
               type="button"
               onClick={handleAddImageClick}
-              className="flex h-[28px] items-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-3 text-[11px] font-medium text-[#111318] hover:opacity-90"
+              className="flex h-[28px] items-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-3 text-[11px] font-medium text-[var(--accent-on-solid)] hover:opacity-90"
             >
               <ImagePlus className="h-3.5 w-3.5" strokeWidth={1.8} />
               <span>画像を追加</span>
@@ -4156,7 +4156,7 @@ export function PhotoViewport({
                           data-viewport-control="true"
                           disabled={retryingPreview}
                           onClick={() => void handleRetryPreview()}
-                          className="flex h-[28px] items-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[#111318] hover:brightness-110 disabled:opacity-50"
+                          className="flex h-[28px] items-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-50"
                         >
                           <RefreshCw
                             className={`h-3.5 w-3.5 ${retryingPreview ? "animate-spin" : ""}`}
@@ -4609,7 +4609,7 @@ export function PhotoViewport({
                     project.canvas.height,
                   );
                 }}
-                className="flex h-[20px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2 font-medium text-[#111318] hover:opacity-90"
+                className="flex h-[20px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2 font-medium text-[var(--accent-on-solid)] hover:opacity-90"
               >
                 <Scissors className="h-2.5 w-2.5" />
                 <span>選択範囲へ変換</span>
@@ -4730,7 +4730,7 @@ export function PhotoViewport({
                         aria-label="レイヤーを回転 (Shift で15°スナップ)"
                         title="ドラッグで回転 (Shift キーで 15° スナップ)"
                         onMouseDown={beginTransformRotateDrag}
-                        className="pointer-events-auto absolute -top-9 left-1/2 flex h-5 w-5 -translate-x-1/2 cursor-grab items-center justify-center rounded-full border border-[#4b8df8] bg-[var(--bg-surface)] text-[#4b8df8] shadow hover:bg-[#4b8df8] hover:text-[#111318]"
+                        className="pointer-events-auto absolute -top-9 left-1/2 flex h-5 w-5 -translate-x-1/2 cursor-grab items-center justify-center rounded-full border border-[var(--accent-focus)] bg-[var(--bg-surface)] text-[var(--accent-focus)] shadow hover:bg-[var(--accent-focus)] hover:text-[var(--accent-on-solid)]"
                       >
                         <RotateCw className="h-2.5 w-2.5" strokeWidth={2.1} />
                       </button>
@@ -5698,7 +5698,7 @@ export function PhotoViewport({
                       <button
                         type="button"
                         onClick={confirmCrop}
-                        className="flex h-[18px] items-center gap-0.5 rounded-[2px] bg-[var(--accent-focus)] px-1.5 font-medium text-[#111318] hover:opacity-90"
+                        className="flex h-[18px] items-center gap-0.5 rounded-[2px] bg-[var(--accent-focus)] px-1.5 font-medium text-[var(--accent-on-solid)] hover:opacity-90"
                       >
                         <Check className="h-2.5 w-2.5" />
                         <span>確定</span>
