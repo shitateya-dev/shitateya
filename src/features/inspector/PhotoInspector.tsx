@@ -60,6 +60,7 @@ import {
   useDodgeBurnState,
 } from "../photo/dodgeBurnStore";
 import { GradientPatternPanel } from "../photo/GradientPatternPanel";
+import { GroundReflectionPanel } from "../photo/GroundReflectionPanel";
 import {
   createDefaultLayerGradientPatternConfig,
   hasActiveGradientPattern,
@@ -70,6 +71,13 @@ import {
   resolveLayerGradientPattern,
   useGradientPatternState,
 } from "../photo/gradientPatternStore";
+import {
+  createDefaultGroundReflectionConfig,
+  type GroundReflectionConfig,
+  hasActiveGroundReflection,
+  isDefaultGroundReflectionConfig,
+  resetGroundReflectionConfig,
+} from "../photo/groundReflectionEngine";
 import { LayerStylesPanel } from "../photo/LayerStylesPanel";
 import { LensPerspectivePanel } from "../photo/LensPerspectivePanel";
 import { LiquifyPanel } from "../photo/LiquifyPanel";
@@ -134,6 +142,7 @@ import {
   isDefaultMagicWandConfig,
   photoProActions,
   resolveLayerBlendIf,
+  resolveLayerGroundReflection,
   resolveLayerLiquify,
   resolveLayerPenCutout,
   resolveLayerPerspectiveWarp,
@@ -314,6 +323,7 @@ export interface PhotoInspectorProps {
   liquify?: LiquifyConfig;
   perspectiveWarp?: PerspectiveWarpConfig;
   penCutout?: PenCutoutConfig;
+  groundReflection?: GroundReflectionConfig;
   cropStraighten?: CropStraightenConfig;
   lensPerspective?: LensPerspectiveConfig;
   initialOpenSection?: PhotoInspectorExtendedSectionId | "crop" | "all";
@@ -332,6 +342,7 @@ export interface PhotoInspectorProps {
   initialLiquifyOpen?: boolean;
   initialPerspectiveWarpOpen?: boolean;
   initialPenCutoutOpen?: boolean;
+  initialGroundReflectionOpen?: boolean;
   initialCropStraightenOpen?: boolean;
   initialLensPerspectiveOpen?: boolean;
   initialLevelsHslOpen?: boolean;
@@ -351,6 +362,7 @@ export interface PhotoInspectorProps {
   onLiquifyChange?: (layerId: string, next: LiquifyConfig) => void;
   onPerspectiveWarpChange?: (layerId: string, next: PerspectiveWarpConfig) => void;
   onPenCutoutChange?: (layerId: string, next: PenCutoutConfig) => void;
+  onGroundReflectionChange?: (layerId: string, next: GroundReflectionConfig) => void;
   onCropStraightenChange?: (next: CropStraightenConfig) => void;
   onApplyCropStraighten?: (config: CropStraightenConfig) => void;
   onLensPerspectiveChange?: (next: LensPerspectiveConfig) => void;
@@ -403,6 +415,7 @@ export function PhotoInspector({
   liquify: controlledLiquify,
   perspectiveWarp: controlledPerspectiveWarp,
   penCutout: controlledPenCutout,
+  groundReflection: controlledGroundReflection,
   cropStraighten: controlledCropStraighten,
   lensPerspective: controlledLensPerspective,
   initialOpenSection = "grade",
@@ -421,6 +434,7 @@ export function PhotoInspector({
   initialLiquifyOpen,
   initialPerspectiveWarpOpen,
   initialPenCutoutOpen,
+  initialGroundReflectionOpen,
   initialCropStraightenOpen,
   initialLensPerspectiveOpen,
   initialLevelsHslOpen,
@@ -440,6 +454,7 @@ export function PhotoInspector({
   onLiquifyChange,
   onPerspectiveWarpChange,
   onPenCutoutChange,
+  onGroundReflectionChange,
   onCropStraightenChange,
   onApplyCropStraighten,
   onLensPerspectiveChange,
@@ -507,6 +522,9 @@ export function PhotoInspector({
     initialPerspectiveWarpOpen ?? false,
   );
   const [penCutoutOpen, setPenCutoutOpen] = useState(initialPenCutoutOpen ?? false);
+  const [groundReflectionOpen, setGroundReflectionOpen] = useState(
+    initialGroundReflectionOpen ?? false,
+  );
   const [cropStraightenOpen, setCropStraightenOpen] = useState(
     initialCropStraightenOpen ??
       (isAllOpenInitial || normalizedInitialSection === "cropStraighten"),
@@ -1320,6 +1338,37 @@ export function PhotoInspector({
       dodgeBurnActions.setPaintActive(false);
     }
     photoProActions.togglePenCutoutEditActive();
+  };
+
+  const activeGroundReflectionLayerId =
+    selectedLayer?.id ?? project?.layers[project.layers.length - 1]?.id ?? null;
+  const activeGroundReflection = useMemo(
+    () =>
+      controlledGroundReflection ??
+      resolveLayerGroundReflection(proState, activeGroundReflectionLayerId, project?.id ?? null),
+    [controlledGroundReflection, proState, activeGroundReflectionLayerId, project?.id],
+  );
+  const groundReflectionModified = hasActiveGroundReflection(activeGroundReflection);
+  const groundReflectionHasNonDefault = !isDefaultGroundReflectionConfig(activeGroundReflection);
+  const groundReflectionVisible =
+    activeCategory === "effects" || allSectionsMode || groundReflectionOpen;
+
+  const handleGroundReflectionChange = (next: GroundReflectionConfig) => {
+    const targetLayerId = activeGroundReflectionLayerId;
+    if (!targetLayerId) return;
+    if (!controlledGroundReflection) {
+      photoProActions.setLayerGroundReflection(targetLayerId, next, project?.id ?? null);
+    }
+    onGroundReflectionChange?.(targetLayerId, next);
+  };
+
+  const handleResetGroundReflection = () => {
+    const targetLayerId = activeGroundReflectionLayerId;
+    if (!targetLayerId) return;
+    const resetConfig = controlledGroundReflection
+      ? resetGroundReflectionConfig()
+      : photoProActions.resetLayerGroundReflection(targetLayerId, project?.id ?? null);
+    onGroundReflectionChange?.(targetLayerId, resetConfig ?? createDefaultGroundReflectionConfig());
   };
 
   const activeRetouchLayerId =
@@ -2372,6 +2421,62 @@ export function PhotoInspector({
             onChange={handlePenCutoutChange}
             onToggleEditActive={handleTogglePenCutoutEdit}
             onReset={handleResetPenCutout}
+          />
+        </details>
+
+        {/* 接地影・床面リフレクション（効果・変形カテゴリ内、初期折りたたみ <details>） */}
+        <details
+          data-testid="photo-inspector-ground-reflection-section"
+          hidden={!groundReflectionVisible}
+          open={groundReflectionOpen}
+          onToggle={(e) => setGroundReflectionOpen(e.currentTarget.open)}
+          className={groundReflectionVisible ? "border-b border-[var(--border-subtle)]" : "hidden"}
+        >
+          <summary
+            data-testid="photo-ground-reflection-summary"
+            className="flex h-[28px] cursor-pointer list-none items-center justify-between gap-1 bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] select-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] [&::-webkit-details-marker]:hidden"
+          >
+            <span className="flex min-w-0 items-center gap-1">
+              {groundReflectionOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate whitespace-nowrap">接地影・床面リフレクション</span>
+              {(activeGroundReflection.bypassed ||
+                groundReflectionModified ||
+                groundReflectionHasNonDefault) && (
+                <span
+                  data-testid="photo-ground-reflection-badge"
+                  className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                >
+                  {activeGroundReflection.bypassed
+                    ? "比較中"
+                    : groundReflectionModified
+                      ? activeGroundReflection.shadowEnabled &&
+                        activeGroundReflection.reflectionEnabled
+                        ? "影＋反射"
+                        : activeGroundReflection.shadowEnabled
+                          ? "接地影"
+                          : "床反射"
+                      : "オフ"}
+                </span>
+              )}
+            </span>
+            {groundReflectionModified && (
+              <span
+                aria-hidden="true"
+                data-testid="photo-ground-reflection-modified-dot"
+                className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
+          </summary>
+          <GroundReflectionPanel
+            config={activeGroundReflection}
+            layerName={selectedLayer?.name}
+            disabled={!project || !activeGroundReflectionLayerId}
+            onChange={handleGroundReflectionChange}
+            onReset={handleResetGroundReflection}
           />
         </details>
 
