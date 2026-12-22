@@ -1,11 +1,13 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::Deserialize;
 
 use crate::features::scene3d::domain::math::{
-    linear_to_srgb, transform_normal, ColorRgb, ColorRgba, Mat4, Vec2, Vec3,
+    linear_to_srgb, srgb_to_linear, transform_normal, ColorRgb, ColorRgba, Mat4, Vec2, Vec3,
 };
-use crate::features::scene3d::domain::mesh::{Mesh3D, MeshMaterial3D, MeshTexture3D, Vertex3D};
+use crate::features::scene3d::domain::mesh::{
+    AlphaMode3D, Mesh3D, MeshMaterial3D, MeshTexture3D, Vertex3D,
+};
 use crate::features::scene3d::domain::scene::Scene3DError;
 
 const GLB_MAGIC: &[u8; 4] = b"glTF";
@@ -21,6 +23,9 @@ const GLTF_COMPONENT_FLOAT: u32 = 5126;
 const GLTF_MODE_TRIANGLES: u32 = 4;
 const GLTF_MODE_TRIANGLE_STRIP: u32 = 5;
 const GLTF_MODE_TRIANGLE_FAN: u32 = 6;
+
+const STL_WELD_EPSILON: f32 = 1e-5;
+const STL_CREASE_ANGLE_DEG: f32 = 45.0;
 
 /// Extracts referenced `.mtl` library paths declared via `mtllib` lines in an OBJ source.
 pub fn extract_obj_mtllibs(source: &str) -> Vec<String> {
@@ -85,18 +90,34 @@ pub fn parse_mtl_str(source: &str) -> BTreeMap<String, MeshMaterial3D> {
                     parse_opt_f32(tokens.next()),
                     parse_opt_f32(tokens.next()),
                 ) {
-                    current_mat.emissive =
-                        ColorRgb::new(r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0));
+                    let rc = r.clamp(0.0, 1.0);
+                    let gc = g.clamp(0.0, 1.0);
+                    let bc = b.clamp(0.0, 1.0);
+                    current_mat.emissive = ColorRgb::new(rc, gc, bc);
+                    current_mat.emissive_factor =
+                        [srgb_to_linear(rc), srgb_to_linear(gc), srgb_to_linear(bc)];
                 }
             }
             "d" if current_name.is_some() => {
                 if let Some(alpha) = parse_opt_f32(tokens.next()) {
-                    current_mat.base_color.a = alpha.clamp(0.0, 1.0);
+                    let a = alpha.clamp(0.0, 1.0);
+                    current_mat.base_color.a = a;
+                    current_mat.alpha_mode = if a < 0.99 {
+                        AlphaMode3D::Blend
+                    } else {
+                        AlphaMode3D::Opaque
+                    };
                 }
             }
             "Tr" if current_name.is_some() => {
                 if let Some(tr) = parse_opt_f32(tokens.next()) {
-                    current_mat.base_color.a = (1.0 - tr).clamp(0.0, 1.0);
+                    let a = (1.0 - tr).clamp(0.0, 1.0);
+                    current_mat.base_color.a = a;
+                    current_mat.alpha_mode = if a < 0.99 {
+                        AlphaMode3D::Blend
+                    } else {
+                        AlphaMode3D::Opaque
+                    };
                 }
             }
             "Pm" if current_name.is_some() => {
@@ -123,6 +144,101 @@ pub fn parse_mtl_str(source: &str) -> BTreeMap<String, MeshMaterial3D> {
         out.insert(last, current_mat);
     }
     out
+}
+
+/// Extracts `map_Kd` diffuse texture relative paths keyed by `newmtl` material name.
+pub fn extract_mtl_map_kd_paths(source: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut current_name: Option<String> = None;
+
+    for raw_line in source.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut tokens = line.split_whitespace();
+        let Some(tag) = tokens.next() else {
+            continue;
+        };
+        if tag == "newmtl" {
+            let name = tokens.collect::<Vec<_>>().join(" ");
+            current_name = (!name.is_empty()).then_some(name);
+        } else if tag.eq_ignore_ascii_case("map_Kd") {
+            if let Some(ref name) = current_name {
+                let rest = line[tag.len()..].trim();
+                if let Some(path) = parse_mtl_texture_path(rest) {
+                    out.insert(name.clone(), path);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn parse_mtl_texture_path(rest: &str) -> Option<String> {
+    let tokens: Vec<&str> = rest.split_whitespace().collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    let mut i = 0;
+    while i < tokens.len() {
+        match tokens[i] {
+            "-blendu" | "-blendv" | "-clamp" | "-imfchan" | "-bm" | "-texres" => {
+                i += 2;
+            }
+            "-mm" => {
+                i += 3;
+            }
+            "-o" | "-s" | "-t" => {
+                i += 1;
+                let mut consumed = 0;
+                while i < tokens.len() && consumed < 3 && tokens[i].parse::<f32>().is_ok() {
+                    i += 1;
+                    consumed += 1;
+                }
+            }
+            _ => break,
+        }
+    }
+    if i >= tokens.len() {
+        return None;
+    }
+    let path = tokens[i..].join(" ");
+    (!path.is_empty()).then_some(path)
+}
+
+/// Parses an `.mtl` library and decodes any referenced `map_Kd` diffuse textures via `load_texture`.
+pub fn parse_mtl_str_with_textures<F>(
+    source: &str,
+    mut load_texture: F,
+) -> (BTreeMap<String, MeshMaterial3D>, Vec<MeshTexture3D>)
+where
+    F: FnMut(&str) -> Option<MeshTexture3D>,
+{
+    let mut materials = parse_mtl_str(source);
+    let map_kd_paths = extract_mtl_map_kd_paths(source);
+    let mut textures: Vec<MeshTexture3D> = Vec::new();
+    let mut loaded_by_path: BTreeMap<String, u32> = BTreeMap::new();
+
+    for (mat_name, rel_path) in map_kd_paths {
+        let Some(mat) = materials.get_mut(&mat_name) else {
+            continue;
+        };
+        if let Some(&cached_idx) = loaded_by_path.get(&rel_path) {
+            mat.base_color_texture = Some(cached_idx);
+            continue;
+        }
+        if let Some(tex) = load_texture(&rel_path) {
+            if tex.validate().is_ok() {
+                let idx = textures.len() as u32;
+                textures.push(tex);
+                loaded_by_path.insert(rel_path, idx);
+                mat.base_color_texture = Some(idx);
+            }
+        }
+    }
+
+    (materials, textures)
 }
 
 fn parse_opt_f32(token: Option<&str>) -> Option<f32> {
@@ -161,13 +277,26 @@ pub fn parse_obj_str_with_materials(
     default_name: &str,
     mtl_materials: &BTreeMap<String, MeshMaterial3D>,
 ) -> Result<Mesh3D, Scene3DError> {
+    parse_obj_str_with_materials_and_textures(source, default_name, mtl_materials, &[])
+}
+
+/// Parses a Wavefront `.obj` text document with optional `.mtl` materials and decoded textures.
+pub fn parse_obj_str_with_materials_and_textures(
+    source: &str,
+    default_name: &str,
+    mtl_materials: &BTreeMap<String, MeshMaterial3D>,
+    mtl_textures: &[MeshTexture3D],
+) -> Result<Mesh3D, Scene3DError> {
     let mut positions: Vec<Vec3> = Vec::new();
     let mut texcoords: Vec<Vec2> = Vec::new();
     let mut normals: Vec<Vec3> = Vec::new();
 
     let mut vertices: Vec<Vertex3D> = Vec::new();
+    let mut explicit_normal_flags: Vec<bool> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     let mut out_materials: Vec<MeshMaterial3D> = Vec::new();
+    let mut out_textures: Vec<MeshTexture3D> = Vec::new();
+    let mut remapped_tex: BTreeMap<u32, u32> = BTreeMap::new();
     let mut mat_name_to_idx: BTreeMap<String, u32> = BTreeMap::new();
     let mut triangle_materials: Vec<Option<u32>> = Vec::new();
     let mut active_material: Option<u32> = None;
@@ -196,7 +325,20 @@ pub fn parse_obj_str_with_materials(
                 let mat_name = tokens.collect::<Vec<_>>().join(" ");
                 if let Some(&existing_idx) = mat_name_to_idx.get(&mat_name) {
                     active_material = Some(existing_idx);
-                } else if let Some(&mat) = mtl_materials.get(&mat_name) {
+                } else if let Some(&raw_mat) = mtl_materials.get(&mat_name) {
+                    let mut mat = raw_mat;
+                    if let Some(src_tex_idx) = mat.base_color_texture {
+                        if let Some(&mapped) = remapped_tex.get(&src_tex_idx) {
+                            mat.base_color_texture = Some(mapped);
+                        } else if let Some(tex) = mtl_textures.get(src_tex_idx as usize) {
+                            let new_idx = out_textures.len() as u32;
+                            out_textures.push(tex.clone());
+                            remapped_tex.insert(src_tex_idx, new_idx);
+                            mat.base_color_texture = Some(new_idx);
+                        } else {
+                            mat.base_color_texture = None;
+                        }
+                    }
                     let idx = out_materials.len() as u32;
                     out_materials.push(mat);
                     mat_name_to_idx.insert(mat_name, idx);
@@ -258,6 +400,7 @@ pub fn parse_obj_str_with_materials(
 
                     let base = vertices.len() as u32;
                     for (pos, norm_opt, uv) in [c0, c1, c2] {
+                        explicit_normal_flags.push(norm_opt.is_some());
                         vertices.push(Vertex3D::new(pos, norm_opt.unwrap_or(face_normal), uv));
                     }
                     indices.extend_from_slice(&[base, base + 1, base + 2]);
@@ -276,10 +419,24 @@ pub fn parse_obj_str_with_materials(
         ));
     }
 
+    if explicit_normal_flags
+        .iter()
+        .any(|&has_explicit| !has_explicit)
+    {
+        compute_crease_smooth_normals(
+            &mut vertices,
+            &indices,
+            Some(&explicit_normal_flags),
+            STL_WELD_EPSILON,
+            STL_CREASE_ANGLE_DEG,
+        );
+    }
+
     let mut mesh = Mesh3D::new(mesh_name, vertices, indices);
     if !out_materials.is_empty() && triangle_materials.iter().any(Option::is_some) {
         mesh.materials = out_materials;
         mesh.triangle_materials = triangle_materials;
+        mesh.textures = out_textures;
     }
     mesh.validate()?;
     Ok(mesh)
@@ -358,8 +515,363 @@ fn resolve_obj_index<T: Copy>(
     Ok(table[resolved as usize])
 }
 
+// ---------------------------------------------------------------------------
+// STL (Binary & ASCII) Parser with Crease-Aware Smooth Vertex Normal Welding
+// ---------------------------------------------------------------------------
+
+/// Parses either a Binary or ASCII `.stl` byte slice into a validated `Mesh3D`.
+///
+/// Binary STL files whose 80-byte header happens to begin with `"solid"` are detected
+/// unambiguously via `bytes.len() >= 84 && 84 + triangle_count * 50 == bytes.len()`.
+pub fn parse_stl_bytes(bytes: &[u8], default_name: &str) -> Result<Mesh3D, Scene3DError> {
+    if is_binary_stl_bytes(bytes) {
+        return parse_binary_stl_bytes(bytes, default_name);
+    }
+    let text = std::str::from_utf8(bytes).map_err(|err| {
+        Scene3DError::ParseError(format!(
+            "STL payload is neither a valid Binary STL nor valid UTF-8 ASCII STL: {err}"
+        ))
+    })?;
+    parse_ascii_stl_str(text, default_name)
+}
+
+fn is_binary_stl_bytes(bytes: &[u8]) -> bool {
+    if bytes.len() < 84 {
+        return false;
+    }
+    let tri_count = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
+    if tri_count == 0 {
+        return false;
+    }
+    tri_count
+        .checked_mul(50)
+        .and_then(|body| body.checked_add(84))
+        .is_some_and(|expected| expected == bytes.len())
+}
+
+/// Parses a Binary STL payload (80-byte header + u32 triangle count + 50-byte triangle records).
+pub fn parse_binary_stl_bytes(bytes: &[u8], default_name: &str) -> Result<Mesh3D, Scene3DError> {
+    if bytes.len() < 84 {
+        return Err(Scene3DError::ParseError(format!(
+            "Binary STL payload too short ({} bytes, minimum 84-byte header required)",
+            bytes.len()
+        )));
+    }
+    let tri_count = read_u32_le(bytes, 80)? as usize;
+    if tri_count == 0 {
+        return Err(Scene3DError::ParseError(
+            "Binary STL contains 0 triangles".to_string(),
+        ));
+    }
+    let expected_len = tri_count
+        .checked_mul(50)
+        .and_then(|body| body.checked_add(84))
+        .ok_or_else(|| {
+            Scene3DError::ParseError("Binary STL triangle count overflow".to_string())
+        })?;
+    if bytes.len() != expected_len {
+        return Err(Scene3DError::ParseError(format!(
+            "Binary STL size mismatch: expected {expected_len} bytes for {tri_count} triangles, got {}",
+            bytes.len()
+        )));
+    }
+
+    let mut vertices = Vec::with_capacity(tri_count * 3);
+    let mut indices = Vec::with_capacity(tri_count * 3);
+
+    for t in 0..tri_count {
+        let base_off = 84 + t * 50;
+        let nx = read_f32_le(bytes, base_off)?;
+        let ny = read_f32_le(bytes, base_off + 4)?;
+        let nz = read_f32_le(bytes, base_off + 8)?;
+        let v0 = read_stl_vec3(bytes, base_off + 12, t, 0)?;
+        let v1 = read_stl_vec3(bytes, base_off + 24, t, 1)?;
+        let v2 = read_stl_vec3(bytes, base_off + 36, t, 2)?;
+
+        let declared = if nx.is_finite() && ny.is_finite() && nz.is_finite() {
+            Vec3::new(nx, ny, nz).normalize_or(Vec3::UNIT_Z)
+        } else {
+            Vec3::UNIT_Z
+        };
+        let face_normal = (v1 - v0).cross(v2 - v0).normalize_or(declared);
+
+        let v_base = vertices.len() as u32;
+        vertices.push(Vertex3D::new(v0, face_normal, Vec2::ZERO));
+        vertices.push(Vertex3D::new(v1, face_normal, Vec2::ZERO));
+        vertices.push(Vertex3D::new(v2, face_normal, Vec2::ZERO));
+        indices.extend_from_slice(&[v_base, v_base + 1, v_base + 2]);
+    }
+
+    compute_crease_smooth_normals(
+        &mut vertices,
+        &indices,
+        None,
+        STL_WELD_EPSILON,
+        STL_CREASE_ANGLE_DEG,
+    );
+
+    let mesh = Mesh3D::new(default_name.to_string(), vertices, indices);
+    mesh.validate()?;
+    Ok(mesh)
+}
+
+fn read_stl_vec3(
+    bytes: &[u8],
+    offset: usize,
+    tri_idx: usize,
+    corner_idx: usize,
+) -> Result<Vec3, Scene3DError> {
+    let x = read_f32_le(bytes, offset)?;
+    let y = read_f32_le(bytes, offset + 4)?;
+    let z = read_f32_le(bytes, offset + 8)?;
+    if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+        return Err(Scene3DError::ParseError(format!(
+            "Binary STL triangle #{tri_idx} vertex #{corner_idx} contains non-finite coordinates"
+        )));
+    }
+    Ok(Vec3::new(x, y, z))
+}
+
+/// Parses an ASCII `.stl` document (`solid ... facet normal ... vertex ... endsolid`).
+pub fn parse_ascii_stl_str(source: &str, default_name: &str) -> Result<Mesh3D, Scene3DError> {
+    let mut mesh_name = default_name.to_string();
+    let mut saw_solid = false;
+    let mut vertices: Vec<Vertex3D> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    let mut current_normal: Option<Vec3> = None;
+    let mut facet_verts: Vec<Vec3> = Vec::with_capacity(3);
+
+    for (line_idx, raw_line) in source.lines().enumerate() {
+        let line_no = line_idx + 1;
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut tokens = line.split_whitespace();
+        let Some(head) = tokens.next() else {
+            continue;
+        };
+        if head.eq_ignore_ascii_case("solid") {
+            saw_solid = true;
+            if mesh_name == default_name {
+                let label: Vec<&str> = tokens.collect();
+                if !label.is_empty() {
+                    let candidate = label.join(" ");
+                    if !candidate.chars().any(char::is_control) {
+                        mesh_name = candidate;
+                    }
+                }
+            }
+        } else if head.eq_ignore_ascii_case("facet") {
+            facet_verts.clear();
+            current_normal = None;
+            if tokens
+                .next()
+                .is_some_and(|kw| kw.eq_ignore_ascii_case("normal"))
+            {
+                if let (Some(nx), Some(ny), Some(nz)) = (
+                    parse_opt_f32(tokens.next()),
+                    parse_opt_f32(tokens.next()),
+                    parse_opt_f32(tokens.next()),
+                ) {
+                    current_normal = Vec3::new(nx, ny, nz).normalize();
+                }
+            }
+        } else if head.eq_ignore_ascii_case("vertex") {
+            let x = parse_stl_ascii_f32(tokens.next(), "vertex x", line_no)?;
+            let y = parse_stl_ascii_f32(tokens.next(), "vertex y", line_no)?;
+            let z = parse_stl_ascii_f32(tokens.next(), "vertex z", line_no)?;
+            facet_verts.push(Vec3::new(x, y, z));
+        } else if head.eq_ignore_ascii_case("endfacet") {
+            if facet_verts.len() < 3 {
+                return Err(Scene3DError::ParseError(format!(
+                    "ASCII STL line {line_no}: facet has fewer than 3 vertices"
+                )));
+            }
+            for k in 1..(facet_verts.len() - 1) {
+                let v0 = facet_verts[0];
+                let v1 = facet_verts[k];
+                let v2 = facet_verts[k + 1];
+                let fallback = current_normal.unwrap_or(Vec3::UNIT_Z);
+                let face_normal = (v1 - v0).cross(v2 - v0).normalize_or(fallback);
+                let v_base = vertices.len() as u32;
+                vertices.push(Vertex3D::new(v0, face_normal, Vec2::ZERO));
+                vertices.push(Vertex3D::new(v1, face_normal, Vec2::ZERO));
+                vertices.push(Vertex3D::new(v2, face_normal, Vec2::ZERO));
+                indices.extend_from_slice(&[v_base, v_base + 1, v_base + 2]);
+            }
+            facet_verts.clear();
+            current_normal = None;
+        }
+    }
+
+    if !saw_solid || vertices.is_empty() || indices.is_empty() {
+        return Err(Scene3DError::ParseError(
+            "ASCII STL file contains no renderable triangle facets".to_string(),
+        ));
+    }
+
+    compute_crease_smooth_normals(
+        &mut vertices,
+        &indices,
+        None,
+        STL_WELD_EPSILON,
+        STL_CREASE_ANGLE_DEG,
+    );
+
+    let mesh = Mesh3D::new(mesh_name, vertices, indices);
+    mesh.validate()?;
+    Ok(mesh)
+}
+
+fn parse_stl_ascii_f32(
+    token: Option<&str>,
+    label: &str,
+    line_no: usize,
+) -> Result<f32, Scene3DError> {
+    let raw = token.ok_or_else(|| {
+        Scene3DError::ParseError(format!("ASCII STL line {line_no}: missing {label}"))
+    })?;
+    let val: f32 = raw.parse().map_err(|_| {
+        Scene3DError::ParseError(format!(
+            "ASCII STL line {line_no}: invalid float '{raw}' for {label}"
+        ))
+    })?;
+    if !val.is_finite() {
+        return Err(Scene3DError::ParseError(format!(
+            "ASCII STL line {line_no}: non-finite float '{raw}' for {label}"
+        )));
+    }
+    Ok(val)
+}
+
+#[derive(Clone, Copy)]
+struct WeldedCorner {
+    vertex_idx: usize,
+    face_unit: Vec3,
+    weighted_normal: Vec3,
+}
+
+/// Computes angle-weighted smooth vertex normals by welding coincident vertices within `epsilon`
+/// whenever adjacent face normals differ by at most `crease_angle_deg`, preserving crisp sharp
+/// edges above the threshold while making curved CAD geometry silky smooth.
+fn compute_crease_smooth_normals(
+    vertices: &mut [Vertex3D],
+    indices: &[u32],
+    explicit_mask: Option<&[bool]>,
+    epsilon: f32,
+    crease_angle_deg: f32,
+) {
+    let tris = indices.as_chunks::<3>().0;
+    if tris.is_empty() {
+        return;
+    }
+
+    let cos_crease = crease_angle_deg.to_radians().cos();
+    let eps_sq = epsilon * epsilon;
+    let cell_size = (epsilon * 10.0).max(1e-4_f32);
+    let inv_cell = 1.0 / cell_size;
+
+    let quantize = |p: Vec3| -> (i64, i64, i64) {
+        (
+            (p.x * inv_cell).clamp(-1e12, 1e12).floor() as i64,
+            (p.y * inv_cell).clamp(-1e12, 1e12).floor() as i64,
+            (p.z * inv_cell).clamp(-1e12, 1e12).floor() as i64,
+        )
+    };
+
+    let mut tri_face_units: Vec<Vec3> = Vec::with_capacity(tris.len());
+    let mut grid: HashMap<(i64, i64, i64), Vec<WeldedCorner>> =
+        HashMap::with_capacity(tris.len() * 2);
+
+    for tri in tris {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if i0 >= vertices.len() || i1 >= vertices.len() || i2 >= vertices.len() {
+            tri_face_units.push(Vec3::UNIT_Z);
+            continue;
+        }
+        let p0 = vertices[i0].position;
+        let p1 = vertices[i1].position;
+        let p2 = vertices[i2].position;
+        let fallback = vertices[i0].normal.normalize_or(Vec3::UNIT_Z);
+        let face_unit = (p1 - p0).cross(p2 - p0).normalize_or(fallback);
+        tri_face_units.push(face_unit);
+
+        let a0 = corner_interior_angle(p0, p1, p2);
+        let a1 = corner_interior_angle(p1, p2, p0);
+        let a2 = corner_interior_angle(p2, p0, p1);
+
+        for (vi, pos, angle) in [(i0, p0, a0), (i1, p1, a1), (i2, p2, a2)] {
+            grid.entry(quantize(pos)).or_default().push(WeldedCorner {
+                vertex_idx: vi,
+                face_unit,
+                weighted_normal: face_unit * angle,
+            });
+        }
+    }
+
+    let mut smoothed_normals: Vec<Option<Vec3>> = vec![None; vertices.len()];
+    for (tri_idx, tri) in tris.iter().enumerate() {
+        let ref_face = tri_face_units[tri_idx];
+        for &raw_idx in tri {
+            let vi = raw_idx as usize;
+            if vi >= vertices.len() {
+                continue;
+            }
+            if explicit_mask.is_some_and(|mask| mask.get(vi).copied().unwrap_or(false)) {
+                continue;
+            }
+            let pos = vertices[vi].position;
+            let (cx, cy, cz) = quantize(pos);
+            let mut accum = Vec3::ZERO;
+
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        let Some(bucket) = grid.get(&(cx + dx, cy + dy, cz + dz)) else {
+                            continue;
+                        };
+                        for entry in bucket {
+                            let d = vertices[entry.vertex_idx].position - pos;
+                            if d.length_sq() <= eps_sq
+                                && ref_face.dot(entry.face_unit) >= cos_crease
+                            {
+                                accum = accum + entry.weighted_normal;
+                            }
+                        }
+                    }
+                }
+            }
+
+            smoothed_normals[vi] = Some(accum.normalize_or(ref_face));
+        }
+    }
+
+    for (vi, norm_opt) in smoothed_normals.into_iter().enumerate() {
+        if let Some(norm) = norm_opt {
+            vertices[vi].normal = norm;
+        }
+    }
+}
+
+fn corner_interior_angle(origin: Vec3, a: Vec3, b: Vec3) -> f32 {
+    let Some(u) = (a - origin).normalize() else {
+        return 1.0;
+    };
+    let Some(v) = (b - origin).normalize() else {
+        return 1.0;
+    };
+    u.dot(v).clamp(-1.0, 1.0).acos().max(1e-4)
+}
+
+// ---------------------------------------------------------------------------
+// glTF 2.0 (`.glb` & External-Reference `.gltf`) Parser
+// ---------------------------------------------------------------------------
+
 #[derive(Debug, Deserialize)]
 struct GltfDocument {
+    #[serde(default)]
+    buffers: Vec<GltfBuffer>,
     #[serde(default)]
     meshes: Vec<GltfMesh>,
     #[serde(default)]
@@ -380,6 +892,13 @@ struct GltfDocument {
 }
 
 #[derive(Debug, Deserialize)]
+struct GltfBuffer {
+    uri: Option<String>,
+    #[serde(rename = "byteLength")]
+    byte_length: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
 struct GltfMaterial {
     #[serde(rename = "pbrMetallicRoughness")]
     pbr_metallic_roughness: Option<GltfPbrMetallicRoughness>,
@@ -387,6 +906,10 @@ struct GltfMaterial {
     emissive_factor: Option<[f32; 3]>,
     #[serde(rename = "doubleSided")]
     double_sided: Option<bool>,
+    #[serde(rename = "alphaMode")]
+    alpha_mode: Option<String>,
+    #[serde(rename = "alphaCutoff")]
+    alpha_cutoff: Option<f32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -415,6 +938,7 @@ struct GltfTexture {
 struct GltfImage {
     #[serde(rename = "bufferView")]
     buffer_view: Option<usize>,
+    uri: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -425,6 +949,7 @@ struct GltfScene {
 
 #[derive(Debug, Deserialize)]
 struct GltfNode {
+    name: Option<String>,
     mesh: Option<usize>,
     #[serde(default)]
     children: Vec<usize>,
@@ -476,12 +1001,75 @@ struct GltfAccessor {
 
 #[derive(Debug, Deserialize)]
 struct GltfBufferView {
+    #[serde(default)]
+    buffer: usize,
     #[serde(default, rename = "byteOffset")]
     byte_offset: usize,
     #[serde(rename = "byteLength")]
     byte_length: usize,
     #[serde(rename = "byteStride")]
     byte_stride: Option<usize>,
+}
+
+/// Parses a self-contained glTF 2.0 JSON (`.gltf` with `data:` URIs) payload into a validated `Mesh3D`.
+pub fn parse_gltf_bytes(bytes: &[u8], default_name: &str) -> Result<Mesh3D, Scene3DError> {
+    parse_gltf_bytes_with_resolvers(
+        bytes,
+        default_name,
+        |uri| {
+            Err(Scene3DError::AssetNotFound(format!(
+                "external glTF URI '{uri}' cannot be resolved without a file resolver"
+            )))
+        },
+        |_| None,
+    )
+}
+
+/// Parses a glTF 2.0 JSON (`.gltf`) payload into a validated `Mesh3D`, resolving external
+/// `.bin` buffers and external PNG/JPEG texture URIs via `resolve_uri` and `decode_texture`.
+pub fn parse_gltf_bytes_with_resolvers<FB, FT>(
+    bytes: &[u8],
+    default_name: &str,
+    mut resolve_uri: FB,
+    mut decode_texture: FT,
+) -> Result<Mesh3D, Scene3DError>
+where
+    FB: FnMut(&str) -> Result<Vec<u8>, Scene3DError>,
+    FT: FnMut(&[u8]) -> Option<MeshTexture3D>,
+{
+    let json_str = std::str::from_utf8(bytes)
+        .map_err(|err| Scene3DError::ParseError(format!("glTF JSON is not valid UTF-8: {err}")))?
+        .trim_end_matches('\0');
+    let doc: GltfDocument = serde_json::from_str(json_str)
+        .map_err(|err| Scene3DError::ParseError(format!("glTF JSON parse failed: {err}")))?;
+
+    let mut resolved_buffers: Vec<Vec<u8>> = Vec::with_capacity(doc.buffers.len());
+    for (idx, buf) in doc.buffers.iter().enumerate() {
+        let uri = buf.uri.as_deref().ok_or_else(|| {
+            Scene3DError::ParseError(format!(
+                "glTF buffer #{idx} is missing required 'uri' field"
+            ))
+        })?;
+        let data = resolve_gltf_uri_bytes(uri, &mut resolve_uri)?;
+        if let Some(declared) = buf.byte_length {
+            if data.len() < declared {
+                return Err(Scene3DError::ParseError(format!(
+                    "glTF buffer #{idx} ('{uri}') is shorter than declared byteLength ({} < {declared})",
+                    data.len()
+                )));
+            }
+        }
+        resolved_buffers.push(data);
+    }
+
+    let buffer_slices: Vec<&[u8]> = resolved_buffers.iter().map(Vec::as_slice).collect();
+    build_mesh_from_gltf_doc(
+        &doc,
+        &buffer_slices,
+        default_name,
+        &mut resolve_uri,
+        &mut decode_texture,
+    )
 }
 
 /// Parses a glTF 2.0 binary (`.glb`) payload into a validated `Mesh3D`.
@@ -574,14 +1162,66 @@ where
         Scene3DError::ParseError("GLB file is missing BIN geometry chunk".to_string())
     })?;
 
+    let mut extra_buffers: Vec<Vec<u8>> = Vec::new();
+    let mut buffer_slices: Vec<&[u8]> = Vec::with_capacity(doc.buffers.len().max(1));
+    if doc.buffers.is_empty() {
+        buffer_slices.push(bin);
+    } else {
+        for (idx, buf) in doc.buffers.iter().enumerate() {
+            if idx == 0 && buf.uri.is_none() {
+                buffer_slices.push(bin);
+            } else if let Some(ref uri) = buf.uri {
+                let decoded = decode_data_uri(uri)?;
+                extra_buffers.push(decoded);
+                buffer_slices.push(&[]);
+            } else {
+                buffer_slices.push(bin);
+            }
+        }
+        let mut extra_iter = extra_buffers.iter();
+        for (idx, buf) in doc.buffers.iter().enumerate() {
+            if !(idx == 0 && buf.uri.is_none()) && buf.uri.is_some() {
+                if let Some(vec_ref) = extra_iter.next() {
+                    buffer_slices[idx] = vec_ref.as_slice();
+                }
+            }
+        }
+    }
+
+    let mut no_external = |uri: &str| {
+        Err(Scene3DError::AssetNotFound(format!(
+            "GLB cannot resolve external URI '{uri}'"
+        )))
+    };
+
+    build_mesh_from_gltf_doc(
+        &doc,
+        &buffer_slices,
+        default_name,
+        &mut no_external,
+        &mut decode_texture,
+    )
+}
+
+fn build_mesh_from_gltf_doc<FB, FT>(
+    doc: &GltfDocument,
+    buffers: &[&[u8]],
+    default_name: &str,
+    resolve_uri: &mut FB,
+    decode_texture: &mut FT,
+) -> Result<Mesh3D, Scene3DError>
+where
+    FB: FnMut(&str) -> Result<Vec<u8>, Scene3DError>,
+    FT: FnMut(&[u8]) -> Option<MeshTexture3D>,
+{
     if doc.meshes.is_empty() {
         return Err(Scene3DError::ParseError(
-            "GLB document contains no meshes".to_string(),
+            "glTF document contains no meshes".to_string(),
         ));
     }
 
-    // Collect (mesh_index, world_matrix) placements from active scene graph or direct meshes.
-    let mut placements: Vec<(usize, Mat4)> = Vec::new();
+    // Collect (mesh_index, world_matrix, optional_node_name) placements from active scene graph.
+    let mut placements: Vec<(usize, Mat4, Option<&str>)> = Vec::new();
     if !doc.nodes.is_empty() {
         let root_nodes: Vec<usize> = if let Some(scene) = doc.scene.and_then(|i| doc.scenes.get(i))
         {
@@ -589,7 +1229,15 @@ where
         } else if let Some(first_scene) = doc.scenes.first() {
             first_scene.nodes.clone()
         } else {
-            (0..doc.nodes.len()).collect()
+            let mut is_child = vec![false; doc.nodes.len()];
+            for node in &doc.nodes {
+                for &c in &node.children {
+                    if c < is_child.len() {
+                        is_child[c] = true;
+                    }
+                }
+            }
+            (0..doc.nodes.len()).filter(|&i| !is_child[i]).collect()
         };
         let mut visited = vec![false; doc.nodes.len()];
         for root_idx in root_nodes {
@@ -604,11 +1252,11 @@ where
     }
     if placements.is_empty() {
         for mesh_idx in 0..doc.meshes.len() {
-            placements.push((mesh_idx, Mat4::IDENTITY));
+            placements.push((mesh_idx, Mat4::IDENTITY, None));
         }
     }
 
-    // Parse glTF 2.0 PBR materials (and optional embedded baseColorTexture images).
+    // Parse glTF 2.0 PBR materials (including alphaMode, emissiveFactor, and embedded/external textures).
     let mut out_textures: Vec<MeshTexture3D> = Vec::new();
     let mut decoded_image_to_tex: BTreeMap<usize, u32> = BTreeMap::new();
     let mut out_materials: Vec<MeshMaterial3D> = Vec::with_capacity(doc.materials.len());
@@ -648,25 +1296,29 @@ where
             .and_then(|p| p.roughness_factor)
             .filter(|v| v.is_finite())
             .map_or(0.45, |v| v.clamp(0.04, 1.0));
-        let emissive = match gltf_mat.emissive_factor {
-            Some([r, g, b]) => ColorRgb::new(
-                linear_to_srgb(if r.is_finite() {
-                    r.clamp(0.0, 1.0)
-                } else {
-                    0.0
-                }),
-                linear_to_srgb(if g.is_finite() {
-                    g.clamp(0.0, 1.0)
-                } else {
-                    0.0
-                }),
-                linear_to_srgb(if b.is_finite() {
-                    b.clamp(0.0, 1.0)
-                } else {
-                    0.0
-                }),
+        let emissive_factor = match gltf_mat.emissive_factor {
+            Some([r, g, b]) => [
+                if r.is_finite() { r.max(0.0) } else { 0.0 },
+                if g.is_finite() { g.max(0.0) } else { 0.0 },
+                if b.is_finite() { b.max(0.0) } else { 0.0 },
+            ],
+            None => [0.0, 0.0, 0.0],
+        };
+        let emissive = ColorRgb::new(
+            linear_to_srgb(emissive_factor[0].clamp(0.0, 1.0)),
+            linear_to_srgb(emissive_factor[1].clamp(0.0, 1.0)),
+            linear_to_srgb(emissive_factor[2].clamp(0.0, 1.0)),
+        );
+        let alpha_mode = match gltf_mat.alpha_mode.as_deref() {
+            Some("MASK") => AlphaMode3D::Mask(
+                gltf_mat
+                    .alpha_cutoff
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(0.5)
+                    .clamp(0.0, 1.0),
             ),
-            None => ColorRgb::BLACK,
+            Some("BLEND") => AlphaMode3D::Blend,
+            _ => AlphaMode3D::Opaque,
         };
         let double_sided = gltf_mat.double_sided.unwrap_or(true);
 
@@ -679,11 +1331,17 @@ where
                     return Some(cached);
                 }
                 let img = doc.images.get(img_idx)?;
-                let bv_idx = img.buffer_view?;
-                let bv = doc.buffer_views.get(bv_idx)?;
-                let bv_end = bv.byte_offset.checked_add(bv.byte_length)?;
-                let img_bytes = bin.get(bv.byte_offset..bv_end)?;
-                let decoded = decode_texture(img_bytes)?;
+                let decoded = if let Some(bv_idx) = img.buffer_view {
+                    let bv = doc.buffer_views.get(bv_idx)?;
+                    let buf = buffers.get(bv.buffer)?;
+                    let bv_end = bv.byte_offset.checked_add(bv.byte_length)?;
+                    let img_bytes = buf.get(bv.byte_offset..bv_end)?;
+                    decode_texture(img_bytes)?
+                } else {
+                    let uri = img.uri.as_deref()?;
+                    let img_bytes = resolve_gltf_uri_bytes(uri, resolve_uri).ok()?;
+                    decode_texture(&img_bytes)?
+                };
                 if decoded.validate().is_err() {
                     return None;
                 }
@@ -700,6 +1358,8 @@ where
             emissive,
             double_sided,
             base_color_texture,
+            alpha_mode,
+            emissive_factor,
         });
     }
 
@@ -709,18 +1369,40 @@ where
     let mut has_any_vertex_colors = false;
     let mut chosen_name: Option<String> = None;
 
-    for (mesh_idx, world_mat) in placements {
+    for (mesh_idx, world_mat, node_name) in placements {
         let gltf_mesh = doc.meshes.get(mesh_idx).ok_or_else(|| {
-            Scene3DError::ParseError(format!("GLB node references invalid mesh index {mesh_idx}"))
+            Scene3DError::ParseError(format!(
+                "glTF node references invalid mesh index {mesh_idx}"
+            ))
         })?;
         if chosen_name.is_none() {
             if let Some(ref name) = gltf_mesh.name {
                 if !name.trim().is_empty() {
                     chosen_name = Some(name.clone());
                 }
+            } else if let Some(name) = node_name {
+                if !name.trim().is_empty() {
+                    chosen_name = Some(name.to_string());
+                }
             }
         }
         let normal_mat = world_mat.normal_matrix_3x3();
+        let c0 = Vec3::new(
+            world_mat.cols[0][0],
+            world_mat.cols[0][1],
+            world_mat.cols[0][2],
+        );
+        let c1 = Vec3::new(
+            world_mat.cols[1][0],
+            world_mat.cols[1][1],
+            world_mat.cols[1][2],
+        );
+        let c2 = Vec3::new(
+            world_mat.cols[2][0],
+            world_mat.cols[2][1],
+            world_mat.cols[2][2],
+        );
+        let flip_winding = c0.dot(c1.cross(c2)) < 0.0;
 
         for prim in &gltf_mesh.primitives {
             let mode = prim.mode.unwrap_or(GLTF_MODE_TRIANGLES);
@@ -733,28 +1415,28 @@ where
 
             let pos_acc_idx = prim.attributes.position.ok_or_else(|| {
                 Scene3DError::ParseError(
-                    "GLB mesh primitive missing POSITION attribute".to_string(),
+                    "glTF mesh primitive missing POSITION attribute".to_string(),
                 )
             })?;
-            let raw_positions = read_gltf_vec3_accessor(&doc, bin, pos_acc_idx, "POSITION")?;
+            let raw_positions = read_gltf_vec3_accessor(doc, buffers, pos_acc_idx, "POSITION")?;
             let raw_normals = match prim.attributes.normal {
-                Some(idx) => Some(read_gltf_vec3_accessor(&doc, bin, idx, "NORMAL")?),
+                Some(idx) => Some(read_gltf_vec3_accessor(doc, buffers, idx, "NORMAL")?),
                 None => None,
             };
             let raw_uvs = match prim.attributes.texcoord_0 {
-                Some(idx) => Some(read_gltf_vec2_accessor(&doc, bin, idx, "TEXCOORD_0")?),
+                Some(idx) => Some(read_gltf_vec2_accessor(doc, buffers, idx, "TEXCOORD_0")?),
                 None => None,
             };
             let raw_colors = match prim.attributes.color_0 {
                 Some(idx) => {
                     has_any_vertex_colors = true;
-                    Some(read_gltf_color_accessor(&doc, bin, idx)?)
+                    Some(read_gltf_color_accessor(doc, buffers, idx)?)
                 }
                 None => None,
             };
 
             let raw_indices = match prim.indices {
-                Some(idx) => read_gltf_indices_accessor(&doc, bin, idx)?,
+                Some(idx) => read_gltf_indices_accessor(doc, buffers, idx)?,
                 None => (0..raw_positions.len() as u32).collect(),
             };
             let tri_indices = expand_gltf_primitive_indices(mode, &raw_indices)?;
@@ -768,6 +1450,7 @@ where
                 .map(|m| m as u32);
 
             let base_vertex = out_vertices.len() as u32;
+            let base_index = out_indices.len();
             let local_vcount = raw_positions.len();
             for (v_i, &pos) in raw_positions.iter().enumerate() {
                 let world_pos = world_mat.transform_point(pos);
@@ -790,25 +1473,43 @@ where
             }
 
             let tri_count = tri_indices.len() / 3;
-            for idx in tri_indices {
-                if (idx as usize) >= local_vcount {
-                    return Err(Scene3DError::ParseError(format!(
-                        "GLB primitive index {idx} out of bounds (vertices={local_vcount})"
-                    )));
+            for tri in tri_indices.as_chunks::<3>().0 {
+                for &idx in tri {
+                    if (idx as usize) >= local_vcount {
+                        return Err(Scene3DError::ParseError(format!(
+                            "glTF primitive index {idx} out of bounds (vertices={local_vcount})"
+                        )));
+                    }
                 }
-                out_indices.push(base_vertex + idx);
+                if flip_winding {
+                    out_indices.extend_from_slice(&[
+                        base_vertex + tri[0],
+                        base_vertex + tri[2],
+                        base_vertex + tri[1],
+                    ]);
+                } else {
+                    out_indices.extend_from_slice(&[
+                        base_vertex + tri[0],
+                        base_vertex + tri[1],
+                        base_vertex + tri[2],
+                    ]);
+                }
             }
             out_triangle_materials.extend(std::iter::repeat_n(prim_mat_idx, tri_count));
 
             if raw_normals.is_none() {
-                recompute_normals_for_range(&mut out_vertices, &out_indices, base_vertex as usize);
+                recompute_normals_for_range(
+                    &mut out_vertices,
+                    &out_indices[base_index..],
+                    base_vertex as usize,
+                );
             }
         }
     }
 
     if out_vertices.is_empty() || out_indices.is_empty() {
         return Err(Scene3DError::ParseError(
-            "GLB file contains no renderable triangle primitives".to_string(),
+            "glTF file contains no renderable triangle primitives".to_string(),
         ));
     }
 
@@ -827,30 +1528,156 @@ where
     Ok(mesh)
 }
 
-fn collect_gltf_node_placements(
-    nodes: &[GltfNode],
+fn resolve_gltf_uri_bytes<FB>(uri: &str, resolve_uri: &mut FB) -> Result<Vec<u8>, Scene3DError>
+where
+    FB: FnMut(&str) -> Result<Vec<u8>, Scene3DError>,
+{
+    let trimmed = uri.trim();
+    if trimmed.is_empty() {
+        return Err(Scene3DError::ParseError(
+            "empty glTF resource URI".to_string(),
+        ));
+    }
+    if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("data:") {
+        return decode_data_uri(trimmed);
+    }
+    if trimmed.contains("://") {
+        return Err(Scene3DError::ParseError(format!(
+            "unsupported remote glTF resource URI '{trimmed}'"
+        )));
+    }
+    let decoded_path = percent_decode_uri(trimmed);
+    resolve_uri(&decoded_path)
+}
+
+fn decode_data_uri(uri: &str) -> Result<Vec<u8>, Scene3DError> {
+    let rest = uri
+        .get(5..)
+        .ok_or_else(|| Scene3DError::ParseError("malformed glTF data URI".to_string()))?;
+    let (meta, payload) = rest.split_once(',').ok_or_else(|| {
+        Scene3DError::ParseError("glTF data URI missing comma separator".to_string())
+    })?;
+    let is_base64 = meta
+        .split(';')
+        .any(|part| part.trim().eq_ignore_ascii_case("base64"));
+    if is_base64 {
+        decode_base64(payload)
+    } else {
+        Ok(percent_decode_bytes(payload))
+    }
+}
+
+fn decode_base64(input: &str) -> Result<Vec<u8>, Scene3DError> {
+    let mut out = Vec::with_capacity((input.len() / 4) * 3);
+    let mut buf = [0_u8; 4];
+    let mut count = 0_usize;
+    let mut pad = 0_usize;
+
+    for byte in input.bytes() {
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        if byte == b'=' {
+            buf[count] = 0;
+            count += 1;
+            pad += 1;
+        } else {
+            if pad > 0 {
+                return Err(Scene3DError::ParseError(
+                    "invalid glTF base64 data URI padding".to_string(),
+                ));
+            }
+            let val = match byte {
+                b'A'..=b'Z' => byte - b'A',
+                b'a'..=b'z' => byte - b'a' + 26,
+                b'0'..=b'9' => byte - b'0' + 52,
+                b'+' | b'-' => 62,
+                b'/' | b'_' => 63,
+                _ => {
+                    return Err(Scene3DError::ParseError(format!(
+                        "invalid base64 byte 0x{byte:02x} in glTF data URI"
+                    )));
+                }
+            };
+            buf[count] = val;
+            count += 1;
+        }
+        if count == 4 {
+            out.push((buf[0] << 2) | (buf[1] >> 4));
+            if pad < 2 {
+                out.push((buf[1] << 4) | (buf[2] >> 2));
+            }
+            if pad < 1 {
+                out.push((buf[2] << 6) | buf[3]);
+            }
+            count = 0;
+            pad = 0;
+        }
+    }
+    if count != 0 {
+        return Err(Scene3DError::ParseError(
+            "truncated base64 payload in glTF data URI".to_string(),
+        ));
+    }
+    Ok(out)
+}
+
+fn percent_decode_uri(uri: &str) -> String {
+    let bytes = percent_decode_bytes(uri);
+    String::from_utf8(bytes).unwrap_or_else(|_| uri.to_string())
+}
+
+fn percent_decode_bytes(input: &str) -> Vec<u8> {
+    let raw = input.as_bytes();
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' && i + 2 < raw.len() {
+            if let (Some(hi), Some(lo)) = (hex_nibble(raw[i + 1]), hex_nibble(raw[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(raw[i]);
+        i += 1;
+    }
+    out
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn collect_gltf_node_placements<'a>(
+    nodes: &'a [GltfNode],
     node_idx: usize,
     parent_mat: Mat4,
     visited: &mut [bool],
-    out: &mut Vec<(usize, Mat4)>,
+    out: &mut Vec<(usize, Mat4, Option<&'a str>)>,
 ) -> Result<(), Scene3DError> {
     if node_idx >= nodes.len() {
         return Err(Scene3DError::ParseError(format!(
-            "GLB scene references invalid node index {node_idx}"
+            "glTF scene references invalid node index {node_idx}"
         )));
     }
     if visited[node_idx] {
         return Err(Scene3DError::ParseError(format!(
-            "GLB node hierarchy contains a cycle at node {node_idx}"
+            "glTF node hierarchy contains a cycle at node {node_idx}"
         )));
     }
     visited[node_idx] = true;
 
     let node = &nodes[node_idx];
-    let local = gltf_node_matrix(node);
+    let local = gltf_node_matrix(node, node_idx)?;
     let world = parent_mat.mul_mat4(local);
     if let Some(mesh_idx) = node.mesh {
-        out.push((mesh_idx, world));
+        out.push((mesh_idx, world, node.name.as_deref()));
     }
     for &child_idx in &node.children {
         collect_gltf_node_placements(nodes, child_idx, world, visited, out)?;
@@ -860,64 +1687,99 @@ fn collect_gltf_node_placements(
     Ok(())
 }
 
-fn gltf_node_matrix(node: &GltfNode) -> Mat4 {
+fn gltf_node_matrix(node: &GltfNode, node_idx: usize) -> Result<Mat4, Scene3DError> {
     if let Some(m) = node.matrix {
-        return Mat4::from_cols_slice(&m);
+        if m.iter().any(|v| !v.is_finite()) {
+            return Err(Scene3DError::ParseError(format!(
+                "glTF node {node_idx} matrix contains non-finite values"
+            )));
+        }
+        return Ok(Mat4::from_cols_slice(&m));
     }
-    let t = node
-        .translation
-        .map(|v| Mat4::from_translation(Vec3::new(v[0], v[1], v[2])))
-        .unwrap_or(Mat4::IDENTITY);
-    let r = node
-        .rotation
-        .map(Mat4::from_quaternion)
-        .unwrap_or(Mat4::IDENTITY);
-    let s = node
-        .scale
-        .map(|v| Mat4::from_scale(Vec3::new(v[0], v[1], v[2])))
-        .unwrap_or(Mat4::IDENTITY);
-    t.mul_mat4(r).mul_mat4(s)
+    let t = match node.translation {
+        Some(v) => {
+            if v.iter().any(|c| !c.is_finite()) {
+                return Err(Scene3DError::ParseError(format!(
+                    "glTF node {node_idx} translation contains non-finite values"
+                )));
+            }
+            Mat4::from_translation(Vec3::new(v[0], v[1], v[2]))
+        }
+        None => Mat4::IDENTITY,
+    };
+    let r = match node.rotation {
+        Some(q) => {
+            if q.iter().any(|c| !c.is_finite()) {
+                return Err(Scene3DError::ParseError(format!(
+                    "glTF node {node_idx} rotation quaternion contains non-finite values"
+                )));
+            }
+            Mat4::from_quaternion(q)
+        }
+        None => Mat4::IDENTITY,
+    };
+    let s = match node.scale {
+        Some(v) => {
+            if v.iter().any(|c| !c.is_finite()) {
+                return Err(Scene3DError::ParseError(format!(
+                    "glTF node {node_idx} scale contains non-finite values"
+                )));
+            }
+            Mat4::from_scale(Vec3::new(v[0], v[1], v[2]))
+        }
+        None => Mat4::IDENTITY,
+    };
+    Ok(t.mul_mat4(r).mul_mat4(s))
 }
 
 fn resolve_accessor_slice<'a>(
     doc: &'a GltfDocument,
-    bin: &'a [u8],
+    buffers: &'a [&'a [u8]],
     accessor_idx: usize,
     expected_type: &str,
     expected_component_size: usize,
     components_per_elem: usize,
 ) -> Result<(&'a GltfAccessor, &'a [u8], usize), Scene3DError> {
     let acc = doc.accessors.get(accessor_idx).ok_or_else(|| {
-        Scene3DError::ParseError(format!("GLB accessor index {accessor_idx} out of bounds"))
+        Scene3DError::ParseError(format!("glTF accessor index {accessor_idx} out of bounds"))
     })?;
     if acc.accessor_type != expected_type {
         return Err(Scene3DError::ParseError(format!(
-            "GLB accessor {accessor_idx} has type '{}', expected '{expected_type}'",
+            "glTF accessor {accessor_idx} has type '{}', expected '{expected_type}'",
             acc.accessor_type
         )));
     }
     let view_idx = acc.buffer_view.ok_or_else(|| {
-        Scene3DError::ParseError(format!("GLB accessor {accessor_idx} is missing bufferView"))
+        Scene3DError::ParseError(format!(
+            "glTF accessor {accessor_idx} is missing bufferView"
+        ))
     })?;
     let view = doc.buffer_views.get(view_idx).ok_or_else(|| {
-        Scene3DError::ParseError(format!("GLB bufferView index {view_idx} out of bounds"))
+        Scene3DError::ParseError(format!("glTF bufferView index {view_idx} out of bounds"))
+    })?;
+    let bin = buffers.get(view.buffer).copied().ok_or_else(|| {
+        Scene3DError::ParseError(format!(
+            "glTF bufferView {view_idx} references out-of-bounds buffer {}",
+            view.buffer
+        ))
     })?;
 
     let elem_size = expected_component_size * components_per_elem;
     let stride = view.byte_stride.unwrap_or(elem_size);
     if stride < elem_size {
         return Err(Scene3DError::ParseError(format!(
-            "GLB bufferView {view_idx} byteStride ({stride}) < element size ({elem_size})"
+            "glTF bufferView {view_idx} byteStride ({stride}) < element size ({elem_size})"
         )));
     }
 
     let view_end = view
         .byte_offset
         .checked_add(view.byte_length)
-        .ok_or_else(|| Scene3DError::ParseError("GLB bufferView overflow".to_string()))?;
+        .ok_or_else(|| Scene3DError::ParseError("glTF bufferView overflow".to_string()))?;
     if view_end > bin.len() {
         return Err(Scene3DError::ParseError(format!(
-            "GLB bufferView {view_idx} exceeds BIN chunk ({view_end} > {})",
+            "glTF bufferView {view_idx} exceeds buffer {} length ({view_end} > {})",
+            view.buffer,
             bin.len()
         )));
     }
@@ -925,21 +1787,21 @@ fn resolve_accessor_slice<'a>(
     let start = view
         .byte_offset
         .checked_add(acc.byte_offset)
-        .ok_or_else(|| Scene3DError::ParseError("GLB accessor offset overflow".to_string()))?;
+        .ok_or_else(|| Scene3DError::ParseError("glTF accessor offset overflow".to_string()))?;
     let required_bytes = if acc.count == 0 {
         0
     } else {
         (acc.count - 1)
             .checked_mul(stride)
             .and_then(|v| v.checked_add(elem_size))
-            .ok_or_else(|| Scene3DError::ParseError("GLB accessor size overflow".to_string()))?
+            .ok_or_else(|| Scene3DError::ParseError("glTF accessor size overflow".to_string()))?
     };
     let end = start
         .checked_add(required_bytes)
-        .ok_or_else(|| Scene3DError::ParseError("GLB accessor end overflow".to_string()))?;
+        .ok_or_else(|| Scene3DError::ParseError("glTF accessor end overflow".to_string()))?;
     if end > view_end {
         return Err(Scene3DError::ParseError(format!(
-            "GLB accessor {accessor_idx} exceeds bufferView bounds ({end} > {view_end})"
+            "glTF accessor {accessor_idx} exceeds bufferView bounds ({end} > {view_end})"
         )));
     }
 
@@ -948,22 +1810,22 @@ fn resolve_accessor_slice<'a>(
 
 fn read_gltf_vec3_accessor(
     doc: &GltfDocument,
-    bin: &[u8],
+    buffers: &[&[u8]],
     accessor_idx: usize,
     label: &str,
 ) -> Result<Vec<Vec3>, Scene3DError> {
     let acc = doc.accessors.get(accessor_idx).ok_or_else(|| {
         Scene3DError::ParseError(format!(
-            "GLB {label} accessor index {accessor_idx} out of bounds"
+            "glTF {label} accessor index {accessor_idx} out of bounds"
         ))
     })?;
     if acc.component_type != GLTF_COMPONENT_FLOAT {
         return Err(Scene3DError::ParseError(format!(
-            "GLB {label} accessor {accessor_idx} must use FLOAT (5126), got {}",
+            "glTF {label} accessor {accessor_idx} must use FLOAT (5126), got {}",
             acc.component_type
         )));
     }
-    let (acc, data, stride) = resolve_accessor_slice(doc, bin, accessor_idx, "VEC3", 4, 3)?;
+    let (acc, data, stride) = resolve_accessor_slice(doc, buffers, accessor_idx, "VEC3", 4, 3)?;
     let mut out = Vec::with_capacity(acc.count);
     for i in 0..acc.count {
         let base = i * stride;
@@ -972,7 +1834,7 @@ fn read_gltf_vec3_accessor(
         let z = read_f32_le(data, base + 8)?;
         if !x.is_finite() || !y.is_finite() || !z.is_finite() {
             return Err(Scene3DError::ParseError(format!(
-                "GLB {label} accessor {accessor_idx} element {i} is non-finite"
+                "glTF {label} accessor {accessor_idx} element {i} is non-finite"
             )));
         }
         out.push(Vec3::new(x, y, z));
@@ -982,22 +1844,22 @@ fn read_gltf_vec3_accessor(
 
 fn read_gltf_vec2_accessor(
     doc: &GltfDocument,
-    bin: &[u8],
+    buffers: &[&[u8]],
     accessor_idx: usize,
     label: &str,
 ) -> Result<Vec<Vec2>, Scene3DError> {
     let acc = doc.accessors.get(accessor_idx).ok_or_else(|| {
         Scene3DError::ParseError(format!(
-            "GLB {label} accessor index {accessor_idx} out of bounds"
+            "glTF {label} accessor index {accessor_idx} out of bounds"
         ))
     })?;
     if acc.component_type != GLTF_COMPONENT_FLOAT {
         return Err(Scene3DError::ParseError(format!(
-            "GLB {label} accessor {accessor_idx} must use FLOAT (5126), got {}",
+            "glTF {label} accessor {accessor_idx} must use FLOAT (5126), got {}",
             acc.component_type
         )));
     }
-    let (acc, data, stride) = resolve_accessor_slice(doc, bin, accessor_idx, "VEC2", 4, 2)?;
+    let (acc, data, stride) = resolve_accessor_slice(doc, buffers, accessor_idx, "VEC2", 4, 2)?;
     let mut out = Vec::with_capacity(acc.count);
     for i in 0..acc.count {
         let base = i * stride;
@@ -1013,12 +1875,12 @@ fn read_gltf_vec2_accessor(
 
 fn read_gltf_color_accessor(
     doc: &GltfDocument,
-    bin: &[u8],
+    buffers: &[&[u8]],
     accessor_idx: usize,
 ) -> Result<Vec<ColorRgba>, Scene3DError> {
     let acc = doc.accessors.get(accessor_idx).ok_or_else(|| {
         Scene3DError::ParseError(format!(
-            "GLB COLOR_0 accessor index {accessor_idx} out of bounds"
+            "glTF COLOR_0 accessor index {accessor_idx} out of bounds"
         ))
     })?;
     let (expected_type, comps) = match acc.accessor_type.as_str() {
@@ -1026,7 +1888,7 @@ fn read_gltf_color_accessor(
         "VEC4" => ("VEC4", 4_usize),
         other => {
             return Err(Scene3DError::ParseError(format!(
-                "GLB COLOR_0 accessor {accessor_idx} has unsupported type '{other}'"
+                "glTF COLOR_0 accessor {accessor_idx} has unsupported type '{other}'"
             )));
         }
     };
@@ -1036,12 +1898,12 @@ fn read_gltf_color_accessor(
         GLTF_COMPONENT_FLOAT => 4,
         other => {
             return Err(Scene3DError::ParseError(format!(
-                "GLB COLOR_0 accessor {accessor_idx} has unsupported componentType {other}"
+                "glTF COLOR_0 accessor {accessor_idx} has unsupported componentType {other}"
             )));
         }
     };
     let (acc, data, stride) =
-        resolve_accessor_slice(doc, bin, accessor_idx, expected_type, comp_size, comps)?;
+        resolve_accessor_slice(doc, buffers, accessor_idx, expected_type, comp_size, comps)?;
     let mut out = Vec::with_capacity(acc.count);
     for i in 0..acc.count {
         let base = i * stride;
@@ -1077,12 +1939,12 @@ fn read_gltf_color_accessor(
 
 fn read_gltf_indices_accessor(
     doc: &GltfDocument,
-    bin: &[u8],
+    buffers: &[&[u8]],
     accessor_idx: usize,
 ) -> Result<Vec<u32>, Scene3DError> {
     let acc = doc.accessors.get(accessor_idx).ok_or_else(|| {
         Scene3DError::ParseError(format!(
-            "GLB indices accessor index {accessor_idx} out of bounds"
+            "glTF indices accessor index {accessor_idx} out of bounds"
         ))
     })?;
     let comp_size = match acc.component_type {
@@ -1091,12 +1953,12 @@ fn read_gltf_indices_accessor(
         GLTF_COMPONENT_UNSIGNED_INT => 4,
         other => {
             return Err(Scene3DError::ParseError(format!(
-                "GLB indices accessor {accessor_idx} has unsupported componentType {other}"
+                "glTF indices accessor {accessor_idx} has unsupported componentType {other}"
             )));
         }
     };
     let (acc, data, stride) =
-        resolve_accessor_slice(doc, bin, accessor_idx, "SCALAR", comp_size, 1)?;
+        resolve_accessor_slice(doc, buffers, accessor_idx, "SCALAR", comp_size, 1)?;
     let mut out = Vec::with_capacity(acc.count);
     for i in 0..acc.count {
         let base = i * stride;
@@ -1116,7 +1978,7 @@ fn read_gltf_indices_accessor(
 fn expand_gltf_primitive_indices(mode: u32, raw: &[u32]) -> Result<Vec<u32>, Scene3DError> {
     if raw.len() < 3 {
         return Err(Scene3DError::ParseError(
-            "GLB triangle primitive has fewer than 3 indices".to_string(),
+            "glTF triangle primitive has fewer than 3 indices".to_string(),
         ));
     }
     match mode {
@@ -1148,6 +2010,7 @@ fn expand_gltf_primitive_indices(mode: u32, raw: &[u32]) -> Result<Vec<u32>, Sce
 
 fn recompute_normals_for_range(vertices: &mut [Vertex3D], indices: &[u32], start_vertex: usize) {
     let mut accum = vec![Vec3::ZERO; vertices.len() - start_vertex];
+    let mut use_counts = vec![0_u32; vertices.len() - start_vertex];
     for tri in indices.as_chunks::<3>().0 {
         let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
         if i0 < start_vertex || i1 < start_vertex || i2 < start_vertex {
@@ -1156,13 +2019,29 @@ fn recompute_normals_for_range(vertices: &mut [Vertex3D], indices: &[u32], start
         let p0 = vertices[i0].position;
         let p1 = vertices[i1].position;
         let p2 = vertices[i2].position;
-        let face_n = (p1 - p0).cross(p2 - p0);
-        accum[i0 - start_vertex] = accum[i0 - start_vertex] + face_n;
-        accum[i1 - start_vertex] = accum[i1 - start_vertex] + face_n;
-        accum[i2 - start_vertex] = accum[i2 - start_vertex] + face_n;
+        let face_unit = (p1 - p0).cross(p2 - p0).normalize_or(Vec3::UNIT_Z);
+        let a0 = corner_interior_angle(p0, p1, p2);
+        let a1 = corner_interior_angle(p1, p2, p0);
+        let a2 = corner_interior_angle(p2, p0, p1);
+        accum[i0 - start_vertex] = accum[i0 - start_vertex] + face_unit * a0;
+        accum[i1 - start_vertex] = accum[i1 - start_vertex] + face_unit * a1;
+        accum[i2 - start_vertex] = accum[i2 - start_vertex] + face_unit * a2;
+        use_counts[i0 - start_vertex] += 1;
+        use_counts[i1 - start_vertex] += 1;
+        use_counts[i2 - start_vertex] += 1;
     }
+    let has_shared_vertices = use_counts.iter().any(|&c| c > 1);
     for (offset, n) in accum.into_iter().enumerate() {
         vertices[start_vertex + offset].normal = n.normalize_or(Vec3::UNIT_Z);
+    }
+    if !has_shared_vertices {
+        compute_crease_smooth_normals(
+            vertices,
+            indices,
+            None,
+            STL_WELD_EPSILON,
+            STL_CREASE_ANGLE_DEG,
+        );
     }
 }
 
@@ -1172,7 +2051,7 @@ fn read_u32_le(bytes: &[u8], offset: usize) -> Result<u32, Scene3DError> {
         .and_then(|s| s.try_into().ok())
         .ok_or_else(|| {
             Scene3DError::ParseError(format!(
-                "unexpected end of GLB buffer reading u32 at offset {offset}"
+                "unexpected end of 3D binary buffer reading u32 at offset {offset}"
             ))
         })?;
     Ok(u32::from_le_bytes(slice))
@@ -1184,7 +2063,7 @@ fn read_f32_le(bytes: &[u8], offset: usize) -> Result<f32, Scene3DError> {
         .and_then(|s| s.try_into().ok())
         .ok_or_else(|| {
             Scene3DError::ParseError(format!(
-                "unexpected end of GLB buffer reading f32 at offset {offset}"
+                "unexpected end of 3D binary buffer reading f32 at offset {offset}"
             ))
         })?;
     Ok(f32::from_le_bytes(slice))

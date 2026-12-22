@@ -287,3 +287,154 @@ pub struct AssetRelinkRequest {
     #[serde(default)]
     pub replacements: Vec<AssetMove>,
 }
+
+/// `.gltf` JSON が参照している外部ファイル（`.bin` バッファ・外部テクスチャ画像）の安全な相対パスを抽出する。
+pub fn extract_gltf_companion_uris(bytes: &[u8]) -> Vec<String> {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Vec::new();
+    };
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(text.trim_end_matches('\0')) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for section in ["buffers", "images"] {
+        let Some(items) = root.get(section).and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        for item in items {
+            let Some(uri) = item.get("uri").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            if let Some(rel) = safe_relative_companion_subpath(uri) {
+                if !out.contains(&rel) {
+                    out.push(rel);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `.obj` テキストが `mtllib` で参照している `.mtl` ファイルの安全な相対パスを抽出する。
+pub fn extract_obj_mtllib_uris(bytes: &[u8]) -> Vec<String> {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for raw_line in text.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if let Some(rest) = line.strip_prefix("mtllib") {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() && rest.chars().next().is_some_and(char::is_whitespace) {
+                if let Some(rel) = safe_relative_companion_subpath(trimmed) {
+                    if !out.contains(&rel) {
+                        out.push(rel);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `.mtl` テキストが `map_Kd` 等で参照しているテクスチャ画像の安全な相対パスを抽出する。
+pub fn extract_mtl_texture_uris(bytes: &[u8]) -> Vec<String> {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for raw_line in text.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut tokens = line.split_whitespace();
+        let Some(tag) = tokens.next() else {
+            continue;
+        };
+        let is_map = tag.eq_ignore_ascii_case("map_Kd")
+            || tag.eq_ignore_ascii_case("map_Ka")
+            || tag.eq_ignore_ascii_case("map_Ks")
+            || tag.eq_ignore_ascii_case("map_Ke")
+            || tag.eq_ignore_ascii_case("map_d")
+            || tag.eq_ignore_ascii_case("map_Bump")
+            || tag.eq_ignore_ascii_case("bump");
+        if !is_map {
+            continue;
+        }
+        let rest = line[tag.len()..].trim();
+        let parts: Vec<&str> = rest.split_whitespace().collect();
+        let mut i = 0;
+        while i < parts.len() {
+            match parts[i] {
+                "-blendu" | "-blendv" | "-clamp" | "-imfchan" | "-bm" | "-texres" => i += 2,
+                "-mm" => i += 3,
+                "-o" | "-s" | "-t" => {
+                    i += 1;
+                    let mut consumed = 0;
+                    while i < parts.len() && consumed < 3 && parts[i].parse::<f32>().is_ok() {
+                        i += 1;
+                        consumed += 1;
+                    }
+                }
+                _ => break,
+            }
+        }
+        if i < parts.len() {
+            let candidate = parts[i..].join(" ");
+            if let Some(rel) = safe_relative_companion_subpath(&candidate) {
+                if !out.contains(&rel) {
+                    out.push(rel);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// URI をパーセントデコードし、親フォルダ配下に収まる安全な相対パスへ正規化する。
+pub fn safe_relative_companion_subpath(raw_uri: &str) -> Option<String> {
+    let trimmed = raw_uri.trim();
+    if trimmed.is_empty()
+        || (trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("data:"))
+        || trimmed.contains("://")
+        || !is_relative_reference(trimmed)
+    {
+        return None;
+    }
+    let decoded = percent_decode_uri_string(trimmed);
+    let normalized = normalize_lexically(Path::new(&decoded.replace('\\', "/")));
+    let mut segments = Vec::new();
+    for comp in normalized.components() {
+        match comp {
+            Component::Normal(seg) => segments.push(seg.to_string_lossy().into_owned()),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    if segments.is_empty() {
+        None
+    } else {
+        Some(segments.join("/"))
+    }
+}
+
+fn percent_decode_uri_string(input: &str) -> String {
+    let raw = input.as_bytes();
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' && i + 2 < raw.len() {
+            let hi = (raw[i + 1] as char).to_digit(16);
+            let lo = (raw[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(raw[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
+}

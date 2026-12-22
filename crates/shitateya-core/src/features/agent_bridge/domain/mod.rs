@@ -1656,15 +1656,15 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "add_3d_layer",
-            "Place an imported .glb/.obj 3D model asset as a non-destructive Photo 3D layer with configurable rotation, scale, position, camera, lighting, and material settings. Renders transparently over background Photo layers in preview, PNG/JPEG/WebP, and PSD exports.",
+            "Place an imported .glb/.gltf/.obj/.stl 3D model asset as a non-destructive Photo 3D layer with configurable rotation, scale, position, camera, lighting, and material settings. Renders transparently over background Photo layers in preview, PNG/JPEG/WebP, and PSD exports.",
             json!({
                 "type": "object",
                 "required": ["project_path", "name"],
                 "properties": {
                     "project_path": { "type": "string" },
                     "name": { "type": "string", "description": "Display name of the new 3D model Photo layer" },
-                    "asset_id": { "type": "string", "description": "Media pool asset ID of an imported .glb/.obj 3D model (alternative to source_path)" },
-                    "source_path": { "type": "string", "description": "Filesystem path to a .glb or .obj 3D model (alternative to asset_id)" },
+                    "asset_id": { "type": "string", "description": "Media pool asset ID of an imported .glb/.gltf/.obj/.stl 3D model (alternative to source_path)" },
+                    "source_path": { "type": "string", "description": "Filesystem path to a .glb, .gltf, .obj, or .stl 3D model (alternative to asset_id)" },
                     "position": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "description": "3D world position [x, y, z]" },
                     "rotation_deg": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "description": "Euler rotation in degrees [rx, ry, rz] (pitch, yaw, roll)" },
                     "scale": { "type": ["number", "array"], "description": "Uniform positive scale number or [sx, sy, sz] array" },
@@ -1688,7 +1688,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "add_3d_timeline_clip",
-            "Place an imported .glb/.obj 3D model asset on a Timeline video/overlay track with time-varying rotation, scale, and camera keyframes plus lighting and material settings. Composites natively with true alpha transparency in both timeline preview frames and exported MP4 videos.",
+            "Place an imported .glb/.gltf/.obj/.stl 3D model asset on a Timeline video/overlay track with time-varying rotation, scale, and camera keyframes plus lighting and material settings. Composites natively with true alpha transparency in both timeline preview frames and exported MP4 videos.",
             json!({
                 "type": "object",
                 "required": ["project_path", "id", "name", "duration_ms"],
@@ -1698,8 +1698,8 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "placement_mode": { "type": "string", "enum": ["append", "overlay", "exact"], "default": "overlay" },
                     "id": { "type": "string", "description": "Unique clip ID" },
                     "name": { "type": "string", "description": "Display name of the 3D clip" },
-                    "asset_id": { "type": "string", "description": "Media pool asset ID of an imported .glb/.obj 3D model (alternative to source_path)" },
-                    "source_path": { "type": "string", "description": "Filesystem path to a .glb or .obj 3D model (alternative to asset_id)" },
+                    "asset_id": { "type": "string", "description": "Media pool asset ID of an imported .glb/.gltf/.obj/.stl 3D model (alternative to source_path)" },
+                    "source_path": { "type": "string", "description": "Filesystem path to a .glb, .gltf, .obj, or .stl 3D model (alternative to asset_id)" },
                     "start_ms": { "type": "integer", "default": 0 },
                     "duration_ms": { "type": "integer" },
                     "position": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },

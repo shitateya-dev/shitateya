@@ -17,11 +17,11 @@ use crate::features::project::domain::{MediaAssetKind, ProbedMediaMetadata, Proj
 use crate::features::render::application::ports::Model3dRasterizerPort;
 use crate::features::render::domain::{DecodedLayerImage, Model3dLayerRenderSpec, RenderError};
 use crate::features::scene3d::domain::{
-    extract_obj_mtllibs, parse_glb_bytes_with_texture_decoder, parse_mtl_str,
-    parse_obj_str_with_materials, render_scene_frame, AlphaMode, AmbientLight, BackgroundMode,
-    Camera3D, ColorRgb, ColorRgba, DirectionalLight, LightingRig, Material3D, Mesh3D,
-    MeshMaterial3D, MeshTexture3D, PointLight, RenderSettings, Scene3D, SceneObject3D, Transform3D,
-    Vec3,
+    extract_obj_mtllibs, parse_glb_bytes_with_texture_decoder, parse_gltf_bytes_with_resolvers,
+    parse_mtl_str_with_textures, parse_obj_str_with_materials_and_textures, parse_stl_bytes,
+    render_scene_frame, AlphaMode, AmbientLight, BackgroundMode, Camera3D, ColorRgb, ColorRgba,
+    DirectionalLight, LightingRig, Material3D, Mesh3D, MeshMaterial3D, MeshTexture3D, PointLight,
+    RenderSettings, Scene3D, Scene3DError, SceneObject3D, Transform3D, Vec3,
 };
 use crate::features::timeline::application::ports::TimelineModel3dRendererPort;
 use crate::features::timeline::domain::{Model3dClipSpec, TimelineError};
@@ -73,32 +73,69 @@ impl Scene3dRenderBridge {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("model3d");
 
-        let parsed = if lower.ends_with(".glb") {
-            parse_glb_bytes_with_texture_decoder(&bytes, label, |img_bytes| {
-                let decoded = image::load_from_memory(img_bytes).ok()?.to_rgba8();
-                let (w, h) = decoded.dimensions();
-                Some(MeshTexture3D {
-                    width: w,
-                    height: h,
-                    pixels: decoded.into_raw(),
-                })
+        let decode_img = |img_bytes: &[u8]| -> Option<MeshTexture3D> {
+            let decoded = image::load_from_memory(img_bytes).ok()?.to_rgba8();
+            let (w, h) = decoded.dimensions();
+            Some(MeshTexture3D {
+                width: w,
+                height: h,
+                pixels: decoded.into_raw(),
             })
+        };
+
+        let parsed = if lower.ends_with(".glb") {
+            parse_glb_bytes_with_texture_decoder(&bytes, label, decode_img)
+        } else if lower.ends_with(".gltf") {
+            let parent_dir = p.parent().unwrap_or_else(|| Path::new(""));
+            parse_gltf_bytes_with_resolvers(
+                &bytes,
+                label,
+                |rel_uri| {
+                    let target = parent_dir.join(rel_uri);
+                    fs::read(&target).map_err(|err| {
+                        Scene3DError::AssetNotFound(format!(
+                            "Failed to read external glTF resource '{}' (resolved '{}'): {err}",
+                            rel_uri,
+                            target.display()
+                        ))
+                    })
+                },
+                decode_img,
+            )
+        } else if lower.ends_with(".stl") {
+            parse_stl_bytes(&bytes, label)
         } else if lower.ends_with(".obj") {
             let source = std::str::from_utf8(&bytes)
                 .map_err(|err| format!("OBJ file is not valid UTF-8: {err}"))?;
             let mut mtl_materials: BTreeMap<String, MeshMaterial3D> = BTreeMap::new();
+            let mut mtl_textures: Vec<MeshTexture3D> = Vec::new();
             if let Some(parent) = p.parent() {
                 for mtl_rel in extract_obj_mtllibs(source) {
                     let mtl_path = parent.join(&mtl_rel);
+                    let mtl_parent = mtl_path.parent().unwrap_or(parent);
                     if let Ok(mtl_str) = fs::read_to_string(&mtl_path) {
-                        mtl_materials.extend(parse_mtl_str(&mtl_str));
+                        let tex_offset = mtl_textures.len() as u32;
+                        let (mut mats, textures) =
+                            parse_mtl_str_with_textures(&mtl_str, |tex_rel| {
+                                let tex_bytes = fs::read(mtl_parent.join(tex_rel))
+                                    .or_else(|_| fs::read(parent.join(tex_rel)))
+                                    .ok()?;
+                                decode_img(&tex_bytes)
+                            });
+                        for mat in mats.values_mut() {
+                            if let Some(idx) = mat.base_color_texture {
+                                mat.base_color_texture = Some(idx + tex_offset);
+                            }
+                        }
+                        mtl_textures.extend(textures);
+                        mtl_materials.extend(mats);
                     }
                 }
             }
-            parse_obj_str_with_materials(source, label, &mtl_materials)
+            parse_obj_str_with_materials_and_textures(source, label, &mtl_materials, &mtl_textures)
         } else {
             return Err(format!(
-                "Unsupported 3D model format for '{path}' (supported: .glb, .obj)"
+                "Unsupported 3D model format for '{path}' (supported: .glb, .gltf, .obj, .stl)"
             ));
         }
         .map_err(|err| err.to_string())?;
@@ -294,11 +331,19 @@ impl TimelineModel3dRendererPort for Scene3dRenderBridge {
     }
 }
 
-/// Media probe wrapper that validates `.glb`/`.obj` geometry through the real `scene3d`
+/// Media probe wrapper that validates `.glb`/`.gltf`/`.obj`/`.stl` geometry through the real `scene3d`
 /// parser and renders real 3D thumbnails, delegating all other formats to `HostMediaProbeAdapter`.
 pub struct Scene3dAwareMediaProbe {
     inner: HostMediaProbeAdapter,
     bridge: Arc<Scene3dRenderBridge>,
+}
+
+fn is_supported_model3d_path(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    lower.ends_with(".glb")
+        || lower.ends_with(".gltf")
+        || lower.ends_with(".obj")
+        || lower.ends_with(".stl")
 }
 
 impl Scene3dAwareMediaProbe {
@@ -312,8 +357,7 @@ impl Scene3dAwareMediaProbe {
 
 impl MediaProbePort for Scene3dAwareMediaProbe {
     fn probe_media(&self, path: &str) -> Result<ProbedMediaMetadata, ProjectError> {
-        let lower = path.trim().to_ascii_lowercase();
-        if lower.ends_with(".glb") || lower.ends_with(".obj") {
+        if is_supported_model3d_path(path) {
             let target = Path::new(path);
             let meta = fs::metadata(target).map_err(|err| {
                 ProjectError::MediaProbe(format!("3D model file not accessible '{path}': {err}"))
@@ -357,8 +401,7 @@ impl MediaProbePort for Scene3dAwareMediaProbe {
         max_width: u32,
         max_height: u32,
     ) -> Result<Vec<u8>, ProjectError> {
-        let lower = path.trim().to_ascii_lowercase();
-        if lower.ends_with(".glb") || lower.ends_with(".obj") {
+        if is_supported_model3d_path(path) {
             let w = max_width.clamp(32, 320);
             let h = max_height.clamp(32, 320);
             let spec = Model3dLayerRenderSpec {

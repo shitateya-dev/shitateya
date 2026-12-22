@@ -6,7 +6,7 @@ use crate::features::scene3d::domain::animation::{
 use crate::features::scene3d::domain::math::{
     float_to_u8, linear_to_srgb, transform_normal, ColorRgba, Vec2, Vec3, Vec4,
 };
-use crate::features::scene3d::domain::mesh::MeshTexture3D;
+use crate::features::scene3d::domain::mesh::{AlphaMode3D, MeshTexture3D};
 use crate::features::scene3d::domain::scene::{
     AlphaMode, BackgroundMode, LightingRig, Material3D, RenderSettings, Scene3D, Scene3DError,
 };
@@ -191,11 +191,37 @@ struct ScreenVertex {
     color_over_w: [f32; 4],
 }
 
+#[derive(Debug, Clone, Copy)]
+struct ResolvedTriangleMaterial<'a> {
+    material: Material3D,
+    alpha_mode: AlphaMode3D,
+    emissive_linear: Vec3,
+    base_color_texture: Option<&'a MeshTexture3D>,
+    apply_vertex_color: bool,
+}
+
+impl ResolvedTriangleMaterial<'_> {
+    fn is_translucent(&self) -> bool {
+        match self.alpha_mode {
+            AlphaMode3D::Blend => true,
+            AlphaMode3D::Mask(_) => false,
+            AlphaMode3D::Opaque => self.material.base_color.a < 0.99,
+        }
+    }
+}
+
+struct QueuedTranslucentTriangle<'a> {
+    tri: [ScreenVertex; 3],
+    view_depth: f32,
+    resolved: ResolvedTriangleMaterial<'a>,
+}
+
 /// Renders a 3D scene at `time_sec` using a pure-Rust software Z-buffer triangle rasterizer.
 ///
 /// Supports transparent RGBA8 (straight or premultiplied), solid, and vertical gradient
-/// backgrounds, Blinn-Phong + metallic/roughness shading, near-plane clipping, and optional
-/// 2x2 supersampled antialiasing (`settings.supersample == 2`).
+/// backgrounds, Blinn-Phong + metallic/roughness shading, near-plane clipping, two-pass
+/// back-to-front translucent glass blending with Fresnel highlights, unattenuated emissive
+/// materials, and optional 2x2 supersampled antialiasing (`settings.supersample == 2`).
 pub fn render_scene_frame(
     scene: &Scene3D,
     time_sec: f64,
@@ -227,6 +253,9 @@ pub fn render_scene_frame(
         .mul_mat4(camera.view_matrix());
     let eye_world = camera.position;
 
+    let mut translucent_queue: Vec<QueuedTranslucentTriangle<'_>> = Vec::new();
+
+    // Pass 1: Render opaque & alpha-masked triangles with z-write enabled; queue translucent triangles.
     for obj in &scene.objects {
         if !obj.visible {
             continue;
@@ -248,28 +277,49 @@ pub fn render_scene_frame(
             } else {
                 None
             };
-            let (effective_material, effective_texture) =
-                match tri_mat_idx.and_then(|idx| obj.mesh.materials.get(idx as usize)) {
-                    Some(mesh_mat) => (
-                        Material3D {
+            let resolved = match tri_mat_idx.and_then(|idx| obj.mesh.materials.get(idx as usize)) {
+                Some(mesh_mat) => {
+                    let ef = mesh_mat.emissive_factor;
+                    let emissive_linear = if ef[0] > 0.0 || ef[1] > 0.0 || ef[2] > 0.0 {
+                        Vec3::new(ef[0], ef[1], ef[2])
+                    } else {
+                        mesh_mat.emissive.to_linear()
+                    };
+                    ResolvedTriangleMaterial {
+                        material: Material3D {
                             base_color: mesh_mat.base_color,
                             metallic: mesh_mat.metallic,
                             roughness: mesh_mat.roughness,
                             emissive: mesh_mat.emissive,
                             double_sided: mesh_mat.double_sided,
                         },
-                        mesh_mat
+                        alpha_mode: mesh_mat.alpha_mode,
+                        emissive_linear,
+                        base_color_texture: mesh_mat
                             .base_color_texture
                             .and_then(|tex_idx| obj.mesh.textures.get(tex_idx as usize)),
-                    ),
-                    None => {
-                        let mut fallback = obj.material;
-                        if apply_vertex_color {
-                            fallback.base_color = ColorRgba::WHITE;
-                        }
-                        (fallback, None)
+                        apply_vertex_color,
                     }
-                };
+                }
+                None => {
+                    let mut fallback = obj.material;
+                    if apply_vertex_color {
+                        fallback.base_color = ColorRgba::WHITE;
+                    }
+                    let alpha_mode = if fallback.base_color.a < 0.99 {
+                        AlphaMode3D::Blend
+                    } else {
+                        AlphaMode3D::Opaque
+                    };
+                    ResolvedTriangleMaterial {
+                        material: fallback,
+                        alpha_mode,
+                        emissive_linear: fallback.emissive.to_linear(),
+                        base_color_texture: None,
+                        apply_vertex_color,
+                    }
+                }
+            };
 
             let c0 = ClipVertex {
                 clip: mvp.mul_vec4(Vec4::from_vec3(v0.position, 1.0)),
@@ -293,24 +343,54 @@ pub fn render_scene_frame(
                 color: v2.color,
             };
 
+            let is_translucent = resolved.is_translucent();
             let clipped = clip_triangle_near_plane([c0, c1, c2]);
             for clipped_tri in clipped {
                 let s0 = project_to_screen(clipped_tri[0], rw as f32, rh as f32);
                 let s1 = project_to_screen(clipped_tri[1], rw as f32, rh as f32);
                 let s2 = project_to_screen(clipped_tri[2], rw as f32, rh as f32);
-                rasterize_triangle(
-                    [s0, s1, s2],
-                    &effective_material,
-                    effective_texture,
-                    apply_vertex_color,
-                    &scene.lighting,
-                    eye_world,
-                    rw,
-                    rh,
-                    &mut color_buf,
-                    &mut depth_buf,
-                );
+                if is_translucent {
+                    // `clip.w == -view_z` in right-handed perspective projection, so `1 / inv_w`
+                    // is the positive linear view-space depth from the camera.
+                    let view_depth = ((1.0 / s0.inv_w) + (1.0 / s1.inv_w) + (1.0 / s2.inv_w)) / 3.0;
+                    translucent_queue.push(QueuedTranslucentTriangle {
+                        tri: [s0, s1, s2],
+                        view_depth,
+                        resolved,
+                    });
+                } else {
+                    rasterize_triangle(
+                        [s0, s1, s2],
+                        &resolved,
+                        false,
+                        &scene.lighting,
+                        eye_world,
+                        rw,
+                        rh,
+                        &mut color_buf,
+                        &mut depth_buf,
+                    );
+                }
             }
+        }
+    }
+
+    // Pass 2: Sort translucent triangles back-to-front by view-space depth and alpha-composite
+    // with depth testing against opaque geometry and z-write disabled.
+    if !translucent_queue.is_empty() {
+        translucent_queue.sort_by(|a, b| b.view_depth.total_cmp(&a.view_depth));
+        for item in &translucent_queue {
+            rasterize_triangle(
+                item.tri,
+                &item.resolved,
+                true,
+                &scene.lighting,
+                eye_world,
+                rw,
+                rh,
+                &mut color_buf,
+                &mut depth_buf,
+            );
         }
     }
 
@@ -483,9 +563,8 @@ fn project_to_screen(v: ClipVertex, width: f32, height: f32) -> ScreenVertex {
 #[allow(clippy::too_many_arguments)]
 fn rasterize_triangle(
     tri: [ScreenVertex; 3],
-    material: &Material3D,
-    base_color_texture: Option<&MeshTexture3D>,
-    apply_vertex_color: bool,
+    resolved: &ResolvedTriangleMaterial<'_>,
+    is_translucent_pass: bool,
     lighting: &LightingRig,
     eye_world: Vec3,
     width: u32,
@@ -493,6 +572,10 @@ fn rasterize_triangle(
     color_buf: &mut [[f32; 4]],
     depth_buf: &mut [f32],
 ) {
+    let material = &resolved.material;
+    let base_color_texture = resolved.base_color_texture;
+    let apply_vertex_color = resolved.apply_vertex_color;
+
     let [v0, v1, v2] = tri;
     // Screen coordinates have +Y downward, and `edge_fn(a, b, p) = (p - a) x (b - a)`.
     // Therefore CCW front-facing triangles in world/NDC space produce `area > 0.0`.
@@ -602,9 +685,31 @@ fn rasterize_triangle(
                 albedo = albedo.component_mul(vcol.rgb().to_linear());
                 alpha *= vcol.a;
             }
+
+            match resolved.alpha_mode {
+                AlphaMode3D::Mask(cutoff) => {
+                    if alpha < cutoff {
+                        continue;
+                    }
+                    alpha = 1.0;
+                }
+                AlphaMode3D::Opaque if !is_translucent_pass && base_color_texture.is_none() => {
+                    alpha = 1.0;
+                }
+                _ => {}
+            }
+
             if alpha <= 0.0 {
                 continue;
             }
+
+            let fresnel_glass = if is_translucent_pass && material.metallic < 0.5 {
+                let view_dir = (eye_world - world_pos).normalize_or(Vec3::UNIT_Z);
+                let n_dot_v = world_normal.dot(view_dir).abs().clamp(0.0, 1.0);
+                0.04 + 0.96 * (1.0 - n_dot_v).powi(5)
+            } else {
+                0.0
+            };
 
             let shaded_rgb = shade_fragment_with_albedo(
                 world_pos,
@@ -612,26 +717,35 @@ fn rasterize_triangle(
                 eye_world,
                 albedo,
                 material,
+                resolved.emissive_linear,
+                fresnel_glass,
                 lighting,
             );
+
+            let effective_alpha = if is_translucent_pass {
+                (alpha + fresnel_glass * 0.16 * (1.0 - alpha)).clamp(0.0, 0.98)
+            } else {
+                alpha
+            };
+
             let src_premul = [
-                shaded_rgb.x * alpha,
-                shaded_rgb.y * alpha,
-                shaded_rgb.z * alpha,
-                alpha,
+                shaded_rgb.x * effective_alpha,
+                shaded_rgb.y * effective_alpha,
+                shaded_rgb.z * effective_alpha,
+                effective_alpha,
             ];
 
-            if alpha >= 0.999 {
+            if !is_translucent_pass && effective_alpha >= 0.999 {
                 depth_buf[idx] = depth;
                 color_buf[idx] = src_premul;
             } else {
                 let dst = color_buf[idx];
-                let inv_a = 1.0 - alpha;
+                let inv_a = 1.0 - effective_alpha;
                 color_buf[idx] = [
                     src_premul[0] + dst[0] * inv_a,
                     src_premul[1] + dst[1] * inv_a,
                     src_premul[2] + dst[2] * inv_a,
-                    alpha + dst[3] * inv_a,
+                    effective_alpha + dst[3] * inv_a,
                 ];
             }
         }
@@ -642,16 +756,19 @@ fn edge_fn(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
     (px - ax) * (by - ay) - (py - ay) * (bx - ax)
 }
 
-/// Evaluates Blinn-Phong + metallic-roughness PBR-inspired direct + ambient illumination.
+/// Evaluates Blinn-Phong + metallic-roughness PBR-inspired direct + ambient illumination,
+/// adding subtle Fresnel glass reflection and unattenuated linear emissive emission.
+#[allow(clippy::too_many_arguments)]
 fn shade_fragment_with_albedo(
     world_pos: Vec3,
     normal: Vec3,
     eye_world: Vec3,
     albedo: Vec3,
     material: &Material3D,
+    emissive_linear: Vec3,
+    fresnel_glass: f32,
     lighting: &LightingRig,
 ) -> Vec3 {
-    let emissive = material.emissive.to_linear();
     let metallic = material.metallic.clamp(0.0, 1.0);
     let roughness = material.roughness.clamp(0.04, 1.0);
 
@@ -661,7 +778,13 @@ fn shade_fragment_with_albedo(
     let spec_energy = ((shininess + 2.0) / 8.0) * (1.0 - roughness * 0.65);
 
     let ambient_color = lighting.ambient.color.to_linear() * lighting.ambient.intensity;
-    let mut linear_rgb = albedo.component_mul(ambient_color) * (1.0 - 0.35 * metallic) + emissive;
+    let mut lit_rgb = albedo.component_mul(ambient_color) * (1.0 - 0.35 * metallic);
+
+    // Subtle Fresnel specular rim reflection on translucent dielectric glass surfaces.
+    if fresnel_glass > 0.0 {
+        let glass_refl = fresnel_glass * 0.22 * (1.0 - roughness * 0.5);
+        lit_rgb = lit_rgb + Vec3::new(0.88, 0.94, 1.0) * glass_refl;
+    }
 
     // Directional lights (`direction` is ray travel direction; surface->light is `-direction`).
     for light in &lighting.directional_lights {
@@ -670,7 +793,7 @@ fn shade_fragment_with_albedo(
         }
         let light_dir = (-light.direction).normalize_or(Vec3::UNIT_Z);
         let radiance = light.color.to_linear() * light.intensity;
-        linear_rgb = linear_rgb
+        lit_rgb = lit_rgb
             + accumulate_light(
                 normal,
                 view_dir,
@@ -699,7 +822,7 @@ fn shade_fragment_with_albedo(
         let range_norm = dist / light.range.max(0.01);
         let attenuation = 1.0 / (1.0 + range_norm * range_norm * 4.0);
         let radiance = light.color.to_linear() * (light.intensity * attenuation);
-        linear_rgb = linear_rgb
+        lit_rgb = lit_rgb
             + accumulate_light(
                 normal,
                 view_dir,
@@ -713,16 +836,22 @@ fn shade_fragment_with_albedo(
             );
     }
 
-    // Gentle highlight compression (keeps bright lighting responsive without harsh clipping).
-    let mapped = Vec3::new(
-        linear_rgb.x / (1.0 + 0.35 * linear_rgb.x),
-        linear_rgb.y / (1.0 + 0.35 * linear_rgb.y),
-        linear_rgb.z / (1.0 + 0.35 * linear_rgb.z),
+    // Gentle highlight compression on lit reflections; self-illuminated emissive is added
+    // unattenuated so LED/neon materials glow vividly even on shadowed faces or dark ambient.
+    let mapped_lit = Vec3::new(
+        lit_rgb.x / (1.0 + 0.35 * lit_rgb.x),
+        lit_rgb.y / (1.0 + 0.35 * lit_rgb.y),
+        lit_rgb.z / (1.0 + 0.35 * lit_rgb.z),
+    );
+    let total_linear = Vec3::new(
+        (mapped_lit.x + emissive_linear.x).clamp(0.0, 1.0),
+        (mapped_lit.y + emissive_linear.y).clamp(0.0, 1.0),
+        (mapped_lit.z + emissive_linear.z).clamp(0.0, 1.0),
     );
     Vec3::new(
-        linear_to_srgb(mapped.x),
-        linear_to_srgb(mapped.y),
-        linear_to_srgb(mapped.z),
+        linear_to_srgb(total_linear.x),
+        linear_to_srgb(total_linear.y),
+        linear_to_srgb(total_linear.z),
     )
 }
 

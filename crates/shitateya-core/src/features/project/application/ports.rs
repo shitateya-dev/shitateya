@@ -47,6 +47,8 @@ pub trait AssetFileStorePort: Send + Sync {
     fn same_content(&self, left: &str, right: &str) -> Result<bool, ProjectError>;
     /// 途中で失敗しても複写先に中途半端なファイルを残さない。
     fn copy_file(&self, from: &str, to: &str) -> Result<(), ProjectError>;
+    /// 素材ファイルの内容をそのまま読み込む（`.gltf`/`.obj` の参照ファイル探索などに使う）。
+    fn read_bytes(&self, path: &str) -> Result<Vec<u8>, ProjectError>;
     /// フォルダの下（下位のフォルダを含む）のファイルとその大きさ。
     fn list_files(&self, dir: &str, limit: usize) -> Result<Vec<(String, u64)>, ProjectError>;
 }

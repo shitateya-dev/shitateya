@@ -100,6 +100,10 @@ impl AssetFileStorePort for LocalAssetFileStore {
         Ok(())
     }
 
+    fn read_bytes(&self, path: &str) -> Result<Vec<u8>, ProjectError> {
+        fs::read(path).map_err(read_error(path))
+    }
+
     fn list_files(&self, dir: &str, limit: usize) -> Result<Vec<(String, u64)>, ProjectError> {
         let root = PathBuf::from(dir);
         if !root.is_dir() {

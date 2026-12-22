@@ -49,7 +49,7 @@ impl ShitateyaMcpExecutor<'_> {
             .filter(|s| !s.is_empty());
         if asset_id.is_none() && explicit_source.is_none() {
             return Err(AgentBridgeError::InvalidRequest(
-                "add_3d_layer requires either 'asset_id' or 'source_path' (.glb or .obj)"
+                "add_3d_layer requires either 'asset_id' or 'source_path' (.glb, .gltf, .obj, or .stl)"
                     .to_string(),
             ));
         }
@@ -211,7 +211,7 @@ impl ShitateyaMcpExecutor<'_> {
             .filter(|s| !s.is_empty());
         if asset_id.is_none() && explicit_source.is_none() {
             return Err(AgentBridgeError::InvalidRequest(
-                "add_3d_timeline_clip requires either 'asset_id' or 'source_path' (.glb or .obj)"
+                "add_3d_timeline_clip requires either 'asset_id' or 'source_path' (.glb, .gltf, .obj, or .stl)"
                     .to_string(),
             ));
         }

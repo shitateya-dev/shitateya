@@ -65,7 +65,7 @@ export const SMART_BIN_DEFINITIONS: readonly SmartBinDefinition[] = [
   { id: "video", label: "動画", title: "動画素材のみ表示" },
   { id: "photo", label: "写真", title: "写真・画像・PSD 合成素材を表示" },
   { id: "audio", label: "音声", title: "BGM・効果音・ボイス素材を表示" },
-  { id: "model3d", label: "3D", title: "3D モデル素材 (.glb / .gltf / .obj 等) を表示" },
+  { id: "model3d", label: "3D", title: "3D モデル素材 (.glb / .gltf / .obj / .stl 等) を表示" },
   { id: "unused", label: "未使用", title: "現在のタイムラインで未使用の素材を表示" },
   { id: "missing", label: "リンク切れ", title: "リンク切れ・参照不可の素材を表示" },
 ];

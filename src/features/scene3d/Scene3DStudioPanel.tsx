@@ -665,8 +665,8 @@ export function Scene3DStudioPanel({
     try {
       if (!targetPath && resolvedIpcBridge.pickOpenFilePath) {
         const picked = await resolvedIpcBridge.pickOpenFilePath({
-          title: "形状チェックする .obj / .glb ファイルを選択",
-          filters: [{ name: "3D Model", extensions: ["obj", "glb"] }],
+          title: "形状チェックする .obj / .glb / .gltf / .stl ファイルを選択",
+          filters: [{ name: "3D Model", extensions: ["obj", "glb", "gltf", "stl"] }],
         });
         if (!picked) return;
         targetPath = picked;
@@ -889,7 +889,7 @@ export function Scene3DStudioPanel({
           <input
             ref={fileInputRef}
             type="file"
-            accept=".obj,.glb"
+            accept=".obj,.glb,.gltf,.stl"
             data-scene3d-file-input="true"
             onChange={(e) => void handleImportFile(e)}
             className="hidden"
@@ -1195,8 +1195,8 @@ export function Scene3DStudioPanel({
                     disabled={ipcBusyAction !== null}
                     onClick={async () => {
                       const picked = await resolvedIpcBridge.pickOpenFilePath?.({
-                        title: "形状チェックする .obj / .glb モデルを選択",
-                        filters: [{ name: "3D Model", extensions: ["obj", "glb"] }],
+                        title: "形状チェックする .obj / .glb / .gltf / .stl モデルを選択",
+                        filters: [{ name: "3D Model", extensions: ["obj", "glb", "gltf", "stl"] }],
                       });
                       if (picked) {
                         setIpcMeshPath(picked);
