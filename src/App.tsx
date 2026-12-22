@@ -158,7 +158,12 @@ import {
   proEditsStoreActions,
 } from "./features/timeline/proEditsStore";
 import { TimelineInspector } from "./features/timeline/TimelineInspector";
+import { TrackMatteStudioModal } from "./features/timeline/TrackMatteStudioModal";
 import { useTimelineEditingSession } from "./features/timeline/timelineEditingMath";
+import {
+  clipTrackMatteSpecToDto,
+  trackMatteStoreActions,
+} from "./features/timeline/trackMatteStore";
 import { trimPathSpecToDto, trimPathStoreActions } from "./features/timeline/trimPathStore";
 import { ExportModal } from "./features/topbar/ExportModal";
 import { OpenProjectModal } from "./features/topbar/OpenProjectModal";
@@ -1344,6 +1349,12 @@ export function App({
     }
   }, [studio.timeline?.trimPaths]);
 
+  useEffect(() => {
+    if (studio.timeline?.clipTrackMattes !== undefined) {
+      trackMatteStoreActions.hydrateFromTimeline(studio.timeline.clipTrackMattes);
+    }
+  }, [studio.timeline?.clipTrackMattes]);
+
   const effectiveFairlightMixerState = useMemo(() => {
     if (!studio.timeline) {
       return fairlightSession.mixerState;
@@ -2355,16 +2366,34 @@ export function App({
           }
         },
       });
+      trackMatteStoreActions.setIpcBridge({
+        async setClipTrackMatte(clipId, spec) {
+          const projectId = latestProjectIdRef.current;
+          if (!projectId) return;
+          try {
+            const updated = await commands.setClipTrackMatte({
+              projectId,
+              clipId,
+              trackMatte: spec ? clipTrackMatteSpecToDto(spec) : null,
+            });
+            syncTimelineSnapshotRef.current?.(updated);
+          } catch {
+            // IPC failure surfaces through timeline error banner
+          }
+        },
+      });
       return () => {
         presetStoreActions.setIpcBridge(null);
         photoProActions.setRetouchIpcBridge(null);
         proEditsStoreActions.setIpcBridge(null);
         trimPathStoreActions.setIpcBridge(null);
+        trackMatteStoreActions.setIpcBridge(null);
       };
     }
     presetStoreActions.setIpcBridge(null);
     photoProActions.setRetouchIpcBridge(null);
     trimPathStoreActions.setIpcBridge(null);
+    trackMatteStoreActions.setIpcBridge(null);
     proEditsStoreActions.setIpcBridge({
       async upsertAdjustmentClip() {
         syncAdjustmentClipsToTimelineRef.current?.(
@@ -3417,6 +3446,7 @@ export function App({
         studio={studio}
         onClose={() => studio.setSaveProjectModalOpen?.(false)}
       />
+      <TrackMatteStudioModal studio={studio} />
       <StudioOverlays studio={studio} />
     </div>
   );
