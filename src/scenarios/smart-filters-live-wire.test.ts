@@ -411,7 +411,7 @@ describe("Issue #151 第2弾: 非破壊スマートフィルタースタック�
     expect(resolveProjectSmartFilters(getPhotoProState(), withLayerA.id).filters).toHaveLength(0);
   });
 
-  it("シナリオ 2: 全 6 種のスマートフィルターが Photo ライブ描画パイプライン（ブラウザ＆Tauri 経路）で実ピクセルを変化させる", async () => {
+  it("シナリオ 2: 全 9 種のスマートフィルターが Photo ライブ描画パイプライン（ブラウザ＆Tauri 経路）で実ピクセルを変化させる", async () => {
     const client = createBrowserStudioClient();
     const project = await client.createProject({
       name: "All_Six_SmartFilters_Live",
@@ -438,7 +438,7 @@ describe("Issue #151 第2弾: 非破壊スマートフィルタースタック�
     const baselinePixels = new Uint8ClampedArray(baselineBuf.data);
 
     const allKinds: readonly SmartFilterKind[] = SMART_FILTER_CATALOG.map((item) => item.kind);
-    expect(allKinds).toHaveLength(6);
+    expect(allKinds).toHaveLength(9);
 
     for (const kind of allKinds) {
       photoProActions.clearSmartFilters(withLayer.id);

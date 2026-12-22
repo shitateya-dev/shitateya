@@ -18,6 +18,7 @@ import {
   type PhotoProState,
   resolveProjectHslMixer,
   resolveProjectLevels,
+  resolveProjectSmartFilters,
   usePhotoProState,
 } from "./photoProStore";
 import {
@@ -116,6 +117,7 @@ function capturePhotoCompositeRgba(
 
   const activeLevels = resolveProjectLevels(proState, project.id);
   const activeHslMixer = resolveProjectHslMixer(proState, project.id);
+  const activeSmartFilters = resolveProjectSmartFilters(proState, project.id);
 
   // In Tauri mode, if the viewport already loaded the Rust composite preview image, reuse it
   const existingTauriPreview =
@@ -129,6 +131,7 @@ function capturePhotoCompositeRgba(
     toneCurve: proState.toneCurve,
     levels: activeLevels,
     hslMixer: activeHslMixer,
+    smartFilters: activeSmartFilters,
     activeLayerId: studio.selectedLayerId,
     strokes: proState.strokes,
     healingPatches: proState.healingPatches,
