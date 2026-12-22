@@ -104,6 +104,42 @@ pub fn is_valid_mp4_header_bytes(header: &[u8]) -> bool {
     box_type == b"ftyp" && (box_size == 1 || box_size >= 16)
 }
 
+/// Parses a single top-level ISO BMFF box header (`8` bytes, or `16` bytes when `size == 1`)
+/// against `remaining_bytes` in the file, returning `(fourcc, total_box_size)`.
+/// Rejects invalid sizes, truncated boxes exceeding `remaining_bytes`, and non-ASCII FourCCs.
+pub fn parse_mp4_box_header(header: &[u8], remaining_bytes: u64) -> Option<([u8; 4], u64)> {
+    if header.len() < 8 || remaining_bytes < 8 {
+        return None;
+    }
+    let size32 = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+    let fourcc = [header[4], header[5], header[6], header[7]];
+    if !fourcc.iter().all(|b| b.is_ascii_graphic() || *b == b' ') {
+        return None;
+    }
+    let total_size = match size32 {
+        0 => remaining_bytes,
+        1 => {
+            if header.len() < 16 || remaining_bytes < 16 {
+                return None;
+            }
+            let size64 = u64::from_be_bytes([
+                header[8], header[9], header[10], header[11], header[12], header[13], header[14],
+                header[15],
+            ]);
+            if size64 < 16 {
+                return None;
+            }
+            size64
+        }
+        n if n >= 8 => u64::from(n),
+        _ => return None,
+    };
+    if total_size > remaining_bytes {
+        return None;
+    }
+    Some((fourcc, total_size))
+}
+
 /// Dependency summary listing which visual source media files overlap a single cache segment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SegmentSourceDependency {
@@ -527,10 +563,17 @@ impl PreviewCachePlanner {
                 let mut paths = BTreeSet::new();
                 for entry in &renderable_visuals {
                     let clip = entry.clip;
-                    if ranges_overlap(clip.start_ms, clip.end_ms(), start_ms, end_ms)
-                        && !clip.source_path.trim().is_empty()
-                    {
-                        paths.insert(clip.source_path.clone());
+                    if ranges_overlap(clip.start_ms, clip.end_ms(), start_ms, end_ms) {
+                        if !clip.source_path.trim().is_empty() {
+                            paths.insert(clip.source_path.clone());
+                        }
+                        if let Some(seq_spec) = expanded_seq.clip_image_sequence(&clip.id) {
+                            for seq_path in seq_spec.all_referenced_paths() {
+                                if !seq_path.trim().is_empty() {
+                                    paths.insert(seq_path.to_string());
+                                }
+                            }
+                        }
                     }
                 }
                 for tp in &expanded_seq.trim_paths {
@@ -1615,9 +1658,16 @@ fn compute_segment_content_hash(
             hasher.update_json(seq_spec);
             for seq_path in seq_spec.all_referenced_paths() {
                 if let Some(fp) = fingerprints.get(seq_path) {
-                    hasher.update_str(&fp.path);
-                    hasher.update_u64(fp.byte_len);
-                    hasher.update_u64(fp.modified_unix_ms);
+                    if !fp.content_hash.is_empty() {
+                        hasher.update_str("SEQ_FP_CONTENT");
+                        hasher.update_u64(fp.byte_len);
+                        hasher.update_str(&fp.content_hash);
+                    } else {
+                        hasher.update_str("SEQ_FP_META");
+                        hasher.update_str(&fp.path);
+                        hasher.update_u64(fp.byte_len);
+                        hasher.update_u64(fp.modified_unix_ms);
+                    }
                 } else {
                     hasher.update_str(seq_path);
                     hasher.update_str("NO_SEQ_FP");

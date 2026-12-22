@@ -18,10 +18,10 @@ use super::ffmpeg_exporter::FfmpegVideoExporter;
 use crate::features::timeline::application::ports::TimelineModel3dRendererPort;
 use crate::features::timeline::domain::{
     collect_visual_source_paths, is_safe_cache_identifier, is_valid_mp4_header_bytes,
-    resolve_preview_cache_dimensions, slice_sequence_for_preview_segment, AudioMixPreset,
-    ContentFingerprintHasher, PreviewCachePlan, PreviewCachePlanner, PreviewCacheScale,
-    PreviewCacheSegmentState, SourceFileFingerprint, TimelineError, TimelineRenderPlan,
-    TimelineSequence, VideoExportSpec, DEFAULT_PREVIEW_CACHE_MAX_BYTES,
+    parse_mp4_box_header, resolve_preview_cache_dimensions, slice_sequence_for_preview_segment,
+    AudioMixPreset, ContentFingerprintHasher, PreviewCachePlan, PreviewCachePlanner,
+    PreviewCacheScale, PreviewCacheSegmentState, SourceFileFingerprint, TimelineError,
+    TimelineRenderPlan, TimelineSequence, VideoExportSpec, DEFAULT_PREVIEW_CACHE_MAX_BYTES,
     PREVIEW_CACHE_SEGMENT_DURATION_MS,
 };
 
@@ -566,22 +566,65 @@ pub(crate) fn compute_file_content_fingerprint_hex(path: &Path) -> Option<String
     Some(hasher.finish_hex())
 }
 
-/// Checks that `path` exists as a non-empty regular file and starts with a valid MP4 `ftyp` header.
+/// Validates top-level ISO BMFF box structure of a cached `.mp4` segment:
+/// starts with `ftyp`, every box length matches file bounds cleanly to exact EOF (rejecting
+/// truncated mid-file writes), and both `moov` and `mdat` boxes are present.
 fn is_valid_cached_mp4_file(path: &Path) -> bool {
+    const MAX_TOP_LEVEL_BOXES: usize = 64;
     let Ok(mut file) = File::open(path) else {
         return false;
     };
     let Ok(meta) = file.metadata() else {
         return false;
     };
-    if !meta.is_file() || meta.len() < 32 {
+    let file_len = meta.len();
+    if !meta.is_file() || file_len < 32 {
         return false;
     }
-    let mut header = [0_u8; 16];
-    if file.read_exact(&mut header).is_err() {
+
+    let mut head = [0_u8; 16];
+    if file.read_exact(&mut head).is_err() || !is_valid_mp4_header_bytes(&head) {
         return false;
     }
-    is_valid_mp4_header_bytes(&header)
+
+    let mut offset = 0_u64;
+    let mut saw_ftyp = false;
+    let mut saw_moov = false;
+    let mut saw_mdat = false;
+
+    for box_idx in 0..MAX_TOP_LEVEL_BOXES {
+        if offset == file_len {
+            break;
+        }
+        let remaining = file_len.saturating_sub(offset);
+        if remaining < 8 {
+            return false;
+        }
+        if file.seek(SeekFrom::Start(offset)).is_err() {
+            return false;
+        }
+        let read_len = remaining.min(16) as usize;
+        let mut header_buf = [0_u8; 16];
+        if file.read_exact(&mut header_buf[..read_len]).is_err() {
+            return false;
+        }
+        let Some((fourcc, box_size)) = parse_mp4_box_header(&header_buf[..read_len], remaining)
+        else {
+            return false;
+        };
+        if box_idx == 0 && &fourcc != b"ftyp" {
+            return false;
+        }
+        match &fourcc {
+            b"ftyp" => saw_ftyp = true,
+            b"moov" => saw_moov = true,
+            b"mdat" => saw_mdat = true,
+            _ => {}
+        }
+        offset = offset.saturating_add(box_size);
+    }
+
+    offset == file_len && saw_ftyp && saw_moov && saw_mdat
 }
 
 /// Measures the current OS process resident set size (RSS) in MiB without unsafe code.

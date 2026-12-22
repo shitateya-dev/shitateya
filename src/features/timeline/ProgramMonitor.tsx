@@ -772,7 +772,19 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const previewCachePlan = usePreviewCachePlan(projectId);
   const previewCacheDiagnostics = usePreviewCacheDiagnostics(projectId);
   const [cacheDiagnosticsOpen, setCacheDiagnosticsOpen] = useState(false);
+  const [cacheReinspectNonce, setCacheReinspectNonce] = useState(0);
+  const [liveCacheWaitTiming, setLiveCacheWaitTiming] = useState<{
+    baselineWaitMs: number | null;
+    latestWaitMs: number | null;
+  }>({ baselineWaitMs: null, latestWaitMs: null });
+  const [observedSegmentHashes, setObservedSegmentHashes] = useState<
+    Readonly<Record<number, string>>
+  >({});
   const prevCachePlanRef = useRef<typeof previewCachePlan>(null);
+  const prevSourceFingerprintsRef = useRef<Readonly<Record<string, string>>>({});
+  const baselineWaitMsRef = useRef<number | null>(null);
+  const timelineRef = useRef(timeline);
+  timelineRef.current = timeline;
 
   const multicamSourceAssets = useMemo(
     () => collectMulticamSourceAssets(studio.mediaAssets, timeline),
@@ -955,25 +967,8 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       capacity: frameCacheRef.current.capacity,
       dropped: droppedFramesRef.current,
     });
-    if (!projectId) return;
-    const prevPlan = prevCachePlanRef.current ?? previewCachePlan;
-    void studio.inspectPreviewCache?.(proxyMode).then((latest) => {
-      if (!latest) return;
-      if (prevPlan && timeline) {
-        const report = analyzeCacheInvalidation({
-          before: prevPlan,
-          after: latest,
-          timelineAfter: timeline,
-          changedSourcePaths: [],
-        });
-        previewCacheStoreActions.setDiagnostics(projectId, { lastInvalidation: report });
-      }
-      prevCachePlanRef.current = latest;
-      if (latest.readyCount < latest.totalCount) {
-        void studio.preparePreviewCache?.(proxyMode, playheadRef.current);
-      }
-    });
-  }, [previewCachePlan, projectId, proxyMode, studio, timeline]);
+    setCacheReinspectNonce((n) => n + 1);
+  }, []);
 
   const handleClearPreviewCache = useCallback(() => {
     const targetFps = Math.max(1, Math.round(timeline?.fps ?? 30));
@@ -1308,13 +1303,59 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const timelineRevision = timeline?.revision ?? 0;
   const timelineTotalDurationMs = timeline?.totalDurationMs ?? 0;
 
-  // Auto-prepare & poll DaVinci-style Smart Render Cache whenever project, revision, or scale changes
+  // Auto-prepare & poll DaVinci-style Smart Render Cache whenever project, revision, scale,
+  // or manual re-inspect trigger changes, measuring real build wait times and selective invalidation.
   useEffect(() => {
-    if (!projectId || timelineTotalDurationMs <= 0 || timelineRevision < 0) return;
+    if (
+      !projectId ||
+      timelineTotalDurationMs <= 0 ||
+      timelineRevision < 0 ||
+      cacheReinspectNonce < 0
+    ) {
+      return;
+    }
     if (!studio.preparePreviewCache || !studio.inspectPreviewCache) return;
 
     let cancelled = false;
     let pollTimer: number | null = null;
+    const runStartMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+
+    const recordCompletedPlan = (completedPlan: NonNullable<typeof previewCachePlan>) => {
+      const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+      const elapsedMs = Math.max(1, Math.round((nowMs - runStartMs) * 10) / 10);
+      if (baselineWaitMsRef.current === null) {
+        baselineWaitMsRef.current = elapsedMs;
+        setLiveCacheWaitTiming({ baselineWaitMs: elapsedMs, latestWaitMs: null });
+      } else {
+        setLiveCacheWaitTiming({
+          baselineWaitMs: baselineWaitMsRef.current,
+          latestWaitMs: elapsedMs,
+        });
+      }
+      prevCachePlanRef.current = completedPlan;
+    };
+
+    const recordInvalidationDiff = (nextPlan: NonNullable<typeof previewCachePlan>) => {
+      const prevPlan = prevCachePlanRef.current;
+      const activeTimeline = timelineRef.current;
+      const currentFps = previewCacheStoreActions.getDiagnostics(projectId).sourceFingerprints;
+      const prevFps = prevSourceFingerprintsRef.current;
+      const changedPaths: string[] = [];
+      for (const [srcPath, fp] of Object.entries(currentFps)) {
+        if (prevFps[srcPath] !== fp) {
+          changedPaths.push(srcPath);
+        }
+      }
+      prevSourceFingerprintsRef.current = currentFps;
+      if (!prevPlan || !activeTimeline || prevPlan.projectId !== nextPlan.projectId) return;
+      const report = analyzeCacheInvalidation({
+        before: prevPlan,
+        after: nextPlan,
+        timelineAfter: activeTimeline,
+        changedSourcePaths: changedPaths,
+      });
+      previewCacheStoreActions.setDiagnostics(projectId, { lastInvalidation: report });
+    };
 
     const schedulePoll = () => {
       if (cancelled || typeof window === "undefined") return;
@@ -1324,14 +1365,19 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
         if (cancelled || !latest) return;
         if (latest.readyCount < latest.totalCount) {
           schedulePoll();
+        } else {
+          recordCompletedPlan(latest);
         }
       }, 350);
     };
 
     void studio.preparePreviewCache(proxyMode, playheadRef.current).then((plan) => {
       if (cancelled || !plan) return;
+      recordInvalidationDiff(plan);
       if (plan.readyCount < plan.totalCount) {
         schedulePoll();
+      } else {
+        recordCompletedPlan(plan);
       }
     });
 
@@ -1342,6 +1388,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       }
     };
   }, [
+    cacheReinspectNonce,
     projectId,
     proxyMode,
     studio.inspectPreviewCache,
@@ -1349,6 +1396,31 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     timelineRevision,
     timelineTotalDurationMs,
   ]);
+
+  // Record genuinely observed segment hashes from the active playback slot (never self-comparing whole plans)
+  const activePlaybackSegment = useMemo(() => {
+    if (!previewCachePlan || previewCachePlan.segments.length === 0) return null;
+    const playhead = studio.playheadMs;
+    return (
+      previewCachePlan.segments.find((s) => playhead >= s.startMs && playhead < s.endMs) ??
+      previewCachePlan.segments[previewCachePlan.segments.length - 1] ??
+      null
+    );
+  }, [previewCachePlan, studio.playheadMs]);
+
+  useEffect(() => {
+    if (activePlaybackSegment?.state !== "ready") return;
+    const boundSlotHash =
+      studio.clientMode === "tauri"
+        ? videoSlotHashesRef.current[activeVideoSlotRef.current]
+        : activePlaybackSegment.hash;
+    if (!boundSlotHash) return;
+    setObservedSegmentHashes((prev) =>
+      prev[activePlaybackSegment.index] === boundSlotHash
+        ? prev
+        : { ...prev, [activePlaybackSegment.index]: boundSlotHash },
+    );
+  }, [activePlaybackSegment, studio.clientMode]);
 
   // Dual-buffered A/B <video> segment playback + continuous A-V sync (drift <= 0.06s < 0.1s)
   const dualBufferPlan = useMemo(
@@ -3318,6 +3390,9 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
         plan={previewCachePlan}
         lastInvalidation={previewCacheDiagnostics.lastInvalidation}
         benchmarkReport={previewCacheDiagnostics.benchmarkReport}
+        observedSegmentHashes={observedSegmentHashes}
+        liveBaselineWaitMs={liveCacheWaitTiming.baselineWaitMs}
+        liveLatestWaitMs={liveCacheWaitTiming.latestWaitMs}
         liveDroppedFrames={fpsTelemetry.droppedFrames}
         onReinspectCache={handleReinspectPreviewCache}
       />

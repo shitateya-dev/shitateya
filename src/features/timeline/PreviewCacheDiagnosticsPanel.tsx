@@ -8,17 +8,16 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { TimelineSnapshotDto_Serialize } from "../../generated/bindings";
 import {
   type CacheBenchmarkProfile,
   type CacheBenchmarkReport,
+  type CacheBudgetThresholds,
   type CacheInvalidationReport,
-  type CacheMetricsSample,
   collectSegmentSourceDependencies,
   DEFAULT_LONG_FORM_CACHE_BUDGET,
   DEFAULT_SHORT_FORM_CACHE_BUDGET,
-  evaluateCacheBenchmarkReport,
   type PreviewCachePlan,
   type SegmentSourceDependency,
   verifyNoStaleCacheSegments,
@@ -31,9 +30,30 @@ export interface PreviewCacheDiagnosticsPanelProps {
   readonly plan: PreviewCachePlan | null;
   readonly lastInvalidation?: CacheInvalidationReport | null;
   readonly benchmarkReport?: CacheBenchmarkReport | null;
+  readonly observedSegmentHashes?: Readonly<Record<number, string>> | null;
+  readonly liveBaselineWaitMs?: number | null;
+  readonly liveLatestWaitMs?: number | null;
   readonly liveDroppedFrames?: number;
+  readonly liveExportDurationMs?: number | null;
   readonly onReinspectCache?: () => void;
   readonly onRunBenchmark?: (profile: CacheBenchmarkProfile) => void;
+}
+
+export type LiveMetricStatus = "pass" | "fail" | "unmeasured";
+
+export interface ObservedMetricRow {
+  readonly metricKey:
+    | "display_wait_ms"
+    | "dropped_frames"
+    | "peak_memory_mb"
+    | "export_duration_ms"
+    | "cache_hit_ratio";
+  readonly labelJa: string;
+  readonly unit: string;
+  readonly beforeDisplay: string;
+  readonly afterDisplay: string;
+  readonly budgetDisplay: string;
+  readonly status: LiveMetricStatus;
 }
 
 function formatSegmentTimeRange(startMs: number, endMs: number): string {
@@ -56,77 +76,151 @@ function formatMetricValue(value: number, unit: string): string {
   return `${value.toFixed(1)}${unit}`;
 }
 
-function estimateBrowserMemoryMb(): number {
+function readBrowserJsHeapMb(): number | null {
   const perf = globalThis.performance as
     | (Performance & { memory?: { usedJSHeapSize?: number } })
     | undefined;
   const usedBytes = perf?.memory?.usedJSHeapSize;
   if (typeof usedBytes === "number" && Number.isFinite(usedBytes) && usedBytes > 0) {
-    return Math.max(16, usedBytes / (1024 * 1024));
+    return usedBytes / (1024 * 1024);
   }
-  return 128;
+  return null;
 }
 
 /**
- * Builds a live diagnostic benchmark snapshot from the active timeline & cache plan
- * when a dedicated recorded benchmark has not yet been supplied.
+ * Builds honest, strictly non-fabricated metric comparison rows from either a recorded
+ * `CacheBenchmarkReport` or live observed monitor timings/telemetry (marking unmeasured
+ * metrics explicitly as `unmeasured` instead of synthesizing placeholder numbers).
  */
-export function buildLiveBenchmarkFromPlan(params: {
-  readonly timeline: TimelineSnapshotDto_Serialize;
-  readonly plan: PreviewCachePlan;
-  readonly profile: CacheBenchmarkProfile;
+export function buildObservedMetricsRows(params: {
+  readonly benchmarkReport: CacheBenchmarkReport | null;
+  readonly plan: PreviewCachePlan | null;
+  readonly lastInvalidation: CacheInvalidationReport | null;
+  readonly budgets: CacheBudgetThresholds;
+  readonly liveBaselineWaitMs: number | null;
+  readonly liveLatestWaitMs: number | null;
   readonly liveDroppedFrames: number;
-  readonly invalidation: CacheInvalidationReport | null;
-  readonly staleFrameCount: number;
-}): CacheBenchmarkReport {
-  const { timeline, plan, profile, liveDroppedFrames, invalidation, staleFrameCount } = params;
-  const totalCount = Math.max(1, plan.totalCount);
-  const invalidatedCount = invalidation
-    ? invalidation.invalidatedIndices.length
-    : Math.max(0, plan.totalCount - plan.readyCount);
-  const reusedCount = invalidation ? invalidation.reusedIndices.length : plan.readyCount;
-  const perSegEstMs = 45;
-  const beforeWaitMs = Math.max(60, totalCount * perSegEstMs);
-  const afterWaitMs = Math.max(15, Math.max(1, invalidatedCount) * perSegEstMs);
-  const peakMemMb = estimateBrowserMemoryMb();
-  const baseExportMs = Math.max(180, (timeline.totalDurationMs / 1_000) * 85);
-
-  const before: CacheMetricsSample = {
-    label: "修正前（初回フル生成）",
-    displayWaitMs: beforeWaitMs,
-    droppedFrames: Math.max(0, liveDroppedFrames),
-    peakMemoryMb: peakMemMb,
-    exportDurationMs: baseExportMs,
-    cachedSegmentHits: 0,
-    renderedSegmentCount: totalCount,
-    totalSegmentCount: totalCount,
-  };
-
-  const after: CacheMetricsSample = {
-    label: "修正後（部分無効化・再利用）",
-    displayWaitMs: afterWaitMs < beforeWaitMs ? afterWaitMs : Math.max(10, beforeWaitMs * 0.5),
-    droppedFrames: Math.max(0, liveDroppedFrames),
-    peakMemoryMb: peakMemMb,
-    exportDurationMs: baseExportMs,
-    cachedSegmentHits: reusedCount,
-    renderedSegmentCount: invalidatedCount,
-    totalSegmentCount: totalCount,
-  };
-
-  const budgets =
-    profile === "long_form" ? DEFAULT_LONG_FORM_CACHE_BUDGET : DEFAULT_SHORT_FORM_CACHE_BUDGET;
-
-  return evaluateCacheBenchmarkReport({
-    profile,
-    timelineDurationMs: timeline.totalDurationMs,
-    width: plan.width,
-    height: plan.height,
-    fps: plan.fps,
-    before,
-    after,
+  readonly liveExportDurationMs: number | null;
+  readonly liveMemoryMb: number | null;
+}): readonly ObservedMetricRow[] {
+  const {
+    benchmarkReport,
+    plan,
+    lastInvalidation,
     budgets,
-    staleFrameCount,
-  });
+    liveBaselineWaitMs,
+    liveLatestWaitMs,
+    liveDroppedFrames,
+    liveExportDurationMs,
+    liveMemoryMb,
+  } = params;
+
+  if (benchmarkReport) {
+    return benchmarkReport.verdicts.map((v) => ({
+      metricKey: v.metricKey,
+      labelJa: v.labelJa,
+      unit: v.unit,
+      beforeDisplay: formatMetricValue(v.beforeValue, v.unit),
+      afterDisplay: formatMetricValue(v.afterValue, v.unit),
+      budgetDisplay:
+        v.metricKey === "cache_hit_ratio"
+          ? `${v.budgetLimit.toFixed(0)}% 以上`
+          : `${formatMetricValue(v.budgetLimit, v.unit)} 以下`,
+      status: v.withinBudget ? "pass" : "fail",
+    }));
+  }
+
+  const waitAfterVal = liveLatestWaitMs;
+  let waitStatus: LiveMetricStatus = "unmeasured";
+  if (waitAfterVal !== null) {
+    const withinMax = waitAfterVal <= budgets.maxDisplayWaitMs;
+    const improved =
+      !budgets.requireWaitImprovement ||
+      liveBaselineWaitMs === null ||
+      waitAfterVal < liveBaselineWaitMs;
+    waitStatus = withinMax && improved ? "pass" : "fail";
+  } else if (liveBaselineWaitMs !== null) {
+    waitStatus = liveBaselineWaitMs <= budgets.maxDisplayWaitMs ? "pass" : "fail";
+  }
+
+  const dropsStatus: LiveMetricStatus =
+    liveDroppedFrames <= budgets.maxDroppedFrames ? "pass" : "fail";
+
+  const memStatus: LiveMetricStatus =
+    liveMemoryMb === null
+      ? "unmeasured"
+      : liveMemoryMb <= budgets.maxPeakMemoryMb
+        ? "pass"
+        : "fail";
+
+  const exportStatus: LiveMetricStatus =
+    liveExportDurationMs === null
+      ? "unmeasured"
+      : liveExportDurationMs <= budgets.maxExportDurationMs
+        ? "pass"
+        : "fail";
+
+  const hitRatioPct = lastInvalidation
+    ? lastInvalidation.cacheHitRatio * 100
+    : plan && plan.totalCount > 0
+      ? (plan.readyCount / plan.totalCount) * 100
+      : null;
+  const hitStatus: LiveMetricStatus =
+    hitRatioPct === null
+      ? "unmeasured"
+      : hitRatioPct >= budgets.minCacheHitRatioAfterEdit * 100
+        ? "pass"
+        : "fail";
+
+  return [
+    {
+      metricKey: "display_wait_ms",
+      labelJa: "表示待ち時間",
+      unit: "ms",
+      beforeDisplay:
+        liveBaselineWaitMs !== null ? formatMetricValue(liveBaselineWaitMs, "ms") : "未計測",
+      afterDisplay: waitAfterVal !== null ? formatMetricValue(waitAfterVal, "ms") : "未計測",
+      budgetDisplay: `${formatMetricValue(budgets.maxDisplayWaitMs, "ms")} 以下`,
+      status: waitStatus,
+    },
+    {
+      metricKey: "dropped_frames",
+      labelJa: "飛んだコマ数",
+      unit: "コマ",
+      beforeDisplay: "—",
+      afterDisplay: formatMetricValue(liveDroppedFrames, "コマ"),
+      budgetDisplay: `${formatMetricValue(budgets.maxDroppedFrames, "コマ")} 以下`,
+      status: dropsStatus,
+    },
+    {
+      metricKey: "peak_memory_mb",
+      labelJa: "最大使用メモリ",
+      unit: "MB",
+      beforeDisplay: "—",
+      afterDisplay: liveMemoryMb !== null ? formatMetricValue(liveMemoryMb, "MB") : "未計測",
+      budgetDisplay: `${formatMetricValue(budgets.maxPeakMemoryMb, "MB")} 以下`,
+      status: memStatus,
+    },
+    {
+      metricKey: "export_duration_ms",
+      labelJa: "納品映像書き出し時間",
+      unit: "ms",
+      beforeDisplay: "—",
+      afterDisplay:
+        liveExportDurationMs !== null ? formatMetricValue(liveExportDurationMs, "ms") : "未計測",
+      budgetDisplay: `${formatMetricValue(budgets.maxExportDurationMs, "ms")} 以下`,
+      status: exportStatus,
+    },
+    {
+      metricKey: "cache_hit_ratio",
+      labelJa: "キャッシュ再利用率",
+      unit: "%",
+      beforeDisplay: "0.0%",
+      afterDisplay: hitRatioPct !== null ? formatMetricValue(hitRatioPct, "%") : "未計測",
+      budgetDisplay: `${(budgets.minCacheHitRatioAfterEdit * 100).toFixed(0)}% 以上`,
+      status: hitStatus,
+    },
+  ];
 }
 
 export function PreviewCacheDiagnosticsPanel({
@@ -136,7 +230,11 @@ export function PreviewCacheDiagnosticsPanel({
   plan,
   lastInvalidation = null,
   benchmarkReport = null,
+  observedSegmentHashes = null,
+  liveBaselineWaitMs = null,
+  liveLatestWaitMs = null,
   liveDroppedFrames = 0,
+  liveExportDurationMs = null,
   onReinspectCache,
   onRunBenchmark,
 }: PreviewCacheDiagnosticsPanelProps) {
@@ -144,52 +242,92 @@ export function PreviewCacheDiagnosticsPanel({
     (timeline?.totalDurationMs ?? 0) >= 30_000 ? "long_form" : "short_form";
   const [selectedProfile, setSelectedProfile] = useState<CacheBenchmarkProfile>(defaultProfile);
 
+  // Sync default profile whenever the dialog opens on a different timeline length (e.g. 60s project).
+  useEffect(() => {
+    if (open) {
+      setSelectedProfile(defaultProfile);
+    }
+  }, [open, defaultProfile]);
+
   const dependencies: SegmentSourceDependency[] = useMemo(() => {
     if (!timeline) return [];
     return collectSegmentSourceDependencies(timeline, plan?.segmentDurationMs);
   }, [timeline, plan?.segmentDurationMs]);
 
   const stalenessCheck = useMemo(() => {
-    if (!plan) return null;
-    const observed: Record<number, string> = {};
-    for (const seg of plan.segments) {
-      observed[seg.index] = seg.hash;
+    if (!plan || !observedSegmentHashes || Object.keys(observedSegmentHashes).length === 0) {
+      return null;
     }
     return verifyNoStaleCacheSegments({
       expectedPlan: plan,
-      observedSegmentHashes: observed,
+      observedSegmentHashes,
       framesPerSegment: Math.max(1, Math.round((plan.segmentDurationMs / 1_000) * plan.fps)),
     });
-  }, [plan]);
+  }, [plan, observedSegmentHashes]);
 
-  const effectiveReport: CacheBenchmarkReport | null = useMemo(() => {
-    if (benchmarkReport && benchmarkReport.profile === selectedProfile) {
-      return benchmarkReport;
-    }
-    if (!timeline || !plan || plan.totalCount === 0) return benchmarkReport;
-    return buildLiveBenchmarkFromPlan({
-      timeline,
+  const activeBenchmark =
+    benchmarkReport && benchmarkReport.profile === selectedProfile ? benchmarkReport : null;
+  const budgets =
+    selectedProfile === "long_form"
+      ? DEFAULT_LONG_FORM_CACHE_BUDGET
+      : DEFAULT_SHORT_FORM_CACHE_BUDGET;
+  const liveMemoryMb = useMemo(() => (open ? readBrowserJsHeapMb() : null), [open]);
+
+  const metricRows = useMemo(
+    () =>
+      buildObservedMetricsRows({
+        benchmarkReport: activeBenchmark,
+        plan,
+        lastInvalidation,
+        budgets,
+        liveBaselineWaitMs,
+        liveLatestWaitMs,
+        liveDroppedFrames,
+        liveExportDurationMs,
+        liveMemoryMb,
+      }),
+    [
+      activeBenchmark,
       plan,
-      profile: selectedProfile,
+      lastInvalidation,
+      budgets,
+      liveBaselineWaitMs,
+      liveLatestWaitMs,
       liveDroppedFrames,
-      invalidation: lastInvalidation,
-      staleFrameCount: stalenessCheck?.staleFrameCount ?? 0,
-    });
-  }, [
-    benchmarkReport,
-    selectedProfile,
-    timeline,
-    plan,
-    liveDroppedFrames,
-    lastInvalidation,
-    stalenessCheck,
-  ]);
+      liveExportDurationMs,
+      liveMemoryMb,
+    ],
+  );
 
   if (!open) return null;
 
   const invalidatedSet = new Set(lastInvalidation?.invalidatedIndices ?? []);
-  const staleCount = effectiveReport?.staleFrameCount ?? stalenessCheck?.staleFrameCount ?? 0;
+  const invalidationStale = lastInvalidation?.staleHashCount ?? 0;
+  const observedStale = stalenessCheck?.staleFrameCount ?? 0;
+  const hasStaleObservation =
+    activeBenchmark !== null || stalenessCheck !== null || lastInvalidation !== null;
+  const staleCount =
+    activeBenchmark !== null ? activeBenchmark.staleFrameCount : observedStale + invalidationStale;
   const hitRatioPct = plan && plan.totalCount > 0 ? (plan.readyCount / plan.totalCount) * 100 : 0;
+
+  const hasAnyFail = metricRows.some((r) => r.status === "fail") || staleCount > 0;
+  const allMeasuredPassed =
+    activeBenchmark !== null
+      ? activeBenchmark.passed
+      : metricRows.every((r) => r.status === "pass") && staleCount === 0;
+  const overallState: "pass" | "monitoring" | "fail" = hasAnyFail
+    ? "fail"
+    : allMeasuredPassed
+      ? "pass"
+      : "monitoring";
+
+  const summaryText = activeBenchmark
+    ? activeBenchmark.summaryJa
+    : overallState === "fail"
+      ? `要確認（古い絵 ${staleCount} コマ / 基準超過項目あり）`
+      : overallState === "pass"
+        ? `許容範囲内（古い絵 0 コマ・ヒット率 ${hitRatioPct.toFixed(1)}%）`
+        : "実測済みの監視項目はすべて基準内です（未実行の項目は「未計測」として表示）";
 
   return (
     <div
@@ -209,13 +347,18 @@ export function PreviewCacheDiagnosticsPanel({
             <span
               data-testid="cache-diagnostics-stale-badge"
               data-stale-count={String(staleCount)}
+              data-observed={hasStaleObservation ? "true" : "false"}
               className={`inline-flex shrink-0 items-center gap-1 rounded-[3px] border px-2 py-0.5 text-[10px] font-semibold ${
-                staleCount === 0
-                  ? "border-[var(--status-ok)]/50 bg-[var(--status-ok)]/15 text-[var(--status-ok)]"
-                  : "border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 text-[var(--status-danger)]"
+                !hasStaleObservation
+                  ? "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                  : staleCount === 0
+                    ? "border-[var(--status-ok)]/50 bg-[var(--status-ok)]/15 text-[var(--status-ok)]"
+                    : "border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 text-[var(--status-danger)]"
               }`}
             >
-              {staleCount === 0 ? (
+              {!hasStaleObservation ? (
+                <span>未観測（再生で検証）</span>
+              ) : staleCount === 0 ? (
                 <>
                   <CheckCircle2 className="h-3 w-3 shrink-0" />
                   <span>古い絵 0 コマ</span>
@@ -298,18 +441,21 @@ export function PreviewCacheDiagnosticsPanel({
               <div className="text-[10px] text-[var(--text-secondary)]">許容範囲の総合判定</div>
               <div
                 data-testid="cache-diagnostics-overall-verdict"
-                data-passed={effectiveReport?.passed ? "true" : "false"}
+                data-passed={overallState === "pass" ? "true" : "false"}
+                data-verdict-state={overallState}
                 className={`mt-1 text-[14px] font-bold ${
-                  effectiveReport?.passed
+                  overallState === "pass"
                     ? "text-[var(--status-ok)]"
-                    : "text-[var(--status-danger)]"
+                    : overallState === "fail"
+                      ? "text-[var(--status-danger)]"
+                      : "text-[var(--tone-cyan-fg)]"
                 }`}
               >
-                {effectiveReport
-                  ? effectiveReport.passed
-                    ? "合格（許容範囲内）"
-                    : "要確認（超過あり）"
-                  : "計測待ち"}
+                {overallState === "pass"
+                  ? "合格（許容範囲内）"
+                  : overallState === "fail"
+                    ? "要確認（超過あり）"
+                    : "監視中（基準内）"}
               </div>
               <div className="truncate text-[10px] text-[var(--text-muted)]">
                 {selectedProfile === "long_form" ? "長尺基準（60秒）" : "短尺基準（10秒）"}
@@ -360,13 +506,13 @@ export function PreviewCacheDiagnosticsPanel({
               </div>
             </div>
 
-            {effectiveReport ? (
+            {plan && plan.totalCount > 0 ? (
               <div className="overflow-x-auto p-3">
                 <p
                   data-testid="cache-diagnostics-summary-text"
                   className="mb-2.5 text-[11px] text-[var(--text-secondary)]"
                 >
-                  {effectiveReport.summaryJa}
+                  {summaryText}
                 </p>
                 <table
                   data-testid="cache-diagnostics-benchmark-table"
@@ -382,36 +528,46 @@ export function PreviewCacheDiagnosticsPanel({
                     </tr>
                   </thead>
                   <tbody>
-                    {effectiveReport.verdicts.map((v) => (
+                    {metricRows.map((row) => (
                       <tr
-                        key={v.metricKey}
-                        data-testid={`cache-verdict-row-${v.metricKey}`}
-                        data-within-budget={v.withinBudget ? "true" : "false"}
+                        key={row.metricKey}
+                        data-testid={`cache-verdict-row-${row.metricKey}`}
+                        data-within-budget={
+                          row.status === "pass"
+                            ? "true"
+                            : row.status === "fail"
+                              ? "false"
+                              : "unmeasured"
+                        }
                         className="border-b border-[var(--border-subtle)] last:border-b-0"
                       >
                         <td className="py-1.5 pr-2 font-medium text-[var(--text-primary)]">
-                          {v.labelJa}
+                          {row.labelJa}
                         </td>
                         <td className="px-2 py-1.5 text-right font-timecode text-[var(--text-secondary)]">
-                          {formatMetricValue(v.beforeValue, v.unit)}
+                          {row.beforeDisplay}
                         </td>
                         <td className="px-2 py-1.5 text-right font-timecode font-semibold text-[var(--text-primary)]">
-                          {formatMetricValue(v.afterValue, v.unit)}
+                          {row.afterDisplay}
                         </td>
                         <td className="px-2 py-1.5 text-right font-timecode text-[var(--text-muted)]">
-                          {v.metricKey === "cache_hit_ratio"
-                            ? `${v.budgetLimit.toFixed(0)}% 以上`
-                            : `${formatMetricValue(v.budgetLimit, v.unit)} 以下`}
+                          {row.budgetDisplay}
                         </td>
                         <td className="py-1.5 pl-2 text-right">
                           <span
                             className={`inline-flex rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold ${
-                              v.withinBudget
+                              row.status === "pass"
                                 ? "border-[var(--status-ok)]/50 bg-[var(--status-ok)]/15 text-[var(--status-ok)]"
-                                : "border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 text-[var(--status-danger)]"
+                                : row.status === "fail"
+                                  ? "border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 text-[var(--status-danger)]"
+                                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
                             }`}
                           >
-                            {v.withinBudget ? "合格" : "超過"}
+                            {row.status === "pass"
+                              ? "合格"
+                              : row.status === "fail"
+                                ? "超過"
+                                : "未計測"}
                           </span>
                         </td>
                       </tr>

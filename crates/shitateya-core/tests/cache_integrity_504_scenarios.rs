@@ -520,40 +520,91 @@ fn scenario_1_long_form_60s_selective_invalidation_same_size_mtime_overwrite_and
         );
     }
 
-    // 2. Non-zero corrupted MP4 cache resilience check on segment #5.
+    // 2. Non-zero corrupted MP4 cache resilience checks on segment #5:
+    //    (a) non-zero garbage bytes, and (b) mid-file truncated real MP4 (valid ftyp header, missing moov/mdat).
     let seg5_path = app
         .resolve_preview_cache_segment_path(&pid, &plan_v1.segments[5].hash)
         .expect("seg 5 path");
+    let valid_seg5_bytes = fs::read(&seg5_path).expect("read valid seg5 mp4");
+    assert!(valid_seg5_bytes.len() > 256);
+
+    // (a) Non-zero garbage bytes
     fs::write(&seg5_path, vec![0xDE_u8; 256]).expect("write non-zero corrupt mp4");
     assert!(
         app.resolve_preview_cache_segment_path(&pid, &plan_v1.segments[5].hash)
             .is_none(),
         "corrupt non-zero mp4 must NOT resolve as valid cache"
     );
+
+    // (b) Truncated mid-file real MP4 (keeps valid leading ftyp box, cuts off moov/mdat)
+    let trunc_len = 128.min(valid_seg5_bytes.len() / 2);
+    fs::write(&seg5_path, &valid_seg5_bytes[..trunc_len]).expect("write truncated real mp4");
+    assert!(
+        app.resolve_preview_cache_segment_path(&pid, &plan_v1.segments[5].hash)
+            .is_none(),
+        "mid-file truncated mp4 with valid ftyp must NOT resolve as valid cache"
+    );
     let plan_after_corrupt = app
         .inspect_preview_cache(&pid, Some("full"))
-        .expect("inspect after corrupt");
+        .expect("inspect after truncated mp4");
     assert_eq!(
         plan_after_corrupt.segments[5].state,
         PreviewCacheSegmentState::Pending,
-        "corrupt non-zero mp4 must become Pending"
+        "truncated non-zero mp4 must become Pending"
     );
     let plan_recovered = app
         .render_preview_cache_blocking(&pid, Some("full"), Some(10_000))
-        .expect("re-render corrupt seg #5");
+        .expect("re-render truncated seg #5");
     assert_eq!(plan_recovered.ready_count, 30);
+
+    // 2c. Dedicated single-layer project to verify STILL_IMAGE_CACHE direct same-slot hit
+    //     (no other clip/track can evict shared_art.bmp between the two consecutive renders).
+    let single_proj = app
+        .create_project(
+            "Issue504_SingleLayer_StillCacheHit".to_string(),
+            CanvasSpec {
+                width: TEST_WIDTH,
+                height: TEST_HEIGHT,
+                fps: TEST_FPS,
+                background_hex: "#141518".to_string(),
+            },
+            "test",
+        )
+        .expect("create single layer project");
+    let single_pid = single_proj.document.id;
+    app.add_timeline_clip(
+        &single_pid,
+        "v1",
+        make_clip("only_shared", "単独共有絵", &shared_art, 0, 2_000),
+        ClipPlacementMode::Exact,
+        "test",
+    )
+    .expect("add single shared clip");
+    let single_v1 = app
+        .render_timeline_frame(&single_pid, 500, None)
+        .expect("prime single-slot STILL_IMAGE_CACHE with Red");
+    assert!(is_red_dominant(mean_center_rgb(&decode_png_rgba(
+        &single_v1.bytes
+    ))));
 
     // 3. Overwrite shared_art.bmp with Version B (Vivid Blue) keeping EXACT same filename,
     //    exact same byte length, AND exact same mtime!
     overwrite_solid_bmp_preserving_size_and_mtime(&shared_art, [32, 80, 230]);
 
-    // 3a. STILL_IMAGE_CACHE must immediately reflect Blue without needing cache rebuild!
+    // 3a. STILL_IMAGE_CACHE direct same-slot hit MUST immediately reflect Blue!
+    let single_v2 = app
+        .render_timeline_frame(&single_pid, 500, None)
+        .expect("direct STILL_IMAGE_CACHE hit after same-size same-mtime overwrite");
+    assert!(
+        is_blue_dominant(mean_center_rgb(&decode_png_rgba(&single_v2.bytes))),
+        "STILL_IMAGE_CACHE served stale Red on direct same-slot hit after same-size same-mtime overwrite!"
+    );
     let immediate_png = app
         .render_timeline_frame(&pid, 500, None)
-        .expect("render still immediately after same-size same-mtime overwrite");
+        .expect("render multi-track still immediately after overwrite");
     assert!(
         is_blue_dominant(mean_center_rgb(&decode_png_rgba(&immediate_png.bytes))),
-        "STILL_IMAGE_CACHE served stale Red after same-size same-mtime overwrite!"
+        "multi-track render served stale Red after same-size same-mtime overwrite!"
     );
 
     // 3b. Selective invalidation analysis: ONLY segments [0, 14, 15, 29] invalidated; 26 reused!
@@ -886,6 +937,21 @@ fn scenario_2_five_path_version_parity_and_av_cue_sync_across_three_points() {
         );
         assert!(compute_psnr_db(&path1_frames[i], &img) >= 30.0);
     }
+    // Verify Path 3 (Reopen) 3-point A/V cue alignment (flash + 1kHz preview PCM beep).
+    let path3_pcm = render_full_preview_mono_pcm(&app_reopen, &pid_reopen, 10_000);
+    for &cue_ms in &cue_points {
+        let (_, _, at_flash) =
+            extract_frame_from_cache_plan(&app_reopen, &pid_reopen, &plan_reopen, cue_ms);
+        assert!(
+            is_white_flash(mean_center_rgb(&at_flash)),
+            "Path 3 flash missing at {cue_ms}ms"
+        );
+        let onset = detect_beep_onset_ms(&path3_pcm, cue_ms).expect("Path 3 beep onset");
+        assert!(
+            onset.abs_diff(cue_ms) <= 100,
+            "Path 3 A/V mismatch at {cue_ms}ms: audio onset {onset}ms"
+        );
+    }
 
     // Reopen edge case: external same-size same-mtime overwrite while project was closed!
     overwrite_solid_bmp_preserving_size_and_mtime(&ver_b_blue, [32, 220, 64]); // Version C: Green
@@ -1111,6 +1177,18 @@ fn run_profile_benchmark(
         .render_preview_cache_blocking(&pid, Some("full"), Some(0))
         .expect("baseline full cache build");
     let before_wait_ms = t_before_wait.elapsed().as_secs_f64() * 1_000.0;
+    let probe_times = [500_u32, (duration_sec * 500), (duration_sec - 1) * 1_000];
+    let mut before_dropped_frames = 0_u32;
+    for &t_ms in &probe_times {
+        let ready = plan_before
+            .segments
+            .iter()
+            .find(|s| t_ms >= s.start_ms && t_ms < s.end_ms)
+            .is_some_and(|s| s.state == PreviewCacheSegmentState::Ready);
+        if !ready {
+            before_dropped_frames += 1;
+        }
+    }
     let before_rss_mb = app.measure_process_rss_mb();
 
     let t_before_export = Instant::now();
@@ -1132,7 +1210,7 @@ fn run_profile_benchmark(
     let before_sample = CacheMetricsSample {
         label: "修正前（初回フル生成）".to_string(),
         display_wait_ms: before_wait_ms,
-        dropped_frames: 0,
+        dropped_frames: before_dropped_frames,
         peak_memory_mb: before_rss_mb,
         export_duration_ms: before_export_ms,
         cached_segment_hits: 0,
@@ -1157,7 +1235,6 @@ fn run_profile_benchmark(
     let after_wait_ms = t_after_wait.elapsed().as_secs_f64() * 1_000.0;
 
     // Simulate real playback scrub across opening / middle / ending segments to count real frame drops & stale frames.
-    let probe_times = [500_u32, (duration_sec * 500), (duration_sec - 1) * 1_000];
     let mut dropped_frames = 0_u32;
     let mut stale_frames = 0_u32;
     for (idx, &t_ms) in probe_times.iter().enumerate() {

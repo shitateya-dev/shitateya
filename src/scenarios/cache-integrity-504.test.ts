@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createBrowserStudioClient } from "../app/studioClient";
 import {
-  buildLiveBenchmarkFromPlan,
+  buildObservedMetricsRows,
   PreviewCacheDiagnosticsPanel,
 } from "../features/timeline/PreviewCacheDiagnosticsPanel";
 import {
@@ -423,16 +423,49 @@ describe("Issue #504: 長尺キャッシュ整合・素材修正後の古い絵�
       scale: "full",
       readyHashes: new Set(plan.segments.map((s) => s.hash)),
     });
-    const liveBench = buildLiveBenchmarkFromPlan({
-      timeline: sampleTimeline,
+    // Verify honest live-observation mode: unmeasured metrics stay "未計測" (never fabricated!)
+    const liveRows = buildObservedMetricsRows({
+      benchmarkReport: null,
       plan: readyPlan,
-      profile: "short_form",
+      lastInvalidation: null,
+      budgets: DEFAULT_SHORT_FORM_CACHE_BUDGET,
+      liveBaselineWaitMs: 310,
+      liveLatestWaitMs: null,
       liveDroppedFrames: 0,
-      invalidation: null,
-      staleFrameCount: 0,
+      liveExportDurationMs: null,
+      liveMemoryMb: null,
     });
-    expect(liveBench.passed).toBe(true);
+    expect(liveRows.find((r) => r.metricKey === "display_wait_ms")?.beforeDisplay).toBe("310.0ms");
+    expect(liveRows.find((r) => r.metricKey === "display_wait_ms")?.afterDisplay).toBe("未計測");
+    expect(liveRows.find((r) => r.metricKey === "export_duration_ms")?.status).toBe("unmeasured");
+    expect(liveRows.find((r) => r.metricKey === "cache_hit_ratio")?.status).toBe("pass");
 
+    // Without observedSegmentHashes or benchmarkReport, stale badge must NOT self-compare to 0
+    const unobservedHtml = renderToStaticMarkup(
+      createElement(PreviewCacheDiagnosticsPanel, {
+        open: true,
+        onClose: () => {},
+        timeline: sampleTimeline,
+        plan: readyPlan,
+      }),
+    );
+    expect(unobservedHtml).toContain("未観測（再生で検証）");
+    expect(unobservedHtml).toContain("未計測");
+
+    // With real observedSegmentHashes mismatch, UI panel MUST flag stale frames!
+    const staleHtml = renderToStaticMarkup(
+      createElement(PreviewCacheDiagnosticsPanel, {
+        open: true,
+        onClose: () => {},
+        timeline: sampleTimeline,
+        plan: readyPlan,
+        observedSegmentHashes: { 0: "outdated_hash_from_old_art" },
+      }),
+    );
+    expect(staleHtml).toContain("古い絵 60 コマ検出");
+    expect(staleHtml).toContain("要確認（超過あり）");
+
+    // With verified benchmarkReport, full 4-metric table & pass verdict render cleanly with zero raw IDs
     const html = renderToStaticMarkup(
       createElement(PreviewCacheDiagnosticsPanel, {
         open: true,
