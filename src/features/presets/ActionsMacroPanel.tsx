@@ -392,7 +392,7 @@ export function ActionsMacroPanel({
             value={recorderState.active ? recorderState.name : draftName}
             onChange={(e) => setDraftName(e.target.value)}
             placeholder="アクション名（例: マイ定番仕上げ）"
-            className="h-[24px] min-w-[140px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:opacity-70"
+            className="h-[24px] min-w-[140px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           />
           <select
             aria-label="アクションの対象"
@@ -400,7 +400,7 @@ export function ActionsMacroPanel({
             disabled={recorderState.active}
             value={recorderState.active ? recorderState.category : draftCategory}
             onChange={(e) => setDraftCategory(e.target.value as MacroActionCategory)}
-            className="h-[24px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:opacity-70"
+            className="h-[24px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <option value="photo">写真</option>
             <option value="timeline">動画</option>
@@ -476,7 +476,7 @@ export function ActionsMacroPanel({
             </div>
 
             {recorderState.steps.length > 0 && (
-              <ol className="flex flex-wrap gap-1 text-[9px] text-[var(--text-secondary)]">
+              <ol className="flex flex-wrap gap-1 text-[10px] text-[var(--text-secondary)]">
                 {recorderState.steps.map((step, index) => (
                   <li
                     key={step.id}
@@ -532,7 +532,7 @@ export function ActionsMacroPanel({
         </button>
         <span
           data-testid="actions-match-count"
-          className="shrink-0 whitespace-nowrap text-[9px] text-[var(--text-muted)] tabular-nums"
+          className="shrink-0 whitespace-nowrap text-[10px] text-[var(--text-muted)] tabular-nums"
         >
           一致 {filteredMacros.length} / {macros.length} 件
         </span>
@@ -562,7 +562,7 @@ export function ActionsMacroPanel({
             );
           })}
         </div>
-        <span className="shrink-0 text-[9px] text-[var(--text-muted)]">
+        <span className="shrink-0 text-[10px] text-[var(--text-muted)]">
           チェックで個別 ON/OFF・順番変更が可能
         </span>
       </div>
@@ -651,7 +651,7 @@ export function ActionsMacroPanel({
                         {macro.name}
                       </span>
                       <span
-                        className={`shrink-0 rounded-[2px] border px-1 py-0 text-[9px] font-semibold ${
+                        className={`shrink-0 rounded-[2px] border px-1 py-0 text-[10px] font-semibold ${
                           isBuiltIn
                             ? "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
                             : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
@@ -659,10 +659,10 @@ export function ActionsMacroPanel({
                       >
                         {isBuiltIn ? "定番" : "独自"}
                       </span>
-                      <span className="shrink-0 rounded-[2px] bg-[var(--bg-panel)] px-1 py-0 text-[9px] text-[var(--text-secondary)]">
+                      <span className="shrink-0 rounded-[2px] bg-[var(--bg-panel)] px-1 py-0 text-[10px] text-[var(--text-secondary)]">
                         {formatMacroCategoryLabelJa(macro.category)}
                       </span>
-                      <span className="shrink-0 text-[9px] text-[var(--text-muted)] tabular-nums">
+                      <span className="shrink-0 text-[10px] text-[var(--text-muted)] tabular-nums">
                         {enabledCount}/{totalCount} 手順
                       </span>
                     </button>
@@ -688,7 +688,7 @@ export function ActionsMacroPanel({
                         data-testid="actions-run-button"
                         disabled={isRunning || enabledCount === 0}
                         onClick={() => void handleRunMacro(macro)}
-                        className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                        className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
                         <Play className="h-2.5 w-2.5 fill-current" />
                         <span>一括実行</span>
@@ -806,10 +806,10 @@ export function ActionsMacroPanel({
                                 onChange={() => handleToggleStep(macro.id, step.id)}
                                 className="h-3 w-3 shrink-0 accent-[var(--accent-focus)]"
                               />
-                              <span className="shrink-0 text-[9px] text-[var(--text-muted)] tabular-nums">
+                              <span className="shrink-0 text-[10px] text-[var(--text-muted)] tabular-nums">
                                 {index + 1}.
                               </span>
-                              <span className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 py-0 text-[9px] text-[var(--text-secondary)] no-underline">
+                              <span className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 py-0 text-[10px] text-[var(--text-secondary)] no-underline">
                                 {formatMacroStepKindLabelJa(step.kind)}
                               </span>
                               <span className="truncate font-medium">{step.labelJa}</span>
@@ -822,7 +822,7 @@ export function ActionsMacroPanel({
                                 title="手順を1つ上へ移動"
                                 aria-label={`${step.labelJa} を上へ移動`}
                                 onClick={() => handleMoveStep(macro.id, step.id, -1)}
-                                className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+                                className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                               >
                                 <ArrowUp className="h-2.5 w-2.5" />
                               </button>
@@ -832,7 +832,7 @@ export function ActionsMacroPanel({
                                 title="手順を1つ下へ移動"
                                 aria-label={`${step.labelJa} を下へ移動`}
                                 onClick={() => handleMoveStep(macro.id, step.id, 1)}
-                                className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+                                className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                               >
                                 <ArrowDown className="h-2.5 w-2.5" />
                               </button>
@@ -842,7 +842,7 @@ export function ActionsMacroPanel({
                                 title="この手順を削除"
                                 aria-label={`${step.labelJa} を削除`}
                                 onClick={() => handleRemoveStep(macro.id, step.id)}
-                                className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:opacity-35"
+                                className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                               >
                                 <X className="h-2.5 w-2.5" />
                               </button>
@@ -852,7 +852,7 @@ export function ActionsMacroPanel({
                       </ol>
 
                       {isBuiltIn ? (
-                        <p className="mt-1.5 text-[9px] text-[var(--text-muted)]">
+                        <p className="mt-1.5 text-[10px] text-[var(--text-muted)]">
                           定番アクションは保護されています（右上の複製から編集・手順追加ができます）。
                         </p>
                       ) : (

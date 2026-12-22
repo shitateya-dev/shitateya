@@ -476,7 +476,7 @@ export function ClipAttributesTagsPanel({
             <ClipboardCopy className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
             <span className="whitespace-nowrap">属性コピー＆選択ペースト</span>
           </span>
-          <div className="flex shrink-0 items-center gap-1 text-[9px]">
+          <div className="flex shrink-0 items-center gap-1 text-[10px]">
             <button
               type="button"
               data-testid="clip-attrs-select-all-btn"
@@ -501,7 +501,7 @@ export function ClipAttributesTagsPanel({
           data-testid="clip-attrs-copy-btn"
           disabled={!selectedClip || busy}
           onClick={handleCopyFromSelected}
-          className="flex h-[24px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)]/70 bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:brightness-110 disabled:opacity-40"
+          className="flex h-[24px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[3px] border border-[var(--tone-blue-border)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           <ClipboardCopy className="h-3 w-3 shrink-0" />
           <span>選択クリップから属性をコピー</span>
@@ -510,7 +510,7 @@ export function ClipAttributesTagsPanel({
         {projectState.copiedAttributes ? (
           <div
             data-testid="clip-attrs-source-banner"
-            className="flex items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[9px]"
+            className="flex items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px]"
           >
             <span className="min-w-0 truncate text-[var(--text-secondary)]">
               コピー元:{" "}
@@ -529,7 +529,7 @@ export function ClipAttributesTagsPanel({
             </button>
           </div>
         ) : (
-          <p className="text-[9px] text-[var(--text-muted)]">
+          <p className="text-[10px] text-[var(--text-muted)]">
             コピー元のクリップを選んで「属性をコピー」すると、項目を選んで一括反映できます。
           </p>
         )}
@@ -539,7 +539,7 @@ export function ClipAttributesTagsPanel({
             <label
               key={category.id}
               data-testid={`clip-attr-option-${category.id}`}
-              className="flex min-w-0 cursor-pointer items-center gap-1 rounded-[2px] px-1 py-0.5 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] select-none"
+              className="flex min-w-0 cursor-pointer items-center gap-1 rounded-[2px] px-1 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] select-none"
             >
               <input
                 type="checkbox"
@@ -559,7 +559,7 @@ export function ClipAttributesTagsPanel({
             data-testid="clip-attrs-paste-selected-btn"
             disabled={!canPaste || !selectedClip || busy}
             onClick={handlePasteSelected}
-            className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+            className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <ClipboardPaste className="h-3 w-3 shrink-0" />
             <span>選択クリップへ貼り付け ({selectedCategoryCount}項目)</span>
@@ -570,7 +570,7 @@ export function ClipAttributesTagsPanel({
             data-testid="clip-attrs-paste-same-color-btn"
             disabled={!canPaste || sameColorPasteTargets.length === 0 || busy}
             onClick={handlePasteSameColor}
-            className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+            className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Tag className="h-3 w-3 shrink-0" />
             <span>同色タグすべてへ一括貼り付け ({sameColorPasteTargets.length})</span>
@@ -581,7 +581,7 @@ export function ClipAttributesTagsPanel({
             data-testid="clip-attrs-paste-same-track-btn"
             disabled={!canPaste || sameTrackPasteTargets.length === 0 || busy}
             onClick={handlePasteSameTrack}
-            className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+            className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <ClipboardPaste className="h-3 w-3 shrink-0" />
             <span>同トラックすべてへ一括貼り付け ({sameTrackPasteTargets.length})</span>
@@ -597,12 +597,12 @@ export function ClipAttributesTagsPanel({
       >
         <div className="flex items-center justify-between gap-1.5">
           <span className="flex items-center gap-1 font-semibold text-[var(--text-secondary)]">
-            <Tag className="h-3 w-3 shrink-0 text-[#fb923c]" />
+            <Tag className="h-3 w-3 shrink-0 text-[var(--tone-amber-fg)]" />
             <span className="whitespace-nowrap">色タグ＆同色選択</span>
           </span>
           <span
             data-testid="clip-tag-current-label"
-            className="truncate rounded-[2px] px-1.5 py-0.5 text-[9px] font-medium text-[var(--text-primary)]"
+            className="truncate rounded-[2px] border border-[var(--border-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)]"
             style={{ backgroundColor: selectedTagMeta.tintRgba }}
           >
             {selectedTagMeta.label}
@@ -616,6 +616,8 @@ export function ClipAttributesTagsPanel({
           {CLIP_COLOR_TAGS.map((tag) => {
             const active = selectedClipTagId === tag.id;
             const count = tagCounts[tag.id];
+            const darkCheck =
+              tag.id === "orange" || tag.id === "apricot" || tag.id === "lime" || tag.id === "teal";
             return (
               <button
                 key={tag.id}
@@ -626,14 +628,26 @@ export function ClipAttributesTagsPanel({
                 title={`${tag.label} (${count}件)`}
                 disabled={!selectedClip}
                 onClick={() => handleAssignTag(tag.id)}
-                className={`relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full border transition-transform disabled:opacity-40 ${
+                className={`relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full border transition-transform disabled:cursor-not-allowed disabled:opacity-100 disabled:ring-0 disabled:border-[var(--select-border-disabled)] ${
                   active
-                    ? "scale-105 border-white ring-1 ring-white/70"
-                    : "border-white/20 hover:scale-105 hover:border-white/70"
+                    ? "scale-105 border-[var(--text-primary)] ring-2 ring-[var(--accent-focus)]"
+                    : "border-[var(--border-default)] hover:scale-105 hover:border-[var(--text-primary)]"
                 }`}
-                style={{ backgroundColor: tag.swatchHex }}
+                style={{
+                  backgroundColor: selectedClip ? tag.swatchHex : "var(--select-bg-disabled)",
+                }}
               >
-                {active && <Check className="h-3 w-3 text-[#0f172a] drop-shadow" />}
+                {active && (
+                  <Check
+                    className={`h-3 w-3 ${
+                      !selectedClip
+                        ? "text-[var(--select-fg-disabled)]"
+                        : darkCheck
+                          ? "text-[#0f172a]"
+                          : "text-[#ffffff]"
+                    }`}
+                  />
+                )}
               </button>
             );
           })}
@@ -644,7 +658,7 @@ export function ClipAttributesTagsPanel({
           data-testid="clip-tag-select-same-color-btn"
           disabled={sameColorMatches.length === 0}
           onClick={handleSelectSameColorClips}
-          className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+          className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           <span>
             同色クリップを一覧表示・選択 ({effectiveSameColorMeta.shortLabel}:{" "}
@@ -657,7 +671,7 @@ export function ClipAttributesTagsPanel({
             data-testid="clip-tag-same-color-list"
             className="max-h-[84px] space-y-1 overflow-y-auto rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5"
           >
-            <div className="flex items-center justify-between text-[9px] text-[var(--text-muted)]">
+            <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
               <span>
                 「{effectiveSameColorMeta.label}」一覧 ({sameColorMatches.length}件)
               </span>
@@ -678,7 +692,7 @@ export function ClipAttributesTagsPanel({
                     type="button"
                     data-testid={`clip-tag-match-${match.clipId}`}
                     onClick={() => studio.selectClip(match.trackId, match.clipId)}
-                    className={`flex max-w-full items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[9px] whitespace-nowrap ${
+                    className={`flex max-w-full items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] whitespace-nowrap ${
                       isCurrent
                         ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                         : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -689,7 +703,7 @@ export function ClipAttributesTagsPanel({
                       style={{ backgroundColor: effectiveSameColorMeta.swatchHex }}
                     />
                     <span className="truncate">{match.clipName}</span>
-                    <span className="shrink-0 font-timecode text-[8px] text-[var(--text-muted)] tabular-nums">
+                    <span className="shrink-0 font-timecode text-[10px] text-[var(--text-muted)] tabular-nums">
                       {formatRulerLabel(match.startMs)}
                     </span>
                   </button>
@@ -704,7 +718,7 @@ export function ClipAttributesTagsPanel({
           data-testid="clip-tag-filter-row"
           className="flex items-center justify-between gap-1 border-t border-[var(--border-subtle)] pt-1.5"
         >
-          <span className="flex shrink-0 items-center gap-1 text-[9px] text-[var(--text-muted)] whitespace-nowrap">
+          <span className="flex shrink-0 items-center gap-1 text-[10px] text-[var(--text-muted)] whitespace-nowrap">
             <Filter className="h-2.5 w-2.5" />
             <span>強調表示:</span>
           </span>
@@ -714,7 +728,7 @@ export function ClipAttributesTagsPanel({
               data-testid="clip-tag-filter-all"
               aria-pressed={projectState.activeColorFilter === "all"}
               onClick={() => clipAttributesTagsActions.setActiveColorFilter(projectScopeId, "all")}
-              className={`h-[18px] shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 text-[9px] font-medium ${
+              className={`h-[18px] shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium ${
                 projectState.activeColorFilter === "all"
                   ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                   : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -740,8 +754,8 @@ export function ClipAttributesTagsPanel({
                   }
                   className={`h-4 w-4 shrink-0 rounded-full border transition-transform ${
                     active
-                      ? "scale-110 border-white ring-1 ring-white/80"
-                      : "border-white/20 opacity-80 hover:opacity-100"
+                      ? "scale-110 border-[var(--text-primary)] ring-2 ring-[var(--accent-focus)]"
+                      : "border-[var(--border-default)] hover:scale-105 hover:border-[var(--text-primary)]"
                   }`}
                   style={{ backgroundColor: tag.swatchHex }}
                 />
@@ -759,11 +773,11 @@ export function ClipAttributesTagsPanel({
       >
         <div className="flex items-center justify-between gap-1.5">
           <span className="flex items-center gap-1 font-semibold text-[var(--text-secondary)]">
-            <ArrowLeftToLine className="h-3 w-3 shrink-0 text-[#38bdf8]" />
+            <ArrowLeftToLine className="h-3 w-3 shrink-0 text-[var(--tone-cyan-fg)]" />
             <span className="whitespace-nowrap">空きギャップを一括詰め</span>
           </span>
           {activeGapTrack && (
-            <span className="truncate text-[9px] text-[var(--text-muted)]">
+            <span className="truncate text-[10px] text-[var(--text-muted)]">
               {activeGapTrack.name}
             </span>
           )}
@@ -772,10 +786,10 @@ export function ClipAttributesTagsPanel({
         <div className="flex items-center justify-between gap-2">
           <span
             data-testid="clip-gap-summary"
-            className={`min-w-0 truncate rounded-[2px] px-1.5 py-0.5 text-[9.5px] font-medium tabular-nums ${
+            className={`min-w-0 truncate rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium tabular-nums ${
               gapAnalysis.gapCount > 0
-                ? "border border-[#f59e0b]/45 bg-[#f59e0b]/15 text-[#fde68a]"
-                : "border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
             }`}
           >
             {gapAnalysis.gapCount > 0
@@ -783,7 +797,7 @@ export function ClipAttributesTagsPanel({
               : "ギャップなし"}
           </span>
 
-          <label className="flex shrink-0 cursor-pointer items-center gap-1 text-[9px] text-[var(--text-secondary)] whitespace-nowrap select-none">
+          <label className="flex shrink-0 cursor-pointer items-center gap-1 text-[10px] text-[var(--text-secondary)] whitespace-nowrap select-none">
             <input
               type="checkbox"
               data-testid="clip-gap-include-leading-toggle"
@@ -801,7 +815,7 @@ export function ClipAttributesTagsPanel({
             data-testid="clip-gap-close-btn"
             disabled={closeGapsPlan.shifts.length === 0 || busy}
             onClick={() => void handleCloseGaps()}
-            className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1.5 text-[9.5px] font-semibold text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)] disabled:opacity-40"
+            className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <ArrowLeftToLine className="h-3 w-3 shrink-0" />
             <span>ギャップを一括で詰める</span>
@@ -812,7 +826,7 @@ export function ClipAttributesTagsPanel({
             data-testid="clip-gap-undo-btn"
             disabled={!projectState.lastGapCloseUndo || busy}
             onClick={() => void handleUndoCloseGaps()}
-            className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+            className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <RotateCcw className="h-3 w-3 shrink-0" />
             <span>詰める前へ戻す</span>
@@ -823,7 +837,7 @@ export function ClipAttributesTagsPanel({
       {statusNote && (
         <p
           data-testid="clip-attrs-tags-status"
-          className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[9px] leading-snug text-[var(--text-secondary)]"
+          className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] leading-snug text-[var(--text-secondary)]"
         >
           {statusNote}
         </p>

@@ -77,7 +77,7 @@ function BlendIfRangeEditor({
         <span className="font-semibold text-[var(--text-primary)]">{title}</span>
         <span
           data-testid={`blend-if-${scopeKey}-summary`}
-          className="shrink-0 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+          className="shrink-0 font-mono text-[10px] text-[var(--text-muted)] tabular-nums"
         >
           {range.blackClip}–{range.blackFeather} / {range.whiteFeather}–{range.whiteClip}
         </span>
@@ -94,13 +94,17 @@ function BlendIfRangeEditor({
           preserveAspectRatio="none"
           aria-hidden="true"
           data-testid={`blend-if-${scopeKey}-curve`}
-          className={`h-full w-full ${enabled ? "opacity-100" : "opacity-45"}`}
+          className="h-full w-full"
         >
-          <polygon points={areaPoints} fill="rgba(59, 130, 246, 0.28)" />
+          <polygon
+            points={areaPoints}
+            fill={enabled ? "rgba(59, 130, 246, 0.28)" : "rgba(148, 163, 184, 0.14)"}
+          />
           <polyline
             points={linePoints}
             fill="none"
-            stroke="#f4f6fa"
+            stroke={enabled ? "#f4f6fa" : "#94a3b8"}
+            strokeDasharray={enabled ? undefined : "3 3"}
             strokeWidth="1.5"
             vectorEffect="non-scaling-stroke"
           />
@@ -250,14 +254,14 @@ export function BlendIfPanel({
             {isActive && (
               <span
                 data-testid="blend-if-active-badge"
-                className="shrink-0 rounded-[2px] bg-[var(--accent-tint)] px-1 text-[9px] text-[var(--text-primary)]"
+                className="shrink-0 rounded-[2px] bg-[var(--accent-tint)] px-1 text-[10px] text-[var(--text-primary)]"
               >
                 適用中
               </span>
             )}
           </div>
           {layerName && (
-            <div className="truncate text-[9px] text-[var(--text-muted)]">{layerName}</div>
+            <div className="truncate text-[10px] text-[var(--text-muted)]">{layerName}</div>
           )}
         </div>
 
@@ -269,7 +273,7 @@ export function BlendIfPanel({
             aria-pressed={config.enabled}
             aria-label="輝度ブレンド条件の有効切替"
             onClick={handleToggleEnabled}
-            className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+            className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               config.enabled
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -286,7 +290,7 @@ export function BlendIfPanel({
             aria-label="輝度ブレンド条件をリセット"
             title="輝度ブレンド条件を初期状態へ戻す"
             onClick={handleReset}
-            className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <RotateCcw className="h-2.5 w-2.5" />
             <span>リセット</span>
@@ -308,7 +312,7 @@ export function BlendIfPanel({
                 data-testid={`blend-if-channel-${ch.id}`}
                 aria-pressed={selected}
                 onClick={() => handleChannelChange(ch.id)}
-                className={`h-[22px] shrink-0 rounded-[2px] border px-1 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+                className={`h-[22px] shrink-0 rounded-[2px] border px-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   selected
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -336,7 +340,7 @@ export function BlendIfPanel({
                 aria-pressed={selected}
                 title={preset.description}
                 onClick={() => handlePresetClick(preset.id)}
-                className={`h-[24px] shrink-0 truncate rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+                className={`h-[24px] shrink-0 truncate rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   selected
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"

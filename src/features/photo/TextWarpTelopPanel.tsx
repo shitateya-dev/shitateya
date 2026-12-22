@@ -147,14 +147,14 @@ export function TextWarpTelopPanel({
             {isActive && (
               <span
                 data-testid="text-warp-telop-active-badge"
-                className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--accent-tint)] px-1 text-[9px] text-[var(--text-primary)]"
+                className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--accent-tint)] px-1 text-[10px] text-[var(--text-primary)]"
               >
                 適用中
               </span>
             )}
           </div>
           {layerName && (
-            <div className="truncate text-[9px] text-[var(--text-muted)]">{layerName}</div>
+            <div className="truncate text-[10px] text-[var(--text-muted)]">{layerName}</div>
           )}
         </div>
 
@@ -166,7 +166,7 @@ export function TextWarpTelopPanel({
             aria-pressed={config.enabled}
             aria-label="ワープ文字・多重縁取りの有効切替"
             onClick={handleToggleEnabled}
-            className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+            className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               config.enabled
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -187,7 +187,7 @@ export function TextWarpTelopPanel({
             aria-label="ワープ文字・多重縁取りをリセット"
             title="ワープ変形・多重縁取り・文字グラデーションを初期状態へ戻す"
             onClick={handleReset}
-            className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <RotateCcw className="h-2.5 w-2.5 shrink-0" />
             <span>リセット</span>
@@ -221,7 +221,7 @@ export function TextWarpTelopPanel({
                 aria-pressed={selected}
                 title={preset.description}
                 onClick={() => handleApplyPreset(preset.id)}
-                className={`flex items-center gap-1 overflow-hidden rounded-[2px] border px-1 py-1 text-left transition-colors disabled:opacity-45 ${
+                className={`flex items-center gap-1 overflow-hidden rounded-[2px] border px-1 py-1 text-left transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   selected
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -229,7 +229,7 @@ export function TextWarpTelopPanel({
               >
                 <span
                   aria-hidden="true"
-                  className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border text-[9px] font-black leading-none"
+                  className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border text-[10px] font-black leading-none"
                   style={{
                     background: preset.previewBgCss,
                     borderColor: preset.previewStrokeColor,
@@ -246,7 +246,7 @@ export function TextWarpTelopPanel({
                     あ
                   </span>
                 </span>
-                <span className="truncate whitespace-nowrap text-[9.5px] font-medium">
+                <span className="truncate whitespace-nowrap text-[10px] font-medium">
                   {preset.label}
                 </span>
               </button>
@@ -277,7 +277,7 @@ export function TextWarpTelopPanel({
                 data-testid={`telop-warp-kind-${kind.id}`}
                 aria-pressed={active}
                 onClick={() => handleSelectWarpKind(kind.id)}
-                className={`h-[22px] whitespace-nowrap rounded-[2px] border px-1 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+                className={`h-[22px] whitespace-nowrap rounded-[2px] border px-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   active
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -306,13 +306,13 @@ export function TextWarpTelopPanel({
             aria-label="曲がり強さ"
             value={config.warp.bendPercent}
             onChange={(e) => handleWarpField("bendPercent", Number(e.target.value))}
-            className="h-1.5 w-full cursor-pointer accent-[var(--accent-focus)] disabled:opacity-40"
+            className="h-1.5 w-full cursor-pointer accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
           />
         </label>
 
         <div className="grid grid-cols-2 gap-2">
           <label className="block space-y-0.5">
-            <div className="flex items-center justify-between text-[9px] text-[var(--text-muted)]">
+            <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
               <span>水平歪み</span>
               <span className="tabular-nums">{config.warp.horizontalDistort}%</span>
             </div>
@@ -326,12 +326,12 @@ export function TextWarpTelopPanel({
               aria-label="水平歪み"
               value={config.warp.horizontalDistort}
               onChange={(e) => handleWarpField("horizontalDistort", Number(e.target.value))}
-              className="h-1.5 w-full cursor-pointer accent-[var(--accent-focus)] disabled:opacity-40"
+              className="h-1.5 w-full cursor-pointer accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
             />
           </label>
 
           <label className="block space-y-0.5">
-            <div className="flex items-center justify-between text-[9px] text-[var(--text-muted)]">
+            <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
               <span>垂直歪み</span>
               <span className="tabular-nums">{config.warp.verticalDistort}%</span>
             </div>
@@ -345,7 +345,7 @@ export function TextWarpTelopPanel({
               aria-label="垂直歪み"
               value={config.warp.verticalDistort}
               onChange={(e) => handleWarpField("verticalDistort", Number(e.target.value))}
-              className="h-1.5 w-full cursor-pointer accent-[var(--accent-focus)] disabled:opacity-40"
+              className="h-1.5 w-full cursor-pointer accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
             />
           </label>
         </div>
@@ -388,7 +388,7 @@ export function TextWarpTelopPanel({
                     }
                     className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
                   />
-                  <span className="w-7 text-right tabular-nums text-[9px] text-[var(--text-muted)]">
+                  <span className="w-7 text-right tabular-nums text-[10px] text-[var(--text-muted)]">
                     {stroke.widthPx}px
                   </span>
                 </div>
@@ -404,7 +404,7 @@ export function TextWarpTelopPanel({
                 aria-label={`${stroke.label}の太さ`}
                 value={stroke.widthPx}
                 onChange={(e) => handleOutlinePatch(stroke.id, { widthPx: Number(e.target.value) })}
-                className="h-1.5 w-full cursor-pointer accent-[var(--accent-focus)] disabled:opacity-40"
+                className="h-1.5 w-full cursor-pointer accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
               />
             </div>
           ))}
@@ -464,7 +464,7 @@ export function TextWarpTelopPanel({
                   shadow: { ...config.shadow, blurPx: Number(e.target.value) },
                 })
               }
-              className="h-1.5 w-16 cursor-pointer accent-[var(--accent-focus)] disabled:opacity-40"
+              className="h-1.5 w-16 cursor-pointer accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
             />
           </div>
         </div>
@@ -494,7 +494,7 @@ export function TextWarpTelopPanel({
             />
             <span className="whitespace-nowrap">文字グラデーション塗り</span>
           </label>
-          <span className="tabular-nums text-[9px] text-[var(--text-muted)]">
+          <span className="tabular-nums text-[10px] text-[var(--text-muted)]">
             {config.gradientFill.angleDeg}°
           </span>
         </div>
@@ -506,7 +506,7 @@ export function TextWarpTelopPanel({
         />
 
         <label className="block space-y-0.5">
-          <div className="flex items-center justify-between text-[9px] text-[var(--text-muted)]">
+          <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
             <span>グラデーション角度</span>
             <span className="tabular-nums">{config.gradientFill.angleDeg}°</span>
           </div>
@@ -530,7 +530,7 @@ export function TextWarpTelopPanel({
                 },
               })
             }
-            className="h-1.5 w-full cursor-pointer accent-[var(--accent-focus)] disabled:opacity-40"
+            className="h-1.5 w-full cursor-pointer accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
           />
         </label>
 
@@ -544,7 +544,7 @@ export function TextWarpTelopPanel({
           ).map((item) => (
             <label
               key={item.testId}
-              className="flex flex-col items-center gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] py-1 text-[9px] text-[var(--text-muted)]"
+              className="flex flex-col items-center gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] py-1 text-[10px] text-[var(--text-muted)]"
             >
               <span className="whitespace-nowrap">{item.label}</span>
               <input

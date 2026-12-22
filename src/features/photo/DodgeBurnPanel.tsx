@@ -65,10 +65,20 @@ function CompactDodgeBurnSlider({
   return (
     <div className="space-y-0.5">
       <div className="flex items-center justify-between gap-2 text-[10px]">
-        <span className="truncate text-[var(--text-secondary)]">{label}</span>
+        <span
+          className={`truncate ${
+            disabled ? "text-[var(--select-fg-disabled)]" : "text-[var(--text-secondary)]"
+          }`}
+        >
+          {label}
+        </span>
         <span
           data-testid={`${testId}-value`}
-          className="min-w-[40px] shrink-0 rounded-[2px] bg-[var(--bg-panel)] px-1 py-0 text-right font-mono text-[10px] text-[var(--text-primary)] tabular-nums"
+          className={`min-w-[40px] shrink-0 rounded-[2px] border px-1 py-0 text-right font-mono text-[10px] tabular-nums ${
+            disabled
+              ? "border-[var(--select-border-disabled)] bg-[var(--select-bg-disabled)] text-[var(--select-fg-disabled)]"
+              : "border-transparent bg-[var(--bg-panel)] text-[var(--text-primary)]"
+          }`}
         >
           {Math.round(value)}
           {suffix}
@@ -91,7 +101,7 @@ function CompactDodgeBurnSlider({
           value={value}
           disabled={disabled}
           onChange={(e) => onChange(Number.parseFloat(e.target.value))}
-          className="st-range absolute inset-0 h-full w-full opacity-95"
+          className="st-range absolute inset-0 h-full w-full cursor-pointer disabled:cursor-not-allowed disabled:opacity-100"
         />
       </div>
     </div>
@@ -147,7 +157,7 @@ export function DodgeBurnPanel({
             aria-hidden="true"
             className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border ${
               isActive
-                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
             }`}
           >
@@ -166,12 +176,12 @@ export function DodgeBurnPanel({
           </span>
           <span
             data-testid="dodge-burn-status-badge"
-            className={`shrink-0 whitespace-nowrap rounded-[2px] px-1 py-0 text-[9px] font-medium ${
+            className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1 py-0 text-[10px] font-medium ${
               state.showBeforeOriginal || !state.enabled
-                ? "bg-[rgba(217,164,65,0.14)] text-[var(--status-warn)]"
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                 : isActive
-                  ? "bg-[var(--accent-tint)] text-[var(--accent-focus)]"
-                  : "bg-[var(--bg-panel)] text-[var(--text-muted)]"
+                  ? "border-[var(--tone-blue-border)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
             }`}
           >
             {statusText}
@@ -188,10 +198,10 @@ export function DodgeBurnPanel({
             state.enabled ? "覆い焼き・焼き込みを一時無効にする" : "覆い焼き・焼き込みを有効にする"
           }
           onClick={onToggleEnabled}
-          className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+          className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             state.enabled
               ? "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              : "border-[var(--status-warn)]/60 bg-[rgba(217,164,65,0.12)] text-[var(--status-warn)]"
+              : "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
           }`}
         >
           {state.enabled ? <Eye className="h-2.5 w-2.5" /> : <EyeOff className="h-2.5 w-2.5" />}
@@ -207,7 +217,7 @@ export function DodgeBurnPanel({
           disabled={disabled}
           data-testid="dodge-burn-mode-dodge"
           onClick={() => onSetMode("dodge")}
-          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             state.mode === "dodge"
               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
               : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -222,7 +232,7 @@ export function DodgeBurnPanel({
           disabled={disabled}
           data-testid="dodge-burn-mode-burn"
           onClick={() => onSetMode("burn")}
-          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             state.mode === "burn"
               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
               : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -237,7 +247,7 @@ export function DodgeBurnPanel({
           disabled={disabled}
           data-testid="dodge-burn-mode-sponge-saturate"
           onClick={() => onSetMode("sponge_saturate")}
-          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             state.mode === "sponge_saturate"
               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
               : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -252,7 +262,7 @@ export function DodgeBurnPanel({
           disabled={disabled}
           data-testid="dodge-burn-mode-sponge-desaturate"
           onClick={() => onSetMode("sponge_desaturate")}
-          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             state.mode === "sponge_desaturate"
               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
               : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -271,16 +281,16 @@ export function DodgeBurnPanel({
           data-testid="dodge-burn-paint-toggle-btn"
           aria-pressed={paintActive}
           onClick={onTogglePaintActive}
-          className={`flex w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] border px-2 py-1 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+          className={`flex w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] border px-2 py-1 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             paintActive
-              ? "border-[var(--accent-focus)] bg-[var(--accent-focus)] text-[var(--bg-canvas)]"
-              : "border-[var(--accent-focus)]/70 bg-[var(--accent-tint)] text-[var(--text-primary)] hover:opacity-90"
+              ? "border-[var(--accent-focus)] bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
+              : "border-[var(--tone-blue-border)] bg-[var(--accent-tint)] text-[var(--text-primary)] hover:bg-[var(--tone-blue-bg-hover)]"
           }`}
         >
           <Paintbrush className="h-3 w-3 shrink-0" strokeWidth={1.9} />
           <span>キャンバス上で描画</span>
           {paintActive && (
-            <span className="rounded-[2px] bg-[var(--bg-canvas)]/20 px-1 py-0 text-[9px] font-bold">
+            <span className="rounded-[2px] bg-[var(--bg-canvas)]/20 px-1 py-0 text-[10px] font-bold">
               描画中
             </span>
           )}
@@ -288,7 +298,7 @@ export function DodgeBurnPanel({
 
         <div
           data-testid="dodge-burn-mode-guide"
-          className="text-[9.5px] leading-snug text-[var(--text-muted)]"
+          className="text-[10px] leading-snug text-[var(--text-muted)]"
         >
           {state.mode === "dodge"
             ? "対象階調を保ちながら、なぞった部分だけを自然に明るく引き上げます。"
@@ -304,7 +314,7 @@ export function DodgeBurnPanel({
       <div className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
         <div className="flex items-center justify-between gap-2 text-[10px]">
           <span className="text-[var(--text-secondary)]">対象階調</span>
-          <span className="text-[9px] text-[var(--text-muted)]">
+          <span className="text-[10px] text-[var(--text-muted)]">
             {isSpongeMode ? "スポンジは全階調に作用" : TONAL_RANGE_LABELS[state.range]}
           </span>
         </div>
@@ -319,7 +329,7 @@ export function DodgeBurnPanel({
                 disabled={controlsDisabled}
                 data-testid={`dodge-burn-range-${rangeOption}`}
                 onClick={() => onSetRange(rangeOption)}
-                className={`flex items-center justify-center whitespace-nowrap rounded-[2px] border px-1 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                className={`flex items-center justify-center whitespace-nowrap rounded-[2px] border px-1 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   selected
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -364,7 +374,13 @@ export function DodgeBurnPanel({
           disabled={controlsDisabled}
           onChange={(hardness) => onUpdateBrushParams({ hardness })}
         />
-        <label className="flex cursor-pointer items-center justify-between gap-2 pt-0.5 text-[10px] text-[var(--text-secondary)]">
+        <label
+          className={`flex items-center justify-between gap-2 pt-0.5 text-[10px] ${
+            controlsDisabled
+              ? "cursor-not-allowed text-[var(--select-fg-disabled)]"
+              : "cursor-pointer text-[var(--text-secondary)]"
+          }`}
+        >
           <span>色味を保護</span>
           <input
             type="checkbox"
@@ -372,7 +388,7 @@ export function DodgeBurnPanel({
             checked={state.protectTones}
             disabled={controlsDisabled}
             onChange={(e) => onUpdateBrushParams({ protectTones: e.target.checked })}
-            className="h-3.5 w-3.5 accent-[var(--accent-focus)]"
+            className="h-3.5 w-3.5 accent-[var(--accent-focus)] disabled:cursor-not-allowed"
           />
         </label>
       </div>
@@ -386,9 +402,9 @@ export function DodgeBurnPanel({
             data-testid="dodge-burn-compare-btn"
             aria-pressed={state.showBeforeOriginal}
             onClick={() => onToggleShowBeforeOriginal(!state.showBeforeOriginal)}
-            className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+            className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               state.showBeforeOriginal
-                ? "border-[var(--status-warn)] bg-[rgba(217,164,65,0.16)] text-[var(--status-warn)]"
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                 : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -401,7 +417,7 @@ export function DodgeBurnPanel({
             disabled={disabled || strokeCount === 0}
             data-testid="dodge-burn-undo-btn"
             onClick={onUndoLastStroke}
-            className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Undo2 className="h-2.5 w-2.5 shrink-0" />
             <span>1つ戻す</span>
@@ -412,14 +428,14 @@ export function DodgeBurnPanel({
             disabled={disabled || strokeCount === 0}
             data-testid="dodge-burn-clear-btn"
             onClick={onClearStrokes}
-            className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <RotateCcw className="h-2.5 w-2.5 shrink-0" />
             <span>すべて戻す</span>
           </button>
         </div>
 
-        <div className="flex items-center justify-between gap-1.5 text-[9.5px] text-[var(--text-muted)]">
+        <div className="flex items-center justify-between gap-1.5 text-[10px] text-[var(--text-muted)]">
           <span data-testid="dodge-burn-stroke-summary" className="truncate tabular-nums">
             履歴: {strokeCount}件（覆い焼き {dodgeCount} / 焼き込み {burnCount} / スポンジ{" "}
             {spongeCount}）

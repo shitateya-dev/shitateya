@@ -1621,7 +1621,7 @@ export function PhotoInspector({
             type="button"
             data-testid="photo-inspector-expand-all-toggle"
             onClick={toggleExpandAll}
-            className="ml-auto mb-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="ml-auto mb-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             {allSectionsOpen || allSectionsMode ? "標準表示" : "全展開"}
           </button>
@@ -1686,7 +1686,7 @@ export function PhotoInspector({
               type="button"
               data-testid="photo-inspector-open-content-editor-btn"
               onClick={() => focusSingleSection("transform")}
-              className="shrink-0 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:opacity-90"
+              className="shrink-0 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--tone-blue-bg-hover)]"
             >
               {selectedLayerIsText ? "テキストを編集" : "図形を編集"}
             </button>
@@ -1724,7 +1724,7 @@ export function PhotoInspector({
               {(!activeRetouchHeal.enabled || activeRetouchHeal.strokes.length > 0) && (
                 <span
                   data-testid="photo-retouch-heal-badge"
-                  className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                  className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[10px] text-[var(--text-muted)] tabular-nums"
                 >
                   {activeRetouchHeal.showBeforeOriginal
                     ? "比較中"
@@ -1795,7 +1795,7 @@ export function PhotoInspector({
               {(!activeDodgeBurn.enabled || activeDodgeBurn.strokes.length > 0) && (
                 <span
                   data-testid="photo-dodge-burn-badge"
-                  className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                  className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[10px] text-[var(--text-muted)] tabular-nums"
                 >
                   {activeDodgeBurn.showBeforeOriginal
                     ? "比較中"
@@ -1858,7 +1858,7 @@ export function PhotoInspector({
               {(!activeDetailDehaze.enabled || detailDehazeHasParams) && (
                 <span
                   data-testid="photo-detail-dehaze-badge"
-                  className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                  className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[10px] text-[var(--text-muted)] tabular-nums"
                 >
                   {activeDetailDehaze.showBeforeOriginal
                     ? "比較中"
@@ -1919,7 +1919,7 @@ export function PhotoInspector({
                 return (
                   <span
                     data-testid="photo-semantic-paint-badge"
-                    className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                    className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[10px] text-[var(--text-muted)] tabular-nums"
                   >
                     {semanticPaintState.bucketPaintActive ? "塗り中" : `${count}箇所`}
                   </span>
@@ -2011,7 +2011,7 @@ export function PhotoInspector({
                 return (
                   <span
                     data-testid="photo-onion-skin-badge"
-                    className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                    className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[10px] text-[var(--text-muted)] tabular-nums"
                   >
                     {onionSkinState.penDrawActive
                       ? "作画中"
@@ -2052,7 +2052,7 @@ export function PhotoInspector({
                 return (
                   <span
                     data-testid="photo-bone-deform-badge"
-                    className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                    className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[10px] text-[var(--text-muted)] tabular-nums"
                   >
                     再利用 {projBone.actualReuseCount}回
                   </span>
@@ -2083,7 +2083,7 @@ export function PhotoInspector({
               <LayoutGrid className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
               <span className="truncate whitespace-nowrap">SNS 一括展開・書き出し</span>
             </span>
-            <span className="shrink-0 rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)]">
+            <span className="shrink-0 rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[10px] text-[var(--text-muted)]">
               5比率+
             </span>
           </summary>
@@ -2097,7 +2097,7 @@ export function PhotoInspector({
               disabled={!project}
               data-testid="photo-inspector-open-sns-batch-btn"
               onClick={() => setSnsBatchModalOpen(true)}
-              className="flex w-full items-center justify-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+              className="flex w-full items-center justify-center gap-1.5 rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <LayoutGrid className="h-3.5 w-3.5 shrink-0" />
               <span>SNS 一括展開・書き出しを開く</span>
@@ -2190,7 +2190,7 @@ export function PhotoInspector({
                     type="button"
                     data-testid="tone-eyedropper-cancel-btn"
                     onClick={() => photoCompareEyedropperActions.disarmEyedropper()}
-                    className="whitespace-nowrap rounded-[2px] px-1 text-[9px] text-cyan-300 hover:bg-[var(--bg-hover)]"
+                    className="whitespace-nowrap rounded-[2px] px-1 text-[10px] text-[var(--tone-cyan-fg)] hover:bg-[var(--bg-hover)]"
                   >
                     解除 (Esc)
                   </button>
@@ -2205,7 +2205,7 @@ export function PhotoInspector({
                         applyMasterAdjustment: (next) => studio.applyMasterAdjustment(next),
                       })
                     }
-                    className="flex items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    className="flex items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     title="直前のスポイト補正を元に戻す"
                   >
                     <Undo2 className="h-2.5 w-2.5 shrink-0" />
@@ -2230,15 +2230,15 @@ export function PhotoInspector({
                       aria-pressed={isArmed}
                       title={opt.title}
                       onClick={() => photoCompareEyedropperActions.armEyedropper(opt.id)}
-                      className={`flex h-[22px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1 text-[9.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                      className={`flex h-[22px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                         isArmed
-                          ? "border-cyan-400 bg-cyan-500/20 text-cyan-100 ring-1 ring-inset ring-cyan-400/70"
+                          ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)] ring-1 ring-inset ring-[var(--tone-cyan-border)]"
                           : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       }`}
                     >
                       <span
                         aria-hidden="true"
-                        className="inline-block h-2 w-2 shrink-0 rounded-[1px] border border-white/45"
+                        className="inline-block h-2 w-2 shrink-0 rounded-[1px] border border-[var(--border-default)]"
                         style={{ backgroundColor: opt.swatchHex }}
                       />
                       <span>{opt.label}</span>
@@ -2249,7 +2249,7 @@ export function PhotoInspector({
               {compareEyedropperState.activeEyedropper && (
                 <p
                   data-testid="inspector-tone-eyedropper-armed-hint"
-                  className="mt-1 text-[9px] text-cyan-300"
+                  className="mt-1 text-[10px] text-[var(--tone-cyan-fg)]"
                 >
                   {getToneEyedropperOption(compareEyedropperState.activeEyedropper).hint}
                 </p>
@@ -2257,7 +2257,7 @@ export function PhotoInspector({
               {!compareEyedropperState.activeEyedropper && compareEyedropperState.statusToast && (
                 <p
                   data-testid="inspector-tone-eyedropper-status"
-                  className="mt-1 text-[9px] text-[var(--text-secondary)]"
+                  className="mt-1 text-[10px] text-[var(--text-secondary)]"
                 >
                   {compareEyedropperState.statusToast}
                 </p>
@@ -2388,7 +2388,7 @@ export function PhotoInspector({
               {activeLut && (
                 <span
                   data-testid="photo-lut-badge"
-                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 text-[9px] font-mono text-[var(--text-muted)] tabular-nums"
+                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 text-[10px] font-mono text-[var(--text-muted)] tabular-nums"
                 >
                   {activeLutGrading.bypassed ? "バイパス" : `${lutIntensityPercent}%`}
                 </span>
@@ -2412,7 +2412,7 @@ export function PhotoInspector({
               onClick={handleResetLut}
               title="LUT の適用と強度を初期化"
               aria-label="LUT を初期化"
-              className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+              className="flex items-center gap-1 rounded-[2px] border border-transparent px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <RotateCcw className="h-2.5 w-2.5" />
               <span>初期化</span>
@@ -2468,7 +2468,7 @@ export function PhotoInspector({
               {colorMatchBadgeLabel && (
                 <span
                   data-testid="photo-color-match-badge"
-                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[10px] text-[var(--text-muted)] tabular-nums"
                 >
                   {colorMatchBadgeLabel}
                 </span>
@@ -2490,7 +2490,7 @@ export function PhotoInspector({
                 aria-pressed={activeColorMatchWipe.bypassed}
                 onClick={handleToggleColorMatchBypass}
                 title="色合わせと分割比較を一時バイパス"
-                className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+                className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   activeColorMatchWipe.bypassed
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -2506,7 +2506,7 @@ export function PhotoInspector({
                 onClick={handleResetColorMatch}
                 title="自動ホワイトバランス・ショットカラーマッチ・分割比較を初期化"
                 aria-label="色合わせを初期化"
-                className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+                className="flex items-center gap-1 rounded-[2px] border border-transparent px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <RotateCcw className="h-2.5 w-2.5" />
                 <span>初期化</span>
@@ -2550,7 +2550,7 @@ export function PhotoInspector({
                 perspectiveWarpHasNonDefault) && (
                 <span
                   data-testid="photo-perspective-warp-badge"
-                  className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                  className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[10px] text-[var(--text-muted)] tabular-nums"
                 >
                   {activePerspectiveWarp.bypassed
                     ? "比較中"
@@ -2606,7 +2606,7 @@ export function PhotoInspector({
                 penCutoutHasNonDefault) && (
                 <span
                   data-testid="photo-pen-cutout-badge"
-                  className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                  className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[10px] text-[var(--text-muted)] tabular-nums"
                 >
                   {activePenCutout.bypassed
                     ? "比較中"
@@ -2663,7 +2663,7 @@ export function PhotoInspector({
                 groundReflectionHasNonDefault) && (
                 <span
                   data-testid="photo-ground-reflection-badge"
-                  className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                  className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[10px] text-[var(--text-muted)] tabular-nums"
                 >
                   {activeGroundReflection.bypassed
                     ? "比較中"
@@ -2728,7 +2728,7 @@ export function PhotoInspector({
               {enabledLayerStyleCount > 0 && (
                 <span
                   data-testid="photo-layer-styles-badge"
-                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[10px] text-[var(--text-muted)] tabular-nums"
                 >
                   {!activeLayerStyle.enabled
                     ? "バイパス"
@@ -2753,7 +2753,7 @@ export function PhotoInspector({
               onClick={handleResetLayerStyle}
               title="選択レイヤーのスタイルをすべて初期化"
               aria-label="レイヤースタイルを初期化"
-              className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+              className="flex items-center gap-1 rounded-[2px] border border-transparent px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <RotateCcw className="h-2.5 w-2.5" />
               <span>初期化</span>
@@ -2793,7 +2793,7 @@ export function PhotoInspector({
                     {blendIfModified && (
                       <span
                         data-testid="photo-blend-if-badge"
-                        className="shrink-0 rounded-[2px] bg-[var(--bg-panel)] px-1 text-[9px] text-[var(--text-muted)]"
+                        className="shrink-0 rounded-[2px] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-muted)]"
                       >
                         適用中
                       </span>
@@ -2840,7 +2840,7 @@ export function PhotoInspector({
                     {gradientPatternModified && (
                       <span
                         data-testid="photo-gradient-pattern-badge"
-                        className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 text-[9px] text-[var(--text-muted)]"
+                        className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-muted)]"
                       >
                         適用中
                       </span>
@@ -2883,7 +2883,7 @@ export function PhotoInspector({
                     {textWarpTelopModified && (
                       <span
                         data-testid="photo-text-warp-telop-badge"
-                        className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 text-[9px] text-[var(--text-muted)]"
+                        className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-muted)]"
                       >
                         適用中
                       </span>
@@ -2943,7 +2943,7 @@ export function PhotoInspector({
               {(magicWandModified || magicWandHasNonDefault) && (
                 <span
                   data-testid="photo-magic-wand-badge"
-                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[10px] text-[var(--text-muted)] tabular-nums"
                 >
                   {activeMagicWand.enabled ? "透過中" : "バイパス"}
                 </span>
@@ -3008,7 +3008,7 @@ export function PhotoInspector({
               {(!activeLiquify.enabled || liquifyModified) && (
                 <span
                   data-testid="photo-liquify-badge"
-                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[10px] text-[var(--text-muted)] tabular-nums"
                 >
                   {!activeLiquify.enabled ? "一時無効" : `${activeLiquify.strokes.length}回`}
                 </span>
@@ -3071,7 +3071,7 @@ export function PhotoInspector({
               {(!activeCropStraighten.enabled || cropStraightenModified) && (
                 <span
                   data-testid="photo-crop-straighten-badge"
-                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[10px] text-[var(--text-muted)] tabular-nums"
                 >
                   {!activeCropStraighten.enabled
                     ? "バイパス"
@@ -3112,7 +3112,7 @@ export function PhotoInspector({
                 onClick={handleResetCropStraighten}
                 title="切り抜き・傾き補正・回転・反転をすべて初期化"
                 aria-label="切り抜き・傾き補正を初期化"
-                className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+                className="flex items-center gap-1 rounded-[2px] border border-transparent px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <RotateCcw className="h-2.5 w-2.5" />
                 <span>初期化</span>
@@ -3167,7 +3167,7 @@ export function PhotoInspector({
               {(!activeLensPerspective.enabled || lensPerspectiveModified) && (
                 <span
                   data-testid="photo-lens-perspective-badge"
-                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[10px] text-[var(--text-muted)] tabular-nums"
                 >
                   {!activeLensPerspective.enabled
                     ? "バイパス"
@@ -3275,7 +3275,7 @@ export function PhotoInspector({
               {activeSmartFilters.filters.length > 0 && (
                 <span
                   data-testid="photo-filters-badge"
-                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 text-[9px] font-mono text-[var(--text-muted)] tabular-nums"
+                  className="rounded-[2px] bg-[var(--bg-panel)] px-1 text-[10px] font-mono text-[var(--text-muted)] tabular-nums"
                 >
                   {activeSmartFilters.bypass
                     ? "バイパス"
@@ -3298,7 +3298,7 @@ export function PhotoInspector({
               onClick={handleClearSmartFilters}
               title="スマートフィルターをすべて削除"
               aria-label="スマートフィルターを初期化"
-              className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+              className="flex items-center gap-1 rounded-[2px] border border-transparent px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <RotateCcw className="h-2.5 w-2.5" />
               <span>初期化</span>
@@ -3434,7 +3434,7 @@ export function PhotoInspector({
               onClick={handleResetLevelsAndHsl}
               title="レベル補正と HSL ミキサーをすべてリセット"
               aria-label="レベル補正と HSL を初期化"
-              className="flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+              className="flex items-center gap-1 rounded-[2px] border border-transparent px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <RotateCcw className="h-2.5 w-2.5" />
               <span>初期化</span>
@@ -3492,7 +3492,7 @@ export function PhotoInspector({
                 />
               )}
             </button>
-            <span className="shrink-0 font-timecode text-[9px] text-[var(--text-muted)]">
+            <span className="shrink-0 font-timecode text-[10px] text-[var(--text-muted)]">
               Rec.709
             </span>
           </div>
