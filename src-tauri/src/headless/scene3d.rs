@@ -757,8 +757,9 @@ fn parse_easing(key: &str) -> Result<EasingKind, AgentBridgeError> {
         "ease_in" => Ok(EasingKind::EaseIn),
         "ease_out" => Ok(EasingKind::EaseOut),
         "ease_in_out" => Ok(EasingKind::EaseInOut),
+        "hold" => Ok(EasingKind::Hold),
         other => Err(AgentBridgeError::InvalidRequest(format!(
-            "Invalid easing '{other}' (expected one of: linear, ease_in, ease_out, ease_in_out)"
+            "Invalid easing '{other}' (expected one of: linear, ease_in, ease_out, ease_in_out, hold)"
         ))),
     }
 }

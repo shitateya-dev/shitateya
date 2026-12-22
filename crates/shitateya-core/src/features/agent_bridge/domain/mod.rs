@@ -692,7 +692,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "upsert_clip_keyframe",
-            "Create or update a generic keyframe (pan_x, pan_y, zoom, rotation, opacity, crop_*) on a timeline clip, supporting linear/ease_in/ease_out/ease_in_out and custom cubic_bezier easing",
+            "Create or update a generic keyframe (pan_x, pan_y, zoom, rotation, opacity, crop_*) on a timeline clip, supporting linear/ease_in/ease_out/ease_in_out/hold and custom cubic_bezier easing",
             json!({
                 "type": "object",
                 "required": ["project_path", "track_id", "clip_id", "id", "property", "time_ms", "value"],
@@ -704,14 +704,14 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "property": { "type": "string", "enum": ["pan_x", "pan_y", "zoom", "rotation", "opacity", "crop_x", "crop_y", "crop_width", "crop_height"] },
                     "time_ms": { "type": "integer" },
                     "value": { "type": "number" },
-                    "easing": { "type": "string", "enum": ["linear", "ease_in", "ease_out", "ease_in_out", "cubic_bezier"], "default": "linear", "description": "Easing mode ('cubic_bezier' pairs with 'bezier': [x1, y1, x2, y2]; a structured easing object {\"cubic_bezier\": {\"x1\":..,\"y1\":..,\"x2\":..,\"y2\":..}} is also accepted)" },
+                    "easing": { "type": "string", "enum": ["linear", "ease_in", "ease_out", "ease_in_out", "hold", "cubic_bezier"], "default": "linear", "description": "Easing mode ('hold' keeps the value constant until the next keyframe; 'cubic_bezier' pairs with 'bezier': [x1, y1, x2, y2]; a structured easing object {\"cubic_bezier\": {\"x1\":..,\"y1\":..,\"x2\":..,\"y2\":..}} is also accepted)" },
                     "bezier": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4, "description": "Cubic Bezier control points [x1, y1, x2, y2] with x1, x2 in [0, 1] and y1, y2 in [-2.5, 3.5]" }
                 }
             }),
         ),
         tool(
             "update_clip_keyframe",
-            "Update an existing timeline clip keyframe in place (timestamp, value, and/or easing including cubic_bezier) without deleting it, identified by (property + old_offset_ms) or keyframe_id",
+            "Update an existing timeline clip keyframe in place (timestamp, value, and/or easing including hold and cubic_bezier) without deleting it, identified by (property + old_offset_ms) or keyframe_id",
             json!({
                 "type": "object",
                 "required": ["project_path", "track_id", "clip_id"],
@@ -725,7 +725,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "new_offset_ms": { "type": "integer", "description": "New keyframe timestamp in ms (alias: time_ms)" },
                     "time_ms": { "type": "integer", "description": "New keyframe timestamp in ms (alias: new_offset_ms)" },
                     "value": { "type": "number" },
-                    "easing": { "type": "string", "enum": ["linear", "ease_in", "ease_out", "ease_in_out", "cubic_bezier"], "description": "New easing mode ('cubic_bezier' pairs with 'bezier': [x1, y1, x2, y2]; a structured easing object {\"cubic_bezier\": {\"x1\":..,\"y1\":..,\"x2\":..,\"y2\":..}} is also accepted)" },
+                    "easing": { "type": "string", "enum": ["linear", "ease_in", "ease_out", "ease_in_out", "hold", "cubic_bezier"], "description": "New easing mode ('hold' keeps the value constant until the next keyframe; 'cubic_bezier' pairs with 'bezier': [x1, y1, x2, y2]; a structured easing object {\"cubic_bezier\": {\"x1\":..,\"y1\":..,\"x2\":..,\"y2\":..}} is also accepted)" },
                     "bezier": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4, "description": "Cubic Bezier control points [x1, y1, x2, y2] with x1, x2 in [0, 1] and y1, y2 in [-2.5, 3.5]" }
                 }
             }),

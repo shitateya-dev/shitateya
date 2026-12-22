@@ -20,12 +20,14 @@ import {
   clampKeyframeTimeMs,
   computeGraphTicks,
   createKeyframeGraphViewport,
-  detectSplinePresetId,
+  detectSegmentPresetId,
   evaluateKeyframeSeries,
   formatBezierHandlesCss,
   getKeyframePropertyColor,
   getKeyframePropertyMeta,
   graphPointToSvg,
+  isHoldEasing,
+  isSegmentHold,
   KEYFRAME_GRAPH_CHANNELS,
   type KeyframeBezierHandles,
   type KeyframeCurveNode,
@@ -153,10 +155,11 @@ export function KeyframeGraphEditor({
     const segIdx = Math.min(effectiveIdx, nodes.length - 2);
     const k0 = nodes[segIdx];
     const k1 = nodes[segIdx + 1];
+    const isHold = isSegmentHold(k0, k1);
     const handles = resolveSegmentHandles(k0, k1);
     const svg = segmentControlHandlesToSvg(k0, k1, handles, viewport);
-    const presetId = detectSplinePresetId(handles);
-    return { segIdx, k0, k1, handles, svg, presetId };
+    const presetId = detectSegmentPresetId(k0, k1);
+    return { segIdx, k0, k1, handles, svg, presetId, isHold };
   }, [nodes, selectedKeyframeId, viewport]);
 
   const channelCounts = useMemo(() => {
@@ -535,8 +538,8 @@ export function KeyframeGraphEditor({
             />
           )}
 
-          {/* Active segment Bezier tangent arms & draggable handles */}
-          {activeSegment && (
+          {/* Active segment Bezier tangent arms & draggable handles (hidden on Hold step segments) */}
+          {activeSegment && !activeSegment.isHold && (
             <g data-testid="keyframe-bezier-handles">
               <line
                 x1={activeSegment.svg.p0.svgX}
@@ -609,6 +612,20 @@ export function KeyframeGraphEditor({
             </g>
           )}
 
+          {/* Hold segment corner indicator when active segment uses Hold interpolation */}
+          {activeSegment?.isHold && (
+            <g data-testid="keyframe-hold-segment-indicator">
+              <circle
+                cx={activeSegment.svg.p3.svgX}
+                cy={activeSegment.svg.p0.svgY}
+                r={3}
+                fill="#15181e"
+                stroke={accentColor}
+                strokeWidth="1.5"
+              />
+            </g>
+          )}
+
           {/* Current Playhead Vertical Line + Evaluated Dot */}
           <g data-testid="keyframe-graph-playhead">
             <line
@@ -639,13 +656,22 @@ export function KeyframeGraphEditor({
             const isSelected =
               node.id === selectedKeyframeId ||
               (selectedKeyframeId === null && activeSegment?.k0.id === node.id);
+            const isHoldNode = isHoldEasing(node.easing);
             const size = isSelected ? 6 : 5;
-            const points = [
-              `${pt.svgX.toFixed(1)},${(pt.svgY - size).toFixed(1)}`,
-              `${(pt.svgX + size).toFixed(1)},${pt.svgY.toFixed(1)}`,
-              `${pt.svgX.toFixed(1)},${(pt.svgY + size).toFixed(1)}`,
-              `${(pt.svgX - size).toFixed(1)},${pt.svgY.toFixed(1)}`,
-            ].join(" ");
+            const points = isHoldNode
+              ? [
+                  `${pt.svgX.toFixed(1)},${(pt.svgY - size).toFixed(1)}`,
+                  `${(pt.svgX + size).toFixed(1)},${(pt.svgY - size).toFixed(1)}`,
+                  `${(pt.svgX + size).toFixed(1)},${(pt.svgY + size).toFixed(1)}`,
+                  `${pt.svgX.toFixed(1)},${(pt.svgY + size).toFixed(1)}`,
+                  `${(pt.svgX - size).toFixed(1)},${pt.svgY.toFixed(1)}`,
+                ].join(" ")
+              : [
+                  `${pt.svgX.toFixed(1)},${(pt.svgY - size).toFixed(1)}`,
+                  `${(pt.svgX + size).toFixed(1)},${pt.svgY.toFixed(1)}`,
+                  `${pt.svgX.toFixed(1)},${(pt.svgY + size).toFixed(1)}`,
+                  `${(pt.svgX - size).toFixed(1)},${pt.svgY.toFixed(1)}`,
+                ].join(" ");
             return (
               <g key={node.id}>
                 {isSelected && (
@@ -663,7 +689,8 @@ export function KeyframeGraphEditor({
                   role="slider"
                   tabIndex={0}
                   data-keyframe-diamond={node.id}
-                  aria-label={`キーフレーム ${node.id} (${node.timeMs}ms, 値 ${node.value.toFixed(precision)}${propMeta.unit})`}
+                  data-keyframe-hold={isHoldNode ? "true" : undefined}
+                  aria-label={`キーフレーム ${node.id} (${node.timeMs}ms, 値 ${node.value.toFixed(precision)}${propMeta.unit}${isHoldNode ? ", 停止補間" : ""})`}
                   aria-valuemin={0}
                   aria-valuemax={clip.durationMs}
                   aria-valuenow={node.timeMs}
@@ -708,7 +735,9 @@ export function KeyframeGraphEditor({
           <span className="whitespace-nowrap text-[var(--text-secondary)]">緩急プリセット</span>
           {activeSegment ? (
             <span className="font-timecode truncate text-[9px] text-[var(--text-muted)]">
-              {formatBezierHandlesCss(activeSegment.handles)}
+              {activeSegment.isHold
+                ? "段階切替（停止補間）"
+                : formatBezierHandlesCss(activeSegment.handles)}
             </span>
           ) : (
             <span className="whitespace-nowrap text-[9px] text-[var(--text-muted)]">
@@ -723,7 +752,8 @@ export function KeyframeGraphEditor({
         >
           {SPLINE_CURVE_PRESETS.map((preset) => {
             const isActive = activeSegment?.presetId === preset.id;
-            const miniPath = buildMiniPresetCurvePath(preset.handles, 20);
+            const isHoldPreset = isHoldEasing(preset.easing);
+            const miniPath = buildMiniPresetCurvePath(preset.handles, 20, isHoldPreset);
             return (
               <button
                 key={preset.id}
@@ -738,6 +768,8 @@ export function KeyframeGraphEditor({
                   }
                 }}
                 className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-40 ${
+                  isHoldPreset ? "col-span-2 justify-center" : ""
+                } ${
                   isActive
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -762,71 +794,90 @@ export function KeyframeGraphEditor({
           })}
         </fieldset>
 
-        {/* Direct Bezier Numeric Coordinates (X1, Y1, X2, Y2) when a segment is active */}
-        {activeSegment && (
-          <div className="flex items-center gap-1">
-            <div className="grid flex-1 grid-cols-4 gap-1">
-              {(
-                [
-                  {
-                    idx: 0,
-                    label: "X1",
-                    min: MIN_HANDLE_X,
-                    max: MAX_HANDLE_X,
-                    tone: "text-[#63a8eb]",
-                  },
-                  {
-                    idx: 1,
-                    label: "Y1",
-                    min: MIN_HANDLE_Y,
-                    max: MAX_HANDLE_Y,
-                    tone: "text-[#63a8eb]",
-                  },
-                  {
-                    idx: 2,
-                    label: "X2",
-                    min: MIN_HANDLE_X,
-                    max: MAX_HANDLE_X,
-                    tone: "text-[#f0c05a]",
-                  },
-                  {
-                    idx: 3,
-                    label: "Y2",
-                    min: MIN_HANDLE_Y,
-                    max: MAX_HANDLE_Y,
-                    tone: "text-[#f0c05a]",
-                  },
-                ] as const
-              ).map((field) => (
-                <label
-                  key={field.label}
-                  className="flex items-center justify-between rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[9px]"
-                >
-                  <span className={`font-semibold ${field.tone}`}>{field.label}</span>
-                  <input
-                    type="number"
-                    aria-label={`スプライン制御点 ${field.label}`}
-                    min={field.min}
-                    max={field.max}
-                    step={0.05}
-                    value={Number(activeSegment.handles[field.idx].toFixed(2))}
-                    onChange={(e) => handleNumericHandleInput(field.idx, e.target.value)}
-                    className="w-9 bg-transparent text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none"
-                  />
-                </label>
-              ))}
-            </div>
-            <button
-              type="button"
-              aria-label="アクティブ区間のカーブを Smooth S に戻す"
-              title="Smooth S に初期化"
-              onClick={() => onApplySplinePreset(activeSegment.k0.id, "smooth_s")}
-              className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        {/* Direct Bezier Numeric Coordinates (X1, Y1, X2, Y2) or Hold status bar */}
+        {activeSegment &&
+          (activeSegment.isHold ? (
+            <div
+              data-testid="keyframe-hold-status"
+              className="flex items-center justify-between gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] text-[var(--text-secondary)]"
             >
-              <RotateCcw className="h-3 w-3" />
-            </button>
-          </div>
-        )}
+              <span className="truncate whitespace-nowrap">
+                次の変化点まで値を固定（到達コマで切替）
+              </span>
+              <button
+                type="button"
+                aria-label="アクティブ区間のカーブを滑らかS字に戻す"
+                title="滑らかS字に戻す"
+                onClick={() => onApplySplinePreset(activeSegment.k0.id, "smooth_s")}
+                className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <RotateCcw className="h-3 w-3" />
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-1">
+              <div className="grid flex-1 grid-cols-4 gap-1">
+                {(
+                  [
+                    {
+                      idx: 0,
+                      label: "X1",
+                      min: MIN_HANDLE_X,
+                      max: MAX_HANDLE_X,
+                      tone: "text-[#63a8eb]",
+                    },
+                    {
+                      idx: 1,
+                      label: "Y1",
+                      min: MIN_HANDLE_Y,
+                      max: MAX_HANDLE_Y,
+                      tone: "text-[#63a8eb]",
+                    },
+                    {
+                      idx: 2,
+                      label: "X2",
+                      min: MIN_HANDLE_X,
+                      max: MAX_HANDLE_X,
+                      tone: "text-[#f0c05a]",
+                    },
+                    {
+                      idx: 3,
+                      label: "Y2",
+                      min: MIN_HANDLE_Y,
+                      max: MAX_HANDLE_Y,
+                      tone: "text-[#f0c05a]",
+                    },
+                  ] as const
+                ).map((field) => (
+                  <label
+                    key={field.label}
+                    className="flex items-center justify-between rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[9px]"
+                  >
+                    <span className={`font-semibold ${field.tone}`}>{field.label}</span>
+                    <input
+                      type="number"
+                      aria-label={`スプライン制御点 ${field.label}`}
+                      min={field.min}
+                      max={field.max}
+                      step={0.05}
+                      value={Number(activeSegment.handles[field.idx].toFixed(2))}
+                      onChange={(e) => handleNumericHandleInput(field.idx, e.target.value)}
+                      className="w-9 bg-transparent text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none"
+                    />
+                  </label>
+                ))}
+              </div>
+              <button
+                type="button"
+                aria-label="アクティブ区間のカーブを Smooth S に戻す"
+                title="Smooth S に初期化"
+                onClick={() => onApplySplinePreset(activeSegment.k0.id, "smooth_s")}
+                className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <RotateCcw className="h-3 w-3" />
+              </button>
+            </div>
+          ))}
       </div>
     </section>
   );

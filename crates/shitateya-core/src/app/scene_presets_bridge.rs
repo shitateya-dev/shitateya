@@ -1207,6 +1207,7 @@ fn easing_to_bezier(easing: EasingKind) -> CubicBezierCurve {
         EasingKind::EaseIn => CubicBezierCurve::EASE_IN,
         EasingKind::EaseOut => CubicBezierCurve::EASE_OUT,
         EasingKind::EaseInOut => CubicBezierCurve::EASE_IN_OUT,
+        EasingKind::Hold => CubicBezierCurve::LINEAR,
         EasingKind::CubicBezier { x1, y1, x2, y2 } => CubicBezierCurve::new(x1, y1, x2, y2),
     }
 }

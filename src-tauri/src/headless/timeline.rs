@@ -1444,6 +1444,7 @@ fn parse_opt_keyframe_easing(
         "ease_in",
         "ease_out",
         "ease_in_out",
+        "hold",
         "cubic_bezier",
     ];
     let bezier = parse_opt_bezier_array(map, "bezier")?;
@@ -1472,6 +1473,7 @@ fn parse_opt_keyframe_easing(
                     "ease_in" => Ok(Some(EasingKind::EaseIn)),
                     "ease_out" => Ok(Some(EasingKind::EaseOut)),
                     "ease_in_out" => Ok(Some(EasingKind::EaseInOut)),
+                    "hold" => Ok(Some(EasingKind::Hold)),
                     other => {
                         let suggestions = suggest_candidates(other, ALLOWED_EASINGS, 3);
                         let did_you_mean = if suggestions.is_empty() {

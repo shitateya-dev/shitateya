@@ -467,7 +467,9 @@ impl Model3dClipSpec {
                     };
                 }
                 let u = (t - ta) / span;
-                let easing = if b.easing != EasingKind::Linear {
+                let easing = if a.easing == EasingKind::Hold {
+                    EasingKind::Hold
+                } else if b.easing != EasingKind::Linear && b.easing != EasingKind::Hold {
                     b.easing
                 } else {
                     a.easing
@@ -545,7 +547,9 @@ impl Model3dClipSpec {
                     };
                 }
                 let u = (t - ta) / span;
-                let easing = if b.easing != EasingKind::Linear {
+                let easing = if a.easing == EasingKind::Hold {
+                    EasingKind::Hold
+                } else if b.easing != EasingKind::Linear && b.easing != EasingKind::Hold {
                     b.easing
                 } else {
                     a.easing

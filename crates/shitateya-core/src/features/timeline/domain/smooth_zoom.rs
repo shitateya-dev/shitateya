@@ -5,9 +5,9 @@
 //! プレビューと書き出しの構図・外枠を一致させる。
 
 use super::{
-    fit_target_box, ClipFitMode, ClipTransform, EasingKind, EffectSpec, KeyframeProperty,
-    KeyframeSpec, SpeedRampSpec, StyledTransitionSpec, TransitionKind, TransitionSpec,
-    TransitionStyle,
+    fit_target_box, hold_switch_threshold_sec, resolve_segment_easing, ClipFitMode, ClipTransform,
+    EasingKind, EffectSpec, KeyframeProperty, KeyframeSpec, SpeedRampSpec, StyledTransitionSpec,
+    TransitionKind, TransitionSpec, TransitionStyle,
 };
 
 /// クリップが単一パス・サブピクセル補間（ズームおよび回転の統一レンダラ）の対象かを判定する。
@@ -86,6 +86,20 @@ pub fn evaluate_keyframes_at_ms_f64(
     property: KeyframeProperty,
     local_time_ms: f64,
 ) -> Option<f64> {
+    evaluate_keyframes_at_ms_f64_with_fps(keyframes, property, local_time_ms, None)
+}
+
+/// 指定プロパティのキーフレーム値を `fps` 整合付きで浮動小数点ミリ秒時刻 `local_time_ms` により評価する。
+///
+/// `EasingKind::Hold` 区間では `fps` が与えられた場合、`hold_switch_threshold_sec(k1.time_ms, fps)`
+/// （切替コマとその直前コマの中点）で厳密に切り替え、24/30/60fps の整数ミリ秒丸めと
+/// FFmpeg の PTS 浮動小数点時刻のあいだで 1 コマのズレも生じさせない。
+pub fn evaluate_keyframes_at_ms_f64_with_fps(
+    keyframes: &[KeyframeSpec],
+    property: KeyframeProperty,
+    local_time_ms: f64,
+    fps: Option<u32>,
+) -> Option<f64> {
     let mut points: Vec<&KeyframeSpec> = keyframes
         .iter()
         .filter(|kf| kf.property == property)
@@ -110,17 +124,23 @@ pub fn evaluate_keyframes_at_ms_f64(
         let k1 = pair[1];
         let t0 = f64::from(k0.time_ms);
         let t1 = f64::from(k1.time_ms);
-        if local_time_ms >= t0 && local_time_ms <= t1 {
+        let easing = resolve_segment_easing(k0.easing, k1.easing);
+        if easing == EasingKind::Hold {
+            let threshold_ms =
+                fps.map_or(t1, |f| hold_switch_threshold_sec(k1.time_ms, f) * 1_000.0);
+            if local_time_ms < threshold_ms {
+                return Some(k0.value);
+            }
+            // Switched at or after the hold boundary; fall through to the next segment
+            // (or return `last.value` if this was the final pair).
+            continue;
+        }
+        if local_time_ms <= t1 {
             let span = t1 - t0;
             if span <= 0.0 {
                 return Some(k1.value);
             }
-            let raw_u = (local_time_ms - t0) / span;
-            let easing = if k0.easing != EasingKind::Linear {
-                k0.easing
-            } else {
-                k1.easing
-            };
+            let raw_u = ((local_time_ms - t0) / span).clamp(0.0, 1.0);
             let eased = easing.apply(raw_u);
             return Some(k0.value + (k1.value - k0.value) * eased);
         }
@@ -135,45 +155,87 @@ pub fn resolve_smooth_zoom_transform(
     base: &ClipTransform,
     local_time_ms: f64,
 ) -> ClipTransform {
+    resolve_smooth_zoom_transform_inner(keyframes, base, local_time_ms, None)
+}
+
+/// 出力フレームレート `fps` を考慮して、指定時刻 `local_time_ms` の変換パラメータを解決する。
+pub fn resolve_smooth_zoom_transform_with_fps(
+    keyframes: &[KeyframeSpec],
+    base: &ClipTransform,
+    local_time_ms: f64,
+    fps: u32,
+) -> ClipTransform {
+    resolve_smooth_zoom_transform_inner(keyframes, base, local_time_ms, Some(fps))
+}
+
+fn resolve_smooth_zoom_transform_inner(
+    keyframes: &[KeyframeSpec],
+    base: &ClipTransform,
+    local_time_ms: f64,
+    fps: Option<u32>,
+) -> ClipTransform {
     let mut out = base.clone();
-    if let Some(v) = evaluate_keyframes_at_ms_f64(keyframes, KeyframeProperty::PanX, local_time_ms)
+    if let Some(v) =
+        evaluate_keyframes_at_ms_f64_with_fps(keyframes, KeyframeProperty::PanX, local_time_ms, fps)
     {
         out.pan_x = v;
     }
-    if let Some(v) = evaluate_keyframes_at_ms_f64(keyframes, KeyframeProperty::PanY, local_time_ms)
+    if let Some(v) =
+        evaluate_keyframes_at_ms_f64_with_fps(keyframes, KeyframeProperty::PanY, local_time_ms, fps)
     {
         out.pan_y = v;
     }
-    if let Some(v) = evaluate_keyframes_at_ms_f64(keyframes, KeyframeProperty::Zoom, local_time_ms)
+    if let Some(v) =
+        evaluate_keyframes_at_ms_f64_with_fps(keyframes, KeyframeProperty::Zoom, local_time_ms, fps)
     {
         out.zoom = v.clamp(0.1, 10.0);
     }
-    if let Some(v) =
-        evaluate_keyframes_at_ms_f64(keyframes, KeyframeProperty::Rotation, local_time_ms)
-    {
+    if let Some(v) = evaluate_keyframes_at_ms_f64_with_fps(
+        keyframes,
+        KeyframeProperty::Rotation,
+        local_time_ms,
+        fps,
+    ) {
         out.rotation_deg = v;
     }
-    if let Some(v) =
-        evaluate_keyframes_at_ms_f64(keyframes, KeyframeProperty::Opacity, local_time_ms)
-    {
+    if let Some(v) = evaluate_keyframes_at_ms_f64_with_fps(
+        keyframes,
+        KeyframeProperty::Opacity,
+        local_time_ms,
+        fps,
+    ) {
         out.opacity = v.clamp(0.0, 1.0);
     }
-    if let Some(v) = evaluate_keyframes_at_ms_f64(keyframes, KeyframeProperty::CropX, local_time_ms)
-    {
+    if let Some(v) = evaluate_keyframes_at_ms_f64_with_fps(
+        keyframes,
+        KeyframeProperty::CropX,
+        local_time_ms,
+        fps,
+    ) {
         out.crop_x = v.clamp(0.0, 0.99);
     }
-    if let Some(v) = evaluate_keyframes_at_ms_f64(keyframes, KeyframeProperty::CropY, local_time_ms)
-    {
+    if let Some(v) = evaluate_keyframes_at_ms_f64_with_fps(
+        keyframes,
+        KeyframeProperty::CropY,
+        local_time_ms,
+        fps,
+    ) {
         out.crop_y = v.clamp(0.0, 0.99);
     }
-    if let Some(v) =
-        evaluate_keyframes_at_ms_f64(keyframes, KeyframeProperty::CropWidth, local_time_ms)
-    {
+    if let Some(v) = evaluate_keyframes_at_ms_f64_with_fps(
+        keyframes,
+        KeyframeProperty::CropWidth,
+        local_time_ms,
+        fps,
+    ) {
         out.crop_width = v.clamp(0.01, (1.0 - out.crop_x).max(0.01));
     }
-    if let Some(v) =
-        evaluate_keyframes_at_ms_f64(keyframes, KeyframeProperty::CropHeight, local_time_ms)
-    {
+    if let Some(v) = evaluate_keyframes_at_ms_f64_with_fps(
+        keyframes,
+        KeyframeProperty::CropHeight,
+        local_time_ms,
+        fps,
+    ) {
         out.crop_height = v.clamp(0.01, (1.0 - out.crop_y).max(0.01));
     }
     out

@@ -5,7 +5,7 @@ import type { EasingKindDto, KeyframePropertyDto, KeyframeSpecDto } from "../../
 export type KeyframeBezierHandles = readonly [number, number, number, number];
 
 export type SplinePresetId =
-  "linear" | "ease_in" | "ease_out" | "smooth_s" | "snap_pop" | "overshoot";
+  "linear" | "ease_in" | "ease_out" | "smooth_s" | "snap_pop" | "overshoot" | "hold";
 
 export interface SplinePresetOption {
   id: SplinePresetId;
@@ -135,6 +135,14 @@ export const SPLINE_CURVE_PRESETS: readonly SplinePresetOption[] = [
     easing: "ease_out",
     handles: [0.34, 1.56, 0.64, 1.0],
   },
+  {
+    id: "hold",
+    label: "停止（ホールド）",
+    jpLabel: "停止（ホールド）",
+    description: "次の変化点まで値を完全に固定し、到達した瞬間に切り替える段階補間",
+    easing: "hold",
+    handles: [0.0, 0.0, 1.0, 1.0],
+  },
 ] as const;
 
 export const KEYFRAME_GRAPH_CHANNELS: readonly KeyframeGraphChannelMeta[] = [
@@ -240,6 +248,14 @@ export function isCubicBezierEasing(easing: EasingKindDto): easing is {
   return typeof easing === "object" && easing !== null && "cubic_bezier" in easing;
 }
 
+export function isHoldEasing(easing: EasingKindDto): boolean {
+  return easing === "hold";
+}
+
+export function isSegmentHold(k0: KeyframeCurveNode, _k1: KeyframeCurveNode): boolean {
+  return isHoldEasing(k0.easing);
+}
+
 export function easingKindToBezierHandles(easing: EasingKindDto): KeyframeBezierHandles {
   if (isCubicBezierEasing(easing)) {
     const cb = easing.cubic_bezier;
@@ -247,6 +263,7 @@ export function easingKindToBezierHandles(easing: EasingKindDto): KeyframeBezier
   }
   switch (easing) {
     case "linear":
+    case "hold":
       return [0.0, 0.0, 1.0, 1.0];
     case "ease_in":
       return [0.42, 0.0, 1.0, 1.0];
@@ -302,6 +319,9 @@ export function detectSplinePresetId(
   epsilon = 0.015,
 ): SplinePresetId | "custom" {
   for (const preset of SPLINE_CURVE_PRESETS) {
+    if (isHoldEasing(preset.easing)) {
+      continue;
+    }
     if (
       Math.abs(preset.handles[0] - handles[0]) <= epsilon &&
       Math.abs(preset.handles[1] - handles[1]) <= epsilon &&
@@ -312,6 +332,26 @@ export function detectSplinePresetId(
     }
   }
   return "custom";
+}
+
+export function detectSegmentPresetId(
+  k0: KeyframeCurveNode,
+  k1: KeyframeCurveNode,
+): SplinePresetId | "custom" {
+  if (isSegmentHold(k0, k1)) {
+    return "hold";
+  }
+  return detectSplinePresetId(resolveSegmentHandles(k0, k1));
+}
+
+export function detectKeyframePresetId(
+  kf: KeyframeSpecDto,
+  customHandles?: KeyframeBezierHandles | null,
+): SplinePresetId | "custom" {
+  if (isHoldEasing(kf.easing)) {
+    return "hold";
+  }
+  return detectSplinePresetId(customHandles ?? easingKindToBezierHandles(kf.easing));
 }
 
 export function inferClosestEasingKind(handles: KeyframeBezierHandles): EasingKindDto {
@@ -425,6 +465,9 @@ export function evaluateEasing(
   t: number,
   customHandles?: KeyframeBezierHandles | null,
 ): number {
+  if (isHoldEasing(easing)) {
+    return Number.isFinite(t) && t >= 1.0 ? 1.0 : 0.0;
+  }
   const handles = customHandles ?? easingKindToBezierHandles(easing);
   return evaluateCubicBezierHandles(handles, t);
 }
@@ -457,9 +500,10 @@ export function normalizeKeyframesForProperty(
       timeMs: Math.max(0, Math.round(kf.timeMs)),
       value: kf.value ?? meta.defaultValue,
       easing: kf.easing,
-      handles:
-        customHandlesById?.[kf.id] ??
-        (isCubicBezierEasing(kf.easing) ? easingKindToBezierHandles(kf.easing) : null),
+      handles: isHoldEasing(kf.easing)
+        ? null
+        : (customHandlesById?.[kf.id] ??
+          (isCubicBezierEasing(kf.easing) ? easingKindToBezierHandles(kf.easing) : null)),
     }))
     .sort((a, b) => a.timeMs - b.timeMs || a.id.localeCompare(b.id));
 }
@@ -468,11 +512,17 @@ export function resolveSegmentHandles(
   k0: KeyframeCurveNode,
   k1: KeyframeCurveNode,
 ): KeyframeBezierHandles {
+  if (isHoldEasing(k0.easing)) {
+    return [0.0, 0.0, 1.0, 1.0];
+  }
   if (k0.handles) {
     return clampBezierHandles(k0.handles);
   }
   if (k0.easing !== "linear") {
     return easingKindToBezierHandles(k0.easing);
+  }
+  if (isHoldEasing(k1.easing)) {
+    return [0.0, 0.0, 1.0, 1.0];
   }
   if (k1.handles) {
     return clampBezierHandles(k1.handles);
@@ -532,6 +582,27 @@ export function evaluateKeyframeSeries(
           velocityPerSec: 0,
         };
       }
+      if (isSegmentHold(k0, k1)) {
+        if (safeTime < k1.timeMs) {
+          return {
+            value: k0.value,
+            segmentIndex: i,
+            segmentProgress: (safeTime - k0.timeMs) / dtMs,
+            easedProgress: 0,
+            velocityPerSec: 0,
+          };
+        }
+        if (i === lastIdx - 1) {
+          return {
+            value: k1.value,
+            segmentIndex: i,
+            segmentProgress: 1,
+            easedProgress: 1,
+            velocityPerSec: 0,
+          };
+        }
+        continue;
+      }
       const handles = resolveSegmentHandles(k0, k1);
       const t = (safeTime - k0.timeMs) / dtMs;
       const eased = evaluateCubicBezierHandles(handles, t);
@@ -583,6 +654,9 @@ export function computeGraphValueBounds(
   for (let i = 0; i < sorted.length - 1; i += 1) {
     const k0 = sorted[i];
     const k1 = sorted[i + 1];
+    if (isSegmentHold(k0, k1)) {
+      continue;
+    }
     const handles = resolveSegmentHandles(k0, k1);
     const dv = k1.value - k0.value;
     for (let s = 1; s < 16; s += 1) {
@@ -763,6 +837,17 @@ export function buildKeyframeCurveGeometry(
   for (let i = 0; i < sorted.length - 1; i += 1) {
     const k0 = sorted[i];
     const k1 = sorted[i + 1];
+    if (isSegmentHold(k0, k1)) {
+      if (i === 0) {
+        const pStart = graphPointToSvg(k0.timeMs, k0.value, viewport);
+        samples.push({ timeMs: k0.timeMs, value: k0.value, svgX: pStart.svgX, svgY: pStart.svgY });
+      }
+      const pCorner = graphPointToSvg(k1.timeMs, k0.value, viewport);
+      samples.push({ timeMs: k1.timeMs, value: k0.value, svgX: pCorner.svgX, svgY: pCorner.svgY });
+      const pEnd = graphPointToSvg(k1.timeMs, k1.value, viewport);
+      samples.push({ timeMs: k1.timeMs, value: k1.value, svgX: pEnd.svgX, svgY: pEnd.svgY });
+      continue;
+    }
     const handles = resolveSegmentHandles(k0, k1);
     const dt = k1.timeMs - k0.timeMs;
     const dv = k1.value - k0.value;
@@ -790,9 +875,21 @@ export function buildKeyframeCurveGeometry(
   return { activePath, areaPath, leadInPath, leadOutPath, samples };
 }
 
-export function buildMiniPresetCurvePath(handles: KeyframeBezierHandles, size = 24): string {
+export function buildMiniPresetCurvePath(
+  handles: KeyframeBezierHandles,
+  size = 24,
+  isHold = false,
+): string {
   const pad = 3;
   const span = size - pad * 2;
+  if (isHold) {
+    const yLow = pad + (1 - 0.25 / 1.6) * span;
+    const yHigh = pad + (1 - 1.25 / 1.6) * span;
+    const xStart = pad;
+    const xStep = pad + span * 0.65;
+    const xEnd = pad + span;
+    return `M ${xStart.toFixed(1)} ${yLow.toFixed(1)} L ${xStep.toFixed(1)} ${yLow.toFixed(1)} L ${xStep.toFixed(1)} ${yHigh.toFixed(1)} L ${xEnd.toFixed(1)} ${yHigh.toFixed(1)}`;
+  }
   const parts: string[] = [];
   const steps = 16;
   for (let i = 0; i <= steps; i += 1) {
