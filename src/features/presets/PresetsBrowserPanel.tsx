@@ -1,5 +1,10 @@
-import { Check, Search, SlidersHorizontal, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { Check, GripVertical, Search, SlidersHorizontal, X } from "lucide-react";
+import { type DragEvent, useMemo, useState } from "react";
+import {
+  clearActiveTimelineDragSession,
+  inferTransitionStyleFromCreativePreset,
+  writePresetDragPayload,
+} from "../timeline/timelineDirectDnd";
 import {
   buildBezierCurveSvgPath,
   type CubicBezierCurve,
@@ -56,6 +61,7 @@ export function PresetsBrowserPanel({
 }: PresetsBrowserPanelProps) {
   const storeState = usePresetLibraryState();
   const [applicableOnly, setApplicableOnly] = useState(false);
+  const [draggingPresetId, setDraggingPresetId] = useState<string | null>(null);
   const allPresets = useMemo(() => listAllPresetsFromState(storeState), [storeState]);
 
   const tabCounts = useMemo(() => {
@@ -111,6 +117,22 @@ export function PresetsBrowserPanel({
     if (!compat.applicable) return;
     presetStoreActions.selectPreset(preset.id);
     presetStoreActions.applyPreset(preset, onApplyPreset);
+  };
+
+  const handlePresetDragStart = (event: DragEvent<HTMLLIElement>, preset: CreativePreset) => {
+    setDraggingPresetId(preset.id);
+    writePresetDragPayload(event.dataTransfer, {
+      presetId: preset.id,
+      category: preset.category,
+      name: preset.name,
+      transitionStyle: inferTransitionStyleFromCreativePreset(preset),
+      durationMs: preset.duration_ms ?? undefined,
+    });
+  };
+
+  const handlePresetDragEnd = () => {
+    setDraggingPresetId(null);
+    clearActiveTimelineDragSession();
   };
 
   return (
@@ -233,20 +255,34 @@ export function PresetsBrowserPanel({
               const paramCount = Object.keys(preset.parameters).length;
               const effectCount = preset.effects.length;
               const compat = evaluatePresetWorkspaceCompatibility(preset, activeStudioMode);
+              const isDraggingThis = draggingPresetId === preset.id;
               return (
                 <li
                   key={preset.id}
+                  draggable={true}
                   data-preset-card={preset.id}
+                  data-preset-draggable="true"
                   data-preset-applicable={compat.applicable ? "true" : "false"}
-                  className={`rounded-[2px] border p-2 transition-colors ${
-                    selected
-                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
-                      : compat.applicable
-                        ? "border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[#464c59] hover:bg-[var(--bg-hover)]"
-                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)]/65 opacity-85 hover:border-[var(--border-default)]"
+                  title="タイムラインのクリップへドラッグ＆ドロップで直接適用"
+                  onDragStart={(e) => handlePresetDragStart(e, preset)}
+                  onDragEnd={handlePresetDragEnd}
+                  className={`cursor-grab rounded-[2px] border p-2 transition-colors active:cursor-grabbing ${
+                    isDraggingThis
+                      ? "border-cyan-400 bg-cyan-500/15 opacity-75"
+                      : selected
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
+                        : compat.applicable
+                          ? "border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[#464c59] hover:bg-[var(--bg-hover)]"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-surface)]/65 opacity-85 hover:border-[var(--border-default)]"
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
+                    <span
+                      aria-hidden="true"
+                      className="mt-0.5 shrink-0 text-[var(--text-muted)]/60"
+                    >
+                      <GripVertical className="h-3 w-3" />
+                    </span>
                     <button
                       type="button"
                       onClick={() => handleSelect(preset)}

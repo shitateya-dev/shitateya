@@ -5,6 +5,7 @@ import {
   CheckSquare,
   Eye,
   Film,
+  GripVertical,
   Image as ImageIcon,
   Layers,
   ListPlus,
@@ -52,8 +53,15 @@ import {
   toMissingAssetIdSet,
 } from "./mediaPoolSmartBins";
 import { multicamStoreActions } from "./multicamStore";
+import { mapLegacyKindToTransitionStyle } from "./proEditsStore";
 import { isPlayableSourceMediaItem } from "./SourceMonitorPanel";
 import { sourceMonitorStoreActions, useSourceMonitorStore } from "./sourceMonitorStore";
+import {
+  clearActiveTimelineDragSession,
+  hasOsFileDragType,
+  writeMediaAssetDragPayload,
+  writePresetDragPayload,
+} from "./timelineDirectDnd";
 
 export type MediaPoolTabId = SmartBinId | "transition";
 
@@ -233,6 +241,7 @@ export function MediaPool({
     initialExpandedMetaAssetId,
   );
   const [dragOver, setDragOver] = useState(false);
+  const [draggingAssetId, setDraggingAssetId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const metadataMap = useMediaAssetMetaMap();
@@ -333,6 +342,9 @@ export function MediaPool({
   };
 
   const handleDragOver = (event: DragEvent<HTMLElement>) => {
+    if (!hasOsFileDragType(event.dataTransfer)) {
+      return;
+    }
     event.preventDefault();
     setDragOver(true);
   };
@@ -342,11 +354,51 @@ export function MediaPool({
   };
 
   const handleDrop = (event: DragEvent<HTMLElement>) => {
+    if (!hasOsFileDragType(event.dataTransfer)) {
+      return;
+    }
     event.preventDefault();
     setDragOver(false);
     if (event.dataTransfer.files && event.dataTransfer.files.length > 0) {
       void studio.addMediaAssetsFromFiles(event.dataTransfer.files);
     }
+  };
+
+  const handleAssetCardDragStart = (
+    event: DragEvent<HTMLElement>,
+    item: MediaPoolItem,
+    displayKind: MediaAssetKind,
+  ) => {
+    const target = event.target as HTMLElement | null;
+    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
+      event.preventDefault();
+      return;
+    }
+    setDraggingAssetId(item.id);
+    if (isTransitionTab || item.kind === "transition") {
+      const legacyKind = item.transitionKind ?? "cross_dissolve";
+      writePresetDragPayload(event.dataTransfer, {
+        presetId: item.id,
+        category: "transition",
+        name: item.name,
+        transitionStyle: mapLegacyKindToTransitionStyle(legacyKind),
+        transitionKind: legacyKind,
+        durationMs: item.durationMs,
+      });
+    } else {
+      writeMediaAssetDragPayload(event.dataTransfer, {
+        assetId: item.id,
+        kind: displayKind,
+        name: item.name,
+        durationMs: item.durationMs,
+        sourcePath: item.sourcePath,
+      });
+    }
+  };
+
+  const handleAssetCardDragEnd = () => {
+    setDraggingAssetId(null);
+    clearActiveTimelineDragSession();
   };
 
   const toggleItemSelection = (id: string, event?: MouseEvent) => {
@@ -634,17 +686,26 @@ export function MediaPool({
             const isLoadedInSource =
               canPreviewInSource && sourceMonitorSnapshot.source.assetId === item.id;
 
+            const isDraggingThis = draggingAssetId === item.id;
+
             return (
-              <div
+              <article
                 key={item.id}
+                aria-label={item.name}
+                draggable={true}
                 data-testid={`media-asset-row-${item.id}`}
+                data-draggable-kind={isTransitionTab ? "preset" : "media-asset"}
                 data-source-loaded={isLoadedInSource ? "true" : "false"}
-                className={`relative border-b border-[var(--border-subtle)] transition-colors ${
-                  isSelected
-                    ? "bg-[var(--accent-tint)]"
-                    : isLoadedInSource
-                      ? "bg-cyan-500/10"
-                      : "hover:bg-[var(--bg-hover)]"
+                onDragStart={(e) => handleAssetCardDragStart(e, item, displayKind)}
+                onDragEnd={handleAssetCardDragEnd}
+                className={`relative cursor-grab border-b border-[var(--border-subtle)] transition-colors active:cursor-grabbing ${
+                  isDraggingThis
+                    ? "bg-cyan-500/15 opacity-70 ring-1 ring-inset ring-cyan-400/80"
+                    : isSelected
+                      ? "bg-[var(--accent-tint)]"
+                      : isLoadedInSource
+                        ? "bg-cyan-500/10"
+                        : "hover:bg-[var(--bg-hover)]"
                 }`}
               >
                 {meta.colorLabel !== "none" && !isTransitionTab && (
@@ -656,7 +717,18 @@ export function MediaPool({
                   />
                 )}
 
-                <div className="group flex items-center gap-1.5 px-1.5 py-1.5 pl-2">
+                <div className="group flex items-center gap-1.5 px-1.5 py-1.5 pl-1.5">
+                  <span
+                    aria-hidden="true"
+                    title={
+                      isTransitionTab
+                        ? "クリップへドラッグ＆ドロップで適用"
+                        : "タイムラインのトラックへドラッグ＆ドロップで配置"
+                    }
+                    className="flex shrink-0 items-center text-[var(--text-muted)]/55 transition-colors group-hover:text-cyan-300"
+                  >
+                    <GripVertical className="h-3 w-3" />
+                  </span>
                   {!isTransitionTab && (
                     <button
                       type="button"
@@ -922,7 +994,7 @@ export function MediaPool({
                     </div>
                   </div>
                 )}
-              </div>
+              </article>
             );
           })
         )}
