@@ -226,7 +226,7 @@ describe("Issue #445: クロマキー / ルマキー透過合成の永続化・�
         },
       }),
     );
-    expect(html).toContain("境界ぼかし (Edge Feather)");
+    expect(html).toContain("境界ぼかし");
     expect(html).toContain("クリップ適用中");
   });
 });

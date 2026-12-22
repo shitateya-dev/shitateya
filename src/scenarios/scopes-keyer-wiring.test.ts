@@ -439,8 +439,10 @@ describe("Issue #118 / #119: 映像計器 (VideoScopesPanel) ＆ クロマキー
     expect(fxTabHtml).toContain('data-testid="chroma-key-panel"');
     expect(fxTabHtml).toContain(`対象クリップ: ${presenterClip.name}`);
     expect(fxTabHtml).toContain("Chroma");
-    expect(fxTabHtml).toContain("スピル抑制 (Spill Suppression)");
-    expect(fxTabHtml).toContain("chromakey=color=0x00b140");
+    expect(fxTabHtml).toContain("スピル抑制");
+    expect(fxTabHtml).toContain('data-testid="keyer-status-summary"');
+    expect(fxTabHtml).toContain("#00B140");
+    expect(fxTabHtml).not.toContain("chromakey=color=");
     for (const preset of KEYER_PRESETS) {
       expect(fxTabHtml).toContain(`data-keyer-preset="${preset.id}"`);
     }
@@ -505,11 +507,11 @@ describe("Issue #118 / #119: 映像計器 (VideoScopesPanel) ＆ クロマキー
       }),
     );
     expect(blueRenderedHtml).toContain("クリップ適用中");
-    expect(blueRenderedHtml).toContain("chromakey=color=0x0047bb");
-    expect(blueRenderedHtml).toContain("despill=type=blue");
+    expect(blueRenderedHtml).toContain("#0047BB");
+    expect(blueRenderedHtml).toContain("スピル抑制 85%");
     expect(blueRenderedHtml).toContain("85%");
 
-    // 4. ルマキー（黒背景抜き）へ切り替えると Luma UI・バッジ・FFmpeg lumakey フィルタが反映される
+    // 4. ルマキー（黒背景抜き）へ切り替えるとルマキー UI・バッジ・状態サマリーが反映される
     const lumaConfig = applyKeyerPreset(createDefaultKeyerConfig(), "black_luma");
     const lumaRenderedHtml = renderToStaticMarkup(
       createElement(EffectsInspectorTab, {
@@ -523,7 +525,8 @@ describe("Issue #118 / #119: 映像計器 (VideoScopesPanel) ＆ クロマキー
     );
     expect(lumaRenderedHtml).toContain('data-testid="keyer-luma-controls"');
     expect(lumaRenderedHtml).toContain("Luma");
-    expect(lumaRenderedHtml).toContain("lumakey=threshold=0.000");
+    expect(lumaRenderedHtml).toContain("ルマキー有効");
+    expect(lumaRenderedHtml).not.toContain("lumakey=threshold=");
 
     // 5. クリップ未選択時は既存の案内文が安全に描画される
     const noClipHtml = renderToStaticMarkup(

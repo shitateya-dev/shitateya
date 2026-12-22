@@ -202,8 +202,8 @@ describe("Issue #155: モーショントラッキング（自動追従）＆手�
     expect(withUnsharp.transform).toContain("unsharp=");
   });
 
-  it("シナリオ 3: MotionTrackingPanel の両タブ（モーショントラッキング / 手ブレ補正）の SSR 描画確認", () => {
-    // 1) モーショントラッキングタブ
+  it("シナリオ 3: MotionTrackingPanel の両タブ（被写体追従 / 手ブレ補正）の SSR 描画と 720p 狭幅レイアウト保護確認", () => {
+    // 1) 被写体追従タブ
     const trackingHtml = renderToStaticMarkup(
       createElement(MotionTrackingPanel, {
         tab: "tracking",
@@ -211,10 +211,18 @@ describe("Issue #155: モーショントラッキング（自動追従）＆手�
     );
 
     expect(trackingHtml).toContain('data-testid="motion-tracking-panel"');
+    expect(trackingHtml).toContain("被写体追従・手ブレ補正");
+    expect(trackingHtml).not.toContain("Tracker Studio");
     expect(trackingHtml).toContain('data-tracking-tab="tracking"');
     expect(trackingHtml).toContain('data-tracking-tab="stabilization"');
+    expect(trackingHtml).toContain("被写体追従");
+    expect(trackingHtml).not.toContain(">モーショントラッキング<");
     expect(trackingHtml).toContain('data-testid="tracking-tab-content"');
     expect(trackingHtml).toContain('data-testid="tracking-region-controls"');
+    expect(trackingHtml).toContain("領域の横位置 (X)");
+    expect(trackingHtml).toContain("領域の縦位置 (Y)");
+    expect(trackingHtml).toContain("領域の幅 (W)");
+    expect(trackingHtml).toContain("領域の高さ (H)");
     expect(trackingHtml).toContain('data-testid="tracking-run-forward"');
     expect(trackingHtml).toContain('data-testid="tracking-run-backward"');
     expect(trackingHtml).toContain('data-testid="tracking-run-bidirectional"');
@@ -223,9 +231,16 @@ describe("Issue #155: モーショントラッキング（自動追従）＆手�
     expect(trackingHtml).toContain('data-follow-target="caption"');
     expect(trackingHtml).toContain('data-follow-target="mosaic_blur"');
     expect(trackingHtml).toContain('data-follow-target="sticker_image"');
-    expect(trackingHtml).toContain("テロップ");
-    expect(trackingHtml).toContain("モザイク・ぼかし");
-    expect(trackingHtml).toContain("画像・スタンプ");
+    expect(trackingHtml).toContain("<span>テロップ</span>");
+    expect(trackingHtml).toContain("<span>モザイク</span>");
+    expect(trackingHtml).toContain("<span>スタンプ</span>");
+    // 720p 狭幅サイドバー保護: 横/縦オフセットやモザイク設定は 1 列配置で X/Y が一目で判別できること
+    expect(trackingHtml).toContain("横オフセット (X)");
+    expect(trackingHtml).toContain("縦オフセット (Y)");
+    expect(trackingHtml).toContain("モザイク粒度");
+    expect(trackingHtml).toContain("マスク余白倍率");
+    expect(trackingHtml).not.toContain("追従オフセット X");
+    expect(trackingHtml).not.toContain("追従オフセット Y");
     expect(trackingHtml).toContain('data-testid="tracking-confidence-graph"');
     expect(trackingHtml).toContain("<svg");
     expect(trackingHtml).toContain('data-testid="tracking-bake-keyframes-button"');
@@ -239,6 +254,7 @@ describe("Issue #155: モーショントラッキング（自動追従）＆手�
       }),
     );
 
+    expect(stabilizationHtml).not.toContain("Tracker Studio");
     expect(stabilizationHtml).toContain('data-testid="stabilization-tab-content"');
     expect(stabilizationHtml).toContain('data-stab-mode="perspective"');
     expect(stabilizationHtml).toContain('data-stab-mode="translation"');
