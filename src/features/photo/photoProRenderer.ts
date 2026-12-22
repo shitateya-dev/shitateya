@@ -74,6 +74,15 @@ import {
   type MagicWandPreviewSample,
 } from "./magicWandRefineEngine";
 import {
+  applyPhotoDetailDehazeToImageData,
+  hasActivePhotoDetailDehaze,
+  type PhotoDetailDehazeSpec,
+} from "./photoDetailDehazeEngine";
+import {
+  getPhotoDetailDehazeState,
+  resolveProjectPhotoDetailDehazeMap,
+} from "./photoDetailDehazeStore";
+import {
   type CloneStampStrokeRecord,
   getPhotoProState,
   type RetouchPoint,
@@ -138,6 +147,7 @@ export interface PhotoProRenderOptions {
   activeRetouchHealStroke?: RetouchStroke | null;
   layerDodgeBurn?: Readonly<Record<string, LayerDodgeBurnState>> | null;
   activeDodgeBurnStroke?: DodgeBurnStroke | null;
+  layerDetailDehaze?: Readonly<Record<string, PhotoDetailDehazeSpec>> | null;
   lensPerspective?: LensPerspectiveConfig | null;
   cropStraighten?: CropStraightenConfig | null;
   canvasExtensionFill?: CanvasExtensionFillConfig | null;
@@ -1552,6 +1562,21 @@ function resolveFallbackLayerDodgeBurnStrokesToApply(
   return strokes;
 }
 
+function resolveFallbackLayerDetailDehazeToApply(
+  project: ProjectSnapshotDto_Serialize,
+  layerDetailDehaze: Readonly<Record<string, PhotoDetailDehazeSpec>>,
+): PhotoDetailDehazeSpec[] {
+  const visibleLayers = project.layers.filter((layer) => layer.visible);
+  const specs: PhotoDetailDehazeSpec[] = [];
+  for (const layer of visibleLayers) {
+    const spec = layerDetailDehaze[layer.id];
+    if (spec && hasActivePhotoDetailDehaze(spec)) {
+      specs.push(spec);
+    }
+  }
+  return specs;
+}
+
 function createSolidRgbaBuffer(width: number, height: number, hex: string): Uint8ClampedArray {
   const [r, g, b] = hexToRgba(hex || "#141518");
   const out = new Uint8ClampedArray(width * height * 4);
@@ -1673,6 +1698,10 @@ export function renderPhotoProToCanvas(
     options.layerDodgeBurn !== undefined
       ? (options.layerDodgeBurn ?? {})
       : resolveProjectDodgeBurnMap(getDodgeBurnState(), project.id);
+  const effectiveLayerDetailDehaze: Readonly<Record<string, PhotoDetailDehazeSpec>> =
+    options.layerDetailDehaze !== undefined
+      ? (options.layerDetailDehaze ?? {})
+      : resolveProjectPhotoDetailDehazeMap(getPhotoDetailDehazeState(), project.id);
   const effectiveMagicWand: MagicWandConfig | null =
     options.magicWand !== undefined
       ? options.magicWand
@@ -1800,6 +1829,13 @@ export function renderPhotoProToCanvas(
         if (fallbackDodgeBurnStrokes.length > 0) {
           applyDodgeBurnStrokesToImageData(imageData, fallbackDodgeBurnStrokes);
         }
+        const fallbackLayerDetailDehaze = resolveFallbackLayerDetailDehazeToApply(
+          project,
+          effectiveLayerDetailDehaze,
+        );
+        for (const detailSpec of fallbackLayerDetailDehaze) {
+          applyPhotoDetailDehazeToImageData(imageData, detailSpec);
+        }
         if (hasMagicWand && effectiveMagicWand) {
           applyMagicWandToImageData(imageData, effectiveMagicWand);
         }
@@ -1925,6 +1961,7 @@ export function renderPhotoProToCanvas(
   let appliedPerLayerGradientPatternOffscreen = false;
   let appliedPerLayerRetouchHealOffscreen = false;
   let appliedPerLayerDodgeBurnOffscreen = false;
+  let appliedPerLayerDetailDehazeOffscreen = false;
   let appliedMagicWandOffscreen = false;
   for (const layer of project.layers) {
     if (!layer.visible) continue;
@@ -1954,6 +1991,12 @@ export function renderPhotoProToCanvas(
         )
       : [];
     const layerHasActiveDodgeBurn = layerDodgeBurnStrokes.length > 0;
+    const detailDehazeSpec = !options.bypassAdjustment
+      ? effectiveLayerDetailDehaze[layer.id]
+      : undefined;
+    const layerHasActiveDetailDehaze = Boolean(
+      detailDehazeSpec && hasActivePhotoDetailDehaze(detailDehazeSpec),
+    );
     const layerHasActiveGradientPattern = Boolean(
       gradPatConfig && hasActiveGradientPattern(gradPatConfig),
     );
@@ -1967,7 +2010,8 @@ export function renderPhotoProToCanvas(
       layerHasActiveBlendIf ||
       layerHasActiveGradientPattern ||
       layerHasActiveRetouchHeal ||
-      layerHasActiveDodgeBurn
+      layerHasActiveDodgeBurn ||
+      layerHasActiveDetailDehaze
     ) {
       const offscreen = createOffscreenStyleCanvas(w, h, options.createOffscreenCanvas);
       if (offscreen) {
@@ -1989,6 +2033,9 @@ export function renderPhotoProToCanvas(
           }
           if (layerHasActiveDodgeBurn) {
             applyDodgeBurnStrokesToImageData(layerImageData, layerDodgeBurnStrokes);
+          }
+          if (layerHasActiveDetailDehaze && detailDehazeSpec) {
+            applyPhotoDetailDehazeToImageData(layerImageData, detailDehazeSpec);
           }
           if (layerHasActiveLiquify && liquifyConfig) {
             const warped = applyLiquifyWarpToRgba(layerImageData.data, w, h, liquifyConfig);
@@ -2060,6 +2107,9 @@ export function renderPhotoProToCanvas(
           if (layerHasActiveDodgeBurn) {
             appliedPerLayerDodgeBurnOffscreen = true;
           }
+          if (layerHasActiveDetailDehaze) {
+            appliedPerLayerDetailDehazeOffscreen = true;
+          }
           continue;
         } catch {
           // Fallback to direct layer draw if offscreen pixel read is restricted.
@@ -2115,6 +2165,15 @@ export function renderPhotoProToCanvas(
     );
     if (fallbackDodgeBurnStrokes.length > 0) {
       applyDodgeBurnStrokesToImageData(imageData, fallbackDodgeBurnStrokes);
+    }
+  }
+  if (!options.bypassAdjustment && !appliedPerLayerDetailDehazeOffscreen) {
+    const fallbackLayerDetailDehaze = resolveFallbackLayerDetailDehazeToApply(
+      project,
+      effectiveLayerDetailDehaze,
+    );
+    for (const detailSpec of fallbackLayerDetailDehaze) {
+      applyPhotoDetailDehazeToImageData(imageData, detailSpec);
     }
   }
   if (!options.bypassAdjustment && !appliedPerLayerLiquifyOffscreen) {
@@ -2291,6 +2350,7 @@ export function captureMagicWandPreviewSample(
     layerTextWarpTelop: null,
     layerRetouchHeal: null,
     layerDodgeBurn: null,
+    layerDetailDehaze: null,
     colorMatchWipe: null,
     lensPerspective: null,
     cropStraighten: null,

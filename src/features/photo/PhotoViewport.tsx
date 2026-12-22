@@ -83,6 +83,10 @@ import {
   undoLastToneEyedropperSample,
   usePhotoCompareEyedropperState,
 } from "./photoCompareEyedropperStore";
+import {
+  resolveProjectPhotoDetailDehazeMap,
+  usePhotoDetailDehazeState,
+} from "./photoDetailDehazeStore";
 import { type PhotoErrorDiagnostic, photoErrorCategoryLabel } from "./photoErrorDiagnostics";
 import {
   executeAddShapeLayer,
@@ -728,6 +732,11 @@ export function PhotoViewport({
   const isDodgeBurnPaintInteractive = Boolean(
     hasLayers && retouchTargetLayerId && dodgeBurnState.paintActive,
   );
+  const detailDehazeState = usePhotoDetailDehazeState();
+  const activeLayerDetailDehazeMap = useMemo(
+    () => resolveProjectPhotoDetailDehazeMap(detailDehazeState, projectId),
+    [detailDehazeState, projectId],
+  );
   const activeLayerBlendIf = useMemo(
     () =>
       projectId && proState.layerBlendIfByProject[projectId]
@@ -1157,6 +1166,7 @@ export function PhotoViewport({
       activeRetouchHealStroke,
       layerDodgeBurn: activeLayerDodgeBurnMap,
       activeDodgeBurnStroke,
+      layerDetailDehaze: activeLayerDetailDehazeMap,
       colorMatchWipe: activeColorMatchWipe,
       lensPerspective: activeLensPerspective,
       cropStraighten: activeCropStraighten,
@@ -1194,6 +1204,7 @@ export function PhotoViewport({
         layerTextWarpTelop: null,
         layerRetouchHeal: null,
         layerDodgeBurn: null,
+        layerDetailDehaze: null,
         colorMatchWipe: null,
         lensPerspective: null,
         cropStraighten: null,
@@ -1225,6 +1236,7 @@ export function PhotoViewport({
     activeRetouchHealStroke,
     activeLayerDodgeBurnMap,
     activeDodgeBurnStroke,
+    activeLayerDetailDehazeMap,
     activeColorMatchWipe,
     activeLensPerspective,
     activeCropStraighten,
