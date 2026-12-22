@@ -615,11 +615,26 @@ fn scenario_timeline_photo_video_collage_keyframes_effects_ducking_and_music_onl
     let full_args_joined = full_outcome.ffmpeg_args.join(" ");
     if full_outcome.executed_ffmpeg {
         assert!(full_args_joined.contains("f32le"));
+        // 基本色調補正（7項目）は Issue #571 で FFmpeg 近似フィルタ（eq / colorbalance）から
+        // 確認画面と単一の評価器（apply_clip_color_pipeline_rgba）を共有する rawvideo FIFO へ統一した。
+        // 二重適用を防ぐため、実 FIFO 書き出し経路では基本色調の近似フィルタを含まないことを確認する。
+        assert!(
+            full_args_joined.contains("rawvideo"),
+            "primary color graded clip must be rendered via exact rawvideo RGBA stream"
+        );
+        assert!(
+            !full_args_joined.contains("colorbalance="),
+            "approximate FFmpeg colorbalance must not be applied on top of baked primary color"
+        );
+        assert!(
+            !full_args_joined.contains("eq=brightness="),
+            "approximate FFmpeg eq=brightness must not be applied on top of baked primary color"
+        );
     } else {
         assert!(full_args_joined.contains("eval=frame"));
+        assert!(full_args_joined.contains("colorbalance="));
+        assert!(full_args_joined.contains("eq=brightness="));
     }
-    assert!(full_args_joined.contains("colorbalance="));
-    assert!(full_args_joined.contains("eq=brightness="));
     assert!(full_args_joined.contains("gblur=sigma="));
     assert!(full_args_joined.contains("vignette="));
     assert!(

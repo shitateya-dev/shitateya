@@ -123,6 +123,11 @@ impl VideoLayerPlan {
         self.model3d.is_some() || is_model3d_path(&self.source_path)
     }
 
+    /// このレイヤーが基本色調補正（露出・コントラスト・明部・暗部・彩度・色温度・色かぶり）の対象かを返す。
+    pub fn has_primary_color_adjustment(&self) -> bool {
+        !self.adjustment.is_neutral()
+    }
+
     /// このレイヤーが高度な色補正パイプライン（Film Look / Node Graph / HSL Qualifier /
     /// Selective Color Curves / Power Windows / 3D `.cube` LUT）の対象かを返す。
     pub fn has_advanced_color_grade(&self) -> bool {
@@ -692,8 +697,9 @@ impl TimelineRenderPlan {
     }
 
     /// raw RGBA FIFO ストリームで FFmpeg へ供給する `video_layers` のインデックス一覧
-    /// （スムーズズーム対象、3D モデル描画対象、高度色補正パイプライン対象、キーヤー透過対象、
-    /// モーショントラッキング／手ブレ補正対象、キーフレームぼかし対象の和集合）。
+    /// （スムーズズーム対象、3D モデル描画対象、連番 PNG 対象、基本色調補正対象、
+    /// 高度色補正パイプライン対象、キーヤー透過対象、モーショントラッキング／手ブレ補正対象、
+    /// 親子階層合成対象、キーフレームぼかし対象の和集合）。
     pub fn raw_rgba_stream_layer_indices(&self) -> Vec<usize> {
         let depth_active = self.has_active_depth_camera();
         self.video_layers
@@ -706,6 +712,7 @@ impl TimelineRenderPlan {
                 (layer.uses_smooth_zoom()
                     || layer.is_model3d()
                     || layer.is_image_sequence()
+                    || layer.has_primary_color_adjustment()
                     || layer.has_advanced_color_grade()
                     || layer.has_active_keyer()
                     || layer.has_motion_tracking_or_stabilization()
@@ -2006,7 +2013,8 @@ fn build_filter_graph(
             // already baked primary + advanced color grading (`apply_clip_color_pipeline_rgba`)
             // so primary color adjustments are never double-applied and keyed alpha is preserved.
             let skip_ffmpeg_primary_color = is_smooth_zoom_stream
-                && (layer.has_advanced_color_grade()
+                && (layer.has_primary_color_adjustment()
+                    || layer.has_advanced_color_grade()
                     || layer.has_active_keyer()
                     || layer.has_active_mosaic_blur()
                     || layer.has_keyframed_blur());

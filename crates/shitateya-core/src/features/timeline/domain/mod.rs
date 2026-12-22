@@ -917,6 +917,17 @@ impl ClipColorAdjustment {
         }
         Ok(())
     }
+
+    /// 基本色調補正 7 項目のいずれかが非ゼロ（しきい値 `1e-4` 以上）か判定する。
+    pub fn is_neutral(&self) -> bool {
+        self.exposure.abs() < 1e-4
+            && self.contrast.abs() < 1e-4
+            && self.highlights.abs() < 1e-4
+            && self.shadows.abs() < 1e-4
+            && self.saturation.abs() < 1e-4
+            && self.temperature.abs() < 1e-4
+            && self.tint.abs() < 1e-4
+    }
 }
 
 pub const PRESET_KEYFRAME_ID_PREFIX: &str = "preset_kf:";
