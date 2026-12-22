@@ -1499,6 +1499,7 @@ export function PhotoViewport({
       activeLayerId: studio.selectedLayerId,
       strokes: proState.strokes,
       activeStroke,
+      layerMaskOptions: proState.layerMaskOptions,
       healingPatches: proState.healingPatches,
       activeHealingPatch,
       cloneStrokes: proState.cloneStrokes,
@@ -1582,6 +1583,7 @@ export function PhotoViewport({
     activeCanvasExtensionFill,
     studio.selectedLayerId,
     proState.strokes,
+    proState.layerMaskOptions,
     activeStroke,
     proState.healingPatches,
     activeHealingPatch,
@@ -2093,6 +2095,7 @@ export function PhotoViewport({
       hardness: currentState.brushHardness,
       points: [startPt],
       clipSelection: currentState.selection ? { ...currentState.selection } : null,
+      layerId: studio.selectedLayerId ?? undefined,
     };
     let latestStroke = stroke;
     setActiveStroke(stroke);
