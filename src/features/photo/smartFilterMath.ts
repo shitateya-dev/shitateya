@@ -6,12 +6,34 @@
  * 2. denoise       — Edge-preserving bilateral approximation (Strength / Spatial Radius)
  * 3. film_grain    — Deterministic seeded luminance-aware film grain (Amount / Size / Monochrome / Seed)
  * 4. vignette      — Peripheral darkening/brightening with highlight protection (Amount / Midpoint / Roundness / Feather / Highlight Protection)
- * 5. gradient_map  — Luminance-to-multi-stop gradient mapping (6 presets + custom 2-3 stops + Strength)
- * 6. motion_blur   — Directional linear motion blur (Angle deg / Distance px)
+ * 5. gradient_map         — Luminance-to-multi-stop gradient mapping (6 presets + custom 2-3 stops + Strength)
+ * 6. motion_blur          — Directional linear motion blur (Angle deg / Distance px)
+ * 7. tilt_shift           — Rotated focus-band selective blur (Miniature / Shallow DoF)
+ * 8. halftone             — Rotated dot screen halftone (Mono comic / CMYK rosette print / Duotone poster)
+ * 9. chromatic_aberration — Radial lens dispersion & linear glitch/anaglyph RGB shift
  */
 
 export type SmartFilterKind =
-  "unsharp_mask" | "denoise" | "film_grain" | "vignette" | "gradient_map" | "motion_blur";
+  | "unsharp_mask"
+  | "denoise"
+  | "film_grain"
+  | "vignette"
+  | "gradient_map"
+  | "motion_blur"
+  | "tilt_shift"
+  | "halftone"
+  | "chromatic_aberration";
+
+export type TiltShiftPresetId = "miniature_horizontal" | "diagonal_subject" | "vertical_band";
+
+export type HalftoneMode = "mono" | "cmyk" | "duotone";
+
+export type HalftonePresetId = "magazine_cmyk" | "comic_mono" | "pop_art_strong";
+
+export type ChromaticAberrationMode = "radial" | "linear";
+
+export type ChromaticAberrationPresetId =
+  "cinema_subtle" | "retro_wide_fringe" | "cyber_linear_glitch";
 
 export type GradientMapPresetId =
   "cinema_teal_orange" | "sepia" | "classic_mono" | "cyber_neon" | "sunset" | "aizome";
@@ -85,6 +107,72 @@ export interface MotionBlurParams {
   distance: number;
 }
 
+export interface TiltShiftParams {
+  /** Normalized focus band centerline position [0..1] */
+  focusPosition: number;
+  /** Sharp focus band width [0.05..0.8] */
+  bandWidth: number;
+  /** Transition width from sharp band to full blur [0.05..0.6] */
+  transitionWidth: number;
+  /** Focus band tilt angle in degrees [-90..90] */
+  angleDeg: number;
+  /** Maximum out-of-focus blur radius in pixels [1..24] */
+  blurRadius: number;
+  /** Overall blend strength [0..1] */
+  strength: number;
+}
+
+export interface HalftoneParams {
+  /** Halftone screen mode: mono comic, 4-plate CMYK rosette print, or 2-color poster */
+  mode: HalftoneMode;
+  /** Dot screen cell spacing in pixels [3..20] */
+  dotSize: number;
+  /** Base screen rotation angle in degrees [0..90] */
+  angleDeg: number;
+  /** Tonal contrast multiplier [0.5..2.0] */
+  contrast: number;
+  /** Overall blend strength [0..1] */
+  strength: number;
+  /** Optional dark ink color for duotone mode (#rrggbb) */
+  darkColorHex?: string;
+  /** Optional light paper color for duotone mode (#rrggbb) */
+  lightColorHex?: string;
+}
+
+export interface ChromaticAberrationParams {
+  /** Peripheral R/B shift distance in pixels [0..20] */
+  amountPx: number;
+  /** Radial falloff exponent [0.2..3.0]; higher keeps center crisper */
+  radialFalloff: number;
+  /** Linear shift angle in degrees [0..360] */
+  angleDeg: number;
+  /** Dispersion geometry: radial optical lens aberration or linear glitch/anaglyph */
+  mode: ChromaticAberrationMode;
+  /** Overall blend strength [0..1] */
+  strength: number;
+}
+
+export interface TiltShiftPreset {
+  readonly id: TiltShiftPresetId;
+  readonly label: string;
+  readonly englishLabel: string;
+  readonly params: TiltShiftParams;
+}
+
+export interface HalftonePreset {
+  readonly id: HalftonePresetId;
+  readonly label: string;
+  readonly englishLabel: string;
+  readonly params: HalftoneParams;
+}
+
+export interface ChromaticAberrationPreset {
+  readonly id: ChromaticAberrationPresetId;
+  readonly label: string;
+  readonly englishLabel: string;
+  readonly params: ChromaticAberrationParams;
+}
+
 export interface SmartFilterParamsMap {
   unsharp_mask: UnsharpMaskParams;
   denoise: DenoiseParams;
@@ -92,6 +180,9 @@ export interface SmartFilterParamsMap {
   vignette: VignetteParams;
   gradient_map: GradientMapParams;
   motion_blur: MotionBlurParams;
+  tilt_shift: TiltShiftParams;
+  halftone: HalftoneParams;
+  chromatic_aberration: ChromaticAberrationParams;
 }
 
 interface SmartFilterEntryBase {
@@ -105,7 +196,10 @@ export type SmartFilterEntry =
   | (SmartFilterEntryBase & { kind: "film_grain"; params: FilmGrainParams })
   | (SmartFilterEntryBase & { kind: "vignette"; params: VignetteParams })
   | (SmartFilterEntryBase & { kind: "gradient_map"; params: GradientMapParams })
-  | (SmartFilterEntryBase & { kind: "motion_blur"; params: MotionBlurParams });
+  | (SmartFilterEntryBase & { kind: "motion_blur"; params: MotionBlurParams })
+  | (SmartFilterEntryBase & { kind: "tilt_shift"; params: TiltShiftParams })
+  | (SmartFilterEntryBase & { kind: "halftone"; params: HalftoneParams })
+  | (SmartFilterEntryBase & { kind: "chromatic_aberration"; params: ChromaticAberrationParams });
 
 export interface SmartFilterStack {
   bypass: boolean;
@@ -155,6 +249,153 @@ export const SMART_FILTER_CATALOG: readonly SmartFilterCatalogMeta[] = [
     label: "モーションブラー",
     englishLabel: "Motion Blur",
     summary: "指定角度と距離へ直線的な動きの残像を加えます",
+  },
+  {
+    kind: "tilt_shift",
+    label: "チルトシフト部分ボケ",
+    englishLabel: "Tilt-Shift",
+    summary: "指定したピント帯だけ鮮明に残し周囲をミニチュア風にぼかします",
+  },
+  {
+    kind: "halftone",
+    label: "網点ハーフトーン",
+    englishLabel: "Halftone",
+    summary: "モノクロ漫画・CMYK印刷・2色ポスター風の網点スクリーンを重ねます",
+  },
+  {
+    kind: "chromatic_aberration",
+    label: "放射状レンズ色収差",
+    englishLabel: "Chromatic Aberration",
+    summary: "レンズ周辺部や横方向へRGBの光学的な色ずれ演出を加えます",
+  },
+];
+
+export const DEFAULT_HALFTONE_DARK_HEX = "#14213d";
+export const DEFAULT_HALFTONE_LIGHT_HEX = "#ffd166";
+
+export const TILT_SHIFT_PRESETS: readonly TiltShiftPreset[] = [
+  {
+    id: "miniature_horizontal",
+    label: "ミニチュア水平",
+    englishLabel: "Miniature Horizontal",
+    params: {
+      focusPosition: 0.5,
+      bandWidth: 0.22,
+      transitionWidth: 0.22,
+      angleDeg: 0,
+      blurRadius: 12,
+      strength: 1,
+    },
+  },
+  {
+    id: "diagonal_subject",
+    label: "斜め被写体強調",
+    englishLabel: "Diagonal Subject",
+    params: {
+      focusPosition: 0.5,
+      bandWidth: 0.26,
+      transitionWidth: 0.24,
+      angleDeg: -22,
+      blurRadius: 10,
+      strength: 0.95,
+    },
+  },
+  {
+    id: "vertical_band",
+    label: "縦帯フォーカス",
+    englishLabel: "Vertical Band",
+    params: {
+      focusPosition: 0.5,
+      bandWidth: 0.28,
+      transitionWidth: 0.22,
+      angleDeg: 90,
+      blurRadius: 11,
+      strength: 1,
+    },
+  },
+];
+
+export const HALFTONE_PRESETS: readonly HalftonePreset[] = [
+  {
+    id: "magazine_cmyk",
+    label: "雑誌 CMYK 印刷",
+    englishLabel: "Magazine CMYK",
+    params: {
+      mode: "cmyk",
+      dotSize: 6,
+      angleDeg: 0,
+      contrast: 1.15,
+      strength: 0.9,
+      darkColorHex: DEFAULT_HALFTONE_DARK_HEX,
+      lightColorHex: DEFAULT_HALFTONE_LIGHT_HEX,
+    },
+  },
+  {
+    id: "comic_mono",
+    label: "白黒コミック網点",
+    englishLabel: "Comic Mono",
+    params: {
+      mode: "mono",
+      dotSize: 6,
+      angleDeg: 45,
+      contrast: 1.25,
+      strength: 1,
+      darkColorHex: DEFAULT_HALFTONE_DARK_HEX,
+      lightColorHex: DEFAULT_HALFTONE_LIGHT_HEX,
+    },
+  },
+  {
+    id: "pop_art_strong",
+    label: "ポップアート強め",
+    englishLabel: "Pop Art Strong",
+    params: {
+      mode: "duotone",
+      dotSize: 10,
+      angleDeg: 30,
+      contrast: 1.45,
+      strength: 1,
+      darkColorHex: "#14213d",
+      lightColorHex: "#ffd166",
+    },
+  },
+];
+
+export const CHROMATIC_ABERRATION_PRESETS: readonly ChromaticAberrationPreset[] = [
+  {
+    id: "cinema_subtle",
+    label: "シネマレンズ微収差",
+    englishLabel: "Cinema Subtle",
+    params: {
+      mode: "radial",
+      amountPx: 3,
+      radialFalloff: 2.0,
+      angleDeg: 0,
+      strength: 0.8,
+    },
+  },
+  {
+    id: "retro_wide_fringe",
+    label: "レトロ広角周辺色ずれ",
+    englishLabel: "Retro Wide Fringe",
+    params: {
+      mode: "radial",
+      amountPx: 9,
+      radialFalloff: 1.6,
+      angleDeg: 0,
+      strength: 1,
+    },
+  },
+  {
+    id: "cyber_linear_glitch",
+    label: "サイバー横ずれ",
+    englishLabel: "Cyber Linear Glitch",
+    params: {
+      mode: "linear",
+      amountPx: 8,
+      radialFalloff: 1.0,
+      angleDeg: 0,
+      strength: 1,
+    },
   },
 ];
 
@@ -259,6 +500,23 @@ export function getGradientMapPreset(id: GradientMapPresetId): GradientMapPreset
   return found ?? GRADIENT_MAP_PRESETS[0];
 }
 
+export function getTiltShiftPreset(id: TiltShiftPresetId): TiltShiftPreset {
+  const found = TILT_SHIFT_PRESETS.find((preset) => preset.id === id);
+  return found ?? TILT_SHIFT_PRESETS[0];
+}
+
+export function getHalftonePreset(id: HalftonePresetId): HalftonePreset {
+  const found = HALFTONE_PRESETS.find((preset) => preset.id === id);
+  return found ?? HALFTONE_PRESETS[0];
+}
+
+export function getChromaticAberrationPreset(
+  id: ChromaticAberrationPresetId,
+): ChromaticAberrationPreset {
+  const found = CHROMATIC_ABERRATION_PRESETS.find((preset) => preset.id === id);
+  return found ?? CHROMATIC_ABERRATION_PRESETS[0];
+}
+
 export function parseHexRgb(hex: string): [number, number, number] {
   const cleaned = hex.trim().replace(/^#/, "");
   if (cleaned.length === 3) {
@@ -345,6 +603,30 @@ const DEFAULT_FILTER_PARAMS_FACTORIES: {
     angleDeg: 0,
     distance: 12,
   }),
+  tilt_shift: () => ({
+    focusPosition: 0.5,
+    bandWidth: 0.24,
+    transitionWidth: 0.24,
+    angleDeg: 0,
+    blurRadius: 10,
+    strength: 1,
+  }),
+  halftone: () => ({
+    mode: "cmyk",
+    dotSize: 6,
+    angleDeg: 0,
+    contrast: 1.15,
+    strength: 0.9,
+    darkColorHex: DEFAULT_HALFTONE_DARK_HEX,
+    lightColorHex: DEFAULT_HALFTONE_LIGHT_HEX,
+  }),
+  chromatic_aberration: () => ({
+    amountPx: 5,
+    radialFalloff: 1.6,
+    angleDeg: 0,
+    mode: "radial",
+    strength: 1,
+  }),
 };
 
 export function createDefaultSmartFilterParams<K extends SmartFilterKind>(
@@ -404,6 +686,27 @@ export function createSmartFilterEntry(kind: SmartFilterKind, id?: string): Smar
         enabled: true,
         params: createDefaultSmartFilterParams("motion_blur"),
       };
+    case "tilt_shift":
+      return {
+        id: entryId,
+        kind: "tilt_shift",
+        enabled: true,
+        params: createDefaultSmartFilterParams("tilt_shift"),
+      };
+    case "halftone":
+      return {
+        id: entryId,
+        kind: "halftone",
+        enabled: true,
+        params: createDefaultSmartFilterParams("halftone"),
+      };
+    case "chromatic_aberration":
+      return {
+        id: entryId,
+        kind: "chromatic_aberration",
+        enabled: true,
+        params: createDefaultSmartFilterParams("chromatic_aberration"),
+      };
   }
 }
 
@@ -435,6 +738,12 @@ export function cloneSmartFilterEntry(entry: SmartFilterEntry, newId?: string): 
         },
       };
     case "motion_blur":
+      return { ...entry, id, params: { ...entry.params } };
+    case "tilt_shift":
+      return { ...entry, id, params: { ...entry.params } };
+    case "halftone":
+      return { ...entry, id, params: { ...entry.params } };
+    case "chromatic_aberration":
       return { ...entry, id, params: { ...entry.params } };
   }
 }
@@ -553,6 +862,235 @@ export function resetSmartFilterEntry(stack: SmartFilterStack, filterId: string)
 export function hasActiveSmartFilters(stack: SmartFilterStack): boolean {
   if (stack.bypass) return false;
   return stack.filters.some((entry) => entry.enabled);
+}
+
+// ---------------------------------------------------------------------------
+// Stack Normalization & Serialization
+// ---------------------------------------------------------------------------
+
+function normalizeHexColor(raw: unknown, fallback: string): string {
+  if (typeof raw !== "string") return fallback;
+  const trimmed = raw.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed) || /^#[0-9a-fA-F]{3}$/.test(trimmed)) {
+    return trimmed;
+  }
+  return fallback;
+}
+
+function readFiniteNumber(raw: unknown, fallback: number): number {
+  return typeof raw === "number" && Number.isFinite(raw) ? raw : fallback;
+}
+
+function normalizeSmartFilterEntry(raw: unknown): SmartFilterEntry | null {
+  if (!raw || typeof raw !== "object") return null;
+  const candidate = raw as Record<string, unknown>;
+  const kind = candidate.kind;
+  if (typeof kind !== "string") return null;
+  const id =
+    typeof candidate.id === "string" && candidate.id.trim().length > 0
+      ? candidate.id
+      : generateFilterId("unsharp_mask");
+  const enabled = typeof candidate.enabled === "boolean" ? candidate.enabled : true;
+  const p =
+    candidate.params && typeof candidate.params === "object"
+      ? (candidate.params as Record<string, unknown>)
+      : {};
+
+  switch (kind) {
+    case "unsharp_mask": {
+      const def = createDefaultSmartFilterParams("unsharp_mask");
+      return {
+        id,
+        kind,
+        enabled,
+        params: {
+          amount: clamp(readFiniteNumber(p.amount, def.amount), 0, 500),
+          radius: clamp(readFiniteNumber(p.radius, def.radius), 0.5, 20),
+          threshold: clamp(readFiniteNumber(p.threshold, def.threshold), 0, 255),
+        },
+      };
+    }
+    case "denoise": {
+      const def = createDefaultSmartFilterParams("denoise");
+      return {
+        id,
+        kind,
+        enabled,
+        params: {
+          strength: clamp(readFiniteNumber(p.strength, def.strength), 0, 100),
+          spatialRadius: clamp(readFiniteNumber(p.spatialRadius, def.spatialRadius), 1, 8),
+        },
+      };
+    }
+    case "film_grain": {
+      const def = createDefaultSmartFilterParams("film_grain");
+      return {
+        id,
+        kind,
+        enabled,
+        params: {
+          amount: clamp(readFiniteNumber(p.amount, def.amount), 0, 100),
+          size: clamp(readFiniteNumber(p.size, def.size), 1, 6),
+          monochrome: typeof p.monochrome === "boolean" ? p.monochrome : def.monochrome,
+          seed: Math.trunc(readFiniteNumber(p.seed, def.seed)),
+        },
+      };
+    }
+    case "vignette": {
+      const def = createDefaultSmartFilterParams("vignette");
+      return {
+        id,
+        kind,
+        enabled,
+        params: {
+          amount: clamp(readFiniteNumber(p.amount, def.amount), -100, 100),
+          midpoint: clamp(readFiniteNumber(p.midpoint, def.midpoint), 0, 100),
+          roundness: clamp(readFiniteNumber(p.roundness, def.roundness), -100, 100),
+          feather: clamp(readFiniteNumber(p.feather, def.feather), 0, 100),
+          highlightProtection: clamp(
+            readFiniteNumber(p.highlightProtection, def.highlightProtection),
+            0,
+            100,
+          ),
+        },
+      };
+    }
+    case "gradient_map": {
+      const def = createDefaultSmartFilterParams("gradient_map");
+      const rawStops = Array.isArray(p.stops)
+        ? p.stops
+            .filter((item): item is Record<string, unknown> =>
+              Boolean(item && typeof item === "object"),
+            )
+            .map((item) => ({
+              position: clamp(readFiniteNumber(item.position, 0), 0, 1),
+              colorHex: normalizeHexColor(item.colorHex, "#808080"),
+            }))
+        : def.stops;
+      const presetId =
+        typeof p.presetId === "string" &&
+        (p.presetId === "custom" || GRADIENT_MAP_PRESETS.some((pr) => pr.id === p.presetId))
+          ? (p.presetId as GradientMapPresetId | "custom")
+          : def.presetId;
+      return {
+        id,
+        kind,
+        enabled,
+        params: {
+          presetId,
+          stops: normalizeGradientStops(rawStops),
+          strength: clamp(readFiniteNumber(p.strength, def.strength), 0, 100),
+        },
+      };
+    }
+    case "motion_blur": {
+      const def = createDefaultSmartFilterParams("motion_blur");
+      return {
+        id,
+        kind,
+        enabled,
+        params: {
+          angleDeg: clamp(readFiniteNumber(p.angleDeg, def.angleDeg), -180, 180),
+          distance: clamp(readFiniteNumber(p.distance, def.distance), 0, 100),
+        },
+      };
+    }
+    case "tilt_shift": {
+      const def = createDefaultSmartFilterParams("tilt_shift");
+      return {
+        id,
+        kind,
+        enabled,
+        params: {
+          focusPosition: clamp(readFiniteNumber(p.focusPosition, def.focusPosition), 0, 1),
+          bandWidth: clamp(readFiniteNumber(p.bandWidth, def.bandWidth), 0.05, 0.8),
+          transitionWidth: clamp(
+            readFiniteNumber(p.transitionWidth, def.transitionWidth),
+            0.05,
+            0.6,
+          ),
+          angleDeg: clamp(readFiniteNumber(p.angleDeg, def.angleDeg), -90, 90),
+          blurRadius: clamp(readFiniteNumber(p.blurRadius, def.blurRadius), 1, 24),
+          strength: clamp(readFiniteNumber(p.strength, def.strength), 0, 1),
+        },
+      };
+    }
+    case "halftone": {
+      const def = createDefaultSmartFilterParams("halftone");
+      const mode: HalftoneMode =
+        p.mode === "mono" || p.mode === "cmyk" || p.mode === "duotone" ? p.mode : def.mode;
+      return {
+        id,
+        kind,
+        enabled,
+        params: {
+          mode,
+          dotSize: clamp(readFiniteNumber(p.dotSize, def.dotSize), 3, 20),
+          angleDeg: clamp(readFiniteNumber(p.angleDeg, def.angleDeg), 0, 90),
+          contrast: clamp(readFiniteNumber(p.contrast, def.contrast), 0.5, 2.0),
+          strength: clamp(readFiniteNumber(p.strength, def.strength), 0, 1),
+          darkColorHex: normalizeHexColor(p.darkColorHex, DEFAULT_HALFTONE_DARK_HEX),
+          lightColorHex: normalizeHexColor(p.lightColorHex, DEFAULT_HALFTONE_LIGHT_HEX),
+        },
+      };
+    }
+    case "chromatic_aberration": {
+      const def = createDefaultSmartFilterParams("chromatic_aberration");
+      const mode: ChromaticAberrationMode =
+        p.mode === "radial" || p.mode === "linear" ? p.mode : def.mode;
+      return {
+        id,
+        kind,
+        enabled,
+        params: {
+          amountPx: clamp(readFiniteNumber(p.amountPx, def.amountPx), 0, 20),
+          radialFalloff: clamp(readFiniteNumber(p.radialFalloff, def.radialFalloff), 0.2, 3.0),
+          angleDeg: ((readFiniteNumber(p.angleDeg, def.angleDeg) % 360) + 360) % 360,
+          mode,
+          strength: clamp(readFiniteNumber(p.strength, def.strength), 0, 1),
+        },
+      };
+    }
+    default:
+      return null;
+  }
+}
+
+export function normalizeSmartFilterStack(raw: unknown): SmartFilterStack {
+  if (!raw || typeof raw !== "object") {
+    return createEmptySmartFilterStack();
+  }
+  const obj = raw as Record<string, unknown>;
+  const bypass = typeof obj.bypass === "boolean" ? obj.bypass : false;
+  const filters: SmartFilterEntry[] = [];
+  if (Array.isArray(obj.filters)) {
+    for (const item of obj.filters) {
+      const normalized = normalizeSmartFilterEntry(item);
+      if (normalized) {
+        filters.push(normalized);
+      }
+    }
+  }
+  return { bypass, filters };
+}
+
+export function serializeSmartFilterStack(stack: SmartFilterStack): string {
+  return JSON.stringify({
+    version: 1,
+    bypass: Boolean(stack.bypass),
+    filters: stack.filters,
+  });
+}
+
+export function deserializeSmartFilterStack(raw: unknown): SmartFilterStack {
+  if (typeof raw === "string") {
+    try {
+      return normalizeSmartFilterStack(JSON.parse(raw));
+    } catch {
+      return createEmptySmartFilterStack();
+    }
+  }
+  return normalizeSmartFilterStack(raw);
 }
 
 // ---------------------------------------------------------------------------
@@ -1172,6 +1710,535 @@ export function applyMotionBlur(
 }
 
 /**
+ * Computes 3 box-filter half-radii approximating a Gaussian kernel of standard deviation `sigma`
+ * (Kovesi / Kutskir optimal multi-pass box decomposition, O(W*H) independent of radius).
+ */
+function computeThreePassBoxRadii(sigma: number): [number, number, number] {
+  const safeSigma = clamp(sigma, 0.5, 32);
+  const n = 3;
+  const wIdeal = Math.sqrt((12 * safeSigma * safeSigma) / n + 1);
+  let wl = Math.floor(wIdeal);
+  if (wl % 2 === 0) wl -= 1;
+  wl = Math.max(1, wl);
+  const wu = wl + 2;
+  const mIdeal = (12 * safeSigma * safeSigma - n * wl * wl - 4 * n * wl - 3 * n) / (-4 * wl - 4);
+  const m = Math.round(mIdeal);
+  const r0 = ((0 < m ? wl : wu) - 1) >> 1;
+  const r1 = ((1 < m ? wl : wu) - 1) >> 1;
+  const r2 = ((2 < m ? wl : wu) - 1) >> 1;
+  return [Math.max(1, r0), Math.max(1, r1), Math.max(1, r2)];
+}
+
+function boxBlurHorizontalRgb(
+  src: Float32Array,
+  dst: Float32Array,
+  width: number,
+  height: number,
+  radius: number,
+): void {
+  const win = radius * 2 + 1;
+  const invWin = 1 / win;
+  for (let y = 0; y < height; y += 1) {
+    const rowBase = y * width;
+    let rSum = 0;
+    let gSum = 0;
+    let bSum = 0;
+    for (let k = -radius; k <= radius; k += 1) {
+      const sx = clampIndex(k, width);
+      const s3 = (rowBase + sx) * 3;
+      rSum += src[s3];
+      gSum += src[s3 + 1];
+      bSum += src[s3 + 2];
+    }
+    const d0 = rowBase * 3;
+    dst[d0] = rSum * invWin;
+    dst[d0 + 1] = gSum * invWin;
+    dst[d0 + 2] = bSum * invWin;
+
+    for (let x = 1; x < width; x += 1) {
+      const oldX = clampIndex(x - 1 - radius, width);
+      const newX = clampIndex(x + radius, width);
+      const o3 = (rowBase + oldX) * 3;
+      const n3 = (rowBase + newX) * 3;
+      rSum += src[n3] - src[o3];
+      gSum += src[n3 + 1] - src[o3 + 1];
+      bSum += src[n3 + 2] - src[o3 + 2];
+      const d3 = (rowBase + x) * 3;
+      dst[d3] = rSum * invWin;
+      dst[d3 + 1] = gSum * invWin;
+      dst[d3 + 2] = bSum * invWin;
+    }
+  }
+}
+
+function boxBlurVerticalRgb(
+  src: Float32Array,
+  dst: Float32Array,
+  width: number,
+  height: number,
+  radius: number,
+): void {
+  const win = radius * 2 + 1;
+  const invWin = 1 / win;
+  for (let x = 0; x < width; x += 1) {
+    let rSum = 0;
+    let gSum = 0;
+    let bSum = 0;
+    for (let k = -radius; k <= radius; k += 1) {
+      const sy = clampIndex(k, height);
+      const s3 = (sy * width + x) * 3;
+      rSum += src[s3];
+      gSum += src[s3 + 1];
+      bSum += src[s3 + 2];
+    }
+    const d0 = x * 3;
+    dst[d0] = rSum * invWin;
+    dst[d0 + 1] = gSum * invWin;
+    dst[d0 + 2] = bSum * invWin;
+
+    for (let y = 1; y < height; y += 1) {
+      const oldY = clampIndex(y - 1 - radius, height);
+      const newY = clampIndex(y + radius, height);
+      const o3 = (oldY * width + x) * 3;
+      const n3 = (newY * width + x) * 3;
+      rSum += src[n3] - src[o3];
+      gSum += src[n3 + 1] - src[o3 + 1];
+      bSum += src[n3 + 2] - src[o3 + 2];
+      const d3 = (y * width + x) * 3;
+      dst[d3] = rSum * invWin;
+      dst[d3 + 1] = gSum * invWin;
+      dst[d3 + 2] = bSum * invWin;
+    }
+  }
+}
+
+function fastMultiPassBoxBlurRgb(
+  rgba: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+  sigma: number,
+): Float32Array {
+  const totalPixels = width * height;
+  const bufA = new Float32Array(totalPixels * 3);
+  const bufB = new Float32Array(totalPixels * 3);
+  for (let p = 0; p < totalPixels; p += 1) {
+    const i4 = p * 4;
+    const i3 = p * 3;
+    bufA[i3] = rgba[i4];
+    bufA[i3 + 1] = rgba[i4 + 1];
+    bufA[i3 + 2] = rgba[i4 + 2];
+  }
+  const radii = computeThreePassBoxRadii(sigma);
+  for (const r of radii) {
+    boxBlurHorizontalRgb(bufA, bufB, width, height, r);
+    boxBlurVerticalRgb(bufB, bufA, width, height, r);
+  }
+  return bufA;
+}
+
+/**
+ * 7. Tilt-Shift Selective Blur (チルトシフト部分ボケ / ミニチュア風被写界深度)
+ */
+export function applyTiltShiftBlur(
+  rgba: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+  params: TiltShiftParams,
+): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(rgba);
+  const focusPosition = clamp(params.focusPosition, 0, 1);
+  const bandWidth = clamp(params.bandWidth, 0.05, 0.8);
+  const transitionWidth = clamp(params.transitionWidth, 0.05, 0.6);
+  const angleDeg = clamp(params.angleDeg, -90, 90);
+  const blurRadius = clamp(params.blurRadius, 1, 24);
+  const strength = clamp(params.strength, 0, 1);
+
+  if (width <= 0 || height <= 0 || strength <= 0 || rgba.length < width * height * 4) {
+    return out;
+  }
+
+  const fullSigma = blurRadius * 0.6;
+  const fullBlur = fastMultiPassBoxBlurRgb(rgba, width, height, fullSigma);
+  const midBlur =
+    blurRadius >= 3.5 ? fastMultiPassBoxBlurRgb(rgba, width, height, fullSigma * 0.45) : null;
+
+  const theta = (angleDeg * Math.PI) / 180;
+  const sinT = Math.sin(theta);
+  const cosT = Math.cos(theta);
+  const focusOffset = focusPosition - 0.5;
+  const halfBand = bandWidth * 0.5;
+  const outerEdge = halfBand + transitionWidth;
+  const invWidth = 1 / width;
+  const invHeight = 1 / height;
+  const invStrength = 1 - strength;
+
+  for (let y = 0; y < height; y += 1) {
+    const ny = (y + 0.5) * invHeight - 0.5;
+    const nyCos = ny * cosT;
+    for (let x = 0; x < width; x += 1) {
+      const nx = (x + 0.5) * invWidth - 0.5;
+      const proj = nx * sinT + nyCos;
+      const dist = Math.abs(proj - focusOffset);
+      if (dist <= halfBand) {
+        continue;
+      }
+
+      const blurFactor = smoothstep(halfBand, outerEdge, dist);
+      if (blurFactor <= 0) continue;
+
+      const p = y * width + x;
+      const i4 = p * 4;
+      const i3 = p * 3;
+      const origR = rgba[i4];
+      const origG = rgba[i4 + 1];
+      const origB = rgba[i4 + 2];
+
+      let targetR: number;
+      let targetG: number;
+      let targetB: number;
+
+      if (midBlur) {
+        if (blurFactor <= 0.5) {
+          const t = blurFactor * 2;
+          const invT = 1 - t;
+          targetR = origR * invT + midBlur[i3] * t;
+          targetG = origG * invT + midBlur[i3 + 1] * t;
+          targetB = origB * invT + midBlur[i3 + 2] * t;
+        } else {
+          const t = (blurFactor - 0.5) * 2;
+          const invT = 1 - t;
+          targetR = midBlur[i3] * invT + fullBlur[i3] * t;
+          targetG = midBlur[i3 + 1] * invT + fullBlur[i3 + 1] * t;
+          targetB = midBlur[i3 + 2] * invT + fullBlur[i3 + 2] * t;
+        }
+      } else {
+        const invF = 1 - blurFactor;
+        targetR = origR * invF + fullBlur[i3] * blurFactor;
+        targetG = origG * invF + fullBlur[i3 + 1] * blurFactor;
+        targetB = origB * invF + fullBlur[i3 + 2] * blurFactor;
+      }
+
+      out[i4] = clampByte(origR * invStrength + targetR * strength);
+      out[i4 + 1] = clampByte(origG * invStrength + targetG * strength);
+      out[i4 + 2] = clampByte(origB * invStrength + targetB * strength);
+    }
+  }
+
+  return out;
+}
+
+function computeHalftoneDotCoverage(ink: number, cellSize: number, dist: number): number {
+  const clampedInk = clamp(ink, 0, 1);
+  if (clampedInk <= 0.002) return 0;
+  if (clampedInk >= 0.998) return 1;
+  const dotRadius = Math.sqrt(clampedInk) * cellSize * Math.SQRT1_2;
+  const aa = Math.min(0.75, cellSize * 0.16);
+  return 1 - smoothstep(dotRadius - aa, dotRadius + aa, dist);
+}
+
+function sampleCmykPlateDot(
+  rgba: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+  x: number,
+  y: number,
+  cellSize: number,
+  cosA: number,
+  sinA: number,
+  contrast: number,
+  plate: 0 | 1 | 2 | 3,
+): number {
+  const u = x * cosA + y * sinA;
+  const v = -x * sinA + y * cosA;
+  const centerU = (Math.floor(u / cellSize) + 0.5) * cellSize;
+  const centerV = (Math.floor(v / cellSize) + 0.5) * cellSize;
+  const dist = Math.hypot(u - centerU, v - centerV);
+
+  const sx = clampIndex(Math.round(centerU * cosA - centerV * sinA), width);
+  const sy = clampIndex(Math.round(centerU * sinA + centerV * cosA), height);
+  const s4 = (sy * width + sx) * 4;
+
+  const rN = clamp((rgba[s4] / 255 - 0.5) * contrast + 0.5, 0, 1);
+  const gN = clamp((rgba[s4 + 1] / 255 - 0.5) * contrast + 0.5, 0, 1);
+  const bN = clamp((rgba[s4 + 2] / 255 - 0.5) * contrast + 0.5, 0, 1);
+
+  const k = 1 - Math.max(rN, gN, bN);
+  let ink: number;
+  if (plate === 3) {
+    ink = k;
+  } else if (k >= 0.999) {
+    ink = 0;
+  } else {
+    const inv = 1 / (1 - k);
+    if (plate === 0) {
+      ink = (1 - rN - k) * inv;
+    } else if (plate === 1) {
+      ink = (1 - gN - k) * inv;
+    } else {
+      ink = (1 - bN - k) * inv;
+    }
+  }
+  return computeHalftoneDotCoverage(ink, cellSize, dist);
+}
+
+/**
+ * 8. Halftone Screen (網点ハーフトーン: モノクロ漫画 / CMYK 4版ロゼット印刷 / 2色ポスター)
+ */
+export function applyHalftoneScreen(
+  rgba: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+  params: HalftoneParams,
+): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(rgba);
+  const mode: HalftoneMode =
+    params.mode === "mono" || params.mode === "cmyk" || params.mode === "duotone"
+      ? params.mode
+      : "cmyk";
+  const cellSize = clamp(params.dotSize, 3, 20);
+  const angleDeg = clamp(params.angleDeg, 0, 90);
+  const contrast = clamp(params.contrast, 0.5, 2.0);
+  const strength = clamp(params.strength, 0, 1);
+
+  if (width <= 0 || height <= 0 || strength <= 0 || rgba.length < width * height * 4) {
+    return out;
+  }
+
+  const invStrength = 1 - strength;
+
+  if (mode === "cmyk") {
+    // Classic offset print rosette screen angles: C=15°, M=75°, Y=0°, K=45° (+ base rotation)
+    const radC = ((15 + angleDeg) * Math.PI) / 180;
+    const radM = ((75 + angleDeg) * Math.PI) / 180;
+    const radY = ((0 + angleDeg) * Math.PI) / 180;
+    const radK = ((45 + angleDeg) * Math.PI) / 180;
+
+    const cosC = Math.cos(radC);
+    const sinC = Math.sin(radC);
+    const cosM = Math.cos(radM);
+    const sinM = Math.sin(radM);
+    const cosY = Math.cos(radY);
+    const sinY = Math.sin(radY);
+    const cosK = Math.cos(radK);
+    const sinK = Math.sin(radK);
+
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const covC = sampleCmykPlateDot(
+          rgba,
+          width,
+          height,
+          x,
+          y,
+          cellSize,
+          cosC,
+          sinC,
+          contrast,
+          0,
+        );
+        const covM = sampleCmykPlateDot(
+          rgba,
+          width,
+          height,
+          x,
+          y,
+          cellSize,
+          cosM,
+          sinM,
+          contrast,
+          1,
+        );
+        const covY = sampleCmykPlateDot(
+          rgba,
+          width,
+          height,
+          x,
+          y,
+          cellSize,
+          cosY,
+          sinY,
+          contrast,
+          2,
+        );
+        const covK = sampleCmykPlateDot(
+          rgba,
+          width,
+          height,
+          x,
+          y,
+          cellSize,
+          cosK,
+          sinK,
+          contrast,
+          3,
+        );
+
+        const oneMinusK = 1 - covK;
+        const htR = 255 * (1 - covC) * oneMinusK;
+        const htG = 255 * (1 - covM) * oneMinusK;
+        const htB = 255 * (1 - covY) * oneMinusK;
+
+        const i4 = (y * width + x) * 4;
+        out[i4] = clampByte(rgba[i4] * invStrength + htR * strength);
+        out[i4 + 1] = clampByte(rgba[i4 + 1] * invStrength + htG * strength);
+        out[i4 + 2] = clampByte(rgba[i4 + 2] * invStrength + htB * strength);
+      }
+    }
+    return out;
+  }
+
+  const rad = (angleDeg * Math.PI) / 180;
+  const cosA = Math.cos(rad);
+  const sinA = Math.sin(rad);
+  const darkRgb = parseHexRgb(params.darkColorHex ?? DEFAULT_HALFTONE_DARK_HEX);
+  const lightRgb = parseHexRgb(params.lightColorHex ?? DEFAULT_HALFTONE_LIGHT_HEX);
+
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const u = x * cosA + y * sinA;
+      const v = -x * sinA + y * cosA;
+      const centerU = (Math.floor(u / cellSize) + 0.5) * cellSize;
+      const centerV = (Math.floor(v / cellSize) + 0.5) * cellSize;
+      const dist = Math.hypot(u - centerU, v - centerV);
+
+      const sx = clampIndex(Math.round(centerU * cosA - centerV * sinA), width);
+      const sy = clampIndex(Math.round(centerU * sinA + centerV * cosA), height);
+      const s4 = (sy * width + sx) * 4;
+
+      const luma = (0.2126 * rgba[s4] + 0.7152 * rgba[s4 + 1] + 0.0722 * rgba[s4 + 2]) / 255;
+      const adjLuma = clamp((luma - 0.5) * contrast + 0.5, 0, 1);
+      const cov = computeHalftoneDotCoverage(1 - adjLuma, cellSize, dist);
+
+      let htR: number;
+      let htG: number;
+      let htB: number;
+      if (mode === "duotone") {
+        htR = lightRgb[0] + (darkRgb[0] - lightRgb[0]) * cov;
+        htG = lightRgb[1] + (darkRgb[1] - lightRgb[1]) * cov;
+        htB = lightRgb[2] + (darkRgb[2] - lightRgb[2]) * cov;
+      } else {
+        const paper = (1 - cov) * 255;
+        htR = paper;
+        htG = paper;
+        htB = paper;
+      }
+
+      const i4 = (y * width + x) * 4;
+      out[i4] = clampByte(rgba[i4] * invStrength + htR * strength);
+      out[i4 + 1] = clampByte(rgba[i4 + 1] * invStrength + htG * strength);
+      out[i4 + 2] = clampByte(rgba[i4 + 2] * invStrength + htB * strength);
+    }
+  }
+
+  return out;
+}
+
+function sampleChannelBilinear(
+  rgba: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+  fx: number,
+  fy: number,
+  channelOffset: number,
+): number {
+  const maxX = width - 1;
+  const maxY = height - 1;
+  const cx = clamp(fx, 0, maxX);
+  const cy = clamp(fy, 0, maxY);
+  const x0 = Math.floor(cx);
+  const y0 = Math.floor(cy);
+  const x1 = Math.min(x0 + 1, maxX);
+  const y1 = Math.min(y0 + 1, maxY);
+  const tx = cx - x0;
+  const ty = cy - y0;
+
+  const v00 = rgba[(y0 * width + x0) * 4 + channelOffset];
+  const v10 = rgba[(y0 * width + x1) * 4 + channelOffset];
+  const v01 = rgba[(y1 * width + x0) * 4 + channelOffset];
+  const v11 = rgba[(y1 * width + x1) * 4 + channelOffset];
+
+  const top = v00 + (v10 - v00) * tx;
+  const bot = v01 + (v11 - v01) * tx;
+  return top + (bot - top) * ty;
+}
+
+/**
+ * 9. Chromatic Aberration (放射状レンズ色収差 / 横ずれグリッチ・アナグリフ)
+ */
+export function applyChromaticAberration(
+  rgba: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+  params: ChromaticAberrationParams,
+): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(rgba);
+  const amountPx = clamp(params.amountPx, 0, 20);
+  const radialFalloff = clamp(params.radialFalloff, 0.2, 3.0);
+  const angleDeg = (((Number.isFinite(params.angleDeg) ? params.angleDeg : 0) % 360) + 360) % 360;
+  const mode: ChromaticAberrationMode = params.mode === "linear" ? "linear" : "radial";
+  const strength = clamp(params.strength, 0, 1);
+
+  if (
+    width <= 0 ||
+    height <= 0 ||
+    amountPx <= 0 ||
+    strength <= 0 ||
+    rgba.length < width * height * 4
+  ) {
+    return out;
+  }
+
+  const invStrength = 1 - strength;
+
+  if (mode === "linear") {
+    const rad = (angleDeg * Math.PI) / 180;
+    const shiftX = Math.cos(rad) * amountPx;
+    const shiftY = Math.sin(rad) * amountPx;
+
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const i4 = (y * width + x) * 4;
+        const sampledR = sampleChannelBilinear(rgba, width, height, x - shiftX, y - shiftY, 0);
+        const sampledB = sampleChannelBilinear(rgba, width, height, x + shiftX, y + shiftY, 2);
+        out[i4] = clampByte(rgba[i4] * invStrength + sampledR * strength);
+        out[i4 + 2] = clampByte(rgba[i4 + 2] * invStrength + sampledB * strength);
+      }
+    }
+    return out;
+  }
+
+  const cx = (width - 1) * 0.5;
+  const cy = (height - 1) * 0.5;
+  const maxR = Math.max(1, Math.hypot(cx, cy));
+
+  for (let y = 0; y < height; y += 1) {
+    const dy = y - cy;
+    for (let x = 0; x < width; x += 1) {
+      const dx = x - cx;
+      const r = Math.hypot(dx, dy);
+      if (r <= 1e-6) continue;
+
+      const rn = clamp(r / maxR, 0, 1);
+      const shift = amountPx * rn ** radialFalloff;
+      if (shift <= 1e-5) continue;
+
+      const invR = 1 / r;
+      const shiftX = dx * invR * shift;
+      const shiftY = dy * invR * shift;
+
+      const i4 = (y * width + x) * 4;
+      // R channel shifts outward from lens center; B channel shifts inward; G and A stay anchored
+      const sampledR = sampleChannelBilinear(rgba, width, height, x - shiftX, y - shiftY, 0);
+      const sampledB = sampleChannelBilinear(rgba, width, height, x + shiftX, y + shiftY, 2);
+      out[i4] = clampByte(rgba[i4] * invStrength + sampledR * strength);
+      out[i4 + 2] = clampByte(rgba[i4 + 2] * invStrength + sampledB * strength);
+    }
+  }
+
+  return out;
+}
+
+/**
  * Applies a single SmartFilterEntry to an RGBA8 pixel buffer (non-destructive).
  */
 export function applySingleSmartFilter(
@@ -1196,6 +2263,12 @@ export function applySingleSmartFilter(
       return applyGradientMap(rgba, width, height, entry.params);
     case "motion_blur":
       return applyMotionBlur(rgba, width, height, entry.params);
+    case "tilt_shift":
+      return applyTiltShiftBlur(rgba, width, height, entry.params);
+    case "halftone":
+      return applyHalftoneScreen(rgba, width, height, entry.params);
+    case "chromatic_aberration":
+      return applyChromaticAberration(rgba, width, height, entry.params);
   }
 }
 

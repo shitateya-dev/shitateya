@@ -16,12 +16,23 @@ import { useState } from "react";
 import {
   addSmartFilter,
   buildGradientCss,
+  CHROMATIC_ABERRATION_PRESETS,
+  type ChromaticAberrationMode,
+  type ChromaticAberrationPresetId,
+  DEFAULT_HALFTONE_DARK_HEX,
+  DEFAULT_HALFTONE_LIGHT_HEX,
   duplicateSmartFilter,
   GRADIENT_MAP_PRESETS,
   type GradientMapPresetId,
   type GradientMapStop,
+  getChromaticAberrationPreset,
   getGradientMapPreset,
+  getHalftonePreset,
   getSmartFilterMeta,
+  getTiltShiftPreset,
+  HALFTONE_PRESETS,
+  type HalftoneMode,
+  type HalftonePresetId,
   moveSmartFilter,
   removeSmartFilter,
   resetSmartFilterEntry,
@@ -30,6 +41,8 @@ import {
   type SmartFilterKind,
   type SmartFilterStack,
   setSmartFilterStackBypass,
+  TILT_SHIFT_PRESETS,
+  type TiltShiftPresetId,
   toggleSmartFilterEnabled,
   updateSmartFilterEntry,
 } from "../photo/smartFilterMath";
@@ -604,6 +617,15 @@ function SmartFilterParameters({ entry, disabled, onChange }: SmartFilterParamet
           />
         </>
       );
+
+    case "tilt_shift":
+      return <TiltShiftControls entry={entry} disabled={disabled} onChange={onChange} />;
+
+    case "halftone":
+      return <HalftoneControls entry={entry} disabled={disabled} onChange={onChange} />;
+
+    case "chromatic_aberration":
+      return <ChromaticAberrationControls entry={entry} disabled={disabled} onChange={onChange} />;
   }
 }
 
@@ -772,6 +794,438 @@ function GradientMapControls({ entry, disabled, onChange }: GradientMapControlsP
         unit="%"
         disabled={disabled}
         onChange={(strength) => onChange({ ...entry, params: { ...params, strength } })}
+      />
+    </div>
+  );
+}
+
+interface TiltShiftControlsProps {
+  entry: Extract<SmartFilterEntry, { kind: "tilt_shift" }>;
+  disabled: boolean;
+  onChange: (updated: SmartFilterEntry) => void;
+}
+
+function TiltShiftControls({ entry, disabled, onChange }: TiltShiftControlsProps) {
+  const { params } = entry;
+
+  const applyPreset = (presetId: TiltShiftPresetId) => {
+    const preset = getTiltShiftPreset(presetId);
+    onChange({
+      ...entry,
+      params: { ...preset.params },
+    });
+  };
+
+  return (
+    <div className="space-y-1.5">
+      <div className="space-y-1">
+        <div className="text-[10px] text-[var(--text-secondary)]">プリセット</div>
+        <div data-tilt-shift-presets={entry.id} className="grid grid-cols-3 gap-1">
+          {TILT_SHIFT_PRESETS.map((preset) => {
+            const selected =
+              Math.abs(params.angleDeg - preset.params.angleDeg) < 0.5 &&
+              Math.abs(params.blurRadius - preset.params.blurRadius) < 0.5 &&
+              Math.abs(params.bandWidth - preset.params.bandWidth) < 0.01;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                disabled={disabled}
+                aria-pressed={selected}
+                title={preset.label}
+                data-tilt-shift-preset={preset.id}
+                onClick={() => applyPreset(preset.id)}
+                className={`truncate rounded-[2px] border px-1.5 py-1 text-center text-[9px] font-medium transition-colors disabled:opacity-45 ${
+                  selected
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <InspectorSlider
+        label="ピント位置"
+        value={Math.round(params.focusPosition * 100)}
+        min={0}
+        max={100}
+        step={1}
+        defaultValue={50}
+        precision={0}
+        unit="%"
+        disabled={disabled}
+        onChange={(pct) => onChange({ ...entry, params: { ...params, focusPosition: pct / 100 } })}
+      />
+      <InspectorSlider
+        label="ピント帯幅"
+        value={Math.round(params.bandWidth * 100)}
+        min={5}
+        max={80}
+        step={1}
+        defaultValue={24}
+        precision={0}
+        unit="%"
+        disabled={disabled}
+        onChange={(pct) => onChange({ ...entry, params: { ...params, bandWidth: pct / 100 } })}
+      />
+      <InspectorSlider
+        label="遷移幅"
+        value={Math.round(params.transitionWidth * 100)}
+        min={5}
+        max={60}
+        step={1}
+        defaultValue={24}
+        precision={0}
+        unit="%"
+        disabled={disabled}
+        onChange={(pct) =>
+          onChange({ ...entry, params: { ...params, transitionWidth: pct / 100 } })
+        }
+      />
+      <InspectorSlider
+        label="傾き角度"
+        value={params.angleDeg}
+        min={-90}
+        max={90}
+        step={1}
+        defaultValue={0}
+        bipolar
+        precision={0}
+        unit="°"
+        disabled={disabled}
+        onChange={(angleDeg) => onChange({ ...entry, params: { ...params, angleDeg } })}
+      />
+      <InspectorSlider
+        label="ボケ半径"
+        value={params.blurRadius}
+        min={1}
+        max={24}
+        step={0.5}
+        defaultValue={10}
+        precision={1}
+        unit="px"
+        disabled={disabled}
+        onChange={(blurRadius) => onChange({ ...entry, params: { ...params, blurRadius } })}
+      />
+      <InspectorSlider
+        label="強さ"
+        value={Math.round(params.strength * 100)}
+        min={0}
+        max={100}
+        step={1}
+        defaultValue={100}
+        precision={0}
+        unit="%"
+        disabled={disabled}
+        onChange={(pct) => onChange({ ...entry, params: { ...params, strength: pct / 100 } })}
+      />
+    </div>
+  );
+}
+
+const HALFTONE_MODE_OPTIONS: readonly { readonly id: HalftoneMode; readonly label: string }[] = [
+  { id: "mono", label: "モノクロ" },
+  { id: "cmyk", label: "CMYK 印刷" },
+  { id: "duotone", label: "2色ポスター" },
+];
+
+interface HalftoneControlsProps {
+  entry: Extract<SmartFilterEntry, { kind: "halftone" }>;
+  disabled: boolean;
+  onChange: (updated: SmartFilterEntry) => void;
+}
+
+function HalftoneControls({ entry, disabled, onChange }: HalftoneControlsProps) {
+  const { params } = entry;
+
+  const applyPreset = (presetId: HalftonePresetId) => {
+    const preset = getHalftonePreset(presetId);
+    onChange({
+      ...entry,
+      params: { ...preset.params },
+    });
+  };
+
+  return (
+    <div className="space-y-1.5">
+      <div className="space-y-1">
+        <div className="text-[10px] text-[var(--text-secondary)]">網点モード</div>
+        <div data-halftone-modes={entry.id} className="grid grid-cols-3 gap-1">
+          {HALFTONE_MODE_OPTIONS.map((opt) => {
+            const selected = params.mode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={disabled}
+                aria-pressed={selected}
+                data-halftone-mode={opt.id}
+                onClick={() => onChange({ ...entry, params: { ...params, mode: opt.id } })}
+                className={`truncate rounded-[2px] border px-1.5 py-1 text-center text-[9px] font-medium transition-colors disabled:opacity-45 ${
+                  selected
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="space-y-1">
+        <div className="text-[10px] text-[var(--text-secondary)]">プリセット</div>
+        <div data-halftone-presets={entry.id} className="grid grid-cols-3 gap-1">
+          {HALFTONE_PRESETS.map((preset) => {
+            const selected =
+              params.mode === preset.params.mode &&
+              Math.abs(params.dotSize - preset.params.dotSize) < 0.2 &&
+              Math.abs(params.contrast - preset.params.contrast) < 0.05;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                disabled={disabled}
+                aria-pressed={selected}
+                title={preset.label}
+                data-halftone-preset={preset.id}
+                onClick={() => applyPreset(preset.id)}
+                className={`truncate rounded-[2px] border px-1.5 py-1 text-center text-[9px] font-medium transition-colors disabled:opacity-45 ${
+                  selected
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {params.mode === "duotone" && (
+        <div className="grid grid-cols-2 gap-1">
+          <label className="flex flex-col gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1 text-[9px]">
+            <span className="text-[var(--text-muted)]">インク色</span>
+            <input
+              type="color"
+              aria-label="ハーフトーン インク色"
+              disabled={disabled}
+              value={params.darkColorHex ?? DEFAULT_HALFTONE_DARK_HEX}
+              onChange={(e) =>
+                onChange({ ...entry, params: { ...params, darkColorHex: e.target.value } })
+              }
+              className="h-5 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:opacity-45"
+            />
+          </label>
+          <label className="flex flex-col gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1 text-[9px]">
+            <span className="text-[var(--text-muted)]">用紙色</span>
+            <input
+              type="color"
+              aria-label="ハーフトーン 用紙色"
+              disabled={disabled}
+              value={params.lightColorHex ?? DEFAULT_HALFTONE_LIGHT_HEX}
+              onChange={(e) =>
+                onChange({ ...entry, params: { ...params, lightColorHex: e.target.value } })
+              }
+              className="h-5 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:opacity-45"
+            />
+          </label>
+        </div>
+      )}
+
+      <InspectorSlider
+        label="網点サイズ"
+        value={params.dotSize}
+        min={3}
+        max={20}
+        step={0.5}
+        defaultValue={6}
+        precision={1}
+        unit="px"
+        disabled={disabled}
+        onChange={(dotSize) => onChange({ ...entry, params: { ...params, dotSize } })}
+      />
+      <InspectorSlider
+        label="スクリーン角度"
+        value={params.angleDeg}
+        min={0}
+        max={90}
+        step={1}
+        defaultValue={0}
+        precision={0}
+        unit="°"
+        disabled={disabled}
+        onChange={(angleDeg) => onChange({ ...entry, params: { ...params, angleDeg } })}
+      />
+      <InspectorSlider
+        label="コントラスト"
+        value={params.contrast}
+        min={0.5}
+        max={2.0}
+        step={0.05}
+        defaultValue={1.15}
+        precision={2}
+        disabled={disabled}
+        onChange={(contrast) => onChange({ ...entry, params: { ...params, contrast } })}
+      />
+      <InspectorSlider
+        label="強さ"
+        value={Math.round(params.strength * 100)}
+        min={0}
+        max={100}
+        step={1}
+        defaultValue={90}
+        precision={0}
+        unit="%"
+        disabled={disabled}
+        onChange={(pct) => onChange({ ...entry, params: { ...params, strength: pct / 100 } })}
+      />
+    </div>
+  );
+}
+
+const CHROMATIC_ABERRATION_MODE_OPTIONS: readonly {
+  readonly id: ChromaticAberrationMode;
+  readonly label: string;
+}[] = [
+  { id: "radial", label: "放射状レンズ" },
+  { id: "linear", label: "横ずれグリッチ" },
+];
+
+interface ChromaticAberrationControlsProps {
+  entry: Extract<SmartFilterEntry, { kind: "chromatic_aberration" }>;
+  disabled: boolean;
+  onChange: (updated: SmartFilterEntry) => void;
+}
+
+function ChromaticAberrationControls({
+  entry,
+  disabled,
+  onChange,
+}: ChromaticAberrationControlsProps) {
+  const { params } = entry;
+
+  const applyPreset = (presetId: ChromaticAberrationPresetId) => {
+    const preset = getChromaticAberrationPreset(presetId);
+    onChange({
+      ...entry,
+      params: { ...preset.params },
+    });
+  };
+
+  return (
+    <div className="space-y-1.5">
+      <div className="space-y-1">
+        <div className="text-[10px] text-[var(--text-secondary)]">収差モード</div>
+        <div data-chromatic-aberration-modes={entry.id} className="grid grid-cols-2 gap-1">
+          {CHROMATIC_ABERRATION_MODE_OPTIONS.map((opt) => {
+            const selected = params.mode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={disabled}
+                aria-pressed={selected}
+                data-chromatic-aberration-mode={opt.id}
+                onClick={() => onChange({ ...entry, params: { ...params, mode: opt.id } })}
+                className={`truncate rounded-[2px] border px-1.5 py-1 text-center text-[9px] font-medium transition-colors disabled:opacity-45 ${
+                  selected
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="space-y-1">
+        <div className="text-[10px] text-[var(--text-secondary)]">プリセット</div>
+        <div data-chromatic-aberration-presets={entry.id} className="flex flex-wrap gap-1">
+          {CHROMATIC_ABERRATION_PRESETS.map((preset) => {
+            const selected =
+              params.mode === preset.params.mode &&
+              Math.abs(params.amountPx - preset.params.amountPx) < 0.2 &&
+              Math.abs(params.radialFalloff - preset.params.radialFalloff) < 0.05;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                disabled={disabled}
+                aria-pressed={selected}
+                title={preset.label}
+                data-chromatic-aberration-preset={preset.id}
+                onClick={() => applyPreset(preset.id)}
+                className={`flex-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-center text-[9px] font-medium transition-colors disabled:opacity-45 ${
+                  selected
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <InspectorSlider
+        label="色ずれ量"
+        value={params.amountPx}
+        min={0}
+        max={20}
+        step={0.5}
+        defaultValue={5}
+        precision={1}
+        unit="px"
+        disabled={disabled}
+        onChange={(amountPx) => onChange({ ...entry, params: { ...params, amountPx } })}
+      />
+      {params.mode === "radial" ? (
+        <InspectorSlider
+          label="周辺減衰"
+          value={params.radialFalloff}
+          min={0.2}
+          max={3.0}
+          step={0.05}
+          defaultValue={1.6}
+          precision={2}
+          disabled={disabled}
+          onChange={(radialFalloff) => onChange({ ...entry, params: { ...params, radialFalloff } })}
+        />
+      ) : (
+        <InspectorSlider
+          label="ずれ角度"
+          value={params.angleDeg}
+          min={0}
+          max={360}
+          step={1}
+          defaultValue={0}
+          precision={0}
+          unit="°"
+          disabled={disabled}
+          onChange={(angleDeg) => onChange({ ...entry, params: { ...params, angleDeg } })}
+        />
+      )}
+      <InspectorSlider
+        label="強さ"
+        value={Math.round(params.strength * 100)}
+        min={0}
+        max={100}
+        step={1}
+        defaultValue={100}
+        precision={0}
+        unit="%"
+        disabled={disabled}
+        onChange={(pct) => onChange({ ...entry, params: { ...params, strength: pct / 100 } })}
       />
     </div>
   );

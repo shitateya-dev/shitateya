@@ -188,6 +188,7 @@ import {
   createEmptySmartFilterStack,
   duplicateSmartFilter,
   moveSmartFilter,
+  normalizeSmartFilterStack,
   removeSmartFilter,
   reorderSmartFilter,
   resetSmartFilterEntry,
@@ -414,6 +415,7 @@ const PHOTO_LIQUIFY_STORAGE_KEY = "shitateya.photo.liquify.v1";
 export const PHOTO_PERSPECTIVE_WARP_STORAGE_KEY = "shitateya.photo.perspectiveWarp.v1";
 export const PHOTO_PEN_CUTOUT_STORAGE_KEY = "shitateya.photo.penCutout.v1";
 export const PHOTO_GROUND_REFLECTION_STORAGE_KEY = "shitateya.photo.groundReflection.v1";
+export const PHOTO_SMART_FILTERS_STORAGE_KEY = "shitateya.photo.smartFilters.v1";
 const PHOTO_BLEND_IF_STORAGE_KEY = "shitateya.photo.blendIf.v1";
 
 const VALID_CROP_ASPECT_PRESETS = new Set<CropAspectPresetId>(
@@ -1518,6 +1520,73 @@ function clearPersistedPhotoLevelsHslState(): void {
   }
 }
 
+interface PersistedPhotoSmartFiltersPayload {
+  smartFilters?: unknown;
+  smartFiltersByProject?: Record<string, unknown>;
+}
+
+function readPersistedPhotoSmartFiltersState(): {
+  smartFilters: SmartFilterStack;
+  smartFiltersByProject: Record<string, SmartFilterStack>;
+} {
+  const storage = resolveLutStorage();
+  if (!storage) {
+    return {
+      smartFilters: createEmptySmartFilterStack(),
+      smartFiltersByProject: {},
+    };
+  }
+  try {
+    const raw = storage.getItem(PHOTO_SMART_FILTERS_STORAGE_KEY);
+    if (!raw) {
+      return {
+        smartFilters: createEmptySmartFilterStack(),
+        smartFiltersByProject: {},
+      };
+    }
+    const parsed = JSON.parse(raw) as PersistedPhotoSmartFiltersPayload;
+    const smartFilters = normalizeSmartFilterStack(parsed?.smartFilters);
+    const smartFiltersByProject: Record<string, SmartFilterStack> = {};
+    if (parsed?.smartFiltersByProject && typeof parsed.smartFiltersByProject === "object") {
+      for (const [projectId, stackRaw] of Object.entries(parsed.smartFiltersByProject)) {
+        if (projectId) {
+          smartFiltersByProject[projectId] = normalizeSmartFilterStack(stackRaw);
+        }
+      }
+    }
+    return { smartFilters, smartFiltersByProject };
+  } catch {
+    return {
+      smartFilters: createEmptySmartFilterStack(),
+      smartFiltersByProject: {},
+    };
+  }
+}
+
+function writePersistedPhotoSmartFiltersState(current: PhotoProState): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    const payload = {
+      smartFilters: current.smartFilters,
+      smartFiltersByProject: current.smartFiltersByProject,
+    };
+    storage.setItem(PHOTO_SMART_FILTERS_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota / private mode failures
+  }
+}
+
+function clearPersistedPhotoSmartFiltersState(): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(PHOTO_SMART_FILTERS_STORAGE_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
 function createInitialState(hydrateStorage = true): PhotoProState {
   const persistedLevelsHsl = hydrateStorage
     ? readPersistedPhotoLevelsHslState()
@@ -1526,6 +1595,12 @@ function createInitialState(hydrateStorage = true): PhotoProState {
         hslMixer: createDefaultHslMixerState(),
         levelsByProject: {},
         hslMixerByProject: {},
+      };
+  const persistedSmartFilters = hydrateStorage
+    ? readPersistedPhotoSmartFiltersState()
+    : {
+        smartFilters: createEmptySmartFilterStack(),
+        smartFiltersByProject: {},
       };
   const persistedLut = hydrateStorage
     ? readPersistedPhotoLutState()
@@ -1625,8 +1700,8 @@ function createInitialState(hydrateStorage = true): PhotoProState {
     hslMixer: persistedLevelsHsl.hslMixer,
     levelsByProject: persistedLevelsHsl.levelsByProject,
     hslMixerByProject: persistedLevelsHsl.hslMixerByProject,
-    smartFilters: createEmptySmartFilterStack(),
-    smartFiltersByProject: {},
+    smartFilters: persistedSmartFilters.smartFilters,
+    smartFiltersByProject: persistedSmartFilters.smartFiltersByProject,
     lutGrading: persistedLut.lutGrading,
     lutGradingByProject: persistedLut.lutGradingByProject,
     customLuts: persistedLut.customLuts,
@@ -2301,14 +2376,39 @@ function updateProjectLutGrading(
   return nextGrading;
 }
 
+const MAX_SMART_FILTER_HISTORY = 32;
+const smartFilterHistoryByKey = new Map<
+  string,
+  { undo: SmartFilterStack[]; redo: SmartFilterStack[] }
+>();
+
+function getSmartFilterHistoryKey(projectId: string | null | undefined): string {
+  return projectId || retouchSyncContext.projectId || "__global__";
+}
+
+function getOrCreateSmartFilterHistory(key: string): {
+  undo: SmartFilterStack[];
+  redo: SmartFilterStack[];
+} {
+  let bucket = smartFilterHistoryByKey.get(key);
+  if (!bucket) {
+    bucket = { undo: [], redo: [] };
+    smartFilterHistoryByKey.set(key, bucket);
+  }
+  return bucket;
+}
+
 function updateProjectSmartFilterStack(
   projectId: string | null | undefined,
   updater: (current: SmartFilterStack) => SmartFilterStack,
+  options?: { recordHistory?: boolean },
 ): SmartFilterStack {
   let nextStack: SmartFilterStack = createEmptySmartFilterStack();
+  let previousStack: SmartFilterStack | null = null;
   setState((prev) => {
     if (projectId) {
       const current = prev.smartFiltersByProject[projectId] ?? createEmptySmartFilterStack();
+      previousStack = current;
       nextStack = updater(current);
       return {
         ...prev,
@@ -2320,6 +2420,7 @@ function updateProjectSmartFilterStack(
       syncedProjectId && prev.smartFiltersByProject[syncedProjectId]
         ? prev.smartFiltersByProject[syncedProjectId]
         : prev.smartFilters;
+    previousStack = current;
     nextStack = updater(current);
     return {
       ...prev,
@@ -2331,6 +2432,15 @@ function updateProjectSmartFilterStack(
         : {}),
     };
   });
+  if (options?.recordHistory !== false && previousStack && previousStack !== nextStack) {
+    const bucket = getOrCreateSmartFilterHistory(getSmartFilterHistoryKey(projectId));
+    bucket.undo.push(previousStack);
+    if (bucket.undo.length > MAX_SMART_FILTER_HISTORY) {
+      bucket.undo.shift();
+    }
+    bucket.redo = [];
+  }
+  writePersistedPhotoSmartFiltersState(state);
   return nextStack;
 }
 
@@ -3716,6 +3826,40 @@ export const photoProActions = {
   clearSmartFilters(projectId?: string | null): SmartFilterStack {
     return updateProjectSmartFilterStack(projectId, () => createEmptySmartFilterStack());
   },
+  undoSmartFilter(projectId?: string | null): SmartFilterStack | null {
+    const bucket = smartFilterHistoryByKey.get(getSmartFilterHistoryKey(projectId));
+    if (!bucket || bucket.undo.length === 0) return null;
+    const target = bucket.undo.pop();
+    if (!target) return null;
+    const current = resolveProjectSmartFilters(state, projectId);
+    bucket.redo.push(current);
+    return updateProjectSmartFilterStack(projectId, () => target, { recordHistory: false });
+  },
+  redoSmartFilter(projectId?: string | null): SmartFilterStack | null {
+    const bucket = smartFilterHistoryByKey.get(getSmartFilterHistoryKey(projectId));
+    if (!bucket || bucket.redo.length === 0) return null;
+    const target = bucket.redo.pop();
+    if (!target) return null;
+    const current = resolveProjectSmartFilters(state, projectId);
+    bucket.undo.push(current);
+    return updateProjectSmartFilterStack(projectId, () => target, { recordHistory: false });
+  },
+  canUndoSmartFilter(projectId?: string | null): boolean {
+    const bucket = smartFilterHistoryByKey.get(getSmartFilterHistoryKey(projectId));
+    return Boolean(bucket && bucket.undo.length > 0);
+  },
+  canRedoSmartFilter(projectId?: string | null): boolean {
+    const bucket = smartFilterHistoryByKey.get(getSmartFilterHistoryKey(projectId));
+    return Boolean(bucket && bucket.redo.length > 0);
+  },
+  hydrateSmartFiltersFromStorage(): void {
+    const persisted = readPersistedPhotoSmartFiltersState();
+    setState((prev) => ({
+      ...prev,
+      smartFilters: persisted.smartFilters,
+      smartFiltersByProject: persisted.smartFiltersByProject,
+    }));
+  },
   setLutGrading(grading: LutGradingState, projectId?: string | null): LutGradingState {
     return updateProjectLutGrading(projectId, () => grading);
   },
@@ -4884,7 +5028,9 @@ export const photoProActions = {
       clearPersistedPhotoPenCutoutState();
       clearPersistedPhotoGroundReflectionState();
       clearPersistedPhotoBlendIfState();
+      clearPersistedPhotoSmartFiltersState();
     }
+    smartFilterHistoryByKey.clear();
     retouchSyncContext = { ...DEFAULT_RETOUCH_SYNC_CONTEXT };
     retouchIpcBridge = null;
     state = createInitialState(false);
