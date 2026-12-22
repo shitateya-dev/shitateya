@@ -292,6 +292,7 @@ export function ClipAttributesTagsPanel({
           } else {
             filmLookActions.resetClipFilmLook(projectScopeId, target.clip.id);
           }
+          await studio.syncClipAdvancedColor?.(target.clip.id);
         }
       }
 

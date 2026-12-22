@@ -978,10 +978,25 @@ export function SubtitleInspectorTab({
     }
   };
 
+  const syncKaraokeToBackend = async (
+    config: KaraokeSubtitleConfig | null,
+    targetCueId: string | null,
+  ) => {
+    if (targetCueId && subtitleTrack) {
+      await studio.syncSubtitleKaraoke?.(subtitleTrack.id, targetCueId, config);
+    } else {
+      await studio.syncDefaultKaraokeSubtitle?.(config, false);
+    }
+  };
+
   const handleSelectKaraokePreset = async (presetId: KaraokePresetId) => {
     const preset = getKaraokeStylePreset(presetId);
     if (!preset) return;
-    karaokeSubtitleActions.applyPresetToCue(projectId, selectedCue?.id ?? null, presetId);
+    const nextConfig = karaokeSubtitleActions.applyPresetToCue(
+      projectId,
+      selectedCue?.id ?? null,
+      presetId,
+    );
     const stylePatch = presetToSubtitleStylePatch(presetId);
     if (selectedCue && stylePatch) {
       await studio.upsertSubtitleCue({
@@ -992,12 +1007,18 @@ export function SubtitleInspectorTab({
         },
       });
     }
+    await syncKaraokeToBackend(nextConfig, selectedCue?.id ?? null);
     const notice = `「${preset.name}」を選択中の字幕へ適用しました`;
     setKaraokeStatus(notice);
   };
 
   const handlePatchKaraokeConfig = (patch: Partial<KaraokeSubtitleConfig>) => {
-    karaokeSubtitleActions.patchCueConfig(projectId, selectedCue?.id ?? null, patch);
+    const nextConfig = karaokeSubtitleActions.patchCueConfig(
+      projectId,
+      selectedCue?.id ?? null,
+      patch,
+    );
+    void syncKaraokeToBackend(nextConfig, selectedCue?.id ?? null);
     setKaraokeStatus(null);
   };
 
@@ -1005,7 +1026,11 @@ export function SubtitleInspectorTab({
     if (!selectedCue || batchBusy) return;
     setBatchBusy(true);
     try {
-      karaokeSubtitleActions.setCueConfig(projectId, selectedCue.id, activeKaraokeConfig);
+      const nextConfig = karaokeSubtitleActions.setCueConfig(
+        projectId,
+        selectedCue.id,
+        activeKaraokeConfig,
+      );
       if (activeKaraokeConfig.presetId) {
         const stylePatch = presetToSubtitleStylePatch(activeKaraokeConfig.presetId);
         if (stylePatch) {
@@ -1018,6 +1043,7 @@ export function SubtitleInspectorTab({
           });
         }
       }
+      await syncKaraokeToBackend(nextConfig, selectedCue.id);
       setKaraokeStatus("選択中の字幕へカラオケ・装飾設定を反映しました");
     } finally {
       setBatchBusy(false);
@@ -1029,7 +1055,11 @@ export function SubtitleInspectorTab({
     setBatchBusy(true);
     try {
       const cueIds = cues.map((cue) => cue.id);
-      karaokeSubtitleActions.applyConfigToAllCues(projectId, cueIds, activeKaraokeConfig);
+      const nextConfig = karaokeSubtitleActions.applyConfigToAllCues(
+        projectId,
+        cueIds,
+        activeKaraokeConfig,
+      );
       const stylePatch = activeKaraokeConfig.presetId
         ? presetToSubtitleStylePatch(activeKaraokeConfig.presetId)
         : null;
@@ -1049,6 +1079,7 @@ export function SubtitleInspectorTab({
           await studio.upsertSubtitleCue(cue);
         }
       }
+      await studio.syncDefaultKaraokeSubtitle?.(nextConfig, true);
       if (selectedCue) {
         studio.setSelectedSubtitleCueId(selectedCue.id);
       }
@@ -1062,6 +1093,7 @@ export function SubtitleInspectorTab({
 
   const handleResetKaraoke = () => {
     karaokeSubtitleActions.resetCueConfig(projectId, selectedCue?.id ?? null);
+    void syncKaraokeToBackend(null, selectedCue?.id ?? null);
     setKaraokeStatus("標準字幕表示へ戻しました");
   };
 

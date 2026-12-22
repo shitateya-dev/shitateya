@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ParsedLut } from "../features/color/lutCubeEngine";
 import {
   classifyPhotoError,
   extractBackendErrorMessage,
@@ -15,12 +16,19 @@ import {
 } from "../features/presets/presetCatalog";
 import { getRecoveryState, recoveryStoreActions } from "../features/recovery/recoveryStore";
 import {
+  buildClipAdvancedColorDtoFromStores,
+  buildCustomLutEntryDto,
+  hydrateAdvancedEffectsFromTimeline,
+  karaokeSubtitleSpecToDto,
+} from "../features/timeline/advancedEffectsSync";
+import {
   type DetectedSceneCut,
   planBatchSceneSplits,
   planSilenceRippleCutEdits,
   registerBrowserMediaBlobUrl,
   type SpeechSegment,
 } from "../features/timeline/autoCutSceneEngine";
+import type { KaraokeSubtitleConfig } from "../features/timeline/karaokeSubtitleEngine";
 import type { CompiledMulticamTimelineClip } from "../features/timeline/multicamEngine";
 import {
   clearProjectMixerOverrides,
@@ -1971,6 +1979,18 @@ export interface StudioStateController {
   ) => Promise<void>;
   setSelectedClipTransition: (transition: TransitionSpecDto | null) => Promise<void>;
   setClipBlendMode?: (clipId: string, blendMode: TimelineBlendModeDto) => Promise<void>;
+  syncClipAdvancedColor?: (clipId: string) => Promise<void>;
+  upsertCustomLut?: (lut: ParsedLut) => Promise<void>;
+  deleteCustomLut?: (lutId: string) => Promise<void>;
+  syncSubtitleKaraoke?: (
+    trackId: string,
+    cueId: string,
+    config: KaraokeSubtitleConfig | null,
+  ) => Promise<void>;
+  syncDefaultKaraokeSubtitle?: (
+    config: KaraokeSubtitleConfig | null,
+    applyToExistingCues?: boolean,
+  ) => Promise<void>;
   upsertClipKeyframe: (keyframe: KeyframeSpecDto) => Promise<void>;
   updateClipKeyframe?: (
     trackId: string,
@@ -2155,6 +2175,7 @@ export function useStudioState(
         if (cancelled) return;
 
         setProject(activeProj);
+        hydrateAdvancedEffectsFromTimeline(tl);
         setTimeline(tl);
         setWorkspace(activeProj.activeWorkspace);
         setMonitorAspectId(
@@ -2210,6 +2231,7 @@ export function useStudioState(
               if (!active) return;
               clearProjectMixerOverrides();
               setProject(refreshedProject);
+              hydrateAdvancedEffectsFromTimeline(refreshedTimeline);
               setTimeline(refreshedTimeline);
             })
             .catch(() => {});
@@ -2345,6 +2367,7 @@ export function useStudioState(
       const tl = await client.getTimeline(created.id);
       clearProjectMixerOverrides();
       setProject(created);
+      hydrateAdvancedEffectsFromTimeline(tl);
       setTimeline(tl);
       setMonitorAspectId(preset.id);
       setSelectedLayerId(null);
@@ -2376,6 +2399,7 @@ export function useStudioState(
       const tl = await client.getTimeline(opened.id);
       clearProjectMixerOverrides();
       setProject(opened);
+      hydrateAdvancedEffectsFromTimeline(tl);
       setTimeline(tl);
       setWorkspace(opened.activeWorkspace);
       setMonitorAspectId(inferAspectPresetFromCanvas(opened.canvas.width, opened.canvas.height));
@@ -2451,7 +2475,10 @@ export function useStudioState(
       }
       if (next === "timeline") {
         const tl = await runAction(() => client.getTimeline(project.id));
-        if (tl) setTimeline(tl);
+        if (tl) {
+          hydrateAdvancedEffectsFromTimeline(tl);
+          setTimeline(tl);
+        }
       }
     },
     [client, project, runAction],
@@ -4012,6 +4039,106 @@ export function useStudioState(
     [client, project, runAction],
   );
 
+  const syncClipAdvancedColor = useCallback(
+    async (clipId: string) => {
+      if (!project) return;
+      const setAdvancedFn = (client as ExtendedStudioClient).setClipAdvancedColor;
+      if (!setAdvancedFn) return;
+      const advancedColor = buildClipAdvancedColorDtoFromStores(project.id, clipId);
+      const updated = await runAction(() =>
+        setAdvancedFn({
+          projectId: project.id,
+          clipId,
+          advancedColor,
+        }),
+      );
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction],
+  );
+
+  const upsertCustomLut = useCallback(
+    async (lut: ParsedLut) => {
+      if (!project) return;
+      const upsertLutFn = (client as ExtendedStudioClient).upsertCustomLut;
+      if (!upsertLutFn) return;
+      const updated = await runAction(() =>
+        upsertLutFn({
+          projectId: project.id,
+          entry: buildCustomLutEntryDto(lut),
+        }),
+      );
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction],
+  );
+
+  const deleteCustomLut = useCallback(
+    async (lutId: string) => {
+      if (!project) return;
+      const deleteLutFn = (client as ExtendedStudioClient).deleteCustomLut;
+      if (!deleteLutFn) return;
+      const updated = await runAction(() =>
+        deleteLutFn({
+          projectId: project.id,
+          lutId,
+        }),
+      );
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction],
+  );
+
+  const syncSubtitleKaraoke = useCallback(
+    async (trackId: string, cueId: string, config: KaraokeSubtitleConfig | null) => {
+      if (!project) return;
+      const setKaraokeFn = (client as ExtendedStudioClient).setSubtitleKaraoke;
+      if (!setKaraokeFn) return;
+      const updated = await runAction(() =>
+        setKaraokeFn({
+          projectId: project.id,
+          trackId,
+          cueId,
+          karaoke: config ? karaokeSubtitleSpecToDto(config) : null,
+        }),
+      );
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction],
+  );
+
+  const syncDefaultKaraokeSubtitle = useCallback(
+    async (config: KaraokeSubtitleConfig | null, applyToExistingCues = false) => {
+      if (!project) return;
+      const setDefaultFn = (client as ExtendedStudioClient).setDefaultKaraokeSubtitle;
+      if (!setDefaultFn) return;
+      const updated = await runAction(() =>
+        setDefaultFn({
+          projectId: project.id,
+          karaoke: config ? karaokeSubtitleSpecToDto(config) : null,
+          applyToExistingCues,
+        }),
+      );
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction],
+  );
+
   const upsertClipKeyframe = useCallback(
     async (keyframe: KeyframeSpecDto) => {
       if (!project || !selectedTrackId || !selectedClipId) return;
@@ -4782,6 +4909,11 @@ export function useStudioState(
     batchUpdateClipAdjustments,
     setSelectedClipTransition,
     setClipBlendMode,
+    syncClipAdvancedColor,
+    upsertCustomLut,
+    deleteCustomLut,
+    syncSubtitleKaraoke,
+    syncDefaultKaraokeSubtitle,
     upsertClipKeyframe,
     updateClipKeyframe,
     removeClipKeyframe,

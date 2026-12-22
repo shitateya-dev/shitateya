@@ -19,9 +19,11 @@ import {
   type ApplyCropInput_Deserialize,
   type AudioMixPresetDto,
   type CancelPreviewCacheInput,
+  type ClipAdvancedColorSpecDto_Serialize,
   type ClipPlacementModeDto,
   type CreateProjectInput,
   commands,
+  type DeleteCustomLutInput,
   type ExportImageInput_Deserialize,
   type ExportImageResultDto,
   type ExportProgressEventDto_Serialize,
@@ -33,6 +35,7 @@ import {
   type ImportPsdInput,
   type ImportSubtitlesSrtInput,
   type InspectPreviewCacheInput_Deserialize,
+  type KaraokeSubtitleSpecDto_Serialize,
   type LayerDto_Serialize,
   type MediaAssetDto_Serialize,
   type MediaAssetKindDto,
@@ -50,8 +53,11 @@ import {
   type ReorderLayersInput,
   type SaveProjectInput,
   type SetAudioMixPresetInput,
+  type SetClipAdvancedColorInput_Deserialize,
   type SetClipAudioMixInput,
   type SetClipBlendModeInput,
+  type SetDefaultKaraokeSubtitleInput_Deserialize,
+  type SetSubtitleKaraokeInput_Deserialize,
   type SetTrackAudioMixInput,
   type SetTrackStateInput_Deserialize,
   type SetTransitionInput_Deserialize,
@@ -74,6 +80,7 @@ import {
   type UpdateShapeLayerInput_Deserialize,
   type UpdateTextLayerInput_Deserialize,
   type UpsertClipKeyframeInput,
+  type UpsertCustomLutInput,
   type UpsertDuckingRuleInput,
   type UpsertSubtitleCueInput,
 } from "../generated/bindings";
@@ -113,6 +120,17 @@ export interface ExtendedStudioClient extends StudioClient {
   setClipAudioMix?: (input: SetClipAudioMixInput) => Promise<TimelineSnapshotDto_Serialize>;
   setClipMuted?: (input: SetClipMutedInput) => Promise<TimelineSnapshotDto_Serialize>;
   setClipBlendMode?: (input: SetClipBlendModeInput) => Promise<TimelineSnapshotDto_Serialize>;
+  setClipAdvancedColor?: (
+    input: SetClipAdvancedColorInput_Deserialize,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
+  upsertCustomLut?: (input: UpsertCustomLutInput) => Promise<TimelineSnapshotDto_Serialize>;
+  deleteCustomLut?: (input: DeleteCustomLutInput) => Promise<TimelineSnapshotDto_Serialize>;
+  setSubtitleKaraoke?: (
+    input: SetSubtitleKaraokeInput_Deserialize,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
+  setDefaultKaraokeSubtitle?: (
+    input: SetDefaultKaraokeSubtitleInput_Deserialize,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
   updateClipKeyframe?: (
     input: UpdateClipKeyframeInput_Deserialize,
   ) => Promise<TimelineSnapshotDto_Serialize>;
@@ -1543,6 +1561,9 @@ export function createBrowserStudioClient(options?: {
         ...input.clip,
         blendMode: input.clip.blendMode ?? undefined,
         model3d: input.clip.model3d ?? undefined,
+        advancedColor: input.clip.advancedColor
+          ? (deepClone(input.clip.advancedColor) as unknown as ClipAdvancedColorSpecDto_Serialize)
+          : undefined,
         audioDsp: input.clip.audioDsp
           ? {
               ...input.clip.audioDsp,
@@ -1840,6 +1861,97 @@ export function createBrowserStudioClient(options?: {
         throw new Error(`Blend mode applies to video track clips only: ${input.clipId}`);
       }
       targetClip.blendMode = input.blendMode;
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
+    async setClipAdvancedColor(
+      input: SetClipAdvancedColorInput_Deserialize,
+    ): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      let targetClip: TimelineClipDto_Serialize | undefined;
+      for (const track of tl.tracks) {
+        const found = track.clips.find((clip) => clip.id === input.clipId);
+        if (found) {
+          targetClip = found;
+          break;
+        }
+      }
+      if (!targetClip) {
+        throw new Error(`Clip not found: ${input.clipId}`);
+      }
+      if (input.advancedColor) {
+        targetClip.advancedColor = deepClone(
+          input.advancedColor,
+        ) as unknown as ClipAdvancedColorSpecDto_Serialize;
+      } else {
+        delete targetClip.advancedColor;
+      }
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
+    async upsertCustomLut(input: UpsertCustomLutInput): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const existing = (tl.customLuts ?? []).filter((item) => item.id !== input.entry.id);
+      tl.customLuts = [...existing, deepClone(input.entry)];
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
+    async deleteCustomLut(input: DeleteCustomLutInput): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      tl.customLuts = (tl.customLuts ?? []).filter((item) => item.id !== input.lutId);
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
+    async setSubtitleKaraoke(
+      input: SetSubtitleKaraokeInput_Deserialize,
+    ): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const track = tl.tracks.find((item) => item.id === input.trackId);
+      const cue = track?.subtitleCues.find((item) => item.id === input.cueId);
+      if (!cue) {
+        throw new Error(`Subtitle cue not found: ${input.cueId}`);
+      }
+      if (input.karaoke) {
+        cue.karaoke = deepClone(input.karaoke) as unknown as KaraokeSubtitleSpecDto_Serialize;
+      } else {
+        delete cue.karaoke;
+      }
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
+    async setDefaultKaraokeSubtitle(
+      input: SetDefaultKaraokeSubtitleInput_Deserialize,
+    ): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      if (input.karaoke) {
+        tl.defaultKaraokeSubtitle = deepClone(
+          input.karaoke,
+        ) as unknown as KaraokeSubtitleSpecDto_Serialize;
+      } else {
+        delete tl.defaultKaraokeSubtitle;
+      }
+      if (input.applyToExistingCues) {
+        for (const track of tl.tracks) {
+          if (track.kind !== "subtitle") continue;
+          for (const cue of track.subtitleCues) {
+            if (input.karaoke) {
+              cue.karaoke = deepClone(input.karaoke) as unknown as KaraokeSubtitleSpecDto_Serialize;
+            } else {
+              delete cue.karaoke;
+            }
+          }
+        }
+      }
       tl.revision += 1;
       return deepClone(tl);
     },
@@ -2431,6 +2543,13 @@ export function createTauriStudioClient(
           transition: preservedStyledTransition,
         });
       }
+      if (existingClip.advancedColor) {
+        nextTimeline = await tauriCommands.setClipAdvancedColor({
+          projectId: input.projectId,
+          clipId: existingClip.id,
+          advancedColor: existingClip.advancedColor,
+        });
+      }
       return nextTimeline;
     },
     addTimelineClip: (input) => tauriCommands.addTimelineClip(input),
@@ -2443,6 +2562,11 @@ export function createTauriStudioClient(
     updateClipAdjustment: (input) => tauriCommands.updateClipAdjustment(input),
     setClipTransition: (input) => tauriCommands.setClipTransition(input),
     setClipBlendMode: (input) => tauriCommands.setClipBlendMode(input),
+    setClipAdvancedColor: (input) => tauriCommands.setClipAdvancedColor(input),
+    upsertCustomLut: (input) => tauriCommands.upsertCustomLut(input),
+    deleteCustomLut: (input) => tauriCommands.deleteCustomLut(input),
+    setSubtitleKaraoke: (input) => tauriCommands.setSubtitleKaraoke(input),
+    setDefaultKaraokeSubtitle: (input) => tauriCommands.setDefaultKaraokeSubtitle(input),
     upsertClipKeyframe: (input) => tauriCommands.upsertClipKeyframe(input),
     updateClipKeyframe: (input) => tauriCommands.updateClipKeyframe(input),
     removeClipKeyframe: (input) => tauriCommands.removeClipKeyframe(input),

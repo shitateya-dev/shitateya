@@ -379,7 +379,7 @@ describe("書き出し前の演出反映チェック＆正直ガイド 利用者
     ]);
   });
 
-  it("シナリオ 2: Issue #411 の 6 演出＋色カーブ＋音声クリア化を有効にすると全 8 件が正確な日本語名で一覧検出される", () => {
+  it("シナリオ 2: Issue #411 の 7 演出を有効にすると全て「書き出し反映済」として検出され、未対応の音声クリア化のみがプレビュー専用として検出される", () => {
     const projectId = "proj_all_eight_411";
     const clipId = "clip_main";
     const timeline = buildTimeline(projectId, {
@@ -387,7 +387,7 @@ describe("書き出し前の演出反映チェック＆正直ガイド 利用者
       withSubtitleCue: true,
     });
 
-    // Enable all 8 currently preview-only effects
+    // Enable all 7 Rust-backed advanced effects + preview-only voice cleanup
     filmLookActions.applyPreset(projectId, clipId, "cinema_2383");
     colorNodeGraphActions.applyTemplate(projectId, clipId, "cinema_teal_orange");
     proEditsStoreActions.applyHslQualifierPreset(clipId, "skin_protect_grade");
@@ -404,13 +404,13 @@ describe("書き出し前の演出反映チェック＆正直ガイド 利用者
     });
 
     expect(report.hasUnexportedEffects).toBe(true);
-    expect(report.activePreviewOnlyItems).toHaveLength(8);
+    expect(report.activePreviewOnlyItems.map((i) => i.id)).toEqual(["voice_cleanup"]);
     expect(report.summaryJa).toBe(
-      "⚠ 確認画面のみの演出が 8 件あります（書き出し動画には入りません）",
+      "⚠ 確認画面のみの演出が 1 件あります（書き出し動画には入りません）",
     );
 
-    const detectedById = new Map(report.activePreviewOnlyItems.map((item) => [item.id, item]));
-    const expectedLabels: ReadonlyArray<readonly [ExportAuditedEffectId, string]> = [
+    const backedById = new Map(report.activeBackedItems.map((item) => [item.id, item]));
+    const expectedBackedLabels: ReadonlyArray<readonly [ExportAuditedEffectId, string]> = [
       ["film_look", "フィルムルック・ハレーション"],
       ["karaoke_subtitle", "カラオケ字幕ハイライト"],
       ["power_window", "パワーウィンドウ部分色補正"],
@@ -418,19 +418,24 @@ describe("書き出し前の演出反映チェック＆正直ガイド 利用者
       ["color_node_graph", "色調ノード構成"],
       ["cube_lut_powergrade", "3D LUT / PowerGrade"],
       ["color_curves", "色相・彩度・輝度カーブ"],
-      ["voice_cleanup", "音声クリア化"],
     ];
 
-    for (const [id, labelJa] of expectedLabels) {
-      const item = detectedById.get(id);
+    for (const [id, labelJa] of expectedBackedLabels) {
+      const item = backedById.get(id);
       expect(item).toBeDefined();
       expect(item?.labelJa).toBe(labelJa);
-      expect(item?.backendExportSupported).toBe(false);
-      expect(item?.detailJa).toBe(EFFECT_EXPORT_BACKEND_SUPPORT[id].detailJa);
+      expect(item?.backendExportSupported).toBe(true);
+      expect(item?.detailJa).toBe("書き出し反映済");
+      expect(EFFECT_EXPORT_BACKEND_SUPPORT[id].backendExportSupported).toBe(true);
     }
+
+    const voiceItem = report.activePreviewOnlyItems[0];
+    expect(voiceItem?.id).toBe("voice_cleanup");
+    expect(voiceItem?.labelJa).toBe("音声クリア化");
+    expect(voiceItem?.backendExportSupported).toBe(false);
   });
 
-  it("シナリオ 3: 各演出を OFF・バイパス・リセットすると未反映一覧から即座に消え、将来の Rust 対応フラグ切替にも自動追従する", () => {
+  it("シナリオ 3: 各演出を OFF・バイパス・リセットすると一覧から即座に消え、能力オーバーライドにも自動追従する", () => {
     const projectId = "proj_toggle_411";
     const clipId = "clip_main";
     const timeline = buildTimeline(projectId, {
@@ -438,7 +443,7 @@ describe("書き出し前の演出反映チェック＆正直ガイド 利用者
       withSubtitleCue: true,
     });
 
-    // Enable all 8 effects first
+    // Enable all 7 backed effects + 1 preview-only effect
     filmLookActions.applyPreset(projectId, clipId, "cinema_2383");
     colorNodeGraphActions.addSerialNode(projectId, clipId, "追加シリアル", { contrast: 0.2 });
     proEditsStoreActions.applyHslQualifierPreset(clipId, "skin_protect_grade");
@@ -448,10 +453,13 @@ describe("書き出し前の演出反映チェック＆正直ガイド 利用者
     colorCurvesActions.applyPreset(projectId, clipId, "teal_orange_cinema");
     voiceCleanupActions.applyPreset(projectId, "master", "podcast_clarity");
 
-    expect(
-      auditExportEffectParity({ projectId, timeline, ...captureCurrentEffectStoreSnapshots() })
-        .activePreviewOnlyItems,
-    ).toHaveLength(8);
+    const initialReport = auditExportEffectParity({
+      projectId,
+      timeline,
+      ...captureCurrentEffectStoreSnapshots(),
+    });
+    expect(initialReport.activeBackedItems.map((i) => i.id)).toContain("film_look");
+    expect(initialReport.activePreviewOnlyItems.map((i) => i.id)).toEqual(["voice_cleanup"]);
 
     // 1. Toggle OFF / bypass / reset each effect one by one
     filmLookActions.setEnabled(projectId, clipId, false);
@@ -460,7 +468,7 @@ describe("書き出し前の演出反映チェック＆正直ガイド 利用者
         projectId,
         timeline,
         ...captureCurrentEffectStoreSnapshots(),
-      }).activePreviewOnlyItems.map((i) => i.id),
+      }).activeBackedItems.map((i) => i.id),
     ).not.toContain("film_look");
 
     const customNode = colorNodeGraphActions
@@ -476,7 +484,7 @@ describe("書き出し前の演出反映チェック＆正直ガイド 利用者
         projectId,
         timeline,
         ...captureCurrentEffectStoreSnapshots(),
-      }).activePreviewOnlyItems.map((i) => i.id),
+      }).activeBackedItems.map((i) => i.id),
     ).not.toContain("color_node_graph");
 
     proEditsStoreActions.setHslQualifier(clipId, {
@@ -497,21 +505,21 @@ describe("書き出し前の演出反映チェック＆正直ガイド 利用者
     expect(afterResetReport.hasUnexportedEffects).toBe(false);
     expect(afterResetReport.activePreviewOnlyItems).toEqual([]);
 
-    // 2. Verify centralized registry flip moves FilmLook automatically from preview-only to backed
-    filmLookActions.applyPreset(projectId, clipId, "cinema_2383");
+    // 2. Verify centralized registry override moves VoiceCleanup from preview-only to backed
+    voiceCleanupActions.applyPreset(projectId, "master", "podcast_clarity");
     const flippedReport = auditExportEffectParity({
       projectId,
       timeline,
       ...captureCurrentEffectStoreSnapshots(),
       capabilityOverrides: {
-        film_look: { backendExportSupported: true },
+        voice_cleanup: { backendExportSupported: true },
       },
     });
     expect(flippedReport.hasUnexportedEffects).toBe(false);
-    expect(flippedReport.activeBackedItems.map((item) => item.id)).toContain("film_look");
+    expect(flippedReport.activeBackedItems.map((item) => item.id)).toContain("voice_cleanup");
   });
 
-  it("シナリオ 4: ExportModal が確認画面のみの演出あり時は琥珀色の警告と件数・名称を、無し時は緑の安心表示を描画する", async () => {
+  it("シナリオ 4: ExportModal が 7 演出有効時は緑の安心表示を描画し、未対応の音声クリア化あり時のみ琥珀色の警告を描画する", async () => {
     const client = createBrowserStudioClient();
     const project = await client.createProject({
       name: "書き出し反映チェック確認",
@@ -528,24 +536,29 @@ describe("書き出し前の演出反映チェック＆正直ガイド 利用者
     });
     const studio = buildMockStudio(project, timeline);
 
-    // 1. Clean state -> green confirmation badge
-    const cleanHtml = renderToStaticMarkup(
+    // 1. Enable FilmLook + ColorCurves + KaraokeSubtitle -> all backed -> green confirmation badge
+    filmLookActions.applyPreset(project.id, "clip_main", "cinema_2383");
+    colorCurvesActions.applyPreset(project.id, "clip_main", "teal_orange_cinema");
+    karaokeSubtitleActions.applyPresetToCue(project.id, "cue_1", "mv_karaoke");
+
+    const allBackedHtml = renderToStaticMarkup(
       createElement(ExportModal, {
         studio,
         initialTarget: "video",
       }),
     );
-    expect(cleanHtml).toContain('data-testid="export-parity-audit"');
-    expect(cleanHtml).toContain('data-parity-status="all_backed"');
-    expect(cleanHtml).toContain('data-unexported-count="0"');
-    expect(cleanHtml).toContain("書き出し反映チェック");
-    expect(cleanHtml).toContain("✅ 使用中の演出はすべて書き出し動画に反映されます");
-    expect(cleanHtml).not.toContain('data-testid="export-parity-preview-only-list"');
+    expect(allBackedHtml).toContain('data-testid="export-parity-audit"');
+    expect(allBackedHtml).toContain('data-parity-status="all_backed"');
+    expect(allBackedHtml).toContain('data-unexported-count="0"');
+    expect(allBackedHtml).toContain("書き出し反映チェック");
+    expect(allBackedHtml).toContain("✅ 使用中の演出はすべて書き出し動画に反映されます");
+    expect(allBackedHtml).toContain("フィルムルック・ハレーション");
+    expect(allBackedHtml).toContain("カラオケ字幕ハイライト");
+    expect(allBackedHtml).toContain("色相・彩度・輝度カーブ");
+    expect(allBackedHtml).not.toContain('data-testid="export-parity-preview-only-list"');
 
-    // 2. Enable FilmLook + ColorCurves + KaraokeSubtitle -> amber warning box with exact count & names
-    filmLookActions.applyPreset(project.id, "clip_main", "cinema_2383");
-    colorCurvesActions.applyPreset(project.id, "clip_main", "teal_orange_cinema");
-    karaokeSubtitleActions.applyPresetToCue(project.id, "cue_1", "mv_karaoke");
+    // 2. Enable preview-only voice cleanup -> amber warning box with exact count & name
+    voiceCleanupActions.applyPreset(project.id, "a_ambient", "interview_indoor");
 
     const warningHtml = renderToStaticMarkup(
       createElement(ExportModal, {
@@ -555,13 +568,11 @@ describe("書き出し前の演出反映チェック＆正直ガイド 利用者
     );
     expect(warningHtml).toContain('data-testid="export-parity-audit"');
     expect(warningHtml).toContain('data-parity-status="preview_only_warning"');
-    expect(warningHtml).toContain('data-unexported-count="3"');
+    expect(warningHtml).toContain('data-unexported-count="1"');
     expect(warningHtml).toContain(
-      "⚠ 確認画面のみの演出が 3 件あります（書き出し動画には入りません）",
+      "⚠ 確認画面のみの演出が 1 件あります（書き出し動画には入りません）",
     );
-    expect(warningHtml).toContain("フィルムルック・ハレーション");
-    expect(warningHtml).toContain("カラオケ字幕ハイライト");
-    expect(warningHtml).toContain("色相・彩度・輝度カーブ");
+    expect(warningHtml).toContain("音声クリア化");
     expect(warningHtml).toContain('data-testid="export-parity-preview-only-list"');
   });
 });
