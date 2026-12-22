@@ -1,0 +1,945 @@
+import {
+  ArrowDownToLine,
+  Film,
+  Image as ImageIcon,
+  Layers,
+  Music,
+  Pause,
+  Play,
+  Repeat,
+  RotateCcw,
+  Scissors,
+} from "lucide-react";
+import {
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+} from "react";
+import type { MediaPoolItem } from "../../app/studioTypes";
+import { buildDeterministicWaveform, formatTimecode } from "../../app/timecode";
+import type { ApplyThreePointEditResult, StudioStateController } from "../../app/useStudioState";
+import { recoveryStoreActions } from "../recovery/recoveryStore";
+import {
+  advanceSourceMonitorPlayhead,
+  extractThreePointTrackClips,
+  formatSourceDurationShort,
+  mapMediaKindToSourceAssetKind,
+  planThreePointInsertEdit,
+  planThreePointOverwriteEdit,
+  resolveSourceSelectionRange,
+  resolveThreePointTargetTrack,
+  type SourceAssetKind,
+  type SourceMonitorState,
+  type ThreePointEditMode,
+  type ThreePointEditSource,
+} from "./sourceMonitorEngine";
+import { sourceMonitorStoreActions, useSourceMonitorStore } from "./sourceMonitorStore";
+
+export interface SourceMonitorPanelProps {
+  readonly studio: StudioStateController;
+  readonly compactDual?: boolean;
+}
+
+const IMAGE_DURATION_PRESETS_MS = [2000, 4000, 6000, 10000] as const;
+
+export function isPlayableSourceMediaItem(item: MediaPoolItem): boolean {
+  return (
+    item.kind === "video" ||
+    item.kind === "photo" ||
+    item.kind === "composite" ||
+    item.kind === "audio"
+  );
+}
+
+function isPlayableBrowserVideoUrl(url: string | undefined): boolean {
+  if (!url) return false;
+  return url.startsWith("blob:") || url.startsWith("data:video/");
+}
+
+function sourceAssetKindLabel(kind: SourceAssetKind): string {
+  if (kind === "audio") return "音声";
+  if (kind === "image") return "写真";
+  return "動画";
+}
+
+function formatShortTrackBadge(trackId: string, trackName: string): string {
+  const upper = trackId.toUpperCase();
+  if (upper === "V1" || upper === "V2" || upper.startsWith("V")) {
+    return upper;
+  }
+  const firstToken = trackName.trim().split(/\s+/)[0];
+  return firstToken || upper;
+}
+
+/**
+ * ソースモニターで選択中の IN/OUT 範囲を、タイムラインの現在位置へ
+ * 割り込み挿入（Ripple Insert）または上書き配置（Overwrite）として反映する。
+ */
+export async function executeSourceThreePointEdit(params: {
+  readonly studio: StudioStateController;
+  readonly mode: ThreePointEditMode;
+  readonly sourceState: SourceMonitorState;
+  readonly targetTrackId?: string | null;
+}): Promise<ApplyThreePointEditResult | null> {
+  const { studio, mode, sourceState, targetTrackId } = params;
+  const timeline = studio.timeline;
+  if (!timeline || !sourceState.assetId || sourceState.durationMs <= 0) {
+    recoveryStoreActions.pushToast({
+      severity: "warning",
+      title: "ソース素材が未選択です",
+      message: "メディアプールから素材を読み込んでから配置してください",
+      autoDismissMs: 2800,
+    });
+    return null;
+  }
+
+  const range = resolveSourceSelectionRange(sourceState);
+  if (range.durationMs <= 0) {
+    recoveryStoreActions.pushToast({
+      severity: "warning",
+      title: "有効な選択範囲がありません",
+      message: "開始点（IN）と終了点（OUT）を確認してください",
+      autoDismissMs: 2800,
+    });
+    return null;
+  }
+
+  const targetTrack = resolveThreePointTargetTrack(
+    timeline.tracks,
+    sourceState.assetKind,
+    targetTrackId ?? studio.selectedTrackId,
+  );
+  if (!targetTrack) {
+    recoveryStoreActions.pushToast({
+      severity: "warning",
+      title: "配置先トラックが見つかりません",
+      message:
+        sourceState.assetKind === "audio"
+          ? "音声トラックを追加してから配置してください"
+          : "映像トラックを追加してから配置してください",
+      autoDismissMs: 3200,
+    });
+    return null;
+  }
+
+  const editSource: ThreePointEditSource = {
+    assetId: sourceState.assetId,
+    assetName: sourceState.assetName,
+    assetKind: sourceState.assetKind,
+    sourcePath: sourceState.sourcePath,
+    inMs: range.startMs,
+    outMs: range.endMs,
+  };
+
+  try {
+    let result: ApplyThreePointEditResult | null = null;
+    if (studio.applyThreePointEdit) {
+      result = await studio.applyThreePointEdit(mode, editSource, {
+        trackId: targetTrack.id,
+        playheadMs: studio.playheadMs,
+      });
+    } else {
+      // 軽量スタブ環境向けフォールバック: 計画手順を既存のタイムライン操作メソッドへ委譲
+      const trackClips = extractThreePointTrackClips(targetTrack.clips);
+      if (mode === "insert") {
+        const plan = planThreePointInsertEdit({
+          existingClips: trackClips,
+          playheadMs: studio.playheadMs,
+          source: editSource,
+        });
+        if (plan.split) {
+          await studio.splitTimelineClip(targetTrack.id, plan.split.clipId, plan.split.splitAtMs);
+        }
+        for (const moveOp of plan.downstreamMoves) {
+          await studio.moveTimelineClip(
+            targetTrack.id,
+            moveOp.clipId,
+            targetTrack.id,
+            moveOp.toStartMs,
+          );
+        }
+        await studio.appendMediaClipsToTimeline([editSource.assetId], "exact", {
+          trackId: targetTrack.id,
+          startMs: plan.newClip.timelineStartMs,
+        });
+      } else {
+        const plan = planThreePointOverwriteEdit({
+          existingClips: trackClips,
+          playheadMs: studio.playheadMs,
+          source: editSource,
+        });
+        for (const removeId of plan.removeClipIds) {
+          await studio.removeTimelineClip(targetTrack.id, removeId);
+        }
+        for (const trimOp of plan.trimOperations) {
+          await studio.trimTimelineClip(targetTrack.id, trimOp.clipId, {
+            startMs: trimOp.startMs,
+            durationMs: trimOp.durationMs,
+            sourceInMs: trimOp.sourceInMs,
+          });
+        }
+        if (plan.enclosingSplitTrim) {
+          await studio.splitTimelineClip(
+            targetTrack.id,
+            plan.enclosingSplitTrim.clipId,
+            plan.enclosingSplitTrim.splitAtMs,
+          );
+        }
+        await studio.appendMediaClipsToTimeline([editSource.assetId], "exact", {
+          trackId: targetTrack.id,
+          startMs: plan.newClip.timelineStartMs,
+        });
+      }
+      result = {
+        timeline,
+        trackId: targetTrack.id,
+        trackName: targetTrack.name,
+        placedClipId: `src_${mode}_${editSource.assetId}`,
+        mode,
+        startMs: Math.max(0, Math.round(studio.playheadMs)),
+        endMs: Math.max(0, Math.round(studio.playheadMs)) + range.durationMs,
+        durationMs: range.durationMs,
+      };
+    }
+
+    if (result) {
+      const fps = timeline.fps || 30;
+      const modeTitle =
+        mode === "insert" ? "割り込み挿入を反映しました" : "上書き配置を反映しました";
+      const modeVerb = mode === "insert" ? "割り込み挿入" : "上書き配置";
+      recoveryStoreActions.pushToast({
+        severity: "success",
+        title: modeTitle,
+        message: `${result.trackName} の ${formatTimecode(result.startMs, fps)} へ ${sourceState.assetName}（${formatSourceDurationShort(result.durationMs)}）を${modeVerb}しました`,
+        autoDismissMs: 2800,
+      });
+    }
+    return result;
+  } catch (err) {
+    recoveryStoreActions.pushToast({
+      severity: "error",
+      title: mode === "insert" ? "割り込み挿入に失敗しました" : "上書き配置に失敗しました",
+      message: err instanceof Error ? err.message : "タイムラインへの反映に失敗しました",
+      autoDismissMs: 4200,
+    });
+    return null;
+  }
+}
+
+export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonitorPanelProps) {
+  const storeSnapshot = useSourceMonitorStore();
+  const { source, sourceFocused } = storeSnapshot;
+  const panelRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const scrubBarRef = useRef<HTMLDivElement>(null);
+  const isScrubbingRef = useRef(false);
+  const sourceRef = useRef(source);
+  sourceRef.current = source;
+
+  const fps = studio.timeline?.fps ?? 30;
+
+  const playableMediaItems = useMemo(
+    () => studio.mediaPool.filter(isPlayableSourceMediaItem),
+    [studio.mediaPool],
+  );
+
+  const loadedMediaItem = useMemo(() => {
+    if (!source.assetId) return null;
+    return (
+      playableMediaItems.find((item) => item.id === source.assetId) ??
+      playableMediaItems.find((item) => item.sourcePath === source.sourcePath) ??
+      null
+    );
+  }, [playableMediaItems, source.assetId, source.sourcePath]);
+
+  const loadedRawAsset = useMemo(() => {
+    if (!source.assetId) return null;
+    return (
+      studio.mediaAssets.find((asset) => asset.id === source.assetId) ??
+      studio.mediaAssets.find((asset) => asset.path === source.sourcePath) ??
+      null
+    );
+  }, [source.assetId, source.sourcePath, studio.mediaAssets]);
+
+  const selectionRange = useMemo(() => resolveSourceSelectionRange(source), [source]);
+
+  const targetTrack = useMemo(() => {
+    if (!studio.timeline) return null;
+    return resolveThreePointTargetTrack(
+      studio.timeline.tracks,
+      source.assetKind,
+      studio.selectedTrackId,
+    );
+  }, [source.assetKind, studio.selectedTrackId, studio.timeline]);
+
+  const hasLoadedAsset = Boolean(source.assetId && source.durationMs > 0);
+  const hasExplicitRange = source.inMs !== null || source.outMs !== null;
+
+  const playableVideoUrl = useMemo(() => {
+    if (source.assetKind !== "video") return null;
+    if (isPlayableBrowserVideoUrl(loadedMediaItem?.previewDataUrl)) {
+      return loadedMediaItem?.previewDataUrl ?? null;
+    }
+    return null;
+  }, [loadedMediaItem?.previewDataUrl, source.assetKind]);
+
+  const posterOrImageUrl = useMemo(() => {
+    if (
+      loadedMediaItem?.previewDataUrl &&
+      !isPlayableBrowserVideoUrl(loadedMediaItem.previewDataUrl)
+    ) {
+      return loadedMediaItem.previewDataUrl;
+    }
+    if (studio.clientMode === "tauri" && loadedMediaItem?.thumbnailUri) {
+      return loadedMediaItem.thumbnailUri;
+    }
+    const thumbMapUrl = source.assetId ? studio.mediaThumbUrls.get(source.assetId) : undefined;
+    if (thumbMapUrl) return thumbMapUrl;
+    const loadedImg = source.sourcePath ? studio.loadedImages.get(source.sourcePath) : undefined;
+    return loadedImg?.src ?? null;
+  }, [
+    loadedMediaItem?.previewDataUrl,
+    loadedMediaItem?.thumbnailUri,
+    source.assetId,
+    source.sourcePath,
+    studio.clientMode,
+    studio.loadedImages,
+    studio.mediaThumbUrls,
+  ]);
+
+  const waveformBars = useMemo(() => {
+    if (source.assetKind !== "audio" || !hasLoadedAsset) return [];
+    const peaks = loadedMediaItem?.waveformPeaks ?? loadedRawAsset?.waveformPeaks;
+    if (peaks && peaks.length > 0) {
+      const targetCount = 64;
+      const step = Math.max(1, peaks.length / targetCount);
+      const sampled: { id: string; amp: number }[] = [];
+      for (let i = 0; i < targetCount; i += 1) {
+        const idx = Math.min(peaks.length - 1, Math.floor(i * step));
+        sampled.push({
+          id: `${source.assetId}-wf-${i}`,
+          amp: Math.max(0.12, Math.min(1, peaks[idx] ?? 0.2)),
+        });
+      }
+      return sampled;
+    }
+    return buildDeterministicWaveform(source.assetName || source.assetId || "audio", 64).map(
+      (bar) => ({
+        id: bar.id,
+        amp: bar.amp,
+      }),
+    );
+  }, [
+    hasLoadedAsset,
+    loadedMediaItem?.waveformPeaks,
+    loadedRawAsset?.waveformPeaks,
+    source.assetId,
+    source.assetKind,
+    source.assetName,
+  ]);
+
+  // Real-time source monitor playback clock (independent from Program Monitor timeline clock)
+  useEffect(() => {
+    if (!source.isPlaying || !source.assetId || source.durationMs <= 0) {
+      return;
+    }
+    if (typeof requestAnimationFrame === "undefined") {
+      return;
+    }
+
+    let frameId = 0;
+    let lastTs = performance.now();
+
+    const tick = (now: number) => {
+      const deltaMs = Math.max(0, Math.min(120, now - lastTs));
+      lastTs = now;
+      const latest = sourceRef.current;
+      if (!latest.isPlaying || !latest.assetId || latest.durationMs <= 0) {
+        return;
+      }
+      const stepped = advanceSourceMonitorPlayhead(latest, deltaMs, {
+        rangeOnly: latest.rangePlaybackActive,
+      });
+      sourceMonitorStoreActions.setPlayheadMs(stepped.nextMs);
+      if (stepped.shouldStop) {
+        sourceMonitorStoreActions.setPlaying(false);
+        return;
+      }
+      frameId = requestAnimationFrame(tick);
+    };
+
+    frameId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frameId);
+  }, [source.assetId, source.durationMs, source.isPlaying]);
+
+  // Sync optional real <video> element to source playhead when playing real browser blob video
+  useEffect(() => {
+    const videoEl = videoRef.current;
+    if (!videoEl || !playableVideoUrl) return;
+    const targetSec = source.playheadMs / 1000;
+    if (Math.abs(videoEl.currentTime - targetSec) > 0.18) {
+      try {
+        videoEl.currentTime = targetSec;
+      } catch {
+        // Ignore seek errors before metadata loads
+      }
+    }
+    if (source.isPlaying && videoEl.paused) {
+      void videoEl.play().catch(() => {
+        // Ignore autoplay restrictions in headless/non-interactive contexts
+      });
+    } else if (!source.isPlaying && !videoEl.paused) {
+      videoEl.pause();
+    }
+  }, [playableVideoUrl, source.isPlaying, source.playheadMs]);
+
+  // Focus source monitor pane when user interacts anywhere inside it (keeps dual-view I/O & Space crisp)
+  useEffect(() => {
+    const el = panelRef.current;
+    if (!el) return;
+    const onPointerDown = () => {
+      sourceMonitorStoreActions.setSourceFocused(true);
+    };
+    el.addEventListener("pointerdown", onPointerDown, true);
+    return () => el.removeEventListener("pointerdown", onPointerDown, true);
+  }, []);
+
+  const handleLoadMediaItem = useCallback((item: MediaPoolItem) => {
+    sourceMonitorStoreActions.loadAsset({
+      assetId: item.id,
+      assetName: item.name,
+      kind: mapMediaKindToSourceAssetKind(item.kind),
+      sourcePath: item.sourcePath,
+      durationMs: item.durationMs,
+    });
+  }, []);
+
+  const scrubFromClientX = useCallback((clientX: number, rect: DOMRect) => {
+    const latest = sourceRef.current;
+    if (!latest.assetId || latest.durationMs <= 0 || rect.width <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    sourceMonitorStoreActions.setPlayheadMs(Math.round(ratio * latest.durationMs));
+  }, []);
+
+  const handleScrubPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (!hasLoadedAsset) return;
+      sourceMonitorStoreActions.setSourceFocused(true);
+      isScrubbingRef.current = true;
+      try {
+        event.currentTarget.setPointerCapture?.(event.pointerId);
+      } catch {
+        // Ignore synthetic/non-active pointer capture errors
+      }
+      scrubFromClientX(event.clientX, event.currentTarget.getBoundingClientRect());
+    },
+    [hasLoadedAsset, scrubFromClientX],
+  );
+
+  const handleScrubPointerMove = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (!isScrubbingRef.current) return;
+      scrubFromClientX(event.clientX, event.currentTarget.getBoundingClientRect());
+    },
+    [scrubFromClientX],
+  );
+
+  const handleScrubPointerUp = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!isScrubbingRef.current) return;
+    isScrubbingRef.current = false;
+    try {
+      event.currentTarget.releasePointerCapture?.(event.pointerId);
+    } catch {
+      // Ignore synthetic/non-active pointer capture errors
+    }
+  }, []);
+
+  const handleThreePointEdit = useCallback(
+    (mode: ThreePointEditMode) => {
+      void executeSourceThreePointEdit({
+        studio,
+        mode,
+        sourceState: sourceRef.current,
+        targetTrackId: targetTrack?.id ?? studio.selectedTrackId,
+      });
+    },
+    [studio, targetTrack?.id],
+  );
+
+  const safeDuration = Math.max(1, source.durationMs);
+  const inPct = hasLoadedAsset ? (selectionRange.startMs / safeDuration) * 100 : 0;
+  const outPct = hasLoadedAsset ? (selectionRange.endMs / safeDuration) * 100 : 100;
+  const playheadPct = hasLoadedAsset ? (source.playheadMs / safeDuration) * 100 : 0;
+
+  return (
+    <div
+      ref={panelRef}
+      data-testid="source-monitor-panel"
+      data-source-asset-id={source.assetId ?? ""}
+      data-source-focused={sourceFocused ? "true" : "false"}
+      data-source-playing={source.isPlaying ? "true" : "false"}
+      className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)] ${
+        sourceFocused && compactDual ? "ring-1 ring-inset ring-cyan-400/35" : ""
+      }`}
+    >
+      {/* Compact Source Header Strip (24px) */}
+      <div className="flex h-[24px] shrink-0 items-center justify-between gap-1.5 overflow-hidden border-b border-[var(--border-subtle)] bg-[#141920] px-2 text-[10px]">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-cyan-400" />
+          <span className="shrink-0 whitespace-nowrap font-semibold text-cyan-300">ソース</span>
+          {hasLoadedAsset && (
+            <span
+              data-testid="source-asset-kind-badge"
+              className="shrink-0 whitespace-nowrap rounded-[2px] border border-cyan-400/40 bg-cyan-500/15 px-1 py-[0.5px] text-[8.5px] font-medium text-cyan-200"
+            >
+              {sourceAssetKindLabel(source.assetKind)}
+            </span>
+          )}
+          <select
+            data-testid="source-monitor-asset-select"
+            aria-label="ソース素材を選択"
+            value={source.assetId ?? ""}
+            onChange={(event) => {
+              const selectedId = event.target.value;
+              const match = playableMediaItems.find((item) => item.id === selectedId);
+              if (match) {
+                handleLoadMediaItem(match);
+              }
+            }}
+            className="h-[19px] min-w-0 max-w-[140px] truncate rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-primary)] outline-none focus:border-cyan-400 xl:max-w-[200px]"
+          >
+            {!hasLoadedAsset && <option value="">素材を選択...</option>}
+            {hasLoadedAsset && !playableMediaItems.some((item) => item.id === source.assetId) && (
+              <option value={source.assetId ?? ""}>{source.assetName}</option>
+            )}
+            {playableMediaItems.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          {hasLoadedAsset && source.assetKind === "image" && !compactDual && (
+            <div
+              data-testid="source-image-duration-presets"
+              className="inline-flex items-center overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)]"
+            >
+              {IMAGE_DURATION_PRESETS_MS.map((presetMs, idx) => {
+                const active = source.durationMs === presetMs;
+                return (
+                  <button
+                    key={presetMs}
+                    type="button"
+                    onClick={() => sourceMonitorStoreActions.setSourceDurationMs(presetMs)}
+                    title={`静止画のソース尺を ${presetMs / 1000} 秒へ設定`}
+                    className={`h-[18px] whitespace-nowrap px-1 font-timecode text-[9px] transition-colors ${
+                      idx > 0 ? "border-l border-[var(--border-subtle)]" : ""
+                    } ${
+                      active
+                        ? "bg-cyan-500/25 font-semibold text-cyan-200"
+                        : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {presetMs / 1000}s
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {targetTrack && (
+            <span
+              data-testid="source-target-track-badge"
+              title={`3点編集の配置先トラック: ${targetTrack.name}`}
+              className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-[1px] font-timecode text-[9px] text-[var(--text-secondary)]"
+            >
+              配置先 {formatShortTrackBadge(targetTrack.id, targetTrack.name)}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Source Viewport Stage */}
+      <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden p-2">
+        {!hasLoadedAsset ? (
+          <div
+            data-testid="source-monitor-empty"
+            className="flex max-w-[340px] flex-col items-center justify-center gap-2 rounded-[4px] border border-dashed border-[var(--border-default)] bg-[#0f1318] px-4 py-4 text-center"
+          >
+            <Film className="h-6 w-6 text-cyan-400/70" strokeWidth={1.5} />
+            <p className="text-[11px] font-medium text-[var(--text-primary)]">
+              ソース素材が未選択です
+            </p>
+            <p className="text-[10px] leading-relaxed text-[var(--text-muted)]">
+              メディアプールの素材をダブルクリック、またはソース確認ボタンから読み込むと IN/OUT
+              指定と 3点編集が使えます。
+            </p>
+            {playableMediaItems.length > 0 && (
+              <div className="mt-1 flex flex-wrap items-center justify-center gap-1">
+                {playableMediaItems.slice(0, 3).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-testid={`source-quick-load-${item.id}`}
+                    onClick={() => handleLoadMediaItem(item)}
+                    className="inline-flex max-w-[140px] items-center gap-1 truncate whitespace-nowrap rounded-[2px] border border-cyan-400/40 bg-cyan-500/15 px-2 py-0.5 text-[10px] text-cyan-100 hover:bg-cyan-500/25"
+                  >
+                    <Play className="h-2.5 w-2.5 shrink-0" />
+                    <span className="truncate">{item.name}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : source.assetKind === "audio" ? (
+          <div
+            data-testid="source-monitor-audio-stage"
+            onPointerDown={handleScrubPointerDown}
+            onPointerMove={handleScrubPointerMove}
+            onPointerUp={handleScrubPointerUp}
+            className="relative flex h-full max-h-[220px] w-full cursor-ew-resize flex-col justify-between overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[#0d1414] p-2.5 select-none"
+          >
+            <div className="flex items-center justify-between gap-2 text-[10px]">
+              <div className="flex min-w-0 items-center gap-1.5 text-[#86efac]">
+                <Music className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate font-medium">{source.assetName}</span>
+              </div>
+              <span className="shrink-0 whitespace-nowrap font-timecode text-[9.5px] text-[var(--text-muted)]">
+                総尺 {formatSourceDurationShort(source.durationMs)}
+              </span>
+            </div>
+
+            <div className="relative my-2 flex min-h-0 flex-1 items-center gap-[2px] overflow-hidden rounded-[2px] bg-[#090e0f] px-1.5 py-2">
+              {/* Highlighted IN..OUT Range on Waveform */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 border-x-2 border-cyan-400 bg-cyan-400/15"
+                style={{
+                  left: `${inPct.toFixed(2)}%`,
+                  width: `${Math.max(0.5, outPct - inPct).toFixed(2)}%`,
+                }}
+              />
+              {waveformBars.map((bar) => (
+                <span
+                  key={bar.id}
+                  style={{ height: `${Math.max(12, Math.round(bar.amp * 100))}%` }}
+                  className="z-[1] flex-1 rounded-[1px] bg-[#59bf8f]/85"
+                />
+              ))}
+              {/* Live Playhead Cursor */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 z-[2] w-[2px] bg-amber-300 shadow-[0_0_6px_rgba(252,211,77,0.8)]"
+                style={{ left: `${playheadPct.toFixed(2)}%` }}
+              />
+            </div>
+
+            <div className="flex items-center justify-between font-timecode text-[9.5px] text-[var(--text-muted)]">
+              <span>IN {formatTimecode(selectionRange.startMs, fps)}</span>
+              <span>OUT {formatTimecode(selectionRange.endMs, fps)}</span>
+            </div>
+          </div>
+        ) : (
+          <div
+            data-testid={
+              source.assetKind === "image"
+                ? "source-monitor-image-stage"
+                : "source-monitor-video-stage"
+            }
+            className="relative flex max-h-full max-w-full items-center justify-center overflow-hidden border border-[var(--border-default)] bg-[#0c0e12] shadow-md"
+            style={{
+              aspectRatio: "16 / 9",
+              width: "100%",
+              height: "auto",
+            }}
+          >
+            {playableVideoUrl ? (
+              <video
+                ref={videoRef}
+                src={playableVideoUrl}
+                playsInline
+                preload="metadata"
+                className="block h-full w-full object-contain"
+              >
+                <track kind="captions" label="ソース素材" />
+              </video>
+            ) : posterOrImageUrl ? (
+              <img
+                src={posterOrImageUrl}
+                alt={source.assetName}
+                className="block h-full w-full object-contain"
+              />
+            ) : (
+              <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-gradient-to-br from-[#17212e] via-[#11161f] to-[#0c0e12] px-4 text-center">
+                {source.assetKind === "image" ? (
+                  <ImageIcon className="h-7 w-7 text-[#c4a7ff]/80" strokeWidth={1.5} />
+                ) : (
+                  <Film className="h-7 w-7 text-cyan-400/80" strokeWidth={1.5} />
+                )}
+                <span className="max-w-full truncate text-[12px] font-semibold text-[var(--text-primary)]">
+                  {source.assetName}
+                </span>
+                <span className="font-timecode text-[10px] text-[var(--text-secondary)]">
+                  {formatTimecode(source.playheadMs, fps)} /{" "}
+                  {formatTimecode(source.durationMs, fps)}
+                </span>
+                {loadedMediaItem?.resolution && (
+                  <span className="text-[9.5px] text-[var(--text-muted)]">
+                    {loadedMediaItem.resolution}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {/* Top-left Source Overlay Pill */}
+            <div className="pointer-events-none absolute left-2 top-2 flex items-center gap-1">
+              <span className="rounded-[2px] border border-cyan-400/50 bg-[#0c1118]/85 px-1.5 py-0.5 font-timecode text-[9px] font-semibold text-cyan-200">
+                SOURCE
+              </span>
+              {source.rangePlaybackActive && source.isPlaying && (
+                <span
+                  data-testid="source-range-playing-badge"
+                  className="rounded-[2px] border border-amber-400/50 bg-[#1a150a]/85 px-1.5 py-0.5 text-[9px] font-semibold text-amber-200"
+                >
+                  範囲再生中
+                </span>
+              )}
+            </div>
+
+            {/* Bottom-right Live Selection Badge */}
+            {hasExplicitRange && (
+              <div className="pointer-events-none absolute bottom-2 right-2 rounded-[2px] border border-cyan-400/45 bg-[#0b141a]/85 px-1.5 py-0.5 font-timecode text-[9px] text-cyan-200">
+                IN {formatSourceDurationShort(selectionRange.startMs)} – OUT{" "}
+                {formatSourceDurationShort(selectionRange.endMs)}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Source Scrub Bar + Live Timecode & Selection Duration */}
+      <div
+        data-testid="source-monitor-scrub-row"
+        className="flex shrink-0 items-center gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1"
+      >
+        <div
+          ref={scrubBarRef}
+          data-testid="source-monitor-scrub-bar"
+          role="slider"
+          tabIndex={0}
+          aria-label="ソース再生位置シークバー"
+          aria-valuemin={0}
+          aria-valuemax={source.durationMs}
+          aria-valuenow={source.playheadMs}
+          onPointerDown={handleScrubPointerDown}
+          onPointerMove={handleScrubPointerMove}
+          onPointerUp={handleScrubPointerUp}
+          className="relative flex h-[16px] min-w-0 flex-1 cursor-ew-resize items-center select-none"
+        >
+          <div className="relative h-[6px] w-full overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#0c0e12]">
+            {hasLoadedAsset && (
+              <div
+                data-testid="source-monitor-range-highlight"
+                data-in-ms={String(selectionRange.startMs)}
+                data-out-ms={String(selectionRange.endMs)}
+                className={`absolute inset-y-0 ${
+                  hasExplicitRange ? "border-x-2 border-cyan-300 bg-cyan-400/45" : "bg-cyan-400/20"
+                }`}
+                style={{
+                  left: `${inPct.toFixed(2)}%`,
+                  width: `${Math.max(0.8, outPct - inPct).toFixed(2)}%`,
+                }}
+              />
+            )}
+          </div>
+          {hasLoadedAsset && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute top-0.5 bottom-0.5 w-[2px] -translate-x-1/2 rounded-full bg-amber-300 shadow-[0_0_4px_rgba(252,211,77,0.85)]"
+              style={{ left: `${playheadPct.toFixed(2)}%` }}
+            />
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5 font-timecode text-[10px]">
+          <span
+            data-testid="source-monitor-timecode"
+            className="whitespace-nowrap font-semibold text-[var(--text-primary)]"
+          >
+            {formatTimecode(source.playheadMs, fps)}
+          </span>
+          <span
+            data-testid="source-monitor-selection-duration"
+            className="whitespace-nowrap rounded-[2px] border border-cyan-400/35 bg-cyan-500/15 px-1.5 py-[1px] text-[9.5px] font-semibold text-cyan-200"
+          >
+            選択尺 {formatSourceDurationShort(selectionRange.durationMs)}
+          </span>
+        </div>
+      </div>
+
+      {/* Compact Source Transport & IN/OUT Marking Row */}
+      <div
+        data-testid="source-monitor-transport-row"
+        className="flex shrink-0 items-center justify-between gap-1 overflow-hidden border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1"
+      >
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            data-testid="source-play-toggle"
+            disabled={!hasLoadedAsset}
+            onClick={() => sourceMonitorStoreActions.togglePlaying()}
+            title="ソースを再生 / 一時停止"
+            aria-label={source.isPlaying ? "ソースを一時停止" : "ソースを再生"}
+            className={`inline-flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[2px] border transition-colors disabled:opacity-40 ${
+              source.isPlaying
+                ? "border-cyan-400 bg-cyan-500/20 text-cyan-100"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            {source.isPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+          </button>
+
+          <button
+            type="button"
+            data-testid="source-range-play-button"
+            disabled={!hasLoadedAsset}
+            onClick={() => sourceMonitorStoreActions.playSelectionRange()}
+            title="IN 点から OUT 点までの選択範囲だけを再生"
+            className={`inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border text-[10px] transition-colors disabled:opacity-40 ${
+              compactDual ? "px-1" : "px-1.5"
+            } ${
+              source.isPlaying && source.rangePlaybackActive
+                ? "border-cyan-400 bg-cyan-500/20 font-semibold text-cyan-100"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            {!compactDual && <Play className="h-2.5 w-2.5 shrink-0 text-cyan-300" />}
+            <span>範囲再生</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="source-loop-toggle"
+            disabled={!hasLoadedAsset}
+            aria-pressed={source.loopRange}
+            onClick={() => sourceMonitorStoreActions.toggleLoopRange()}
+            title="範囲ループ再生の切替"
+            aria-label="範囲ループ再生"
+            className={`inline-flex h-[24px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border transition-colors disabled:opacity-40 ${
+              source.loopRange
+                ? "border-cyan-400/60 bg-cyan-500/15 text-cyan-300"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Repeat className="h-3 w-3" />
+          </button>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            data-testid="source-mark-in-button"
+            disabled={!hasLoadedAsset}
+            onClick={() => sourceMonitorStoreActions.markIn()}
+            title="現在位置を開始点（IN）に設定 (I)"
+            className={`inline-flex h-[24px] shrink-0 items-center whitespace-nowrap rounded-[2px] border text-[10px] transition-colors disabled:opacity-40 ${
+              compactDual ? "px-1" : "px-1.5"
+            } ${
+              source.inMs !== null
+                ? "border-cyan-400/70 bg-cyan-500/20 font-semibold text-cyan-100"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            IN設定 (I)
+          </button>
+
+          <button
+            type="button"
+            data-testid="source-mark-out-button"
+            disabled={!hasLoadedAsset}
+            onClick={() => sourceMonitorStoreActions.markOut()}
+            title="現在位置を終了点（OUT）に設定 (O)"
+            className={`inline-flex h-[24px] shrink-0 items-center whitespace-nowrap rounded-[2px] border text-[10px] transition-colors disabled:opacity-40 ${
+              compactDual ? "px-1" : "px-1.5"
+            } ${
+              source.outMs !== null
+                ? "border-cyan-400/70 bg-cyan-500/20 font-semibold text-cyan-100"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            OUT設定 (O)
+          </button>
+
+          <button
+            type="button"
+            data-testid="source-clear-inout-button"
+            disabled={!hasLoadedAsset || !hasExplicitRange}
+            onClick={() => sourceMonitorStoreActions.clearInOut()}
+            title="IN / OUT の範囲指定を解除"
+            className={`inline-flex h-[24px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[10px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 ${
+              compactDual ? "px-1" : "px-1.5"
+            }`}
+          >
+            {!compactDual && <RotateCcw className="h-2.5 w-2.5 shrink-0" />}
+            <span>範囲解除</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Primary Three-Point Edit Action Bar (Ripple Insert F9 & Overwrite F10) */}
+      <div
+        data-testid="source-monitor-edit-row"
+        className="flex shrink-0 items-center justify-between gap-1.5 overflow-hidden border-t border-[var(--border-default)] bg-[#141920] px-2 py-1"
+      >
+        {!compactDual && (
+          <div className="flex min-w-0 items-center gap-1.5 truncate font-timecode text-[9.5px] text-[var(--text-muted)]">
+            <span className="whitespace-nowrap">
+              IN {formatTimecode(selectionRange.startMs, fps)}
+            </span>
+            <span>→</span>
+            <span className="whitespace-nowrap">
+              OUT {formatTimecode(selectionRange.endMs, fps)}
+            </span>
+          </div>
+        )}
+
+        <div
+          className={`flex shrink-0 items-center gap-1.5 ${compactDual ? "w-full justify-end" : ""}`}
+        >
+          <button
+            type="button"
+            data-testid="source-three-point-insert-button"
+            disabled={!hasLoadedAsset || !targetTrack}
+            onClick={() => handleThreePointEdit("insert")}
+            title="現在の再生ヘッド位置へ割り込み挿入（既存クリップを後ろへずらして差し込む · F9）"
+            className="inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-cyan-400/75 bg-cyan-500/20 px-2 text-[10px] font-semibold text-cyan-100 transition-colors hover:bg-cyan-500/30 disabled:opacity-40"
+          >
+            <Scissors className="h-3 w-3 shrink-0 text-cyan-300" />
+            <span>割り込み挿入 (F9)</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="source-three-point-overwrite-button"
+            disabled={!hasLoadedAsset || !targetTrack}
+            onClick={() => handleThreePointEdit("overwrite")}
+            title="現在の再生ヘッド位置へ上書き配置（後続クリップをずらさず区間を置き換える · F10）"
+            className="inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)]/80 bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--accent-focus)]/30 disabled:opacity-40"
+          >
+            <ArrowDownToLine className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+            <span>上書き配置 (F10)</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function SourceMonitorKindIcon({ kind }: { readonly kind: SourceAssetKind }) {
+  if (kind === "audio") return <Music className="h-3 w-3 text-[#59bf8f]" />;
+  if (kind === "image") return <Layers className="h-3 w-3 text-[#ab87e3]" />;
+  return <Film className="h-3 w-3 text-[#63a8eb]" />;
+}
