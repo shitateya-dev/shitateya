@@ -1,7 +1,18 @@
 import type { AssetLibraryEntryDto_Serialize } from "../../generated/bindings";
 
 export type WorldBibleEntryKind =
-  "character" | "costume" | "location" | "prop" | "product" | "art_style" | "brand_rule" | "custom";
+  | "character"
+  | "organization"
+  | "nation"
+  | "culture"
+  | "world_rule"
+  | "location"
+  | "costume"
+  | "prop"
+  | "product"
+  | "art_style"
+  | "brand_rule"
+  | "custom";
 
 export type WorldBibleScope = "series" | "project";
 
@@ -21,8 +32,12 @@ export interface WorldBibleKindMeta {
 
 export const WORLD_BIBLE_KIND_ORDER: readonly WorldBibleEntryKind[] = [
   "character",
-  "costume",
+  "organization",
+  "nation",
+  "culture",
+  "world_rule",
   "location",
+  "costume",
   "prop",
   "product",
   "art_style",
@@ -39,6 +54,42 @@ export const WORLD_BIBLE_KIND_META: Record<WorldBibleEntryKind, WorldBibleKindMe
     placeholderTitle: "例: 主人公 アオイ",
     placeholderSummary: "年齢・立場・話し方・表情のクセなど外せない要点",
     badgeClass: "border-sky-500/45 bg-sky-500/15 text-[var(--badge-folder-def-fg)]",
+  },
+  organization: {
+    kind: "organization",
+    labelJa: "組織・勢力・チーム",
+    shortLabelJa: "組織",
+    descriptionJa: "ギルド・部隊・企業・学校・制作チームなどの目的・構成・規約",
+    placeholderTitle: "例: 港湾警備隊（旧区画支部）",
+    placeholderSummary: "組織の目的・上下関係・紋章や制服の決まり",
+    badgeClass: "border-teal-500/45 bg-teal-500/15 text-[var(--badge-folder-reg-fg)]",
+  },
+  nation: {
+    kind: "nation",
+    labelJa: "国・地域・自治領",
+    shortLabelJa: "国",
+    descriptionJa: "国家・地方・都市圏の地理・政体・外交関係・経済圏",
+    placeholderTitle: "例: 蒼海連邦",
+    placeholderSummary: "首都・統治形態・周辺国との関係・気候と産業",
+    badgeClass: "border-blue-500/45 bg-blue-500/15 text-[var(--badge-folder-def-fg)]",
+  },
+  culture: {
+    kind: "culture",
+    labelJa: "文化・生活習慣",
+    shortLabelJa: "文化",
+    descriptionJa: "言語・礼儀作法・食生活・祭事・建築様式や価値観の決まり",
+    placeholderTitle: "例: 潮待ちの灯り（港町の慣習）",
+    placeholderSummary: "挨拶・禁忌・祝い事・暮らしのリズムや所作",
+    badgeClass: "border-fuchsia-500/45 bg-fuchsia-500/15 text-[var(--badge-teaser-fg)]",
+  },
+  world_rule: {
+    kind: "world_rule",
+    labelJa: "世界のルール・法則",
+    shortLabelJa: "世界のルール",
+    descriptionJa: "技術水準・魔法や物理の制約・法律・条約など物語の前提条件",
+    placeholderTitle: "例: 夜間航行禁止条約",
+    placeholderSummary: "破ったときの帰結・例外条件・作劇上の絶対制約",
+    badgeClass: "border-amber-500/50 bg-amber-500/15 text-[var(--badge-warn-fg)]",
   },
   costume: {
     kind: "costume",
@@ -697,8 +748,12 @@ export function countWorldBibleEntriesByKind(
   const counts: Record<WorldBibleKindFilter, number> = {
     all: entries.length,
     character: 0,
-    costume: 0,
+    organization: 0,
+    nation: 0,
+    culture: 0,
+    world_rule: 0,
     location: 0,
+    costume: 0,
     prop: 0,
     product: 0,
     art_style: 0,

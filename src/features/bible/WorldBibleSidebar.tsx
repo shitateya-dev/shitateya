@@ -2,12 +2,16 @@ import {
   AlertTriangle,
   BookMarked,
   Box,
+  Building2,
+  Flag,
+  Landmark,
   Layers,
   Link2,
   MapPin,
   Package,
   Palette,
   Plus,
+  Scale,
   Search,
   ShieldCheck,
   Shirt,
@@ -40,6 +44,14 @@ export function WorldBibleKindIcon({
   switch (kind) {
     case "character":
       return <User className={className} strokeWidth={1.7} />;
+    case "organization":
+      return <Building2 className={className} strokeWidth={1.7} />;
+    case "nation":
+      return <Flag className={className} strokeWidth={1.7} />;
+    case "culture":
+      return <Landmark className={className} strokeWidth={1.7} />;
+    case "world_rule":
+      return <Scale className={className} strokeWidth={1.7} />;
     case "costume":
       return <Shirt className={className} strokeWidth={1.7} />;
     case "location":
