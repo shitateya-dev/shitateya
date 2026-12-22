@@ -12,6 +12,7 @@ use image::{ColorType, ImageEncoder, ImageFormat, Rgba, RgbaImage};
 
 use super::adjustment_clip_renderer::apply_adjustment_clip;
 use super::depth_camera_renderer::composite_depth_camera_stage_onto_canvas;
+use super::particle_renderer::composite_particle_layers_onto_canvas;
 use super::smooth_zoom_renderer::{render_smooth_zoom_frame, render_smooth_zoom_opaque_frame};
 use super::styled_transition_renderer::apply_styled_transition;
 use super::subtitle_renderer::{composite_subtitle, render_subtitle_cue_rgba_at_ms};
@@ -24,8 +25,8 @@ use crate::features::timeline::domain::{
     apply_tracked_mosaic_blur_rgba, dip_to_color_channel, film_grain_frame_seed, fit_target_box,
     is_model3d_path, slide_in_x_px, vignette_angle_for_intensity, ActiveFrameLayer, AdjustmentClip,
     AdjustmentPlacement, ClipFitMode, ClipKeyerSpec, ClipTransform, CustomLutEntry, EffectKind,
-    EffectSpec, Model3dClipSpec, PreviewTransitionMode, RenderedTimelineFrame, SmoothZoomMapping,
-    SubtitleMotionPlan, TimelineBlendMode, TimelineError, TimelineFrameSpec,
+    EffectSpec, Model3dClipSpec, ParticleLayerDepth, PreviewTransitionMode, RenderedTimelineFrame,
+    SmoothZoomMapping, SubtitleMotionPlan, TimelineBlendMode, TimelineError, TimelineFrameSpec,
 };
 use crate::media_binaries::{resolve_media_binary, MediaBinary};
 
@@ -33,6 +34,7 @@ struct CachedStillImage {
     path: PathBuf,
     file_len: u64,
     modified: Option<SystemTime>,
+    content_hash: String,
     image: Arc<RgbaImage>,
     is_opaque: bool,
 }
@@ -50,10 +52,15 @@ fn load_still_cached(path: &Path) -> Option<(Arc<RgbaImage>, bool)> {
     let meta = fs::metadata(path).ok()?;
     let file_len = meta.len();
     let modified = meta.modified().ok();
+    let content_hash = super::preview_cache_renderer::compute_file_content_fingerprint_hex(path)?;
 
     if let Ok(guard) = STILL_IMAGE_CACHE.lock() {
         if let Some(ref cached) = *guard {
-            if cached.path == path && cached.file_len == file_len && cached.modified == modified {
+            if cached.path == path
+                && cached.file_len == file_len
+                && cached.modified == modified
+                && cached.content_hash == content_hash
+            {
                 return Some((Arc::clone(&cached.image), cached.is_opaque));
             }
         }
@@ -67,6 +74,7 @@ fn load_still_cached(path: &Path) -> Option<(Arc<RgbaImage>, bool)> {
             path: path.to_path_buf(),
             file_len,
             modified,
+            content_hash,
             image: Arc::clone(&arc_img),
             is_opaque,
         });
@@ -182,6 +190,16 @@ impl RealTimelineFrameRenderer {
         let skip_depth_planes = depth_stage_track_order.is_some();
 
         let mut layer_cursor = 0usize;
+        if track_count <= 1 {
+            composite_particle_layers_onto_canvas(
+                &mut canvas,
+                &spec.particle_layers,
+                ParticleLayerDepth::Behind,
+                spec.frame_index,
+                spec.fps,
+                preview_scale,
+            )?;
+        }
         for track_order in 0..track_count {
             let isolated_for_track: Vec<&AdjustmentClip> = isolated_adjs
                 .iter()
@@ -235,11 +253,31 @@ impl RealTimelineFrameRenderer {
                     canvas = apply_adjustment_clip(canvas, adj, spec.time_ms, preview_scale);
                 }
             }
+
+            if track_count >= 2 && track_order == 0 {
+                composite_particle_layers_onto_canvas(
+                    &mut canvas,
+                    &spec.particle_layers,
+                    ParticleLayerDepth::Behind,
+                    spec.frame_index,
+                    spec.fps,
+                    preview_scale,
+                )?;
+            }
         }
 
         for adj in global_adjs {
             canvas = apply_adjustment_clip(canvas, adj, spec.time_ms, preview_scale);
         }
+
+        composite_particle_layers_onto_canvas(
+            &mut canvas,
+            &spec.particle_layers,
+            ParticleLayerDepth::Front,
+            spec.frame_index,
+            spec.fps,
+            preview_scale,
+        )?;
 
         composite_trim_paths_onto_canvas(
             &mut canvas,

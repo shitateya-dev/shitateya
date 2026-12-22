@@ -7,6 +7,12 @@ export {
   type AssetStyleBiblePanelProps,
 } from "./AssetStyleBiblePanel";
 export {
+  AudioAssetPreviewBar,
+  type AudioAssetPreviewBarProps,
+  formatPreviewSeconds,
+  isPlayableAudioUrl,
+} from "./AudioAssetPreviewBar";
+export {
   ASSET_KIND_META,
   ASSET_LIBRARY_STORAGE_KEY,
   type AssetLibraryClient,
@@ -33,6 +39,7 @@ export {
   type AssetLibraryStatusBanner,
   type AssetLibraryStoreState,
   assetLibraryActions,
+  type BatchImportLibraryAssetsResult,
   getAssetLibraryState,
   MAX_STYLE_BIBLE_REFERENCES,
   subscribeAssetLibrary,

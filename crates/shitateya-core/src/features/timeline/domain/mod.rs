@@ -14,6 +14,7 @@ pub mod markers;
 pub mod media_sources;
 pub mod model3d;
 pub mod motion_tracking;
+pub mod particle;
 pub mod preview_cache;
 pub mod pro_edits;
 pub mod rational_time;
@@ -136,12 +137,23 @@ pub use motion_tracking::{
     StabilizationFrameOffset, StabilizationMode, StabilizationOffsetPlan,
     StabilizationSmoothingKernel, TrackPointSpec, TrackingFollowTargetKind, TrackingRegionSpec,
 };
+pub use particle::{
+    evaluate_particle_layer_at_frame, parse_particle_hex_rgba, particles_active_frame_span,
+    EvaluatedParticle, ParticleDensityOverride, ParticleKind, ParticleLayer, ParticleLayerDepth,
+    MAX_PARTICLE_ANGLE_DEG, MAX_PARTICLE_DENSITY, MAX_PARTICLE_SIZE_PX, MAX_PARTICLE_SPEED,
+    MAX_PARTICLE_WIND_SPEED, MIN_PARTICLE_ANGLE_DEG, MIN_PARTICLE_SIZE_PX, MIN_PARTICLE_SPEED,
+    MIN_PARTICLE_WIND_SPEED,
+};
 pub use preview_cache::{
-    build_preview_cache_media_url, collect_visual_source_paths, is_safe_cache_identifier,
+    build_preview_cache_media_url, collect_visual_source_paths, compute_content_fingerprint_hex,
+    is_safe_cache_identifier, is_valid_mp4_header_bytes, parse_mp4_box_header,
     partition_preview_segments, resolve_preview_cache_dimensions,
-    slice_sequence_for_preview_segment, PreviewCachePlan, PreviewCachePlanner, PreviewCacheScale,
-    PreviewCacheSegmentState, PreviewCacheSegmentStatus, SlicedPreviewSegment,
-    SourceFileFingerprint, DEFAULT_PREVIEW_CACHE_MAX_BYTES, PREVIEW_CACHE_SEGMENT_DURATION_MS,
+    slice_sequence_for_preview_segment, CacheBenchmarkReport, CacheBudgetThresholds,
+    CacheInvalidationReport, CacheMetricVerdict, CacheMetricsSample, CacheStalenessCheck,
+    ContentFingerprintHasher, PreviewCachePlan, PreviewCachePlanner, PreviewCacheScale,
+    PreviewCacheSegmentState, PreviewCacheSegmentStatus, SegmentSourceDependency,
+    SlicedPreviewSegment, SourceFileFingerprint, DEFAULT_PREVIEW_CACHE_MAX_BYTES,
+    PREVIEW_CACHE_SEGMENT_DURATION_MS,
 };
 pub use pro_edits::{
     map_clip_output_to_source_ms, map_clip_output_to_source_sec, required_source_duration_ms,
@@ -911,6 +923,17 @@ impl ClipColorAdjustment {
         }
         Ok(())
     }
+
+    /// 基本色調補正 7 項目のいずれかが非ゼロ（しきい値 `1e-4` 以上）か判定する。
+    pub fn is_neutral(&self) -> bool {
+        self.exposure.abs() < 1e-4
+            && self.contrast.abs() < 1e-4
+            && self.highlights.abs() < 1e-4
+            && self.shadows.abs() < 1e-4
+            && self.saturation.abs() < 1e-4
+            && self.temperature.abs() < 1e-4
+            && self.tint.abs() < 1e-4
+    }
 }
 
 pub const PRESET_KEYFRAME_ID_PREFIX: &str = "preset_kf:";
@@ -1475,6 +1498,9 @@ pub struct TimelineSequence {
     /// Non-destructive animated Trim Paths (progressive line drawing + tip-following marker) persisted in `.sht`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trim_paths: Vec<TrimPathOverlay>,
+    /// Non-destructive deterministic Rain/Confetti particle layers persisted in `.sht`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub particle_layers: Vec<ParticleLayer>,
     /// Shared 2.5D multi-plane depth camera & rack-focus Depth-of-Field specification persisted in `.sht`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depth_camera: Option<DepthCameraSpec>,
@@ -1570,6 +1596,7 @@ impl TimelineSequence {
             ducking_rules: Vec::new(),
             adjustment_clips: Vec::new(),
             trim_paths: Vec::new(),
+            particle_layers: Vec::new(),
             depth_camera: None,
             clip_depth_planes: BTreeMap::new(),
             audio_split_edits: Vec::new(),
@@ -1734,6 +1761,13 @@ impl TimelineSequence {
             .map(TrimPathOverlay::end_ms)
             .max()
             .unwrap_or(0);
+        let max_particle = self
+            .particle_layers
+            .iter()
+            .filter(|p| p.enabled)
+            .map(ParticleLayer::end_ms)
+            .max()
+            .unwrap_or(0);
         let max_split_audio = self
             .audio_split_edits
             .iter()
@@ -1748,6 +1782,7 @@ impl TimelineSequence {
             .max(max_subtitle)
             .max(max_adjustment)
             .max(max_trim_path)
+            .max(max_particle)
             .max(max_split_audio)
     }
 
@@ -1819,6 +1854,34 @@ impl TimelineSequence {
         Ok(())
     }
 
+    pub fn upsert_particle_layer(&mut self, layer: ParticleLayer) -> Result<(), TimelineError> {
+        layer.validate()?;
+        if let Some(existing) = self
+            .particle_layers
+            .iter_mut()
+            .find(|item| item.id == layer.id)
+        {
+            *existing = layer;
+        } else {
+            self.particle_layers.push(layer);
+        }
+        self.particle_layers
+            .sort_by_key(|item| (item.start_ms, item.id.clone()));
+        Ok(())
+    }
+
+    pub fn remove_particle_layer(&mut self, particle_layer_id: &str) -> Result<(), TimelineError> {
+        let before = self.particle_layers.len();
+        self.particle_layers
+            .retain(|item| item.id != particle_layer_id);
+        if self.particle_layers.len() == before {
+            return Err(TimelineError::NotFound(format!(
+                "ParticleLayer not found: {particle_layer_id}"
+            )));
+        }
+        Ok(())
+    }
+
     pub fn depth_camera(&self) -> Option<&DepthCameraSpec> {
         self.depth_camera.as_ref()
     }
@@ -1869,7 +1932,6 @@ impl TimelineSequence {
         self.depth_camera.as_ref().is_some_and(|cam| cam.enabled)
             && self.clip_depth_planes.values().any(|plane| plane.enabled)
     }
-
     pub fn active_adjustment_clips_at(&self, time_ms: u32) -> Vec<&AdjustmentClip> {
         self.adjustment_clips
             .iter()
@@ -3891,6 +3953,17 @@ impl TimelineSequence {
             .cloned()
             .collect();
 
+        let active_particle_layers: Vec<ParticleLayer> = seq
+            .particle_layers
+            .iter()
+            .filter(|p| {
+                p.enabled
+                    && frame_index >= p.start_frame_index(seq.fps)
+                    && frame_index < p.end_frame_index(seq.fps)
+            })
+            .cloned()
+            .collect();
+
         let mut active_subtitles: Vec<SubtitleCue> = seq
             .tracks
             .iter()
@@ -3936,6 +4009,7 @@ impl TimelineSequence {
             layers: active_layers,
             adjustment_clips: active_adjustment_clips,
             trim_paths: active_trim_paths,
+            particle_layers: active_particle_layers,
             depth_camera: seq.depth_camera.as_ref().filter(|cam| cam.enabled).cloned(),
             subtitles: active_subtitles,
             custom_luts: seq.custom_luts.clone(),
@@ -4496,6 +4570,8 @@ pub struct TimelineFrameSpec {
     pub adjustment_clips: Vec<AdjustmentClip>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trim_paths: Vec<TrimPathOverlay>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub particle_layers: Vec<ParticleLayer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depth_camera: Option<DepthCameraSpec>,
     pub subtitles: Vec<SubtitleCue>,

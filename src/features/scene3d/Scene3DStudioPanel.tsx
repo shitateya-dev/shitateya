@@ -4,6 +4,8 @@ import {
   Camera,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Circle,
   Compass,
   Copy,
@@ -13,6 +15,7 @@ import {
   Eye,
   EyeOff,
   Film,
+  Focus,
   FolderOpen,
   Grid3x3,
   Image as ImageIcon,
@@ -23,10 +26,14 @@ import {
   Loader2,
   Lock,
   Maximize2,
+  Move,
   Pause,
   Play,
+  Redo2,
   Repeat,
   RotateCcw,
+  RotateCw,
+  Scaling,
   ScanSearch,
   SkipBack,
   SlidersHorizontal,
@@ -34,6 +41,7 @@ import {
   Sun,
   Trash2,
   Type,
+  Undo2,
   Unlock,
   Upload,
   X,
@@ -88,13 +96,26 @@ import {
   MATERIAL_PRESETS_3D,
   STUDIO_LIGHTING_RIGS,
 } from "./scene3dMotionLighting";
-import { renderScene3DToCanvas, type Scene3DRenderStats } from "./scene3dRenderer";
 import {
+  computeGizmoDragTransformPatch,
+  hitTestScene3DGizmo,
+  pickScene3DObjectAtPoint,
+  renderScene3DToCanvas,
+  type Scene3DGizmoAxis,
+  type Scene3DGizmoMode,
+  type Scene3DRenderPlan,
+  type Scene3DRenderStats,
+  type TransformGizmoHandle2D,
+} from "./scene3dRenderer";
+import {
+  collectSortedScene3DKeyframeTimes,
   evaluateScene3DAtTime,
   getScene3DState,
   type Scene3DCameraPreset,
   type Scene3DObject,
   scene3dActions,
+  useScene3DGizmoMode,
+  useScene3DHistoryStatus,
   useScene3DState,
 } from "./scene3dStore";
 
@@ -127,13 +148,43 @@ function isEditable3DShortcutTarget(target: EventTarget | null): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
 
+function hasOpenModalDialog(): boolean {
+  if (typeof document === "undefined") return false;
+  return Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
+}
+
 export function handleScene3DStudioKeyDown(event: Scene3DShortcutKeyboardEventLike): boolean {
   if (event.defaultPrevented) return false;
-  if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false;
   if (isEditable3DShortcutTarget(event.target)) return false;
 
   const recovery = getRecoveryState();
-  if (recovery.pendingGuard || recovery.shortcutsModalOpen) return false;
+  if (recovery.pendingGuard || recovery.shortcutsModalOpen || hasOpenModalDialog()) return false;
+
+  const lowerKey = event.key.toLowerCase();
+  const hasPrimaryMod = (event.ctrlKey || event.metaKey) && !event.altKey;
+
+  // Undo / Redo (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, Ctrl+Y)
+  if (hasPrimaryMod && lowerKey === "z") {
+    event.preventDefault();
+    if (event.shiftKey) {
+      return scene3dActions.redo();
+    }
+    return scene3dActions.undo();
+  }
+  if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && lowerKey === "y") {
+    event.preventDefault();
+    return scene3dActions.redo();
+  }
+
+  // 複製 (Ctrl/Cmd+D)
+  if (hasPrimaryMod && !event.shiftKey && lowerKey === "d") {
+    const selectedId = getScene3DState().selectedObjectId;
+    if (!selectedId) return false;
+    event.preventDefault();
+    return scene3dActions.duplicateObject(selectedId) !== null;
+  }
+
+  if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false;
 
   if (event.code === "Space" || event.key === " ") {
     if (event.repeat) return false;
@@ -142,9 +193,40 @@ export function handleScene3DStudioKeyDown(event: Scene3DShortcutKeyboardEventLi
     return true;
   }
 
-  if (event.key.toLowerCase() === "r") {
+  if (lowerKey === "r") {
     event.preventDefault();
     scene3dActions.resetCamera();
+    return true;
+  }
+
+  if (lowerKey === "f") {
+    event.preventDefault();
+    return scene3dActions.focusSelectedObject();
+  }
+
+  if (lowerKey === "g") {
+    event.preventDefault();
+    scene3dActions.setGizmoMode("translate");
+    return true;
+  }
+
+  if (lowerKey === "e") {
+    event.preventDefault();
+    scene3dActions.setGizmoMode("rotate");
+    return true;
+  }
+
+  if (lowerKey === "s") {
+    event.preventDefault();
+    scene3dActions.setGizmoMode("scale");
+    return true;
+  }
+
+  if (event.key === "Delete" || event.key === "Backspace") {
+    const selectedId = getScene3DState().selectedObjectId;
+    if (!selectedId) return false;
+    event.preventDefault();
+    scene3dActions.removeObject(selectedId);
     return true;
   }
 
@@ -300,19 +382,25 @@ function CompactRangeField({
 }
 
 function renderObjectKindIcon(obj: Scene3DObject) {
-  if (obj.kind === "text3d") return <Type className="h-3.5 w-3.5 text-[#e6b450]" />;
+  if (obj.kind === "text3d") return <Type className="h-3.5 w-3.5 text-[var(--tone-amber-fg)]" />;
   if (
     obj.kind === "imported_obj" ||
     obj.kind === "imported_glb" ||
     obj.kind === "imported_gltf" ||
     obj.kind === "imported_stl"
   ) {
-    return <Layers className="h-3.5 w-3.5 text-[#6ec99b]" />;
+    return <Layers className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />;
   }
-  if (obj.primitiveKind === "sphere") return <Circle className="h-3.5 w-3.5 text-[#6da4f8]" />;
-  if (obj.primitiveKind === "plane") return <Square className="h-3.5 w-3.5 text-[#8a94a8]" />;
-  if (obj.primitiveKind === "cylinder") return <Cylinder className="h-3.5 w-3.5 text-[#8c7df0]" />;
-  return <Box className="h-3.5 w-3.5 text-[#4b8df8]" />;
+  if (obj.primitiveKind === "sphere") {
+    return <Circle className="h-3.5 w-3.5 text-[var(--tone-blue-fg)]" />;
+  }
+  if (obj.primitiveKind === "plane") {
+    return <Square className="h-3.5 w-3.5 text-[var(--text-secondary)]" />;
+  }
+  if (obj.primitiveKind === "cylinder") {
+    return <Cylinder className="h-3.5 w-3.5 text-[var(--tone-purple-icon)]" />;
+  }
+  return <Box className="h-3.5 w-3.5 text-[var(--accent-focus)]" />;
 }
 
 /**
@@ -334,6 +422,11 @@ export function Scene3DStudioPanel({
   defaultVideoOutputPath = "",
 }: Scene3DStudioPanelProps) {
   const scene = useScene3DState();
+  const gizmoMode = useScene3DGizmoMode();
+  const historyStatus = useScene3DHistoryStatus();
+  const [activeGizmoAxis, setActiveGizmoAxis] = useState<Scene3DGizmoAxis | null>(null);
+  const [hoveredGizmoAxis, setHoveredGizmoAxis] = useState<Scene3DGizmoAxis | null>(null);
+  const lastRenderPlanRef = useRef<Scene3DRenderPlan | null>(null);
   const [inspectorTab, setInspectorTab] = useState<Scene3DInspectorTabId>(initialInspectorTab);
   const inspectorScrollRef = useRef<HTMLDivElement | null>(null);
   const [exportDrawerOpen, setExportDrawerOpen] = useState<boolean>(initialExportDrawerOpen);
@@ -378,11 +471,27 @@ export function Scene3DStudioPanel({
     height: 440,
   });
 
-  const dragModeRef = useRef<{
-    mode: "orbit" | "pan";
-    lastX: number;
-    lastY: number;
-  } | null>(null);
+  const dragModeRef = useRef<
+    | {
+        mode: "orbit" | "pan";
+        downX: number;
+        downY: number;
+        lastX: number;
+        lastY: number;
+        moved: boolean;
+      }
+    | {
+        mode: "gizmo";
+        objectId: string;
+        gizmoMode: Scene3DGizmoMode;
+        axis: Scene3DGizmoAxis;
+        handle: TransformGizmoHandle2D;
+        startX: number;
+        startY: number;
+        startTransform: Scene3DObject["transform"];
+      }
+    | null
+  >(null);
 
   const effectiveBgUrl = scene.backgroundImageUrl ?? backgroundImageUrl;
   const evaluatedFrame = useMemo(() => evaluateScene3DAtTime(scene), [scene]);
@@ -563,6 +672,8 @@ export function Scene3DStudioPanel({
       renderTarget: "viewport",
       showGrid: scene.showGrid,
       showGizmo: scene.showGizmo,
+      gizmoMode,
+      activeGizmoAxis: activeGizmoAxis ?? hoveredGizmoAxis,
       showWireframeOverlay: scene.showWireframe,
       shadingMode: scene.shadingMode,
       background: {
@@ -571,6 +682,7 @@ export function Scene3DStudioPanel({
       },
     });
     ctx.restore();
+    lastRenderPlanRef.current = plan;
     setRenderStats(plan.stats);
   }, [
     evaluatedFrame,
@@ -579,45 +691,156 @@ export function Scene3DStudioPanel({
     scene.dof,
     scene.showGrid,
     scene.showGizmo,
+    gizmoMode,
+    activeGizmoAxis,
+    hoveredGizmoAxis,
     scene.showWireframe,
     scene.shadingMode,
     scene.backgroundMode,
     bgImage,
   ]);
 
+  const getLocalCanvasPoint = (
+    e: ReactPointerEvent<HTMLCanvasElement>,
+  ): { x: number; y: number } => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    return {
+      x: e.clientX - rect.left,
+      y: e.clientY - rect.top,
+    };
+  };
+
   const handleViewportPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     if (scene.isPlaying) {
       scene3dActions.setPlaying(false);
     }
-    e.currentTarget.setPointerCapture(e.pointerId);
+    const local = getLocalCanvasPoint(e);
+    const plan = lastRenderPlanRef.current;
+
+    if (e.button === 0 && !e.shiftKey && plan?.transformGizmo) {
+      const hitAxis = hitTestScene3DGizmo(plan, local.x, local.y, 16);
+      if (hitAxis) {
+        const targetObj = scene.objects.find((o) => o.id === plan.transformGizmo?.objectId);
+        const handle = plan.transformGizmo.handles.find((h) => h.axis === hitAxis);
+        if (targetObj && handle) {
+          if (targetObj.locked) {
+            setActiveGizmoAxis(null);
+            scene3dActions.selectObject(targetObj.id);
+            return;
+          }
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // 合成イベント等で pointer capture 非対応の場合もそのまま操作を継続
+          }
+          scene3dActions.beginHistoryTransaction(
+            gizmoMode === "translate"
+              ? `${targetObj.name} を移動`
+              : gizmoMode === "rotate"
+                ? `${targetObj.name} を回転`
+                : `${targetObj.name} を拡縮`,
+          );
+          setActiveGizmoAxis(hitAxis);
+          dragModeRef.current = {
+            mode: "gizmo",
+            objectId: targetObj.id,
+            gizmoMode,
+            axis: hitAxis,
+            handle,
+            startX: e.clientX,
+            startY: e.clientY,
+            startTransform: {
+              position: { ...targetObj.transform.position },
+              rotationDeg: { ...targetObj.transform.rotationDeg },
+              scale: { ...targetObj.transform.scale },
+            },
+          };
+          return;
+        }
+      }
+    }
+
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // 合成イベント等で pointer capture 非対応の場合もそのまま操作を継続
+    }
     const isPan = e.shiftKey || e.button === 1 || e.button === 2;
     dragModeRef.current = {
       mode: isPan ? "pan" : "orbit",
+      downX: e.clientX,
+      downY: e.clientY,
       lastX: e.clientX,
       lastY: e.clientY,
+      moved: false,
     };
   };
 
   const handleViewportPointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     const active = dragModeRef.current;
-    if (!active) return;
+    if (!active) {
+      const local = getLocalCanvasPoint(e);
+      const hovered = hitTestScene3DGizmo(lastRenderPlanRef.current, local.x, local.y, 16);
+      if (hovered !== hoveredGizmoAxis) {
+        setHoveredGizmoAxis(hovered);
+      }
+      return;
+    }
+
+    if (active.mode === "gizmo") {
+      const dx = e.clientX - active.startX;
+      const dy = e.clientY - active.startY;
+      const patch = computeGizmoDragTransformPatch({
+        startTransform: active.startTransform,
+        mode: active.gizmoMode,
+        axis: active.axis,
+        handle: active.handle,
+        deltaX: dx,
+        deltaY: dy,
+      });
+      scene3dActions.updateObjectTransform(active.objectId, patch);
+      return;
+    }
+
     const dx = e.clientX - active.lastX;
     const dy = e.clientY - active.lastY;
     active.lastX = e.clientX;
     active.lastY = e.clientY;
+    if (Math.hypot(e.clientX - active.downX, e.clientY - active.downY) >= 4) {
+      active.moved = true;
+    }
 
-    if (active.mode === "orbit") {
-      scene3dActions.orbitCamera(-dx * 0.45, dy * 0.35);
-    } else {
-      scene3dActions.panCamera(-dx, dy);
+    if (active.moved) {
+      if (active.mode === "orbit") {
+        scene3dActions.orbitCamera(-dx * 0.45, dy * 0.35);
+      } else {
+        scene3dActions.panCamera(-dx, dy);
+      }
     }
   };
 
   const handleViewportPointerUp = (e: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+    const active = dragModeRef.current;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore release failure on cancelled/synthetic pointer
     }
     dragModeRef.current = null;
+
+    if (active?.mode === "gizmo") {
+      setActiveGizmoAxis(null);
+      scene3dActions.endHistoryTransaction();
+      return;
+    }
+
+    if (active && !active.moved && e.button === 0 && !e.shiftKey) {
+      const local = getLocalCanvasPoint(e);
+      const pickedId = pickScene3DObjectAtPoint(lastRenderPlanRef.current, local.x, local.y);
+      scene3dActions.selectObject(pickedId);
+    }
   };
 
   const handleViewportWheel = (e: ReactWheelEvent<HTMLCanvasElement>) => {
@@ -971,7 +1194,7 @@ export function Scene3DStudioPanel({
               onClick={() => scene3dActions.addPrimitive("cube")}
               className="flex items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1 py-0.5 text-[10px] hover:bg-[var(--bg-hover)]"
             >
-              <Box className="hidden h-3 w-3 shrink-0 text-[#4b8df8] 2xl:block" />
+              <Box className="hidden h-3 w-3 shrink-0 text-[var(--accent-focus)] 2xl:block" />
               <span>立方体</span>
             </button>
             <button
@@ -980,7 +1203,7 @@ export function Scene3DStudioPanel({
               onClick={() => scene3dActions.addPrimitive("sphere")}
               className="flex items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1 py-0.5 text-[10px] hover:bg-[var(--bg-hover)]"
             >
-              <Circle className="hidden h-3 w-3 shrink-0 text-[#6da4f8] 2xl:block" />
+              <Circle className="hidden h-3 w-3 shrink-0 text-[var(--tone-blue-fg)] 2xl:block" />
               <span>球体</span>
             </button>
             <button
@@ -989,7 +1212,7 @@ export function Scene3DStudioPanel({
               onClick={() => scene3dActions.addPrimitive("plane")}
               className="flex items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1 py-0.5 text-[10px] hover:bg-[var(--bg-hover)]"
             >
-              <Square className="hidden h-3 w-3 shrink-0 text-[#9aa0ad] 2xl:block" />
+              <Square className="hidden h-3 w-3 shrink-0 text-[var(--text-secondary)] 2xl:block" />
               <span>平面</span>
             </button>
             <button
@@ -998,7 +1221,7 @@ export function Scene3DStudioPanel({
               onClick={() => scene3dActions.addPrimitive("cylinder")}
               className="flex items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1 py-0.5 text-[10px] hover:bg-[var(--bg-hover)]"
             >
-              <Cylinder className="hidden h-3 w-3 shrink-0 text-[#8c7df0] 2xl:block" />
+              <Cylinder className="hidden h-3 w-3 shrink-0 text-[var(--tone-purple-icon)] 2xl:block" />
               <span>円柱</span>
             </button>
           </fieldset>
@@ -1452,7 +1675,7 @@ export function Scene3DStudioPanel({
               className="flex items-center justify-between gap-2 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 py-0.5 text-[10px] text-[var(--tone-emerald-fg)]"
             >
               <span className="flex items-center gap-1.5">
-                <CheckCircle2 className="h-3 w-3 shrink-0 text-[#3fb97a]" />
+                <CheckCircle2 className="h-3 w-3 shrink-0 text-[var(--tone-emerald-fg)]" />
                 <span>{ipcResultSummary}</span>
               </span>
               <button
@@ -1546,7 +1769,9 @@ export function Scene3DStudioPanel({
                       <div className="flex items-center gap-1.5 text-[9px] text-[var(--text-muted)]">
                         <span className="tabular-nums">{obj.mesh.triangles.length} tri</span>
                         {obj.keyframes.length > 0 && (
-                          <span className="text-[#e6b450]">{obj.keyframes.length} KF</span>
+                          <span className="text-[var(--tone-amber-fg)]">
+                            {obj.keyframes.length} KF
+                          </span>
                         )}
                       </div>
                     </div>
@@ -1581,7 +1806,7 @@ export function Scene3DStudioPanel({
                     disabled={obj.locked}
                     onClick={() => scene3dActions.removeObject(obj.id)}
                     aria-label={`${obj.name} を削除`}
-                    className="rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:bg-[#492525] hover:text-[#f29595] disabled:opacity-30"
+                    className="rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:opacity-30"
                   >
                     <Trash2 className="h-3 w-3" />
                   </button>
@@ -1594,7 +1819,7 @@ export function Scene3DStudioPanel({
           <div className="border-t border-[var(--border-subtle)] px-1.5 py-1.5 text-[10px]">
             <div className="mb-1 flex items-center justify-between px-0.5">
               <span className="flex items-center gap-1 text-[10px] font-semibold text-[var(--text-secondary)]">
-                <Sun className="h-3 w-3 text-[#e8b85a]" />
+                <Sun className="h-3 w-3 text-[var(--tone-amber-fg)]" />
                 <span>スタジオ照明</span>
               </span>
               <span className="text-[9px] text-[var(--text-muted)]">
@@ -1637,7 +1862,7 @@ export function Scene3DStudioPanel({
               }`}
             >
               <span className="flex items-center gap-1.5">
-                <Camera className="h-3 w-3 text-[#4b8df8]" />
+                <Camera className="h-3 w-3 text-[var(--tone-blue-fg)]" />
                 <span>メインカメラ</span>
               </span>
               <span className="font-mono text-[9px] tabular-nums">
@@ -1654,7 +1879,7 @@ export function Scene3DStudioPanel({
               }`}
             >
               <span className="flex items-center gap-1.5">
-                <Sun className="h-3 w-3 text-[#e8b85a]" />
+                <Sun className="h-3 w-3 text-[var(--tone-amber-fg)]" />
                 <span>照明詳細設定</span>
               </span>
               <span className="font-mono text-[9px] tabular-nums">
@@ -1671,7 +1896,7 @@ export function Scene3DStudioPanel({
               }`}
             >
               <span className="flex items-center gap-1.5">
-                <ScanSearch className="h-3 w-3 text-[#6ec99b]" />
+                <ScanSearch className="h-3 w-3 text-[var(--tone-emerald-fg)]" />
                 <span>ルックデブ検品</span>
               </span>
               <span className="font-mono text-[9px] tabular-nums">
@@ -1698,27 +1923,125 @@ export function Scene3DStudioPanel({
             onWheel={handleViewportWheel}
             onDoubleClick={() => scene3dActions.resetCamera()}
             onContextMenu={(e) => e.preventDefault()}
-            className="block h-full w-full cursor-grab touch-none active:cursor-grabbing"
+            className={`block h-full w-full touch-none ${
+              activeGizmoAxis
+                ? "cursor-grabbing"
+                : hoveredGizmoAxis
+                  ? "cursor-pointer"
+                  : "cursor-grab active:cursor-grabbing"
+            }`}
           />
 
-          {/* ビューポート左上 HUD */}
-          <div
-            data-testid="scene3d-viewport-hud"
-            className="pointer-events-none absolute top-2 left-2 flex flex-col gap-0.5 rounded-[2px] border border-[var(--canvas-hud-border)] bg-[var(--canvas-hud-bg)] px-2 py-1 text-[10px] text-[var(--canvas-hud-fg)]"
-          >
-            <div className="flex items-center gap-2 font-mono tabular-nums">
-              <span>
-                水平 {evaluatedFrame.camera.yawDeg.toFixed(1)}° / 上下{" "}
-                {evaluatedFrame.camera.pitchDeg.toFixed(1)}°
-              </span>
-              <span>距離 {evaluatedFrame.camera.distance.toFixed(2)}</span>
-              <span>画角 {evaluatedFrame.camera.fovDeg.toFixed(0)}°</span>
+          {/* ビューポート左上：HUD＋直接操作ツールバー（移動/回転/拡縮・フォーカス・元に戻す/やり直す） */}
+          <div className="pointer-events-none absolute top-2 left-2 flex flex-col items-start gap-1">
+            <div
+              data-testid="scene3d-viewport-hud"
+              className="flex flex-col gap-0.5 rounded-[2px] border border-[var(--canvas-hud-border)] bg-[var(--canvas-hud-bg)] px-2 py-1 text-[10px] text-[var(--canvas-hud-fg)]"
+            >
+              <div className="flex items-center gap-2 font-mono tabular-nums">
+                <span>
+                  水平 {evaluatedFrame.camera.yawDeg.toFixed(1)}° / 上下{" "}
+                  {evaluatedFrame.camera.pitchDeg.toFixed(1)}°
+                </span>
+                <span>距離 {evaluatedFrame.camera.distance.toFixed(2)}</span>
+                <span>画角 {evaluatedFrame.camera.fovDeg.toFixed(0)}°</span>
+              </div>
+              <div className="text-[9px] text-[var(--canvas-hud-muted)]">
+                表示: {activeShadingSpec.label} | 照明:{" "}
+                {scene.useCustomLighting ? "カスタム" : activeLightingRig.shortLabel} | 軌道:{" "}
+                {activeMotionPreset.label} | 描画ポリゴン: {renderStats.drawnTriangles} /{" "}
+                {renderStats.totalTriangles}
+              </div>
             </div>
-            <div className="text-[9px] text-[var(--canvas-hud-muted)]">
-              表示: {activeShadingSpec.label} | 照明:{" "}
-              {scene.useCustomLighting ? "カスタム" : activeLightingRig.shortLabel} | 軌道:{" "}
-              {activeMotionPreset.label} | 描画ポリゴン: {renderStats.drawnTriangles} /{" "}
-              {renderStats.totalTriangles}
+
+            <div
+              data-testid="scene3d-direct-ops-bar"
+              className="pointer-events-auto flex flex-wrap items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)]/95 px-1.5 py-1 text-[10px] shadow-sm backdrop-blur-sm"
+            >
+              <div className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5">
+                {(
+                  [
+                    { id: "translate" as const, label: "移動", keyHint: "G", icon: Move },
+                    { id: "rotate" as const, label: "回転", keyHint: "E", icon: RotateCw },
+                    { id: "scale" as const, label: "拡縮", keyHint: "S", icon: Scaling },
+                  ] as const
+                ).map((item) => {
+                  const Icon = item.icon;
+                  const active = gizmoMode === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-testid={`scene3d-gizmo-mode-${item.id}`}
+                      aria-pressed={active}
+                      title={`${item.label}ハンドル (${item.keyHint})`}
+                      onClick={() => scene3dActions.setGizmoMode(item.id)}
+                      className={`flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1.5 text-[9.5px] font-medium transition-colors ${
+                        active
+                          ? "bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)] ring-1 ring-inset ring-[var(--tone-blue-border)]"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <Icon className="h-2.5 w-2.5 shrink-0" />
+                      <span>
+                        {item.label}({item.keyHint})
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                data-testid="scene3d-focus-selected-btn"
+                disabled={!selectedObject}
+                title="選択中の立体物へ視点を寄せる (F)"
+                aria-label="選択中の立体物へ視点フォーカス"
+                onClick={() =>
+                  scene3dActions.focusSelectedObject(
+                    viewportSize.width / Math.max(1, viewportSize.height),
+                  )
+                }
+                className="flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              >
+                <Focus className="h-2.5 w-2.5 shrink-0 text-[var(--accent-focus)]" />
+                <span>寄る(F)</span>
+              </button>
+
+              <div className="flex items-center gap-0.5 border-l border-[var(--border-subtle)] pl-1">
+                <button
+                  type="button"
+                  data-testid="scene3d-undo-btn"
+                  disabled={!historyStatus.canUndo}
+                  title={
+                    historyStatus.lastUndoLabel
+                      ? `元に戻す: ${historyStatus.lastUndoLabel} (Ctrl/Cmd+Z)`
+                      : "元に戻す (Ctrl/Cmd+Z)"
+                  }
+                  aria-label="3D 操作を元に戻す"
+                  onClick={() => scene3dActions.undo()}
+                  className="flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                >
+                  <Undo2 className="h-2.5 w-2.5 shrink-0" />
+                  <span>戻す</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="scene3d-redo-btn"
+                  disabled={!historyStatus.canRedo}
+                  title={
+                    historyStatus.lastRedoLabel
+                      ? `やり直す: ${historyStatus.lastRedoLabel} (Ctrl/Cmd+Shift+Z)`
+                      : "やり直す (Ctrl/Cmd+Shift+Z)"
+                  }
+                  aria-label="3D 操作をやり直す"
+                  onClick={() => scene3dActions.redo()}
+                  className="flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                >
+                  <Redo2 className="h-2.5 w-2.5 shrink-0" />
+                  <span>やり直す</span>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -2820,7 +3143,9 @@ export function Scene3DStudioPanel({
                   <div
                     data-testid="scene3d-diag-winding"
                     className={`flex items-center justify-between gap-1 text-[9px] ${
-                      meshDiagnostics.health === "ok" ? "text-[#7ee3b0]" : "text-[#fbbf24]"
+                      meshDiagnostics.health === "ok"
+                        ? "text-[var(--tone-emerald-fg)]"
+                        : "text-[var(--tone-amber-fg)]"
                     }`}
                   >
                     <span className="truncate">{meshDiagnostics.windingSummaryJa}</span>
@@ -2862,9 +3187,9 @@ export function Scene3DStudioPanel({
                 {lastFourViewSheet && (
                   <div
                     data-testid="scene3d-fourview-preview-card"
-                    className="space-y-1 rounded-[2px] border border-[#2f4d78] bg-[var(--bg-canvas)] p-1.5"
+                    className="space-y-1 rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--bg-canvas)] p-1.5"
                   >
-                    <div className="flex items-center justify-between gap-1 text-[9px] text-[#9ec8ff]">
+                    <div className="flex items-center justify-between gap-1 text-[9px] text-[var(--tone-blue-fg)]">
                       <span className="truncate font-medium">
                         4面図生成済 ({lastFourViewSheet.shadingLabel})
                       </span>
@@ -2888,7 +3213,7 @@ export function Scene3DStudioPanel({
                       <a
                         href={lastFourViewSheet.dataUrl}
                         download={lastFourViewSheet.fileName}
-                        className="shrink-0 font-medium text-[#8bc2ff] hover:underline"
+                        className="shrink-0 font-medium text-[var(--tone-blue-fg)] hover:underline"
                       >
                         再保存
                       </a>
@@ -2978,7 +3303,7 @@ export function Scene3DStudioPanel({
                 <span
                   data-testid="scene3d-custom-ab-guide"
                   title="現在のカメラ位置を始点A・終点Bとして記憶し、再生時に2点間を自動補間します（3点以上の自由なカメラ移動は右の「軌跡キー」を使用）"
-                  className="whitespace-nowrap text-[9px] text-[#9ec5ff]"
+                  className="whitespace-nowrap text-[9px] text-[var(--tone-blue-fg)]"
                 >
                   2点補間:
                 </span>
@@ -3063,6 +3388,52 @@ export function Scene3DStudioPanel({
               {(scene.timelineDurationMs / 1000).toFixed(2)}s
             </span>
 
+            <div className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5">
+              <button
+                type="button"
+                data-testid="scene3d-kf-prev-btn"
+                disabled={collectSortedScene3DKeyframeTimes(scene).length === 0}
+                title="前のキーフレームへ移動"
+                aria-label="前のキーフレームへ移動"
+                onClick={() => scene3dActions.jumpToPrevKeyframe()}
+                className="flex h-[20px] items-center rounded-[2px] px-1 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+              >
+                <ChevronLeft className="h-3 w-3" />
+                <span>前キー</span>
+              </button>
+              <button
+                type="button"
+                data-testid="scene3d-kf-next-btn"
+                disabled={collectSortedScene3DKeyframeTimes(scene).length === 0}
+                title="次のキーフレームへ移動"
+                aria-label="次のキーフレームへ移動"
+                onClick={() => scene3dActions.jumpToNextKeyframe()}
+                className="flex h-[20px] items-center rounded-[2px] px-1 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+              >
+                <span>次キー</span>
+                <ChevronRight className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                data-testid="scene3d-kf-delete-current-btn"
+                disabled={
+                  !scene.cameraKeyframes.some(
+                    (kf) => Math.abs(kf.timeMs - scene.currentTimeMs) <= 15,
+                  ) &&
+                  !(selectedObject?.keyframes ?? []).some(
+                    (kf) => Math.abs(kf.timeMs - scene.currentTimeMs) <= 15,
+                  )
+                }
+                title="現在時刻のキーフレーム（カメラ／選択オブジェクト）を削除"
+                aria-label="現在時刻のキーフレームを削除"
+                onClick={() => scene3dActions.removeKeyframesAtCurrentTime()}
+                className="flex h-[20px] items-center gap-0.5 rounded-[2px] px-1 text-[9.5px] text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg)] disabled:opacity-35"
+              >
+                <Trash2 className="h-2.5 w-2.5" />
+                <span>削除</span>
+              </button>
+            </div>
+
             <button
               type="button"
               disabled={!selectedObject}
@@ -3121,11 +3492,16 @@ export function Scene3DStudioPanel({
                 <button
                   key={`cam-${kf.timeMs}`}
                   type="button"
-                  title={`カメラ KF (${kf.hold ? "瞬時カット" : "滑らか移動"}): ${formatTimecode(kf.timeMs)}`}
+                  data-testid={`scene3d-cam-kf-marker-${Math.round(kf.timeMs)}`}
+                  title={`カメラ KF (${kf.hold ? "瞬時カット" : "滑らか移動"}): ${formatTimecode(kf.timeMs)}（クリックで移動／右クリックで削除）`}
                   onClick={() => scene3dActions.setCurrentTimeMs(kf.timeMs)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    scene3dActions.removeCameraKeyframeAt(kf.timeMs);
+                  }}
                   style={{ left: `${leftPct}%` }}
                   className={`absolute top-0.5 h-2 w-2 -translate-x-1/2 ${
-                    kf.hold ? "bg-[#f0a848]" : "rotate-45 bg-[#4b8df8]"
+                    kf.hold ? "bg-[var(--tone-amber-fg)]" : "rotate-45 bg-[var(--tone-blue-fg)]"
                   }`}
                 />
               );
@@ -3136,10 +3512,17 @@ export function Scene3DStudioPanel({
                 <button
                   key={`obj-${kf.timeMs}`}
                   type="button"
-                  title={`オブジェクト KF: ${formatTimecode(kf.timeMs)}`}
+                  data-testid={`scene3d-obj-kf-marker-${Math.round(kf.timeMs)}`}
+                  title={`オブジェクト KF: ${formatTimecode(kf.timeMs)}（クリックで移動／右クリックで削除）`}
                   onClick={() => scene3dActions.setCurrentTimeMs(kf.timeMs)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    if (selectedObject) {
+                      scene3dActions.removeObjectKeyframeAt(selectedObject.id, kf.timeMs);
+                    }
+                  }}
                   style={{ left: `${leftPct}%` }}
-                  className="absolute top-0.5 h-2 w-2 -translate-x-1/2 rotate-45 bg-[#e6b450]"
+                  className="absolute top-0.5 h-2 w-2 -translate-x-1/2 rotate-45 bg-[var(--tone-amber-fg)]"
                 />
               );
             })}

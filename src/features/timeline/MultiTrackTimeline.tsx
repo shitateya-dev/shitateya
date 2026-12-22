@@ -1,6 +1,7 @@
 import {
   Activity,
   ArrowLeftToLine,
+  ArrowRightToLine,
   Bookmark,
   ChevronLeft,
   ChevronRight,
@@ -9,6 +10,7 @@ import {
   EyeOff,
   FolderOpen,
   Layers,
+  Lock,
   Magnet,
   Maximize2,
   Minus,
@@ -19,6 +21,7 @@ import {
   SlidersVertical,
   Trash2,
   Ungroup,
+  Unlock,
   Volume2,
   VolumeX,
   X,
@@ -146,6 +149,7 @@ import {
   VERTICAL_TRACK_DRAG_THRESHOLD_PX,
 } from "./timelineDirectDnd";
 import {
+  applyInOutRangeEditPlanToTracks,
   buildWaveformSvgGeometry,
   type ClipRef,
   collectSubtitleSnapPoints,
@@ -153,16 +157,21 @@ import {
   computeCloseAllTrackGapsPlan,
   computeCloseGapPlan,
   computeFadeHandleDragMs,
+  computeInOutRangeEditPlan,
   computeInOutRangeMetrics,
   computeRippleDeletePlan,
+  computeRippleTrimToPlayheadPlan,
   computeSubtitleCueMove,
   computeSubtitleCueTrimLeft,
   computeSubtitleCueTrimRight,
   detectAllTimelineGaps,
   detectTrackGaps,
+  type InOutRangeEditMode,
   isClipInSelection,
+  isTrackLocked,
   MIN_SUBTITLE_CUE_DURATION_MS,
   pruneClipSelection,
+  type RippleTrimDirection,
   sampleAudioClipPeaks64,
   selectClipRangeOnTrack,
   splitSubtitleCueAtTime,
@@ -207,6 +216,12 @@ export interface MultiTrackTimelineShortcutHandlers {
   readonly setInPoint: (timeMs: number) => void;
   readonly setOutPoint: (timeMs: number) => void;
   readonly clearInOutRange: () => void;
+  readonly rippleTrimHead?: () => void | Promise<void>;
+  readonly rippleTrimTail?: () => void | Promise<void>;
+  readonly liftInOutRange?: () => void | Promise<void>;
+  readonly extractInOutRange?: () => void | Promise<void>;
+  readonly jumpToInPoint?: () => void;
+  readonly jumpToOutPoint?: () => void;
 }
 
 function isEditableTimelineShortcutTarget(target: EventTarget | null): boolean {
@@ -269,10 +284,64 @@ export function handleMultiTrackTimelineKeyDown(
     return true;
   }
 
+  if (
+    event.shiftKey &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    (key === "i" || event.code === "KeyI") &&
+    handlers.jumpToInPoint
+  ) {
+    event.preventDefault();
+    handlers.jumpToInPoint();
+    return true;
+  }
+
+  if (
+    event.shiftKey &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    (key === "o" || event.code === "KeyO") &&
+    handlers.jumpToOutPoint
+  ) {
+    event.preventDefault();
+    handlers.jumpToOutPoint();
+    return true;
+  }
+
+  // Extract In/Out range ('): allow Shift on JIS keyboards where ' is Shift+7
+  if (
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    event.key === "'" &&
+    handlers.extractInOutRange
+  ) {
+    event.preventDefault();
+    void handlers.extractInOutRange();
+    return true;
+  }
+
   if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {
     return false;
   }
 
+  if (key === "q" && handlers.rippleTrimHead) {
+    event.preventDefault();
+    void handlers.rippleTrimHead();
+    return true;
+  }
+  if (key === "w" && handlers.rippleTrimTail) {
+    event.preventDefault();
+    void handlers.rippleTrimTail();
+    return true;
+  }
+  if (event.key === ";" && handlers.liftInOutRange) {
+    event.preventDefault();
+    void handlers.liftInOutRange();
+    return true;
+  }
   if (key === "m") {
     event.preventDefault();
     handlers.quickAddMarker();
@@ -1464,30 +1533,186 @@ export function MultiTrackTimeline({
     );
   };
 
+  const lockedTrackIds = editingSession.lockedTrackIds;
+  const isTrackProtected = (trackId: string): boolean => isTrackLocked(lockedTrackIds, trackId);
+
   const allTimelineGaps = useMemo<TimelineGap[]>(
-    () => (timeline ? detectAllTimelineGaps(timeline) : []),
-    [timeline],
+    () =>
+      timeline
+        ? detectAllTimelineGaps(timeline).filter(
+            (gap) => !isTrackLocked(lockedTrackIds, gap.trackId),
+          )
+        : [],
+    [timeline, lockedTrackIds],
   );
 
   const activeSelectedGap = useMemo<TimelineGap | null>(() => {
     const candidate = editingSession.selectedGap;
     if (!candidate) return null;
+    if (isTrackLocked(lockedTrackIds, candidate.trackId)) return null;
     return allTimelineGaps.find((gap) => gap.id === candidate.id) ?? null;
-  }, [allTimelineGaps, editingSession.selectedGap]);
+  }, [allTimelineGaps, editingSession.selectedGap, lockedTrackIds]);
 
   const inOutMetrics = useMemo(
     () => computeInOutRangeMetrics(editingSession.inOutRange),
     [editingSession.inOutRange],
   );
 
+  const rippleTrimHeadPlan = useMemo(
+    () =>
+      timeline
+        ? computeRippleTrimToPlayheadPlan(timeline, studio.playheadMs, "head", {
+            selectedClips: effectiveSelectedClips,
+            lockedTrackIds,
+          })
+        : null,
+    [timeline, studio.playheadMs, effectiveSelectedClips, lockedTrackIds],
+  );
+
+  const rippleTrimTailPlan = useMemo(
+    () =>
+      timeline
+        ? computeRippleTrimToPlayheadPlan(timeline, studio.playheadMs, "tail", {
+            selectedClips: effectiveSelectedClips,
+            lockedTrackIds,
+          })
+        : null,
+    [timeline, studio.playheadMs, effectiveSelectedClips, lockedTrackIds],
+  );
+
+  const inOutLiftPlan = useMemo(
+    () =>
+      timeline && inOutMetrics.isComplete
+        ? computeInOutRangeEditPlan(timeline, editingSession.inOutRange, "lift", {
+            lockedTrackIds,
+          })
+        : null,
+    [timeline, inOutMetrics.isComplete, editingSession.inOutRange, lockedTrackIds],
+  );
+
+  const inOutExtractPlan = useMemo(
+    () =>
+      timeline && inOutMetrics.isComplete
+        ? computeInOutRangeEditPlan(timeline, editingSession.inOutRange, "extract", {
+            lockedTrackIds,
+          })
+        : null,
+    [timeline, inOutMetrics.isComplete, editingSession.inOutRange, lockedTrackIds],
+  );
+
+  const canRippleTrimHead = Boolean(rippleTrimHeadPlan && rippleTrimHeadPlan.trims.length > 0);
+  const canRippleTrimTail = Boolean(rippleTrimTailPlan && rippleTrimTailPlan.trims.length > 0);
+  const canLiftInOutRange = Boolean(inOutLiftPlan && inOutLiftPlan.affectedCount > 0);
+  const canExtractInOutRange = Boolean(inOutExtractPlan && inOutExtractPlan.affectedCount > 0);
+
+  const executeRippleTrimToPlayhead = async (direction: RippleTrimDirection) => {
+    if (!timeline) return;
+    const plan = computeRippleTrimToPlayheadPlan(timeline, studio.playheadMs, direction, {
+      selectedClips: effectiveSelectedClips,
+      lockedTrackIds,
+    });
+    if (plan.trims.length === 0) return;
+
+    for (const step of plan.trims) {
+      await dispatchTrimClip(step.trackId, step.clipId, {
+        startMs: step.startMs,
+        durationMs: step.durationMs,
+        sourceInMs: step.sourceInMs,
+      });
+    }
+    for (const shift of plan.shifts) {
+      await dispatchMoveClip(shift.fromTrackId, shift.clipId, shift.toTrackId, shift.targetStartMs);
+    }
+    seekPlayheadClamped(plan.nextPlayheadMs);
+  };
+
+  const executeInOutRangeEdit = async (mode: InOutRangeEditMode) => {
+    if (!timeline) return;
+    const plan = computeInOutRangeEditPlan(timeline, editingSession.inOutRange, mode, {
+      lockedTrackIds,
+    });
+    if (plan.affectedCount === 0) return;
+
+    if (shouldRouteMutationsToStore && activeContext && !activeContext.currentCompound) {
+      compoundSequenceStoreActions.hydrate(
+        updateSequenceTracks(getCompoundSequenceState(), activeContext.sequence.id, (tracks) =>
+          applyInOutRangeEditPlanToTracks(tracks, plan),
+        ),
+      );
+    } else {
+      // 1. Splits first: split at outMs creates right half at outMs, then trim left half to leftDurationMs
+      for (const splitStep of plan.splits) {
+        let rightClipId: string | null = null;
+        if (studio.splitTimelineClipWithId) {
+          rightClipId = await studio.splitTimelineClipWithId(
+            splitStep.trackId,
+            splitStep.clipId,
+            splitStep.splitAtMs,
+          );
+        } else {
+          await studio.splitTimelineClip(splitStep.trackId, splitStep.clipId, splitStep.splitAtMs);
+        }
+        await dispatchTrimClip(splitStep.trackId, splitStep.clipId, {
+          durationMs: splitStep.leftDurationMs,
+        });
+        if (
+          mode === "extract" &&
+          typeof rightClipId === "string" &&
+          rightClipId.length > 0 &&
+          splitStep.rightTargetStartMs !== splitStep.splitAtMs
+        ) {
+          await dispatchMoveClip(
+            splitStep.trackId,
+            rightClipId,
+            splitStep.trackId,
+            splitStep.rightTargetStartMs,
+          );
+        }
+      }
+      // 2. Removals wholly inside range
+      for (const rem of plan.removals) {
+        await dispatchRemoveClip(rem.trackId, rem.clipId);
+      }
+      // 3. Straddling trims
+      for (const trimStep of plan.trims) {
+        await dispatchTrimClip(trimStep.trackId, trimStep.clipId, {
+          startMs: trimStep.startMs,
+          durationMs: trimStep.durationMs,
+          sourceInMs: trimStep.sourceInMs,
+        });
+      }
+      // 4. Downstream shifts in extract mode (ascending startMs order)
+      for (const shift of plan.shifts) {
+        await dispatchMoveClip(
+          shift.fromTrackId,
+          shift.clipId,
+          shift.toTrackId,
+          shift.targetStartMs,
+        );
+      }
+    }
+
+    timelineEditingStoreActions.clearClipSelection();
+    studio.clearClipSelection();
+    seekPlayheadClamped(plan.nextPlayheadMs);
+    if (mode === "extract") {
+      timelineEditingStoreActions.clearInOutRange();
+    }
+  };
+
   const executeCloseGap = async (explicitGap?: TimelineGap) => {
     if (!timeline) return;
     const targetGap = explicitGap ?? activeSelectedGap;
+    if (targetGap && isTrackProtected(targetGap.trackId)) return;
     let steps = targetGap ? computeCloseGapPlan(timeline, targetGap) : [];
     if (!targetGap) {
-      steps = computeCloseAllTrackGapsPlan(timeline, studio.selectedTrackId ?? undefined);
+      const preferredTrack =
+        studio.selectedTrackId && !isTrackProtected(studio.selectedTrackId)
+          ? studio.selectedTrackId
+          : undefined;
+      steps = computeCloseAllTrackGapsPlan(timeline, preferredTrack, 50, lockedTrackIds);
       if (steps.length === 0) {
-        steps = computeCloseAllTrackGapsPlan(timeline);
+        steps = computeCloseAllTrackGapsPlan(timeline, undefined, 50, lockedTrackIds);
       }
     }
     for (const step of steps) {
@@ -1498,12 +1723,13 @@ export function MultiTrackTimeline({
 
   const executeRippleDelete = async () => {
     if (!timeline) return;
-    if (activeSelectedGap && effectiveSelectedClips.length === 0) {
+    const unlockedSelected = effectiveSelectedClips.filter((ref) => !isTrackProtected(ref.trackId));
+    if (activeSelectedGap && unlockedSelected.length === 0) {
       await executeCloseGap(activeSelectedGap);
       return;
     }
-    if (effectiveSelectedClips.length === 0) return;
-    const plan = computeRippleDeletePlan(timeline, effectiveSelectedClips);
+    if (unlockedSelected.length === 0) return;
+    const plan = computeRippleDeletePlan(timeline, unlockedSelected, lockedTrackIds);
     for (const rem of plan.removals) {
       await dispatchRemoveClip(rem.trackId, rem.clipId);
     }
@@ -1515,29 +1741,34 @@ export function MultiTrackTimeline({
   };
 
   const executeDeleteSelectedClips = async () => {
-    if (effectiveSelectedClips.length > 1) {
-      for (const ref of effectiveSelectedClips) {
+    const unlockedSelected = effectiveSelectedClips.filter((ref) => !isTrackProtected(ref.trackId));
+    if (unlockedSelected.length === 0) return;
+    if (unlockedSelected.length > 1) {
+      for (const ref of unlockedSelected) {
         await dispatchRemoveClip(ref.trackId, ref.clipId);
       }
       timelineEditingStoreActions.clearClipSelection();
       studio.clearClipSelection();
       return;
     }
-    if (shouldRouteMutationsToStore && effectiveSelectedClips.length === 1) {
-      const onlyRef = effectiveSelectedClips[0];
+    if (shouldRouteMutationsToStore && unlockedSelected.length === 1) {
+      const onlyRef = unlockedSelected[0];
       await dispatchRemoveClip(onlyRef.trackId, onlyRef.clipId);
       timelineEditingStoreActions.clearClipSelection();
       studio.clearClipSelection();
       return;
     }
-    await studio.removeSelectedTimelineClip();
+    const onlyRef = unlockedSelected[0];
+    await dispatchRemoveClip(onlyRef.trackId, onlyRef.clipId);
     timelineEditingStoreActions.clearClipSelection();
+    studio.clearClipSelection();
   };
 
   const handleToggleClipMute = (
     track: TimelineTrackDto_Serialize,
     clip: TimelineClipDto_Serialize,
   ) => {
+    if (isTrackProtected(track.id)) return;
     if (!shouldRouteMutationsToStore || !activeContext) {
       void studio.setClipMuted?.(track.id, clip.id, !clip.muted);
       return;
@@ -1695,6 +1926,20 @@ export function MultiTrackTimeline({
       setInPoint: (timeMs: number) => timelineEditingStoreActions.setInPoint(timeMs),
       setOutPoint: (timeMs: number) => timelineEditingStoreActions.setOutPoint(timeMs),
       clearInOutRange: () => timelineEditingStoreActions.clearInOutRange(),
+      rippleTrimHead: () => executeRippleTrimToPlayhead("head"),
+      rippleTrimTail: () => executeRippleTrimToPlayhead("tail"),
+      liftInOutRange: () => executeInOutRangeEdit("lift"),
+      extractInOutRange: () => executeInOutRangeEdit("extract"),
+      jumpToInPoint: () => {
+        if (editingSession.inOutRange.inMs !== null) {
+          seekPlayheadClamped(editingSession.inOutRange.inMs);
+        }
+      },
+      jumpToOutPoint: () => {
+        if (editingSession.inOutRange.outMs !== null) {
+          seekPlayheadClamped(editingSession.inOutRange.outMs);
+        }
+      },
     },
   });
   shortcutHandlersRef.current = {
@@ -1711,6 +1956,20 @@ export function MultiTrackTimeline({
       setInPoint: (timeMs: number) => timelineEditingStoreActions.setInPoint(timeMs),
       setOutPoint: (timeMs: number) => timelineEditingStoreActions.setOutPoint(timeMs),
       clearInOutRange: () => timelineEditingStoreActions.clearInOutRange(),
+      rippleTrimHead: () => executeRippleTrimToPlayhead("head"),
+      rippleTrimTail: () => executeRippleTrimToPlayhead("tail"),
+      liftInOutRange: () => executeInOutRangeEdit("lift"),
+      extractInOutRange: () => executeInOutRangeEdit("extract"),
+      jumpToInPoint: () => {
+        if (editingSession.inOutRange.inMs !== null) {
+          seekPlayheadClamped(editingSession.inOutRange.inMs);
+        }
+      },
+      jumpToOutPoint: () => {
+        if (editingSession.inOutRange.outMs !== null) {
+          seekPlayheadClamped(editingSession.inOutRange.outMs);
+        }
+      },
     },
   };
 
@@ -1962,11 +2221,24 @@ export function MultiTrackTimeline({
         compatible: true,
       };
     }
-    return resolveTargetTrackForVerticalDrag(clientY, collectTrackRowRects(), fromTrack.kind, {
-      sourceTrackId: fromTrackId,
-      startPointerY: startClientY,
-      verticalThresholdPx: VERTICAL_TRACK_DRAG_THRESHOLD_PX,
-    });
+    const resolved = resolveTargetTrackForVerticalDrag(
+      clientY,
+      collectTrackRowRects(),
+      fromTrack.kind,
+      {
+        sourceTrackId: fromTrackId,
+        startPointerY: startClientY,
+        verticalThresholdPx: VERTICAL_TRACK_DRAG_THRESHOLD_PX,
+      },
+    );
+    if (resolved.targetTrackId && isTrackProtected(resolved.targetTrackId)) {
+      return {
+        ...resolved,
+        targetTrackId: fromTrackId,
+        compatible: false,
+      };
+    }
+    return resolved;
   };
 
   const dispatchDropMediaAsset = async (
@@ -2149,6 +2421,21 @@ export function MultiTrackTimeline({
       return;
     }
     e.preventDefault();
+    if (isTrackProtected(track.id)) {
+      e.dataTransfer.dropEffect = "none";
+      const dropCalc = computeLaneDropPosition(e.clientX, e.currentTarget);
+      setTrackDropPreview({
+        trackId: track.id,
+        startMs: dropCalc.startMs,
+        guideX: dropCalc.guideX,
+        durationMs: 5000,
+        label: "トラック保護中",
+        compatible: false,
+        sourceKind: isMediaDrag ? "media-asset" : "os-file",
+        incompatibilityReason: "保護ロック中のトラックには配置できません",
+      });
+      return;
+    }
     const dropCalc = computeLaneDropPosition(e.clientX, e.currentTarget);
 
     if (isMediaDrag) {
@@ -2201,6 +2488,13 @@ export function MultiTrackTimeline({
     e: ReactDragEvent<HTMLElement>,
     track: TimelineTrackDto_Serialize,
   ) => {
+    if (isTrackProtected(track.id)) {
+      e.preventDefault();
+      setTrackDropPreview(null);
+      setClipPresetDropTarget(null);
+      clearActiveTimelineDragSession();
+      return;
+    }
     const mediaPayload = readMediaAssetDragPayload(e.dataTransfer);
     const droppedFiles = e.dataTransfer.files;
     const isPresetOnly =
@@ -2426,6 +2720,9 @@ export function MultiTrackTimeline({
     clip: TimelineClipDto_Serialize,
   ) => {
     e.stopPropagation();
+    if (isTrackProtected(track.id)) {
+      return;
+    }
 
     // Blade tool: split immediately at clicked timestamp
     if (studio.timelineTool === "blade") {
@@ -2598,6 +2895,7 @@ export function MultiTrackTimeline({
     currentFadeOutMs: number,
   ) => {
     e.stopPropagation();
+    if (isTrackProtected(track.id)) return;
     studio.selectClip(track.id, clip.id);
     e.currentTarget.setPointerCapture(e.pointerId);
     setDragState({
@@ -2621,6 +2919,7 @@ export function MultiTrackTimeline({
     currentFadeOutMs: number,
   ) => {
     e.stopPropagation();
+    if (isTrackProtected(track.id)) return;
     studio.selectClip(track.id, clip.id);
     e.currentTarget.setPointerCapture(e.pointerId);
     setDragState({
@@ -2642,6 +2941,7 @@ export function MultiTrackTimeline({
     clip: TimelineClipDto_Serialize,
   ) => {
     e.stopPropagation();
+    if (isTrackProtected(track.id)) return;
     studio.selectClip(track.id, clip.id);
     e.currentTarget.setPointerCapture(e.pointerId);
 
@@ -2718,6 +3018,7 @@ export function MultiTrackTimeline({
     clip: TimelineClipDto_Serialize,
   ) => {
     e.stopPropagation();
+    if (isTrackProtected(track.id)) return;
     studio.selectClip(track.id, clip.id);
     e.currentTarget.setPointerCapture(e.pointerId);
 
@@ -2790,6 +3091,7 @@ export function MultiTrackTimeline({
     cue: SubtitleCueDto,
     splitMs: number,
   ): boolean => {
+    if (isTrackProtected(track.id)) return false;
     const existingIds = new Set(track.subtitleCues.map((item) => item.id));
     const splitResult = splitSubtitleCueAtTime(cue, splitMs, {
       minSegmentMs: MIN_SUBTITLE_CUE_DURATION_MS,
@@ -2811,6 +3113,7 @@ export function MultiTrackTimeline({
     cue: SubtitleCueDto,
   ) => {
     e.stopPropagation();
+    if (isTrackProtected(track.id)) return;
 
     if (studio.timelineTool === "blade") {
       const el = lanesRef.current;
@@ -2846,6 +3149,7 @@ export function MultiTrackTimeline({
     cue: SubtitleCueDto,
   ) => {
     e.stopPropagation();
+    if (isTrackProtected(track.id)) return;
     studio.setSelectedSubtitleCueId(cue.id);
     e.currentTarget.setPointerCapture(e.pointerId);
     setDragState({
@@ -2867,6 +3171,7 @@ export function MultiTrackTimeline({
     cue: SubtitleCueDto,
   ) => {
     e.stopPropagation();
+    if (isTrackProtected(track.id)) return;
     studio.setSelectedSubtitleCueId(cue.id);
     e.currentTarget.setPointerCapture(e.pointerId);
     setDragState({
@@ -3321,18 +3626,41 @@ export function MultiTrackTimeline({
     proEdits.adjustmentClips.length > 0 ||
     timeline.tracks.some((track) => track.clips.length > 0 || track.subtitleCues.length > 0);
 
-  const canSplitClipAtPlayhead = timeline.tracks.some(
-    (track) =>
-      track.kind !== "subtitle" &&
-      track.clips.some(
-        (clip) =>
-          studio.playheadMs > clip.startMs && studio.playheadMs < clip.startMs + clip.durationMs,
-      ),
-  );
+  const splittableClipTargetAtPlayhead = (() => {
+    const targetMs = Math.round(studio.playheadMs);
+    if (
+      studio.selectedTrackId &&
+      studio.selectedClipId &&
+      !isTrackProtected(studio.selectedTrackId)
+    ) {
+      const selTrack = timeline.tracks.find((t) => t.id === studio.selectedTrackId);
+      const selClip = selTrack?.clips.find((c) => c.id === studio.selectedClipId);
+      if (
+        selTrack &&
+        selClip &&
+        targetMs > selClip.startMs &&
+        targetMs < selClip.startMs + selClip.durationMs
+      ) {
+        return { trackId: selTrack.id, clipId: selClip.id };
+      }
+    }
+    for (const track of timeline.tracks) {
+      if (track.kind === "subtitle" || isTrackProtected(track.id)) continue;
+      const hit = track.clips.find(
+        (clip) => targetMs > clip.startMs && targetMs < clip.startMs + clip.durationMs,
+      );
+      if (hit) {
+        return { trackId: track.id, clipId: hit.id };
+      }
+    }
+    return null;
+  })();
+
+  const canSplitClipAtPlayhead = splittableClipTargetAtPlayhead !== null;
 
   const splittableSubtitleAtPlayhead = (() => {
     for (const track of timeline.tracks) {
-      if (track.kind !== "subtitle") continue;
+      if (track.kind !== "subtitle" || isTrackProtected(track.id)) continue;
       if (studio.selectedSubtitleCueId) {
         const selected = track.subtitleCues.find((cue) => cue.id === studio.selectedSubtitleCueId);
         if (
@@ -3359,8 +3687,12 @@ export function MultiTrackTimeline({
       );
       return;
     }
-    if (canSplitClipAtPlayhead) {
-      void studio.splitClipAtPlayhead();
+    if (splittableClipTargetAtPlayhead) {
+      void studio.splitTimelineClip(
+        splittableClipTargetAtPlayhead.trackId,
+        splittableClipTargetAtPlayhead.clipId,
+        Math.round(studio.playheadMs),
+      );
       return;
     }
     if (splittableSubtitleAtPlayhead) {
@@ -3439,17 +3771,17 @@ export function MultiTrackTimeline({
         />
       )}
 
-      {/* Responsive Single-Row Timeline Toolbar (zero duplicate labels / single-row 28px at 1280x720+) */}
+      {/* Responsive Timeline Toolbar (single-row at wide desktop, clean zero-overflow wrap at 1366px) */}
       <div
         data-testid="timeline-toolbar"
         data-toolbar-density={isCompactToolbar ? "compact" : "desktop"}
-        className={`flex min-h-[28px] xl:h-[28px] shrink-0 flex-wrap xl:flex-nowrap items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-surface)] py-0.5 text-[10.5px] ${
+        className={`flex min-h-[28px] 2xl:h-[28px] shrink-0 flex-wrap 2xl:flex-nowrap items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-surface)] py-0.5 text-[10.5px] ${
           isCompactToolbar ? "gap-x-1 gap-y-0.5 px-1.5" : "gap-x-1.5 gap-y-1 px-2"
         }`}
       >
         <div
           data-testid="timeline-toolbar-actions"
-          className="flex min-w-0 flex-wrap xl:flex-nowrap items-center gap-0.5"
+          className="flex min-w-0 flex-wrap 2xl:flex-nowrap items-center gap-0.5"
         >
           {/* Unified Edit Tool & Pro Trim Selector (Select / Roll / Slip / Slide / Ripple Trim) */}
           <fieldset
@@ -3525,7 +3857,39 @@ export function MultiTrackTimeline({
 
           <button
             type="button"
-            disabled={effectiveSelectedClips.length === 0}
+            data-testid="ripple-trim-head-btn"
+            disabled={!canRippleTrimHead}
+            onClick={() => void executeRippleTrimToPlayhead("head")}
+            title="再生位置より前を切り落として詰める (Q)"
+            aria-label="前半を再生位置へ詰めてカット (Q)"
+            className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--tone-amber-border)] hover:bg-[var(--tone-amber-bg)] hover:text-[var(--tone-amber-fg)] disabled:cursor-not-allowed disabled:opacity-40 ${
+              isCompactToolbar ? "gap-0.5 px-1 text-[9.5px]" : "gap-1 px-1.5 text-[10px]"
+            }`}
+          >
+            <ArrowLeftToLine className="h-3 w-3 shrink-0 text-[var(--tone-amber-fg)]" />
+            <span>{isCompactToolbar ? "前半Q" : "前半カット (Q)"}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="ripple-trim-tail-btn"
+            disabled={!canRippleTrimTail}
+            onClick={() => void executeRippleTrimToPlayhead("tail")}
+            title="再生位置より後ろを切り落として詰める (W)"
+            aria-label="後半を再生位置へ詰めてカット (W)"
+            className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--tone-amber-border)] hover:bg-[var(--tone-amber-bg)] hover:text-[var(--tone-amber-fg)] disabled:cursor-not-allowed disabled:opacity-40 ${
+              isCompactToolbar ? "gap-0.5 px-1 text-[9.5px]" : "gap-1 px-1.5 text-[10px]"
+            }`}
+          >
+            <ArrowRightToLine className="h-3 w-3 shrink-0 text-[var(--tone-amber-fg)]" />
+            <span>{isCompactToolbar ? "後半W" : "後半カット (W)"}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={
+              effectiveSelectedClips.filter((ref) => !isTrackProtected(ref.trackId)).length === 0
+            }
             onClick={() => void executeDeleteSelectedClips()}
             title="選択中のクリップを削除 (Delete)"
             aria-label="選択クリップを削除"
@@ -3544,7 +3908,10 @@ export function MultiTrackTimeline({
           <button
             type="button"
             data-testid="ripple-delete-btn"
-            disabled={effectiveSelectedClips.length === 0 && !activeSelectedGap}
+            disabled={
+              effectiveSelectedClips.filter((ref) => !isTrackProtected(ref.trackId)).length === 0 &&
+              !activeSelectedGap
+            }
             onClick={() => void executeRippleDelete()}
             title="選択クリップをリップル削除して後続を詰める (Shift+Delete)"
             aria-label="リップル削除"
@@ -3590,24 +3957,24 @@ export function MultiTrackTimeline({
             }`}
           />
 
-          {/* DaVinci Resolve Style In/Out Range Controls (I / O / Alt+X) */}
+          {/* DaVinci Resolve / Premiere Pro In/Out Range Controls (I / O / Lift ; / Extract ' / Alt+X) */}
           <button
             type="button"
             data-testid="set-in-point-btn"
             aria-pressed={inOutMetrics.hasIn}
             onClick={() => timelineEditingStoreActions.setInPoint(studio.playheadMs)}
-            title="現在位置にイン点を設定 (I)"
+            title="現在位置にイン点を設定 (I · Shift+I で移動)"
             className={`flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border font-semibold tabular-nums ${
               isCompactToolbar ? "px-1 text-[9.5px]" : "px-1.5 text-[10px]"
             } ${
               inOutMetrics.hasIn
-                ? "border-[#38bdf8] bg-[#38bdf8]/18 text-[#e0f2fe]"
-                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[#38bdf8] hover:text-[var(--text-primary)]"
+                ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--tone-cyan-border)] hover:text-[var(--text-primary)]"
             }`}
           >
             <span>[I</span>
             {editingSession.inOutRange.inMs !== null && (
-              <span className="text-[9px] text-[#7dd3fc]">
+              <span className="text-[9px] text-[var(--tone-cyan-fg)]">
                 {formatRulerLabel(editingSession.inOutRange.inMs)}
               </span>
             )}
@@ -3618,22 +3985,53 @@ export function MultiTrackTimeline({
             data-testid="set-out-point-btn"
             aria-pressed={inOutMetrics.hasOut}
             onClick={() => timelineEditingStoreActions.setOutPoint(studio.playheadMs)}
-            title="現在位置にアウト点を設定 (O)"
+            title="現在位置にアウト点を設定 (O · Shift+O で移動)"
             className={`flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border font-semibold tabular-nums ${
               isCompactToolbar ? "px-1 text-[9.5px]" : "px-1.5 text-[10px]"
             } ${
               inOutMetrics.hasOut
-                ? "border-[#38bdf8] bg-[#38bdf8]/18 text-[#e0f2fe]"
-                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[#38bdf8] hover:text-[var(--text-primary)]"
+                ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--tone-cyan-border)] hover:text-[var(--text-primary)]"
             }`}
           >
             <span>O]</span>
             {editingSession.inOutRange.outMs !== null && (
-              <span className="text-[9px] text-[#7dd3fc]">
+              <span className="text-[9px] text-[var(--tone-cyan-fg)]">
                 {formatRulerLabel(editingSession.inOutRange.outMs)}
               </span>
             )}
           </button>
+
+          {inOutMetrics.isComplete && (
+            <>
+              <button
+                type="button"
+                data-testid="range-lift-btn"
+                disabled={!canLiftInOutRange}
+                onClick={() => void executeInOutRangeEdit("lift")}
+                title="イン〜アウト範囲を隙間を残して抜き取る (;)"
+                aria-label="範囲を抜き取る（隙間を残す）"
+                className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] font-medium text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)] disabled:cursor-not-allowed disabled:opacity-40 ${
+                  isCompactToolbar ? "px-1 text-[9.5px]" : "px-1.5 text-[10px]"
+                }`}
+              >
+                <span>{isCompactToolbar ? "抜取り" : "抜取り (;)"}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="range-extract-btn"
+                disabled={!canExtractInOutRange}
+                onClick={() => void executeInOutRangeEdit("extract")}
+                title="イン〜アウト範囲を抜き取って後続を詰める (')"
+                aria-label="範囲を詰めて抜き取る"
+                className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] font-medium text-[var(--tone-amber-fg)] hover:bg-[var(--tone-amber-bg-hover)] disabled:cursor-not-allowed disabled:opacity-40 ${
+                  isCompactToolbar ? "px-1 text-[9.5px]" : "px-1.5 text-[10px]"
+                }`}
+              >
+                <span>{isCompactToolbar ? "詰抜取" : "詰めて抜取 (')"}</span>
+              </button>
+            </>
+          )}
 
           {(inOutMetrics.hasIn || inOutMetrics.hasOut) && (
             <button
@@ -3642,7 +4040,7 @@ export function MultiTrackTimeline({
               onClick={() => timelineEditingStoreActions.clearInOutRange()}
               title="イン/アウト点レンジを解除 (Alt+X)"
               aria-label="イン/アウトレンジを解除"
-              className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[#38bdf8]/50 bg-[#0f293a]/70 px-1 text-[9px] text-[#bae6fd] tabular-nums hover:border-[#7dd3fc] hover:text-white"
+              className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg-strong)] px-1 text-[9px] font-medium text-[var(--tone-cyan-fg)] tabular-nums hover:bg-[var(--tone-cyan-bg-hover)]"
             >
               <span>
                 {inOutMetrics.isComplete
@@ -3656,7 +4054,7 @@ export function MultiTrackTimeline({
           {effectiveSelectedClips.length > 1 && (
             <span
               data-testid="multi-selection-badge"
-              className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[#38bdf8]/70 bg-[#38bdf8]/15 px-1.5 text-[10px] font-medium text-[#bae6fd] tabular-nums"
+              className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1.5 text-[10px] font-medium text-[var(--tone-cyan-fg)] tabular-nums"
             >
               <span>{effectiveSelectedClips.length} 件選択中</span>
               <button
@@ -3666,7 +4064,7 @@ export function MultiTrackTimeline({
                   timelineEditingStoreActions.clearClipSelection();
                   studio.clearClipSelection();
                 }}
-                className="flex h-3.5 w-3.5 items-center justify-center rounded-[2px] hover:bg-white/15"
+                className="flex h-3.5 w-3.5 items-center justify-center rounded-[2px] hover:bg-[var(--bg-hover)]"
               >
                 <X className="h-2.5 w-2.5" />
               </button>
@@ -4095,24 +4493,38 @@ export function MultiTrackTimeline({
                   track.kind === "audio_bgm" ||
                   track.kind === "audio_ambient" ||
                   track.kind === "audio_sfx";
+                const isLocked = isTrackProtected(track.id);
                 const displayLabel = formatTrackDisplayName(track, studio.density === "compact");
 
                 return (
                   <div
                     key={track.id}
+                    data-testid={`timeline-track-header-${track.id}`}
+                    data-track-locked={isLocked ? "true" : "false"}
                     style={{ height: `${trackRowHeight}px` }}
                     className={`relative flex items-center justify-between gap-1 border-b border-[var(--border-subtle)] pl-2.5 pr-1.5 text-[11px] ${
                       idx === firstAudioIndex ? "border-t-2 border-t-[var(--border-default)]" : ""
-                    } ${excludedByPreset || !track.visible ? "opacity-55" : ""}`}
+                    } ${isLocked ? "bg-[var(--tone-amber-bg)]" : ""} ${
+                      excludedByPreset || !track.visible ? "opacity-55" : ""
+                    }`}
                   >
                     <span
                       className="absolute bottom-0 left-0 top-0 w-[3px]"
-                      style={{ backgroundColor: palette.bar }}
+                      style={{
+                        backgroundColor: isLocked ? "var(--tone-amber-border)" : palette.bar,
+                      }}
                     />
 
                     <div className="min-w-0 flex-1">
-                      <div className="truncate font-medium text-[var(--text-primary)]">
-                        {displayLabel}
+                      <div className="flex items-center gap-1">
+                        <span className="truncate font-medium text-[var(--text-primary)]">
+                          {displayLabel}
+                        </span>
+                        {isLocked && (
+                          <span className="shrink-0 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--bg-panel)] px-1 text-[8px] font-semibold text-[var(--tone-amber-fg)]">
+                            保護
+                          </span>
+                        )}
                       </div>
                       {excludedByPreset && (
                         <div className="truncate text-[9px] text-[var(--status-warn)]">
@@ -4122,6 +4534,33 @@ export function MultiTrackTimeline({
                     </div>
 
                     <div className="flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        data-testid={`track-lock-toggle-${track.id}`}
+                        aria-label={`${displayLabel} 保護ロック`}
+                        aria-pressed={isLocked}
+                        title={
+                          isLocked
+                            ? `${displayLabel} の保護ロックを解除`
+                            : `${displayLabel} を保護ロック（編集・削除・リップルから保護）`
+                        }
+                        onClick={() => {
+                          const nextLocked = timelineEditingStoreActions.toggleTrackLock(track.id);
+                          if (
+                            nextLocked.includes(track.id) &&
+                            studio.selectedTrackId === track.id
+                          ) {
+                            studio.clearClipSelection();
+                          }
+                        }}
+                        className={`flex h-5 w-5 items-center justify-center rounded-[2px] border transition-colors ${
+                          isLocked
+                            ? "border-[var(--tone-amber-border)] bg-[var(--bg-panel)] text-[var(--tone-amber-fg)]"
+                            : "border-transparent text-[var(--text-muted)] hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {isLocked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+                      </button>
                       {isAudio ? (
                         <>
                           <button
@@ -4569,6 +5008,7 @@ export function MultiTrackTimeline({
                     track.kind === "audio_bgm" ||
                     track.kind === "audio_ambient" ||
                     track.kind === "audio_sfx";
+                  const isLocked = isTrackProtected(track.id);
                   const isCrossTrackDropTarget =
                     dragState?.kind === "move" &&
                     dragState.moved &&
@@ -4591,7 +5031,7 @@ export function MultiTrackTimeline({
                     clipPresetDropTarget && clipPresetDropTarget.trackId === track.id
                       ? (track.clips.find((c) => c.id === clipPresetDropTarget.clipId) ?? null)
                       : null;
-                  const trackGaps = detectTrackGaps(track);
+                  const trackGaps = isLocked ? [] : detectTrackGaps(track);
 
                   return (
                     <section
@@ -4607,6 +5047,7 @@ export function MultiTrackTimeline({
                       data-testid={`timeline-track-lane-${track.id}`}
                       data-track-id={track.id}
                       data-track-kind={track.kind}
+                      data-track-locked={isLocked ? "true" : "false"}
                       data-drop-state={
                         isExternalCompatibleDrop || isCrossTrackDropTarget
                           ? "compatible"
@@ -4620,7 +5061,9 @@ export function MultiTrackTimeline({
                       style={{ height: `${trackRowHeight}px` }}
                       className={`relative border-b border-[var(--border-subtle)] transition-colors ${
                         idx === firstAudioIndex ? "border-t-2 border-t-[var(--border-default)]" : ""
-                      } ${track.muted || !track.visible || excludedByPreset ? "opacity-45" : ""} ${
+                      } ${isLocked ? "bg-[var(--tone-amber-bg)]/45" : ""} ${
+                        track.muted || !track.visible || excludedByPreset ? "opacity-45" : ""
+                      } ${
                         isExternalCompatibleDrop || isCrossTrackDropTarget
                           ? "bg-cyan-500/15 ring-1 ring-inset ring-cyan-400/85"
                           : isExternalIncompatibleDrop || isCrossTrackIncompatibleHover
@@ -4628,6 +5071,16 @@ export function MultiTrackTimeline({
                             : ""
                       }`}
                     >
+                      {isLocked && (
+                        <div
+                          aria-hidden="true"
+                          style={{
+                            backgroundImage:
+                              "repeating-linear-gradient(-45deg, transparent 0 8px, rgba(217, 119, 6, 0.12) 8px 12px)",
+                          }}
+                          className="pointer-events-none absolute inset-0 z-[15]"
+                        />
+                      )}
                       {/* Cross-Track Vertical Clip Drag Ghost Preview */}
                       {isCrossTrackDropTarget && dragState?.kind === "move" && (
                         <div
@@ -5652,114 +6105,177 @@ export function MultiTrackTimeline({
         {mixerOpen && <AudioMixerPanel studio={studio} compact={studio.density === "compact"} />}
       </div>
 
-      {/* Clip Context Menu (Quick Audio Mute / Delete) */}
-      {clipContextMenu && (
-        <div
-          role="menu"
-          data-testid="timeline-clip-context-menu"
-          aria-label={`${clipContextMenu.clipName} のクリップ操作`}
-          onPointerDown={(e) => e.stopPropagation()}
-          style={{ left: `${clipContextMenu.x}px`, top: `${clipContextMenu.y}px` }}
-          className="fixed z-50 min-w-[216px] rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] py-1 text-[11px] shadow-xl"
-        >
-          <div className="truncate border-b border-[var(--border-subtle)] px-2.5 py-1 text-[10px] font-medium text-[var(--text-muted)]">
-            {clipContextMenu.clipName}
-          </div>
-          {clipContextMenu.compoundId && (
-            <>
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="clip-context-open-compound"
-                onClick={() => {
-                  if (clipContextMenu.compoundId) {
-                    handleOpenCompoundClip(clipContextMenu.compoundId);
-                  }
-                  setClipContextMenu(null);
-                }}
-                className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[#ddd6fe] hover:bg-[var(--bg-hover)]"
-              >
-                <FolderOpen className="h-3.5 w-3.5 text-[#a78bfa]" />
-                <span>複合クリップの中身を開く</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="clip-context-decompose-compound"
-                onClick={() => {
-                  if (clipContextMenu.compoundId) {
-                    handleDecomposeCompoundClip(clipContextMenu.compoundId);
-                  }
-                  setClipContextMenu(null);
-                }}
-                className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[#fde68a] hover:bg-[var(--bg-hover)]"
-              >
-                <Ungroup className="h-3.5 w-3.5 text-[#fbbf24]" />
-                <span>複合クリップを展開（分解）</span>
-              </button>
-            </>
-          )}
-          {!clipContextMenu.compoundId && effectiveSelectedClips.length >= 2 && (
-            <button
-              type="button"
-              role="menuitem"
-              data-testid="clip-context-nest-compound"
-              onClick={() => {
-                handleCreateCompoundClip(effectiveSelectedClips);
-                setClipContextMenu(null);
-              }}
-              className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[#ede9fe] hover:bg-[var(--bg-hover)]"
+      {/* Clip Context Menu (Rough-Cut Q/W / Compound / Audio Mute / Delete) */}
+      {clipContextMenu &&
+        (() => {
+          const menuTrackLocked = isTrackProtected(clipContextMenu.trackId);
+          const menuTrack = timeline.tracks.find((t) => t.id === clipContextMenu.trackId);
+          const menuClip = menuTrack?.clips.find((c) => c.id === clipContextMenu.clipId);
+          const playheadInsideClip = Boolean(
+            menuClip &&
+              studio.playheadMs > menuClip.startMs + 100 &&
+              studio.playheadMs < menuClip.startMs + menuClip.durationMs - 100,
+          );
+          return (
+            <div
+              role="menu"
+              data-testid="timeline-clip-context-menu"
+              aria-label={`${clipContextMenu.clipName} のクリップ操作`}
+              onPointerDown={(e) => e.stopPropagation()}
+              style={{ left: `${clipContextMenu.x}px`, top: `${clipContextMenu.y}px` }}
+              className="fixed z-50 min-w-[236px] rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] py-1 text-[11px] shadow-xl"
             >
-              <Layers className="h-3.5 w-3.5 text-[#a78bfa]" />
-              <span>選択クリップを複合クリップ化 ({effectiveSelectedClips.length})</span>
-            </button>
-          )}
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="clip-context-mute-toggle"
-            onClick={() => {
-              const targetTrack = timeline.tracks.find((t) => t.id === clipContextMenu.trackId);
-              const targetClip = targetTrack?.clips.find((c) => c.id === clipContextMenu.clipId);
-              if (targetTrack && targetClip) {
-                handleToggleClipMute(targetTrack, targetClip);
-              } else {
-                void studio.setClipMuted?.(
-                  clipContextMenu.trackId,
-                  clipContextMenu.clipId,
-                  !clipContextMenu.muted,
-                );
-              }
-              setClipContextMenu(null);
-            }}
-            className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-          >
-            {clipContextMenu.muted ? (
-              <>
-                <Volume2 className="h-3.5 w-3.5 text-[#34d399]" />
-                <span>クリップの消音を解除</span>
-              </>
-            ) : (
-              <>
-                <VolumeX className="h-3.5 w-3.5 text-[#f87171]" />
-                <span>クリップの音を消す（映像は維持）</span>
-              </>
-            )}
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              void dispatchRemoveClip(clipContextMenu.trackId, clipContextMenu.clipId);
-              setClipContextMenu(null);
-            }}
-            className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[#fca5a5] hover:bg-[var(--bg-hover)]"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            <span>クリップを削除</span>
-          </button>
-        </div>
-      )}
+              <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-2.5 py-1 text-[10px] font-medium text-[var(--text-muted)]">
+                <span className="truncate">{clipContextMenu.clipName}</span>
+                {menuTrackLocked && (
+                  <span className="shrink-0 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 text-[9px] font-semibold text-[var(--tone-amber-fg)]">
+                    保護ロック中
+                  </span>
+                )}
+              </div>
+              {playheadInsideClip && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="clip-context-ripple-trim-head"
+                    disabled={menuTrackLocked}
+                    onClick={() => {
+                      if (!menuTrackLocked) {
+                        void executeRippleTrimToPlayhead("head");
+                      }
+                      setClipContextMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <ArrowLeftToLine className="h-3.5 w-3.5 text-[var(--tone-amber-fg)]" />
+                    <span>前半を現在位置へ詰めてカット (Q)</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="clip-context-ripple-trim-tail"
+                    disabled={menuTrackLocked}
+                    onClick={() => {
+                      if (!menuTrackLocked) {
+                        void executeRippleTrimToPlayhead("tail");
+                      }
+                      setClipContextMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <ArrowRightToLine className="h-3.5 w-3.5 text-[var(--tone-amber-fg)]" />
+                    <span>後半を現在位置へ詰めてカット (W)</span>
+                  </button>
+                </>
+              )}
+              {clipContextMenu.compoundId && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="clip-context-open-compound"
+                    onClick={() => {
+                      if (clipContextMenu.compoundId) {
+                        handleOpenCompoundClip(clipContextMenu.compoundId);
+                      }
+                      setClipContextMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--tone-purple-fg)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5 text-[var(--tone-purple-icon)]" />
+                    <span>複合クリップの中身を開く</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="clip-context-decompose-compound"
+                    disabled={menuTrackLocked}
+                    onClick={() => {
+                      if (!menuTrackLocked && clipContextMenu.compoundId) {
+                        handleDecomposeCompoundClip(clipContextMenu.compoundId);
+                      }
+                      setClipContextMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--tone-amber-fg)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <Ungroup className="h-3.5 w-3.5 text-[var(--tone-amber-fg)]" />
+                    <span>複合クリップを展開（分解）</span>
+                  </button>
+                </>
+              )}
+              {!clipContextMenu.compoundId && effectiveSelectedClips.length >= 2 && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="clip-context-nest-compound"
+                  disabled={menuTrackLocked}
+                  onClick={() => {
+                    if (!menuTrackLocked) {
+                      handleCreateCompoundClip(effectiveSelectedClips);
+                    }
+                    setClipContextMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--tone-purple-fg)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <Layers className="h-3.5 w-3.5 text-[var(--tone-purple-icon)]" />
+                  <span>選択クリップを複合クリップ化 ({effectiveSelectedClips.length})</span>
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="clip-context-mute-toggle"
+                disabled={menuTrackLocked}
+                onClick={() => {
+                  if (menuTrackLocked) {
+                    setClipContextMenu(null);
+                    return;
+                  }
+                  if (menuTrack && menuClip) {
+                    handleToggleClipMute(menuTrack, menuClip);
+                  } else {
+                    void studio.setClipMuted?.(
+                      clipContextMenu.trackId,
+                      clipContextMenu.clipId,
+                      !clipContextMenu.muted,
+                    );
+                  }
+                  setClipContextMenu(null);
+                }}
+                className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {clipContextMenu.muted ? (
+                  <>
+                    <Volume2 className="h-3.5 w-3.5 text-[var(--status-ok)]" />
+                    <span>クリップの消音を解除</span>
+                  </>
+                ) : (
+                  <>
+                    <VolumeX className="h-3.5 w-3.5 text-[var(--status-danger)]" />
+                    <span>クリップの音を消す（映像は維持）</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="clip-context-delete"
+                disabled={menuTrackLocked}
+                onClick={() => {
+                  if (!menuTrackLocked) {
+                    void dispatchRemoveClip(clipContextMenu.trackId, clipContextMenu.clipId);
+                  }
+                  setClipContextMenu(null);
+                }}
+                className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--status-danger)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>クリップを削除</span>
+              </button>
+            </div>
+          );
+        })()}
     </section>
   );
 }

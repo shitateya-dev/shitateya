@@ -34,6 +34,7 @@ import {
   clampNumber,
   cloneTransform3D,
   cloneVec3,
+  computeFitCameraForObjects,
   computeMeshBounds,
   createCubeMesh,
   createCylinderMesh,
@@ -89,7 +90,7 @@ import {
   snapshotCameraPose,
   studioLightingRigToLegacyLighting,
 } from "./scene3dMotionLighting";
-import type { Scene3DRenderObject } from "./scene3dRenderer";
+import type { Scene3DGizmoMode, Scene3DRenderObject } from "./scene3dRenderer";
 
 export type Scene3DObjectKind =
   "primitive" | "text3d" | "imported_obj" | "imported_glb" | "imported_gltf" | "imported_stl";
@@ -350,8 +351,104 @@ function createInitialScene3DState(): Scene3DState {
   };
 }
 
+export interface Scene3DHistoryStatus {
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
+  readonly undoCount: number;
+  readonly redoCount: number;
+  readonly lastUndoLabel: string | null;
+  readonly lastRedoLabel: string | null;
+}
+
+const MAX_SCENE3D_HISTORY = 60;
+
+interface Scene3DHistoryEntry {
+  readonly label: string;
+  readonly state: Scene3DState;
+}
+
+function cloneScene3DObjectForHistory(obj: Scene3DObject): Scene3DObject {
+  return {
+    ...obj,
+    textOptions: obj.textOptions ? { ...obj.textOptions } : undefined,
+    transform: cloneTransform3D(obj.transform),
+    material: { ...obj.material },
+    keyframes: obj.keyframes.map((kf) => ({
+      ...kf,
+      transform: cloneTransform3D(kf.transform),
+    })),
+  };
+}
+
+function cloneScene3DStateForHistory(src: Scene3DState): Scene3DState {
+  return {
+    ...src,
+    objects: src.objects.map(cloneScene3DObjectForHistory),
+    camera: {
+      ...src.camera,
+      target: cloneVec3(src.camera.target),
+    },
+    cameraKeyframes: src.cameraKeyframes.map((kf) => ({
+      ...kf,
+      target: cloneVec3(kf.target),
+    })),
+    cameraMotion: cloneCameraMotionConfig(src.cameraMotion),
+    lighting: {
+      ambient: { ...src.lighting.ambient },
+      directional: {
+        ...src.lighting.directional,
+        direction: cloneVec3(src.lighting.directional.direction),
+      },
+      point: {
+        ...src.lighting.point,
+        position: cloneVec3(src.lighting.point.position),
+      },
+    },
+    environment: cloneScene3DEnvironment(src.environment),
+    dof: cloneScene3DDepthOfField(src.dof),
+    defaultTextExtrusion: normalizeText3DExtrusionStyle(src.defaultTextExtrusion),
+    isPlaying: false,
+  };
+}
+
 let state: Scene3DState = createInitialScene3DState();
+let gizmoMode: Scene3DGizmoMode = "translate";
+let pastHistory: Scene3DHistoryEntry[] = [];
+let futureHistory: Scene3DHistoryEntry[] = [];
+let activeTransaction: Scene3DHistoryEntry | null = null;
+let cachedHistoryStatus: Scene3DHistoryStatus = {
+  canUndo: false,
+  canRedo: false,
+  undoCount: 0,
+  redoCount: 0,
+  lastUndoLabel: null,
+  lastRedoLabel: null,
+};
 const listeners = new Set<() => void>();
+
+function refreshHistoryStatus(): void {
+  cachedHistoryStatus = {
+    canUndo: pastHistory.length > 0,
+    canRedo: futureHistory.length > 0,
+    undoCount: pastHistory.length,
+    redoCount: futureHistory.length,
+    lastUndoLabel: pastHistory[pastHistory.length - 1]?.label ?? null,
+    lastRedoLabel: futureHistory[futureHistory.length - 1]?.label ?? null,
+  };
+}
+
+function clearHistory(): void {
+  pastHistory = [];
+  futureHistory = [];
+  activeTransaction = null;
+  refreshHistoryStatus();
+}
+
+function pushUndoEntry(label: string, beforeState: Scene3DState): void {
+  pastHistory = [...pastHistory.slice(-(MAX_SCENE3D_HISTORY - 1)), { label, state: beforeState }];
+  futureHistory = [];
+  refreshHistoryStatus();
+}
 
 function emitChange(): void {
   for (const listener of listeners) {
@@ -364,8 +461,29 @@ function setState(updater: (prev: Scene3DState) => Scene3DState): void {
   emitChange();
 }
 
+function setStateWithHistory(label: string, updater: (prev: Scene3DState) => Scene3DState): void {
+  const prevSnapshot = activeTransaction ? null : cloneScene3DStateForHistory(state);
+  const next = updater(state);
+  if (next === state) {
+    return;
+  }
+  if (prevSnapshot) {
+    pushUndoEntry(label, prevSnapshot);
+  }
+  state = next;
+  emitChange();
+}
+
 export function getScene3DState(): Scene3DState {
   return state;
+}
+
+export function getScene3DGizmoMode(): Scene3DGizmoMode {
+  return gizmoMode;
+}
+
+export function getScene3DHistoryStatus(): Scene3DHistoryStatus {
+  return cachedHistoryStatus;
 }
 
 export function subscribeScene3D(listener: () => void): () => void {
@@ -377,6 +495,31 @@ export function subscribeScene3D(listener: () => void): () => void {
 
 export function useScene3DState(): Scene3DState {
   return useSyncExternalStore(subscribeScene3D, getScene3DState, getScene3DState);
+}
+
+export function useScene3DGizmoMode(): Scene3DGizmoMode {
+  return useSyncExternalStore(subscribeScene3D, getScene3DGizmoMode, getScene3DGizmoMode);
+}
+
+export function useScene3DHistoryStatus(): Scene3DHistoryStatus {
+  return useSyncExternalStore(subscribeScene3D, getScene3DHistoryStatus, getScene3DHistoryStatus);
+}
+
+/**
+ * タイムライン・シーン内のユニークなキーフレーム時刻一覧を昇順で返す。
+ */
+export function collectSortedScene3DKeyframeTimes(sceneState: Scene3DState = state): number[] {
+  const selectedObj = sceneState.objects.find((o) => o.id === sceneState.selectedObjectId) ?? null;
+  const times = new Set<number>();
+  for (const kf of sceneState.cameraKeyframes) {
+    times.add(Math.round(kf.timeMs));
+  }
+  if (selectedObj) {
+    for (const kf of selectedObj.keyframes) {
+      times.add(Math.round(kf.timeMs));
+    }
+  }
+  return Array.from(times).sort((a, b) => a - b);
 }
 
 /**
@@ -654,7 +797,173 @@ export function hydrateScene3DStateSnapshot(
 export const scene3dActions = {
   reset(): void {
     state = createInitialScene3DState();
+    gizmoMode = "translate";
+    clearHistory();
     emitChange();
+  },
+
+  setGizmoMode(mode: Scene3DGizmoMode): void {
+    if (gizmoMode === mode) return;
+    gizmoMode = mode;
+    const label = mode === "translate" ? "移動" : mode === "rotate" ? "回転" : "拡大縮小";
+    setState((prev) => ({
+      ...prev,
+      statusMessage: `操作ギズモを「${label}」モードへ切り替えました`,
+    }));
+  },
+
+  beginHistoryTransaction(label: string): void {
+    if (!activeTransaction) {
+      activeTransaction = { label, state: cloneScene3DStateForHistory(state) };
+    }
+  },
+
+  endHistoryTransaction(): void {
+    if (!activeTransaction) return;
+    const tx = activeTransaction;
+    activeTransaction = null;
+    if (tx.state !== state) {
+      const before = JSON.stringify(exportScene3DStateSnapshot(tx.state));
+      const after = JSON.stringify(exportScene3DStateSnapshot(state));
+      if (before !== after) {
+        pushUndoEntry(tx.label, tx.state);
+        emitChange();
+      }
+    }
+  },
+
+  undo(): boolean {
+    if (activeTransaction) {
+      activeTransaction = null;
+    }
+    if (pastHistory.length === 0) return false;
+    const entry = pastHistory[pastHistory.length - 1];
+    pastHistory = pastHistory.slice(0, -1);
+    const redoSnapshot = cloneScene3DStateForHistory(state);
+    futureHistory = [
+      ...futureHistory.slice(-(MAX_SCENE3D_HISTORY - 1)),
+      { label: entry.label, state: redoSnapshot },
+    ];
+    refreshHistoryStatus();
+    state = {
+      ...cloneScene3DStateForHistory(entry.state),
+      isPlaying: false,
+      lastError: null,
+      statusMessage: `元に戻しました: ${entry.label}`,
+    };
+    emitChange();
+    return true;
+  },
+
+  redo(): boolean {
+    if (activeTransaction) {
+      activeTransaction = null;
+    }
+    if (futureHistory.length === 0) return false;
+    const entry = futureHistory[futureHistory.length - 1];
+    futureHistory = futureHistory.slice(0, -1);
+    const undoSnapshot = cloneScene3DStateForHistory(state);
+    pastHistory = [
+      ...pastHistory.slice(-(MAX_SCENE3D_HISTORY - 1)),
+      { label: entry.label, state: undoSnapshot },
+    ];
+    refreshHistoryStatus();
+    state = {
+      ...cloneScene3DStateForHistory(entry.state),
+      isPlaying: false,
+      lastError: null,
+      statusMessage: `やり直しました: ${entry.label}`,
+    };
+    emitChange();
+    return true;
+  },
+
+  focusSelectedObject(aspect = 16 / 9): boolean {
+    const selected = state.objects.find((o) => o.id === state.selectedObjectId && o.visible);
+    if (!selected) return false;
+    const evaluated = evaluateScene3DAtTime(state);
+    const targetRenderObj = evaluated.renderObjects.find((o) => o.id === selected.id && o.visible);
+    if (!targetRenderObj) return false;
+    const fitted = computeFitCameraForObjects([targetRenderObj], evaluated.camera, aspect);
+    setStateWithHistory("視点フォーカス", (prev) => ({
+      ...prev,
+      camera: {
+        ...prev.camera,
+        target: fitted.target,
+        distance: fitted.distance,
+      },
+      statusMessage: `${selected.name} へ視点をフォーカスしました`,
+    }));
+    return true;
+  },
+
+  jumpToPrevKeyframe(): number | null {
+    const times = collectSortedScene3DKeyframeTimes(state);
+    const prevTime = [...times].reverse().find((t) => t < state.currentTimeMs - 15) ?? null;
+    if (prevTime === null) return null;
+    setState((prev) => ({
+      ...prev,
+      isPlaying: false,
+      currentTimeMs: prevTime,
+      cameraMotion: {
+        ...prev.cameraMotion,
+        currentTimeSec: Number((prevTime / 1000).toFixed(4)),
+      },
+      statusMessage: `前のキーフレーム（${(prevTime / 1000).toFixed(2)}s）へ移動しました`,
+    }));
+    return prevTime;
+  },
+
+  jumpToNextKeyframe(): number | null {
+    const times = collectSortedScene3DKeyframeTimes(state);
+    const nextTime = times.find((t) => t > state.currentTimeMs + 15) ?? null;
+    if (nextTime === null) return null;
+    setState((prev) => ({
+      ...prev,
+      isPlaying: false,
+      currentTimeMs: nextTime,
+      cameraMotion: {
+        ...prev.cameraMotion,
+        currentTimeSec: Number((nextTime / 1000).toFixed(4)),
+      },
+      statusMessage: `次のキーフレーム（${(nextTime / 1000).toFixed(2)}s）へ移動しました`,
+    }));
+    return nextTime;
+  },
+
+  removeKeyframesAtCurrentTime(toleranceMs = 15): {
+    removedObject: number;
+    removedCamera: number;
+  } {
+    const t = state.currentTimeMs;
+    const selectedObj = state.objects.find((o) => o.id === state.selectedObjectId) ?? null;
+    const camMatch = state.cameraKeyframes.filter((kf) => Math.abs(kf.timeMs - t) <= toleranceMs);
+    const objMatch = selectedObj
+      ? selectedObj.keyframes.filter((kf) => Math.abs(kf.timeMs - t) <= toleranceMs)
+      : [];
+    if (camMatch.length === 0 && objMatch.length === 0) {
+      return { removedObject: 0, removedCamera: 0 };
+    }
+    setStateWithHistory("現在時刻のキーフレーム削除", (prev) => ({
+      ...prev,
+      cameraKeyframes:
+        camMatch.length > 0
+          ? prev.cameraKeyframes.filter((kf) => Math.abs(kf.timeMs - t) > toleranceMs)
+          : prev.cameraKeyframes,
+      objects:
+        objMatch.length > 0 && selectedObj
+          ? prev.objects.map((obj) =>
+              obj.id === selectedObj.id
+                ? {
+                    ...obj,
+                    keyframes: obj.keyframes.filter((kf) => Math.abs(kf.timeMs - t) > toleranceMs),
+                  }
+                : obj,
+            )
+          : prev.objects,
+      statusMessage: `${(t / 1000).toFixed(2)}s のキーフレームを削除しました`,
+    }));
+    return { removedObject: objMatch.length, removedCamera: camMatch.length };
   },
 
   clearError(): void {
@@ -689,7 +998,7 @@ export const scene3dActions = {
       },
       keyframes: [],
     };
-    setState((prev) => ({
+    setStateWithHistory(`${created.name} を追加`, (prev) => ({
       ...prev,
       objects: [...prev.objects, created],
       selectedObjectId: created.id,
@@ -734,7 +1043,7 @@ export const scene3dActions = {
       rimGlow: state.defaultTextExtrusion.rimGlow,
       keyframes: [],
     };
-    setState((prev) => ({
+    setStateWithHistory(`3D文字「${mergedOptions.text}」を追加`, (prev) => ({
       ...prev,
       objects: [...prev.objects, created],
       selectedObjectId: created.id,
@@ -937,11 +1246,16 @@ export const scene3dActions = {
   },
 
   removeObject(objectId: string): void {
-    setState((prev) => {
-      const target = prev.objects.find((o) => o.id === objectId);
-      if (!target || target.locked) {
-        return prev;
-      }
+    const target = state.objects.find((o) => o.id === objectId);
+    if (!target) return;
+    if (target.locked) {
+      setState((prev) => ({
+        ...prev,
+        statusMessage: `${target.name} はロック中のため削除できません`,
+      }));
+      return;
+    }
+    setStateWithHistory(`${target.name} を削除`, (prev) => {
       const remaining = prev.objects.filter((o) => o.id !== objectId);
       const nextSelected =
         prev.selectedObjectId === objectId
@@ -980,7 +1294,7 @@ export const scene3dActions = {
         transform: cloneTransform3D(kf.transform),
       })),
     };
-    setState((prev) => ({
+    setStateWithHistory(`${source.name} を複製`, (prev) => ({
       ...prev,
       objects: [...prev.objects, cloned],
       selectedObjectId: cloned.id,
@@ -1020,88 +1334,104 @@ export const scene3dActions = {
       scale?: Partial<Transform3D["scale"]>;
     },
   ): void {
-    setState((prev) => ({
-      ...prev,
-      objects: prev.objects.map((obj) => {
-        if (obj.id !== objectId || obj.locked) return obj;
-        return {
-          ...obj,
-          transform: {
-            position: {
-              x: patch.position?.x ?? obj.transform.position.x,
-              y: patch.position?.y ?? obj.transform.position.y,
-              z: patch.position?.z ?? obj.transform.position.z,
+    setStateWithHistory("立体物の変形", (prev) => {
+      const target = prev.objects.find((obj) => obj.id === objectId);
+      if (!target || target.locked) return prev;
+      return {
+        ...prev,
+        objects: prev.objects.map((obj) => {
+          if (obj.id !== objectId || obj.locked) return obj;
+          return {
+            ...obj,
+            transform: {
+              position: {
+                x: patch.position?.x ?? obj.transform.position.x,
+                y: patch.position?.y ?? obj.transform.position.y,
+                z: patch.position?.z ?? obj.transform.position.z,
+              },
+              rotationDeg: {
+                x: patch.rotationDeg?.x ?? obj.transform.rotationDeg.x,
+                y: patch.rotationDeg?.y ?? obj.transform.rotationDeg.y,
+                z: patch.rotationDeg?.z ?? obj.transform.rotationDeg.z,
+              },
+              scale: {
+                x: clampNumber(patch.scale?.x ?? obj.transform.scale.x, 0.05, 20),
+                y: clampNumber(patch.scale?.y ?? obj.transform.scale.y, 0.05, 20),
+                z: clampNumber(patch.scale?.z ?? obj.transform.scale.z, 0.05, 20),
+              },
             },
-            rotationDeg: {
-              x: patch.rotationDeg?.x ?? obj.transform.rotationDeg.x,
-              y: patch.rotationDeg?.y ?? obj.transform.rotationDeg.y,
-              z: patch.rotationDeg?.z ?? obj.transform.rotationDeg.z,
-            },
-            scale: {
-              x: clampNumber(patch.scale?.x ?? obj.transform.scale.x, 0.05, 20),
-              y: clampNumber(patch.scale?.y ?? obj.transform.scale.y, 0.05, 20),
-              z: clampNumber(patch.scale?.z ?? obj.transform.scale.z, 0.05, 20),
-            },
-          },
-        };
-      }),
-    }));
+          };
+        }),
+      };
+    });
   },
 
   resetObjectTransform(objectId: string): void {
-    setState((prev) => ({
-      ...prev,
-      objects: prev.objects.map((obj) =>
-        obj.id === objectId && !obj.locked
-          ? { ...obj, transform: cloneTransform3D(DEFAULT_TRANSFORM_3D) }
-          : obj,
-      ),
-    }));
+    setStateWithHistory("変形リセット", (prev) => {
+      const target = prev.objects.find((obj) => obj.id === objectId);
+      if (!target || target.locked) return prev;
+      return {
+        ...prev,
+        objects: prev.objects.map((obj) =>
+          obj.id === objectId && !obj.locked
+            ? { ...obj, transform: cloneTransform3D(DEFAULT_TRANSFORM_3D) }
+            : obj,
+        ),
+      };
+    });
   },
 
   updateObjectMaterial(objectId: string, patch: Partial<Material3D>): void {
-    setState((prev) => ({
-      ...prev,
-      objects: prev.objects.map((obj) => {
-        if (obj.id !== objectId || obj.locked) return obj;
-        return {
-          ...obj,
-          material: {
-            ...obj.material,
-            ...patch,
-            metallic: clampNumber(patch.metallic ?? obj.material.metallic, 0, 1),
-            roughness: clampNumber(patch.roughness ?? obj.material.roughness, 0.04, 1),
-            opacity: clampNumber(patch.opacity ?? obj.material.opacity, 0, 1),
-            emissiveIntensity: clampNumber(
-              patch.emissiveIntensity ?? obj.material.emissiveIntensity,
-              0,
-              5,
-            ),
-          },
-        };
-      }),
-    }));
+    setStateWithHistory("質感の調整", (prev) => {
+      const target = prev.objects.find((obj) => obj.id === objectId);
+      if (!target || target.locked) return prev;
+      return {
+        ...prev,
+        objects: prev.objects.map((obj) => {
+          if (obj.id !== objectId || obj.locked) return obj;
+          return {
+            ...obj,
+            material: {
+              ...obj.material,
+              ...patch,
+              metallic: clampNumber(patch.metallic ?? obj.material.metallic, 0, 1),
+              roughness: clampNumber(patch.roughness ?? obj.material.roughness, 0.04, 1),
+              opacity: clampNumber(patch.opacity ?? obj.material.opacity, 0, 1),
+              emissiveIntensity: clampNumber(
+                patch.emissiveIntensity ?? obj.material.emissiveIntensity,
+                0,
+                5,
+              ),
+            },
+          };
+        }),
+      };
+    });
   },
 
   setObjectMaterialPreset(objectId: string, presetId: MaterialPreset3DId): void {
     const preset = getMaterialPreset3D(presetId);
-    setState((prev) => ({
-      ...prev,
-      objects: prev.objects.map((obj) => {
-        if (obj.id !== objectId || obj.locked) return obj;
-        return {
-          ...obj,
-          materialPreset: presetId,
-          material: buildMaterialPatchForPreset(obj.material, presetId),
-        };
-      }),
-      statusMessage: `質感を「${preset.label}」へ切り替えました`,
-    }));
+    setStateWithHistory(`質感「${preset.label}」適用`, (prev) => {
+      const target = prev.objects.find((obj) => obj.id === objectId);
+      if (!target || target.locked) return prev;
+      return {
+        ...prev,
+        objects: prev.objects.map((obj) => {
+          if (obj.id !== objectId || obj.locked) return obj;
+          return {
+            ...obj,
+            materialPreset: presetId,
+            material: buildMaterialPatchForPreset(obj.material, presetId),
+          };
+        }),
+        statusMessage: `質感を「${preset.label}」へ切り替えました`,
+      };
+    });
   },
 
   setLightingRig(rigId: StudioLightingRigId): void {
     const rig = getStudioLightingRig(rigId);
-    setState((prev) => ({
+    setStateWithHistory(`照明「${rig.label}」切替`, (prev) => ({
       ...prev,
       lightingRigId: rig.id,
       useCustomLighting: false,
@@ -1203,6 +1533,7 @@ export const scene3dActions = {
     raw: Partial<Scene3DState> | Partial<PersistedScene3DSnapshot> | null | undefined,
   ): void {
     state = hydrateScene3DStateSnapshot(raw);
+    clearHistory();
     emitChange();
   },
 
@@ -1346,7 +1677,7 @@ export const scene3dActions = {
     easing: EasingKind = "ease_in_out",
     timeMs?: number,
   ): void {
-    setState((prev) => {
+    setStateWithHistory("オブジェクト KF 記録", (prev) => {
       const targetTime = clampNumber(
         timeMs ?? prev.currentTimeMs,
         0,
@@ -1371,18 +1702,23 @@ export const scene3dActions = {
   },
 
   removeObjectKeyframeAt(objectId: string, timeMs: number): void {
-    setState((prev) => ({
-      ...prev,
-      objects: prev.objects.map((obj) =>
-        obj.id === objectId
-          ? { ...obj, keyframes: removeObjectKeyframe(obj.keyframes, timeMs) }
-          : obj,
-      ),
-    }));
+    setStateWithHistory("オブジェクト KF 削除", (prev) => {
+      const target = prev.objects.find((obj) => obj.id === objectId);
+      if (!target) return prev;
+      const nextKfs = removeObjectKeyframe(target.keyframes, timeMs);
+      if (nextKfs.length === target.keyframes.length) return prev;
+      return {
+        ...prev,
+        objects: prev.objects.map((obj) =>
+          obj.id === objectId ? { ...obj, keyframes: nextKfs } : obj,
+        ),
+        statusMessage: `${(timeMs / 1000).toFixed(2)}s のオブジェクトキーフレームを削除しました`,
+      };
+    });
   },
 
   recordCameraKeyframe(easing: EasingKind = "ease_in_out", timeMs?: number, hold = false): void {
-    setState((prev) => {
+    setStateWithHistory("カメラ KF 記録", (prev) => {
       const targetTime = clampNumber(
         timeMs ?? prev.currentTimeMs,
         0,
@@ -1453,10 +1789,15 @@ export const scene3dActions = {
   },
 
   removeCameraKeyframeAt(timeMs: number): void {
-    setState((prev) => ({
-      ...prev,
-      cameraKeyframes: removeCameraKeyframe(prev.cameraKeyframes, timeMs),
-    }));
+    setStateWithHistory("カメラ KF 削除", (prev) => {
+      const nextKfs = removeCameraKeyframe(prev.cameraKeyframes, timeMs);
+      if (nextKfs.length === prev.cameraKeyframes.length) return prev;
+      return {
+        ...prev,
+        cameraKeyframes: nextKfs,
+        statusMessage: `${(timeMs / 1000).toFixed(2)}s のカメラキーフレームを削除しました`,
+      };
+    });
   },
 
   setCurrentTimeMs(timeMs: number): void {

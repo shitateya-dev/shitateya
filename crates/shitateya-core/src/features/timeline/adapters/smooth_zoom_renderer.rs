@@ -1383,8 +1383,11 @@ fn feed_layer_to_fifo(
     let apply_keyer = layer.has_active_keyer();
     let has_tracked_mosaic = layer.has_active_mosaic_blur();
     let has_keyframed_blur = layer.has_keyframed_blur();
-    let apply_adv_color =
-        layer.has_advanced_color_grade() || apply_keyer || has_tracked_mosaic || has_keyframed_blur;
+    let apply_adv_color = layer.has_primary_color_adjustment()
+        || layer.has_advanced_color_grade()
+        || apply_keyer
+        || has_tracked_mosaic
+        || has_keyframed_blur;
     let has_animated_grain = layer
         .advanced_color
         .as_ref()

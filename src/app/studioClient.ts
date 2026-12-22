@@ -15,7 +15,10 @@ import {
   resolveVisibleVisualClipsAt,
   resolveVisibleVisualClipsAtFrame,
 } from "../features/timeline/playbackEngine";
-import { buildLocalPreviewCachePlan } from "../features/timeline/previewCacheStore";
+import {
+  buildLocalPreviewCachePlan,
+  previewCacheStoreActions,
+} from "../features/timeline/previewCacheStore";
 import {
   buildDemoProjectHubSnapshot,
   DEFAULT_BROWSER_PROJECTS_DIR,
@@ -4285,11 +4288,13 @@ export function createBrowserStudioClient(options?: {
       const record = requireRecord(input.projectId);
       const ready = previewReadyHashes.get(input.projectId) ?? new Set<string>();
       const rendering = previewRenderingHashes.get(input.projectId) ?? new Set<string>();
+      const diag = previewCacheStoreActions.getDiagnostics(input.projectId);
       const plan = buildLocalPreviewCachePlan({
         timeline: record.timeline,
         scale: input.previewScale ?? "full",
         readyHashes: ready,
         renderingHashes: rendering,
+        sourceFingerprints: diag.sourceFingerprints,
       });
       return {
         ...plan,
@@ -4325,11 +4330,13 @@ export function createBrowserStudioClient(options?: {
       }
       rendering.clear();
 
+      const diag = previewCacheStoreActions.getDiagnostics(input.projectId);
       const plan = buildLocalPreviewCachePlan({
         timeline: record.timeline,
         scale: input.previewScale ?? "full",
         readyHashes: ready,
         renderingHashes: rendering,
+        sourceFingerprints: diag.sourceFingerprints,
       });
       const priorityMs = Math.max(0, input.priorityMs ?? 0);
       const startIdx = Math.max(
@@ -4363,6 +4370,7 @@ export function createBrowserStudioClient(options?: {
         scale: input.previewScale ?? "full",
         readyHashes: ready,
         renderingHashes: rendering,
+        sourceFingerprints: diag.sourceFingerprints,
       });
       return {
         ...immediate,

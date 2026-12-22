@@ -29,6 +29,110 @@ export interface PreviewCachePlan {
   readonly segments: readonly PreviewCacheSegmentStatus[];
 }
 
+export interface SegmentSourceDependency {
+  readonly segmentIndex: number;
+  readonly startMs: number;
+  readonly endMs: number;
+  readonly sourcePaths: readonly string[];
+  readonly sourceLabels: readonly string[];
+  readonly includesCompoundClip: boolean;
+}
+
+export interface CacheInvalidationReport {
+  readonly totalSegments: number;
+  readonly invalidatedIndices: readonly number[];
+  readonly reusedIndices: readonly number[];
+  readonly staleHashCount: number;
+  readonly cacheHitRatio: number;
+  readonly impactedBySource: Readonly<Record<string, readonly number[]>>;
+}
+
+export interface CacheStalenessCheck {
+  readonly checkedSegments: number;
+  readonly staleSegmentIndices: readonly number[];
+  readonly staleFrameCount: number;
+  readonly isClean: boolean;
+}
+
+export interface CacheMetricsSample {
+  readonly label: string;
+  readonly displayWaitMs: number;
+  readonly droppedFrames: number;
+  readonly peakMemoryMb: number;
+  readonly exportDurationMs: number;
+  readonly cachedSegmentHits: number;
+  readonly renderedSegmentCount: number;
+  readonly totalSegmentCount: number;
+}
+
+export interface CacheBudgetThresholds {
+  readonly maxDisplayWaitMs: number;
+  readonly maxDroppedFrames: number;
+  readonly maxPeakMemoryMb: number;
+  readonly maxExportDurationMs: number;
+  readonly minCacheHitRatioAfterEdit: number;
+  readonly requireWaitImprovement: boolean;
+}
+
+export type CacheBenchmarkProfile = "short_form" | "long_form";
+
+export const DEFAULT_SHORT_FORM_CACHE_BUDGET: CacheBudgetThresholds = {
+  maxDisplayWaitMs: 4_000,
+  maxDroppedFrames: 0,
+  maxPeakMemoryMb: 1_024,
+  maxExportDurationMs: 10_000,
+  minCacheHitRatioAfterEdit: 0.5,
+  requireWaitImprovement: true,
+};
+
+export const DEFAULT_LONG_FORM_CACHE_BUDGET: CacheBudgetThresholds = {
+  maxDisplayWaitMs: 6_000,
+  maxDroppedFrames: 1,
+  maxPeakMemoryMb: 1_536,
+  maxExportDurationMs: 25_000,
+  minCacheHitRatioAfterEdit: 0.75,
+  requireWaitImprovement: true,
+};
+
+export interface CacheMetricVerdict {
+  readonly metricKey:
+    | "display_wait_ms"
+    | "dropped_frames"
+    | "peak_memory_mb"
+    | "export_duration_ms"
+    | "cache_hit_ratio";
+  readonly labelJa: string;
+  readonly unit: string;
+  readonly beforeValue: number;
+  readonly afterValue: number;
+  readonly budgetLimit: number;
+  readonly deltaValue: number;
+  readonly improvementRatio: number;
+  readonly withinBudget: boolean;
+}
+
+export interface CacheBenchmarkReport {
+  readonly profile: CacheBenchmarkProfile;
+  readonly timelineDurationMs: number;
+  readonly width: number;
+  readonly height: number;
+  readonly fps: number;
+  readonly before: CacheMetricsSample;
+  readonly after: CacheMetricsSample;
+  readonly budgets: CacheBudgetThresholds;
+  readonly verdicts: readonly CacheMetricVerdict[];
+  readonly staleFrameCount: number;
+  readonly passed: boolean;
+  readonly summaryJa: string;
+}
+
+export interface PreviewCacheProjectDiagnostics {
+  readonly lastInvalidation: CacheInvalidationReport | null;
+  readonly stalenessCheck: CacheStalenessCheck | null;
+  readonly benchmarkReport: CacheBenchmarkReport | null;
+  readonly sourceFingerprints: Readonly<Record<string, string>>;
+}
+
 export const DEFAULT_PREVIEW_CACHE_SEGMENT_MS = 2_000;
 export const PREVIEW_CACHE_AV_DRIFT_THRESHOLD_SEC = 0.06;
 
@@ -85,14 +189,6 @@ function fnv1aHex(input: string): string {
   return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
 }
 
-function clipOverlapsSegment(
-  clip: TimelineClipDto_Serialize,
-  segStartMs: number,
-  segEndMs: number,
-): boolean {
-  return clip.startMs < segEndMs && clip.startMs + clip.durationMs > segStartMs;
-}
-
 function isVisualTrackActive(track: TimelineTrackDto_Serialize): boolean {
   return track.kind === "video" && track.visible && !track.muted;
 }
@@ -101,11 +197,89 @@ function isSubtitleTrackActive(track: TimelineTrackDto_Serialize): boolean {
   return track.kind === "subtitle" && track.visible && !track.muted;
 }
 
+const COMPOUND_PREFIX = "compound://";
+
+function extractCompoundIdFromSource(sourcePath: string): string | null {
+  const trimmed = sourcePath.trim();
+  if (!trimmed.startsWith(COMPOUND_PREFIX)) return null;
+  const id = trimmed.slice(COMPOUND_PREFIX.length).trim();
+  return id.length > 0 ? id : null;
+}
+
+/**
+ * Formats a media source path into a clean human-readable display label (filename only,
+ * hiding filesystem paths and internal compound prefixes).
+ */
+export function formatSourceDisplayLabel(sourcePath: string, fallbackName?: string): string {
+  const trimmed = sourcePath.trim();
+  if (trimmed.startsWith(COMPOUND_PREFIX)) {
+    return fallbackName?.trim() || "複合クリップ";
+  }
+  const normalized = trimmed.replace(/\\/g, "/");
+  const base = normalized.split("/").filter(Boolean).pop();
+  return base || fallbackName?.trim() || "素材";
+}
+
+interface ExpandedVisualSegmentClip {
+  readonly trackId: string;
+  readonly clip: TimelineClipDto_Serialize;
+  readonly absStartMs: number;
+  readonly absEndMs: number;
+  readonly fromCompound: boolean;
+  readonly compoundRevision?: number;
+}
+
+function collectExpandedVisualClips(
+  timeline: TimelineSnapshotDto_Serialize,
+): ExpandedVisualSegmentClip[] {
+  const out: ExpandedVisualSegmentClip[] = [];
+  const defs = timeline.compoundDefinitions ?? {};
+  for (const track of timeline.tracks) {
+    if (!isVisualTrackActive(track)) continue;
+    for (const clip of track.clips) {
+      const compoundId = extractCompoundIdFromSource(clip.sourcePath);
+      if (compoundId && defs[compoundId]) {
+        const def = defs[compoundId];
+        const clipStart = clip.startMs;
+        const clipEnd = clip.startMs + clip.durationMs;
+        const sourceIn = clip.sourceInMs ?? 0;
+        for (const innerTrack of def.tracks) {
+          if (!isVisualTrackActive(innerTrack)) continue;
+          for (const leaf of innerTrack.clips) {
+            const mappedStart = clipStart + leaf.startMs - sourceIn;
+            const mappedEnd = mappedStart + leaf.durationMs;
+            const clampedStart = Math.max(clipStart, mappedStart);
+            const clampedEnd = Math.min(clipEnd, mappedEnd);
+            if (clampedEnd <= clampedStart) continue;
+            out.push({
+              trackId: `${track.id}/${innerTrack.id}`,
+              clip: leaf,
+              absStartMs: clampedStart,
+              absEndMs: clampedEnd,
+              fromCompound: true,
+              compoundRevision: def.revision,
+            });
+          }
+        }
+      } else {
+        out.push({
+          trackId: track.id,
+          clip,
+          absStartMs: clip.startMs,
+          absEndMs: clip.startMs + clip.durationMs,
+          fromCompound: false,
+        });
+      }
+    }
+  }
+  return out;
+}
+
 /**
  * Deterministic client-side segment content planner used in browser preview mode
  * (and mirrored by Rust `PreviewCachePlanner` in Tauri desktop mode):
- * hashes ONLY clips, adjustments, and subtitles overlapping each 2-second segment
- * so editing one clip invalidates only the overlapping 1–2 segments.
+ * expands compound clips and hashes ONLY overlapping clips, source content fingerprints,
+ * adjustments, and subtitles so editing or overwriting one asset invalidates ONLY affected segments.
  */
 export function buildLocalPreviewCachePlan(params: {
   readonly timeline: TimelineSnapshotDto_Serialize;
@@ -113,8 +287,9 @@ export function buildLocalPreviewCachePlan(params: {
   readonly readyHashes?: ReadonlySet<string>;
   readonly renderingHashes?: ReadonlySet<string>;
   readonly segmentDurationMs?: number;
+  readonly sourceFingerprints?: Readonly<Record<string, string>>;
 }): PreviewCachePlan {
-  const { timeline, scale = "full", readyHashes, renderingHashes } = params;
+  const { timeline, scale = "full", readyHashes, renderingHashes, sourceFingerprints } = params;
   const segDur = Math.max(
     250,
     Math.round(params.segmentDurationMs ?? DEFAULT_PREVIEW_CACHE_SEGMENT_MS),
@@ -137,6 +312,7 @@ export function buildLocalPreviewCachePlan(params: {
     };
   }
 
+  const expandedVisuals = collectExpandedVisualClips(timeline);
   const segments: PreviewCacheSegmentStatus[] = [];
   let readyCount = 0;
   let index = 0;
@@ -145,29 +321,33 @@ export function buildLocalPreviewCachePlan(params: {
     const endMs = Math.min(totalMs, startMs + segDur);
     const parts: string[] = [`v1|${width}x${height}@${fps}|${startMs}..${endMs}`];
 
+    for (const entry of expandedVisuals) {
+      if (entry.absStartMs >= endMs || entry.absEndMs <= startMs) continue;
+      const clip = entry.clip;
+      const fp = sourceFingerprints?.[clip.sourcePath];
+      parts.push(
+        JSON.stringify({
+          t: entry.trackId,
+          id: clip.id,
+          src: clip.sourcePath,
+          fp: fp ?? null,
+          cmpRev: entry.compoundRevision ?? null,
+          s: entry.absStartMs,
+          e: entry.absEndMs,
+          in: clip.sourceInMs,
+          tr: clip.transform,
+          adj: clip.adjustment,
+          tri: clip.transitionIn,
+          kf: clip.keyframes,
+          ef: clip.effects,
+          bm: clip.blendMode,
+          m3d: clip.model3d,
+        }),
+      );
+    }
+
     for (const track of timeline.tracks) {
-      if (isVisualTrackActive(track)) {
-        for (const clip of track.clips) {
-          if (!clipOverlapsSegment(clip, startMs, endMs)) continue;
-          parts.push(
-            JSON.stringify({
-              t: track.id,
-              id: clip.id,
-              src: clip.sourcePath,
-              s: clip.startMs,
-              d: clip.durationMs,
-              in: clip.sourceInMs,
-              tr: clip.transform,
-              adj: clip.adjustment,
-              tri: clip.transitionIn,
-              kf: clip.keyframes,
-              ef: clip.effects,
-              bm: clip.blendMode,
-              m3d: clip.model3d,
-            }),
-          );
-        }
-      } else if (isSubtitleTrackActive(track)) {
+      if (isSubtitleTrackActive(track)) {
         for (const cue of track.subtitleCues) {
           if (cue.startMs < endMs && cue.endMs > startMs) {
             parts.push(JSON.stringify(cue));
@@ -215,6 +395,279 @@ export function buildLocalPreviewCachePlan(params: {
     readyCount,
     totalCount: segments.length,
     segments,
+  };
+}
+
+/**
+ * Collects per-segment visual source dependencies (including expanded compound clips)
+ * for diagnostics UI and selective invalidation verification.
+ */
+export function collectSegmentSourceDependencies(
+  timeline: TimelineSnapshotDto_Serialize,
+  segmentDurationMs = DEFAULT_PREVIEW_CACHE_SEGMENT_MS,
+): SegmentSourceDependency[] {
+  const segDur = Math.max(250, Math.round(segmentDurationMs));
+  const totalMs = Math.max(0, Math.round(timeline.totalDurationMs));
+  if (totalMs <= 0) return [];
+
+  const expanded = collectExpandedVisualClips(timeline);
+  const deps: SegmentSourceDependency[] = [];
+  let segmentIndex = 0;
+
+  for (let startMs = 0; startMs < totalMs; startMs += segDur) {
+    const endMs = Math.min(totalMs, startMs + segDur);
+    const pathSet = new Set<string>();
+    const labelSet = new Set<string>();
+    let includesCompoundClip = false;
+
+    for (const entry of expanded) {
+      if (entry.absStartMs >= endMs || entry.absEndMs <= startMs) continue;
+      if (entry.fromCompound) {
+        includesCompoundClip = true;
+      }
+      const src = entry.clip.sourcePath.trim();
+      if (src.length > 0) {
+        pathSet.add(src);
+        labelSet.add(formatSourceDisplayLabel(src, entry.clip.name));
+      }
+    }
+
+    deps.push({
+      segmentIndex,
+      startMs,
+      endMs,
+      sourcePaths: Array.from(pathSet).sort(),
+      sourceLabels: Array.from(labelSet).sort(),
+      includesCompoundClip,
+    });
+    segmentIndex += 1;
+  }
+
+  return deps;
+}
+
+/**
+ * Computes selective invalidation diff between `before` and `after` plans.
+ */
+export function analyzeCacheInvalidation(params: {
+  readonly before: PreviewCachePlan;
+  readonly after: PreviewCachePlan;
+  readonly timelineAfter: TimelineSnapshotDto_Serialize;
+  readonly changedSourcePaths: readonly string[];
+}): CacheInvalidationReport {
+  const { before, after, timelineAfter, changedSourcePaths } = params;
+  const beforeMap = new Map<number, string>();
+  for (const seg of before.segments) {
+    beforeMap.set(seg.index, seg.hash);
+  }
+
+  const invalidatedIndices: number[] = [];
+  const reusedIndices: number[] = [];
+  const reusedSet = new Set<number>();
+
+  for (const seg of after.segments) {
+    if (beforeMap.get(seg.index) === seg.hash) {
+      reusedIndices.push(seg.index);
+      reusedSet.add(seg.index);
+    } else {
+      invalidatedIndices.push(seg.index);
+    }
+  }
+
+  const deps = collectSegmentSourceDependencies(timelineAfter, after.segmentDurationMs);
+  const changedSet = new Set(changedSourcePaths);
+  const impactedBySource: Record<string, number[]> = {};
+  let staleHashCount = 0;
+
+  for (const dep of deps) {
+    let touchesChanged = false;
+    for (const src of dep.sourcePaths) {
+      if (changedSet.has(src)) {
+        touchesChanged = true;
+        if (!impactedBySource[src]) {
+          impactedBySource[src] = [];
+        }
+        impactedBySource[src].push(dep.segmentIndex);
+      }
+    }
+    if (touchesChanged && reusedSet.has(dep.segmentIndex)) {
+      staleHashCount += 1;
+    }
+  }
+
+  const totalSegments = after.segments.length;
+  const cacheHitRatio = totalSegments === 0 ? 1 : reusedIndices.length / totalSegments;
+
+  return {
+    totalSegments,
+    invalidatedIndices,
+    reusedIndices,
+    staleHashCount,
+    cacheHitRatio,
+    impactedBySource,
+  };
+}
+
+/**
+ * Verifies that every observed segment hash matches the authoritative expected plan.
+ */
+export function verifyNoStaleCacheSegments(params: {
+  readonly expectedPlan: PreviewCachePlan;
+  readonly observedSegmentHashes: Readonly<Record<number, string>>;
+  readonly framesPerSegment?: number;
+}): CacheStalenessCheck {
+  const framesPerSeg = Math.max(1, Math.round(params.framesPerSegment ?? 20));
+  const staleSegmentIndices: number[] = [];
+  let checkedSegments = 0;
+
+  for (const seg of params.expectedPlan.segments) {
+    const observed = params.observedSegmentHashes[seg.index];
+    if (observed !== undefined) {
+      checkedSegments += 1;
+      if (observed !== seg.hash) {
+        staleSegmentIndices.push(seg.index);
+      }
+    }
+  }
+
+  const staleFrameCount = staleSegmentIndices.length * framesPerSeg;
+  return {
+    checkedSegments,
+    staleSegmentIndices,
+    staleFrameCount,
+    isClean: staleSegmentIndices.length === 0 && staleFrameCount === 0,
+  };
+}
+
+/**
+ * Evaluates before/after performance metrics against pre-defined budget thresholds.
+ */
+export function evaluateCacheBenchmarkReport(params: {
+  readonly profile: CacheBenchmarkProfile;
+  readonly timelineDurationMs: number;
+  readonly width: number;
+  readonly height: number;
+  readonly fps: number;
+  readonly before: CacheMetricsSample;
+  readonly after: CacheMetricsSample;
+  readonly budgets?: CacheBudgetThresholds;
+  readonly staleFrameCount: number;
+}): CacheBenchmarkReport {
+  const { profile, timelineDurationMs, width, height, fps, before, after, staleFrameCount } =
+    params;
+  const budgets =
+    params.budgets ??
+    (profile === "long_form" ? DEFAULT_LONG_FORM_CACHE_BUDGET : DEFAULT_SHORT_FORM_CACHE_BUDGET);
+
+  const beforeHitRatio =
+    before.totalSegmentCount > 0 ? before.cachedSegmentHits / before.totalSegmentCount : 0;
+  const afterHitRatio =
+    after.totalSegmentCount > 0 ? after.cachedSegmentHits / after.totalSegmentCount : 0;
+
+  const waitImprovement =
+    before.displayWaitMs > 0
+      ? (before.displayWaitMs - after.displayWaitMs) / before.displayWaitMs
+      : 0;
+  const waitWithinBudget =
+    after.displayWaitMs <= budgets.maxDisplayWaitMs &&
+    (!budgets.requireWaitImprovement ||
+      before.displayWaitMs <= 0 ||
+      after.displayWaitMs < before.displayWaitMs);
+
+  const dropsWithinBudget = after.droppedFrames <= budgets.maxDroppedFrames;
+  const memWithinBudget = after.peakMemoryMb > 0 && after.peakMemoryMb <= budgets.maxPeakMemoryMb;
+  const exportWithinBudget =
+    after.exportDurationMs > 0 && after.exportDurationMs <= budgets.maxExportDurationMs;
+  const hitRatioWithinBudget = afterHitRatio >= budgets.minCacheHitRatioAfterEdit;
+
+  const verdicts: CacheMetricVerdict[] = [
+    {
+      metricKey: "display_wait_ms",
+      labelJa: "表示待ち時間",
+      unit: "ms",
+      beforeValue: before.displayWaitMs,
+      afterValue: after.displayWaitMs,
+      budgetLimit: budgets.maxDisplayWaitMs,
+      deltaValue: after.displayWaitMs - before.displayWaitMs,
+      improvementRatio: waitImprovement,
+      withinBudget: waitWithinBudget,
+    },
+    {
+      metricKey: "dropped_frames",
+      labelJa: "飛んだコマ数",
+      unit: "コマ",
+      beforeValue: before.droppedFrames,
+      afterValue: after.droppedFrames,
+      budgetLimit: budgets.maxDroppedFrames,
+      deltaValue: after.droppedFrames - before.droppedFrames,
+      improvementRatio:
+        before.droppedFrames > 0
+          ? (before.droppedFrames - after.droppedFrames) / before.droppedFrames
+          : 0,
+      withinBudget: dropsWithinBudget,
+    },
+    {
+      metricKey: "peak_memory_mb",
+      labelJa: "最大使用メモリ",
+      unit: "MB",
+      beforeValue: before.peakMemoryMb,
+      afterValue: after.peakMemoryMb,
+      budgetLimit: budgets.maxPeakMemoryMb,
+      deltaValue: after.peakMemoryMb - before.peakMemoryMb,
+      improvementRatio:
+        before.peakMemoryMb > 0
+          ? (before.peakMemoryMb - after.peakMemoryMb) / before.peakMemoryMb
+          : 0,
+      withinBudget: memWithinBudget,
+    },
+    {
+      metricKey: "export_duration_ms",
+      labelJa: "納品映像書き出し時間",
+      unit: "ms",
+      beforeValue: before.exportDurationMs,
+      afterValue: after.exportDurationMs,
+      budgetLimit: budgets.maxExportDurationMs,
+      deltaValue: after.exportDurationMs - before.exportDurationMs,
+      improvementRatio:
+        before.exportDurationMs > 0
+          ? (before.exportDurationMs - after.exportDurationMs) / before.exportDurationMs
+          : 0,
+      withinBudget: exportWithinBudget,
+    },
+    {
+      metricKey: "cache_hit_ratio",
+      labelJa: "キャッシュ再利用率",
+      unit: "%",
+      beforeValue: beforeHitRatio * 100,
+      afterValue: afterHitRatio * 100,
+      budgetLimit: budgets.minCacheHitRatioAfterEdit * 100,
+      deltaValue: (afterHitRatio - beforeHitRatio) * 100,
+      improvementRatio: afterHitRatio - beforeHitRatio,
+      withinBudget: hitRatioWithinBudget,
+    },
+  ];
+
+  const passed = verdicts.every((v) => v.withinBudget) && staleFrameCount === 0;
+  const failedLabels = verdicts.filter((v) => !v.withinBudget).map((v) => v.labelJa);
+  const summaryJa = passed
+    ? `許容範囲内（古い絵 0 コマ・待ち時間 ${before.displayWaitMs.toFixed(1)}ms → ${after.displayWaitMs.toFixed(1)}ms・ヒット率 ${(afterHitRatio * 100).toFixed(1)}%）`
+    : staleFrameCount > 0
+      ? `要確認（古い絵 ${staleFrameCount} コマ検出 / 超過項目: ${failedLabels.length > 0 ? failedLabels.join("・") : "なし"}）`
+      : `許容範囲超過（対象: ${failedLabels.join("・")}）`;
+
+  return {
+    profile,
+    timelineDurationMs,
+    width,
+    height,
+    fps,
+    before,
+    after,
+    budgets,
+    verdicts,
+    staleFrameCount,
+    passed,
+    summaryJa,
   };
 }
 
@@ -331,10 +784,19 @@ export function computeVideoSyncCorrection(params: {
 
 interface PreviewCacheStoreState {
   readonly plansByProject: Readonly<Record<string, PreviewCachePlan>>;
+  readonly diagnosticsByProject: Readonly<Record<string, PreviewCacheProjectDiagnostics>>;
 }
+
+const EMPTY_DIAGNOSTICS: PreviewCacheProjectDiagnostics = {
+  lastInvalidation: null,
+  stalenessCheck: null,
+  benchmarkReport: null,
+  sourceFingerprints: {},
+};
 
 let storeState: PreviewCacheStoreState = {
   plansByProject: {},
+  diagnosticsByProject: {},
 };
 
 const listeners = new Set<() => void>();
@@ -366,9 +828,22 @@ export function usePreviewCachePlan(projectId: string | null | undefined): Previ
   return state.plansByProject[projectId] ?? null;
 }
 
+export function usePreviewCacheDiagnostics(
+  projectId: string | null | undefined,
+): PreviewCacheProjectDiagnostics {
+  const state = useSyncExternalStore(
+    subscribePreviewCacheStore,
+    getPreviewCacheStoreState,
+    getPreviewCacheStoreState,
+  );
+  if (!projectId) return EMPTY_DIAGNOSTICS;
+  return state.diagnosticsByProject[projectId] ?? EMPTY_DIAGNOSTICS;
+}
+
 export const previewCacheStoreActions = {
   setPlan(plan: PreviewCachePlan): void {
     storeState = {
+      ...storeState,
       plansByProject: {
         ...storeState.plansByProject,
         [plan.projectId]: plan,
@@ -381,16 +856,54 @@ export const previewCacheStoreActions = {
     return storeState.plansByProject[projectId] ?? null;
   },
 
+  setDiagnostics(projectId: string, patch: Partial<PreviewCacheProjectDiagnostics>): void {
+    const prev = storeState.diagnosticsByProject[projectId] ?? EMPTY_DIAGNOSTICS;
+    storeState = {
+      ...storeState,
+      diagnosticsByProject: {
+        ...storeState.diagnosticsByProject,
+        [projectId]: {
+          ...prev,
+          ...patch,
+        },
+      },
+    };
+    emitChange();
+  },
+
+  getDiagnostics(projectId: string): PreviewCacheProjectDiagnostics {
+    return storeState.diagnosticsByProject[projectId] ?? EMPTY_DIAGNOSTICS;
+  },
+
+  bumpSourceFingerprint(projectId: string, sourcePath: string, contentFingerprint: string): void {
+    const prev = storeState.diagnosticsByProject[projectId] ?? EMPTY_DIAGNOSTICS;
+    storeState = {
+      ...storeState,
+      diagnosticsByProject: {
+        ...storeState.diagnosticsByProject,
+        [projectId]: {
+          ...prev,
+          sourceFingerprints: {
+            ...prev.sourceFingerprints,
+            [sourcePath]: contentFingerprint,
+          },
+        },
+      },
+    };
+    emitChange();
+  },
+
   clearProject(projectId: string): void {
-    if (!(projectId in storeState.plansByProject)) return;
-    const next = { ...storeState.plansByProject };
-    delete next[projectId];
-    storeState = { plansByProject: next };
+    const nextPlans = { ...storeState.plansByProject };
+    delete nextPlans[projectId];
+    const nextDiag = { ...storeState.diagnosticsByProject };
+    delete nextDiag[projectId];
+    storeState = { plansByProject: nextPlans, diagnosticsByProject: nextDiag };
     emitChange();
   },
 
   reset(): void {
-    storeState = { plansByProject: {} };
+    storeState = { plansByProject: {}, diagnosticsByProject: {} };
     emitChange();
   },
 };

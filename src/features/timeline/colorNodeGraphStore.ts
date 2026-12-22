@@ -6,23 +6,33 @@ import {
   type ColorNodeKind,
   type ColorNodeTemplateId,
   type ColorNodeTopology,
+  cloneColorNodeGraph,
   createDefaultColorNodeGraph,
   normalizeColorNodeGraph,
   removeNode,
   resetNode,
   type SerialCustomGradeDelta,
   selectGraphNode,
+  setAllNodesBypassed,
   setGraphTopology,
   setNodeBypass,
   setNodeBypassByKind,
+  toggleAllNodesBypassed,
   toggleNodeBypass,
   updateSerialNodeGrade,
 } from "./colorNodeGraphEngine";
 
 export const COLOR_NODE_GRAPH_STORAGE_KEY = "shitateya.timeline.colorNodeGraph.v1";
+const MAX_NODE_GRAPH_HISTORY = 50;
+
+export interface ColorNodeGraphHistoryEntry {
+  readonly past: readonly ColorNodeGraphSpec[];
+  readonly future: readonly ColorNodeGraphSpec[];
+}
 
 export interface ColorNodeGraphStoreSnapshot {
   readonly graphsByKey: Readonly<Record<string, ColorNodeGraphSpec>>;
+  readonly historyByKey?: Readonly<Record<string, ColorNodeGraphHistoryEntry>>;
 }
 
 const DEFAULT_PROJECT_SCOPE = "default";
@@ -113,6 +123,7 @@ function clearPersistedGraphs(): void {
 
 let currentSnapshot: ColorNodeGraphStoreSnapshot = {
   graphsByKey: readPersistedGraphs(),
+  historyByKey: {},
 };
 
 const listeners = new Set<() => void>();
@@ -169,6 +180,7 @@ function mutateClipGraph(
   projectId: string | null | undefined,
   clipId: string | null | undefined,
   updater: (current: ColorNodeGraphSpec) => ColorNodeGraphSpec,
+  options?: { recordHistory?: boolean },
 ): ColorNodeGraphSpec {
   const key = buildColorNodeGraphKey(projectId, clipId);
   if (!key) return DEFAULT_COLOR_NODE_GRAPH;
@@ -177,13 +189,41 @@ function mutateClipGraph(
   if (next === current && Object.hasOwn(currentSnapshot.graphsByKey, key)) {
     return current;
   }
+  const prevHistory = currentSnapshot.historyByKey?.[key] ?? { past: [], future: [] };
+  const nextHistoryByKey =
+    options?.recordHistory === false
+      ? (currentSnapshot.historyByKey ?? {})
+      : {
+          ...(currentSnapshot.historyByKey ?? {}),
+          [key]: {
+            past: [...prevHistory.past, cloneColorNodeGraph(current)].slice(
+              -MAX_NODE_GRAPH_HISTORY,
+            ),
+            future: [],
+          },
+        };
   commitSnapshot({
     graphsByKey: {
       ...currentSnapshot.graphsByKey,
       [key]: next,
     },
+    historyByKey: nextHistoryByKey,
   });
   return next;
+}
+
+export function getClipColorNodeGraphHistoryCounts(
+  snapshot: ColorNodeGraphStoreSnapshot,
+  projectId: string | null | undefined,
+  clipId: string | null | undefined,
+): { undoCount: number; redoCount: number } {
+  const key = buildColorNodeGraphKey(projectId, clipId);
+  if (!key) return { undoCount: 0, redoCount: 0 };
+  const entry = snapshot.historyByKey?.[key];
+  return {
+    undoCount: entry?.past.length ?? 0,
+    redoCount: entry?.future.length ?? 0,
+  };
 }
 
 export const colorNodeGraphActions = {
@@ -208,7 +248,78 @@ export const colorNodeGraphActions = {
     clipId: string | null | undefined,
     nodeId: string,
   ): ColorNodeGraphSpec {
-    return mutateClipGraph(projectId, clipId, (current) => selectGraphNode(current, nodeId));
+    return mutateClipGraph(projectId, clipId, (current) => selectGraphNode(current, nodeId), {
+      recordHistory: false,
+    });
+  },
+
+  setAllBypassed(
+    projectId: string | null | undefined,
+    clipId: string | null | undefined,
+    allBypassed: boolean,
+  ): ColorNodeGraphSpec {
+    return mutateClipGraph(projectId, clipId, (current) =>
+      setAllNodesBypassed(current, allBypassed),
+    );
+  },
+
+  toggleAllBypassed(
+    projectId: string | null | undefined,
+    clipId: string | null | undefined,
+  ): ColorNodeGraphSpec {
+    return mutateClipGraph(projectId, clipId, (current) => toggleAllNodesBypassed(current));
+  },
+
+  undo(
+    projectId: string | null | undefined,
+    clipId: string | null | undefined,
+  ): ColorNodeGraphSpec | null {
+    const key = buildColorNodeGraphKey(projectId, clipId);
+    if (!key) return null;
+    const entry = currentSnapshot.historyByKey?.[key];
+    if (!entry || entry.past.length === 0) return null;
+    const current = currentSnapshot.graphsByKey[key] ?? DEFAULT_COLOR_NODE_GRAPH;
+    const restored = entry.past[entry.past.length - 1];
+    commitSnapshot({
+      graphsByKey: {
+        ...currentSnapshot.graphsByKey,
+        [key]: restored,
+      },
+      historyByKey: {
+        ...(currentSnapshot.historyByKey ?? {}),
+        [key]: {
+          past: entry.past.slice(0, -1),
+          future: [cloneColorNodeGraph(current), ...entry.future].slice(0, MAX_NODE_GRAPH_HISTORY),
+        },
+      },
+    });
+    return restored;
+  },
+
+  redo(
+    projectId: string | null | undefined,
+    clipId: string | null | undefined,
+  ): ColorNodeGraphSpec | null {
+    const key = buildColorNodeGraphKey(projectId, clipId);
+    if (!key) return null;
+    const entry = currentSnapshot.historyByKey?.[key];
+    if (!entry || entry.future.length === 0) return null;
+    const current = currentSnapshot.graphsByKey[key] ?? DEFAULT_COLOR_NODE_GRAPH;
+    const restored = entry.future[0];
+    commitSnapshot({
+      graphsByKey: {
+        ...currentSnapshot.graphsByKey,
+        [key]: restored,
+      },
+      historyByKey: {
+        ...(currentSnapshot.historyByKey ?? {}),
+        [key]: {
+          past: [...entry.past, cloneColorNodeGraph(current)].slice(-MAX_NODE_GRAPH_HISTORY),
+          future: entry.future.slice(1),
+        },
+      },
+    });
+    return restored;
   },
 
   toggleNodeBypass(
@@ -301,24 +412,35 @@ export const colorNodeGraphActions = {
   ): ColorNodeGraphSpec {
     const key = buildColorNodeGraphKey(projectId, clipId);
     if (!key) return DEFAULT_COLOR_NODE_GRAPH;
-    if (!Object.hasOwn(currentSnapshot.graphsByKey, key)) {
+    const current = currentSnapshot.graphsByKey[key];
+    if (!current) {
       return DEFAULT_COLOR_NODE_GRAPH;
     }
+    const prevHistory = currentSnapshot.historyByKey?.[key] ?? { past: [], future: [] };
     const nextMap = { ...currentSnapshot.graphsByKey };
     delete nextMap[key];
-    commitSnapshot({ graphsByKey: nextMap });
+    commitSnapshot({
+      graphsByKey: nextMap,
+      historyByKey: {
+        ...(currentSnapshot.historyByKey ?? {}),
+        [key]: {
+          past: [...prevHistory.past, cloneColorNodeGraph(current)].slice(-MAX_NODE_GRAPH_HISTORY),
+          future: [],
+        },
+      },
+    });
     return DEFAULT_COLOR_NODE_GRAPH;
   },
 
   hydrateFromStorage(): ColorNodeGraphStoreSnapshot {
     const restored = readPersistedGraphs();
-    return commitSnapshot({ graphsByKey: restored }, false);
+    return commitSnapshot({ graphsByKey: restored, historyByKey: {} }, false);
   },
 
   resetAll(options?: { clearStorage?: boolean }): void {
     if (options?.clearStorage !== false) {
       clearPersistedGraphs();
     }
-    commitSnapshot({ graphsByKey: {} }, false);
+    commitSnapshot({ graphsByKey: {}, historyByKey: {} }, false);
   },
 };

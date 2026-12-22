@@ -1,4 +1,22 @@
 export type ImageSequenceGapPolicy = "leave_blank" | "hold_previous" | "substitute_path";
+export type ImageSequenceHoldFrames = 1 | 2 | 3;
+
+export const IMAGE_SEQUENCE_HOLD_OPTIONS: readonly ImageSequenceHoldFrames[] = [1, 2, 3];
+export const IMAGE_SEQUENCE_LOOP_MIN = 1;
+export const IMAGE_SEQUENCE_LOOP_MAX = 20;
+
+export function clampImageSequenceHoldFrames(value: number): ImageSequenceHoldFrames {
+  if (!Number.isFinite(value)) return 1;
+  const rounded = Math.round(value);
+  if (rounded <= 1) return 1;
+  if (rounded === 2) return 2;
+  return 3;
+}
+
+export function clampImageSequenceLoopCount(value: number): number {
+  if (!Number.isFinite(value)) return 1;
+  return Math.max(IMAGE_SEQUENCE_LOOP_MIN, Math.min(IMAGE_SEQUENCE_LOOP_MAX, Math.round(value)));
+}
 
 export interface ParsedSequenceFilename {
   prefix: string;
@@ -27,6 +45,26 @@ export interface ImageSequenceSpec {
   missingIndices: number[];
   gapPolicy: ImageSequenceGapPolicy;
   substitutePath: string | null;
+  holdFrames?: ImageSequenceHoldFrames;
+  reverse?: boolean;
+  loopCount?: number;
+}
+
+export interface ImageSequencePlaybackFrame {
+  playbackIndex: number;
+  loopIndex: number;
+  holdStep: number;
+  holdFrames: ImageSequenceHoldFrames;
+  slot: ResolvedSequenceSlot;
+}
+
+export interface ImageSequenceTimingSummary {
+  holdFrames: ImageSequenceHoldFrames;
+  reverse: boolean;
+  loopCount: number;
+  singleCycleFrames: number;
+  totalPlaybackFrames: number;
+  durationSec: number;
 }
 
 export type ResolvedSequenceSlot =
@@ -131,6 +169,9 @@ export function buildImageSequenceFromPaths(
     name?: string;
     gapPolicy?: ImageSequenceGapPolicy;
     substitutePath?: string | null;
+    holdFrames?: ImageSequenceHoldFrames;
+    reverse?: boolean;
+    loopCount?: number;
   } = {},
 ): ImageSequenceSpec {
   if (paths.length === 0) {
@@ -211,6 +252,9 @@ export function buildImageSequenceFromPaths(
     missingIndices,
     gapPolicy,
     substitutePath,
+    holdFrames: clampImageSequenceHoldFrames(options.holdFrames ?? 1),
+    reverse: Boolean(options.reverse),
+    loopCount: clampImageSequenceLoopCount(options.loopCount ?? 1),
   };
 }
 
@@ -231,12 +275,24 @@ export function resolveSequenceSlot(
   }
 
   if (spec.gapPolicy === "hold_previous") {
+    // When playing in reverse, "previous frame in playback order" is the nearest higher-numbered frame.
     let prev: ImageSequenceFrameEntry | null = null;
-    for (const f of spec.frames) {
-      if (f.number < number) {
-        prev = f;
-      } else {
-        break;
+    if (spec.reverse) {
+      for (let i = spec.frames.length - 1; i >= 0; i -= 1) {
+        const f = spec.frames[i];
+        if (f.number > number) {
+          prev = f;
+        } else {
+          break;
+        }
+      }
+    } else {
+      for (const f of spec.frames) {
+        if (f.number < number) {
+          prev = f;
+        } else {
+          break;
+        }
       }
     }
     if (prev) {
@@ -345,6 +401,105 @@ export function updateSequenceGapPolicy(
   };
 }
 
+export function updateSequenceTiming(
+  spec: ImageSequenceSpec,
+  patch: {
+    holdFrames?: number;
+    reverse?: boolean;
+    loopCount?: number;
+  },
+): ImageSequenceSpec {
+  const holdFrames =
+    patch.holdFrames !== undefined
+      ? clampImageSequenceHoldFrames(patch.holdFrames)
+      : clampImageSequenceHoldFrames(spec.holdFrames ?? 1);
+  const reverse = patch.reverse !== undefined ? Boolean(patch.reverse) : Boolean(spec.reverse);
+  const loopCount =
+    patch.loopCount !== undefined
+      ? clampImageSequenceLoopCount(patch.loopCount)
+      : clampImageSequenceLoopCount(spec.loopCount ?? 1);
+  return {
+    ...spec,
+    holdFrames,
+    reverse,
+    loopCount,
+  };
+}
+
+export function computeImageSequenceTimingSummary(
+  spec: ImageSequenceSpec,
+  fps: number,
+): ImageSequenceTimingSummary {
+  const safeFps = Math.max(1, Number.isFinite(fps) ? fps : 24);
+  const holdFrames = clampImageSequenceHoldFrames(spec.holdFrames ?? 1);
+  const reverse = Boolean(spec.reverse);
+  const loopCount = clampImageSequenceLoopCount(spec.loopCount ?? 1);
+  const singleCycleFrames = Math.max(0, spec.totalSlots * holdFrames);
+  const totalPlaybackFrames = singleCycleFrames * loopCount;
+  return {
+    holdFrames,
+    reverse,
+    loopCount,
+    singleCycleFrames,
+    totalPlaybackFrames,
+    durationSec: totalPlaybackFrames / safeFps,
+  };
+}
+
+export function buildImageSequencePlaybackFrames(
+  spec: ImageSequenceSpec,
+): ImageSequencePlaybackFrame[] {
+  const holdFrames = clampImageSequenceHoldFrames(spec.holdFrames ?? 1);
+  const reverse = Boolean(spec.reverse);
+  const loopCount = clampImageSequenceLoopCount(spec.loopCount ?? 1);
+  const baseSlots = listAllResolvedSequenceSlots(spec);
+  const orderedSlots = reverse ? [...baseSlots].reverse() : baseSlots;
+
+  const out: ImageSequencePlaybackFrame[] = [];
+  let playbackIndex = 0;
+  for (let loopIndex = 0; loopIndex < loopCount; loopIndex += 1) {
+    for (const slot of orderedSlots) {
+      for (let holdStep = 0; holdStep < holdFrames; holdStep += 1) {
+        out.push({
+          playbackIndex,
+          loopIndex,
+          holdStep,
+          holdFrames,
+          slot,
+        });
+        playbackIndex += 1;
+      }
+    }
+  }
+  return out;
+}
+
+export function findAdjacentMissingSlotPlaybackIndex(
+  playbackFrames: readonly ImageSequencePlaybackFrame[],
+  currentIndex: number,
+  direction: "prev" | "next",
+): number | null {
+  if (playbackFrames.length === 0) return null;
+  const clamped = Math.max(0, Math.min(playbackFrames.length - 1, Math.floor(currentIndex)));
+  const currentNumber = playbackFrames[clamped]?.slot.number;
+  if (direction === "next") {
+    for (let i = clamped + 1; i < playbackFrames.length; i += 1) {
+      const candidate = playbackFrames[i];
+      if (candidate.slot.isMissingSlot && candidate.slot.number !== currentNumber) {
+        return i;
+      }
+    }
+    return null;
+  }
+  for (let i = clamped - 1; i >= 0; i -= 1) {
+    const candidate = playbackFrames[i];
+    if (candidate.slot.isMissingSlot && candidate.slot.number !== currentNumber) {
+      return i;
+    }
+  }
+  return null;
+}
+
 export function planTransparentPngSequenceExport(
   spec: ImageSequenceSpec,
   options: {
@@ -364,9 +519,9 @@ export function planTransparentPngSequenceExport(
   const padWidth = options.padWidth ?? Math.max(4, spec.padWidth);
   const transparentBackground = options.transparentBackground ?? true;
   const sep = outputDir.endsWith("/") || outputDir.endsWith("\\") ? "" : "/";
-
+  const playbackFrames = buildImageSequencePlaybackFrames(spec);
   const plannedPaths: string[] = [];
-  for (let i = 0; i < spec.totalSlots; i += 1) {
+  for (let i = 0; i < playbackFrames.length; i += 1) {
     const fileName = formatSequenceFilename(prefix, startNumber + i, padWidth);
     plannedPaths.push(`${outputDir}${sep}${fileName}`);
   }
@@ -377,7 +532,7 @@ export function planTransparentPngSequenceExport(
     startNumber,
     padWidth,
     transparentBackground,
-    frameCount: spec.totalSlots,
+    frameCount: playbackFrames.length,
     plannedPaths,
   };
 }
