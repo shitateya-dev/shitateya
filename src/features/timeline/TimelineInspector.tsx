@@ -38,6 +38,7 @@ import type {
   AudioMixPresetDto,
   ClipColorAdjustmentDto,
   ClipTransformDto,
+  KeyframePropertyDto,
   TimelineBlendModeDto,
 } from "../../generated/bindings";
 import { ClipAttributesTagsPanel } from "./ClipAttributesTagsPanel";
@@ -115,6 +116,8 @@ export function TimelineInspector({
   onSpeedRampApply,
 }: TimelineInspectorProps) {
   const [activeTab, setActiveTab] = useState<InspectorTabId>(initialTab);
+  const [requestedKeyframeProperty, setRequestedKeyframeProperty] =
+    useState<KeyframePropertyDto | null>(null);
   const [audioMixOpen, setAudioMixOpen] = useState(initialAudioMixOpen);
   const [attrsTagsOpen, setAttrsTagsOpen] = useState(initialAttrsTagsOpen);
   const [colorClipboard, setColorClipboard] = useState<ColorGradeClipboard | null>(null);
@@ -654,11 +657,23 @@ export function TimelineInspector({
         )}
 
         {activeTab === "keyframe" && (
-          <KeyframeInspectorTab studio={studio} selectedClip={selectedClip} />
+          <KeyframeInspectorTab
+            studio={studio}
+            selectedClip={selectedClip}
+            requestedProperty={requestedKeyframeProperty}
+            onRequestedPropertyHandled={() => setRequestedKeyframeProperty(null)}
+          />
         )}
 
         {activeTab === "effects" && (
-          <EffectsInspectorTab studio={studio} selectedClip={selectedClip} />
+          <EffectsInspectorTab
+            studio={studio}
+            selectedClip={selectedClip}
+            onOpenBlurKeyframeGraph={() => {
+              setRequestedKeyframeProperty("blur_radius");
+              setActiveTab("keyframe");
+            }}
+          />
         )}
 
         {activeTab === "clip" && (

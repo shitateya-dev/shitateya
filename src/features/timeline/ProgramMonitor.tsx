@@ -73,6 +73,7 @@ import {
   resolveKaraokeCueConfig,
   useKaraokeSubtitleStore,
 } from "./karaokeSubtitleStore";
+import { evaluateClipBlurRadiusAtPlayhead } from "./keyframeCurveMath";
 import { MonitorTransformOverlay } from "./MonitorTransformOverlay";
 import {
   type MulticamAssignableAsset,
@@ -2079,10 +2080,14 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
         const halfW = drawW * 0.5;
         const halfH = drawH * 0.5;
         const activeKeyer = resolveKeyerForClip(clip);
+        const clipBlurPx = evaluateClipBlurRadiusAtPlayhead(clip, studio.playheadMs) * previewScale;
 
         const drawClipIntoContext = (clipCtx: CanvasRenderingContext2D) => {
           clipCtx.save();
           clipCtx.globalAlpha = Math.max(0.05, Math.min(1, tr.opacity));
+          if (clipBlurPx > 0.05 && "filter" in clipCtx) {
+            clipCtx.filter = `blur(${clipBlurPx.toFixed(2)}px)`;
+          }
           clipCtx.translate(centerX, centerY);
           if (Math.abs(rotationRad) > 1e-4) {
             clipCtx.rotate(rotationRad);
