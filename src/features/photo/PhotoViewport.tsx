@@ -76,6 +76,7 @@ import {
   usePhotoGuidesState,
 } from "./guidesAlignmentEngine";
 import { samplePixelHexAtNormalizedCoords } from "./magicWandRefineEngine";
+import { buildPenCutoutSvgPath, PEN_CUTOUT_MIN_CLOSED_POINTS } from "./penCutoutEngine";
 import {
   computePerspectiveGridLines,
   PERSPECTIVE_CORNER_META,
@@ -112,6 +113,7 @@ import {
   photoProActions,
   type RulerGuideAxis,
   resolveEffectiveLayerTransform,
+  resolveLayerPenCutout,
   resolveLayerPerspectiveWarp,
   resolveProjectCanvasExtensionFill,
   resolveProjectMagicWandPreviewSample,
@@ -712,6 +714,16 @@ export function PhotoViewport({
         : proState.layerPerspectiveWarp,
     [proState.layerPerspectiveWarp, proState.layerPerspectiveWarpByProject, projectId],
   );
+  const activeLayerPenCutout = useMemo(
+    () =>
+      projectId && proState.layerPenCutoutByProject[projectId]
+        ? {
+            ...proState.layerPenCutout,
+            ...proState.layerPenCutoutByProject[projectId],
+          }
+        : proState.layerPenCutout,
+    [proState.layerPenCutout, proState.layerPenCutoutByProject, projectId],
+  );
   const gradientPatternState = useGradientPatternState();
   const activeLayerGradientPattern = useMemo(
     () => resolveProjectGradientPatternMap(gradientPatternState, projectId),
@@ -768,6 +780,34 @@ export function PhotoViewport({
   );
   const [draggingPerspectiveCorner, setDraggingPerspectiveCorner] =
     useState<PerspectiveCornerIndex | null>(null);
+  const isPenCutoutEditInteractive = Boolean(
+    hasLayers && retouchTargetLayerId && proState.penCutoutEditActive,
+  );
+  const activeTargetPenCutout = useMemo(
+    () => resolveLayerPenCutout(proState, retouchTargetLayerId, projectId),
+    [proState, retouchTargetLayerId, projectId],
+  );
+  const penCutoutSvgPathD = useMemo(
+    () =>
+      isPenCutoutEditInteractive && activeTargetPenCutout.points.length > 0
+        ? buildPenCutoutSvgPath(
+            activeTargetPenCutout.points,
+            activeTargetPenCutout.curveMode,
+            activeTargetPenCutout.closed,
+            100,
+          )
+        : "",
+    [
+      isPenCutoutEditInteractive,
+      activeTargetPenCutout.points,
+      activeTargetPenCutout.curveMode,
+      activeTargetPenCutout.closed,
+    ],
+  );
+  const [draggingPenCutoutPointId, setDraggingPenCutoutPointId] = useState<string | null>(null);
+  const [penCutoutHoverNorm, setPenCutoutHoverNorm] = useState<{ x: number; y: number } | null>(
+    null,
+  );
   const detailDehazeState = usePhotoDetailDehazeState();
   const activeLayerDetailDehazeMap = useMemo(
     () => resolveProjectPhotoDetailDehazeMap(detailDehazeState, projectId),
@@ -1072,6 +1112,98 @@ export function PhotoViewport({
     [retouchTargetLayerId, projectId],
   );
 
+  // Enter / Escape / Backspace shortcuts for Pen Cutout interactive path editing
+  useEffect(() => {
+    if (!isPenCutoutEditInteractive || typeof window === "undefined") return;
+    const onPenCutoutKeyDown = (e: KeyboardEvent) => {
+      const activeEl = document.activeElement as HTMLElement | null;
+      const inInput = Boolean(
+        activeEl &&
+          (activeEl.tagName === "INPUT" ||
+            activeEl.tagName === "TEXTAREA" ||
+            activeEl.tagName === "SELECT" ||
+            activeEl.isContentEditable),
+      );
+      if (e.key === "Escape") {
+        photoProActions.setPenCutoutEditActive(false);
+        setDraggingPenCutoutPointId(null);
+        setPenCutoutHoverNorm(null);
+        return;
+      }
+      if (inInput || !retouchTargetLayerId) return;
+      if (e.key === "Enter") {
+        const latest = resolveLayerPenCutout(getPhotoProState(), retouchTargetLayerId, projectId);
+        if (!latest.closed && latest.points.length >= PEN_CUTOUT_MIN_CLOSED_POINTS) {
+          e.preventDefault();
+          photoProActions.closeLayerPenCutout(retouchTargetLayerId, projectId);
+        }
+        return;
+      }
+      if (e.key === "Backspace" || e.key === "Delete") {
+        const latest = resolveLayerPenCutout(getPhotoProState(), retouchTargetLayerId, projectId);
+        if (latest.points.length > 0) {
+          e.preventDefault();
+          photoProActions.removeLastLayerPenCutoutPoint(retouchTargetLayerId, projectId);
+        }
+      }
+    };
+    window.addEventListener("keydown", onPenCutoutKeyDown);
+    return () => window.removeEventListener("keydown", onPenCutoutKeyDown);
+  }, [isPenCutoutEditInteractive, retouchTargetLayerId, projectId]);
+
+  const beginPenCutoutVertexDrag = useCallback(
+    (pointId: string, isFirstOpenVertex: boolean, e: React.PointerEvent<HTMLButtonElement>) => {
+      if (!retouchTargetLayerId || !stageRef.current) return;
+      e.stopPropagation();
+      e.preventDefault();
+      const startX = e.clientX;
+      const startY = e.clientY;
+      let moved = false;
+      setDraggingPenCutoutPointId(pointId);
+
+      const updateFromClient = (clientX: number, clientY: number) => {
+        const stageEl = stageRef.current;
+        if (!stageEl) return;
+        const rect = stageEl.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+        const ny = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+        photoProActions.updateLayerPenCutoutPoint(
+          retouchTargetLayerId,
+          pointId,
+          { x: nx, y: ny },
+          projectId,
+        );
+      };
+
+      const onPointerMove = (moveEvt: PointerEvent) => {
+        if (!moved && Math.hypot(moveEvt.clientX - startX, moveEvt.clientY - startY) >= 4) {
+          moved = true;
+        }
+        if (moved) {
+          updateFromClient(moveEvt.clientX, moveEvt.clientY);
+        }
+      };
+      const onPointerUp = () => {
+        setDraggingPenCutoutPointId(null);
+        window.removeEventListener("pointermove", onPointerMove);
+        window.removeEventListener("pointerup", onPointerUp);
+        window.removeEventListener("pointercancel", onPointerUp);
+        if (!moved && isFirstOpenVertex) {
+          const latest = resolveLayerPenCutout(getPhotoProState(), retouchTargetLayerId, projectId);
+          if (!latest.closed && latest.points.length >= PEN_CUTOUT_MIN_CLOSED_POINTS) {
+            photoProActions.closeLayerPenCutout(retouchTargetLayerId, projectId);
+          }
+        }
+      };
+
+      window.addEventListener("pointermove", onPointerMove);
+      window.addEventListener("pointerup", onPointerUp);
+      window.addEventListener("pointercancel", onPointerUp);
+    },
+    [retouchTargetLayerId, projectId],
+  );
+
   // Enter / Escape / Backspace shortcuts for Pen & Lasso interactive drawing (existing)
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -1248,6 +1380,7 @@ export function PhotoViewport({
       layerStyles: proState.layerStyles,
       layerLiquify: activeLayerLiquify,
       layerPerspectiveWarp: activeLayerPerspectiveWarp,
+      layerPenCutout: activeLayerPenCutout,
       layerBlendIf: activeLayerBlendIf,
       layerGradientPattern: activeLayerGradientPattern,
       layerTextWarpTelop: activeLayerTextWarpTelop,
@@ -1289,6 +1422,7 @@ export function PhotoViewport({
         layerStyles: null,
         layerLiquify: null,
         layerPerspectiveWarp: null,
+        layerPenCutout: null,
         layerBlendIf: null,
         layerGradientPattern: null,
         layerTextWarpTelop: null,
@@ -1320,6 +1454,7 @@ export function PhotoViewport({
     proState.layerStyles,
     activeLayerLiquify,
     activeLayerPerspectiveWarp,
+    activeLayerPenCutout,
     activeLayerBlendIf,
     activeLayerGradientPattern,
     activeLayerTextWarpTelop,
@@ -2735,10 +2870,47 @@ export function PhotoViewport({
       return;
     }
 
+    if (isPenCutoutEditInteractive && retouchTargetLayerId) {
+      const stageEl = stageRef.current;
+      if (stageEl) {
+        const rect = stageEl.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          e.preventDefault();
+          const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+          const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+          const latest = resolveLayerPenCutout(getPhotoProState(), retouchTargetLayerId, projectId);
+          if (!latest.closed) {
+            if (latest.points.length >= PEN_CUTOUT_MIN_CLOSED_POINTS) {
+              const first = latest.points[0];
+              const dxPx = (nx - first.x) * rect.width;
+              const dyPx = (ny - first.y) * rect.height;
+              if (Math.hypot(dxPx, dyPx) <= 14) {
+                photoProActions.closeLayerPenCutout(retouchTargetLayerId, projectId);
+                return;
+              }
+            }
+            photoProActions.addLayerPenCutoutPoint(
+              retouchTargetLayerId,
+              { x: nx, y: ny },
+              projectId,
+            );
+          } else {
+            photoProActions.insertLayerPenCutoutPoint(
+              retouchTargetLayerId,
+              { x: nx, y: ny },
+              projectId,
+            );
+          }
+          return;
+        }
+      }
+    }
+
     if (
       isRetouchPaintInteractive ||
       isDodgeBurnPaintInteractive ||
-      isPerspectiveWarpEditInteractive
+      isPerspectiveWarpEditInteractive ||
+      isPenCutoutEditInteractive
     ) {
       return;
     }
@@ -2861,6 +3033,14 @@ export function PhotoViewport({
       }
       return;
     }
+    if (isPenCutoutEditInteractive && retouchTargetLayerId) {
+      const latest = resolveLayerPenCutout(getPhotoProState(), retouchTargetLayerId, projectId);
+      if (!latest.closed && latest.points.length >= PEN_CUTOUT_MIN_CLOSED_POINTS) {
+        e.preventDefault();
+        photoProActions.closeLayerPenCutout(retouchTargetLayerId, projectId);
+      }
+      return;
+    }
     if (
       isRetouchPaintInteractive ||
       isDodgeBurnPaintInteractive ||
@@ -2915,6 +3095,28 @@ export function PhotoViewport({
           });
         } else {
           setBrushCursorPos(null);
+        }
+      }
+    }
+
+    if (isPenCutoutEditInteractive) {
+      const stageEl = stageRef.current;
+      if (stageEl) {
+        const stageRect = stageEl.getBoundingClientRect();
+        if (
+          stageRect.width > 0 &&
+          stageRect.height > 0 &&
+          e.clientX >= stageRect.left &&
+          e.clientX <= stageRect.right &&
+          e.clientY >= stageRect.top &&
+          e.clientY <= stageRect.bottom
+        ) {
+          setPenCutoutHoverNorm({
+            x: Math.max(0, Math.min(1, (e.clientX - stageRect.left) / stageRect.width)),
+            y: Math.max(0, Math.min(1, (e.clientY - stageRect.top) / stageRect.height)),
+          });
+        } else {
+          setPenCutoutHoverNorm(null);
         }
       }
     }
@@ -3068,7 +3270,7 @@ export function PhotoViewport({
     ? "cursor-grabbing"
     : activeTool === "hand" || isSpacePanning
       ? "cursor-grab"
-      : activeToneEyedropper || isMagicWandPicking
+      : activeToneEyedropper || isMagicWandPicking || isPenCutoutEditInteractive
         ? "cursor-crosshair"
         : activeTool === "zoom"
           ? "cursor-zoom-in"
@@ -4158,99 +4360,102 @@ export function PhotoViewport({
           )}
 
           {/* Direct Layer Free Transform Bounding Box, 8-Way Resize Handles & Rotation Handle */}
-          {selectedLayerBox && selectedLayer && !isPerspectiveWarpEditInteractive && (
-            <div
-              data-testid="layer-transform-overlay"
-              className="pointer-events-none absolute inset-0 z-20"
-            >
+          {selectedLayerBox &&
+            selectedLayer &&
+            !isPerspectiveWarpEditInteractive &&
+            !isPenCutoutEditInteractive && (
               <div
-                data-testid="layer-transform-box"
-                data-layer-id={selectedLayer.id}
-                data-layer-locked={selectedLayer.locked ? "true" : "false"}
-                className={`absolute border ${
-                  selectedLayer.locked
-                    ? "border-dashed border-[var(--status-warn)]/80"
-                    : "border-[#4b8df8] shadow-[0_0_0_1px_rgba(0,0,0,0.45)]"
-                }`}
-                style={{
-                  left: `${(selectedLayerBox.left / Math.max(1, project.canvas.width)) * 100}%`,
-                  top: `${(selectedLayerBox.top / Math.max(1, project.canvas.height)) * 100}%`,
-                  width: `${(selectedLayerBox.width / Math.max(1, project.canvas.width)) * 100}%`,
-                  height: `${(selectedLayerBox.height / Math.max(1, project.canvas.height)) * 100}%`,
-                  transform:
-                    selectedLayerBox.rotationDeg !== 0
-                      ? `rotate(${selectedLayerBox.rotationDeg}deg)`
-                      : undefined,
-                  transformOrigin: "center center",
-                }}
+                data-testid="layer-transform-overlay"
+                className="pointer-events-none absolute inset-0 z-20"
               >
-                {!selectedLayer.locked && (
-                  <>
-                    {/* Direct Move Drag Surface */}
-                    <button
-                      type="button"
-                      aria-label={`${selectedLayer.name} をドラッグ移動`}
-                      onMouseDown={(e) => {
-                        if (isRetouchPaintInteractive || isDodgeBurnPaintInteractive) {
-                          return;
-                        }
-                        if (proState.magicWandSeedPickActive || activeTool === "magic_wand") {
+                <div
+                  data-testid="layer-transform-box"
+                  data-layer-id={selectedLayer.id}
+                  data-layer-locked={selectedLayer.locked ? "true" : "false"}
+                  className={`absolute border ${
+                    selectedLayer.locked
+                      ? "border-dashed border-[var(--status-warn)]/80"
+                      : "border-[#4b8df8] shadow-[0_0_0_1px_rgba(0,0,0,0.45)]"
+                  }`}
+                  style={{
+                    left: `${(selectedLayerBox.left / Math.max(1, project.canvas.width)) * 100}%`,
+                    top: `${(selectedLayerBox.top / Math.max(1, project.canvas.height)) * 100}%`,
+                    width: `${(selectedLayerBox.width / Math.max(1, project.canvas.width)) * 100}%`,
+                    height: `${(selectedLayerBox.height / Math.max(1, project.canvas.height)) * 100}%`,
+                    transform:
+                      selectedLayerBox.rotationDeg !== 0
+                        ? `rotate(${selectedLayerBox.rotationDeg}deg)`
+                        : undefined,
+                    transformOrigin: "center center",
+                  }}
+                >
+                  {!selectedLayer.locked && (
+                    <>
+                      {/* Direct Move Drag Surface */}
+                      <button
+                        type="button"
+                        aria-label={`${selectedLayer.name} をドラッグ移動`}
+                        onMouseDown={(e) => {
+                          if (isRetouchPaintInteractive || isDodgeBurnPaintInteractive) {
+                            return;
+                          }
+                          if (proState.magicWandSeedPickActive || activeTool === "magic_wand") {
+                            e.stopPropagation();
+                            e.preventDefault();
+                            pickMagicWandSeedAt(e.clientX, e.clientY, e.shiftKey);
+                            return;
+                          }
                           e.stopPropagation();
                           e.preventDefault();
-                          pickMagicWandSeedAt(e.clientX, e.clientY, e.shiftKey);
-                          return;
-                        }
-                        e.stopPropagation();
-                        e.preventDefault();
-                        beginLayerMoveDrag(e.clientX, e.clientY);
-                      }}
-                      className="pointer-events-auto absolute inset-0 cursor-move border-0 bg-transparent p-0"
-                    />
-
-                    {/* Rotation Stem & Handle */}
-                    <div className="pointer-events-none absolute -top-6 left-1/2 h-6 w-[1px] -translate-x-1/2 bg-[#4b8df8]" />
-                    <button
-                      type="button"
-                      data-transform-handle="rotate"
-                      data-viewport-control="true"
-                      aria-label="レイヤーを回転 (Shift で15°スナップ)"
-                      title="ドラッグで回転 (Shift キーで 15° スナップ)"
-                      onMouseDown={beginTransformRotateDrag}
-                      className="pointer-events-auto absolute -top-9 left-1/2 flex h-5 w-5 -translate-x-1/2 cursor-grab items-center justify-center rounded-full border border-[#4b8df8] bg-[var(--bg-surface)] text-[#4b8df8] shadow hover:bg-[#4b8df8] hover:text-[#111318]"
-                    >
-                      <RotateCw className="h-2.5 w-2.5" strokeWidth={2.1} />
-                    </button>
-
-                    {/* 8-Way Resize Handles */}
-                    {TRANSFORM_HANDLES.map((handle) => (
-                      <button
-                        key={handle.id}
-                        type="button"
-                        data-transform-handle={handle.id}
-                        data-viewport-control="true"
-                        aria-label={handle.label}
-                        title={handle.label}
-                        onMouseDown={(e) => beginTransformResizeDrag(e, handle.id)}
-                        className={`pointer-events-auto absolute border border-[#4b8df8] bg-white p-0 shadow-[0_0_2px_rgba(0,0,0,0.7)] hover:bg-[#4b8df8] ${handle.className}`}
+                          beginLayerMoveDrag(e.clientX, e.clientY);
+                        }}
+                        className="pointer-events-auto absolute inset-0 cursor-move border-0 bg-transparent p-0"
                       />
-                    ))}
 
-                    {/* Center Pivot Indicator */}
-                    <span className="pointer-events-none absolute left-1/2 top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-[#4b8df8] bg-white/80" />
-                  </>
-                )}
+                      {/* Rotation Stem & Handle */}
+                      <div className="pointer-events-none absolute -top-6 left-1/2 h-6 w-[1px] -translate-x-1/2 bg-[#4b8df8]" />
+                      <button
+                        type="button"
+                        data-transform-handle="rotate"
+                        data-viewport-control="true"
+                        aria-label="レイヤーを回転 (Shift で15°スナップ)"
+                        title="ドラッグで回転 (Shift キーで 15° スナップ)"
+                        onMouseDown={beginTransformRotateDrag}
+                        className="pointer-events-auto absolute -top-9 left-1/2 flex h-5 w-5 -translate-x-1/2 cursor-grab items-center justify-center rounded-full border border-[#4b8df8] bg-[var(--bg-surface)] text-[#4b8df8] shadow hover:bg-[#4b8df8] hover:text-[#111318]"
+                      >
+                        <RotateCw className="h-2.5 w-2.5" strokeWidth={2.1} />
+                      </button>
 
-                {transformHudText && (
-                  <div
-                    data-testid="transform-live-hud"
-                    className="pointer-events-none absolute -bottom-7 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-[2px] border border-[#4b8df8]/70 bg-[var(--bg-canvas)]/90 px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] tabular-nums shadow"
-                  >
-                    {transformHudText}
-                  </div>
-                )}
+                      {/* 8-Way Resize Handles */}
+                      {TRANSFORM_HANDLES.map((handle) => (
+                        <button
+                          key={handle.id}
+                          type="button"
+                          data-transform-handle={handle.id}
+                          data-viewport-control="true"
+                          aria-label={handle.label}
+                          title={handle.label}
+                          onMouseDown={(e) => beginTransformResizeDrag(e, handle.id)}
+                          className={`pointer-events-auto absolute border border-[#4b8df8] bg-white p-0 shadow-[0_0_2px_rgba(0,0,0,0.7)] hover:bg-[#4b8df8] ${handle.className}`}
+                        />
+                      ))}
+
+                      {/* Center Pivot Indicator */}
+                      <span className="pointer-events-none absolute left-1/2 top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-[#4b8df8] bg-white/80" />
+                    </>
+                  )}
+
+                  {transformHudText && (
+                    <div
+                      data-testid="transform-live-hud"
+                      className="pointer-events-none absolute -bottom-7 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-[2px] border border-[#4b8df8]/70 bg-[var(--bg-canvas)]/90 px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] tabular-nums shadow"
+                    >
+                      {transformHudText}
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
-          )}
+            )}
 
           {/* Custom Studio Guide Lines (Crisp Cyan, Normalized 0..1 Ratio, Non-Blocking) */}
           {photoGuidesState.visible && photoGuidesState.guides.length > 0 && (
@@ -4543,6 +4748,175 @@ export function PhotoViewport({
                   onClick={() => {
                     photoProActions.setPerspectiveWarpEditActive(false);
                     setDraggingPerspectiveCorner(null);
+                  }}
+                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  完了
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Interactive Pen Cutout Vector Path & Draggable Vertex Handles (Viewport-Only, Never Exported) */}
+          {isPenCutoutEditInteractive && (
+            <div
+              data-testid="pen-cutout-viewport-overlay"
+              data-viewport-control="true"
+              className="pointer-events-none absolute inset-0 z-30 overflow-visible"
+            >
+              {activeTargetPenCutout.showPathOverlay && (
+                <>
+                  <svg
+                    data-testid="pen-cutout-svg-path"
+                    viewBox="0 0 100 100"
+                    preserveAspectRatio="none"
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
+                  >
+                    {penCutoutSvgPathD && (
+                      <>
+                        {/* High-contrast shadow under-stroke so dashed contour stays legible on bright photos */}
+                        <path
+                          d={penCutoutSvgPathD}
+                          fill={activeTargetPenCutout.closed ? "rgba(14, 165, 233, 0.08)" : "none"}
+                          stroke="rgba(0, 0, 0, 0.72)"
+                          strokeWidth="2.8"
+                          strokeLinejoin="round"
+                          strokeLinecap="round"
+                          vectorEffect="non-scaling-stroke"
+                        />
+                        <path
+                          data-testid="pen-cutout-contour-path"
+                          d={penCutoutSvgPathD}
+                          fill="none"
+                          stroke="#38bdf8"
+                          strokeWidth="1.6"
+                          strokeDasharray="4 3"
+                          strokeLinejoin="round"
+                          strokeLinecap="round"
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      </>
+                    )}
+                    {/* Rubber-band preview segment from last anchor to cursor while open */}
+                    {!activeTargetPenCutout.closed &&
+                      activeTargetPenCutout.points.length > 0 &&
+                      penCutoutHoverNorm && (
+                        <line
+                          data-testid="pen-cutout-rubberband-line"
+                          x1={(
+                            activeTargetPenCutout.points[activeTargetPenCutout.points.length - 1]
+                              .x * 100
+                          ).toFixed(2)}
+                          y1={(
+                            activeTargetPenCutout.points[activeTargetPenCutout.points.length - 1]
+                              .y * 100
+                          ).toFixed(2)}
+                          x2={(penCutoutHoverNorm.x * 100).toFixed(2)}
+                          y2={(penCutoutHoverNorm.y * 100).toFixed(2)}
+                          stroke="rgba(56, 189, 248, 0.78)"
+                          strokeWidth="1.2"
+                          strokeDasharray="2.5 2.5"
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      )}
+                  </svg>
+
+                  {/* Draggable & Double-Click-Removable Vertex Handles */}
+                  {activeTargetPenCutout.points.map((pt, index) => {
+                    const isDraggingThis = draggingPenCutoutPointId === pt.id;
+                    const isCloseTarget =
+                      index === 0 &&
+                      !activeTargetPenCutout.closed &&
+                      activeTargetPenCutout.points.length >= PEN_CUTOUT_MIN_CLOSED_POINTS;
+                    return (
+                      <button
+                        key={pt.id}
+                        type="button"
+                        data-testid={`pen-cutout-vertex-${index}`}
+                        data-pen-point-id={pt.id}
+                        data-viewport-control="true"
+                        aria-label={
+                          isCloseTarget
+                            ? "始点をクリックしてパスを閉じる、またはドラッグで移動"
+                            : `頂点${index + 1}をドラッグで移動（ダブルクリックで削除）`
+                        }
+                        title={
+                          isCloseTarget
+                            ? `始点 #1 (${Math.round(pt.x * 100)}%, ${Math.round(pt.y * 100)}%) — クリックで閉じる / ドラッグで移動`
+                            : `頂点 #${index + 1} (${Math.round(pt.x * 100)}%, ${Math.round(pt.y * 100)}%) — ドラッグで移動 / ダブルクリックで削除`
+                        }
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onPointerDown={(e) => beginPenCutoutVertexDrag(pt.id, isCloseTarget, e)}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          e.preventDefault();
+                          if (retouchTargetLayerId) {
+                            photoProActions.removeLayerPenCutoutPoint(
+                              retouchTargetLayerId,
+                              pt.id,
+                              projectId,
+                            );
+                          }
+                        }}
+                        style={{
+                          left: `${pt.x * 100}%`,
+                          top: `${pt.y * 100}%`,
+                        }}
+                        className={`pointer-events-auto absolute flex h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 cursor-grab items-center justify-center rounded-full border-2 border-white shadow-[0_0_0_1.5px_rgba(0,0,0,0.8)] transition-transform active:cursor-grabbing ${
+                          isDraggingThis
+                            ? "scale-125 bg-[#f59e0b]"
+                            : isCloseTarget
+                              ? "scale-110 bg-[#10b981] hover:scale-125"
+                              : "bg-[#0ea5e9] hover:scale-115 hover:bg-[#38bdf8]"
+                        }`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute -top-4 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-[2px] bg-[#11141a]/90 px-1 py-0 font-mono text-[8.5px] leading-tight text-white shadow"
+                        >
+                          {index + 1}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </>
+              )}
+
+              {/* Interactive Pen Cutout Live HUD Banner */}
+              <div
+                data-testid="pen-cutout-active-hud"
+                data-viewport-control="true"
+                className="pointer-events-auto absolute top-2 left-2 z-30 flex items-center gap-2 rounded-[2px] border border-[#38bdf8]/80 bg-[var(--bg-canvas)]/92 px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] shadow"
+              >
+                <span>
+                  {activeTargetPenCutout.closed
+                    ? `ペン切り抜き (${activeTargetPenCutout.points.length}点・頂点ドラッグで微調整 / ダブルクリックで削除 / クリックで辺に点追加)`
+                    : activeTargetPenCutout.points.length >= PEN_CUTOUT_MIN_CLOSED_POINTS
+                      ? `輪郭描画中 (${activeTargetPenCutout.points.length}点・始点#1クリックまたはEnterで閉じる)`
+                      : `輪郭描画中 (${activeTargetPenCutout.points.length}点・画面をクリックして3点以上指定)`}
+                </span>
+                {!activeTargetPenCutout.closed &&
+                  activeTargetPenCutout.points.length >= PEN_CUTOUT_MIN_CLOSED_POINTS &&
+                  retouchTargetLayerId && (
+                    <button
+                      type="button"
+                      data-testid="pen-cutout-hud-close-btn"
+                      onClick={() =>
+                        photoProActions.closeLayerPenCutout(retouchTargetLayerId, projectId)
+                      }
+                      className="rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 py-0 text-[9.5px] font-semibold text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/30"
+                    >
+                      閉じて切り抜き
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  data-testid="pen-cutout-hud-exit-btn"
+                  onClick={() => {
+                    photoProActions.setPenCutoutEditActive(false);
+                    setDraggingPenCutoutPointId(null);
+                    setPenCutoutHoverNorm(null);
                   }}
                   className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 >

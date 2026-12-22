@@ -74,6 +74,11 @@ import {
   type MagicWandPreviewSample,
 } from "./magicWandRefineEngine";
 import {
+  applyPenCutoutToImageData,
+  hasActivePenCutout,
+  type PenCutoutConfig,
+} from "./penCutoutEngine";
+import {
   applyPerspectiveWarpToImageData,
   hasActivePerspectiveWarp,
   type PerspectiveWarpConfig,
@@ -99,6 +104,7 @@ import {
   resolveProjectLiquifyMap,
   resolveProjectLutGrading,
   resolveProjectMagicWand,
+  resolveProjectPenCutoutMap,
   resolveProjectPerspectiveWarpMap,
   resolveProjectSmartFilters,
   type SpotHealingPatchRecord,
@@ -147,6 +153,7 @@ export interface PhotoProRenderOptions {
   layerStyles?: Readonly<Record<string, LayerStyleConfig>> | null;
   layerLiquify?: Readonly<Record<string, LiquifyConfig>> | null;
   layerPerspectiveWarp?: Readonly<Record<string, PerspectiveWarpConfig>> | null;
+  layerPenCutout?: Readonly<Record<string, PenCutoutConfig>> | null;
   layerBlendIf?: Readonly<Record<string, BlendIfConfig>> | null;
   layerGradientPattern?: Readonly<Record<string, LayerGradientPatternConfig>> | null;
   layerTextWarpTelop?: Readonly<Record<string, TextWarpTelopConfig>> | null;
@@ -1471,6 +1478,28 @@ function resolveFallbackLayerPerspectiveWarpToApply(
   return active;
 }
 
+function resolveFallbackLayerPenCutoutToApply(
+  project: ProjectSnapshotDto_Serialize,
+  layerPenCutout: Readonly<Record<string, PenCutoutConfig>>,
+  activeLayerId?: string | null,
+): PenCutoutConfig[] {
+  if (activeLayerId) {
+    const target = project.layers.find((layer) => layer.id === activeLayerId);
+    if (!target?.visible) return [];
+    const cutout = layerPenCutout[target.id];
+    return cutout && hasActivePenCutout(cutout) ? [cutout] : [];
+  }
+  const active: PenCutoutConfig[] = [];
+  for (const layer of project.layers) {
+    if (!layer.visible) continue;
+    const cutout = layerPenCutout[layer.id];
+    if (cutout && hasActivePenCutout(cutout)) {
+      active.push(cutout);
+    }
+  }
+  return active;
+}
+
 function resolveFallbackLayerBlendIfToApply(
   project: ProjectSnapshotDto_Serialize,
   layerBlendIf: Readonly<Record<string, BlendIfConfig>>,
@@ -1711,6 +1740,10 @@ export function renderPhotoProToCanvas(
     options.layerPerspectiveWarp !== undefined
       ? (options.layerPerspectiveWarp ?? {})
       : resolveProjectPerspectiveWarpMap(proState, project.id);
+  const effectiveLayerPenCutout: Readonly<Record<string, PenCutoutConfig>> =
+    options.layerPenCutout !== undefined
+      ? (options.layerPenCutout ?? {})
+      : resolveProjectPenCutoutMap(proState, project.id);
   const effectiveLayerBlendIf: Readonly<Record<string, BlendIfConfig>> =
     options.layerBlendIf !== undefined
       ? (options.layerBlendIf ?? {})
@@ -1888,6 +1921,14 @@ export function renderPhotoProToCanvas(
         for (const warpConfig of fallbackLayerPerspectiveWarp) {
           applyPerspectiveWarpToImageData(imageData, warpConfig);
         }
+        const fallbackLayerPenCutout = resolveFallbackLayerPenCutoutToApply(
+          project,
+          effectiveLayerPenCutout,
+          options.activeLayerId,
+        );
+        for (const cutoutConfig of fallbackLayerPenCutout) {
+          applyPenCutoutToImageData(imageData, cutoutConfig);
+        }
         const fallbackLayerGradientPattern = resolveFallbackLayerGradientPatternToApply(
           project,
           effectiveLayerGradientPattern,
@@ -1999,6 +2040,7 @@ export function renderPhotoProToCanvas(
   let appliedPerLayerStylesOffscreen = false;
   let appliedPerLayerLiquifyOffscreen = false;
   let appliedPerLayerPerspectiveWarpOffscreen = false;
+  let appliedPerLayerPenCutoutOffscreen = false;
   let appliedPerLayerBlendIfOffscreen = false;
   let appliedPerLayerGradientPatternOffscreen = false;
   let appliedPerLayerRetouchHealOffscreen = false;
@@ -2017,6 +2059,10 @@ export function renderPhotoProToCanvas(
     const layerHasActivePerspectiveWarp = Boolean(
       perspectiveWarpConfig && hasActivePerspectiveWarp(perspectiveWarpConfig),
     );
+    const penCutoutConfig = !options.bypassAdjustment
+      ? effectiveLayerPenCutout[layer.id]
+      : undefined;
+    const layerHasActivePenCutout = Boolean(penCutoutConfig && hasActivePenCutout(penCutoutConfig));
     const blendIfConfig = !options.bypassAdjustment ? effectiveLayerBlendIf[layer.id] : undefined;
     const layerHasActiveBlendIf = Boolean(blendIfConfig && hasActiveBlendIf(blendIfConfig));
     const gradPatConfig = !options.bypassAdjustment
@@ -2055,6 +2101,7 @@ export function renderPhotoProToCanvas(
       layerHasActiveStyles ||
       layerHasActiveLiquify ||
       layerHasActivePerspectiveWarp ||
+      layerHasActivePenCutout ||
       layerHasMagicWand ||
       layerHasActiveBlendIf ||
       layerHasActiveGradientPattern ||
@@ -2104,6 +2151,9 @@ export function renderPhotoProToCanvas(
             );
             layerImageData.data.set(masked);
           }
+          if (layerHasActivePenCutout && penCutoutConfig) {
+            applyPenCutoutToImageData(layerImageData, penCutoutConfig);
+          }
           if (layerHasActiveGradientPattern && gradPatConfig) {
             const overlaid = applyGradientPatternToRgbaBuffer(
               layerImageData.data,
@@ -2146,6 +2196,9 @@ export function renderPhotoProToCanvas(
           }
           if (layerHasActivePerspectiveWarp) {
             appliedPerLayerPerspectiveWarpOffscreen = true;
+          }
+          if (layerHasActivePenCutout) {
+            appliedPerLayerPenCutoutOffscreen = true;
           }
           if (layerHasActiveGradientPattern) {
             appliedPerLayerGradientPatternOffscreen = true;
@@ -2253,6 +2306,16 @@ export function renderPhotoProToCanvas(
   }
   if (hasMagicWand && effectiveMagicWand && !appliedMagicWandOffscreen) {
     applyMagicWandToImageData(imageData, effectiveMagicWand);
+  }
+  if (!options.bypassAdjustment && !appliedPerLayerPenCutoutOffscreen) {
+    const fallbackLayerPenCutout = resolveFallbackLayerPenCutoutToApply(
+      project,
+      effectiveLayerPenCutout,
+      options.activeLayerId,
+    );
+    for (const cutoutConfig of fallbackLayerPenCutout) {
+      applyPenCutoutToImageData(imageData, cutoutConfig);
+    }
   }
   if (!options.bypassAdjustment && !appliedPerLayerGradientPatternOffscreen) {
     const fallbackLayerGradientPattern = resolveFallbackLayerGradientPatternToApply(
@@ -2411,6 +2474,7 @@ export function captureMagicWandPreviewSample(
     layerStyles: null,
     layerLiquify: null,
     layerPerspectiveWarp: null,
+    layerPenCutout: null,
     layerBlendIf: null,
     layerGradientPattern: null,
     layerTextWarpTelop: null,

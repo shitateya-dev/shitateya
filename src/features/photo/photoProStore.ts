@@ -127,6 +127,26 @@ import {
   sanitizeMagicWandConfig,
 } from "./magicWandRefineEngine";
 import {
+  addPenCutoutPoint as addPenCutoutPointToConfig,
+  applyPenCutoutPreset as applyPenCutoutPresetToConfig,
+  clonePenCutoutConfig,
+  closePenCutoutPath as closePenCutoutPathInConfig,
+  createDefaultPenCutoutConfig,
+  hasActivePenCutout,
+  insertPenCutoutPointOnNearestEdge as insertPenCutoutPointInConfig,
+  normalizePenCutoutConfig,
+  type PenCutoutConfig,
+  type PenCutoutPoint,
+  type PenCutoutPresetId,
+  removeLastPenCutoutPoint as removeLastPenCutoutPointInConfig,
+  removePenCutoutPoint as removePenCutoutPointInConfig,
+  reopenPenCutoutPath as reopenPenCutoutPathInConfig,
+  resetPenCutoutConfig,
+  togglePenCutoutBypass as togglePenCutoutBypassInConfig,
+  togglePenCutoutEnabled as togglePenCutoutEnabledInConfig,
+  updatePenCutoutPoint as updatePenCutoutPointInConfig,
+} from "./penCutoutEngine";
+import {
   applyPerspectiveWarpPreset as applyPerspectiveWarpPresetToConfig,
   clonePerspectiveWarpConfig,
   createDefaultPerspectiveWarpConfig,
@@ -352,6 +372,9 @@ export interface PhotoProState {
   layerPerspectiveWarp: Record<string, PerspectiveWarpConfig>;
   layerPerspectiveWarpByProject: Record<string, Record<string, PerspectiveWarpConfig>>;
   perspectiveWarpEditActive: boolean;
+  layerPenCutout: Record<string, PenCutoutConfig>;
+  layerPenCutoutByProject: Record<string, Record<string, PenCutoutConfig>>;
+  penCutoutEditActive: boolean;
   layerBlendIf: Record<string, BlendIfConfig>;
   layerBlendIfByProject: Record<string, Record<string, BlendIfConfig>>;
   layerTextSpecs: Record<string, TextLayerSpecDto_Serialize>;
@@ -375,6 +398,7 @@ const PHOTO_COLOR_MATCH_WIPE_STORAGE_KEY = "shitateya.photo.colorMatchWipe.v1";
 const PHOTO_LEVELS_HSL_STORAGE_KEY = "shitateya.photo.levelsHsl.v1";
 const PHOTO_LIQUIFY_STORAGE_KEY = "shitateya.photo.liquify.v1";
 export const PHOTO_PERSPECTIVE_WARP_STORAGE_KEY = "shitateya.photo.perspectiveWarp.v1";
+export const PHOTO_PEN_CUTOUT_STORAGE_KEY = "shitateya.photo.penCutout.v1";
 const PHOTO_BLEND_IF_STORAGE_KEY = "shitateya.photo.blendIf.v1";
 
 const VALID_CROP_ASPECT_PRESETS = new Set<CropAspectPresetId>(
@@ -697,6 +721,76 @@ function clearPersistedPhotoPerspectiveWarpState(): void {
   if (!storage) return;
   try {
     storage.removeItem(PHOTO_PERSPECTIVE_WARP_STORAGE_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
+interface PersistedPhotoPenCutoutPayload {
+  layerPenCutout?: Record<string, unknown>;
+  layerPenCutoutByProject?: Record<string, Record<string, unknown>>;
+}
+
+function readPersistedPhotoPenCutoutState(): {
+  layerPenCutout: Record<string, PenCutoutConfig>;
+  layerPenCutoutByProject: Record<string, Record<string, PenCutoutConfig>>;
+} {
+  const storage = resolveLutStorage();
+  if (!storage) {
+    return { layerPenCutout: {}, layerPenCutoutByProject: {} };
+  }
+  try {
+    const raw = storage.getItem(PHOTO_PEN_CUTOUT_STORAGE_KEY);
+    if (!raw) {
+      return { layerPenCutout: {}, layerPenCutoutByProject: {} };
+    }
+    const parsed = JSON.parse(raw) as PersistedPhotoPenCutoutPayload;
+    const layerPenCutout: Record<string, PenCutoutConfig> = {};
+    if (parsed?.layerPenCutout && typeof parsed.layerPenCutout === "object") {
+      for (const [layerId, entry] of Object.entries(parsed.layerPenCutout)) {
+        if (layerId) {
+          layerPenCutout[layerId] = normalizePenCutoutConfig(entry);
+        }
+      }
+    }
+    const layerPenCutoutByProject: Record<string, Record<string, PenCutoutConfig>> = {};
+    if (parsed?.layerPenCutoutByProject && typeof parsed.layerPenCutoutByProject === "object") {
+      for (const [projectId, layerMap] of Object.entries(parsed.layerPenCutoutByProject)) {
+        if (!projectId || !layerMap || typeof layerMap !== "object") continue;
+        const normalizedMap: Record<string, PenCutoutConfig> = {};
+        for (const [layerId, entry] of Object.entries(layerMap)) {
+          if (layerId) {
+            normalizedMap[layerId] = normalizePenCutoutConfig(entry);
+          }
+        }
+        layerPenCutoutByProject[projectId] = normalizedMap;
+      }
+    }
+    return { layerPenCutout, layerPenCutoutByProject };
+  } catch {
+    return { layerPenCutout: {}, layerPenCutoutByProject: {} };
+  }
+}
+
+function writePersistedPhotoPenCutoutState(current: PhotoProState): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    const payload = {
+      layerPenCutout: current.layerPenCutout,
+      layerPenCutoutByProject: current.layerPenCutoutByProject,
+    };
+    storage.setItem(PHOTO_PEN_CUTOUT_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota / private mode failures
+  }
+}
+
+function clearPersistedPhotoPenCutoutState(): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(PHOTO_PEN_CUTOUT_STORAGE_KEY);
   } catch {
     // Ignore storage removal errors
   }
@@ -1367,6 +1461,12 @@ function createInitialState(hydrateStorage = true): PhotoProState {
         layerPerspectiveWarp: {},
         layerPerspectiveWarpByProject: {},
       };
+  const persistedPenCutout = hydrateStorage
+    ? readPersistedPhotoPenCutoutState()
+    : {
+        layerPenCutout: {},
+        layerPenCutoutByProject: {},
+      };
   const persistedBlendIf = hydrateStorage
     ? readPersistedPhotoBlendIfState()
     : {
@@ -1454,6 +1554,9 @@ function createInitialState(hydrateStorage = true): PhotoProState {
     layerPerspectiveWarp: persistedPerspectiveWarp.layerPerspectiveWarp,
     layerPerspectiveWarpByProject: persistedPerspectiveWarp.layerPerspectiveWarpByProject,
     perspectiveWarpEditActive: false,
+    layerPenCutout: persistedPenCutout.layerPenCutout,
+    layerPenCutoutByProject: persistedPenCutout.layerPenCutoutByProject,
+    penCutoutEditActive: false,
     layerBlendIf: persistedBlendIf.layerBlendIf,
     layerBlendIfByProject: persistedBlendIf.layerBlendIfByProject,
     layerTextSpecs: {},
@@ -2437,6 +2540,93 @@ function updateLayerPerspectiveWarpConfig(
   });
   writePersistedPhotoPerspectiveWarpState(state);
   return clonePerspectiveWarpConfig(nextConfig);
+}
+
+export function resolveLayerPenCutout(
+  proState: PhotoProState,
+  layerId?: string | null,
+  projectId?: string | null,
+): PenCutoutConfig {
+  if (projectId && layerId && proState.layerPenCutoutByProject[projectId]?.[layerId]) {
+    return proState.layerPenCutoutByProject[projectId][layerId];
+  }
+  if (layerId && proState.layerPenCutout[layerId]) {
+    return proState.layerPenCutout[layerId];
+  }
+  return createDefaultPenCutoutConfig();
+}
+
+export function resolveProjectPenCutoutMap(
+  proState: PhotoProState,
+  projectId?: string | null,
+): Readonly<Record<string, PenCutoutConfig>> {
+  if (projectId && proState.layerPenCutoutByProject[projectId]) {
+    return {
+      ...proState.layerPenCutout,
+      ...proState.layerPenCutoutByProject[projectId],
+    };
+  }
+  return proState.layerPenCutout;
+}
+
+export function hasActivePenCutoutForLayer(
+  proState: PhotoProState,
+  layerId?: string | null,
+  projectId?: string | null,
+): boolean {
+  if (!layerId) return false;
+  return hasActivePenCutout(resolveLayerPenCutout(proState, layerId, projectId));
+}
+
+function updateLayerPenCutoutConfig(
+  layerId: string,
+  projectId: string | null | undefined,
+  updater: (current: PenCutoutConfig) => PenCutoutConfig,
+): PenCutoutConfig {
+  let nextConfig: PenCutoutConfig = createDefaultPenCutoutConfig();
+  setState((prev) => {
+    if (projectId) {
+      const projectMap = prev.layerPenCutoutByProject[projectId] ?? {};
+      const current = projectMap[layerId] ?? createDefaultPenCutoutConfig();
+      nextConfig = normalizePenCutoutConfig(updater(current));
+      return {
+        ...prev,
+        layerPenCutoutByProject: {
+          ...prev.layerPenCutoutByProject,
+          [projectId]: {
+            ...projectMap,
+            [layerId]: nextConfig,
+          },
+        },
+      };
+    }
+    const syncedProjectId = retouchSyncContext.projectId;
+    const current =
+      (syncedProjectId && prev.layerPenCutoutByProject[syncedProjectId]?.[layerId]) ||
+      prev.layerPenCutout[layerId] ||
+      createDefaultPenCutoutConfig();
+    nextConfig = normalizePenCutoutConfig(updater(current));
+    return {
+      ...prev,
+      layerPenCutout: {
+        ...prev.layerPenCutout,
+        [layerId]: nextConfig,
+      },
+      ...(syncedProjectId
+        ? {
+            layerPenCutoutByProject: {
+              ...prev.layerPenCutoutByProject,
+              [syncedProjectId]: {
+                ...(prev.layerPenCutoutByProject[syncedProjectId] ?? {}),
+                [layerId]: nextConfig,
+              },
+            },
+          }
+        : {}),
+    };
+  });
+  writePersistedPhotoPenCutoutState(state);
+  return clonePenCutoutConfig(nextConfig);
 }
 
 export function resolveLayerBlendIf(
@@ -4049,7 +4239,7 @@ export const photoProActions = {
     setState((prev) => ({
       ...prev,
       perspectiveWarpEditActive: Boolean(active),
-      ...(active ? { magicWandSeedPickActive: false } : {}),
+      ...(active ? { magicWandSeedPickActive: false, penCutoutEditActive: false } : {}),
     }));
   },
   togglePerspectiveWarpEditActive(): boolean {
@@ -4057,7 +4247,7 @@ export const photoProActions = {
     setState((prev) => ({
       ...prev,
       perspectiveWarpEditActive: next,
-      ...(next ? { magicWandSeedPickActive: false } : {}),
+      ...(next ? { magicWandSeedPickActive: false, penCutoutEditActive: false } : {}),
     }));
     return next;
   },
@@ -4067,6 +4257,148 @@ export const photoProActions = {
       ...prev,
       layerPerspectiveWarp: persisted.layerPerspectiveWarp,
       layerPerspectiveWarpByProject: persisted.layerPerspectiveWarpByProject,
+    }));
+  },
+  getLayerPenCutout(layerId: string, projectId?: string | null): PenCutoutConfig {
+    return clonePenCutoutConfig(resolveLayerPenCutout(state, layerId, projectId));
+  },
+  setLayerPenCutout(
+    layerId: string,
+    config: PenCutoutConfig,
+    projectId?: string | null,
+  ): PenCutoutConfig {
+    return updateLayerPenCutoutConfig(layerId, projectId, () => clonePenCutoutConfig(config));
+  },
+  addLayerPenCutoutPoint(
+    layerId: string,
+    point: { x: number; y: number; id?: string },
+    projectId?: string | null,
+  ): PenCutoutConfig {
+    return updateLayerPenCutoutConfig(layerId, projectId, (current) =>
+      addPenCutoutPointToConfig(current, point),
+    );
+  },
+  insertLayerPenCutoutPoint(
+    layerId: string,
+    point: { x: number; y: number; id?: string },
+    projectId?: string | null,
+  ): PenCutoutConfig {
+    return updateLayerPenCutoutConfig(layerId, projectId, (current) =>
+      insertPenCutoutPointInConfig(current, point),
+    );
+  },
+  updateLayerPenCutoutPoint(
+    layerId: string,
+    pointId: string,
+    patch: Partial<Pick<PenCutoutPoint, "x" | "y">>,
+    projectId?: string | null,
+  ): PenCutoutConfig {
+    return updateLayerPenCutoutConfig(layerId, projectId, (current) =>
+      updatePenCutoutPointInConfig(current, pointId, patch),
+    );
+  },
+  removeLayerPenCutoutPoint(
+    layerId: string,
+    pointId: string,
+    projectId?: string | null,
+  ): PenCutoutConfig {
+    return updateLayerPenCutoutConfig(layerId, projectId, (current) =>
+      removePenCutoutPointInConfig(current, pointId),
+    );
+  },
+  removeLastLayerPenCutoutPoint(layerId: string, projectId?: string | null): PenCutoutConfig {
+    return updateLayerPenCutoutConfig(layerId, projectId, (current) =>
+      removeLastPenCutoutPointInConfig(current),
+    );
+  },
+  closeLayerPenCutout(layerId: string, projectId?: string | null): PenCutoutConfig {
+    return updateLayerPenCutoutConfig(layerId, projectId, (current) =>
+      closePenCutoutPathInConfig(current),
+    );
+  },
+  reopenLayerPenCutout(layerId: string, projectId?: string | null): PenCutoutConfig {
+    return updateLayerPenCutoutConfig(layerId, projectId, (current) =>
+      reopenPenCutoutPathInConfig(current),
+    );
+  },
+  applyLayerPenCutoutPreset(
+    layerId: string,
+    presetId: PenCutoutPresetId,
+    projectId?: string | null,
+  ): PenCutoutConfig {
+    return updateLayerPenCutoutConfig(layerId, projectId, (current) =>
+      applyPenCutoutPresetToConfig(presetId, current),
+    );
+  },
+  toggleLayerPenCutoutBypass(layerId: string, projectId?: string | null): PenCutoutConfig {
+    return updateLayerPenCutoutConfig(layerId, projectId, (current) =>
+      togglePenCutoutBypassInConfig(current),
+    );
+  },
+  toggleLayerPenCutoutEnabled(layerId: string, projectId?: string | null): PenCutoutConfig {
+    return updateLayerPenCutoutConfig(layerId, projectId, (current) =>
+      togglePenCutoutEnabledInConfig(current),
+    );
+  },
+  resetLayerPenCutout(layerId: string, projectId?: string | null): PenCutoutConfig {
+    const currentOverlay = resolveLayerPenCutout(state, layerId, projectId).showPathOverlay;
+    setState((prev) => {
+      if (projectId) {
+        const projectMap = prev.layerPenCutoutByProject[projectId];
+        if (!projectMap || !(layerId in projectMap)) return prev;
+        const nextProjectMap = { ...projectMap };
+        delete nextProjectMap[layerId];
+        return {
+          ...prev,
+          layerPenCutoutByProject: {
+            ...prev.layerPenCutoutByProject,
+            [projectId]: nextProjectMap,
+          },
+        };
+      }
+      const nextUnscoped = { ...prev.layerPenCutout };
+      delete nextUnscoped[layerId];
+      const syncedProjectId = retouchSyncContext.projectId;
+      let nextByProject = prev.layerPenCutoutByProject;
+      if (syncedProjectId && prev.layerPenCutoutByProject[syncedProjectId]?.[layerId]) {
+        const nextProjectMap = { ...prev.layerPenCutoutByProject[syncedProjectId] };
+        delete nextProjectMap[layerId];
+        nextByProject = {
+          ...prev.layerPenCutoutByProject,
+          [syncedProjectId]: nextProjectMap,
+        };
+      }
+      return {
+        ...prev,
+        layerPenCutout: nextUnscoped,
+        layerPenCutoutByProject: nextByProject,
+      };
+    });
+    writePersistedPhotoPenCutoutState(state);
+    return resetPenCutoutConfig(currentOverlay);
+  },
+  setPenCutoutEditActive(active: boolean): void {
+    setState((prev) => ({
+      ...prev,
+      penCutoutEditActive: Boolean(active),
+      ...(active ? { magicWandSeedPickActive: false, perspectiveWarpEditActive: false } : {}),
+    }));
+  },
+  togglePenCutoutEditActive(): boolean {
+    const next = !state.penCutoutEditActive;
+    setState((prev) => ({
+      ...prev,
+      penCutoutEditActive: next,
+      ...(next ? { magicWandSeedPickActive: false, perspectiveWarpEditActive: false } : {}),
+    }));
+    return next;
+  },
+  hydratePenCutoutFromStorage(): void {
+    const persisted = readPersistedPhotoPenCutoutState();
+    setState((prev) => ({
+      ...prev,
+      layerPenCutout: persisted.layerPenCutout,
+      layerPenCutoutByProject: persisted.layerPenCutoutByProject,
     }));
   },
   getLayerBlendIf(layerId: string, projectId?: string | null): BlendIfConfig {
@@ -4282,6 +4614,7 @@ export const photoProActions = {
       clearPersistedPhotoLevelsHslState();
       clearPersistedPhotoLiquifyState();
       clearPersistedPhotoPerspectiveWarpState();
+      clearPersistedPhotoPenCutoutState();
       clearPersistedPhotoBlendIfState();
     }
     retouchSyncContext = { ...DEFAULT_RETOUCH_SYNC_CONTEXT };

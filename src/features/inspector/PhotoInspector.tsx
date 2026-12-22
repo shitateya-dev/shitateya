@@ -97,8 +97,16 @@ import {
   type MagicWandPreviewSample,
   resetMagicWandConfig,
 } from "../photo/magicWandRefineEngine";
+import { PenCutoutPanel } from "../photo/PenCutoutPanel";
 import { PerspectiveWarpPanel } from "../photo/PerspectiveWarpPanel";
 import { PhotoDetailDehazePanel } from "../photo/PhotoDetailDehazePanel";
+import {
+  createDefaultPenCutoutConfig,
+  hasActivePenCutout,
+  isDefaultPenCutoutConfig,
+  type PenCutoutConfig,
+  resetPenCutoutConfig,
+} from "../photo/penCutoutEngine";
 import {
   createDefaultPerspectiveWarpConfig,
   hasActivePerspectiveWarp,
@@ -127,6 +135,7 @@ import {
   photoProActions,
   resolveLayerBlendIf,
   resolveLayerLiquify,
+  resolveLayerPenCutout,
   resolveLayerPerspectiveWarp,
   resolveLayerStyle,
   resolveProjectColorMatchWipe,
@@ -304,6 +313,7 @@ export interface PhotoInspectorProps {
   magicWandSample?: MagicWandPreviewSample | null;
   liquify?: LiquifyConfig;
   perspectiveWarp?: PerspectiveWarpConfig;
+  penCutout?: PenCutoutConfig;
   cropStraighten?: CropStraightenConfig;
   lensPerspective?: LensPerspectiveConfig;
   initialOpenSection?: PhotoInspectorExtendedSectionId | "crop" | "all";
@@ -321,6 +331,7 @@ export interface PhotoInspectorProps {
   initialMagicWandOpen?: boolean;
   initialLiquifyOpen?: boolean;
   initialPerspectiveWarpOpen?: boolean;
+  initialPenCutoutOpen?: boolean;
   initialCropStraightenOpen?: boolean;
   initialLensPerspectiveOpen?: boolean;
   initialLevelsHslOpen?: boolean;
@@ -339,6 +350,7 @@ export interface PhotoInspectorProps {
   onMagicWandChange?: (next: MagicWandConfig) => void;
   onLiquifyChange?: (layerId: string, next: LiquifyConfig) => void;
   onPerspectiveWarpChange?: (layerId: string, next: PerspectiveWarpConfig) => void;
+  onPenCutoutChange?: (layerId: string, next: PenCutoutConfig) => void;
   onCropStraightenChange?: (next: CropStraightenConfig) => void;
   onApplyCropStraighten?: (config: CropStraightenConfig) => void;
   onLensPerspectiveChange?: (next: LensPerspectiveConfig) => void;
@@ -390,6 +402,7 @@ export function PhotoInspector({
   magicWandSample: controlledMagicWandSample,
   liquify: controlledLiquify,
   perspectiveWarp: controlledPerspectiveWarp,
+  penCutout: controlledPenCutout,
   cropStraighten: controlledCropStraighten,
   lensPerspective: controlledLensPerspective,
   initialOpenSection = "grade",
@@ -407,6 +420,7 @@ export function PhotoInspector({
   initialMagicWandOpen,
   initialLiquifyOpen,
   initialPerspectiveWarpOpen,
+  initialPenCutoutOpen,
   initialCropStraightenOpen,
   initialLensPerspectiveOpen,
   initialLevelsHslOpen,
@@ -425,6 +439,7 @@ export function PhotoInspector({
   onMagicWandChange,
   onLiquifyChange,
   onPerspectiveWarpChange,
+  onPenCutoutChange,
   onCropStraightenChange,
   onApplyCropStraighten,
   onLensPerspectiveChange,
@@ -491,6 +506,7 @@ export function PhotoInspector({
   const [perspectiveWarpOpen, setPerspectiveWarpOpen] = useState(
     initialPerspectiveWarpOpen ?? false,
   );
+  const [penCutoutOpen, setPenCutoutOpen] = useState(initialPenCutoutOpen ?? false);
   const [cropStraightenOpen, setCropStraightenOpen] = useState(
     initialCropStraightenOpen ??
       (isAllOpenInitial || normalizedInitialSection === "cropStraighten"),
@@ -1265,6 +1281,45 @@ export function PhotoInspector({
       dodgeBurnActions.setPaintActive(false);
     }
     photoProActions.togglePerspectiveWarpEditActive();
+  };
+
+  const activePenCutoutLayerId =
+    selectedLayer?.id ?? project?.layers[project.layers.length - 1]?.id ?? null;
+  const activePenCutout = useMemo(
+    () =>
+      controlledPenCutout ??
+      resolveLayerPenCutout(proState, activePenCutoutLayerId, project?.id ?? null),
+    [controlledPenCutout, proState, activePenCutoutLayerId, project?.id],
+  );
+  const penCutoutModified = hasActivePenCutout(activePenCutout);
+  const penCutoutHasNonDefault = !isDefaultPenCutoutConfig(activePenCutout);
+  const penCutoutVisible = activeCategory === "effects" || allSectionsMode || penCutoutOpen;
+
+  const handlePenCutoutChange = (next: PenCutoutConfig) => {
+    const targetLayerId = activePenCutoutLayerId;
+    if (!targetLayerId) return;
+    if (!controlledPenCutout) {
+      photoProActions.setLayerPenCutout(targetLayerId, next, project?.id ?? null);
+    }
+    onPenCutoutChange?.(targetLayerId, next);
+  };
+
+  const handleResetPenCutout = () => {
+    const targetLayerId = activePenCutoutLayerId;
+    if (!targetLayerId) return;
+    const resetConfig = controlledPenCutout
+      ? resetPenCutoutConfig(activePenCutout.showPathOverlay)
+      : photoProActions.resetLayerPenCutout(targetLayerId, project?.id ?? null);
+    onPenCutoutChange?.(targetLayerId, resetConfig ?? createDefaultPenCutoutConfig());
+  };
+
+  const handleTogglePenCutoutEdit = () => {
+    if (!project || !activePenCutoutLayerId) return;
+    if (!proState.penCutoutEditActive) {
+      retouchHealActions.setPaintActive(false);
+      dodgeBurnActions.setPaintActive(false);
+    }
+    photoProActions.togglePenCutoutEditActive();
   };
 
   const activeRetouchLayerId =
@@ -2259,6 +2314,64 @@ export function PhotoInspector({
             onChange={handlePerspectiveWarpChange}
             onToggleEditActive={handleTogglePerspectiveWarpEdit}
             onReset={handleResetPerspectiveWarp}
+          />
+        </details>
+
+        {/* ペン切り抜き（自由輪郭パス）（効果・変形カテゴリ内、初期折りたたみ <details>） */}
+        <details
+          data-testid="photo-inspector-pen-cutout-section"
+          hidden={!penCutoutVisible}
+          open={penCutoutOpen}
+          onToggle={(e) => setPenCutoutOpen(e.currentTarget.open)}
+          className={penCutoutVisible ? "border-b border-[var(--border-subtle)]" : "hidden"}
+        >
+          <summary
+            data-testid="photo-pen-cutout-summary"
+            className="flex h-[28px] cursor-pointer list-none items-center justify-between gap-1 bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] select-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] [&::-webkit-details-marker]:hidden"
+          >
+            <span className="flex min-w-0 items-center gap-1">
+              {penCutoutOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate whitespace-nowrap">ペン切り抜き（自由輪郭パス）</span>
+              {(proState.penCutoutEditActive ||
+                !activePenCutout.enabled ||
+                activePenCutout.bypassed ||
+                penCutoutHasNonDefault) && (
+                <span
+                  data-testid="photo-pen-cutout-badge"
+                  className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                >
+                  {activePenCutout.bypassed
+                    ? "比較中"
+                    : !activePenCutout.enabled
+                      ? "一時無効"
+                      : penCutoutModified
+                        ? `切抜中(${activePenCutout.points.length}点)`
+                        : proState.penCutoutEditActive
+                          ? "描画中"
+                          : `${activePenCutout.points.length}点`}
+                </span>
+              )}
+            </span>
+            {penCutoutModified && (
+              <span
+                aria-hidden="true"
+                data-testid="photo-pen-cutout-modified-dot"
+                className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
+          </summary>
+          <PenCutoutPanel
+            config={activePenCutout}
+            layerName={selectedLayer?.name}
+            editActive={proState.penCutoutEditActive}
+            disabled={!project || !activePenCutoutLayerId}
+            onChange={handlePenCutoutChange}
+            onToggleEditActive={handleTogglePenCutoutEdit}
+            onReset={handleResetPenCutout}
           />
         </details>
 
