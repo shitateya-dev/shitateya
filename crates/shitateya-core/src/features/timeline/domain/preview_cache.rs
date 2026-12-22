@@ -716,6 +716,13 @@ pub fn slice_sequence_for_preview_segment(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
 
+    let sliced_depth_planes = sequence
+        .clip_depth_planes
+        .iter()
+        .filter(|(clip_id, _)| prepared_clips.contains_key(*clip_id))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+
     let sliced_image_sequences = sequence
         .clip_image_sequences
         .iter()
@@ -723,6 +730,11 @@ pub fn slice_sequence_for_preview_segment(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
 
+    let sliced_depth_camera = sequence
+        .depth_camera
+        .as_ref()
+        .filter(|cam| cam.enabled)
+        .map(|cam| cam.slice_for_window(origin_ms, clamped_end));
     let mut motion_tracking_clip_ids: BTreeSet<String> = prepared_clips.keys().cloned().collect();
     for clip_id in prepared_clips.keys() {
         if let Some(resolved) = sequence.resolve_track_pin_for_clip(clip_id) {
@@ -762,6 +774,8 @@ pub fn slice_sequence_for_preview_segment(
         adjustment_clips: sliced_adjustments,
         trim_paths: sliced_trim_paths,
         particle_layers: sliced_particle_layers,
+        depth_camera: sliced_depth_camera,
+        clip_depth_planes: sliced_depth_planes,
         audio_split_edits: Vec::new(),
         speed_ramps: sliced_speed_ramps,
         styled_transitions: sliced_styled_transitions,
@@ -1261,6 +1275,20 @@ fn compute_segment_content_hash(
             ..layer.clone()
         };
         hasher.update_json(&scoped);
+    }
+
+    // Shared 2.5D depth camera & per-clip depth planes (invalidate cache whenever camera/focus/Z changes).
+    hasher.update_str("DEPTH_CAMERA");
+    if let Some(ref cam) = sequence.depth_camera {
+        if cam.enabled {
+            hasher.update_json(cam);
+            for (clip_id, plane) in &sequence.clip_depth_planes {
+                if plane.enabled {
+                    hasher.update_str(clip_id);
+                    hasher.update_json(plane);
+                }
+            }
+        }
     }
 
     // Renderable subtitle cues overlapping [seg_start_ms, seg_end_ms).

@@ -26,7 +26,16 @@ import {
   Unlock,
   X,
 } from "lucide-react";
-import { type ChangeEvent, type DragEvent, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ChangeEvent,
+  type DragEvent,
+  type MouseEvent as ReactMouseEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
   BlendModeDto,
@@ -40,6 +49,7 @@ import {
   type ProBlendModeId,
   resolveBlendMode,
 } from "../inspector/blendModeCatalog";
+import { handlePhotoLayerShortcutKeyDown } from "../photo/PhotoToolBar";
 import {
   executeAddShapeLayer,
   executeAddTextLayer,
@@ -49,8 +59,15 @@ import {
   executeSetLayerTransform,
 } from "../photo/photoLayerCommands";
 import {
+  clampLayerContextMenuPosition,
+  computeLayerSoloToggle,
+  DEFAULT_LAYER_MASK_DISPLAY_STATE,
+  type LayerSoloSnapshot,
+} from "../photo/photoLayerMaskEngine";
+import {
   countEnabledStylesForLayer,
   hasActiveStyleForLayer,
+  photoProActions,
   resolveEffectiveLayerEffects,
   useEffectivePhotoProject,
   usePhotoProState,
@@ -162,15 +179,15 @@ export function countLayerBrushAndMaskStrokes(
     }
   }
 
-  if (includeLocalStrokes) {
-    for (const stroke of localStrokes) {
-      if (seenIds.has(stroke.id)) continue;
-      seenIds.add(stroke.id);
-      if (stroke.mode === "brush") {
-        paintCount += 1;
-      } else if (stroke.mode === "mask_hide" || stroke.mode === "mask_reveal") {
-        maskCount += 1;
-      }
+  for (const stroke of localStrokes) {
+    const belongsToLayer = stroke.layerId ? stroke.layerId === layer.id : includeLocalStrokes;
+    if (!belongsToLayer) continue;
+    if (seenIds.has(stroke.id)) continue;
+    seenIds.add(stroke.id);
+    if (stroke.mode === "brush") {
+      paintCount += 1;
+    } else if (stroke.mode === "mask_hide" || stroke.mode === "mask_reveal") {
+      maskCount += 1;
     }
   }
 
@@ -570,6 +587,12 @@ export function LayersPanel({
     layerId: string;
     targetIndex: number;
   } | null>(null);
+  const [soloState, setSoloState] = useState<LayerSoloSnapshot | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    layerId: string;
+    x: number;
+    y: number;
+  } | null>(null);
   const lastStepRevisionRef = useRef<number | null>(null);
 
   const project = useEffectivePhotoProject(studio.project, proState);
@@ -586,7 +609,64 @@ export function LayersPanel({
     const loaded = loadLayerComps(projectId);
     setLayerComps(loaded);
     setActiveCompId((prev) => (prev && loaded.some((item) => item.id === prev) ? prev : null));
+    setSoloState(null);
+    setContextMenu(null);
   }, [projectId]);
+
+  const handleToggleSoloLayer = useCallback(
+    async (targetLayerId: string) => {
+      const result = computeLayerSoloToggle(layers, targetLayerId, soloState);
+      setSoloState(result.nextSolo);
+      for (const update of result.visibilityUpdates) {
+        await studio.updateLayer(update.layerId, { visible: update.visible });
+      }
+    },
+    [layers, soloState, studio],
+  );
+
+  // Close floating layer context menu on Escape or outside click
+  useEffect(() => {
+    if (!contextMenu || typeof window === "undefined") return;
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('[data-testid="layer-context-menu"]')) return;
+      setContextMenu(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setContextMenu(null);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [contextMenu]);
+
+  // Register Photoshop-standard Photo layer shortcuts (Ctrl/Cmd+J duplicate, Delete/Backspace remove)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const activeLayer = layers.find((layer) => layer.id === studio.selectedLayerId) ?? null;
+    const onKeyDown = (event: KeyboardEvent) => {
+      handlePhotoLayerShortcutKeyDown(event, studio, activeLayer, {
+        onDuplicate: () => {
+          if (activeLayer) {
+            void executeDuplicateLayer(studio, activeLayer, onDuplicateLayer);
+          }
+        },
+        onDelete: () => {
+          if (activeLayer && !activeLayer.locked) {
+            void executeRemoveLayer(studio, activeLayer, onRemoveLayer);
+          }
+        },
+      });
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [layers, studio, onDuplicateLayer, onRemoveLayer]);
 
   const activeComp = useMemo(
     () => layerComps.find((item) => item.id === activeCompId) ?? null,
@@ -1424,11 +1504,25 @@ export function LayersPanel({
                     data-layer-indented={item.indented ? "true" : undefined}
                     data-layer-clipped={item.clippedToBelow ? "true" : undefined}
                     data-layer-has-styles={hasActiveLayerStyle ? "true" : undefined}
+                    data-layer-solo={soloState?.layerId === layer.id ? "true" : undefined}
                     draggable={!isEditing && !layer.locked}
                     onDragStart={(e) => handleDragStart(e, layer)}
                     onDragOver={(e) => handleDragOverRow(e, layer.id)}
                     onDrop={(e) => handleDropOnRow(e, layer.id)}
                     onDragEnd={handleDragEnd}
+                    onContextMenu={(event: ReactMouseEvent<HTMLLIElement>) => {
+                      event.preventDefault();
+                      studio.setSelectedLayerId(layer.id);
+                      const vw = typeof window !== "undefined" ? window.innerWidth : 1920;
+                      const vh = typeof window !== "undefined" ? window.innerHeight : 1080;
+                      const pos = clampLayerContextMenuPosition(
+                        event.clientX,
+                        event.clientY,
+                        vw,
+                        vh,
+                      );
+                      setContextMenu({ layerId: layer.id, x: pos.x, y: pos.y });
+                    }}
                     className={`relative flex h-[36px] items-center gap-1 border-b border-[var(--border-subtle)] pr-1.5 text-[11px] transition-opacity ${
                       item.indented ? "border-l-2 border-l-[var(--accent-focus)]/45 pl-5" : "pl-1.5"
                     } ${isDragging ? "opacity-45" : !item.effectivelyVisible && layer.visible ? "opacity-55" : ""} ${
@@ -1465,9 +1559,27 @@ export function LayersPanel({
                       type="button"
                       aria-label={`${layer.name} の表示切替`}
                       aria-pressed={layer.visible}
-                      onClick={() => void studio.updateLayer(layer.id, { visible: !layer.visible })}
+                      title={
+                        soloState?.layerId === layer.id
+                          ? "単独表示中（Alt+クリックで元の表示状態へ復元）"
+                          : "表示切替（Alt+クリックで単独表示）"
+                      }
+                      onClick={(event) => {
+                        if (event.altKey) {
+                          void handleToggleSoloLayer(layer.id);
+                          return;
+                        }
+                        if (soloState) {
+                          setSoloState(null);
+                        }
+                        void studio.updateLayer(layer.id, { visible: !layer.visible });
+                      }}
                       className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] hover:bg-[var(--bg-active)] ${
-                        layer.visible ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"
+                        soloState?.layerId === layer.id
+                          ? "text-[var(--accent-focus)]"
+                          : layer.visible
+                            ? "text-[var(--text-primary)]"
+                            : "text-[var(--text-muted)]"
                       }`}
                     >
                       {layer.visible ? (
@@ -1518,6 +1630,15 @@ export function LayersPanel({
 
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1">
+                            {soloState?.layerId === layer.id && (
+                              <span
+                                data-layer-solo-badge={layer.id}
+                                title="単独表示中（Alt+クリックで元へ戻す）"
+                                className="inline-flex shrink-0 items-center rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1 text-[9px] font-semibold text-[var(--tone-blue-fg)]"
+                              >
+                                単独
+                              </span>
+                            )}
                             {item.clippedToBelow && (
                               <span
                                 data-layer-clip-indicator={layer.id}
@@ -1526,7 +1647,7 @@ export function LayersPanel({
                                     ? `下の「${clipBaseName}」でクリッピングマスク（型抜き）中`
                                     : "下のレイヤーでクリッピングマスク（型抜き）中"
                                 }
-                                className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[#5bbad2]/50 bg-[#152830] px-1 text-[9px] font-semibold text-[#6cd4ec]"
+                                className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1 text-[9px] font-semibold text-[var(--tone-cyan-fg)]"
                               >
                                 <span>↳</span>
                                 <span>型抜き</span>
@@ -1549,21 +1670,11 @@ export function LayersPanel({
                                 fx
                               </span>
                             )}
-                            {strokeCounts.maskCount > 0 && (
-                              <span
-                                data-layer-mask-badge={layer.id}
-                                title={`マスク ${strokeCounts.maskCount} ストローク`}
-                                className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[#38adc4]/50 bg-[#19282e] px-1 text-[9px] font-semibold tabular-nums text-[#5fd4e8]"
-                              >
-                                <Contrast className="h-2.5 w-2.5" strokeWidth={1.8} />
-                                <span>M{strokeCounts.maskCount}</span>
-                              </span>
-                            )}
                             {strokeCounts.paintCount > 0 && (
                               <span
                                 data-layer-brush-badge={layer.id}
                                 title={`ブラシ描画 ${strokeCounts.paintCount} ストローク`}
-                                className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[#e0a84f]/50 bg-[#2b2318] px-1 text-[9px] font-semibold tabular-nums text-[#f0be6a]"
+                                className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 text-[9px] font-semibold tabular-nums text-[var(--tone-amber-fg)]"
                               >
                                 <Brush className="h-2.5 w-2.5" strokeWidth={1.8} />
                                 <span>B{strokeCounts.paintCount}</span>
@@ -1583,6 +1694,47 @@ export function LayersPanel({
                         </div>
                       </button>
                     )}
+
+                    {strokeCounts.maskCount > 0 &&
+                      (() => {
+                        const maskOpt =
+                          proState.layerMaskOptions[layer.id] ?? DEFAULT_LAYER_MASK_DISPLAY_STATE;
+                        const maskTone = maskOpt.disabled
+                          ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)] line-through"
+                          : maskOpt.inverted
+                            ? "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] text-[var(--tone-purple-fg)]"
+                            : "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]";
+                        const maskStatusSuffix = maskOpt.disabled
+                          ? "無効"
+                          : maskOpt.overlayRubylith
+                            ? "赤"
+                            : maskOpt.inverted
+                              ? "反転"
+                              : "";
+                        return (
+                          <button
+                            type="button"
+                            data-layer-mask-badge={layer.id}
+                            aria-pressed={!maskOpt.disabled}
+                            title={`マスク ${strokeCounts.maskCount} ストローク（クリックで一時無効切替 / Alt+クリックで赤重ね点検）`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              if (event.altKey) {
+                                photoProActions.toggleLayerMaskRubylith(layer.id);
+                              } else {
+                                photoProActions.toggleLayerMaskDisabled(layer.id);
+                              }
+                            }}
+                            className={`inline-flex h-[18px] shrink-0 items-center gap-0.5 rounded-[2px] border px-1 text-[9px] font-semibold tabular-nums transition-colors hover:brightness-110 ${maskTone}`}
+                          >
+                            <Contrast className="h-2.5 w-2.5" strokeWidth={1.8} />
+                            <span>
+                              M{strokeCounts.maskCount}
+                              {maskStatusSuffix ? `·${maskStatusSuffix}` : ""}
+                            </span>
+                          </button>
+                        );
+                      })()}
 
                     {layerGroupState.groups.length > 0 && (
                       <button
@@ -1639,7 +1791,7 @@ export function LayersPanel({
                       }}
                       className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[11px] font-bold leading-none transition-colors disabled:opacity-25 ${
                         item.clippedToBelow
-                          ? "bg-[#152830] text-[#6cd4ec] ring-1 ring-inset ring-[#5bbad2]/60"
+                          ? "bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)] ring-1 ring-inset ring-[var(--tone-cyan-border)]"
                           : "text-[var(--text-muted)] hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)]"
                       }`}
                     >
@@ -1713,6 +1865,185 @@ export function LayersPanel({
           </div>
         </>
       )}
+
+      {/* Floating Layer Row Right-Click Context Menu */}
+      {contextMenu &&
+        (() => {
+          const ctxLayer = layers.find((item) => item.id === contextMenu.layerId) ?? null;
+          if (!ctxLayer) return null;
+          const ctxMaskCount = proState.strokes.filter(
+            (s) =>
+              (s.layerId === ctxLayer.id ||
+                (!s.layerId && studio.selectedLayerId === ctxLayer.id)) &&
+              (s.mode === "mask_hide" || s.mode === "mask_reveal"),
+          ).length;
+          const ctxMaskOpt =
+            proState.layerMaskOptions[ctxLayer.id] ?? DEFAULT_LAYER_MASK_DISPLAY_STATE;
+          const ctxIsClipped = Boolean(layerGroupState.clippedToBelow[ctxLayer.id]);
+          const ctxClipDisabled =
+            ctxLayer.locked || (!ctxIsClipped && ctxLayer.id === bottomMostLayerId);
+          const ctxIsSolo = soloState?.layerId === ctxLayer.id;
+          return (
+            <div
+              role="menu"
+              data-testid="layer-context-menu"
+              aria-label={`${ctxLayer.name} のレイヤー操作メニュー`}
+              style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
+              className="fixed z-50 w-[216px] rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-popover)] py-1 text-[11px] text-[var(--text-primary)] shadow-xl"
+            >
+              <div className="truncate border-b border-[var(--border-subtle)] px-2.5 py-1 text-[10px] font-semibold text-[var(--text-secondary)]">
+                {ctxLayer.name}
+              </div>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="layer-ctx-duplicate"
+                onClick={() => {
+                  setContextMenu(null);
+                  void executeDuplicateLayer(studio, ctxLayer, onDuplicateLayer);
+                }}
+                className="flex w-full items-center justify-between px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+              >
+                <span>レイヤーを複製</span>
+                <span className="font-mono text-[9.5px] text-[var(--text-muted)]">Ctrl+J</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="layer-ctx-rename"
+                disabled={ctxLayer.locked}
+                onClick={() => {
+                  setContextMenu(null);
+                  beginInlineRename(ctxLayer);
+                }}
+                className="flex w-full items-center justify-between px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              >
+                <span>名前を変更</span>
+                <span className="font-mono text-[9.5px] text-[var(--text-muted)]">
+                  ダブルクリック
+                </span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="layer-ctx-solo"
+                onClick={() => {
+                  setContextMenu(null);
+                  void handleToggleSoloLayer(ctxLayer.id);
+                }}
+                className="flex w-full items-center justify-between px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+              >
+                <span>{ctxIsSolo ? "単独表示を解除（元へ戻す）" : "このレイヤーだけ単独表示"}</span>
+                <span className="font-mono text-[9.5px] text-[var(--text-muted)]">Alt+目</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="layer-ctx-clip"
+                disabled={ctxClipDisabled}
+                onClick={() => {
+                  setContextMenu(null);
+                  if (project && !ctxClipDisabled) {
+                    layerGroupActions.toggleClippingMask(project.id, ctxLayer.id);
+                  }
+                }}
+                className="flex w-full items-center justify-between px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              >
+                <span>{ctxIsClipped ? "型抜き（クリッピング）解除" : "下のレイヤーで型抜き"}</span>
+                <span className="font-mono text-[9.5px] text-[var(--text-muted)]">↳</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="layer-ctx-lock"
+                onClick={() => {
+                  setContextMenu(null);
+                  void studio.updateLayer(ctxLayer.id, { locked: !ctxLayer.locked });
+                }}
+                className="flex w-full items-center justify-between px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+              >
+                <span>{ctxLayer.locked ? "ロックを解除" : "レイヤーをロック"}</span>
+              </button>
+
+              {ctxMaskCount > 0 && (
+                <>
+                  <div className="my-1 border-t border-[var(--border-subtle)]" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="layer-ctx-mask-disable"
+                    onClick={() => {
+                      setContextMenu(null);
+                      photoProActions.toggleLayerMaskDisabled(ctxLayer.id);
+                    }}
+                    className="flex w-full items-center justify-between px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                  >
+                    <span>
+                      {ctxMaskOpt.disabled ? "マスクを有効に戻す" : "マスクを一時無効にする"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="layer-ctx-mask-invert"
+                    onClick={() => {
+                      setContextMenu(null);
+                      photoProActions.toggleLayerMaskInverted(ctxLayer.id);
+                    }}
+                    className="flex w-full items-center justify-between px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                  >
+                    <span>{ctxMaskOpt.inverted ? "マスク反転を元に戻す" : "マスクを反転"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="layer-ctx-mask-rubylith"
+                    onClick={() => {
+                      setContextMenu(null);
+                      photoProActions.toggleLayerMaskRubylith(ctxLayer.id);
+                    }}
+                    className="flex w-full items-center justify-between px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                  >
+                    <span>
+                      {ctxMaskOpt.overlayRubylith ? "マスク赤表示を終了" : "マスク範囲を赤表示"}
+                    </span>
+                    <span className="font-mono text-[9.5px] text-[var(--text-muted)]">\</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="layer-ctx-mask-clear"
+                    onClick={() => {
+                      setContextMenu(null);
+                      photoProActions.clearLayerMaskStrokes(ctxLayer.id);
+                    }}
+                    className="flex w-full items-center justify-between px-2.5 py-1.5 text-left text-[var(--status-danger)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <span>このレイヤーのマスクを消去</span>
+                  </button>
+                </>
+              )}
+
+              <div className="my-1 border-t border-[var(--border-subtle)]" />
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="layer-ctx-delete"
+                disabled={ctxLayer.locked}
+                onClick={() => {
+                  setContextMenu(null);
+                  if (!ctxLayer.locked) {
+                    void executeRemoveLayer(studio, ctxLayer, onRemoveLayer);
+                  }
+                }}
+                className="flex w-full items-center justify-between px-2.5 py-1.5 text-left text-[var(--status-danger)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              >
+                <span>レイヤーを削除</span>
+                <span className="font-mono text-[9.5px] text-[var(--text-muted)]">Del</span>
+              </button>
+            </div>
+          );
+        })()}
     </section>
   );
 }

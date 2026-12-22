@@ -176,6 +176,10 @@ import {
 } from "./perspectiveWarpEngine";
 import type { PhotoErrorDiagnostic } from "./photoErrorDiagnostics";
 import {
+  DEFAULT_LAYER_MASK_DISPLAY_STATE,
+  type LayerMaskDisplayState,
+} from "./photoLayerMaskEngine";
+import {
   type BrushStrokeRecord,
   clampBrushSettings,
   clampFeatherPx,
@@ -347,6 +351,7 @@ export interface PhotoProState {
   brushOpacity: number;
   brushHardness: number;
   maskMode: "mask_hide" | "mask_reveal";
+  layerMaskOptions: Record<string, LayerMaskDisplayState>;
   strokes: BrushStrokeRecord[];
   healingPatches: SpotHealingPatchRecord[];
   cloneStrokes: CloneStampStrokeRecord[];
@@ -1688,6 +1693,7 @@ function createInitialState(hydrateStorage = true): PhotoProState {
     brushOpacity: 0.85,
     brushHardness: 0.65,
     maskMode: "mask_hide",
+    layerMaskOptions: {},
     strokes: [],
     healingPatches: [],
     cloneStrokes: [],
@@ -3582,6 +3588,68 @@ export const photoProActions = {
   },
   setMaskMode(maskMode: "mask_hide" | "mask_reveal"): void {
     setState((prev) => ({ ...prev, maskMode }));
+  },
+  toggleMaskMode(): void {
+    setState((prev) => ({
+      ...prev,
+      maskMode: prev.maskMode === "mask_hide" ? "mask_reveal" : "mask_hide",
+    }));
+  },
+  getLayerMaskOptions(layerId: string): LayerMaskDisplayState {
+    return state.layerMaskOptions[layerId] ?? DEFAULT_LAYER_MASK_DISPLAY_STATE;
+  },
+  toggleLayerMaskDisabled(layerId: string): void {
+    setState((prev) => {
+      const current = prev.layerMaskOptions[layerId] ?? DEFAULT_LAYER_MASK_DISPLAY_STATE;
+      return {
+        ...prev,
+        layerMaskOptions: {
+          ...prev.layerMaskOptions,
+          [layerId]: { ...current, disabled: !current.disabled },
+        },
+      };
+    });
+  },
+  toggleLayerMaskInverted(layerId: string): void {
+    setState((prev) => {
+      const current = prev.layerMaskOptions[layerId] ?? DEFAULT_LAYER_MASK_DISPLAY_STATE;
+      return {
+        ...prev,
+        layerMaskOptions: {
+          ...prev.layerMaskOptions,
+          [layerId]: { ...current, inverted: !current.inverted },
+        },
+      };
+    });
+  },
+  toggleLayerMaskRubylith(layerId: string): void {
+    setState((prev) => {
+      const current = prev.layerMaskOptions[layerId] ?? DEFAULT_LAYER_MASK_DISPLAY_STATE;
+      return {
+        ...prev,
+        layerMaskOptions: {
+          ...prev.layerMaskOptions,
+          [layerId]: { ...current, overlayRubylith: !current.overlayRubylith },
+        },
+      };
+    });
+  },
+  clearLayerMaskStrokes(layerId: string): void {
+    setState((prev) => {
+      const nextMaskOptions = { ...prev.layerMaskOptions };
+      delete nextMaskOptions[layerId];
+      return {
+        ...prev,
+        layerMaskOptions: nextMaskOptions,
+        strokes: prev.strokes.filter(
+          (stroke) =>
+            !(
+              stroke.layerId === layerId &&
+              (stroke.mode === "mask_hide" || stroke.mode === "mask_reveal")
+            ),
+        ),
+      };
+    });
   },
   appendBrushStroke(stroke: BrushStrokeRecord): void {
     setState((prev) => ({ ...prev, strokes: [...prev.strokes, stroke] }));

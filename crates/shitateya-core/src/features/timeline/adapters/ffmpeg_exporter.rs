@@ -8,6 +8,8 @@ use std::thread;
 use std::time::Instant;
 
 use super::audio_decoder::FfmpegAudioClipDecoder;
+#[cfg(unix)]
+use super::depth_camera_renderer::DepthCameraFifoSession;
 use super::export_finishing::{
     finishing_video_chain, prepare_loudness_from_pcm, prepare_loudness_without_audio,
     video_encoding_args, PartialOutput, COMPOSED_AUDIO, FINISHED_AUDIO, FINISHED_VIDEO,
@@ -42,6 +44,7 @@ struct OverlayFifoPaths<'a> {
     trim_path: Option<&'a Path>,
     particle_behind: Option<&'a Path>,
     particle_front: Option<&'a Path>,
+    depth_camera: Option<&'a Path>,
 }
 static TEMP_AUDIO_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -216,11 +219,13 @@ impl FfmpegVideoExporter {
                         plan.fps,
                     )
                     .is_some();
+                let has_depth_camera_stream = cfg!(unix) && plan.has_active_depth_camera();
                 let audio_input_idx = plan.video_inputs().len()
                     + subtitle_overlays.len()
                     + usize::from(has_trim_path_stream)
                     + usize::from(has_particles_behind)
-                    + usize::from(has_particles_front);
+                    + usize::from(has_particles_front)
+                    + usize::from(has_depth_camera_stream);
                 let audio_input_label = format!("[{audio_input_idx}:a]");
                 prepare_loudness_from_pcm(&ffmpeg.path, &pcm_path, &audio_input_label, encoding)?
             } else {
@@ -447,7 +452,7 @@ impl FfmpegVideoExporter {
     fn build_unified_export_args_with_overrides(
         plan: &TimelineRenderPlan,
         subtitle_overlays: &[SubtitleOverlayMedia],
-        smooth_zoom_fifos: &[(usize, PathBuf)],
+        smooth_zoom_fifos: &[(usize, usize, PathBuf)],
         overlay_fifos: OverlayFifoPaths<'_>,
         mixed_audio_pcm: Option<&Path>,
         finish: &OutputFinish<'_>,
@@ -460,12 +465,16 @@ impl FfmpegVideoExporter {
         ];
 
         let video_inputs = plan.video_inputs();
+        let input_fifos: Vec<(usize, PathBuf)> = smooth_zoom_fifos
+            .iter()
+            .map(|&(_, input_idx, ref path)| (input_idx, path.clone()))
+            .collect();
         args.extend(Self::format_media_inputs_with_overrides(
             video_inputs,
             plan.width,
             plan.height,
             plan.fps,
-            smooth_zoom_fifos,
+            &input_fifos,
         ));
 
         let mut overlay_input_indices = Vec::new();
@@ -561,6 +570,25 @@ impl FfmpegVideoExporter {
         } else {
             None
         };
+        let depth_camera_input_idx = if let Some(fifo_path) = overlay_fifos.depth_camera {
+            let idx = next_extra_idx;
+            next_extra_idx += 1;
+            args.extend([
+                "-f".to_string(),
+                "rawvideo".to_string(),
+                "-pixel_format".to_string(),
+                "rgba".to_string(),
+                "-video_size".to_string(),
+                format!("{}x{}", plan.width, plan.height),
+                "-framerate".to_string(),
+                plan.fps.to_string(),
+                "-i".to_string(),
+                fifo_path.to_string_lossy().to_string(),
+            ]);
+            Some(idx)
+        } else {
+            None
+        };
 
         let audio_input_idx = if let Some(pcm_path) = mixed_audio_pcm {
             let idx = next_extra_idx;
@@ -579,14 +607,17 @@ impl FfmpegVideoExporter {
             None
         };
 
-        let smooth_zoom_indices: Vec<usize> =
-            smooth_zoom_fifos.iter().map(|(idx, _)| *idx).collect();
+        let smooth_zoom_indices: Vec<usize> = smooth_zoom_fifos
+            .iter()
+            .map(|(layer_idx, _, _)| *layer_idx)
+            .collect();
         let mut finished_graph = plan.build_video_filter_complex_with_overlays(
             &smooth_zoom_indices,
             &overlay_input_indices,
             trim_path_input_idx,
             particle_behind_input_idx,
             particle_front_input_idx,
+            depth_camera_input_idx,
         );
         finished_graph.push(';');
         finished_graph.push_str(&finishing_video_chain(finish.encoding));
@@ -983,21 +1014,24 @@ fn run_export_ffmpeg(
         } else {
             None
         };
+        let mut depth_camera_session = DepthCameraFifoSession::prepare(plan)?;
         if video_session.is_some()
             || karaoke_session.is_some()
             || trim_path_session.is_some()
             || particle_behind_session.is_some()
             || particle_front_session.is_some()
+            || depth_camera_session.is_some()
         {
-            let fifos: Vec<(usize, PathBuf)> = video_session
+            let fifos: Vec<(usize, usize, PathBuf)> = video_session
                 .as_ref()
                 .map(|session| {
                     raw_stream_layers
                         .iter()
-                        .filter_map(|&idx| {
+                        .filter_map(|&layer_idx| {
+                            let input_idx = plan.video_input_index_for_layer(layer_idx)?;
                             session
-                                .fifo_path_for_layer(idx)
-                                .map(|path| (idx, path.to_path_buf()))
+                                .fifo_path_for_layer(layer_idx)
+                                .map(|path| (layer_idx, input_idx, path.to_path_buf()))
                         })
                         .collect()
                 })
@@ -1011,6 +1045,9 @@ fn run_export_ffmpeg(
             let particle_front_fifo_path = particle_front_session
                 .as_ref()
                 .map(|session| session.fifo_path());
+            let depth_fifo_path = depth_camera_session
+                .as_ref()
+                .map(|session| session.fifo_path());
             let args = FfmpegVideoExporter::build_unified_export_args_with_overrides(
                 plan,
                 subtitle_overlays,
@@ -1019,6 +1056,7 @@ fn run_export_ffmpeg(
                     trim_path: trim_fifo_path,
                     particle_behind: particle_behind_fifo_path,
                     particle_front: particle_front_fifo_path,
+                    depth_camera: depth_fifo_path,
                 },
                 mixed_audio_pcm,
                 finish,
@@ -1049,6 +1087,9 @@ fn run_export_ffmpeg(
             if let Some(ref mut pf_session) = particle_front_session {
                 pf_session.start_feeders();
             }
+            if let Some(ref mut dc_session) = depth_camera_session {
+                dc_session.start_feeders();
+            }
             let output_res = wait_ffmpeg_with_progress(child, progress);
             let ffmpeg_ok = output_res.as_ref().is_ok_and(|out| out.status.success());
             if let Some(session) = video_session {
@@ -1065,6 +1106,9 @@ fn run_export_ffmpeg(
             }
             if let Some(pf_session) = particle_front_session {
                 pf_session.finish(ffmpeg_ok)?;
+            }
+            if let Some(dc_session) = depth_camera_session {
+                dc_session.finish(ffmpeg_ok)?;
             }
             return Ok((args, output_res));
         }
