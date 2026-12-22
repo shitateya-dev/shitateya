@@ -1024,7 +1024,7 @@ export function LayersPanel({
               onClick={handleCreateLayerGroup}
               title="新規レイヤーグループを作成（＋グループ）"
               aria-label="レイヤーグループを作成"
-              className="flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+              className="flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <FolderPlus className="h-3 w-3 text-[#e0a84f]" />
               <span className="sr-only">＋グループ</span>
@@ -1035,7 +1035,7 @@ export function LayersPanel({
               onClick={() => selectedLayer && void studio.moveLayerOrder(selectedLayer.id, "up")}
               title="選択レイヤーを前面へ移動"
               aria-label="レイヤーを上へ"
-              className="flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+              className="flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <ArrowUp className="h-3 w-3" />
             </button>
@@ -1045,7 +1045,7 @@ export function LayersPanel({
               onClick={() => selectedLayer && void studio.moveLayerOrder(selectedLayer.id, "down")}
               title="選択レイヤーを背面へ移動"
               aria-label="レイヤーを下へ"
-              className="flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+              className="flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <ArrowDown className="h-3 w-3" />
             </button>
@@ -1057,7 +1057,7 @@ export function LayersPanel({
               }
               title="選択レイヤーを複製"
               aria-label="レイヤーを複製"
-              className="flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+              className="flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Copy className="h-3 w-3" />
             </button>
@@ -1071,7 +1071,7 @@ export function LayersPanel({
                 selectedLayer?.locked ? "ロック中のレイヤーは削除できません" : "選択レイヤーを削除"
               }
               aria-label="レイヤーを削除"
-              className="flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)] disabled:opacity-35"
+              className="flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Trash2 className="h-3 w-3" />
             </button>
@@ -1123,7 +1123,7 @@ export function LayersPanel({
                     onBlendModeChange,
                   });
                 }}
-                className="h-[22px] min-w-0 flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-50"
+                className="h-[22px] min-w-0 flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 {BLEND_MODE_GROUPS.map((group) => (
                   <optgroup
@@ -1205,7 +1205,7 @@ export function LayersPanel({
             {selectedBlendUsesFallback && selectedBlendFallbackDef && (
               <div
                 data-testid="blend-mode-fallback-hint"
-                className="flex items-center justify-between rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-1.5 py-0.5 text-[9px] text-[var(--text-muted)]"
+                className="flex items-center justify-between rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]"
               >
                 <span className="truncate">
                   拡張合成:{" "}
@@ -1275,7 +1275,7 @@ export function LayersPanel({
                       aria-selected={active}
                       data-layer-filter={opt.id}
                       onClick={() => setKindFilter(opt.id)}
-                      className={`h-[19px] truncate rounded-[2px] px-1 text-[9px] font-medium transition-colors ${
+                      className={`h-[19px] truncate rounded-[2px] px-1 text-[10px] font-medium transition-colors ${
                         active
                           ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
                           : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1430,7 +1430,7 @@ export function LayersPanel({
                           </span>
                           <span
                             data-group-member-count={group.id}
-                            className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 text-[9px] tabular-nums text-[var(--text-muted)]"
+                            className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 text-[10px] tabular-nums text-[var(--text-muted)]"
                           >
                             {item.memberCount}
                           </span>
@@ -1634,7 +1634,7 @@ export function LayersPanel({
                               <span
                                 data-layer-solo-badge={layer.id}
                                 title="単独表示中（Alt+クリックで元へ戻す）"
-                                className="inline-flex shrink-0 items-center rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1 text-[9px] font-semibold text-[var(--tone-blue-fg)]"
+                                className="inline-flex shrink-0 items-center rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1 text-[10px] font-semibold text-[var(--tone-blue-fg)]"
                               >
                                 単独
                               </span>
@@ -1647,7 +1647,7 @@ export function LayersPanel({
                                     ? `下の「${clipBaseName}」でクリッピングマスク（型抜き）中`
                                     : "下のレイヤーでクリッピングマスク（型抜き）中"
                                 }
-                                className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1 text-[9px] font-semibold text-[var(--tone-cyan-fg)]"
+                                className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1 text-[10px] font-semibold text-[var(--tone-cyan-fg)]"
                               >
                                 <span>↳</span>
                                 <span>型抜き</span>
@@ -1661,7 +1661,7 @@ export function LayersPanel({
                                 data-layer-fx-badge={layer.id}
                                 data-layer-fx-count={String(totalActiveFxCount)}
                                 title={fxBadgeTitle}
-                                className={`shrink-0 rounded-[2px] border px-1 font-serif text-[9px] font-bold italic leading-[14px] ${
+                                className={`shrink-0 rounded-[2px] border px-1 font-serif text-[10px] font-bold italic leading-[14px] ${
                                   hasActiveLayerStyle
                                     ? "border-[var(--accent-focus)]/55 bg-[var(--accent-tint)] text-[var(--accent-focus)]"
                                     : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--accent-focus)]"
@@ -1674,7 +1674,7 @@ export function LayersPanel({
                               <span
                                 data-layer-brush-badge={layer.id}
                                 title={`ブラシ描画 ${strokeCounts.paintCount} ストローク`}
-                                className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 text-[9px] font-semibold tabular-nums text-[var(--tone-amber-fg)]"
+                                className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 text-[10px] font-semibold tabular-nums text-[var(--tone-amber-fg)]"
                               >
                                 <Brush className="h-2.5 w-2.5" strokeWidth={1.8} />
                                 <span>B{strokeCounts.paintCount}</span>
@@ -1725,7 +1725,7 @@ export function LayersPanel({
                                 photoProActions.toggleLayerMaskDisabled(layer.id);
                               }
                             }}
-                            className={`inline-flex h-[18px] shrink-0 items-center gap-0.5 rounded-[2px] border px-1 text-[9px] font-semibold tabular-nums transition-colors hover:brightness-110 ${maskTone}`}
+                            className={`inline-flex h-[18px] shrink-0 items-center gap-0.5 rounded-[2px] border px-1 text-[10px] font-semibold tabular-nums transition-colors hover:brightness-110 ${maskTone}`}
                           >
                             <Contrast className="h-2.5 w-2.5" strokeWidth={1.8} />
                             <span>
@@ -1789,7 +1789,7 @@ export function LayersPanel({
                         if (!project || clipDisabled) return;
                         layerGroupActions.toggleClippingMask(project.id, layer.id);
                       }}
-                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[11px] font-bold leading-none transition-colors disabled:opacity-25 ${
+                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[11px] font-bold leading-none transition-colors disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                         item.clippedToBelow
                           ? "bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)] ring-1 ring-inset ring-[var(--tone-cyan-border)]"
                           : "text-[var(--text-muted)] hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)]"
@@ -1905,7 +1905,7 @@ export function LayersPanel({
                 className="flex w-full items-center justify-between px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
               >
                 <span>レイヤーを複製</span>
-                <span className="font-mono text-[9.5px] text-[var(--text-muted)]">Ctrl+J</span>
+                <span className="font-mono text-[10px] text-[var(--text-muted)]">Ctrl+J</span>
               </button>
               <button
                 type="button"
@@ -1916,10 +1916,10 @@ export function LayersPanel({
                   setContextMenu(null);
                   beginInlineRename(ctxLayer);
                 }}
-                className="flex w-full items-center justify-between px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                className="flex w-full items-center justify-between px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <span>名前を変更</span>
-                <span className="font-mono text-[9.5px] text-[var(--text-muted)]">
+                <span className="font-mono text-[10px] text-[var(--text-muted)]">
                   ダブルクリック
                 </span>
               </button>
@@ -1934,7 +1934,7 @@ export function LayersPanel({
                 className="flex w-full items-center justify-between px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
               >
                 <span>{ctxIsSolo ? "単独表示を解除（元へ戻す）" : "このレイヤーだけ単独表示"}</span>
-                <span className="font-mono text-[9.5px] text-[var(--text-muted)]">Alt+目</span>
+                <span className="font-mono text-[10px] text-[var(--text-muted)]">Alt+目</span>
               </button>
               <button
                 type="button"
@@ -1947,10 +1947,10 @@ export function LayersPanel({
                     layerGroupActions.toggleClippingMask(project.id, ctxLayer.id);
                   }
                 }}
-                className="flex w-full items-center justify-between px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                className="flex w-full items-center justify-between px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <span>{ctxIsClipped ? "型抜き（クリッピング）解除" : "下のレイヤーで型抜き"}</span>
-                <span className="font-mono text-[9.5px] text-[var(--text-muted)]">↳</span>
+                <span className="font-mono text-[10px] text-[var(--text-muted)]">↳</span>
               </button>
               <button
                 type="button"
@@ -2007,7 +2007,7 @@ export function LayersPanel({
                     <span>
                       {ctxMaskOpt.overlayRubylith ? "マスク赤表示を終了" : "マスク範囲を赤表示"}
                     </span>
-                    <span className="font-mono text-[9.5px] text-[var(--text-muted)]">\</span>
+                    <span className="font-mono text-[10px] text-[var(--text-muted)]">\</span>
                   </button>
                   <button
                     type="button"
@@ -2036,10 +2036,10 @@ export function LayersPanel({
                     void executeRemoveLayer(studio, ctxLayer, onRemoveLayer);
                   }
                 }}
-                className="flex w-full items-center justify-between px-2.5 py-1.5 text-left text-[var(--status-danger)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                className="flex w-full items-center justify-between px-2.5 py-1.5 text-left text-[var(--status-danger)] hover:bg-[var(--bg-hover)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <span>レイヤーを削除</span>
-                <span className="font-mono text-[9.5px] text-[var(--text-muted)]">Del</span>
+                <span className="font-mono text-[10px] text-[var(--text-muted)]">Del</span>
               </button>
             </div>
           );

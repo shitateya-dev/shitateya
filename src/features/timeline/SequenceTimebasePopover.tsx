@@ -8,6 +8,7 @@ import {
   STANDARD_RATIONAL_FPS_PRESETS,
   supportsDropFrame,
 } from "../../app/timecode";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { TimelineSnapshotDto_Serialize } from "../../generated/bindings";
 
 export interface SequenceTimebasePopoverProps {
@@ -48,6 +49,10 @@ export function SequenceTimebasePopover({
     [],
   );
 
+  const onCloseRef = useRef(() => {
+    setOpen(false);
+  });
+
   useEffect(() => {
     if (!open) return;
     const updateAnchor = () => {
@@ -58,26 +63,29 @@ export function SequenceTimebasePopover({
     };
     updateAnchor();
     const handlePointerDown = (event: MouseEvent) => {
+      if (
+        typeof document !== "undefined" &&
+        document.querySelector('[role="dialog"][aria-modal="true"]')
+      ) {
+        return;
+      }
       const target = event.target as Node;
       if (
         containerRef.current &&
         !containerRef.current.contains(target) &&
         !popoverRef.current?.contains(target)
       ) {
-        setOpen(false);
+        onCloseRef.current();
       }
     };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setOpen(false);
-      }
-    };
+    const unregisterEscape = registerModalEscapeHandler(() => {
+      onCloseRef.current();
+    });
     window.addEventListener("mousedown", handlePointerDown);
-    window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("resize", updateAnchor);
     return () => {
+      unregisterEscape();
       window.removeEventListener("mousedown", handlePointerDown);
-      window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("resize", updateAnchor);
     };
   }, [open]);
@@ -137,7 +145,7 @@ export function SequenceTimebasePopover({
       data-testid="sequence-timebase-popover"
       style={popoverStyle}
       className={`${
-        popoverStyle ? "z-[120]" : "absolute left-0 top-[24px] z-50"
+        popoverStyle ? "z-[45]" : "absolute left-0 top-[24px] z-[45]"
       } w-[328px] max-w-[92vw] rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5 text-[11px] text-[var(--text-primary)] shadow-lg`}
     >
       {/* Header */}
@@ -186,7 +194,7 @@ export function SequenceTimebasePopover({
                 <span className="text-[10.5px] font-semibold tabular-nums">
                   {preset.shortLabel} fps
                 </span>
-                <span className="text-[9px] text-[var(--text-muted)] tabular-nums">
+                <span className="text-[10px] text-[var(--text-muted)] tabular-nums">
                   {preset.fractionLabel}
                 </span>
               </button>
@@ -205,7 +213,7 @@ export function SequenceTimebasePopover({
                 data-testid="timecode-mode-df"
                 aria-pressed={summary.dropFrameTimecode}
                 onClick={() => handleToggleDropFrame(true)}
-                className={`rounded-[2px] border px-1.5 py-0.5 text-[9.5px] font-medium ${
+                className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium ${
                   summary.dropFrameTimecode
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -218,7 +226,7 @@ export function SequenceTimebasePopover({
                 data-testid="timecode-mode-ndf"
                 aria-pressed={!summary.dropFrameTimecode}
                 onClick={() => handleToggleDropFrame(false)}
-                className={`rounded-[2px] border px-1.5 py-0.5 text-[9.5px] font-medium ${
+                className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium ${
                   !summary.dropFrameTimecode
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -303,7 +311,7 @@ export function SequenceTimebasePopover({
               >
                 <span className="truncate text-[var(--text-primary)]">{entry.clipName}</span>
                 <span
-                  className={`shrink-0 rounded-[2px] px-1.5 py-0.5 text-[9.5px] font-medium tabular-nums ${
+                  className={`shrink-0 rounded-[2px] px-1.5 py-0.5 text-[10px] font-medium tabular-nums ${
                     entry.matchesSequenceFps
                       ? "bg-[var(--bg-panel)] text-[var(--text-secondary)]"
                       : "bg-[var(--status-warn)]/15 text-[var(--status-warn)]"
@@ -331,7 +339,7 @@ export function SequenceTimebasePopover({
         title={`シーケンス納品速度: ${summary.displayLabel} (${summary.fractionLabel}) · 仕上がり尺 ${summary.durationTimecode}${
           summary.hasMixedFrameRates ? ` · 撮影速度混在 ${summary.mismatchedClipCount} 件` : ""
         }`}
-        className={`flex h-[18px] items-center gap-1 rounded-[2px] border px-1.5 text-[9.5px] font-medium tabular-nums transition-colors ${
+        className={`flex h-[18px] items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium tabular-nums transition-colors ${
           summary.hasMixedFrameRates
             ? "border-[var(--status-warn)]/60 bg-[var(--status-warn)]/12 text-[var(--text-primary)] hover:border-[var(--status-warn)]"
             : open

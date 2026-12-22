@@ -363,7 +363,7 @@ function PanRotaryDial({ stripId, label, pan, onChange }: PanRotaryDialProps) {
           />
         </svg>
       </div>
-      <span className="font-timecode text-[9px] text-[var(--text-secondary)]">
+      <span className="font-timecode text-[10px] text-[var(--text-secondary)]">
         {formatMixerPan(clamped)}
       </span>
     </div>
@@ -595,7 +595,7 @@ function TrackStripCard({
         <span className="font-timecode text-[10px] font-bold text-[var(--text-primary)]">
           {track.shortLabel}
         </span>
-        <span className="truncate text-[9px] text-[var(--text-secondary)]" title={track.name}>
+        <span className="truncate text-[10px] text-[var(--text-secondary)]" title={track.name}>
           {formatTrackSubLabel(track.name, track.shortLabel)}
         </span>
       </button>
@@ -627,7 +627,7 @@ function TrackStripCard({
           aria-label={`${track.name} DSP バイパス`}
           aria-pressed={track.dspBypassed}
           onClick={onToggleDspBypass}
-          className={`flex h-[18px] w-full items-center justify-center gap-1 rounded-[2px] border text-[9px] font-semibold transition-colors ${
+          className={`flex h-[18px] w-full items-center justify-center gap-1 rounded-[2px] border text-[10px] font-semibold transition-colors ${
             track.dspBypassed
               ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
               : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--status-ok)] hover:bg-[var(--bg-hover)]"
@@ -824,7 +824,7 @@ function BusStripCard({
 
       {/* Bus role & Sidechain Ducking live badge */}
       <div className="flex flex-col gap-1 border-b border-[var(--border-subtle)] px-1.5 py-1.5">
-        <div className="flex items-center justify-between text-[9px] text-[var(--text-muted)]">
+        <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
           <span>{bus.labelJa}バス</span>
           <span className="font-timecode text-[8px] text-[var(--text-secondary)]">
             {isMaster ? "OUT 1-2" : "→ MST"}
@@ -837,7 +837,7 @@ function BusStripCard({
           aria-label={`${bus.name} バス DSP バイパス`}
           aria-pressed={bus.dspBypassed}
           onClick={onToggleDspBypass}
-          className={`flex h-[18px] w-full items-center justify-center gap-1 rounded-[2px] border text-[9px] font-semibold transition-colors ${
+          className={`flex h-[18px] w-full items-center justify-center gap-1 rounded-[2px] border text-[10px] font-semibold transition-colors ${
             bus.dspBypassed
               ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
               : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--status-ok)] hover:bg-[var(--bg-hover)]"
@@ -850,7 +850,7 @@ function BusStripCard({
         {!isMaster && evaluated.duckingActive ? (
           <div
             data-testid={`mixer-bus-ducking-badge-${bus.id}`}
-            className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 py-0.5 text-center font-timecode text-[9px] font-bold text-[var(--tone-amber-fg)]"
+            className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 py-0.5 text-center font-timecode text-[10px] font-bold text-[var(--tone-amber-fg)]"
           >
             DUCK -{evaluated.duckingGainReductionDb.toFixed(1)} dB
           </div>
@@ -879,7 +879,7 @@ function BusStripCard({
             aria-label={`${bus.name} バス ミュート`}
             aria-pressed={bus.muted}
             onClick={onToggleMute}
-            className={`flex h-[20px] items-center justify-center gap-0.5 rounded-[2px] border text-[9.5px] font-bold transition-colors ${
+            className={`flex h-[20px] items-center justify-center gap-0.5 rounded-[2px] border text-[10px] font-bold transition-colors ${
               bus.muted
                 ? "border-[var(--status-danger)] bg-[var(--status-danger)] text-[var(--status-danger-on-solid)]"
                 : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -906,7 +906,7 @@ function BusStripCard({
               aria-pressed={isDimmed}
               title="完全消音 (MUTE) やフェーダー値を維持したまま出力を一時的に -20dB 下げます"
               onClick={onToggleDim}
-              className={`flex h-[20px] items-center justify-center gap-0.5 rounded-[2px] border text-[9.5px] font-bold transition-colors ${
+              className={`flex h-[20px] items-center justify-center gap-0.5 rounded-[2px] border text-[10px] font-bold transition-colors ${
                 isDimmed
                   ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                   : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -1043,7 +1043,7 @@ function SidechainDuckingStrip({
           aria-label="自動ダッキングの有効・無効切替"
           aria-pressed={ducking.enabled}
           onClick={onToggleEnabled}
-          className={`rounded-[2px] px-1.5 py-0.5 text-[9px] font-bold transition-colors ${
+          className={`rounded-[2px] px-1.5 py-0.5 text-[10px] font-bold transition-colors ${
             ducking.enabled
               ? "bg-[var(--status-warn)] text-[var(--status-warn-on-solid)]"
               : "border border-[var(--border-default)] bg-[var(--bg-subbar)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -1054,7 +1054,7 @@ function SidechainDuckingStrip({
       </div>
 
       {/* Route Summary & Live Reduction */}
-      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1 text-[9px]">
+      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1 text-[10px]">
         <span className="font-semibold text-[var(--text-secondary)]">
           {triggerOpt?.shortLabel ?? "DLG"} → {targetOpt?.shortLabel ?? "BGM"}
         </span>
@@ -1083,7 +1083,7 @@ function SidechainDuckingStrip({
         }`}
       >
         <label className="flex flex-col gap-0.5">
-          <div className="flex items-center justify-between text-[9px]">
+          <div className="flex items-center justify-between text-[10px]">
             <span className="text-[var(--text-secondary)]">下げ幅 (減衰)</span>
             <span
               data-testid="fairlight-mixer-ducking-depth-value"
@@ -1106,7 +1106,7 @@ function SidechainDuckingStrip({
         </label>
 
         <label className="flex flex-col gap-0.5">
-          <div className="flex items-center justify-between text-[9px]">
+          <div className="flex items-center justify-between text-[10px]">
             <span className="text-[var(--text-secondary)]">反応閾値</span>
             <span
               data-testid="fairlight-mixer-ducking-threshold-value"
@@ -1129,7 +1129,7 @@ function SidechainDuckingStrip({
         </label>
 
         <label className="flex flex-col gap-0.5">
-          <div className="flex items-center justify-between text-[9px]">
+          <div className="flex items-center justify-between text-[10px]">
             <span className="text-[var(--text-secondary)]">アタック (下げ始め)</span>
             <span
               data-testid="fairlight-mixer-ducking-attack-value"
@@ -1152,7 +1152,7 @@ function SidechainDuckingStrip({
         </label>
 
         <label className="flex flex-col gap-0.5">
-          <div className="flex items-center justify-between text-[9px]">
+          <div className="flex items-center justify-between text-[10px]">
             <span className="text-[var(--text-secondary)]">リリース (戻り時間)</span>
             <span
               data-testid="fairlight-mixer-ducking-release-value"
@@ -1278,7 +1278,7 @@ export function FairlightMixerConsole({
           </span>
           <span
             data-testid="fairlight-mixer-transport-badge"
-            className={`rounded-[2px] px-1.5 py-0.5 text-[9px] font-semibold ${
+            className={`rounded-[2px] px-1.5 py-0.5 text-[10px] font-semibold ${
               isPlaying
                 ? "border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
                 : "bg-[var(--bg-surface)] text-[var(--text-muted)]"
@@ -1315,7 +1315,7 @@ export function FairlightMixerConsole({
           >
             <ArrowRightLeft className="h-3 w-3" />
             <span>ダッキング DLG→BGM</span>
-            <span className="font-timecode text-[9px]">
+            <span className="font-timecode text-[10px]">
               {!mixerState.ducking.enabled
                 ? "OFF"
                 : evaluation.ducking.active
@@ -1351,7 +1351,7 @@ export function FairlightMixerConsole({
                 }
                 aria-label="音声スタジオの操作を元に戻す"
                 onClick={onUndo}
-                className="flex h-[18px] items-center gap-0.5 rounded-[2px] px-1.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
+                className="flex h-[18px] items-center gap-0.5 rounded-[2px] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Undo2 className="h-2.5 w-2.5" />
                 <span>戻す</span>
@@ -1367,7 +1367,7 @@ export function FairlightMixerConsole({
                 }
                 aria-label="音声スタジオの操作をやり直す"
                 onClick={onRedo}
-                className="flex h-[18px] items-center gap-0.5 rounded-[2px] px-1.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
+                className="flex h-[18px] items-center gap-0.5 rounded-[2px] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Redo2 className="h-2.5 w-2.5" />
                 <span>やり直す</span>
@@ -1416,7 +1416,7 @@ export function FairlightMixerConsole({
       <div className="flex items-stretch gap-3 overflow-x-auto p-2.5">
         {/* Section 1: Audio Track Channel Strips */}
         <div data-testid="fairlight-mixer-tracks-section" className="flex flex-col gap-1.5">
-          <div className="flex items-center justify-between px-0.5 text-[9px] font-semibold tracking-[0.04em] text-[var(--text-muted)]">
+          <div className="flex items-center justify-between px-0.5 text-[10px] font-semibold tracking-[0.04em] text-[var(--text-muted)]">
             <span>音声トラック</span>
             <span className="font-timecode">
               FX REV {formatMeterDb(evaluation.fxSends.reverbDb)} / DLY{" "}
@@ -1454,7 +1454,7 @@ export function FairlightMixerConsole({
                         type="button"
                         data-testid="fairlight-mixer-add-bgm-track"
                         onClick={() => onAddAudioTrack("audio_bgm")}
-                        className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       >
                         + BGM
                       </button>
@@ -1462,7 +1462,7 @@ export function FairlightMixerConsole({
                         type="button"
                         data-testid="fairlight-mixer-add-sfx-track"
                         onClick={() => onAddAudioTrack("audio_sfx")}
-                        className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       >
                         + 効果音
                       </button>
@@ -1514,7 +1514,7 @@ export function FairlightMixerConsole({
 
         {/* Section 2: Sub-Bus Strips (Dialogue / BGM / SFX) + Inline Sidechain Ducking Strip */}
         <div data-testid="fairlight-mixer-subbuses-section" className="flex flex-col gap-1.5">
-          <div className="px-0.5 text-[9px] font-semibold tracking-[0.04em] text-[var(--text-muted)]">
+          <div className="px-0.5 text-[10px] font-semibold tracking-[0.04em] text-[var(--text-muted)]">
             サブバス（声・BGM・効果音）＆自動ダッキング
           </div>
           <div className="flex items-stretch gap-1.5">
@@ -1587,7 +1587,7 @@ export function FairlightMixerConsole({
 
         {/* Section 3: Master Bus Strip */}
         <div data-testid="fairlight-mixer-master-section" className="flex flex-col gap-1.5">
-          <div className="flex items-center justify-between px-0.5 text-[9px] font-semibold tracking-[0.04em] text-[var(--status-ok)]">
+          <div className="flex items-center justify-between px-0.5 text-[10px] font-semibold tracking-[0.04em] text-[var(--status-ok)]">
             <span>マスターバス</span>
             {mixerState.buses.master.dimmed && (
               <span

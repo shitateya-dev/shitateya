@@ -655,7 +655,7 @@ export function PhotoOptionBar({
               </span>
               <span
                 title="[ キーで縮小 / ] キーで拡大 (Shift 併用で大きく変更)"
-                className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 font-mono text-[9px] text-[var(--text-muted)]"
+                className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 font-mono text-[10px] text-[var(--text-muted)]"
               >
                 [ / ]
               </span>
@@ -763,7 +763,7 @@ export function PhotoOptionBar({
               </span>
               <span
                 title="[ キーで縮小 / ] キーで拡大 (Shift 併用で大きく変更)"
-                className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 font-mono text-[9px] text-[var(--text-muted)]"
+                className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 font-mono text-[10px] text-[var(--text-muted)]"
               >
                 [ / ]
               </span>
@@ -879,7 +879,7 @@ export function PhotoOptionBar({
                   type="button"
                   disabled={proState.draftPenPath.anchors.length < 3}
                   onClick={() => photoProActions.commitPenPath()}
-                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] bg-[var(--accent-focus)] px-1.5 text-[10px] font-medium text-[var(--accent-on-solid)] disabled:cursor-not-allowed disabled:opacity-45"
+                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] bg-[var(--accent-focus)] px-1.5 text-[10px] font-medium text-[var(--accent-on-solid)] disabled:cursor-not-allowed disabled:border disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <Check className="h-2.5 w-2.5" />
                   <span>パス確定</span>
@@ -998,7 +998,7 @@ export function PhotoOptionBar({
                           photoProActions.toggleLayerMaskDisabled(targetMaskLayerId)
                         }
                         title="マスクを一時無効にして元の絵と比較 (レイヤー行のマスク印クリックでも切替)"
-                        className={`flex h-[20px] items-center whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] transition-colors disabled:opacity-40 ${
+                        className={`flex h-[20px] items-center whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                           maskOpt.disabled
                             ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
                             : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -1016,7 +1016,7 @@ export function PhotoOptionBar({
                           photoProActions.toggleLayerMaskInverted(targetMaskLayerId)
                         }
                         title="マスクの隠す側と残す側を反転"
-                        className={`flex h-[20px] items-center whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] transition-colors disabled:opacity-40 ${
+                        className={`flex h-[20px] items-center whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                           maskOpt.inverted
                             ? "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] text-[var(--tone-purple-fg)]"
                             : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -1034,7 +1034,7 @@ export function PhotoOptionBar({
                           photoProActions.toggleLayerMaskRubylith(targetMaskLayerId)
                         }
                         title="隠れているマスク範囲を赤い半透明で重ね点検 (\\ キー)"
-                        className={`flex h-[20px] items-center whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] transition-colors disabled:opacity-40 ${
+                        className={`flex h-[20px] items-center whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                           maskOpt.overlayRubylith
                             ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
                             : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -1067,7 +1067,7 @@ export function PhotoOptionBar({
               <span
                 data-testid="brush-size-shortcut-hint"
                 title="[ キーで縮小 / ] キーで拡大 (Shift 併用で大きく変更)"
-                className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 font-mono text-[9px] text-[var(--text-muted)]"
+                className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 font-mono text-[10px] text-[var(--text-muted)]"
               >
                 [ / ]
               </span>
@@ -1306,7 +1306,7 @@ export function PhotoOptionBar({
                       createResetLayerTransform(),
                     )
                   }
-                  className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                  className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <RotateCcw className="h-2.5 w-2.5" />
                   <span>変形リセット</span>

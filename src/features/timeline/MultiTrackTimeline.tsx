@@ -3807,7 +3807,7 @@ export function MultiTrackTimeline({
                       studio.setTimelineTool("select");
                     }}
                     className={`flex h-full shrink-0 items-center gap-0.5 whitespace-nowrap font-medium transition-colors ${
-                      isCompactToolbar ? "px-1 text-[9.5px]" : "px-1.5 text-[10px]"
+                      isCompactToolbar ? "px-1 text-[10px]" : "px-1.5 text-[10px]"
                     } ${
                       active
                         ? option.id === "select"
@@ -3830,7 +3830,7 @@ export function MultiTrackTimeline({
             aria-pressed={studio.timelineTool === "blade"}
             title="クリック分割ツール (B)"
             className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] ${
-              isCompactToolbar ? "gap-0.5 px-1 text-[9.5px]" : "gap-1 px-1.5"
+              isCompactToolbar ? "gap-0.5 px-1 text-[10px]" : "gap-1 px-1.5"
             } ${
               studio.timelineTool === "blade"
                 ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
@@ -3847,8 +3847,8 @@ export function MultiTrackTimeline({
             onClick={handleSplitAtPlayheadClick}
             title="プレイヘッド位置でクリップ・字幕を分割 (B / Cmd+B)"
             aria-label="プレイヘッドで分割"
-            className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-40 ${
-              isCompactToolbar ? "gap-0.5 px-1 text-[9.5px]" : "gap-1 px-1.5 text-[10px]"
+            className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+              isCompactToolbar ? "gap-0.5 px-1 text-[10px]" : "gap-1 px-1.5 text-[10px]"
             }`}
           >
             <Scissors className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
@@ -3862,8 +3862,8 @@ export function MultiTrackTimeline({
             onClick={() => void executeRippleTrimToPlayhead("head")}
             title="再生位置より前を切り落として詰める (Q)"
             aria-label="前半を再生位置へ詰めてカット (Q)"
-            className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--tone-amber-border)] hover:bg-[var(--tone-amber-bg)] hover:text-[var(--tone-amber-fg)] disabled:cursor-not-allowed disabled:opacity-40 ${
-              isCompactToolbar ? "gap-0.5 px-1 text-[9.5px]" : "gap-1 px-1.5 text-[10px]"
+            className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--tone-amber-border)] hover:bg-[var(--tone-amber-bg)] hover:text-[var(--tone-amber-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+              isCompactToolbar ? "gap-0.5 px-1 text-[10px]" : "gap-1 px-1.5 text-[10px]"
             }`}
           >
             <ArrowLeftToLine className="h-3 w-3 shrink-0 text-[var(--tone-amber-fg)]" />
@@ -3877,8 +3877,8 @@ export function MultiTrackTimeline({
             onClick={() => void executeRippleTrimToPlayhead("tail")}
             title="再生位置より後ろを切り落として詰める (W)"
             aria-label="後半を再生位置へ詰めてカット (W)"
-            className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--tone-amber-border)] hover:bg-[var(--tone-amber-bg)] hover:text-[var(--tone-amber-fg)] disabled:cursor-not-allowed disabled:opacity-40 ${
-              isCompactToolbar ? "gap-0.5 px-1 text-[9.5px]" : "gap-1 px-1.5 text-[10px]"
+            className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--tone-amber-border)] hover:bg-[var(--tone-amber-bg)] hover:text-[var(--tone-amber-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+              isCompactToolbar ? "gap-0.5 px-1 text-[10px]" : "gap-1 px-1.5 text-[10px]"
             }`}
           >
             <ArrowRightToLine className="h-3 w-3 shrink-0 text-[var(--tone-amber-fg)]" />
@@ -3893,8 +3893,8 @@ export function MultiTrackTimeline({
             onClick={() => void executeDeleteSelectedClips()}
             title="選択中のクリップを削除 (Delete)"
             aria-label="選択クリップを削除"
-            className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)] disabled:cursor-not-allowed disabled:opacity-40 ${
-              isCompactToolbar ? "gap-0.5 px-1 text-[9.5px]" : "gap-1 px-1.5 text-[10px]"
+            className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+              isCompactToolbar ? "gap-0.5 px-1 text-[10px]" : "gap-1 px-1.5 text-[10px]"
             }`}
           >
             <Trash2 className="h-3 w-3 shrink-0" />
@@ -3915,8 +3915,8 @@ export function MultiTrackTimeline({
             onClick={() => void executeRippleDelete()}
             title="選択クリップをリップル削除して後続を詰める (Shift+Delete)"
             aria-label="リップル削除"
-            className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)] disabled:cursor-not-allowed disabled:opacity-40 ${
-              isCompactToolbar ? "gap-0.5 px-1 text-[9.5px]" : "gap-1 px-1.5 text-[10px]"
+            className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+              isCompactToolbar ? "gap-0.5 px-1 text-[10px]" : "gap-1 px-1.5 text-[10px]"
             }`}
           >
             <ArrowLeftToLine className="h-3 w-3 shrink-0 text-[#f59e0b]" />
@@ -3934,8 +3934,8 @@ export function MultiTrackTimeline({
                 : "トラック内の空きギャップを詰める"
             }
             aria-label="ギャップ詰め"
-            className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-              isCompactToolbar ? "gap-0.5 px-1 text-[9.5px]" : "gap-1 px-1.5 text-[10px]"
+            className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+              isCompactToolbar ? "gap-0.5 px-1 text-[10px]" : "gap-1 px-1.5 text-[10px]"
             } ${
               activeSelectedGap
                 ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
@@ -3945,7 +3945,7 @@ export function MultiTrackTimeline({
             <ChevronsLeft className="h-3 w-3 shrink-0 text-[var(--tone-cyan-fg)]" />
             <span>{isCompactToolbar ? "隙間詰め" : "ギャップ詰め"}</span>
             {allTimelineGaps.length > 0 && (
-              <span className="rounded-[2px] bg-[var(--bg-surface)] px-1 text-[9px] text-[var(--tone-cyan-fg)] tabular-nums">
+              <span className="rounded-[2px] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--tone-cyan-fg)] tabular-nums">
                 {allTimelineGaps.length}
               </span>
             )}
@@ -3965,7 +3965,7 @@ export function MultiTrackTimeline({
             onClick={() => timelineEditingStoreActions.setInPoint(studio.playheadMs)}
             title="現在位置にイン点を設定 (I · Shift+I で移動)"
             className={`flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border font-semibold tabular-nums ${
-              isCompactToolbar ? "px-1 text-[9.5px]" : "px-1.5 text-[10px]"
+              isCompactToolbar ? "px-1 text-[10px]" : "px-1.5 text-[10px]"
             } ${
               inOutMetrics.hasIn
                 ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
@@ -3974,7 +3974,7 @@ export function MultiTrackTimeline({
           >
             <span>[I</span>
             {editingSession.inOutRange.inMs !== null && (
-              <span className="text-[9px] text-[var(--tone-cyan-fg)]">
+              <span className="text-[10px] text-[var(--tone-cyan-fg)]">
                 {formatRulerLabel(editingSession.inOutRange.inMs)}
               </span>
             )}
@@ -3987,7 +3987,7 @@ export function MultiTrackTimeline({
             onClick={() => timelineEditingStoreActions.setOutPoint(studio.playheadMs)}
             title="現在位置にアウト点を設定 (O · Shift+O で移動)"
             className={`flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border font-semibold tabular-nums ${
-              isCompactToolbar ? "px-1 text-[9.5px]" : "px-1.5 text-[10px]"
+              isCompactToolbar ? "px-1 text-[10px]" : "px-1.5 text-[10px]"
             } ${
               inOutMetrics.hasOut
                 ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
@@ -3996,7 +3996,7 @@ export function MultiTrackTimeline({
           >
             <span>O]</span>
             {editingSession.inOutRange.outMs !== null && (
-              <span className="text-[9px] text-[var(--tone-cyan-fg)]">
+              <span className="text-[10px] text-[var(--tone-cyan-fg)]">
                 {formatRulerLabel(editingSession.inOutRange.outMs)}
               </span>
             )}
@@ -4011,8 +4011,8 @@ export function MultiTrackTimeline({
                 onClick={() => void executeInOutRangeEdit("lift")}
                 title="イン〜アウト範囲を隙間を残して抜き取る (;)"
                 aria-label="範囲を抜き取る（隙間を残す）"
-                className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] font-medium text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)] disabled:cursor-not-allowed disabled:opacity-40 ${
-                  isCompactToolbar ? "px-1 text-[9.5px]" : "px-1.5 text-[10px]"
+                className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] font-medium text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                  isCompactToolbar ? "px-1 text-[10px]" : "px-1.5 text-[10px]"
                 }`}
               >
                 <span>{isCompactToolbar ? "抜取り" : "抜取り (;)"}</span>
@@ -4024,8 +4024,8 @@ export function MultiTrackTimeline({
                 onClick={() => void executeInOutRangeEdit("extract")}
                 title="イン〜アウト範囲を抜き取って後続を詰める (')"
                 aria-label="範囲を詰めて抜き取る"
-                className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] font-medium text-[var(--tone-amber-fg)] hover:bg-[var(--tone-amber-bg-hover)] disabled:cursor-not-allowed disabled:opacity-40 ${
-                  isCompactToolbar ? "px-1 text-[9.5px]" : "px-1.5 text-[10px]"
+                className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] font-medium text-[var(--tone-amber-fg)] hover:bg-[var(--tone-amber-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                  isCompactToolbar ? "px-1 text-[10px]" : "px-1.5 text-[10px]"
                 }`}
               >
                 <span>{isCompactToolbar ? "詰抜取" : "詰めて抜取 (')"}</span>
@@ -4040,7 +4040,7 @@ export function MultiTrackTimeline({
               onClick={() => timelineEditingStoreActions.clearInOutRange()}
               title="イン/アウト点レンジを解除 (Alt+X)"
               aria-label="イン/アウトレンジを解除"
-              className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg-strong)] px-1 text-[9px] font-medium text-[var(--tone-cyan-fg)] tabular-nums hover:bg-[var(--tone-cyan-bg-hover)]"
+              className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg-strong)] px-1 text-[10px] font-medium text-[var(--tone-cyan-fg)] tabular-nums hover:bg-[var(--tone-cyan-bg-hover)]"
             >
               <span>
                 {inOutMetrics.isComplete
@@ -4077,7 +4077,7 @@ export function MultiTrackTimeline({
             aria-pressed={studio.snapEnabled}
             title="スナップ切替 (S)"
             className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] ${
-              isCompactToolbar ? "gap-0.5 px-1 text-[9.5px]" : "gap-1 px-1.5"
+              isCompactToolbar ? "gap-0.5 px-1 text-[10px]" : "gap-1 px-1.5"
             } ${
               studio.snapEnabled
                 ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
@@ -4098,7 +4098,7 @@ export function MultiTrackTimeline({
           <div
             data-testid="timeline-add-track-group"
             className={`inline-flex h-[22px] shrink-0 items-center overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] ${
-              isCompactToolbar ? "text-[9.5px]" : "text-[10px]"
+              isCompactToolbar ? "text-[10px]" : "text-[10px]"
             }`}
           >
             <button
@@ -4148,7 +4148,7 @@ export function MultiTrackTimeline({
           <div
             data-testid="timeline-marker-action-group"
             className={`inline-flex h-[22px] shrink-0 items-center overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] ${
-              isCompactToolbar ? "text-[9.5px]" : "text-[10px]"
+              isCompactToolbar ? "text-[10px]" : "text-[10px]"
             }`}
           >
             <button
@@ -4176,7 +4176,7 @@ export function MultiTrackTimeline({
                   : "前のマーカーなし"
               }
               aria-label="前のマーカーへ移動"
-              className={`flex h-full items-center justify-center text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40 ${
+              className={`flex h-full items-center justify-center text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 isCompactToolbar ? "w-[15px]" : "w-[18px]"
               }`}
             >
@@ -4194,7 +4194,7 @@ export function MultiTrackTimeline({
                   : "次のマーカーなし"
               }
               aria-label="次のマーカーへ移動"
-              className={`flex h-full items-center justify-center text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40 ${
+              className={`flex h-full items-center justify-center text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 isCompactToolbar ? "w-[15px]" : "w-[18px]"
               }`}
             >
@@ -4209,7 +4209,7 @@ export function MultiTrackTimeline({
             onClick={handleDetectBeatsToolbar}
             title="BGM からビートマーカーを自動検出"
             className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border transition-colors ${
-              isCompactToolbar ? "gap-0.5 px-1 text-[9.5px]" : "gap-1 px-1.5 text-[10px]"
+              isCompactToolbar ? "gap-0.5 px-1 text-[10px]" : "gap-1 px-1.5 text-[10px]"
             } ${
               beatMarkerCount > 0
                 ? "border-[#f59e0b]/70 bg-[#f59e0b]/15 text-[var(--text-primary)]"
@@ -4219,7 +4219,7 @@ export function MultiTrackTimeline({
             <Activity className="h-3 w-3 shrink-0 text-[#f59e0b]" />
             <span>ビート検出</span>
             {beatMarkerCount > 0 && (
-              <span className="text-[9px] text-[#f59e0b] tabular-nums">{beatMarkerCount}</span>
+              <span className="text-[10px] text-[#f59e0b] tabular-nums">{beatMarkerCount}</span>
             )}
           </button>
 
@@ -4229,7 +4229,7 @@ export function MultiTrackTimeline({
             onClick={() => proEditsStoreActions.addAdjustmentClip(studio.playheadMs, 2000)}
             title="現在位置に調整クリップ帯を追加"
             className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg-strong)] text-[var(--tone-purple-fg)] hover:bg-[var(--tone-purple-bg-hover)] ${
-              isCompactToolbar ? "gap-0.5 px-1 text-[9.5px]" : "gap-1 px-1.5 text-[10px]"
+              isCompactToolbar ? "gap-0.5 px-1 text-[10px]" : "gap-1 px-1.5 text-[10px]"
             }`}
           >
             <Layers className="h-3 w-3 shrink-0 text-[var(--tone-purple-icon)]" />
@@ -4300,7 +4300,7 @@ export function MultiTrackTimeline({
             onClick={handleToggleMarkersPanel}
             title="マーカー・BPM ビートグリッド・YouTube チャプターパネルを開閉"
             className={`flex h-[22px] items-center whitespace-nowrap rounded-[2px] border font-medium transition-colors ${
-              isCompactToolbar ? "gap-0.5 px-1 text-[9.5px]" : "gap-1 px-1.5 text-[10px]"
+              isCompactToolbar ? "gap-0.5 px-1 text-[10px]" : "gap-1 px-1.5 text-[10px]"
             } ${
               markersPanelOpen
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
@@ -4318,7 +4318,7 @@ export function MultiTrackTimeline({
             {(activeMarkers.length > 0 || activeBeatConfig.enabled) && (
               <span
                 data-testid="markers-beat-toolbar-badge"
-                className="rounded-[2px] bg-[var(--bg-surface)] px-1 font-mono text-[9px] tabular-nums text-[var(--text-secondary)]"
+                className="rounded-[2px] bg-[var(--bg-surface)] px-1 font-mono text-[10px] tabular-nums text-[var(--text-secondary)]"
               >
                 {activeBeatConfig.enabled ? `${activeBeatConfig.bpm}` : activeMarkers.length}
               </span>
@@ -4341,7 +4341,7 @@ export function MultiTrackTimeline({
             }}
             title="Fairlight オーディオミキサーを開閉"
             className={`flex h-[22px] items-center whitespace-nowrap rounded-[2px] border font-medium transition-colors ${
-              isCompactToolbar ? "gap-0.5 px-1 text-[9.5px]" : "gap-1 px-1.5 text-[10px]"
+              isCompactToolbar ? "gap-0.5 px-1 text-[10px]" : "gap-1 px-1.5 text-[10px]"
             } ${
               mixerOpen
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
@@ -4363,7 +4363,7 @@ export function MultiTrackTimeline({
           className="flex h-[22px] min-h-[22px] shrink-0 items-center justify-between gap-x-2 border-b border-[var(--tone-amber-border)] bg-[var(--toast-warn-bg)] px-2 text-[10px]"
         >
           <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
-            <span className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 text-[9.5px] font-semibold text-[var(--tone-amber-fg)]">
+            <span className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-amber-fg)]">
               {activeTrimModeMeta.fullLabel}
             </span>
             <span
@@ -4375,11 +4375,11 @@ export function MultiTrackTimeline({
               {liveTrimHudText}
             </span>
             {liveTrimHudClamped && (
-              <span className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--tone-amber-bg)] px-1 text-[9px] font-semibold text-[var(--tone-amber-fg)]">
+              <span className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--tone-amber-bg)] px-1 text-[10px] font-semibold text-[var(--tone-amber-fg)]">
                 範囲上限
               </span>
             )}
-            <span className="truncate text-[9.5px] text-[var(--text-muted)]">
+            <span className="truncate text-[10px] text-[var(--text-muted)]">
               {activeTrimTarget
                 ? `対象: ${activeTrimTarget.clip.name}`
                 : activeTrimModeMeta.descriptionJa}
@@ -4405,7 +4405,7 @@ export function MultiTrackTimeline({
                 disabled={!activeTrimTarget}
                 onClick={() => void handleProTrimNudgeFrames(btn.frames)}
                 title={`${activeTrimModeMeta.fullLabel}を ${btn.label} 調整`}
-                className="flex h-[18px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 font-mono text-[9.5px] font-medium text-[var(--text-primary)] hover:border-[#f59e0b] hover:bg-[#f59e0b]/15 disabled:cursor-not-allowed disabled:opacity-40"
+                className="flex h-[18px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 font-mono text-[10px] font-medium text-[var(--text-primary)] hover:border-[#f59e0b] hover:bg-[#f59e0b]/15 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 {btn.label}
               </button>
@@ -4415,7 +4415,7 @@ export function MultiTrackTimeline({
               data-testid="trim-mode-exit-btn"
               onClick={() => setTrimMode("select")}
               title="通常選択モードへ戻す (V)"
-              className="flex h-[18px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="flex h-[18px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               解除
             </button>
@@ -4440,7 +4440,7 @@ export function MultiTrackTimeline({
                       data-testid="ruler-smart-cache-summary"
                       data-cache-complete={isPreviewCacheComplete ? "true" : "false"}
                       title={previewCacheSummaryLabel}
-                      className={`tabular-nums text-[9px] font-medium ${
+                      className={`tabular-nums text-[10px] font-medium ${
                         isPreviewCacheComplete
                           ? "text-[var(--tone-cyan-fg)]"
                           : "text-[var(--status-warn)]"
@@ -4477,7 +4477,7 @@ export function MultiTrackTimeline({
                     <Layers className="h-3 w-3 shrink-0 text-[#c4a7ff]" />
                     <span className="truncate font-semibold text-[#dfd2ff]">ADJ 調整</span>
                   </div>
-                  <span className="shrink-0 text-[9px] text-[#a882ff] tabular-nums">
+                  <span className="shrink-0 text-[10px] text-[#a882ff] tabular-nums">
                     {proEdits.adjustmentClips.length}
                   </span>
                 </div>
@@ -4521,13 +4521,13 @@ export function MultiTrackTimeline({
                           {displayLabel}
                         </span>
                         {isLocked && (
-                          <span className="shrink-0 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--bg-panel)] px-1 text-[8px] font-semibold text-[var(--tone-amber-fg)]">
+                          <span className="shrink-0 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--bg-panel)] px-1 text-[10px] font-semibold text-[var(--tone-amber-fg)]">
                             保護
                           </span>
                         )}
                       </div>
                       {excludedByPreset && (
-                        <div className="truncate text-[9px] text-[var(--status-warn)]">
+                        <div className="truncate text-[10px] text-[var(--status-warn)]">
                           プリセット除外
                         </div>
                       )}
@@ -4676,7 +4676,7 @@ export function MultiTrackTimeline({
                       style={{ left: `${msToPx(tickMs)}px` }}
                       className="pointer-events-none absolute bottom-0 top-0 flex flex-col justify-between border-l border-[var(--border-default)] pl-1"
                     >
-                      <span className="text-[9px] text-[var(--text-muted)] tabular-nums">
+                      <span className="text-[10px] text-[var(--text-muted)] tabular-nums">
                         {formatRulerLabel(tickMs)}
                       </span>
                     </div>
@@ -4866,12 +4866,12 @@ export function MultiTrackTimeline({
                           } ${adj.enabled ? "" : "opacity-45"}`}
                         >
                           <span className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-[#a882ff]" />
-                          <div className="pointer-events-none flex items-center justify-between gap-1 px-1.5 pt-[3px] text-[9px]">
+                          <div className="pointer-events-none flex items-center justify-between gap-1 px-1.5 pt-[3px] text-[10px]">
                             <span className="truncate font-semibold text-[#ede5ff]">
                               {adj.name}
                             </span>
                             {tags.length > 0 && (
-                              <span className="truncate text-[8px] text-[#cbb8ff]">
+                              <span className="truncate text-[10px] text-[#cbb8ff]">
                                 {tags.slice(0, 2).join(" · ")}
                               </span>
                             )}
@@ -5127,7 +5127,7 @@ export function MultiTrackTimeline({
                             <div
                               data-testid={`track-drop-incompatible-${track.id}`}
                               style={{ left: `${Math.max(8, laneDropPreview.guideX + 6)}px` }}
-                              className="pointer-events-none absolute top-1/2 z-40 -translate-y-1/2 whitespace-nowrap rounded-[3px] border border-rose-400/80 bg-[#2b1218]/95 px-2 py-0.5 text-[9.5px] font-semibold text-rose-200 shadow-md"
+                              className="pointer-events-none absolute top-1/2 z-40 -translate-y-1/2 whitespace-nowrap rounded-[3px] border border-rose-400/80 bg-[#2b1218]/95 px-2 py-0.5 text-[10px] font-semibold text-rose-200 shadow-md"
                             >
                               {laneDropPreview.incompatibilityReason ??
                                 "このトラックには配置できません"}
@@ -5143,7 +5143,7 @@ export function MultiTrackTimeline({
                           style={{
                             left: `${Math.max(4, msToPx(hoveredPresetClipInLane.startMs))}px`,
                           }}
-                          className={`pointer-events-none absolute top-[1px] z-40 whitespace-nowrap rounded-[3px] border px-2 py-0.5 text-[9.5px] font-semibold shadow-lg ${
+                          className={`pointer-events-none absolute top-[1px] z-40 whitespace-nowrap rounded-[3px] border px-2 py-0.5 text-[10px] font-semibold shadow-lg ${
                             clipPresetDropTarget.compatible
                               ? "border-cyan-300 bg-[#0b2330]/95 text-cyan-100 shadow-[0_0_10px_rgba(34,211,238,0.55)]"
                               : "border-rose-400 bg-[#2b1218]/95 text-rose-100"
@@ -5182,7 +5182,7 @@ export function MultiTrackTimeline({
                               left: `${gapLeftPx}px`,
                               width: `${gapWidthPx}px`,
                             }}
-                            className={`absolute bottom-[4px] top-[4px] z-[4] flex items-center justify-center overflow-hidden rounded-[2px] border border-dashed text-[9px] transition-colors ${
+                            className={`absolute bottom-[4px] top-[4px] z-[4] flex items-center justify-center overflow-hidden rounded-[2px] border border-dashed text-[10px] transition-colors ${
                               isGapSelected
                                 ? "border-[#38bdf8] bg-[#38bdf8]/18 text-[#bae6fd]"
                                 : "border-white/12 bg-white/[0.02] text-transparent hover:border-white/30 hover:bg-white/[0.06] hover:text-[var(--text-muted)]"
@@ -5527,7 +5527,7 @@ export function MultiTrackTimeline({
                                   <>
                                     <span
                                       data-testid={`compound-clip-badge-${compoundSpec.id}`}
-                                      className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[#a78bfa]/70 bg-[#2e1065]/80 px-1 text-[8px] font-semibold text-[#ede9fe] tabular-nums"
+                                      className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[#a78bfa]/70 bg-[#2e1065]/80 px-1 text-[10px] font-semibold text-[#ede9fe] tabular-nums"
                                     >
                                       <Layers className="h-2.5 w-2.5 text-[#c4b5fd]" />
                                       <span>複合·{compoundSpec.containedClips.length}</span>
@@ -5541,7 +5541,7 @@ export function MultiTrackTimeline({
                                         <span
                                           data-testid={`compound-link-badge-${clip.id}`}
                                           data-compound-shared={isShared ? "true" : "false"}
-                                          className={`inline-flex shrink-0 items-center rounded-[2px] border px-1 text-[8px] font-semibold tabular-nums ${
+                                          className={`inline-flex shrink-0 items-center rounded-[2px] border px-1 text-[10px] font-semibold tabular-nums ${
                                             isShared
                                               ? "border-[#38bdf8]/70 bg-[#0c4a6e]/85 text-[#e0f2fe]"
                                               : "border-[#10b981]/65 bg-[#064e3b]/85 text-[#d1fae5]"
@@ -5581,7 +5581,7 @@ export function MultiTrackTimeline({
                                     e.stopPropagation();
                                     handleToggleClipMute(track, clip);
                                   }}
-                                  className={`pointer-events-auto relative z-30 flex h-[14px] items-center gap-0.5 rounded-[2px] px-1 text-[8px] font-semibold transition-opacity ${
+                                  className={`pointer-events-auto relative z-30 flex h-[14px] items-center gap-0.5 rounded-[2px] px-1 text-[10px] font-semibold transition-opacity ${
                                     isClipMuted
                                       ? "border border-[#f87171]/85 bg-[#7f1d1d]/95 text-[#fee2e2] opacity-100 hover:bg-[#991b1b]"
                                       : "border border-white/15 bg-[#141518]/75 text-[var(--track-clip-fg-muted)] opacity-0 hover:border-white/40 hover:text-white group-hover:opacity-100 focus-visible:opacity-100"
@@ -5599,7 +5599,7 @@ export function MultiTrackTimeline({
                                 {styledTransition && (
                                   <span
                                     data-testid={`clip-transition-badge-${clip.id}`}
-                                    className="rounded-[2px] bg-[#141518]/80 px-1 text-[8px] font-medium text-[#9cc2ff]"
+                                    className="rounded-[2px] bg-[#141518]/80 px-1 text-[10px] font-medium text-[#9cc2ff]"
                                   >
                                     {findTransitionStyleMeta(styledTransition.style).shortLabel}
                                   </span>
@@ -5607,7 +5607,7 @@ export function MultiTrackTimeline({
                                 {speedSummary && (
                                   <span
                                     data-testid={`clip-speed-ramp-badge-${clip.id}`}
-                                    className="rounded-[2px] border border-[#38bdf8]/45 bg-[#141518]/85 px-1 text-[8px] font-semibold text-[#38bdf8] tabular-nums"
+                                    className="rounded-[2px] border border-[#38bdf8]/45 bg-[#141518]/85 px-1 text-[10px] font-semibold text-[#38bdf8] tabular-nums"
                                   >
                                     {speedSummary.minSpeed.toFixed(1)}–
                                     {speedSummary.maxSpeed.toFixed(1)}x
@@ -5616,7 +5616,7 @@ export function MultiTrackTimeline({
                                 {hasJlCut && (
                                   <span
                                     data-testid={`clip-jl-badge-${clip.id}`}
-                                    className="rounded-[2px] bg-[#141518]/85 px-1 text-[8px] font-semibold text-[#4db6ac]"
+                                    className="rounded-[2px] bg-[#141518]/85 px-1 text-[10px] font-semibold text-[#4db6ac]"
                                   >
                                     {splitEdit?.detached ? "独立音声" : "J/L"}
                                   </span>
@@ -5624,13 +5624,13 @@ export function MultiTrackTimeline({
                                 {clip.blendMode && clip.blendMode !== "normal" && (
                                   <span
                                     data-testid={`clip-blend-badge-${clip.id}`}
-                                    className="rounded-[2px] border border-[#f59e0b]/45 bg-[#141518]/85 px-1 text-[8px] font-semibold text-[#fbbf24]"
+                                    className="rounded-[2px] border border-[#f59e0b]/45 bg-[#141518]/85 px-1 text-[10px] font-semibold text-[#fbbf24]"
                                   >
                                     {formatTimelineBlendModeLabel(clip.blendMode, true)}
                                   </span>
                                 )}
                                 {clip.effects.length > 0 && (
-                                  <span className="rounded-[2px] bg-[#141518]/75 px-1 text-[8px] font-semibold text-[#ab87e3] tabular-nums">
+                                  <span className="rounded-[2px] bg-[#141518]/75 px-1 text-[10px] font-semibold text-[#ab87e3] tabular-nums">
                                     FX {clip.effects.length}
                                   </span>
                                 )}
@@ -6017,7 +6017,7 @@ export function MultiTrackTimeline({
                                   {cue.text}
                                 </span>
                                 {widthPx >= 72 && (
-                                  <span className="shrink-0 text-[8px] text-[#f2e2c4]/70 tabular-nums">
+                                  <span className="shrink-0 text-[10px] text-[#f2e2c4]/70 tabular-nums">
                                     {durationSecLabel}
                                   </span>
                                 )}
@@ -6128,7 +6128,7 @@ export function MultiTrackTimeline({
               <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-2.5 py-1 text-[10px] font-medium text-[var(--text-muted)]">
                 <span className="truncate">{clipContextMenu.clipName}</span>
                 {menuTrackLocked && (
-                  <span className="shrink-0 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 text-[9px] font-semibold text-[var(--tone-amber-fg)]">
+                  <span className="shrink-0 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 text-[10px] font-semibold text-[var(--tone-amber-fg)]">
                     保護ロック中
                   </span>
                 )}
@@ -6146,7 +6146,7 @@ export function MultiTrackTimeline({
                       }
                       setClipContextMenu(null);
                     }}
-                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <ArrowLeftToLine className="h-3.5 w-3.5 text-[var(--tone-amber-fg)]" />
                     <span>前半を現在位置へ詰めてカット (Q)</span>
@@ -6162,7 +6162,7 @@ export function MultiTrackTimeline({
                       }
                       setClipContextMenu(null);
                     }}
-                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <ArrowRightToLine className="h-3.5 w-3.5 text-[var(--tone-amber-fg)]" />
                     <span>後半を現在位置へ詰めてカット (W)</span>
@@ -6197,7 +6197,7 @@ export function MultiTrackTimeline({
                       }
                       setClipContextMenu(null);
                     }}
-                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--tone-amber-fg)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--tone-amber-fg)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <Ungroup className="h-3.5 w-3.5 text-[var(--tone-amber-fg)]" />
                     <span>複合クリップを展開（分解）</span>
@@ -6216,7 +6216,7 @@ export function MultiTrackTimeline({
                     }
                     setClipContextMenu(null);
                   }}
-                  className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--tone-purple-fg)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                  className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--tone-purple-fg)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <Layers className="h-3.5 w-3.5 text-[var(--tone-purple-icon)]" />
                   <span>選択クリップを複合クリップ化 ({effectiveSelectedClips.length})</span>
@@ -6243,7 +6243,7 @@ export function MultiTrackTimeline({
                   }
                   setClipContextMenu(null);
                 }}
-                className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 {clipContextMenu.muted ? (
                   <>
@@ -6268,7 +6268,7 @@ export function MultiTrackTimeline({
                   }
                   setClipContextMenu(null);
                 }}
-                className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--status-danger)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--status-danger)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 <span>クリップを削除</span>
