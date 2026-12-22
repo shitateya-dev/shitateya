@@ -137,8 +137,8 @@ export const KEY_COLOR_SWATCHES: readonly KeyColorSwatch[] = [
 export const KEYER_PRESETS: readonly KeyerPresetDefinition[] = [
   {
     id: "green_screen",
-    label: "Green Screen",
-    shortLabel: "Green",
+    label: "グリーンバック",
+    shortLabel: "緑",
     swatchHex: DEFAULT_GREEN_HEX,
     description: "グリーンバック透過 + 緑スピル抑制",
     patch: {
@@ -154,8 +154,8 @@ export const KEYER_PRESETS: readonly KeyerPresetDefinition[] = [
   },
   {
     id: "blue_screen",
-    label: "Blue Screen",
-    shortLabel: "Blue",
+    label: "ブルーバック",
+    shortLabel: "青",
     swatchHex: DEFAULT_BLUE_HEX,
     description: "ブルーバック透過 + 青スピル抑制",
     patch: {
@@ -171,8 +171,8 @@ export const KEYER_PRESETS: readonly KeyerPresetDefinition[] = [
   },
   {
     id: "black_luma",
-    label: "Black Luma",
-    shortLabel: "Black",
+    label: "黒背景抜き",
+    shortLabel: "黒",
     swatchHex: "#101216",
     description: "黒背景を明度基準で透過（ロゴ・炎・光学素材向け）",
     patch: {
@@ -188,8 +188,8 @@ export const KEYER_PRESETS: readonly KeyerPresetDefinition[] = [
   },
   {
     id: "white_luma",
-    label: "White Luma",
-    shortLabel: "White",
+    label: "白背景抜き",
+    shortLabel: "白",
     swatchHex: "#f2f4f8",
     description: "白背景を明度基準で透過（線画・紙素材向け）",
     patch: {

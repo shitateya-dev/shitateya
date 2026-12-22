@@ -121,10 +121,11 @@ const KERNEL_OPTIONS: readonly {
 const MATCH_METRIC_OPTIONS: readonly {
   readonly id: TrackingMatchMetric;
   readonly label: string;
+  readonly description: string;
 }[] = [
-  { id: "hybrid", label: "ハイブリッド (NCC+SAD)" },
-  { id: "ncc", label: "NCC (明暗耐性)" },
-  { id: "sad", label: "SAD (高速)" },
+  { id: "hybrid", label: "ハイブリッド", description: "NCC+SAD: 精度と明暗耐性のバランス" },
+  { id: "ncc", label: "明暗耐性", description: "NCC: 明るさ変化に強い追跡" },
+  { id: "sad", label: "高速", description: "SAD: 高速なテンプレート照合" },
 ];
 
 const FOLLOW_TARGET_OPTIONS: readonly {
@@ -476,17 +477,17 @@ export function MotionTrackingPanel({
     >
       {/* Panel Header */}
       <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2">
-        <div className="flex items-center gap-1.5">
-          <Crosshair className="h-3.5 w-3.5 text-[var(--accent-focus)]" strokeWidth={1.75} />
-          <h3 className="m-0 text-[11px] font-semibold tracking-wide text-[var(--text-primary)]">
-            トラッキング / 手ブレ補正
+        <div className="flex min-w-0 items-center gap-1.5">
+          <Crosshair
+            className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]"
+            strokeWidth={1.75}
+          />
+          <h3 className="m-0 whitespace-nowrap text-[11px] font-semibold tracking-wide text-[var(--text-primary)]">
+            被写体追従・手ブレ補正
           </h3>
-          <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[9px] font-medium uppercase tracking-wider text-[var(--text-secondary)]">
-            Tracker Studio
-          </span>
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
           {activeTab === "stabilization" ? (
             <button
               type="button"
@@ -497,13 +498,13 @@ export function MotionTrackingPanel({
               title={
                 activeStabConfig.enabled ? "手ブレ補正有効（クリックでバイパス）" : "バイパス中"
               }
-              className={`flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+              className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                 activeStabConfig.enabled
                   ? "border-[var(--status-ok)] bg-[rgba(63,185,122,0.14)] text-[var(--status-ok)]"
                   : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
               }`}
             >
-              <Power className="h-2.5 w-2.5" strokeWidth={2} />
+              <Power className="h-2.5 w-2.5 shrink-0" strokeWidth={2} />
               {activeStabConfig.enabled ? "ON" : "OFF"}
             </button>
           ) : null}
@@ -515,7 +516,7 @@ export function MotionTrackingPanel({
             onClick={handleReset}
             title="現在のタブ設定を初期値へ戻す"
             aria-label="設定をリセット"
-            className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <RotateCcw className="h-3 w-3" strokeWidth={1.75} />
           </button>
@@ -525,7 +526,7 @@ export function MotionTrackingPanel({
       {/* Main Feature Tab Switcher */}
       <div
         role="tablist"
-        aria-label="トラッキングと手ブレ補正の切替"
+        aria-label="被写体追従と手ブレ補正の切替"
         className="grid grid-cols-2 gap-1 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
       >
         <button
@@ -535,14 +536,14 @@ export function MotionTrackingPanel({
           data-tracking-tab="tracking"
           disabled={disabled}
           onClick={() => handleSelectTab("tracking")}
-          className={`flex items-center justify-center gap-1.5 rounded-[2px] px-2 py-1 text-[11px] font-medium transition-colors ${
+          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 py-1 text-[11px] font-medium transition-colors ${
             activeTab === "tracking"
               ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_-1px_0_var(--accent-focus)]"
               : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <Crosshair className="h-3 w-3" strokeWidth={1.75} />
-          モーショントラッキング
+          <Crosshair className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+          被写体追従
         </button>
         <button
           type="button"
@@ -551,13 +552,13 @@ export function MotionTrackingPanel({
           data-tracking-tab="stabilization"
           disabled={disabled}
           onClick={() => handleSelectTab("stabilization")}
-          className={`flex items-center justify-center gap-1.5 rounded-[2px] px-2 py-1 text-[11px] font-medium transition-colors ${
+          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 py-1 text-[11px] font-medium transition-colors ${
             activeTab === "stabilization"
               ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_-1px_0_var(--accent-focus)]"
               : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <Activity className="h-3 w-3" strokeWidth={1.75} />
+          <Activity className="h-3 w-3 shrink-0" strokeWidth={1.75} />
           手ブレ補正
         </button>
       </div>
@@ -569,16 +570,16 @@ export function MotionTrackingPanel({
             data-testid="tracking-region-controls"
             className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2"
           >
-            <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
-              <span className="font-medium">追跡領域 (ポイント / 矩形)</span>
-              <span className="font-timecode text-[10px] text-[var(--text-muted)]">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10px] text-[var(--text-secondary)]">
+              <span className="whitespace-nowrap font-medium">追跡領域</span>
+              <span className="whitespace-nowrap font-timecode text-[10px] text-[var(--text-muted)]">
                 {activeRegion.x},{activeRegion.y} · {activeRegion.width}×{activeRegion.height}px
               </span>
             </div>
 
-            <div className="grid grid-cols-2 gap-x-2 gap-y-1">
+            <div className="flex flex-col gap-0.5">
               <PrecisionSlider
-                label="領域 X"
+                label="領域の横位置 (X)"
                 value={activeRegion.x}
                 min={0}
                 max={Math.max(1, frameMaxX)}
@@ -590,7 +591,7 @@ export function MotionTrackingPanel({
                 onChange={(val) => updateRegion({ x: val })}
               />
               <PrecisionSlider
-                label="領域 Y"
+                label="領域の縦位置 (Y)"
                 value={activeRegion.y}
                 min={0}
                 max={Math.max(1, frameMaxY)}
@@ -602,7 +603,7 @@ export function MotionTrackingPanel({
                 onChange={(val) => updateRegion({ y: val })}
               />
               <PrecisionSlider
-                label="領域幅 W"
+                label="領域の幅 (W)"
                 value={activeRegion.width}
                 min={4}
                 max={Math.max(8, activeFrames[0]?.width ?? 400)}
@@ -614,7 +615,7 @@ export function MotionTrackingPanel({
                 onChange={(val) => updateRegion({ width: val })}
               />
               <PrecisionSlider
-                label="領域高 H"
+                label="領域の高さ (H)"
                 value={activeRegion.height}
                 min={4}
                 max={Math.max(8, activeFrames[0]?.height ?? 400)}
@@ -643,29 +644,28 @@ export function MotionTrackingPanel({
               }}
             />
 
-            <div className="flex items-center justify-between gap-2 pt-0.5">
-              <div className="flex items-center gap-1">
-                {MATCH_METRIC_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    disabled={disabled}
-                    data-tracking-metric={opt.id}
-                    aria-pressed={matchMetric === opt.id}
-                    onClick={() => {
-                      setMatchMetric(opt.id);
-                      setInternalTrackResult(null);
-                    }}
-                    className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium transition-colors ${
-                      matchMetric === opt.id
-                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
+            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+              {MATCH_METRIC_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={disabled}
+                  data-tracking-metric={opt.id}
+                  aria-pressed={matchMetric === opt.id}
+                  title={opt.description}
+                  onClick={() => {
+                    setMatchMetric(opt.id);
+                    setInternalTrackResult(null);
+                  }}
+                  className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium transition-colors ${
+                    matchMetric === opt.id
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
 
               <button
                 type="button"
@@ -676,7 +676,7 @@ export function MotionTrackingPanel({
                   setSubpixelRefinement((prev) => !prev);
                   setInternalTrackResult(null);
                 }}
-                className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium transition-colors ${
+                className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium transition-colors ${
                   subpixelRefinement
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
@@ -700,9 +700,9 @@ export function MotionTrackingPanel({
                   attachment: activeAttachment,
                 });
               }}
-              className="flex w-full items-center justify-center gap-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[rgba(75,141,248,0.24)] disabled:opacity-50"
+              className="flex w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[rgba(75,141,248,0.24)] disabled:opacity-50"
             >
-              <Crosshair className="h-3 w-3 text-[var(--accent-focus)]" strokeWidth={2} />
+              <Crosshair className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" strokeWidth={2} />
               <span>{analyzing ? "実映像を解析中..." : "実映像から被写体追従を解析"}</span>
             </button>
           ) : null}
@@ -714,9 +714,12 @@ export function MotionTrackingPanel({
               disabled={disabled}
               data-testid="tracking-run-backward"
               onClick={() => handleRunTrack("backward")}
-              className="flex items-center justify-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+              className="flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-1.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
             >
-              <SkipBack className="h-3 w-3 text-[var(--accent-focus)]" strokeWidth={2} />
+              <SkipBack
+                className="h-2.5 w-2.5 shrink-0 text-[var(--accent-focus)]"
+                strokeWidth={2}
+              />
               逆方向追跡
             </button>
             <button
@@ -724,9 +727,12 @@ export function MotionTrackingPanel({
               disabled={disabled}
               data-testid="tracking-run-bidirectional"
               onClick={() => handleRunTrack("bidirectional")}
-              className="flex items-center justify-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+              className="flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-1.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
             >
-              <ArrowLeftRight className="h-3 w-3 text-[var(--accent-focus)]" strokeWidth={2} />
+              <ArrowLeftRight
+                className="h-2.5 w-2.5 shrink-0 text-[var(--accent-focus)]"
+                strokeWidth={2}
+              />
               双方向追跡
             </button>
             <button
@@ -734,9 +740,12 @@ export function MotionTrackingPanel({
               disabled={disabled}
               data-testid="tracking-run-forward"
               onClick={() => handleRunTrack("forward")}
-              className="flex items-center justify-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[rgba(75,141,248,0.24)]"
+              className="flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[rgba(75,141,248,0.24)]"
             >
-              <SkipForward className="h-3 w-3 text-[var(--accent-focus)]" strokeWidth={2} />
+              <SkipForward
+                className="h-2.5 w-2.5 shrink-0 text-[var(--accent-focus)]"
+                strokeWidth={2}
+              />
               順方向追跡
             </button>
           </div>
@@ -746,11 +755,13 @@ export function MotionTrackingPanel({
             data-testid="tracking-follow-target-section"
             className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2"
           >
-            <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
-              <span className="font-medium">追従対象</span>
-              <span className="text-[9px] text-[var(--text-muted)]">
-                {FOLLOW_TARGET_DEFAULTS[activeAttachment.targetKind].description}
+            <div className="flex flex-col gap-0.5">
+              <span className="whitespace-nowrap text-[10px] font-medium text-[var(--text-secondary)]">
+                追従対象
               </span>
+              <p className="m-0 text-[9px] leading-snug text-[var(--text-muted)]">
+                {FOLLOW_TARGET_DEFAULTS[activeAttachment.targetKind].description}
+              </p>
             </div>
 
             <div className="grid grid-cols-3 gap-1">
@@ -763,15 +774,16 @@ export function MotionTrackingPanel({
                     disabled={disabled}
                     data-follow-target={opt.id}
                     aria-pressed={selected}
+                    title={opt.label}
                     onClick={() => handleSelectFollowTarget(opt.id)}
-                    className={`flex items-center justify-center gap-1 rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors ${
+                    className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1 py-1 text-[10px] font-medium transition-colors ${
                       selected
                         ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                         : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     }`}
                   >
                     {renderFollowTargetIcon(opt.id)}
-                    <span className="truncate">{opt.label}</span>
+                    <span>{opt.shortLabel}</span>
                   </button>
                 );
               })}
@@ -804,9 +816,9 @@ export function MotionTrackingPanel({
               </label>
             ) : null}
 
-            <div className="grid grid-cols-2 gap-x-2">
+            <div className="flex flex-col gap-0.5">
               <PrecisionSlider
-                label="追従オフセット X"
+                label="横オフセット (X)"
                 value={activeAttachment.offsetX}
                 min={-300}
                 max={300}
@@ -819,7 +831,7 @@ export function MotionTrackingPanel({
                 onChange={(val) => updateAttachment({ offsetX: val })}
               />
               <PrecisionSlider
-                label="追従オフセット Y"
+                label="縦オフセット (Y)"
                 value={activeAttachment.offsetY}
                 min={-300}
                 max={300}
@@ -834,7 +846,7 @@ export function MotionTrackingPanel({
             </div>
 
             {activeAttachment.targetKind === "mosaic_blur" ? (
-              <div className="grid grid-cols-2 gap-x-2">
+              <div className="flex flex-col gap-0.5">
                 <PrecisionSlider
                   label="モザイク粒度"
                   value={activeAttachment.mosaicBlockPx}
@@ -865,11 +877,11 @@ export function MotionTrackingPanel({
 
           {/* Confidence Graph SVG */}
           <div className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
-            <div className="flex items-center justify-between text-[10px]">
-              <span className="font-medium text-[var(--text-secondary)]">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10px]">
+              <span className="whitespace-nowrap font-medium text-[var(--text-secondary)]">
                 トラッキング信頼度グラフ
               </span>
-              <span className="font-timecode text-[10px] text-[var(--status-ok)]">
+              <span className="whitespace-nowrap font-timecode text-[10px] text-[var(--status-ok)]">
                 平均 {(trackResult.averageConfidence * 100).toFixed(1)}% ·{" "}
                 {trackResult.points.length}F
               </span>
@@ -922,12 +934,12 @@ export function MotionTrackingPanel({
               ))}
             </svg>
 
-            <div className="flex items-center justify-between text-[9px] text-[var(--text-muted)] font-timecode">
-              <span>
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[9px] text-[var(--text-muted)] font-timecode">
+              <span className="whitespace-nowrap">
                 累積移動: ΔX {lastTrackPoint ? lastTrackPoint.dx.toFixed(1) : "0.0"}px / ΔY{" "}
                 {lastTrackPoint ? lastTrackPoint.dy.toFixed(1) : "0.0"}px
               </span>
-              <span>ロスト: {trackResult.lostFrameCount}F</span>
+              <span className="whitespace-nowrap">ロスト: {trackResult.lostFrameCount}F</span>
             </div>
           </div>
 
@@ -992,7 +1004,7 @@ export function MotionTrackingPanel({
                         true,
                       )
                     }
-                    className={`rounded-[2px] border px-2 py-1 text-[10px] font-medium transition-colors ${
+                    className={`whitespace-nowrap rounded-[2px] border px-1 py-1 text-[10px] font-medium transition-colors ${
                       selected
                         ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                         : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1006,8 +1018,8 @@ export function MotionTrackingPanel({
           </div>
           {/* Smoothing Controls & Auto-Crop Toggles */}
           <div className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
-            <div className="flex items-center justify-between gap-1">
-              <span className="text-[10px] font-medium text-[var(--text-secondary)]">
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span className="whitespace-nowrap text-[10px] font-medium text-[var(--text-secondary)]">
                 平滑化アルゴリズム
               </span>
               <div className="flex items-center gap-1">
@@ -1019,7 +1031,7 @@ export function MotionTrackingPanel({
                     data-stab-kernel={opt.id}
                     aria-pressed={activeStabConfig.smoothingKernel === opt.id}
                     onClick={() => updateStabilization({ smoothingKernel: opt.id }, true)}
-                    className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium transition-colors ${
+                    className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium transition-colors ${
                       activeStabConfig.smoothingKernel === opt.id
                         ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                         : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
@@ -1078,13 +1090,13 @@ export function MotionTrackingPanel({
                     true,
                   )
                 }
-                className={`flex items-center justify-center gap-1 rounded-[2px] border px-2 py-1 text-[10px] font-medium transition-colors ${
+                className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors ${
                   activeStabConfig.cameraLock
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                 }`}
               >
-                <Lock className="h-3 w-3" strokeWidth={1.75} />
+                <Lock className="h-3 w-3 shrink-0" strokeWidth={1.75} />
                 カメラロック
               </button>
 
@@ -1094,29 +1106,29 @@ export function MotionTrackingPanel({
                 data-testid="stab-auto-crop-toggle"
                 aria-pressed={activeStabConfig.autoCrop}
                 onClick={() => updateStabilization({ autoCrop: !activeStabConfig.autoCrop }, true)}
-                className={`flex items-center justify-center gap-1 rounded-[2px] border px-2 py-1 text-[10px] font-medium transition-colors ${
+                className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors ${
                   activeStabConfig.autoCrop
                     ? "border-[var(--status-ok)] bg-[rgba(63,185,122,0.14)] text-[var(--status-ok)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                 }`}
               >
-                <Crop className="h-3 w-3" strokeWidth={1.75} />
+                <Crop className="h-3 w-3 shrink-0" strokeWidth={1.75} />
                 黒縁自動クロップ
               </button>
             </div>
           </div>
           {/* Stabilization Reduction Preview Graph SVG */}
           <div className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
-            <div className="flex items-center justify-between text-[10px]">
-              <span className="font-medium text-[var(--text-secondary)]">
+            <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
+              <span className="whitespace-nowrap font-medium text-[var(--text-secondary)]">
                 ブレ低減プレビューグラフ
               </span>
               <div className="flex items-center gap-2 text-[9px]">
-                <span className="flex items-center gap-1 text-[#f08c5a]">
+                <span className="flex items-center gap-1 whitespace-nowrap text-[#f08c5a]">
                   <span className="inline-block h-0.5 w-2.5 bg-[#f08c5a]" />
                   補正前
                 </span>
-                <span className="flex items-center gap-1 text-[#5eb3f6]">
+                <span className="flex items-center gap-1 whitespace-nowrap text-[#5eb3f6]">
                   <span className="inline-block h-0.5 w-2.5 bg-[#5eb3f6]" />
                   補正後
                 </span>
