@@ -2,10 +2,13 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::subtitle_wrap::{char_width_factor, estimate_line_width_px, wrap_subtitle_lines};
+use super::subtitle_wrap::{
+    char_width_factor, estimate_line_width_px, is_line_end_prohibited, is_line_start_prohibited,
+    wrap_subtitle_lines,
+};
 use super::subtitles::{
-    subtitle_scale, SubtitleCue, SubtitlePosition, MAX_SUBTITLE_FONT_WEIGHT,
-    MIN_SUBTITLE_FONT_WEIGHT,
+    subtitle_scale, SubtitleCue, SubtitlePosition, SubtitleStyle, MAX_SUBTITLE_FONT_WEIGHT,
+    MAX_SUBTITLE_LETTER_SPACING, MIN_SUBTITLE_FONT_WEIGHT, MIN_SUBTITLE_LETTER_SPACING,
 };
 
 fn default_highlight_color() -> String {
@@ -256,6 +259,7 @@ fn classify_char(ch: char) -> CharScriptClass {
     CharScriptClass::Other
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct RawTokenDraft {
     text: String,
     line_index: usize,
@@ -632,6 +636,802 @@ fn measure_token_width_px(text: &str, font_size_px: f64, letter_spacing_px: f64)
     (base + spacing).max(font_size_px * 0.35)
 }
 
+pub(crate) fn effective_karaoke_letter_spacing_px(
+    style: &SubtitleStyle,
+    spec: &KaraokeSubtitleSpec,
+    font_size_f: f64,
+    scale: f64,
+) -> f64 {
+    if spec.letter_spacing_em.abs() > 1e-4 {
+        spec.letter_spacing_em.clamp(-0.02, 0.3) * font_size_f
+    } else if style.letter_spacing.is_finite() {
+        style
+            .letter_spacing
+            .clamp(MIN_SUBTITLE_LETTER_SPACING, MAX_SUBTITLE_LETTER_SPACING)
+            * scale
+    } else {
+        0.0
+    }
+}
+
+fn karaoke_pill_pad_x(spec: &KaraokeSubtitleSpec, font_size_f: f64, scale: f64) -> f64 {
+    if matches!(spec.karaoke_mode, KaraokeMode::Word | KaraokeMode::Char)
+        && spec.active_pill_opacity.clamp(0.0, 1.0) > 0.01
+    {
+        (font_size_f * 0.16).max(3.0 * scale)
+    } else {
+        0.0
+    }
+}
+
+/// Estimates the worst-case horizontal pixel width of a karaoke line across all playback
+/// timestamps, including `active_scale` expansion on the widest token and active pill padding.
+fn estimate_karaoke_line_width_px(
+    tokens: &[(&str, bool)],
+    font_size_f: f64,
+    letter_spacing_px: f64,
+    spec: &KaraokeSubtitleSpec,
+    scale: f64,
+) -> f64 {
+    if tokens.is_empty() {
+        return 0.0;
+    }
+    let mut joined = String::new();
+    for (idx, &(text, leading_space)) in tokens.iter().enumerate() {
+        if idx > 0 && leading_space {
+            joined.push(' ');
+        }
+        joined.push_str(text);
+    }
+    let plain_w = estimate_line_width_px(&joined, font_size_f, letter_spacing_px);
+    if !matches!(spec.karaoke_mode, KaraokeMode::Word | KaraokeMode::Char) {
+        return plain_w;
+    }
+    let space_w = font_size_f * 0.34;
+    let active_scale = spec.active_scale.clamp(1.0, 1.25);
+    let pill_pad_x = karaoke_pill_pad_x(spec, font_size_f, scale);
+
+    let mut base_sum = 0.0_f64;
+    let mut max_active_delta = 0.0_f64;
+    for (idx, &(text, leading_space)) in tokens.iter().enumerate() {
+        if idx > 0 && leading_space {
+            base_sum += space_w;
+        }
+        let base_w = measure_token_width_px(text, font_size_f, letter_spacing_px);
+        let active_w = measure_token_width_px(text, font_size_f * active_scale, letter_spacing_px);
+        base_sum += base_w;
+        max_active_delta = max_active_delta.max((active_w - base_w).max(0.0));
+    }
+    base_sum.max(plain_w) + max_active_delta + pill_pad_x * 2.0
+}
+
+fn compute_karaoke_safe_text_width(
+    style: &SubtitleStyle,
+    spec: &KaraokeSubtitleSpec,
+    font_size_f: f64,
+    scale: f64,
+    target_w: u32,
+    safe_width_ratio: f64,
+) -> f64 {
+    let pad_x = (font_size_f * 0.55).max(8.0 * scale);
+    let border_w = if spec
+        .box_border_color
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        (2.5 * scale).max(1.5)
+    } else {
+        0.0
+    };
+    let stroke_w = (style.outline_width * 2.0 * scale).clamp(0.0, 48.0);
+    let glow_w = if spec.karaoke_mode != KaraokeMode::Off
+        && spec
+            .active_glow_color
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+    {
+        (stroke_w + font_size_f * 0.24).clamp(4.0, 48.0)
+    } else {
+        0.0
+    };
+    let edge_overhang = ((stroke_w.max(glow_w) * 0.5) - pad_x).max(0.0) * 2.0 + border_w;
+    (f64::from(target_w) * safe_width_ratio - pad_x * 2.0 - edge_overhang).max(font_size_f * 2.0)
+}
+
+fn is_char_mode_ascii_word_token(text: &str) -> bool {
+    let mut chars = text.chars();
+    let Some(ch) = chars.next() else {
+        return false;
+    };
+    chars.next().is_none() && (ch.is_ascii_alphanumeric() || matches!(ch, '\'' | '’' | '-' | '_'))
+}
+
+/// Groups consecutive token indices into kinsoku-respecting clusters so line-end prohibited
+/// opening brackets stay attached to the following token, line-start prohibited punctuation/small
+/// kana stay attached to the preceding token, and `Char`-mode ASCII words stay intact.
+fn build_karaoke_kinsoku_clusters(tokens: &[(&str, bool)], is_char_mode: bool) -> Vec<Vec<usize>> {
+    let mut base: Vec<Vec<usize>> = Vec::with_capacity(tokens.len());
+    if is_char_mode {
+        for (idx, &(text, leading_space)) in tokens.iter().enumerate() {
+            let can_join_ascii_word = !leading_space
+                && is_char_mode_ascii_word_token(text)
+                && base
+                    .last()
+                    .and_then(|c| c.last())
+                    .is_some_and(|&prev_i| is_char_mode_ascii_word_token(tokens[prev_i].0));
+            if can_join_ascii_word {
+                base.last_mut().expect("non-empty").push(idx);
+            } else {
+                base.push(vec![idx]);
+            }
+        }
+    } else {
+        for idx in 0..tokens.len() {
+            base.push(vec![idx]);
+        }
+    }
+
+    // Pass 1: Line-end prohibition (attach pure opening-bracket clusters to the following cluster)
+    let mut after_end: Vec<Vec<usize>> = Vec::with_capacity(base.len());
+    let mut pending_prefix: Vec<usize> = Vec::new();
+    for cluster in base {
+        let is_end_prohibited = cluster.iter().all(|&i| {
+            let t = tokens[i].0;
+            !t.is_empty() && t.chars().all(is_line_end_prohibited)
+        });
+        if is_end_prohibited {
+            pending_prefix.extend(cluster);
+            continue;
+        }
+        if !pending_prefix.is_empty() {
+            let mut merged = std::mem::take(&mut pending_prefix);
+            merged.extend(cluster);
+            after_end.push(merged);
+        } else {
+            after_end.push(cluster);
+        }
+    }
+    if !pending_prefix.is_empty() {
+        if let Some(last) = after_end.last_mut() {
+            last.extend(pending_prefix);
+        } else {
+            after_end.push(pending_prefix);
+        }
+    }
+
+    // Pass 2: Line-start prohibition (attach clusters starting with closing punct / small kana
+    // onto the immediately preceding cluster)
+    let mut clusters: Vec<Vec<usize>> = Vec::with_capacity(after_end.len());
+    for cluster in after_end {
+        let starts_prohibited = cluster
+            .first()
+            .and_then(|&i| tokens[i].0.chars().next())
+            .is_some_and(is_line_start_prohibited);
+        if starts_prohibited {
+            if let Some(prev) = clusters.last_mut() {
+                prev.extend(cluster);
+                continue;
+            }
+        }
+        clusters.push(cluster);
+    }
+    clusters
+}
+
+fn measure_indexed_line_width(
+    tokens: &[(&str, bool)],
+    indices: &[usize],
+    font_size_f: f64,
+    letter_spacing_px: f64,
+    spec: &KaraokeSubtitleSpec,
+    scale: f64,
+) -> f64 {
+    let refs: Vec<(&str, bool)> = indices
+        .iter()
+        .enumerate()
+        .map(|(pos, &tok_idx)| {
+            let (t, sp) = tokens[tok_idx];
+            (t, pos > 0 && sp)
+        })
+        .collect();
+    estimate_karaoke_line_width_px(&refs, font_size_f, letter_spacing_px, spec, scale)
+}
+
+fn pack_karaoke_tokens_into_lines(
+    tokens: &[(&str, bool)],
+    font_size_f: f64,
+    letter_spacing_px: f64,
+    spec: &KaraokeSubtitleSpec,
+    scale: f64,
+    max_line_width: f64,
+) -> Vec<Vec<usize>> {
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+    if estimate_karaoke_line_width_px(tokens, font_size_f, letter_spacing_px, spec, scale)
+        <= max_line_width
+    {
+        return vec![(0..tokens.len()).collect()];
+    }
+
+    let is_char_mode = spec.karaoke_mode == KaraokeMode::Char;
+    let clusters = build_karaoke_kinsoku_clusters(tokens, is_char_mode);
+    let mut lines: Vec<Vec<usize>> = Vec::new();
+    let mut current: Vec<usize> = Vec::new();
+
+    for cluster in clusters {
+        if current.is_empty() {
+            if is_char_mode
+                && cluster.len() > 1
+                && measure_indexed_line_width(
+                    tokens,
+                    &cluster,
+                    font_size_f,
+                    letter_spacing_px,
+                    spec,
+                    scale,
+                ) > max_line_width
+            {
+                for tok_idx in cluster {
+                    if !current.is_empty() {
+                        let mut cand = current.clone();
+                        cand.push(tok_idx);
+                        if measure_indexed_line_width(
+                            tokens,
+                            &cand,
+                            font_size_f,
+                            letter_spacing_px,
+                            spec,
+                            scale,
+                        ) > max_line_width
+                        {
+                            lines.push(std::mem::take(&mut current));
+                        }
+                    }
+                    current.push(tok_idx);
+                }
+            } else {
+                current.extend(cluster);
+            }
+            continue;
+        }
+
+        let mut candidate = Vec::with_capacity(current.len() + cluster.len());
+        candidate.extend_from_slice(&current);
+        candidate.extend_from_slice(&cluster);
+        if measure_indexed_line_width(
+            tokens,
+            &candidate,
+            font_size_f,
+            letter_spacing_px,
+            spec,
+            scale,
+        ) <= max_line_width
+        {
+            current = candidate;
+        } else {
+            lines.push(std::mem::take(&mut current));
+            if is_char_mode
+                && cluster.len() > 1
+                && measure_indexed_line_width(
+                    tokens,
+                    &cluster,
+                    font_size_f,
+                    letter_spacing_px,
+                    spec,
+                    scale,
+                ) > max_line_width
+            {
+                for tok_idx in cluster {
+                    if !current.is_empty() {
+                        let mut cand = current.clone();
+                        cand.push(tok_idx);
+                        if measure_indexed_line_width(
+                            tokens,
+                            &cand,
+                            font_size_f,
+                            letter_spacing_px,
+                            spec,
+                            scale,
+                        ) > max_line_width
+                        {
+                            lines.push(std::mem::take(&mut current));
+                        }
+                    }
+                    current.push(tok_idx);
+                }
+            } else {
+                current.extend(cluster);
+            }
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
+fn serialize_wrapped_karaoke_line(
+    tokens: &[RawTokenDraft],
+    source_had_delimiters: bool,
+    mode: KaraokeMode,
+) -> String {
+    if tokens.is_empty() {
+        return String::new();
+    }
+    let mut plain = String::new();
+    for (idx, tok) in tokens.iter().enumerate() {
+        if idx > 0 && tok.leading_space {
+            plain.push(' ');
+        }
+        plain.push_str(&tok.text);
+    }
+    if mode == KaraokeMode::Char {
+        return plain;
+    }
+
+    if !source_had_delimiters {
+        let reparsed = tokenize_line_word_mode(&plain, 0);
+        let matches = reparsed.len() == tokens.len()
+            && reparsed
+                .iter()
+                .enumerate()
+                .zip(tokens.iter().enumerate())
+                .all(|((_, r), (idx, orig))| {
+                    r.text == orig.text && r.leading_space == (idx > 0 && orig.leading_space)
+                });
+        if matches {
+            return plain;
+        }
+    }
+
+    if tokens.len() == 1 {
+        return format!("|{}", tokens[0].text);
+    }
+    let mut out = String::new();
+    for (idx, tok) in tokens.iter().enumerate() {
+        if idx > 0 {
+            out.push('|');
+            if tok.leading_space {
+                out.push(' ');
+            }
+        }
+        out.push_str(&tok.text);
+    }
+    out
+}
+
+fn token_default_weight(text: &str) -> f64 {
+    let sum: f64 = text
+        .chars()
+        .map(|ch| if is_punctuation(ch) { 0.45 } else { 1.0 })
+        .sum();
+    sum.max(0.5)
+}
+
+fn style_scaled_to_font(base: &SubtitleStyle, target_font: u32) -> SubtitleStyle {
+    let mut scaled = base.clone();
+    let orig = base.font_size.max(8);
+    let ratio = f64::from(target_font) / f64::from(orig);
+    scaled.font_size = target_font;
+    scaled.outline_width = (base.outline_width * ratio).clamp(0.0, 24.0);
+    scaled.letter_spacing = (base.letter_spacing * ratio)
+        .clamp(MIN_SUBTITLE_LETTER_SPACING, MAX_SUBTITLE_LETTER_SPACING);
+    scaled
+}
+
+struct WrappedParagraphPlan {
+    lines: Vec<Vec<Vec<RawTokenDraft>>>,
+    max_line_width: f64,
+    safe_text_width: f64,
+}
+
+fn plan_wrapped_karaoke_paragraphs(
+    paragraphs: &[(Vec<RawTokenDraft>, bool)],
+    style: &SubtitleStyle,
+    spec: &KaraokeSubtitleSpec,
+    target_w: u32,
+    dst_sub_scale: f64,
+    safe_width_ratio: f64,
+) -> WrappedParagraphPlan {
+    let font_size_f = f64::from(style.font_size) * dst_sub_scale;
+    let letter_spacing_px =
+        effective_karaoke_letter_spacing_px(style, spec, font_size_f, dst_sub_scale);
+    let safe_text_width = compute_karaoke_safe_text_width(
+        style,
+        spec,
+        font_size_f,
+        dst_sub_scale,
+        target_w,
+        safe_width_ratio,
+    );
+
+    let mut all_para_lines = Vec::with_capacity(paragraphs.len());
+    let mut max_line_width = 0.0_f64;
+
+    for (tokens, _) in paragraphs {
+        let refs: Vec<(&str, bool)> = tokens
+            .iter()
+            .map(|t| (t.text.as_str(), t.leading_space))
+            .collect();
+        let packed = pack_karaoke_tokens_into_lines(
+            &refs,
+            font_size_f,
+            letter_spacing_px,
+            spec,
+            dst_sub_scale,
+            safe_text_width,
+        );
+        let mut para_lines = Vec::with_capacity(packed.len());
+        for line_indices in packed {
+            let line_w = measure_indexed_line_width(
+                &refs,
+                &line_indices,
+                font_size_f,
+                letter_spacing_px,
+                spec,
+                dst_sub_scale,
+            );
+            max_line_width = max_line_width.max(line_w);
+            let mut line_tokens = Vec::with_capacity(line_indices.len());
+            for (pos, idx) in line_indices.into_iter().enumerate() {
+                let mut tok = tokens[idx].clone();
+                if pos == 0 {
+                    tok.leading_space = false;
+                }
+                line_tokens.push(tok);
+            }
+            para_lines.push(line_tokens);
+        }
+        all_para_lines.push(para_lines);
+    }
+
+    WrappedParagraphPlan {
+        lines: all_para_lines,
+        max_line_width,
+        safe_text_width,
+    }
+}
+
+/// Reflows a karaoke-enabled subtitle cue (`Off`, `Word`, `Char`, `Sweep`) so every rendered
+/// line, active highlight pill, outline, and glow fits strictly inside `target_w * safe_width_ratio`
+/// while preserving karaoke token boundaries, `|`/`|||` delimiters, and `custom_token_weights`.
+///
+/// Strategy:
+/// 1. Prefer multi-line wrapping at natural token and Japanese/English kinsoku boundaries.
+/// 2. If an indivisible token still exceeds the safe width, auto-fit `font_size` downward
+///    (never below `min_readable_font`) before splitting any token.
+/// 3. Only if a single token still overflows even at `min_readable_font`, split that oversized
+///    token with kinsoku-aware wrapping and proportionally subdivide its `custom_token_weights`
+///    entry so every token's timeline duration stays aligned.
+pub(crate) fn reflow_karaoke_cue_for_safe_margin(
+    cue: &mut SubtitleCue,
+    min_readable_font: u32,
+    target_w: u32,
+    dst_sub_scale: f64,
+    safe_width_ratio: f64,
+) {
+    let Some(spec) = cue.karaoke.clone() else {
+        return;
+    };
+    if !spec.is_active() || !has_visible_karaoke_text(&cue.text) {
+        return;
+    }
+
+    if spec.karaoke_mode == KaraokeMode::Off {
+        let rendered_font_px = f64::from(cue.style.font_size) * dst_sub_scale;
+        let rendered_spacing_px =
+            effective_karaoke_letter_spacing_px(&cue.style, &spec, rendered_font_px, dst_sub_scale);
+        let safe_text_width = compute_karaoke_safe_text_width(
+            &cue.style,
+            &spec,
+            rendered_font_px,
+            dst_sub_scale,
+            target_w,
+            safe_width_ratio,
+        );
+        let wrapped = wrap_subtitle_lines(
+            &strip_karaoke_delimiters(&cue.text),
+            rendered_font_px,
+            rendered_spacing_px,
+            safe_text_width,
+        );
+        if !wrapped.is_empty() {
+            cue.text = wrapped.join("\n");
+        }
+        return;
+    }
+
+    let normalized = cue.text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut paragraphs: Vec<(Vec<RawTokenDraft>, bool)> = Vec::new();
+    for (line_index, raw_line) in normalized.split('\n').enumerate() {
+        let tokens = if spec.karaoke_mode == KaraokeMode::Char {
+            tokenize_line_char_mode(raw_line, line_index)
+        } else {
+            tokenize_line_word_mode(raw_line, line_index)
+        };
+        if !tokens.is_empty() {
+            paragraphs.push((tokens, raw_line.contains('|')));
+        }
+    }
+    if paragraphs.is_empty() {
+        return;
+    }
+
+    let base_style = cue.style.clone();
+    let initial_font = base_style.font_size.max(8);
+    let min_font = min_readable_font.clamp(8, initial_font);
+
+    let mut plan = plan_wrapped_karaoke_paragraphs(
+        &paragraphs,
+        &base_style,
+        &spec,
+        target_w,
+        dst_sub_scale,
+        safe_width_ratio,
+    );
+
+    // Step 2: If an indivisible token still overflows, auto-fit font size down to `min_font`
+    // using binary search so we keep the largest readable font size without splitting any token.
+    if plan.max_line_width > plan.safe_text_width && initial_font > min_font {
+        let mut lo = min_font;
+        let mut hi = initial_font - 1;
+        let mut best_font = min_font;
+        let mut best_plan: Option<WrappedParagraphPlan> = None;
+
+        while lo <= hi {
+            let mid = lo + (hi - lo) / 2;
+            let cand_style = style_scaled_to_font(&base_style, mid);
+            let cand_plan = plan_wrapped_karaoke_paragraphs(
+                &paragraphs,
+                &cand_style,
+                &spec,
+                target_w,
+                dst_sub_scale,
+                safe_width_ratio,
+            );
+            if cand_plan.max_line_width <= cand_plan.safe_text_width {
+                best_font = mid;
+                best_plan = Some(cand_plan);
+                lo = mid.saturating_add(1);
+            } else if mid == 0 {
+                break;
+            } else {
+                hi = mid - 1;
+            }
+        }
+
+        let fitted_style = style_scaled_to_font(&base_style, best_font);
+        cue.style = fitted_style;
+        plan = best_plan.unwrap_or_else(|| {
+            plan_wrapped_karaoke_paragraphs(
+                &paragraphs,
+                &cue.style,
+                &spec,
+                target_w,
+                dst_sub_scale,
+                safe_width_ratio,
+            )
+        });
+    }
+
+    // Step 3: Ultimate fallback — only if a single indivisible Word/Sweep token still overflows
+    // even at `min_font`, split that oversized token and subdivide its custom weight proportionally.
+    if plan.max_line_width > plan.safe_text_width && spec.karaoke_mode != KaraokeMode::Char {
+        let font_size_f = f64::from(cue.style.font_size) * dst_sub_scale;
+        let letter_spacing_px =
+            effective_karaoke_letter_spacing_px(&cue.style, &spec, font_size_f, dst_sub_scale);
+        let active_scale = if spec.karaoke_mode == KaraokeMode::Word {
+            spec.active_scale.clamp(1.0, 1.25)
+        } else {
+            1.0
+        };
+        let pill_pad_x = karaoke_pill_pad_x(&spec, font_size_f, dst_sub_scale);
+        let max_single_token_w =
+            ((plan.safe_text_width - pill_pad_x * 2.0) / active_scale).max(font_size_f * 1.5);
+
+        let orig_weights = spec.custom_token_weights.as_deref();
+        let mut new_weights: Option<Vec<f64>> = orig_weights.map(|_| Vec::new());
+        let mut global_idx = 0usize;
+        let mut any_split = false;
+
+        for (tokens, had_delimiters) in &mut paragraphs {
+            let mut rebuilt = Vec::with_capacity(tokens.len());
+            for tok in tokens.drain(..) {
+                let tok_w = estimate_karaoke_line_width_px(
+                    &[(tok.text.as_str(), false)],
+                    font_size_f,
+                    letter_spacing_px,
+                    &spec,
+                    dst_sub_scale,
+                );
+                let orig_w = orig_weights.and_then(|w| w.get(global_idx)).copied();
+                global_idx += 1;
+
+                if tok_w > plan.safe_text_width {
+                    let parts = wrap_subtitle_lines(
+                        &tok.text,
+                        font_size_f,
+                        letter_spacing_px,
+                        max_single_token_w,
+                    );
+                    if parts.len() > 1 {
+                        any_split = true;
+                        *had_delimiters = true;
+                        let part_weights: Vec<f64> =
+                            parts.iter().map(|p| token_default_weight(p)).collect();
+                        let sum_part_w: f64 = part_weights.iter().sum::<f64>().max(0.5);
+                        for (p_idx, part) in parts.into_iter().enumerate() {
+                            if let Some(ref mut nw) = new_weights {
+                                if let Some(w) = orig_w {
+                                    nw.push((w * (part_weights[p_idx] / sum_part_w)).max(0.1));
+                                } else {
+                                    nw.push(part_weights[p_idx]);
+                                }
+                            }
+                            rebuilt.push(RawTokenDraft {
+                                text: part,
+                                line_index: tok.line_index,
+                                leading_space: p_idx == 0 && tok.leading_space,
+                            });
+                        }
+                        continue;
+                    }
+                }
+                if let Some(ref mut nw) = new_weights {
+                    if let Some(w) = orig_w {
+                        nw.push(w);
+                    }
+                }
+                rebuilt.push(tok);
+            }
+            *tokens = rebuilt;
+        }
+
+        if any_split {
+            if let (Some(k), Some(nw)) = (cue.karaoke.as_mut(), new_weights) {
+                k.custom_token_weights = Some(nw);
+            }
+            let updated_spec = cue.karaoke.as_ref().unwrap_or(&spec);
+            plan = plan_wrapped_karaoke_paragraphs(
+                &paragraphs,
+                &cue.style,
+                updated_spec,
+                target_w,
+                dst_sub_scale,
+                safe_width_ratio,
+            );
+        }
+    }
+
+    let mut serialized_lines = Vec::new();
+    for (para_lines, &(_, had_delimiters)) in plan.lines.iter().zip(paragraphs.iter()) {
+        for line_tokens in para_lines {
+            let line_str =
+                serialize_wrapped_karaoke_line(line_tokens, had_delimiters, spec.karaoke_mode);
+            if !line_str.is_empty() {
+                serialized_lines.push(line_str);
+            }
+        }
+    }
+    if !serialized_lines.is_empty() {
+        cue.text = serialized_lines.join("\n");
+    }
+}
+
+/// Safety-net visual line wrapper applied during rendering if any evaluated karaoke line still
+/// exceeds the horizontal safe zone (e.g., direct 9:16 authoring without batch reframe).
+/// Preserves every token's timing, phase, and index so FIFO frame caching and Preview/Export
+/// parity remain 100% exact.
+fn wrap_evaluated_karaoke_lines_for_width(
+    mut eval: KaraokeCueEvaluation,
+    cue: &SubtitleCue,
+    spec: &KaraokeSubtitleSpec,
+    playhead_ms: u32,
+    out_width: u32,
+    out_height: u32,
+) -> KaraokeCueEvaluation {
+    if eval.lines.is_empty() || spec.karaoke_mode == KaraokeMode::Off {
+        return eval;
+    }
+    let w = out_width.max(16);
+    let h = out_height.max(16);
+    let scale = subtitle_scale(w, h);
+    let font_size_f = f64::from(cue.style.font_size) * scale;
+    let letter_spacing_px =
+        effective_karaoke_letter_spacing_px(&cue.style, spec, font_size_f, scale);
+    let safe_text_width =
+        compute_karaoke_safe_text_width(&cue.style, spec, font_size_f, scale, w, 0.86);
+
+    let needs_wrap = eval.lines.iter().any(|line| {
+        let refs: Vec<(&str, bool)> = line
+            .tokens
+            .iter()
+            .map(|item| (item.token.text.as_str(), item.token.leading_space))
+            .collect();
+        estimate_karaoke_line_width_px(&refs, font_size_f, letter_spacing_px, spec, scale)
+            > safe_text_width + 1.0
+    });
+    if !needs_wrap {
+        return eval;
+    }
+
+    let safe_start = cue.start_ms;
+    let safe_end = cue.end_ms.max(safe_start.saturating_add(1));
+    let mut wrapped_lines = Vec::new();
+    let mut next_line_idx = 0usize;
+
+    for line in eval.lines {
+        let refs: Vec<(&str, bool)> = line
+            .tokens
+            .iter()
+            .map(|item| (item.token.text.as_str(), item.token.leading_space))
+            .collect();
+        let packed = pack_karaoke_tokens_into_lines(
+            &refs,
+            font_size_f,
+            letter_spacing_px,
+            spec,
+            scale,
+            safe_text_width,
+        );
+        for sub_indices in packed {
+            let mut sub_tokens = Vec::with_capacity(sub_indices.len());
+            let mut text = String::new();
+            for (pos, tok_idx) in sub_indices.into_iter().enumerate() {
+                let mut item = line.tokens[tok_idx].clone();
+                item.token.line_index = next_line_idx;
+                if pos == 0 {
+                    item.token.leading_space = false;
+                } else if item.token.leading_space {
+                    text.push(' ');
+                }
+                text.push_str(&item.token.text);
+                sub_tokens.push(item);
+            }
+            let line_start = sub_tokens.first().map_or(safe_start, |t| t.token.start_ms);
+            let line_end = sub_tokens.last().map_or(safe_end, |t| t.token.end_ms);
+            let line_dur = f64::from(line_end.saturating_sub(line_start).max(1));
+            let sweep_progress =
+                ((f64::from(playhead_ms) - f64::from(line_start)) / line_dur).clamp(0.0, 1.0);
+            wrapped_lines.push(KaraokeLineEvaluation {
+                line_index: next_line_idx,
+                text,
+                start_ms: line_start,
+                end_ms: line_end,
+                sweep_progress,
+                tokens: sub_tokens,
+            });
+            next_line_idx += 1;
+        }
+    }
+
+    eval.lines = wrapped_lines;
+    eval
+}
+
+fn compute_sweep_line_vertical_bounds(
+    idx: usize,
+    line_count: usize,
+    m: &KaraokeLayoutMetrics,
+    pad_margin: f64,
+) -> (f64, f64) {
+    let split_offset = m.font_size_f * 0.12;
+    let raw_top = if idx == 0 {
+        m.box_y + m.pad_y - pad_margin * 0.5
+    } else {
+        m.box_y + m.pad_y + (idx as f64) * m.line_height - split_offset
+    };
+    let raw_bottom = if idx + 1 >= line_count {
+        m.box_y + m.pad_y + ((idx + 1) as f64) * m.line_height + pad_margin * 0.5
+    } else {
+        m.box_y + m.pad_y + ((idx + 1) as f64) * m.line_height - split_offset
+    };
+    let top_y = raw_top.clamp(0.0, f64::from(m.h));
+    let bottom_y = raw_bottom.clamp(top_y, f64::from(m.h));
+    (top_y, bottom_y)
+}
+
 struct KaraokeLayoutMetrics {
     w: u32,
     h: u32,
@@ -666,13 +1466,7 @@ fn compute_karaoke_layout(
     let style = &cue.style;
     let scale = subtitle_scale(w, h);
     let font_size_f = f64::from(style.font_size) * scale;
-    let letter_spacing_px = if spec.letter_spacing_em.abs() > 1e-4 {
-        spec.letter_spacing_em.clamp(-0.02, 0.3) * font_size_f
-    } else if style.letter_spacing.is_finite() {
-        style.letter_spacing.clamp(-10.0, 50.0) * scale
-    } else {
-        0.0
-    };
+    let letter_spacing_px = effective_karaoke_letter_spacing_px(style, spec, font_size_f, scale);
     let line_height = font_size_f * 1.32;
     let extra_pill_pad = if matches!(spec.karaoke_mode, KaraokeMode::Word | KaraokeMode::Char)
         && spec.active_pill_opacity > 0.01
@@ -847,7 +1641,14 @@ pub fn build_karaoke_sweep_render_plan(
             lines: Vec::new(),
         };
     }
-    let eval = evaluate_karaoke_cue_state(cue, cue.start_ms, spec);
+    let eval = wrap_evaluated_karaoke_lines_for_width(
+        evaluate_karaoke_cue_state(cue, cue.start_ms, spec),
+        cue,
+        spec,
+        cue.start_ms,
+        out_width,
+        out_height,
+    );
     let line_texts: Vec<String> = if eval.lines.is_empty() {
         vec![strip_karaoke_delimiters(&cue.text)]
     } else {
@@ -890,6 +1691,7 @@ pub fn build_karaoke_sweep_render_plan(
     push_broadcast_box(&mut highlight_svg, cue, spec, &m);
 
     let mut sweep_lines = Vec::new();
+    let line_count = eval.lines.len();
     for (idx, line_eval) in eval.lines.iter().enumerate() {
         let baseline_y = m.first_baseline_y + (idx as f64) * m.line_height;
         let escaped_line = escape_xml(&line_eval.text);
@@ -898,10 +1700,7 @@ pub fn build_karaoke_sweep_render_plan(
         let pad_margin = (m.font_size_f * 0.2).max(4.0 * m.scale);
         let left_x = (m.center_x - line_w * 0.5 - pad_margin).clamp(0.0, f64::from(m.w));
         let right_x = (m.center_x + line_w * 0.5 + pad_margin).clamp(left_x, f64::from(m.w));
-        let top_y = (m.box_y + m.pad_y + (idx as f64) * m.line_height - pad_margin * 0.5)
-            .clamp(0.0, f64::from(m.h));
-        let bottom_y = (m.box_y + m.pad_y + ((idx + 1) as f64) * m.line_height + pad_margin * 0.5)
-            .clamp(top_y, f64::from(m.h));
+        let (top_y, bottom_y) = compute_sweep_line_vertical_bounds(idx, line_count, &m, pad_margin);
 
         push_styled_text_element(
             &mut base_svg,
@@ -1019,18 +1818,21 @@ pub fn build_karaoke_subtitle_svg_with_font(
         );
     }
     let style = &cue.style;
-    let eval = evaluate_karaoke_cue_state(cue, time_ms, spec);
+    let eval = wrap_evaluated_karaoke_lines_for_width(
+        evaluate_karaoke_cue_state(cue, time_ms, spec),
+        cue,
+        spec,
+        time_ms,
+        out_width,
+        out_height,
+    );
     let escaped_family = escape_xml(resolved_font_family);
 
     // Off mode: broadcast box styling (border, radius, font weight, letter spacing) without karaoke animation
     if spec.karaoke_mode == KaraokeMode::Off {
         let scale = subtitle_scale(out_width.max(16), out_height.max(16));
         let font_size_f = f64::from(style.font_size) * scale;
-        let ls_px = if spec.letter_spacing_em.abs() > 1e-4 {
-            spec.letter_spacing_em.clamp(-0.02, 0.3) * font_size_f
-        } else {
-            style.letter_spacing.clamp(-10.0, 50.0) * scale
-        };
+        let ls_px = effective_karaoke_letter_spacing_px(style, spec, font_size_f, scale);
         let max_text_width = (f64::from(out_width.max(16)) * 0.86).max(font_size_f * 2.0);
         let wrapped = wrap_subtitle_lines(
             &strip_karaoke_delimiters(&cue.text),
@@ -1123,6 +1925,7 @@ pub fn build_karaoke_subtitle_svg_with_font(
 
     // Sweep mode using SVG clipPath
     if spec.karaoke_mode == KaraokeMode::Sweep {
+        let line_count = eval.lines.len();
         svg.push_str("<defs>");
         for (idx, line_eval) in eval.lines.iter().enumerate() {
             let line_w =
@@ -1132,9 +1935,9 @@ pub fn build_karaoke_subtitle_svg_with_font(
             let left_x = (m.center_x - line_w * 0.5 - pad_margin).clamp(0.0, f64::from(m.w));
             let total_w = (line_w + pad_margin * 2.0).max(0.0);
             let clip_w = total_w * line_eval.sweep_progress;
-            let top_y = (m.box_y + m.pad_y + (idx as f64) * m.line_height - pad_margin * 0.5)
-                .clamp(0.0, f64::from(m.h));
-            let clip_h = m.line_height + pad_margin;
+            let (top_y, bottom_y) =
+                compute_sweep_line_vertical_bounds(idx, line_count, &m, pad_margin);
+            let clip_h = (bottom_y - top_y).max(0.0);
             svg.push_str(&format!(
                 r#"<clipPath id="sweep_clip_{idx}"><rect x="{left_x:.1}" y="{top_y:.1}" width="{clip_w:.1}" height="{clip_h:.1}"/></clipPath>"#
             ));

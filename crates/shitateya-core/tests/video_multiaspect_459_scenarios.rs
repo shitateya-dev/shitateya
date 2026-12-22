@@ -11,8 +11,9 @@ use image::{Rgb, RgbImage};
 use shitateya_core::app::ShitateyaApp;
 use shitateya_core::features::project::domain::CanvasSpec;
 use shitateya_core::features::timeline::domain::{
-    build_reframed_sequence_for_variant, estimate_line_width_px, subtitle_scale, AudioMixPreset,
-    ClipColorAdjustment, ClipPlacementMode, ClipTransform, EncoderSpeed, ExportQuality,
+    build_reframed_sequence_for_variant, estimate_line_width_px, subtitle_scale,
+    tokenize_subtitle_for_karaoke, AudioMixPreset, ClipColorAdjustment, ClipPlacementMode,
+    ClipTransform, EncoderSpeed, ExportQuality, KaraokeMode, KaraokeSubtitleSpec,
     SubtitleAnimation, SubtitleCue, SubtitlePosition, SubtitleStyle, TimelineClip,
     VideoAspectReframeMode, VideoEncodingSettings, VideoVariantTargetSpec, BLUR_FILL_TRACK_ID,
     SUBTITLE_SAFE_WIDTH_RATIO,
@@ -646,4 +647,629 @@ fn multiaspect_batch_export_preserves_master_and_produces_verified_mp4s() {
         diff_max_x,
         results[2].file_size_bytes,
     );
+}
+
+fn generate_dark_slate_landscape_photo(path: &Path) {
+    let w = 1280u32;
+    let h = 720u32;
+    let mut img = RgbImage::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let fx = x as f32 / w as f32;
+            let fy = y as f32 / h as f32;
+            let r = (24.0 + 18.0 * fx) as u8;
+            let g = (36.0 + 20.0 * (1.0 - fy)) as u8;
+            let b = (58.0 + 24.0 * fy) as u8;
+            img.put_pixel(x, y, Rgb([r, g, b]));
+        }
+    }
+    img.save(path).expect("save dark slate landscape photo");
+}
+
+#[derive(Debug)]
+struct SubtitlePixelBounds {
+    min_x: u32,
+    max_x: u32,
+    diff_pixels: u64,
+    edge_contact_pixels: u64,
+    yellow_highlight_pixels: u64,
+    passed_cyan_pixels: u64,
+    active_red_pill_pixels: u64,
+}
+
+fn inspect_subtitle_pixels_against_ref(
+    subtitled: &RgbImage,
+    unsubtitled: &RgbImage,
+    y_start: u32,
+) -> SubtitlePixelBounds {
+    assert_eq!(subtitled.dimensions(), unsubtitled.dimensions());
+    let (w, h) = subtitled.dimensions();
+    let mut min_x = u32::MAX;
+    let mut max_x = 0u32;
+    let mut diff_pixels = 0u64;
+    let mut edge_contact_pixels = 0u64;
+    let mut yellow_highlight_pixels = 0u64;
+    let mut passed_cyan_pixels = 0u64;
+    let mut active_red_pill_pixels = 0u64;
+
+    for y in y_start.min(h)..h {
+        for x in 0..w {
+            let a = subtitled.get_pixel(x, y);
+            let b = unsubtitled.get_pixel(x, y);
+            let delta = (i32::from(a[0]) - i32::from(b[0])).abs()
+                + (i32::from(a[1]) - i32::from(b[1])).abs()
+                + (i32::from(a[2]) - i32::from(b[2])).abs();
+            if delta > 35 {
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                diff_pixels += 1;
+                if x <= 1 || x + 2 >= w {
+                    edge_contact_pixels += 1;
+                }
+                let [r, g, bl] = a.0;
+                // Vivid karaoke yellow highlight (#ffe436)
+                if r > 185 && g > 155 && bl < 115 && (i32::from(r) - i32::from(bl)) > 90 {
+                    yellow_highlight_pixels += 1;
+                }
+                // Vivid passed-token cyan (#7ce8ff)
+                if bl > 185 && g > 165 && r < 170 && (i32::from(bl) - i32::from(r)) > 45 {
+                    passed_cyan_pixels += 1;
+                }
+                // Vivid active pill crimson (#e12d39)
+                if r > 165 && g < 105 && bl < 115 && (i32::from(r) - i32::from(g)) > 75 {
+                    active_red_pill_pixels += 1;
+                }
+            }
+        }
+    }
+
+    SubtitlePixelBounds {
+        min_x,
+        max_x,
+        diff_pixels,
+        edge_contact_pixels,
+        yellow_highlight_pixels,
+        passed_cyan_pixels,
+        active_red_pill_pixels,
+    }
+}
+
+#[test]
+fn multiaspect_batch_export_reflows_karaoke_subtitles_inside_safe_margins_for_all_modes() {
+    if !ffmpeg_and_ffprobe_available() {
+        eprintln!("Skipping karaoke multiaspect test: ffmpeg/ffprobe unavailable");
+        return;
+    }
+
+    let ws = ScratchDir::new("karaoke_471");
+    let bg_photo = ws.path("dark_slate_16x9.png");
+    generate_dark_slate_landscape_photo(&bg_photo);
+
+    let app = ShitateyaApp::new();
+    let project = app
+        .create_project(
+            "Issue471 Karaoke Master".to_string(),
+            CanvasSpec {
+                width: 1920,
+                height: 1080,
+                fps: 30,
+                background_hex: "#18243a".to_string(),
+            },
+            "scenario",
+        )
+        .expect("create 16:9 karaoke project");
+    let pid = project.document.id.clone();
+
+    app.add_timeline_clip(
+        &pid,
+        "v1",
+        TimelineClip {
+            id: "clip_bg".to_string(),
+            name: "Background 16:9".to_string(),
+            source_path: bg_photo.to_string_lossy().to_string(),
+            start_ms: 0,
+            duration_ms: 4_800,
+            source_in_ms: 0,
+            transform: ClipTransform::default(),
+            adjustment: ClipColorAdjustment::default(),
+            transition_in: None,
+            keyframes: Vec::new(),
+            effects: Vec::new(),
+            volume_db: 0.0,
+            audio_gain_db: 0.0,
+            fade_in_ms: 0,
+            fade_out_ms: 0,
+            muted: false,
+            fit_mode: None,
+            start_frame: None,
+            duration_frames: None,
+            source_in_frame: None,
+        },
+        ClipPlacementMode::Exact,
+        "test",
+    )
+    .expect("add background clip");
+
+    let base_style = SubtitleStyle {
+        font_family: "Sans".to_string(),
+        font_size: 64,
+        font_weight: 800,
+        color_hex: "#ffffff".to_string(),
+        outline_color_hex: "#0d1321".to_string(),
+        outline_width: 3.0,
+        background_hex: "#090f1d".to_string(),
+        background_opacity: 0.86,
+        position: SubtitlePosition::Bottom,
+        offset_x: 0.0,
+        offset_y: 0.0,
+        letter_spacing: 0.0,
+        animation: SubtitleAnimation::None,
+    };
+
+    let word_text = "横長マスタから|||縦長ショート動画へ|自動リフレーム|一括書き出しテスト";
+    let word_spec = KaraokeSubtitleSpec {
+        preset_id: Some("variety".to_string()),
+        karaoke_mode: KaraokeMode::Word,
+        active_highlight_color: "#ffe436".to_string(),
+        active_pill_color: "#e12d39".to_string(),
+        active_pill_opacity: 0.92,
+        active_scale: 1.08,
+        active_glow_color: Some("#ff8c24".to_string()),
+        passed_color: "#7ce8ff".to_string(),
+        unreached_opacity: 0.62,
+        font_weight: 800,
+        letter_spacing_em: 0.02,
+        box_border_color: Some("#38bdf8".to_string()),
+        box_border_radius_px: 6,
+        custom_token_weights: Some(vec![1.0, 1.5, 1.0, 1.5]),
+    };
+
+    let char_text = "文字単位のカラオケ字幕でも、縦長ショートや正方形の左右端に見切れず表示！";
+    let char_spec = KaraokeSubtitleSpec {
+        preset_id: Some("pop_char".to_string()),
+        karaoke_mode: KaraokeMode::Char,
+        active_highlight_color: "#ffe436".to_string(),
+        active_pill_color: "#2563eb".to_string(),
+        active_pill_opacity: 0.88,
+        active_scale: 1.06,
+        active_glow_color: None,
+        passed_color: "#7ce8ff".to_string(),
+        unreached_opacity: 0.58,
+        font_weight: 800,
+        letter_spacing_em: 0.0,
+        box_border_color: Some("#38bdf8".to_string()),
+        box_border_radius_px: 5,
+        custom_token_weights: None,
+    };
+
+    let sweep_text = "スイープ演出のカラオケ字幕も複数行へ自然に折り返して左から右へ滑らかに進む";
+    let sweep_spec = KaraokeSubtitleSpec {
+        preset_id: Some("mv_karaoke".to_string()),
+        karaoke_mode: KaraokeMode::Sweep,
+        active_highlight_color: "#ffe436".to_string(),
+        active_pill_color: "#311b69".to_string(),
+        active_pill_opacity: 0.0,
+        active_scale: 1.04,
+        active_glow_color: Some("#ff8c24".to_string()),
+        passed_color: "#7ce8ff".to_string(),
+        unreached_opacity: 0.55,
+        font_weight: 800,
+        letter_spacing_em: 0.04,
+        box_border_color: Some("#38bdf8".to_string()),
+        box_border_radius_px: 6,
+        custom_token_weights: None,
+    };
+
+    // Cue 4: Single oversized pipe-delimited token to verify auto-fit font sizing without breaking tokens
+    let oversized_token_text = "超ロング一塊カラオケトークンでも左右に見切れない検証|完了";
+    let oversized_word_spec = KaraokeSubtitleSpec {
+        preset_id: Some("variety".to_string()),
+        karaoke_mode: KaraokeMode::Word,
+        active_highlight_color: "#ffe436".to_string(),
+        active_pill_color: "#e12d39".to_string(),
+        active_pill_opacity: 0.90,
+        active_scale: 1.08,
+        active_glow_color: None,
+        passed_color: "#7ce8ff".to_string(),
+        unreached_opacity: 0.62,
+        font_weight: 800,
+        letter_spacing_em: 0.02,
+        box_border_color: Some("#38bdf8".to_string()),
+        box_border_radius_px: 6,
+        custom_token_weights: Some(vec![3.0, 1.0]),
+    };
+
+    for (id, start_ms, end_ms, text, font_size, karaoke) in [
+        (
+            "cue_word",
+            0u32,
+            1_200u32,
+            word_text,
+            64u32,
+            word_spec.clone(),
+        ),
+        ("cue_char", 1_200, 2_400, char_text, 62, char_spec.clone()),
+        (
+            "cue_sweep",
+            2_400,
+            3_600,
+            sweep_text,
+            64,
+            sweep_spec.clone(),
+        ),
+        (
+            "cue_oversized",
+            3_600,
+            4_800,
+            oversized_token_text,
+            72,
+            oversized_word_spec.clone(),
+        ),
+    ] {
+        let mut style = base_style.clone();
+        style.font_size = font_size;
+        app.upsert_subtitle_cue(
+            &pid,
+            "sub_1",
+            SubtitleCue {
+                id: id.to_string(),
+                start_ms,
+                end_ms,
+                text: text.to_string(),
+                style,
+                karaoke: Some(karaoke),
+            },
+            "test",
+        )
+        .expect("upsert karaoke cue");
+    }
+
+    let master_before = app.get_timeline(&pid).expect("timeline before batch");
+
+    let variants = vec![
+        VideoVariantTargetSpec {
+            id: "shorts_540".to_string(),
+            label: "ショート 9:16 (540x960)".to_string(),
+            width: 540,
+            height: 960,
+            reframe_mode: VideoAspectReframeMode::BlurFill,
+            output_suffix: "9x16_540".to_string(),
+            subtitle_safe_reflow: true,
+        },
+        VideoVariantTargetSpec {
+            id: "shorts_1080".to_string(),
+            label: "ショート 9:16 (1080x1920)".to_string(),
+            width: 1080,
+            height: 1920,
+            reframe_mode: VideoAspectReframeMode::BlurFill,
+            output_suffix: "9x16_1080".to_string(),
+            subtitle_safe_reflow: true,
+        },
+        VideoVariantTargetSpec {
+            id: "square_720".to_string(),
+            label: "正方形 1:1 (720x720)".to_string(),
+            width: 720,
+            height: 720,
+            reframe_mode: VideoAspectReframeMode::CoverCrop,
+            output_suffix: "1x1_720".to_string(),
+            subtitle_safe_reflow: true,
+        },
+    ];
+
+    // 1. Domain invariant verification across all variants before MP4 export:
+    //    - Long karaoke cues wrap onto multiple lines.
+    //    - Token texts, counts, and timestamps stay intact (preserving `|||`/`|` boundaries & custom weights).
+    let orig_sub_cues = &master_before
+        .tracks
+        .iter()
+        .find(|t| t.id == "sub_1")
+        .expect("sub_1")
+        .subtitle_cues;
+    for variant in &variants {
+        let reframed = build_reframed_sequence_for_variant(&master_before, variant);
+        let reframed_cues = &reframed
+            .tracks
+            .iter()
+            .find(|t| t.id == "sub_1")
+            .expect("reframed sub_1")
+            .subtitle_cues;
+        assert_eq!(reframed_cues.len(), orig_sub_cues.len());
+        for (orig, wrapped) in orig_sub_cues.iter().zip(reframed_cues.iter()) {
+            let orig_spec = orig.karaoke.as_ref().expect("orig karaoke");
+            let wrap_spec = wrapped.karaoke.as_ref().expect("wrapped karaoke");
+            assert!(
+                wrapped.text.contains('\n'),
+                "variant {} cue {} must wrap onto multiple lines, got: '{}'",
+                variant.id,
+                orig.id,
+                wrapped.text
+            );
+            let orig_tokens = tokenize_subtitle_for_karaoke(
+                &orig.text,
+                orig_spec.karaoke_mode,
+                orig.start_ms,
+                orig.end_ms,
+                orig_spec.custom_token_weights.as_deref(),
+            );
+            let wrap_tokens = tokenize_subtitle_for_karaoke(
+                &wrapped.text,
+                wrap_spec.karaoke_mode,
+                wrapped.start_ms,
+                wrapped.end_ms,
+                wrap_spec.custom_token_weights.as_deref(),
+            );
+            let orig_pairs: Vec<(&str, u32, u32)> = orig_tokens
+                .iter()
+                .map(|t| (t.text.as_str(), t.start_ms, t.end_ms))
+                .collect();
+            let wrap_pairs: Vec<(&str, u32, u32)> = wrap_tokens
+                .iter()
+                .map(|t| (t.text.as_str(), t.start_ms, t.end_ms))
+                .collect();
+            assert_eq!(
+                wrap_pairs, orig_pairs,
+                "variant {} cue {} must preserve exact karaoke token boundaries & timings",
+                variant.id, orig.id
+            );
+            assert_eq!(
+                wrap_spec.custom_token_weights, orig_spec.custom_token_weights,
+                "variant {} cue {} must preserve custom_token_weights",
+                variant.id, orig.id
+            );
+        }
+    }
+
+    // 2. Real MP4 batch export (both subtitled and unsubtitled references).
+    let out_dir = ws.path("karaoke_out");
+    let nosub_dir = ws.path("karaoke_nosub");
+    let encoding = VideoEncodingSettings {
+        quality: ExportQuality::Draft,
+        encoder_preset: Some(EncoderSpeed::Ultrafast),
+        ..VideoEncodingSettings::default()
+    };
+
+    let sub_results = app
+        .export_timeline_video_variants(
+            &pid,
+            &out_dir.to_string_lossy(),
+            "karaoke-471",
+            10,
+            AudioMixPreset::FullMix,
+            true,
+            &variants,
+            &encoding,
+        )
+        .expect("karaoke multi-aspect batch export succeeds");
+    let nosub_results = app
+        .export_timeline_video_variants(
+            &pid,
+            &nosub_dir.to_string_lossy(),
+            "karaoke-471-nosub",
+            1,
+            AudioMixPreset::FullMix,
+            false,
+            &variants,
+            &encoding,
+        )
+        .expect("unsubtitled reference export succeeds");
+
+    // 3. Original 16:9 project MUST remain 100% untouched.
+    let master_after = app.get_timeline(&pid).expect("timeline after batch");
+    assert_eq!(master_after.width, 1920);
+    assert_eq!(master_after.height, 1080);
+    assert_eq!(master_after.tracks.len(), master_before.tracks.len());
+    assert!(master_after
+        .tracks
+        .iter()
+        .all(|t| t.id != BLUR_FILL_TRACK_ID));
+    let after_cues = &master_after
+        .tracks
+        .iter()
+        .find(|t| t.id == "sub_1")
+        .expect("sub_1 after")
+        .subtitle_cues;
+    assert_eq!(after_cues, orig_sub_cues);
+
+    // 4. Decode actual exported MP4 frames across all 3 variants and verify:
+    //    - 0 px edge contact (strictly inside horizontal safe margins)
+    //    - Karaoke highlight progression across early -> mid -> late timestamps
+    for (v_idx, variant) in variants.iter().enumerate() {
+        let sub_mp4 = PathBuf::from(&sub_results[v_idx].output_path);
+        let nosub_mp4 = PathBuf::from(&nosub_results[v_idx].output_path);
+        let probed = ffprobe_summary(&sub_mp4);
+        assert_eq!(
+            (probed.width, probed.height),
+            (variant.width, variant.height)
+        );
+
+        // Decode one clean reference frame (static background)
+        let ref_frame = decode_video_frame_rgb(
+            &nosub_mp4,
+            0.5,
+            &ws.path(&format!("ref_{}.png", variant.id)),
+        );
+        let y_start = variant.height / 3;
+        let min_safe_x = (variant.width as f64 * 0.04).floor() as u32;
+        let max_safe_x = variant.width - min_safe_x;
+
+        // 4a. Word mode (0..1.2s): early=0.10s, mid=0.60s, late=1.10s
+        let word_samples: Vec<SubtitlePixelBounds> = [0.10_f64, 0.60, 1.10]
+            .iter()
+            .enumerate()
+            .map(|(i, &ts)| {
+                let frame = decode_video_frame_rgb(
+                    &sub_mp4,
+                    ts,
+                    &ws.path(&format!("{}_word_{i}.png", variant.id)),
+                );
+                let bounds = inspect_subtitle_pixels_against_ref(&frame, &ref_frame, y_start);
+                assert!(
+                    bounds.diff_pixels > 400,
+                    "{} Word@{ts}s must render visible karaoke subtitle (got {}px)",
+                    variant.id,
+                    bounds.diff_pixels
+                );
+                assert_eq!(
+                    bounds.edge_contact_pixels, 0,
+                    "{} Word@{ts}s touched left/right frame edge! x=[{}..{}], edge_px={}",
+                    variant.id, bounds.min_x, bounds.max_x, bounds.edge_contact_pixels
+                );
+                assert!(
+                    bounds.min_x >= min_safe_x && bounds.max_x <= max_safe_x,
+                    "{} Word@{ts}s pixels x=[{}..{}] outside safe margin [{min_safe_x}..{max_safe_x}]",
+                    variant.id,
+                    bounds.min_x,
+                    bounds.max_x
+                );
+                assert!(
+                    bounds.active_red_pill_pixels > 20 || bounds.yellow_highlight_pixels > 20,
+                    "{} Word@{ts}s must render active highlight/pill",
+                    variant.id
+                );
+                bounds
+            })
+            .collect();
+        assert!(
+            word_samples[1].passed_cyan_pixels > word_samples[0].passed_cyan_pixels
+                && word_samples[2].passed_cyan_pixels > word_samples[1].passed_cyan_pixels,
+            "{} Word passed-token highlight must progress over time: early={} mid={} late={}",
+            variant.id,
+            word_samples[0].passed_cyan_pixels,
+            word_samples[1].passed_cyan_pixels,
+            word_samples[2].passed_cyan_pixels
+        );
+
+        // 4b. Char mode (1.2..2.4s): early=1.30s, mid=1.80s, late=2.30s
+        let char_samples: Vec<SubtitlePixelBounds> = [1.30_f64, 1.80, 2.30]
+            .iter()
+            .enumerate()
+            .map(|(i, &ts)| {
+                let frame = decode_video_frame_rgb(
+                    &sub_mp4,
+                    ts,
+                    &ws.path(&format!("{}_char_{i}.png", variant.id)),
+                );
+                let bounds = inspect_subtitle_pixels_against_ref(&frame, &ref_frame, y_start);
+                assert!(
+                    bounds.diff_pixels > 400,
+                    "{} Char@{ts}s must render visible karaoke subtitle (got {}px)",
+                    variant.id,
+                    bounds.diff_pixels
+                );
+                assert_eq!(
+                    bounds.edge_contact_pixels, 0,
+                    "{} Char@{ts}s touched left/right frame edge! x=[{}..{}], edge_px={}",
+                    variant.id, bounds.min_x, bounds.max_x, bounds.edge_contact_pixels
+                );
+                assert!(
+                    bounds.min_x >= min_safe_x && bounds.max_x <= max_safe_x,
+                    "{} Char@{ts}s pixels x=[{}..{}] outside safe margin [{min_safe_x}..{max_safe_x}]",
+                    variant.id,
+                    bounds.min_x,
+                    bounds.max_x
+                );
+                bounds
+            })
+            .collect();
+        assert!(
+            char_samples[1].passed_cyan_pixels > char_samples[0].passed_cyan_pixels
+                && char_samples[2].passed_cyan_pixels > char_samples[1].passed_cyan_pixels,
+            "{} Char passed-token highlight must progress over time: early={} mid={} late={}",
+            variant.id,
+            char_samples[0].passed_cyan_pixels,
+            char_samples[1].passed_cyan_pixels,
+            char_samples[2].passed_cyan_pixels
+        );
+
+        // 4c. Sweep mode (2.4..3.6s): early=2.50s, mid=3.00s, late=3.50s
+        let sweep_samples: Vec<SubtitlePixelBounds> = [2.50_f64, 3.00, 3.50]
+            .iter()
+            .enumerate()
+            .map(|(i, &ts)| {
+                let frame = decode_video_frame_rgb(
+                    &sub_mp4,
+                    ts,
+                    &ws.path(&format!("{}_sweep_{i}.png", variant.id)),
+                );
+                let bounds = inspect_subtitle_pixels_against_ref(&frame, &ref_frame, y_start);
+                assert!(
+                    bounds.diff_pixels > 400,
+                    "{} Sweep@{ts}s must render visible karaoke subtitle (got {}px)",
+                    variant.id,
+                    bounds.diff_pixels
+                );
+                assert_eq!(
+                    bounds.edge_contact_pixels, 0,
+                    "{} Sweep@{ts}s touched left/right frame edge! x=[{}..{}], edge_px={}",
+                    variant.id, bounds.min_x, bounds.max_x, bounds.edge_contact_pixels
+                );
+                assert!(
+                    bounds.min_x >= min_safe_x && bounds.max_x <= max_safe_x,
+                    "{} Sweep@{ts}s pixels x=[{}..{}] outside safe margin [{min_safe_x}..{max_safe_x}]",
+                    variant.id,
+                    bounds.min_x,
+                    bounds.max_x
+                );
+                bounds
+            })
+            .collect();
+        assert!(
+            sweep_samples[0].yellow_highlight_pixels > 30
+                && sweep_samples[1].yellow_highlight_pixels
+                    > sweep_samples[0].yellow_highlight_pixels
+                && sweep_samples[2].yellow_highlight_pixels
+                    > sweep_samples[1].yellow_highlight_pixels,
+            "{} Sweep yellow highlight must progress across wrapped lines: early={} mid={} late={}",
+            variant.id,
+            sweep_samples[0].yellow_highlight_pixels,
+            sweep_samples[1].yellow_highlight_pixels,
+            sweep_samples[2].yellow_highlight_pixels
+        );
+
+        // 4d. Oversized single-token Word cue (3.6..4.8s): auto-fit keeps 0px edge contact
+        let oversized_frame = decode_video_frame_rgb(
+            &sub_mp4,
+            4.0,
+            &ws.path(&format!("{}_oversized.png", variant.id)),
+        );
+        let oversized_bounds =
+            inspect_subtitle_pixels_against_ref(&oversized_frame, &ref_frame, y_start);
+        assert!(oversized_bounds.diff_pixels > 400);
+        assert_eq!(
+            oversized_bounds.edge_contact_pixels, 0,
+            "{} Oversized-token Word cue touched frame edge! x=[{}..{}]",
+            variant.id, oversized_bounds.min_x, oversized_bounds.max_x
+        );
+        assert!(
+            oversized_bounds.min_x >= min_safe_x && oversized_bounds.max_x <= max_safe_x,
+            "{} Oversized-token Word cue x=[{}..{}] outside safe margin [{min_safe_x}..{max_safe_x}]",
+            variant.id,
+            oversized_bounds.min_x,
+            oversized_bounds.max_x
+        );
+
+        println!(
+            "VERIFIED 471 [{} {}x{}]: Word x={}..{} (passed: {}->{}->{}), Char x={}..{} (passed: {}->{}->{}), Sweep x={}..{} (yellow: {}->{}->{}), Oversized x={}..{}, edge_contact=0px",
+            variant.id,
+            variant.width,
+            variant.height,
+            word_samples[1].min_x,
+            word_samples[1].max_x,
+            word_samples[0].passed_cyan_pixels,
+            word_samples[1].passed_cyan_pixels,
+            word_samples[2].passed_cyan_pixels,
+            char_samples[1].min_x,
+            char_samples[1].max_x,
+            char_samples[0].passed_cyan_pixels,
+            char_samples[1].passed_cyan_pixels,
+            char_samples[2].passed_cyan_pixels,
+            sweep_samples[1].min_x,
+            sweep_samples[1].max_x,
+            sweep_samples[0].yellow_highlight_pixels,
+            sweep_samples[1].yellow_highlight_pixels,
+            sweep_samples[2].yellow_highlight_pixels,
+            oversized_bounds.min_x,
+            oversized_bounds.max_x,
+        );
+    }
 }

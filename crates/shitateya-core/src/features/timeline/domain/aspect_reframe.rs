@@ -18,6 +18,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::karaoke::{reflow_karaoke_cue_for_safe_margin, KaraokeSubtitleSpec};
 use super::subtitle_wrap::wrap_subtitle_lines;
 use super::subtitles::{
     subtitle_scale, SubtitlePosition, MAX_SUBTITLE_LETTER_SPACING, MIN_SUBTITLE_LETTER_SPACING,
@@ -393,7 +394,19 @@ fn reflow_subtitles_for_safe_margin(
                 cue.style.offset_y = (cue.style.offset_y - 0.05).clamp(-0.35, 0.0);
             }
 
-            if !cue.has_animated_karaoke() {
+            if cue
+                .karaoke
+                .as_ref()
+                .is_some_and(KaraokeSubtitleSpec::is_active)
+            {
+                reflow_karaoke_cue_for_safe_margin(
+                    cue,
+                    min_readable,
+                    target_w,
+                    dst_sub_scale,
+                    SUBTITLE_SAFE_WIDTH_RATIO,
+                );
+            } else {
                 let rendered_font_px = f64::from(cue.style.font_size) * dst_sub_scale;
                 let rendered_spacing_px = cue.style.letter_spacing * dst_sub_scale;
                 let pad_x = (rendered_font_px * 0.55).max(8.0 * dst_sub_scale);
