@@ -1,0 +1,1523 @@
+import {
+  Box,
+  Check,
+  Code2,
+  Copy,
+  Download,
+  Film,
+  FolderPlus,
+  Image as ImageIcon,
+  Library,
+  Music,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Star,
+  Tag,
+  Trash2,
+  X,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { StudioStateController } from "../../app/useStudioState";
+import type { AssetLibraryEntryDto_Serialize, AssetLibraryKindDto } from "../../generated/bindings";
+import {
+  ASSET_KIND_META,
+  type AssetLibraryKindFilter,
+  type AssetLibrarySortBy,
+  buildAiReferenceHandoffText,
+  buildAssetThumbnailDataUri,
+  extractLibraryTagCounts,
+  filterAssetLibraryEntries,
+  formatCompactGeometryBadge,
+  formatFileSizeLabel,
+  formatGeometryBounds,
+  inferAssetKindFromPath,
+} from "./assetLibraryClient";
+import { assetLibraryActions, useAssetLibraryState } from "./assetLibraryStore";
+
+export interface SharedAssetLibraryModalProps {
+  open: boolean;
+  studio: StudioStateController;
+  onClose: () => void;
+}
+
+const KIND_TABS: readonly { id: AssetLibraryKindFilter; label: string }[] = [
+  { id: "all", label: "すべて" },
+  { id: "model3d", label: "3Dモデル" },
+  { id: "image", label: "画像" },
+  { id: "video", label: "動画" },
+  { id: "audio", label: "音声" },
+];
+
+const RATING_FILTERS: readonly { value: number; label: string }[] = [
+  { value: 0, label: "全評価" },
+  { value: 4, label: "★4以上" },
+  { value: 5, label: "★5のみ" },
+];
+
+const LANGUAGE_OPTIONS: readonly { value: string; label: string }[] = [
+  { value: "python", label: "Python (trimesh / bpy)" },
+  { value: "prompt", label: "AI プロンプトのみ" },
+  { value: "blender-python", label: "Blender Python" },
+  { value: "openscad", label: "OpenSCAD" },
+  { value: "other", label: "その他" },
+];
+
+interface EditDraft {
+  title: string;
+  rating: number;
+  tagsText: string;
+  styleSummary: string;
+  qualityNotes: string;
+  language: string;
+  prompt: string;
+  script: string;
+}
+
+interface RegisterDraft {
+  sourcePath: string;
+  title: string;
+  kind: AssetLibraryKindDto;
+  rating: number;
+  tagsText: string;
+  styleSummary: string;
+  qualityNotes: string;
+  language: string;
+  prompt: string;
+  script: string;
+}
+
+function createEmptyRegisterDraft(): RegisterDraft {
+  return {
+    sourcePath: "",
+    title: "",
+    kind: "model3d",
+    rating: 5,
+    tagsText: "3Dモデル, プロダクト",
+    styleSummary: "",
+    qualityNotes: "",
+    language: "python",
+    prompt: "",
+    script: "",
+  };
+}
+
+function createEditDraft(entry: AssetLibraryEntryDto_Serialize): EditDraft {
+  return {
+    title: entry.title,
+    rating: entry.recipe.rating,
+    tagsText: entry.recipe.tags.join(", "),
+    styleSummary: entry.recipe.styleSummary,
+    qualityNotes: entry.recipe.qualityNotes,
+    language: entry.recipe.language ?? (entry.recipe.script ? "python" : "prompt"),
+    prompt: entry.recipe.prompt ?? "",
+    script: entry.recipe.script ?? "",
+  };
+}
+
+function parseCommaTags(raw: string): string[] {
+  return raw
+    .split(/[,、\n]+/)
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
+function formatShortDateJa(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso.slice(0, 10);
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}/${m}/${d}`;
+}
+
+async function copyTextSafe(text: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback below for non-secure or headless contexts
+    }
+  }
+  if (typeof document === "undefined") return false;
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "true");
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    textarea.style.pointerEvents = "none";
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function KindIcon({
+  kind,
+  className = "h-3 w-3",
+}: {
+  kind: AssetLibraryKindDto;
+  className?: string;
+}) {
+  switch (kind) {
+    case "model3d":
+      return <Box className={className} strokeWidth={1.7} />;
+    case "video":
+      return <Film className={className} strokeWidth={1.7} />;
+    case "audio":
+      return <Music className={className} strokeWidth={1.7} />;
+    default:
+      return <ImageIcon className={className} strokeWidth={1.7} />;
+  }
+}
+
+export function SharedAssetLibraryModal({ open, studio, onClose }: SharedAssetLibraryModalProps) {
+  const state = useAssetLibraryState();
+  const [editing, setEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [copiedMode, setCopiedMode] = useState<"handoff" | "script" | null>(null);
+  const [registerDraft, setRegisterDraft] = useState<RegisterDraft>(createEmptyRegisterDraft);
+  const [fallbackThumbIds, setFallbackThumbIds] = useState<Record<string, true>>({});
+  const inspectorScrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    if (!state.initialized) {
+      void assetLibraryActions.loadEntries();
+    }
+  }, [open, state.initialized]);
+
+  useEffect(() => {
+    if (!open || typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (editing) {
+        setEditing(false);
+        setEditDraft(null);
+        return;
+      }
+      if (state.registerFormOpen) {
+        assetLibraryActions.setRegisterFormOpen(false);
+        return;
+      }
+      onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [editing, onClose, open, state.registerFormOpen]);
+
+  const filteredEntries = useMemo(
+    () =>
+      filterAssetLibraryEntries(state.entries, {
+        text: state.searchText,
+        kind: state.kindFilter,
+        tag: state.selectedTag,
+        minRating: state.minRating,
+        sortBy: state.sortBy,
+      }),
+    [
+      state.entries,
+      state.kindFilter,
+      state.minRating,
+      state.searchText,
+      state.selectedTag,
+      state.sortBy,
+    ],
+  );
+
+  const kindCounts = useMemo(() => {
+    const counts: Record<AssetLibraryKindFilter, number> = {
+      all: state.entries.length,
+      model3d: 0,
+      image: 0,
+      video: 0,
+      audio: 0,
+    };
+    for (const entry of state.entries) {
+      counts[entry.kind] += 1;
+    }
+    return counts;
+  }, [state.entries]);
+
+  const tagCounts = useMemo(
+    () => extractLibraryTagCounts(state.entries).slice(0, 12),
+    [state.entries],
+  );
+
+  const selectedEntry = useMemo(() => {
+    if (state.selectedEntryId) {
+      const exact =
+        filteredEntries.find((item) => item.id === state.selectedEntryId) ??
+        state.entries.find((item) => item.id === state.selectedEntryId);
+      if (exact) return exact;
+    }
+    return filteredEntries[0] ?? state.entries[0] ?? null;
+  }, [filteredEntries, state.entries, state.selectedEntryId]);
+
+  const activeSelectedId = selectedEntry?.id ?? null;
+
+  useEffect(() => {
+    if (!open || !activeSelectedId) return;
+    if (inspectorScrollRef.current) {
+      inspectorScrollRef.current.scrollTop = 0;
+    }
+  }, [activeSelectedId, open]);
+
+  const activeFiltersCount =
+    (state.searchText.trim() ? 1 : 0) +
+    (state.kindFilter !== "all" ? 1 : 0) +
+    (state.selectedTag ? 1 : 0) +
+    (state.minRating > 0 ? 1 : 0);
+
+  if (!open) {
+    return null;
+  }
+
+  const client = assetLibraryActions.getClient();
+  const projectName = studio.project?.name?.trim() || "現在の作品";
+  const projectId = studio.project?.id ?? "browser_project";
+
+  const resolveThumbSrc = (entry: AssetLibraryEntryDto_Serialize): string => {
+    if (fallbackThumbIds[entry.id]) {
+      return buildAssetThumbnailDataUri(entry);
+    }
+    return client.resolveThumbnailUrl(entry);
+  };
+
+  const handleOpenRegisterForm = () => {
+    setEditing(false);
+    setEditDraft(null);
+    setConfirmDeleteId(null);
+    const firstPool = studio.mediaPool[0];
+    if (firstPool) {
+      const inferredKind =
+        firstPool.kind === "model3d"
+          ? "model3d"
+          : firstPool.kind === "video"
+            ? "video"
+            : firstPool.kind === "audio"
+              ? "audio"
+              : "image";
+      setRegisterDraft({
+        ...createEmptyRegisterDraft(),
+        sourcePath: firstPool.sourcePath,
+        title: firstPool.name.replace(/\.[^.]+$/, ""),
+        kind: inferredKind,
+        tagsText: `${ASSET_KIND_META[inferredKind].labelJa}, 再利用`,
+      });
+    } else {
+      setRegisterDraft(createEmptyRegisterDraft());
+    }
+    assetLibraryActions.setRegisterFormOpen(true);
+  };
+
+  const handlePickProjectPoolItem = (poolItemId: string) => {
+    const found = studio.mediaPool.find((item) => item.id === poolItemId);
+    if (!found) return;
+    const mappedKind: AssetLibraryKindDto =
+      found.kind === "model3d"
+        ? "model3d"
+        : found.kind === "video"
+          ? "video"
+          : found.kind === "audio"
+            ? "audio"
+            : "image";
+    setRegisterDraft((prev) => ({
+      ...prev,
+      sourcePath: found.sourcePath,
+      title: prev.title.trim() ? prev.title : found.name.replace(/\.[^.]+$/, ""),
+      kind: mappedKind,
+    }));
+  };
+
+  const handleRegisterSubmit = async () => {
+    await assetLibraryActions.saveEntry({
+      sourcePath: registerDraft.sourcePath.trim(),
+      title: registerDraft.title.trim(),
+      kind: registerDraft.kind,
+      language: registerDraft.language.trim() || null,
+      script: registerDraft.script.trim() ? registerDraft.script : null,
+      prompt: registerDraft.prompt.trim() || null,
+      qualityNotes: registerDraft.qualityNotes.trim(),
+      styleSummary: registerDraft.styleSummary.trim(),
+      tags: parseCommaTags(registerDraft.tagsText),
+      rating: registerDraft.rating,
+      sourceProject: projectName,
+    });
+  };
+
+  const handleStartEditing = (entry: AssetLibraryEntryDto_Serialize) => {
+    setConfirmDeleteId(null);
+    setEditDraft(createEditDraft(entry));
+    setEditing(true);
+  };
+
+  const handleSaveEdit = async () => {
+    if (!selectedEntry || !editDraft) return;
+    const updated = await assetLibraryActions.updateEntry({
+      entryId: selectedEntry.id,
+      title: editDraft.title.trim() || selectedEntry.title,
+      rating: editDraft.rating,
+      tags: parseCommaTags(editDraft.tagsText),
+      styleSummary: editDraft.styleSummary,
+      qualityNotes: editDraft.qualityNotes,
+      language: editDraft.language,
+      prompt: editDraft.prompt,
+      script: editDraft.script,
+    });
+    if (updated) {
+      setEditing(false);
+      setEditDraft(null);
+    }
+  };
+
+  const handleCopyHandoff = async (entry: AssetLibraryEntryDto_Serialize) => {
+    const text = buildAiReferenceHandoffText(entry);
+    await copyTextSafe(text);
+    setCopiedMode("handoff");
+    assetLibraryActions.setStatusBanner({
+      tone: "success",
+      message: `「${entry.title}」の AI 再現レシピ一式をクリップボードへコピーしました`,
+    });
+    window.setTimeout(() => {
+      setCopiedMode((cur) => (cur === "handoff" ? null : cur));
+    }, 2200);
+  };
+
+  const handleCopyScriptOnly = async (entry: AssetLibraryEntryDto_Serialize) => {
+    if (!entry.recipe.script) return;
+    await copyTextSafe(entry.recipe.script);
+    setCopiedMode("script");
+    assetLibraryActions.setStatusBanner({
+      tone: "success",
+      message: `「${entry.title}」の生成スクリプトをコピーしました`,
+    });
+    window.setTimeout(() => {
+      setCopiedMode((cur) => (cur === "script" ? null : cur));
+    }, 2200);
+  };
+
+  const handleImportToCurrentProject = async (entry: AssetLibraryEntryDto_Serialize) => {
+    const result = await assetLibraryActions.importEntryToProject({
+      projectId,
+      projectName,
+      entryId: entry.id,
+    });
+    if (!result) return;
+
+    if (result.snapshot && studio.syncProjectSnapshot) {
+      studio.syncProjectSnapshot(
+        result.snapshot,
+        `共有ライブラリーから「${result.entry.title}」を取り込みました`,
+      );
+    } else {
+      await studio.addMediaAssetsFromPaths([result.importedPath]);
+    }
+  };
+
+  const handleConfirmDelete = async (entryId: string) => {
+    const ok = await assetLibraryActions.deleteEntry(entryId);
+    if (ok) {
+      setConfirmDeleteId(null);
+      setEditing(false);
+      setEditDraft(null);
+    }
+  };
+
+  return (
+    <div
+      data-testid="asset-library-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="共有素材ライブラリー"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/72 p-3 backdrop-blur-[2px]"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) {
+          onClose();
+        }
+      }}
+    >
+      <div
+        data-testid="asset-library-modal"
+        className="flex h-[min(688px,calc(100vh-24px))] w-[min(1240px,calc(100vw-24px))] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl xl:h-[min(860px,calc(100vh-44px))] xl:w-[min(1420px,calc(100vw-44px))]"
+      >
+        {/* Top Modal Header */}
+        <div className="flex h-[44px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[4px] border border-[var(--accent-focus)]/40 bg-[var(--accent-tint)] text-[var(--accent-focus)]">
+              <Library className="h-3.5 w-3.5" strokeWidth={1.8} />
+            </div>
+            <h2 className="shrink-0 whitespace-nowrap text-[13px] font-semibold tracking-tight text-[var(--text-primary)]">
+              共有素材ライブラリー
+            </h2>
+            <span className="hidden shrink-0 whitespace-nowrap rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] sm:inline">
+              作品横断 · AI レシピ対応
+            </span>
+            <span
+              data-testid="asset-library-total-count"
+              className="shrink-0 whitespace-nowrap rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]"
+            >
+              全 {state.entries.length} 件
+            </span>
+            <span className="hidden shrink-0 whitespace-nowrap rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] md:inline">
+              {state.clientMode === "tauri" ? "Tauri ローカル共有庫" : "ブラウザプレビュー保存"}
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="asset-library-open-register-btn"
+              onClick={handleOpenRegisterForm}
+              className="flex h-[28px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--accent-focus)]/25"
+            >
+              <Plus className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" strokeWidth={2} />
+              <span>現在の作品素材を登録</span>
+            </button>
+            <button
+              type="button"
+              data-testid="asset-library-refresh-btn"
+              onClick={() => void assetLibraryActions.loadEntries()}
+              title="ライブラリー一覧を再読込"
+              aria-label="再読込"
+              className="flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${state.loading ? "animate-spin" : ""}`}
+                strokeWidth={1.7}
+              />
+            </button>
+            <button
+              type="button"
+              data-testid="asset-library-close-btn"
+              onClick={onClose}
+              aria-label="共有素材ライブラリーを閉じる"
+              className="flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-3.5 w-3.5" strokeWidth={1.8} />
+            </button>
+          </div>
+        </div>
+
+        {/* Status Banner */}
+        {state.statusBanner && (
+          <div
+            data-testid="asset-library-status-banner"
+            className={`flex shrink-0 items-center justify-between gap-2 border-b px-3.5 py-1.5 text-[11px] ${
+              state.statusBanner.tone === "success"
+                ? "border-[#2a5c42] bg-[#162d22] text-[#8ce6b5]"
+                : state.statusBanner.tone === "error"
+                  ? "border-[#6b2f2f] bg-[#2e1818] text-[#f4a2a2]"
+                  : "border-[#2b4569] bg-[#182536] text-[#9ec8fb]"
+            }`}
+          >
+            <div className="flex min-w-0 items-center gap-1.5">
+              <Check className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+              <span className="truncate font-medium">{state.statusBanner.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => assetLibraryActions.clearStatusBanner()}
+              aria-label="通知を閉じる"
+              className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] opacity-80 hover:opacity-100"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        )}
+
+        {/* Main 2-Pane Body */}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          {/* Left Pane: Search, Filters & Visual Card Grid */}
+          <section
+            aria-label="共有素材一覧"
+            className="flex min-w-0 flex-1 flex-col overflow-hidden border-r border-[var(--border-default)] bg-[var(--bg-canvas)]"
+          >
+            {/* Search & Kind Tabs */}
+            <div className="shrink-0 space-y-2 border-b border-[var(--border-default)] bg-[var(--bg-panel)] p-3">
+              <div className="flex items-center gap-2">
+                <div className="relative min-w-0 flex-1">
+                  <Search
+                    className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
+                    strokeWidth={1.7}
+                  />
+                  <input
+                    type="text"
+                    data-testid="asset-library-search-input"
+                    value={state.searchText}
+                    onChange={(event) => assetLibraryActions.setSearchText(event.target.value)}
+                    placeholder="タイトル・タグ・品質メモ・プロンプトで検索"
+                    className="h-[30px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pl-8 pr-7 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  />
+                  {state.searchText && (
+                    <button
+                      type="button"
+                      aria-label="検索語をクリア"
+                      onClick={() => assetLibraryActions.setSearchText("")}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <select
+                  aria-label="並び順"
+                  data-testid="asset-library-sort-select"
+                  value={state.sortBy}
+                  onChange={(event) =>
+                    assetLibraryActions.setSortBy(event.target.value as AssetLibrarySortBy)
+                  }
+                  className="h-[30px] shrink-0 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                >
+                  <option value="updated_desc">更新が新しい順</option>
+                  <option value="rating_desc">評価が高い順</option>
+                  <option value="usage_desc">利用回数が多い順</option>
+                  <option value="title_asc">タイトル順</option>
+                </select>
+              </div>
+
+              {/* Kind Filter Tabs + Star Rating Filter */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div
+                  role="tablist"
+                  aria-label="素材種別フィルタ"
+                  className="flex items-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-[2px]"
+                >
+                  {KIND_TABS.map((tab) => {
+                    const active = state.kindFilter === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        data-testid={`asset-library-kind-${tab.id}`}
+                        onClick={() => assetLibraryActions.setKindFilter(tab.id)}
+                        className={`flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] px-2 text-[11px] font-medium transition-colors ${
+                          active
+                            ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        <span>{tab.label}</span>
+                        <span className="text-[10px] tabular-nums opacity-75">
+                          {kindCounts[tab.id]}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center gap-1">
+                  {RATING_FILTERS.map((opt) => {
+                    const active = state.minRating === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        data-testid={`asset-library-rating-${opt.value}`}
+                        onClick={() => assetLibraryActions.setMinRating(opt.value)}
+                        className={`h-[24px] shrink-0 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium transition-colors ${
+                          active
+                            ? "border-[#b5872b] bg-[#362911] text-[#fbbf24]"
+                            : "border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                  {activeFiltersCount > 0 && (
+                    <button
+                      type="button"
+                      data-testid="asset-library-clear-filters-btn"
+                      onClick={() => assetLibraryActions.clearFilters()}
+                      className="h-[24px] shrink-0 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      条件クリア
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Tag Filter Chips */}
+              {tagCounts.length > 0 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                  <Tag className="h-3 w-3 shrink-0 text-[var(--text-muted)]" strokeWidth={1.7} />
+                  {tagCounts.map(({ tag, count }) => {
+                    const active = state.selectedTag === tag;
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        data-testid={`asset-library-tag-${tag}`}
+                        onClick={() => assetLibraryActions.setSelectedTag(tag)}
+                        className={`flex h-[21px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 text-[10px] transition-colors ${
+                          active
+                            ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        <span>#{tag}</span>
+                        <span className="tabular-nums opacity-65">{count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Visual Grid */}
+            <div className="min-h-0 flex-1 overflow-y-auto p-3">
+              {filteredEntries.length === 0 ? (
+                <div
+                  data-testid="asset-library-empty-state"
+                  className="flex h-full min-h-[260px] flex-col items-center justify-center rounded-[6px] border border-dashed border-[var(--border-default)] bg-[var(--bg-panel)]/60 p-6 text-center"
+                >
+                  <Library className="mb-2.5 h-8 w-8 text-[var(--text-muted)]" strokeWidth={1.4} />
+                  <p className="text-[13px] font-medium text-[var(--text-primary)]">
+                    条件に一致する共有素材が見つかりません
+                  </p>
+                  <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                    検索キーワードや種別・タグの絞り込みを変更するか、現在の作品素材を新しく登録してください。
+                  </p>
+                  {activeFiltersCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => assetLibraryActions.clearFilters()}
+                      className="mt-3 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      絞り込みをすべて解除
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div
+                  data-testid="asset-library-grid"
+                  className="grid grid-cols-2 gap-2.5 xl:grid-cols-3"
+                >
+                  {filteredEntries.map((entry) => {
+                    const isSelected = !state.registerFormOpen && selectedEntry?.id === entry.id;
+                    const kindMeta = ASSET_KIND_META[entry.kind];
+                    const geoBadge = formatCompactGeometryBadge(entry.geometry);
+                    return (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        data-testid={`asset-library-card-${entry.id}`}
+                        data-selected={isSelected ? "true" : "false"}
+                        onClick={() => {
+                          setEditing(false);
+                          setEditDraft(null);
+                          setConfirmDeleteId(null);
+                          assetLibraryActions.selectEntry(entry.id);
+                        }}
+                        className={`group flex flex-col overflow-hidden rounded-[6px] border text-left transition-all ${
+                          isSelected
+                            ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-panel)] hover:border-[#4b5263] hover:bg-[var(--bg-surface)]"
+                        }`}
+                      >
+                        {/* Thumbnail Stage */}
+                        <div className="relative aspect-[16/11] w-full overflow-hidden border-b border-[var(--border-subtle)] bg-[#111318]">
+                          <img
+                            src={resolveThumbSrc(entry)}
+                            alt={entry.title}
+                            onError={() => {
+                              setFallbackThumbIds((prev) =>
+                                prev[entry.id] ? prev : { ...prev, [entry.id]: true },
+                              );
+                            }}
+                            className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                          />
+
+                          {/* Kind Badge */}
+                          <span
+                            className="absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded-[3px] border px-1.5 py-0.5 text-[10px] font-semibold backdrop-blur-[2px]"
+                            style={{
+                              backgroundColor: kindMeta.badgeBg,
+                              borderColor: kindMeta.badgeBorder,
+                              color: kindMeta.badgeText,
+                            }}
+                          >
+                            <KindIcon kind={entry.kind} className="h-2.5 w-2.5" />
+                            <span>{kindMeta.labelJa}</span>
+                          </span>
+
+                          {/* Star Rating Badge */}
+                          <span className="absolute right-1.5 top-1.5 inline-flex items-center gap-0.5 rounded-[3px] border border-[#785c24] bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[#fbbf24]">
+                            <Star className="h-2.5 w-2.5 fill-[#fbbf24] text-[#fbbf24]" />
+                            <span>{entry.recipe.rating}</span>
+                          </span>
+
+                          {/* 3D Polycount / Format Badge */}
+                          {geoBadge && (
+                            <span className="absolute bottom-1.5 right-1.5 rounded-[3px] border border-white/15 bg-black/78 px-1.5 py-0.5 font-mono text-[9.5px] tabular-nums text-[#e5e7eb]">
+                              {geoBadge}
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Card Meta */}
+                        <div className="flex flex-1 flex-col justify-between gap-1.5 p-2.5">
+                          <div>
+                            <div className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
+                              {entry.title}
+                            </div>
+                            <div className="mt-0.5 line-clamp-2 text-[10.5px] leading-snug text-[var(--text-secondary)]">
+                              {entry.recipe.styleSummary ||
+                                entry.recipe.qualityNotes ||
+                                entry.originalFilename}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-1 pt-0.5">
+                            <div className="flex min-w-0 flex-wrap items-center gap-1">
+                              {entry.recipe.tags.slice(0, 2).map((tag) => (
+                                <span
+                                  key={tag}
+                                  className="max-w-[82px] truncate rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)]"
+                                >
+                                  {tag}
+                                </span>
+                              ))}
+                              {entry.recipe.script && (
+                                <span className="inline-flex items-center gap-0.5 rounded-[3px] border border-[#34517a] bg-[#17263a] px-1.5 py-0.5 text-[9.5px] font-medium text-[#8bc2ff]">
+                                  <Code2 className="h-2.5 w-2.5" />
+                                  <span>レシピ</span>
+                                </span>
+                              )}
+                            </div>
+                            <span className="shrink-0 whitespace-nowrap text-[9.5px] tabular-nums text-[var(--text-muted)]">
+                              {entry.usedInProjects.length}作品
+                            </span>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Right Pane: Register Form OR Asset Detail + AI Reference Recipe Card */}
+          <aside
+            aria-label="素材詳細・AI再現レシピ"
+            className="flex w-[448px] shrink-0 flex-col overflow-hidden bg-[var(--bg-surface)] xl:w-[520px]"
+          >
+            {state.registerFormOpen ? (
+              <div
+                data-testid="asset-library-register-form"
+                className="flex min-h-0 flex-1 flex-col overflow-hidden"
+              >
+                <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-3.5 py-2.5">
+                  <div className="flex items-center gap-2">
+                    <FolderPlus className="h-4 w-4 text-[var(--accent-focus)]" strokeWidth={1.7} />
+                    <span className="text-[12px] font-semibold text-[var(--text-primary)]">
+                      現在の作品素材を共有ライブラリーへ登録
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => assetLibraryActions.setRegisterFormOpen(false)}
+                    className="rounded-[3px] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    詳細へ戻る
+                  </button>
+                </div>
+
+                <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3.5">
+                  {/* Pick from current project's MediaPool */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                        現在の作品素材から選択（{studio.mediaPool.length} 件）
+                      </span>
+                      {studio.mediaPool.length === 0 && (
+                        <button
+                          type="button"
+                          data-testid="asset-library-fill-sample-path-btn"
+                          onClick={() =>
+                            setRegisterDraft((prev) => ({
+                              ...prev,
+                              sourcePath: "local://product_camera_lens.glb",
+                              title: prev.title || "シネマ単焦点レンズ (GLB)",
+                              kind: "model3d",
+                            }))
+                          }
+                          className="text-[10.5px] font-medium text-[var(--accent-focus)] hover:underline"
+                        >
+                          サンプル3Dパスを入力
+                        </button>
+                      )}
+                    </div>
+                    {studio.mediaPool.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {studio.mediaPool.map((item) => {
+                          const selected = registerDraft.sourcePath === item.sourcePath;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => handlePickProjectPoolItem(item.id)}
+                              className={`max-w-[200px] truncate rounded-[4px] border px-2 py-1 text-[11px] transition-colors ${
+                                selected
+                                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                              }`}
+                            >
+                              {item.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <input
+                      type="text"
+                      data-testid="asset-library-register-path"
+                      value={registerDraft.sourcePath}
+                      onChange={(event) => {
+                        const val = event.target.value;
+                        setRegisterDraft((prev) => ({
+                          ...prev,
+                          sourcePath: val,
+                          kind: val.includes(".") ? inferAssetKindFromPath(val) : prev.kind,
+                        }));
+                      }}
+                      placeholder="例: /path/to/camera_lens.glb または local://model.glb"
+                      className="h-[30px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2.5 font-mono text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                    />
+                  </div>
+
+                  {/* Title & Kind */}
+                  <div className="grid grid-cols-3 gap-2">
+                    <label className="col-span-2 block space-y-1">
+                      <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                        タイトル *
+                      </span>
+                      <input
+                        type="text"
+                        data-testid="asset-library-register-title"
+                        value={registerDraft.title}
+                        onChange={(event) =>
+                          setRegisterDraft((prev) => ({ ...prev, title: event.target.value }))
+                        }
+                        placeholder="例: シネマ単焦点レンズ (GLB)"
+                        className="h-[30px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                        種別
+                      </span>
+                      <select
+                        data-testid="asset-library-register-kind"
+                        value={registerDraft.kind}
+                        onChange={(event) =>
+                          setRegisterDraft((prev) => ({
+                            ...prev,
+                            kind: event.target.value as AssetLibraryKindDto,
+                          }))
+                        }
+                        className="h-[30px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                      >
+                        <option value="model3d">3Dモデル</option>
+                        <option value="image">画像</option>
+                        <option value="video">動画</option>
+                        <option value="audio">音声</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  {/* Rating & Tags */}
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="space-y-1">
+                      <span className="block text-[11px] font-medium text-[var(--text-secondary)]">
+                        品質評価
+                      </span>
+                      <div className="flex h-[30px] items-center gap-0.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5">
+                        {[1, 2, 3, 4, 5].map((star) => (
+                          <button
+                            key={star}
+                            type="button"
+                            aria-label={`評価 ${star}`}
+                            onClick={() => setRegisterDraft((prev) => ({ ...prev, rating: star }))}
+                            className="p-0.5"
+                          >
+                            <Star
+                              className={`h-3.5 w-3.5 ${
+                                star <= registerDraft.rating
+                                  ? "fill-[#fbbf24] text-[#fbbf24]"
+                                  : "text-[var(--text-muted)]"
+                              }`}
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <label className="col-span-2 block space-y-1">
+                      <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                        タグ（カンマ区切り）
+                      </span>
+                      <input
+                        type="text"
+                        data-testid="asset-library-register-tags"
+                        value={registerDraft.tagsText}
+                        onChange={(event) =>
+                          setRegisterDraft((prev) => ({ ...prev, tagsText: event.target.value }))
+                        }
+                        placeholder="3Dモデル, ガジェット, 金属質感"
+                        className="h-[30px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2.5 text-[11.5px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                      />
+                    </label>
+                  </div>
+
+                  {/* Style Summary & Quality Notes */}
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                      テイスト要約
+                    </span>
+                    <input
+                      type="text"
+                      data-testid="asset-library-register-style"
+                      value={registerDraft.styleSummary}
+                      onChange={(event) =>
+                        setRegisterDraft((prev) => ({ ...prev, styleSummary: event.target.value }))
+                      }
+                      placeholder="例: マット黒アルマイト筐体＋微細ベベルのCM向けプロダクト造形"
+                      className="h-[30px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2.5 text-[11.5px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                    />
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                      品質メモ・制作基準（次回 AI に引き継ぐルール）
+                    </span>
+                    <textarea
+                      rows={3}
+                      data-testid="asset-library-register-notes"
+                      value={registerDraft.qualityNotes}
+                      onChange={(event) =>
+                        setRegisterDraft((prev) => ({ ...prev, qualityNotes: event.target.value }))
+                      }
+                      placeholder="例: 面取り分割数 4 以上、金属粗さ 0.32 前後、接地影が自然に出る底面構造を維持"
+                      className="w-full resize-none rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 text-[11.5px] leading-relaxed text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                    />
+                  </label>
+
+                  {/* Language & Prompt */}
+                  <div className="grid grid-cols-3 gap-2">
+                    <label className="block space-y-1">
+                      <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                        生成言語
+                      </span>
+                      <select
+                        data-testid="asset-library-register-language"
+                        value={registerDraft.language}
+                        onChange={(event) =>
+                          setRegisterDraft((prev) => ({ ...prev, language: event.target.value }))
+                        }
+                        className="h-[30px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                      >
+                        {LANGUAGE_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="col-span-2 block space-y-1">
+                      <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                        AI プロンプト控え
+                      </span>
+                      <input
+                        type="text"
+                        data-testid="asset-library-register-prompt"
+                        value={registerDraft.prompt}
+                        onChange={(event) =>
+                          setRegisterDraft((prev) => ({ ...prev, prompt: event.target.value }))
+                        }
+                        placeholder="生成時に使ったプロンプトや指示の要点"
+                        className="h-[30px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2.5 text-[11.5px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                      />
+                    </label>
+                  </div>
+
+                  {/* Generator Script */}
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                      生成スクリプト（Python trimesh / bpy 等）
+                    </span>
+                    <textarea
+                      rows={5}
+                      data-testid="asset-library-register-script"
+                      value={registerDraft.script}
+                      onChange={(event) =>
+                        setRegisterDraft((prev) => ({ ...prev, script: event.target.value }))
+                      }
+                      placeholder={"import trimesh\n# モデル生成スクリプトを貼り付け"}
+                      className="w-full resize-none rounded-[4px] border border-[var(--border-default)] bg-[#101217] p-2.5 font-mono text-[11px] leading-relaxed text-[#d7e2f2] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                    />
+                  </label>
+                </div>
+
+                {/* Register Footer */}
+                <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[var(--border-default)] bg-[var(--bg-panel)] px-3.5 py-2.5">
+                  <button
+                    type="button"
+                    onClick={() => assetLibraryActions.setRegisterFormOpen(false)}
+                    className="h-[30px] shrink-0 whitespace-nowrap rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    キャンセル
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="asset-library-register-submit"
+                    disabled={
+                      state.mutating ||
+                      !registerDraft.title.trim() ||
+                      !registerDraft.sourcePath.trim()
+                    }
+                    onClick={() => void handleRegisterSubmit()}
+                    className="flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] bg-[var(--accent-focus)] px-3.5 text-[11.5px] font-semibold text-white transition-colors hover:bg-[#5b98ff] disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <Plus className="h-3.5 w-3.5" strokeWidth={2} />
+                    <span>共有ライブラリーへ保存</span>
+                  </button>
+                </div>
+              </div>
+            ) : selectedEntry ? (
+              <div
+                data-testid="asset-library-inspector"
+                className="flex min-h-0 flex-1 flex-col overflow-hidden"
+              >
+                <div
+                  ref={inspectorScrollRef}
+                  className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-3.5"
+                >
+                  {/* Top Identity & Preview */}
+                  <div className="flex gap-3 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5">
+                    <div className="h-[96px] w-[124px] shrink-0 overflow-hidden rounded-[4px] border border-[var(--border-subtle)] bg-[#111318]">
+                      <img
+                        src={resolveThumbSrc(selectedEntry)}
+                        alt={selectedEntry.title}
+                        onError={() => {
+                          setFallbackThumbIds((prev) =>
+                            prev[selectedEntry.id] ? prev : { ...prev, [selectedEntry.id]: true },
+                          );
+                        }}
+                        className="h-full w-full object-cover"
+                      />
+                    </div>
+                    <div className="flex min-w-0 flex-1 flex-col justify-between">
+                      <div>
+                        <div className="flex items-start justify-between gap-2">
+                          <h3
+                            data-testid="asset-library-detail-title"
+                            className="line-clamp-2 text-[13.5px] font-semibold leading-snug text-[var(--text-primary)]"
+                          >
+                            {selectedEntry.title}
+                          </h3>
+                          <span
+                            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border px-1.5 py-0.5 text-[10px] font-semibold"
+                            style={{
+                              backgroundColor: ASSET_KIND_META[selectedEntry.kind].badgeBg,
+                              borderColor: ASSET_KIND_META[selectedEntry.kind].badgeBorder,
+                              color: ASSET_KIND_META[selectedEntry.kind].badgeText,
+                            }}
+                          >
+                            <KindIcon kind={selectedEntry.kind} className="h-2.5 w-2.5" />
+                            <span>{ASSET_KIND_META[selectedEntry.kind].labelJa}</span>
+                          </span>
+                        </div>
+                        <div className="mt-1 flex items-center gap-1 text-[#fbbf24]">
+                          {[1, 2, 3, 4, 5].map((star) => (
+                            <Star
+                              key={star}
+                              className={`h-3 w-3 ${
+                                star <= selectedEntry.recipe.rating
+                                  ? "fill-[#fbbf24] text-[#fbbf24]"
+                                  : "text-[var(--text-muted)]"
+                              }`}
+                            />
+                          ))}
+                          <span className="ml-1 text-[10.5px] tabular-nums text-[var(--text-secondary)]">
+                            ★{selectedEntry.recipe.rating}/5
+                          </span>
+                        </div>
+                      </div>
+                      <div className="space-y-0.5 text-[10.5px] text-[var(--text-muted)]">
+                        <div className="truncate font-mono text-[var(--text-secondary)]">
+                          {selectedEntry.originalFilename}
+                        </div>
+                        <div className="flex items-center gap-2 tabular-nums">
+                          <span>容量: {formatFileSizeLabel(selectedEntry.fileSizeBytes)}</span>
+                          <span>·</span>
+                          <span>更新: {formatShortDateJa(selectedEntry.updatedAtIso)}</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 3D Geometry Specs */}
+                  {selectedEntry.geometry && (
+                    <div
+                      data-testid="asset-library-geometry-specs"
+                      className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5"
+                    >
+                      <div className="mb-2 flex items-center justify-between">
+                        <span className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-primary)]">
+                          <Box className="h-3.5 w-3.5 text-[#fbbf24]" strokeWidth={1.7} />
+                          <span>3D ジオメトリ仕様</span>
+                        </span>
+                        <span className="rounded-[3px] border border-[#6e5628] bg-[#2e2412] px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-[#fbbf24]">
+                          {selectedEntry.geometry.format}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5 text-[10.5px]">
+                        <div className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1.5">
+                          <div className="text-[9.5px] text-[var(--text-muted)]">頂点数</div>
+                          <div className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
+                            {selectedEntry.geometry.vertexCount.toLocaleString("ja-JP")}
+                          </div>
+                        </div>
+                        <div className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1.5">
+                          <div className="text-[9.5px] text-[var(--text-muted)]">三角形数</div>
+                          <div className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
+                            {selectedEntry.geometry.triangleCount.toLocaleString("ja-JP")}
+                          </div>
+                        </div>
+                        <div className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1.5">
+                          <div className="text-[9.5px] text-[var(--text-muted)]">マテリアル数</div>
+                          <div className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
+                            {selectedEntry.geometry.materialCount}
+                          </div>
+                        </div>
+                        <div className="col-span-2 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1.5">
+                          <div className="text-[9.5px] text-[var(--text-muted)]">寸法 (W×H×D)</div>
+                          <div className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
+                            {formatGeometryBounds(selectedEntry.geometry.boundsSize)}
+                          </div>
+                        </div>
+                        <div className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1.5">
+                          <div className="text-[9.5px] text-[var(--text-muted)]">テクスチャ</div>
+                          <div className="font-semibold text-[var(--text-primary)]">
+                            {selectedEntry.geometry.hasTextures ? "あり" : "なし"}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Style Summary & Quality Notes (Inline Editable) */}
+                  <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-[var(--text-primary)]">
+                        テイスト要約・品質メモ
+                      </span>
+                      {!editing ? (
+                        <button
+                          type="button"
+                          data-testid="asset-library-edit-btn"
+                          onClick={() => handleStartEditing(selectedEntry)}
+                          className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          <Pencil className="h-3 w-3" />
+                          <span>編集</span>
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditing(false);
+                              setEditDraft(null);
+                            }}
+                            className="h-[22px] whitespace-nowrap rounded-[3px] border border-[var(--border-default)] px-2 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                          >
+                            キャンセル
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="asset-library-edit-save-btn"
+                            disabled={state.mutating}
+                            onClick={() => void handleSaveEdit()}
+                            className="h-[22px] whitespace-nowrap rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10.5px] font-semibold text-white hover:bg-[#5b98ff] disabled:opacity-45"
+                          >
+                            保存
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {editing && editDraft ? (
+                      <div className="space-y-2">
+                        <input
+                          type="text"
+                          data-testid="asset-library-edit-title-input"
+                          value={editDraft.title}
+                          onChange={(e) => setEditDraft({ ...editDraft, title: e.target.value })}
+                          className="h-[28px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11.5px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                        />
+                        <textarea
+                          rows={2}
+                          data-testid="asset-library-edit-style-input"
+                          value={editDraft.styleSummary}
+                          onChange={(e) =>
+                            setEditDraft({ ...editDraft, styleSummary: e.target.value })
+                          }
+                          placeholder="テイスト要約"
+                          className="w-full resize-none rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 text-[11.5px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                        />
+                        <textarea
+                          rows={3}
+                          data-testid="asset-library-edit-notes-input"
+                          value={editDraft.qualityNotes}
+                          onChange={(e) =>
+                            setEditDraft({ ...editDraft, qualityNotes: e.target.value })
+                          }
+                          placeholder="品質メモ・制作基準"
+                          className="w-full resize-none rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 text-[11.5px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                        />
+                        <input
+                          type="text"
+                          data-testid="asset-library-edit-tags-input"
+                          value={editDraft.tagsText}
+                          onChange={(e) => setEditDraft({ ...editDraft, tagsText: e.target.value })}
+                          placeholder="タグ（カンマ区切り）"
+                          className="h-[28px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                        />
+                      </div>
+                    ) : (
+                      <div className="space-y-2 text-[11.5px]">
+                        <div>
+                          <div className="text-[10px] font-medium text-[var(--text-muted)]">
+                            テイスト要約
+                          </div>
+                          <p className="mt-0.5 select-text leading-relaxed text-[var(--text-primary)]">
+                            {selectedEntry.recipe.styleSummary || "未記入"}
+                          </p>
+                        </div>
+                        <div>
+                          <div className="text-[10px] font-medium text-[var(--text-muted)]">
+                            品質メモ
+                          </div>
+                          <p
+                            data-testid="asset-library-detail-quality-notes"
+                            className="mt-0.5 select-text whitespace-pre-wrap leading-relaxed text-[var(--text-secondary)]"
+                          >
+                            {selectedEntry.recipe.qualityNotes || "未記入"}
+                          </p>
+                        </div>
+                        {selectedEntry.recipe.tags.length > 0 && (
+                          <div className="flex flex-wrap gap-1 pt-0.5">
+                            {selectedEntry.recipe.tags.map((tag) => (
+                              <span
+                                key={tag}
+                                className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)]"
+                              >
+                                #{tag}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* AI Reference Recipe Card */}
+                  <div
+                    data-testid="asset-library-recipe-card"
+                    className="rounded-[6px] border border-[#2f4970] bg-[#161e2b] p-2.5"
+                  >
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <Sparkles
+                          className="h-3.5 w-3.5 shrink-0 text-[#60a5fa]"
+                          strokeWidth={1.8}
+                        />
+                        <span className="text-[11px] font-semibold text-[#dbeafe]">
+                          AI再現レシピ（生成スクリプト／プロンプト）
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {selectedEntry.recipe.script && (
+                          <button
+                            type="button"
+                            data-testid="asset-library-copy-script-btn"
+                            onClick={() => void handleCopyScriptOnly(selectedEntry)}
+                            className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[#36527c] bg-[#1d2a3d] px-2 text-[10.5px] font-medium text-[#bfdbfe] hover:bg-[#243651]"
+                          >
+                            {copiedMode === "script" ? (
+                              <Check className="h-3 w-3 text-[#6ee7b7]" />
+                            ) : (
+                              <Code2 className="h-3 w-3" />
+                            )}
+                            <span>
+                              {copiedMode === "script" ? "コピー済" : "スクリプトのみコピー"}
+                            </span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          data-testid="asset-library-copy-handoff-btn"
+                          onClick={() => void handleCopyHandoff(selectedEntry)}
+                          className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] bg-[#2f6fe4] px-2.5 text-[10.5px] font-semibold text-white hover:bg-[#3f7ef0]"
+                        >
+                          {copiedMode === "handoff" ? (
+                            <Check className="h-3 w-3 text-[#d1fae5]" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                          <span>
+                            {copiedMode === "handoff" ? "コピー済み" : "レシピ一式をコピー"}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {selectedEntry.recipe.prompt && (
+                      <div className="mb-2 rounded-[4px] border border-[#283c59] bg-[#111722] p-2">
+                        <div className="mb-0.5 text-[9.5px] font-semibold uppercase tracking-wide text-[#7da7dc]">
+                          AI プロンプト控え
+                        </div>
+                        <p className="select-text text-[11px] leading-relaxed text-[#d7e3f5]">
+                          {selectedEntry.recipe.prompt}
+                        </p>
+                      </div>
+                    )}
+
+                    {selectedEntry.recipe.script ? (
+                      <div className="overflow-hidden rounded-[4px] border border-[#283c59] bg-[#0d1118]">
+                        <div className="flex items-center justify-between border-b border-[#1f2c40] bg-[#121926] px-2.5 py-1 text-[10px] text-[#8eb2e0]">
+                          <span className="font-mono uppercase">
+                            {selectedEntry.recipe.language || "python"}
+                          </span>
+                          <span className="text-[9.5px] text-[var(--text-muted)]">
+                            そのまま AI へ渡して同品質モデルを生成可能
+                          </span>
+                        </div>
+                        <pre
+                          data-testid="asset-library-recipe-script"
+                          className="max-h-[168px] select-text overflow-auto p-2.5 font-mono text-[10.5px] leading-relaxed text-[#d9e5f7]"
+                        >
+                          <code>{selectedEntry.recipe.script}</code>
+                        </pre>
+                      </div>
+                    ) : (
+                      <div className="rounded-[4px] border border-dashed border-[#2b3f5e] bg-[#111722]/70 px-2.5 py-2 text-[10.5px] text-[#8aa4c7]">
+                        生成スクリプトは未登録です。「レシピ一式をコピー」でテイスト要約・品質メモ・プロンプトをまとめて
+                        AI へ引き継げます。
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Used in Projects */}
+                  <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5">
+                    <div className="mb-1.5 text-[11px] font-semibold text-[var(--text-primary)]">
+                      使用した作品一覧（{selectedEntry.usedInProjects.length} 件）
+                    </div>
+                    {selectedEntry.usedInProjects.length === 0 ? (
+                      <p className="text-[11px] text-[var(--text-muted)]">
+                        まだどの作品にも取り込まれていません。
+                      </p>
+                    ) : (
+                      <div
+                        data-testid="asset-library-used-projects"
+                        className="flex flex-wrap gap-1.5"
+                      >
+                        {selectedEntry.usedInProjects.map((proj) => (
+                          <span
+                            key={proj}
+                            className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)]"
+                          >
+                            {proj}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Delete Entry (Inline Confirm) */}
+                  <div className="flex items-center justify-end pt-1">
+                    {confirmDeleteId === selectedEntry.id ? (
+                      <div className="flex items-center gap-1.5 rounded-[4px] border border-[#6e3030] bg-[#2c1717] px-2.5 py-1 text-[11px]">
+                        <span className="text-[#f4b0b0]">この項目を削除しますか？</span>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="rounded-[3px] border border-[var(--border-default)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                        >
+                          キャンセル
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="asset-library-delete-confirm-btn"
+                          onClick={() => void handleConfirmDelete(selectedEntry.id)}
+                          className="rounded-[3px] bg-[var(--status-danger)] px-2 py-0.5 text-[10.5px] font-semibold text-white hover:opacity-90"
+                        >
+                          削除を確定
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid="asset-library-delete-btn"
+                        onClick={() => setConfirmDeleteId(selectedEntry.id)}
+                        className="flex items-center gap-1 rounded-[3px] px-2 py-1 text-[10.5px] text-[var(--text-muted)] hover:bg-[#2c1717] hover:text-[#f29b9b]"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>ライブラリーから削除</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Sticky Inspector Primary CTA Footer */}
+                <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-default)] bg-[var(--bg-panel)] px-3.5 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-[10px] text-[var(--text-muted)]">取り込み先作品</div>
+                    <div className="truncate text-[11.5px] font-medium text-[var(--text-primary)]">
+                      {projectName}
+                      <span className="ml-1.5 text-[10.5px] tabular-nums text-[var(--text-secondary)]">
+                        (素材 {studio.mediaPool.length} 件)
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="asset-library-import-btn"
+                    disabled={state.mutating}
+                    onClick={() => void handleImportToCurrentProject(selectedEntry)}
+                    className="flex h-[32px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] bg-[var(--accent-focus)] px-3.5 text-[12px] font-semibold text-white shadow-sm transition-colors hover:bg-[#5c99ff] disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <Download className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+                    <span>この作品へ取り込む</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-[var(--text-secondary)]">
+                <Library className="mb-2 h-7 w-7 text-[var(--text-muted)]" />
+                <p className="text-[12px]">
+                  左の一覧から素材を選ぶと詳細と AI レシピが表示されます。
+                </p>
+              </div>
+            )}
+          </aside>
+        </div>
+      </div>
+    </div>
+  );
+}
