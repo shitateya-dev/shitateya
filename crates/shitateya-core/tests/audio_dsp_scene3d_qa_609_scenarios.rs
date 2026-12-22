@@ -1071,6 +1071,16 @@ fn s5_mesh_rejects_non_finite_uv_and_collinear_camera_up_stays_orthonormal() {
             Vec3::new(1.0, 1e-9, 0.0),
             "x_pos_near_collinear",
         ),
+        (
+            Vec3::new(4.0, 5.0, 9.0),
+            Vec3::new(0.4, 0.5, 0.9),
+            "diag_collinear_459",
+        ),
+        (
+            Vec3::new(3.0, 5.0, 7.0),
+            Vec3::new(0.3, 0.5, 0.7),
+            "diag_collinear_357",
+        ),
         (Vec3::new(5.0, 0.0, 0.0), Vec3::ZERO, "x_pos_zero_up"),
         (Vec3::new(0.0, 5.0, 0.0), Vec3::UNIT_Y, "y_pos_up_y"),
         (Vec3::new(0.0, 0.0, 5.0), Vec3::UNIT_Z, "z_pos_up_z"),
