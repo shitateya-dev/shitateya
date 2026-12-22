@@ -19,7 +19,7 @@ const WAVEFORM_BUCKET_COUNT: usize = 64;
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif"];
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "mkv", "webm", "avi", "m4v", "ts", "mts"];
 const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "m4a", "aac", "ogg", "opus", "aiff"];
-const MODEL3D_EXTENSIONS: &[&str] = &["glb", "obj"];
+const MODEL3D_EXTENSIONS: &[&str] = &["glb", "gltf", "obj", "stl"];
 
 /// Real media prober backed by `image`, `psd`, `ffprobe`, and `ffmpeg`.
 #[derive(Default)]
@@ -512,6 +512,54 @@ fn validate_model3d_file(target: &Path, ext: &str) -> Result<(), ProjectError> {
                 "OBJ 3D model '{}' contains no renderable vertices/faces",
                 target.display()
             )));
+        }
+    } else if ext == "gltf" {
+        let text = std::str::from_utf8(&bytes).map_err(|err| {
+            ProjectError::MediaProbe(format!(
+                "glTF 3D model '{}' is not valid UTF-8: {err}",
+                target.display()
+            ))
+        })?;
+        let parsed: Value = serde_json::from_str(text).map_err(|err| {
+            ProjectError::MediaProbe(format!(
+                "Invalid glTF JSON in '{}': {err}",
+                target.display()
+            ))
+        })?;
+        let has_meshes = parsed
+            .get("meshes")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| !arr.is_empty());
+        if !has_meshes {
+            return Err(ProjectError::MediaProbe(format!(
+                "glTF 3D model '{}' contains no meshes",
+                target.display()
+            )));
+        }
+    } else if ext == "stl" {
+        let is_valid_binary = bytes.len() >= 84 && {
+            let tri_count =
+                u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
+            tri_count > 0
+                && tri_count
+                    .checked_mul(50)
+                    .and_then(|n| n.checked_add(84))
+                    .is_some_and(|expected| expected == bytes.len())
+        };
+        if !is_valid_binary {
+            let text = std::str::from_utf8(&bytes).map_err(|err| {
+                ProjectError::MediaProbe(format!(
+                    "STL 3D model '{}' is neither valid binary STL nor UTF-8 ASCII STL: {err}",
+                    target.display()
+                ))
+            })?;
+            let lower = text.to_ascii_lowercase();
+            if !lower.contains("solid") || !lower.contains("facet") || !lower.contains("vertex") {
+                return Err(ProjectError::MediaProbe(format!(
+                    "STL 3D model '{}' contains no renderable facets",
+                    target.display()
+                )));
+            }
         }
     }
     Ok(())

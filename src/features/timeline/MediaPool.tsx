@@ -392,7 +392,7 @@ export function MediaPool({
         ref={fileInputRef}
         type="file"
         multiple
-        accept="image/*,video/*,audio/*,.psd,.obj,.glb,.gltf"
+        accept="image/*,video/*,audio/*,.psd,.obj,.glb,.gltf,.stl"
         className="hidden"
         onChange={handleFileInputChange}
       />

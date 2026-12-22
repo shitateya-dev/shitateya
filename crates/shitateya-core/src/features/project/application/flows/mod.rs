@@ -296,7 +296,7 @@ impl<'a> ProjectFlows<'a> {
             LayerKind::Model3d => {
                 let path = source_path.ok_or_else(|| {
                     ProjectError::InvalidSpec(
-                        "3D model layer requires a non-empty source_path (.glb or .obj)"
+                        "3D model layer requires a non-empty source_path (.glb, .gltf, .obj, or .stl)"
                             .to_string(),
                     )
                 })?;

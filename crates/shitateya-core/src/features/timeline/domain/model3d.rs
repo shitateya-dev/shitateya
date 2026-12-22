@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{EasingKind, TimelineError};
 
-const MODEL3D_EXTENSIONS: &[&str] = &["glb", "obj"];
+const MODEL3D_EXTENSIONS: &[&str] = &["glb", "gltf", "obj", "stl"];
 
-/// Returns `true` when `path` points to a supported 3D model file (`.glb` or `.obj`).
+/// Returns `true` when `path` points to a supported 3D model file (`.glb`, `.gltf`, `.obj`, or `.stl`).
 pub fn is_model3d_path(path: &str) -> bool {
     path.rsplit('.')
         .next()

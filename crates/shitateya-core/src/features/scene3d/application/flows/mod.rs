@@ -6,10 +6,11 @@ use crate::features::scene3d::application::ports::{
     Scene3DAssetPort, Scene3DVideoExportPort, VideoEncodeRequest, VideoExportFormat,
 };
 use crate::features::scene3d::domain::{
-    extract_obj_mtllibs, parse_glb_bytes_with_texture_decoder, parse_mtl_str,
-    parse_obj_str_with_materials, render_scene_frame, render_scene_over_background, Material3D,
-    Mesh3D, MeshMaterial3D, MeshTexture3D, RenderSettings, RgbaImageBuffer, Scene3D, Scene3DError,
-    SceneObject3D, Transform3D,
+    extract_obj_mtllibs, parse_glb_bytes_with_texture_decoder, parse_gltf_bytes_with_resolvers,
+    parse_mtl_str_with_textures, parse_obj_str_with_materials_and_textures, parse_stl_bytes,
+    render_scene_frame, render_scene_over_background, Material3D, Mesh3D, MeshMaterial3D,
+    MeshTexture3D, RenderSettings, RgbaImageBuffer, Scene3D, Scene3DError, SceneObject3D,
+    Transform3D,
 };
 
 /// Result metadata for a rendered single 3D PNG frame.
@@ -56,7 +57,7 @@ impl<'a> Scene3DFlows<'a> {
         Self { assets, video }
     }
 
-    /// Loads and parses a Wavefront `.obj` or glTF 2.0 binary `.glb` mesh from `path`.
+    /// Loads and parses a Wavefront `.obj`, glTF 2.0 `.glb`/`.gltf`, or `.stl` mesh from `path`.
     pub fn load_mesh_from_file(&self, path: &str) -> Result<Mesh3D, Scene3DError> {
         let trimmed = path.trim();
         if trimmed.is_empty() {
@@ -68,29 +69,58 @@ impl<'a> Scene3DFlows<'a> {
         let bytes = self.assets.read_bytes(trimmed)?;
         let lower = trimmed.to_ascii_lowercase();
         let label = extract_file_stem(trimmed);
+        let parent_dir = trimmed
+            .rfind(['/', '\\'])
+            .map(|idx| &trimmed[..idx])
+            .unwrap_or("");
 
         if lower.ends_with(".obj") {
             let source = std::str::from_utf8(&bytes).map_err(|err| {
                 Scene3DError::ParseError(format!("OBJ file is not valid UTF-8: {err}"))
             })?;
             let mut mtl_materials: BTreeMap<String, MeshMaterial3D> = BTreeMap::new();
-            let parent_dir = trimmed
-                .rfind(['/', '\\'])
-                .map(|idx| &trimmed[..idx])
-                .unwrap_or("");
+            let mut mtl_textures: Vec<MeshTexture3D> = Vec::new();
             for mtl_rel in extract_obj_mtllibs(source) {
-                let mtl_path = if parent_dir.is_empty() {
-                    mtl_rel
-                } else {
-                    format!("{parent_dir}/{mtl_rel}")
-                };
+                let mtl_path = join_relative_path(parent_dir, &mtl_rel);
+                let mtl_parent = mtl_path
+                    .rfind(['/', '\\'])
+                    .map(|idx| &mtl_path[..idx])
+                    .unwrap_or(parent_dir);
                 if let Ok(mtl_bytes) = self.assets.read_bytes(&mtl_path) {
                     if let Ok(mtl_str) = std::str::from_utf8(&mtl_bytes) {
-                        mtl_materials.extend(parse_mtl_str(mtl_str));
+                        let tex_offset = mtl_textures.len() as u32;
+                        let (mut mats, textures) =
+                            parse_mtl_str_with_textures(mtl_str, |tex_rel| {
+                                let tex_path = join_relative_path(mtl_parent, tex_rel);
+                                let tex_bytes = self
+                                    .assets
+                                    .read_bytes(&tex_path)
+                                    .or_else(|_| {
+                                        self.assets
+                                            .read_bytes(&join_relative_path(parent_dir, tex_rel))
+                                    })
+                                    .ok()?;
+                                let decoded = self
+                                    .assets
+                                    .decode_image_bytes(&tex_bytes)?
+                                    .to_straight_rgba();
+                                Some(MeshTexture3D {
+                                    width: decoded.width,
+                                    height: decoded.height,
+                                    pixels: decoded.pixels,
+                                })
+                            });
+                        for mat in mats.values_mut() {
+                            if let Some(idx) = mat.base_color_texture {
+                                mat.base_color_texture = Some(idx + tex_offset);
+                            }
+                        }
+                        mtl_textures.extend(textures);
+                        mtl_materials.extend(mats);
                     }
                 }
             }
-            parse_obj_str_with_materials(source, &label, &mtl_materials)
+            parse_obj_str_with_materials_and_textures(source, &label, &mtl_materials, &mtl_textures)
         } else if lower.ends_with(".glb") {
             parse_glb_bytes_with_texture_decoder(&bytes, &label, |img_bytes| {
                 let decoded = self
@@ -103,9 +133,31 @@ impl<'a> Scene3DFlows<'a> {
                     pixels: decoded.pixels,
                 })
             })
+        } else if lower.ends_with(".gltf") {
+            parse_gltf_bytes_with_resolvers(
+                &bytes,
+                &label,
+                |rel_uri| {
+                    let resolved = join_relative_path(parent_dir, rel_uri);
+                    self.assets.read_bytes(&resolved)
+                },
+                |img_bytes| {
+                    let decoded = self
+                        .assets
+                        .decode_image_bytes(img_bytes)?
+                        .to_straight_rgba();
+                    Some(MeshTexture3D {
+                        width: decoded.width,
+                        height: decoded.height,
+                        pixels: decoded.pixels,
+                    })
+                },
+            )
+        } else if lower.ends_with(".stl") {
+            parse_stl_bytes(&bytes, &label)
         } else {
             Err(Scene3DError::ParseError(format!(
-                "unsupported 3D model extension for '{trimmed}' (supported: .obj, .glb)"
+                "unsupported 3D model extension for '{trimmed}' (supported: .obj, .glb, .gltf, .stl)"
             )))
         }
     }
@@ -354,5 +406,14 @@ fn extract_file_stem(path: &str) -> String {
     match filename.rsplit_once('.') {
         Some((stem, _)) if !stem.is_empty() => stem.to_string(),
         _ => filename.to_string(),
+    }
+}
+
+fn join_relative_path(parent_dir: &str, rel_path: &str) -> String {
+    let normalized = rel_path.replace('\\', "/");
+    if parent_dir.is_empty() || normalized.starts_with('/') {
+        normalized
+    } else {
+        format!("{parent_dir}/{normalized}")
     }
 }

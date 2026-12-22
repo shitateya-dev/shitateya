@@ -418,7 +418,8 @@ impl Layer {
                 .is_some_and(|p| !p.trim().is_empty());
             if !has_source {
                 return Err(ProjectError::InvalidSpec(
-                    "3D model layer requires a non-empty source_path (.glb or .obj)".to_string(),
+                    "3D model layer requires a non-empty source_path (.glb, .gltf, .obj, or .stl)"
+                        .to_string(),
                 ));
             }
         }
@@ -715,7 +716,8 @@ impl ProjectDocument {
         let trimmed_source = source_path.trim();
         if trimmed_source.is_empty() {
             return Err(ProjectError::InvalidSpec(
-                "3D model layer requires a non-empty source_path (.glb or .obj)".to_string(),
+                "3D model layer requires a non-empty source_path (.glb, .gltf, .obj, or .stl)"
+                    .to_string(),
             ));
         }
         let layer = Layer::new_model3d(

@@ -94,7 +94,30 @@ impl MeshTexture3D {
     }
 }
 
-/// Native per-primitive / per-face material parsed from glTF 2.0 (`.glb`) or `.obj`/`.mtl`.
+/// glTF 2.0 material alpha rendering mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlphaMode3D {
+    #[default]
+    Opaque,
+    Mask(f32),
+    Blend,
+}
+
+impl AlphaMode3D {
+    pub fn validate(&self) -> Result<(), Scene3DError> {
+        if let Self::Mask(cutoff) = *self {
+            if !cutoff.is_finite() || !(0.0..=1.0).contains(&cutoff) {
+                return Err(Scene3DError::InvalidConfig(format!(
+                    "mesh material alpha mask cutoff ({cutoff}) must be within [0.0, 1.0]"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Native per-primitive / per-face material parsed from glTF 2.0 (`.glb`/`.gltf`) or `.obj`/`.mtl`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct MeshMaterial3D {
     pub base_color: ColorRgba,
@@ -105,6 +128,12 @@ pub struct MeshMaterial3D {
     /// Optional index into `Mesh3D::textures` for the sRGB base-color texture map.
     #[serde(default)]
     pub base_color_texture: Option<u32>,
+    /// Alpha compositing mode (`Opaque`, `Mask(cutoff)`, or `Blend`).
+    #[serde(default)]
+    pub alpha_mode: AlphaMode3D,
+    /// Linear-space self-illuminated emissive RGB factor (glTF 2.0 `emissiveFactor`).
+    #[serde(default)]
+    pub emissive_factor: [f32; 3],
 }
 
 impl Default for MeshMaterial3D {
@@ -116,6 +145,8 @@ impl Default for MeshMaterial3D {
             emissive: ColorRgb::BLACK,
             double_sided: true,
             base_color_texture: None,
+            alpha_mode: AlphaMode3D::Opaque,
+            emissive_factor: [0.0, 0.0, 0.0],
         }
     }
 }
@@ -127,6 +158,16 @@ impl MeshMaterial3D {
                 "mesh material colors must be finite".to_string(),
             ));
         }
+        if self
+            .emissive_factor
+            .iter()
+            .any(|v| !v.is_finite() || *v < 0.0)
+        {
+            return Err(Scene3DError::InvalidConfig(
+                "mesh material emissive_factor components must be finite and >= 0.0".to_string(),
+            ));
+        }
+        self.alpha_mode.validate()?;
         if !(0.0..=1.0).contains(&self.base_color.a) {
             return Err(Scene3DError::InvalidConfig(format!(
                 "mesh material alpha ({}) must be within [0.0, 1.0]",

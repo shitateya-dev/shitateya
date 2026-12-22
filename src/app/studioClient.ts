@@ -391,7 +391,7 @@ function placeClipInTimeline(
 function classifyMediaPath(path: string): MediaAssetKindDto {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
   if (ext === "psd") return "psd";
-  if (["glb", "obj"].includes(ext)) return "model3d";
+  if (["glb", "gltf", "obj", "stl"].includes(ext)) return "model3d";
   if (["mp4", "mov", "mkv", "webm", "avi", "m4v"].includes(ext)) return "video";
   if (["mp3", "wav", "flac", "m4a", "aac", "ogg", "opus"].includes(ext)) return "audio";
   return "image";
