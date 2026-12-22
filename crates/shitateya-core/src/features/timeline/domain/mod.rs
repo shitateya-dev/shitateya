@@ -34,10 +34,10 @@ pub use cube_lut::{
 };
 pub use karaoke::{
     build_karaoke_subtitle_svg_with_font, build_karaoke_sweep_render_plan,
-    composite_karaoke_sweep_frame_rgba, evaluate_karaoke_cue_state, strip_karaoke_delimiters,
-    tokenize_subtitle_for_karaoke, EvaluatedKaraokeToken, KaraokeCueEvaluation,
-    KaraokeLineEvaluation, KaraokeMode, KaraokeSubtitleSpec, KaraokeSweepLineGeometry,
-    KaraokeSweepRenderPlan, KaraokeToken, KaraokeTokenPhase,
+    composite_karaoke_sweep_frame_rgba, evaluate_karaoke_cue_state, has_visible_karaoke_text,
+    strip_karaoke_delimiters, tokenize_subtitle_for_karaoke, EvaluatedKaraokeToken,
+    KaraokeCueEvaluation, KaraokeLineEvaluation, KaraokeMode, KaraokeSubtitleSpec,
+    KaraokeSweepLineGeometry, KaraokeSweepRenderPlan, KaraokeToken, KaraokeTokenPhase,
 };
 
 pub use audio_dsp::{

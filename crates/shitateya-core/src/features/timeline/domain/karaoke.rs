@@ -173,6 +173,12 @@ pub fn strip_karaoke_delimiters(text: &str) -> String {
     text.replace('|', "")
 }
 
+/// Returns `true` when `text` still contains at least one non-whitespace
+/// character after removing karaoke `|` delimiters.
+pub fn has_visible_karaoke_text(text: &str) -> bool {
+    !strip_karaoke_delimiters(text).trim().is_empty()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CharScriptClass {
     Space,
@@ -829,6 +835,18 @@ pub fn build_karaoke_sweep_render_plan(
     resolved_font_family: &str,
     resolved_font_weight: u16,
 ) -> KaraokeSweepRenderPlan {
+    if !has_visible_karaoke_text(&cue.text) {
+        let w = out_width.max(16);
+        let h = out_height.max(16);
+        let empty_svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"></svg>"#
+        );
+        return KaraokeSweepRenderPlan {
+            base_svg: empty_svg.clone(),
+            highlight_svg: empty_svg,
+            lines: Vec::new(),
+        };
+    }
     let eval = evaluate_karaoke_cue_state(cue, cue.start_ms, spec);
     let line_texts: Vec<String> = if eval.lines.is_empty() {
         vec![strip_karaoke_delimiters(&cue.text)]
@@ -993,6 +1011,13 @@ pub fn build_karaoke_subtitle_svg_with_font(
     resolved_font_family: &str,
     resolved_font_weight: u16,
 ) -> String {
+    if !has_visible_karaoke_text(&cue.text) {
+        let w = out_width.max(16);
+        let h = out_height.max(16);
+        return format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"></svg>"#
+        );
+    }
     let style = &cue.style;
     let eval = evaluate_karaoke_cue_state(cue, time_ms, spec);
     let escaped_family = escape_xml(resolved_font_family);

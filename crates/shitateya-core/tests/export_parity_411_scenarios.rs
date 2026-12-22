@@ -1367,3 +1367,178 @@ fn issue_411_preview_only_debug_mask_and_matte_overlays_never_leak_into_mp4_expo
         "Debug mask/matte overlay leaked into MP4 export! (PSNR={export_vs_clean_psnr:.2} dB, SSIM={export_vs_clean_ssim:.4})"
     );
 }
+
+#[test]
+fn issue_442_karaoke_delimiter_only_cue_skips_cleanly_without_false_missing_font() {
+    let dir = TempDir::new("karaoke_empty_delimiters_442");
+    let width = 480;
+    let height = 270;
+    let fps = 24;
+    let duration_ms = 1_000;
+    let empty_cue_frame = 6; // 250ms: inside delimiter-only cue ("|||" / " | | ")
+    let active_cue_frame = 18; // 750ms: inside real Japanese karaoke cue
+
+    let plate_path = dir.path("studio_plate.png");
+    write_studio_test_plate(&plate_path, width, height);
+
+    // ベースライン（字幕なし）を取得し、区切り記号だけの字幕区間に余計なボックス等が描かれないことも検証する
+    let base_app = ShitateyaApp::with_in_memory_presets();
+    let base_pid =
+        setup_project_with_plate(&base_app, &plate_path, width, height, fps, duration_ms);
+    let (base_preview, base_export, _, _) = roundtrip_sht_and_render_parity(
+        &base_app,
+        &base_pid,
+        &dir,
+        "442_baseline",
+        width,
+        height,
+        fps,
+        empty_cue_frame,
+        false,
+    );
+
+    let style = SubtitleStyle {
+        font_family: "Noto Sans JP".to_string(),
+        font_size: 72,
+        font_weight: 800,
+        color_hex: "#ffffff".to_string(),
+        outline_color_hex: "#140f2d".to_string(),
+        outline_width: 3.5,
+        background_hex: "#0c1d3d".to_string(),
+        background_opacity: 0.85,
+        position: SubtitlePosition::Bottom,
+        offset_x: 0.0,
+        offset_y: 0.0,
+        letter_spacing: 0.0,
+        animation: SubtitleAnimation::None,
+    };
+
+    let cases = [
+        (
+            "442_word_pipes",
+            "|||",
+            KaraokeSubtitleSpec {
+                preset_id: Some("variety".to_string()),
+                karaoke_mode: KaraokeMode::Word,
+                box_border_color: Some("#ff5c39".to_string()),
+                ..KaraokeSubtitleSpec::default()
+            },
+        ),
+        (
+            "442_char_spaced_pipes",
+            " | | ",
+            KaraokeSubtitleSpec {
+                preset_id: Some("variety".to_string()),
+                karaoke_mode: KaraokeMode::Char,
+                box_border_color: Some("#ff5c39".to_string()),
+                ..KaraokeSubtitleSpec::default()
+            },
+        ),
+        (
+            "442_sweep_pipes",
+            "|||",
+            KaraokeSubtitleSpec {
+                preset_id: Some("mv_karaoke".to_string()),
+                karaoke_mode: KaraokeMode::Sweep,
+                box_border_color: Some("#38bdf8".to_string()),
+                ..KaraokeSubtitleSpec::default()
+            },
+        ),
+        (
+            "442_broadcast_off_pipes",
+            "|||",
+            KaraokeSubtitleSpec {
+                preset_id: Some("news_ticker".to_string()),
+                karaoke_mode: KaraokeMode::Off,
+                box_border_color: Some("#e53935".to_string()),
+                ..KaraokeSubtitleSpec::default()
+            },
+        ),
+    ];
+
+    for (label, empty_text, spec) in cases {
+        let app = ShitateyaApp::with_in_memory_presets();
+        let pid = setup_project_with_plate(&app, &plate_path, width, height, fps, duration_ms);
+
+        // 0..500ms: 区切り記号のみのカラオケ字幕
+        let empty_cue = SubtitleCue {
+            id: "cue_delimiter_only".to_string(),
+            start_ms: 0,
+            end_ms: 500,
+            text: empty_text.to_string(),
+            style: style.clone(),
+            karaoke: None,
+        };
+        app.upsert_subtitle_cue(&pid, "sub_1", empty_cue, "test")
+            .expect("upsert delimiter-only cue");
+        app.set_subtitle_karaoke(
+            &pid,
+            "sub_1",
+            "cue_delimiter_only",
+            Some(spec.clone()),
+            "test",
+        )
+        .expect("enable karaoke on delimiter-only cue");
+
+        // 500..1000ms: 通常の日本語カラオケ字幕
+        let normal_cue = SubtitleCue {
+            id: "cue_normal_jp".to_string(),
+            start_ms: 500,
+            end_ms: duration_ms,
+            text: "今夜|この街で|歌おう".to_string(),
+            style: style.clone(),
+            karaoke: None,
+        };
+        app.upsert_subtitle_cue(&pid, "sub_1", normal_cue, "test")
+            .expect("upsert normal japanese cue");
+        app.set_subtitle_karaoke(&pid, "sub_1", "cue_normal_jp", Some(spec.clone()), "test")
+            .expect("enable karaoke on normal japanese cue");
+
+        // 1) 区切り記号のみの区間（250ms）でプレビュー・MP4書き出しともに偽のフォント不足エラーを出さず完了し、余計な描画物も残らない
+        let (empty_preview, empty_export, reopened_app, reopened_pid) =
+            roundtrip_sht_and_render_parity(
+                &app,
+                &pid,
+                &dir,
+                label,
+                width,
+                height,
+                fps,
+                empty_cue_frame,
+                true,
+            );
+        let preview_vs_base_psnr = compute_psnr_db(&base_preview, &empty_preview);
+        let export_vs_base_psnr = compute_psnr_db(&base_export, &empty_export);
+        assert!(
+            preview_vs_base_psnr >= 50.0,
+            "{label}: delimiter-only cue must not draw artifacts in Preview (PSNR={preview_vs_base_psnr:.2} dB)"
+        );
+        assert!(
+            export_vs_base_psnr >= 45.0,
+            "{label}: delimiter-only cue must not draw artifacts in MP4 Export (PSNR={export_vs_base_psnr:.2} dB)"
+        );
+
+        // 2) 後続の通常日本語カラオケ区間（750ms）はプレビュー・MP4書き出しともに正常に描画され一致する
+        let active_ms = ((f64::from(active_cue_frame) * 1_000.0) / f64::from(fps)).round() as u32;
+        let active_preview_frame = reopened_app
+            .render_timeline_frame(&reopened_pid, active_ms, None)
+            .expect("render active karaoke frame");
+        let active_preview =
+            image::load_from_memory_with_format(&active_preview_frame.bytes, ImageFormat::Png)
+                .expect("decode active preview png")
+                .to_rgba8();
+        let active_export =
+            extract_mp4_frame_rgba(&dir.path(&format!("{label}.mp4")), active_cue_frame);
+        let active_diff_vs_base = mean_abs_channel_diff(&base_export, &active_export);
+        let active_parity_psnr = compute_psnr_db(&active_preview, &active_export);
+        let active_parity_ssim = compute_ssim(&active_preview, &active_export);
+        assert!(
+            active_diff_vs_base > 3.0,
+            "{label}: normal japanese karaoke cue must still render visibly (diff={active_diff_vs_base:.2})"
+        );
+        assert!(
+            active_parity_psnr >= 32.0 && active_parity_ssim >= 0.96,
+            "{label}: normal japanese karaoke cue Preview vs Export parity degraded (PSNR={active_parity_psnr:.2} dB, SSIM={active_parity_ssim:.4})"
+        );
+    }
+}
