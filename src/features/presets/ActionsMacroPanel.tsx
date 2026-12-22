@@ -1,15 +1,19 @@
 import {
   ArrowDown,
   ArrowUp,
+  Check,
   ChevronDown,
   ChevronRight,
   Circle,
   Copy,
   Download,
+  Pencil,
   Play,
   Plus,
   RotateCcw,
+  Search,
   Square,
+  Star,
   Trash2,
   Upload,
   X,
@@ -20,11 +24,15 @@ import {
   type ActionMacroStepExecutor,
   ActionRecorderSession,
   type ActionRecorderSessionState,
+  appendStepToCustomActionMacro,
+  countActiveActionMacroFavorites,
   duplicateActionMacro,
+  filterAndSortActionMacros,
   formatMacroCategoryLabelJa,
   formatMacroStepKindLabelJa,
   getBuiltInActionMacros,
   isBuiltInActionMacroId,
+  loadActionMacroFavorites,
   loadActionMacros,
   type MacroActionCategory,
   moveMacroStep,
@@ -33,9 +41,12 @@ import {
   type RecordedActionMacro,
   removeMacroStep,
   runActionMacroSequential,
+  saveActionMacroFavorites,
   saveActionMacros,
   serializeActionMacrosJson,
+  toggleActionMacroFavorite,
   toggleMacroStep,
+  updateCustomActionMacroMeta,
 } from "./actionsMacroEngine";
 import type { PresetWorkspaceMode } from "./presetCatalog";
 
@@ -78,6 +89,15 @@ export function ActionsMacroPanel({
     QUICK_MACRO_STEP_TEMPLATES[0].templateId,
   );
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [favoriteIds, setFavoriteIds] = useState<string[]>(() => loadActionMacroFavorites());
+  const [editingMacroId, setEditingMacroId] = useState<string | null>(null);
+  const [editNameDraft, setEditNameDraft] = useState("");
+  const [editDescDraft, setEditDescDraft] = useState("");
+  const [appendTemplateId, setAppendTemplateId] = useState<string>(
+    QUICK_MACRO_STEP_TEMPLATES[0].templateId,
+  );
   const [expandedMacroId, setExpandedMacroId] = useState<string | null>(
     () => loadActionMacros()[0]?.id ?? null,
   );
@@ -92,11 +112,21 @@ export function ActionsMacroPanel({
     [macros],
   );
   const customCount = macros.length - builtInCount;
+  const activeFavoriteCount = useMemo(
+    () => countActiveActionMacroFavorites(macros, favoriteIds),
+    [macros, favoriteIds],
+  );
 
-  const filteredMacros = useMemo(() => {
-    if (categoryFilter === "all") return macros;
-    return macros.filter((macro) => macro.category === categoryFilter);
-  }, [categoryFilter, macros]);
+  const filteredMacros = useMemo(
+    () =>
+      filterAndSortActionMacros(macros, {
+        category: categoryFilter,
+        query: searchQuery,
+        favoritesOnly,
+        favoriteIds,
+      }),
+    [categoryFilter, favoriteIds, favoritesOnly, macros, searchQuery],
+  );
 
   const updateMacrosAndPersist = (
     updater: (prev: RecordedActionMacro[]) => RecordedActionMacro[],
@@ -200,11 +230,68 @@ export function ActionsMacroPanel({
     setExecutionBanner(`「${duplicated.name}」を複製して保存しました。`);
   };
 
+  const handleToggleFavorite = (macroId: string) => {
+    setFavoriteIds((prev) => {
+      const next = toggleActionMacroFavorite(prev, macroId);
+      saveActionMacroFavorites(next);
+      return next;
+    });
+  };
+
+  const handleStartEditMeta = (macro: RecordedActionMacro) => {
+    if (macro.builtIn || isBuiltInActionMacroId(macro.id)) {
+      setErrorBanner("定番アクションは編集できません。複製してから変更してください。");
+      return;
+    }
+    setEditingMacroId(macro.id);
+    setEditNameDraft(macro.name);
+    setEditDescDraft(macro.description);
+    setErrorBanner(null);
+  };
+
+  const handleSaveEditMeta = (macro: RecordedActionMacro) => {
+    const res = updateCustomActionMacroMeta(macro, editNameDraft, editDescDraft);
+    if (!res.ok) {
+      setErrorBanner(res.messageJa);
+      return;
+    }
+    updateMacrosAndPersist((prev) => prev.map((item) => (item.id === macro.id ? res.macro : item)));
+    setEditingMacroId(null);
+    setErrorBanner(null);
+    setExecutionBanner(res.messageJa);
+  };
+
+  const handleAppendStep = (macro: RecordedActionMacro) => {
+    const template =
+      QUICK_MACRO_STEP_TEMPLATES.find((item) => item.templateId === appendTemplateId) ??
+      QUICK_MACRO_STEP_TEMPLATES[0];
+    const res = appendStepToCustomActionMacro(macro, {
+      kind: template.kind,
+      labelJa: template.labelJa,
+      params: { ...template.params },
+    });
+    if (!res.ok) {
+      setErrorBanner(res.messageJa);
+      return;
+    }
+    updateMacrosAndPersist((prev) => prev.map((item) => (item.id === macro.id ? res.macro : item)));
+    setErrorBanner(null);
+    setExecutionBanner(res.messageJa);
+  };
+
   const handleDeleteMacro = (macro: RecordedActionMacro) => {
     if (macro.builtIn || isBuiltInActionMacroId(macro.id)) return;
     updateMacrosAndPersist((prev) => prev.filter((item) => item.id !== macro.id));
+    setFavoriteIds((prev) => {
+      const next = prev.filter((id) => id !== macro.id);
+      saveActionMacroFavorites(next);
+      return next;
+    });
     if (expandedMacroId === macro.id) {
       setExpandedMacroId(null);
+    }
+    if (editingMacroId === macro.id) {
+      setEditingMacroId(null);
     }
     setErrorBanner(null);
     setExecutionBanner(`独自アクション「${macro.name}」を削除しました。`);
@@ -280,7 +367,7 @@ export function ActionsMacroPanel({
             <Circle
               className={`h-2.5 w-2.5 shrink-0 ${
                 recorderState.active
-                  ? "fill-[#ef4444] text-[#ef4444]"
+                  ? "fill-[var(--status-danger)] text-[var(--status-danger)]"
                   : "fill-[var(--accent-focus)] text-[var(--accent-focus)]"
               }`}
             />
@@ -325,7 +412,7 @@ export function ActionsMacroPanel({
               type="button"
               data-testid="actions-record-start"
               onClick={handleStartRecording}
-              className="flex h-[24px] shrink-0 items-center gap-1 rounded-[2px] border border-[#b91c1c] bg-[#7f1d1d]/40 px-2 text-[10px] font-semibold text-[#fca5a5] hover:bg-[#991b1b]/60"
+              className="flex h-[24px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 text-[10px] font-semibold text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)]"
             >
               <Circle className="h-2.5 w-2.5 fill-current" />
               <span>記録開始</span>
@@ -336,7 +423,7 @@ export function ActionsMacroPanel({
                 type="button"
                 data-testid="actions-record-stop"
                 onClick={handleStopRecording}
-                className="flex h-[24px] shrink-0 items-center gap-1 rounded-[2px] border border-[#ef4444] bg-[#ef4444]/20 px-2 text-[10px] font-semibold text-[#fecaca] hover:bg-[#ef4444]/35"
+                className="flex h-[24px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 text-[10px] font-semibold text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)]"
               >
                 <Square className="h-2.5 w-2.5 fill-current" />
                 <span>記録停止</span>
@@ -358,10 +445,10 @@ export function ActionsMacroPanel({
         {recorderState.active && (
           <div
             data-testid="actions-recorder-live-bar"
-            className="space-y-1.5 rounded-[2px] border border-[#ef4444]/40 bg-[#450a0a]/25 p-1.5"
+            className="space-y-1.5 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] p-1.5"
           >
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="shrink-0 text-[10px] font-semibold text-[#fca5a5] tabular-nums">
+              <span className="shrink-0 text-[10px] font-semibold text-[var(--btn-danger-fg)] tabular-nums">
                 記録中（{recorderState.steps.length}手順）
               </span>
               <select
@@ -404,6 +491,53 @@ export function ActionsMacroPanel({
         )}
       </div>
 
+      {/* Search & Favorites Bar */}
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1.5">
+        <label className="flex h-[22px] min-w-[140px] flex-1 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5">
+          <Search className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+          <input
+            type="text"
+            data-testid="actions-search-input"
+            aria-label="アクションを検索"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="名前・説明・手順を検索"
+            className="min-w-0 flex-1 bg-transparent text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              aria-label="検索をクリア"
+              onClick={() => setSearchQuery("")}
+              className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-2.5 w-2.5" />
+            </button>
+          )}
+        </label>
+        <button
+          type="button"
+          data-testid="actions-favorites-only-btn"
+          aria-pressed={favoritesOnly}
+          onClick={() => setFavoritesOnly((prev) => !prev)}
+          className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
+            favoritesOnly
+              ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+              : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <Star className={`h-2.5 w-2.5 ${favoritesOnly ? "fill-current" : ""}`} />
+          <span>お気に入り</span>
+          <span className="tabular-nums">{activeFavoriteCount}</span>
+        </button>
+        <span
+          data-testid="actions-match-count"
+          className="shrink-0 whitespace-nowrap text-[9px] text-[var(--text-muted)] tabular-nums"
+        >
+          一致 {filteredMacros.length} / {macros.length} 件
+        </span>
+      </div>
+
       {/* Category Filter Pills */}
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1">
         <div role="tablist" aria-label="アクション対象フィルタ" className="flex items-center gap-1">
@@ -438,14 +572,14 @@ export function ActionsMacroPanel({
         <div
           data-testid="actions-execution-banner"
           role="status"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-[#3fb97a]/35 bg-[#3fb97a]/12 px-2.5 py-1.5 text-[10px] text-[#a7f3d0]"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--tone-emerald-border)] bg-[var(--toast-success-bg)] px-2.5 py-1.5 text-[10px] text-[var(--tone-emerald-fg)]"
         >
           <span className="min-w-0 truncate">{executionBanner}</span>
           <button
             type="button"
             aria-label="実行結果を閉じる"
             onClick={() => setExecutionBanner(null)}
-            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[#a7f3d0]/80 hover:bg-[#3fb97a]/20 hover:text-white"
+            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--tone-emerald-fg)] hover:bg-[var(--tone-emerald-bg-hover)]"
           >
             <X className="h-3 w-3" />
           </button>
@@ -456,14 +590,14 @@ export function ActionsMacroPanel({
         <div
           data-testid="actions-error-banner"
           role="alert"
-          className="flex shrink-0 items-center justify-between gap-2 border-b border-[#ef4444]/40 bg-[#ef4444]/15 px-2.5 py-1.5 text-[10px] text-[#fecaca]"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] px-2.5 py-1.5 text-[10px] text-[var(--btn-danger-fg)]"
         >
           <span className="min-w-0 truncate">{errorBanner}</span>
           <button
             type="button"
             aria-label="エラー表示を閉じる"
             onClick={() => setErrorBanner(null)}
-            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[#fecaca]/80 hover:bg-[#ef4444]/25 hover:text-white"
+            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)]"
           >
             <X className="h-3 w-3" />
           </button>
@@ -473,8 +607,15 @@ export function ActionsMacroPanel({
       {/* Action List Cards */}
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {filteredMacros.length === 0 ? (
-          <div className="rounded-[2px] border border-dashed border-[var(--border-default)] px-3 py-5 text-center text-[11px] text-[var(--text-muted)]">
-            該当するアクションがありません。上の「記録開始」から新しく作成できます。
+          <div
+            data-testid="actions-empty-state"
+            className="rounded-[2px] border border-dashed border-[var(--border-default)] px-3 py-5 text-center text-[11px] text-[var(--text-muted)]"
+          >
+            {favoritesOnly
+              ? "お気に入りに登録されたアクションがありません。星アイコンで固定できます。"
+              : searchQuery.trim()
+                ? "検索条件に一致するアクションが見つかりませんでした。"
+                : "該当するアクションがありません。上の「記録開始」から新しく作成できます。"}
           </div>
         ) : (
           <ul className="space-y-1.5" aria-label="アクション一覧">
@@ -484,6 +625,8 @@ export function ActionsMacroPanel({
               const totalCount = macro.steps.length;
               const isRunning = runningMacroId === macro.id;
               const isBuiltIn = Boolean(macro.builtIn || isBuiltInActionMacroId(macro.id));
+              const isFavorite = favoriteIds.includes(macro.id);
+              const isEditing = editingMacroId === macro.id;
 
               return (
                 <li
@@ -511,7 +654,7 @@ export function ActionsMacroPanel({
                         className={`shrink-0 rounded-[2px] border px-1 py-0 text-[9px] font-semibold ${
                           isBuiltIn
                             ? "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
-                            : "border-[#3fb97a]/50 bg-[#3fb97a]/15 text-[#3fb97a]"
+                            : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
                         }`}
                       >
                         {isBuiltIn ? "定番" : "独自"}
@@ -525,6 +668,21 @@ export function ActionsMacroPanel({
                     </button>
 
                     <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid="actions-favorite-toggle"
+                        aria-pressed={isFavorite}
+                        title={isFavorite ? "お気に入りを解除" : "お気に入りに固定"}
+                        aria-label={`${macro.name} をお気に入り${isFavorite ? "解除" : "登録"}`}
+                        onClick={() => handleToggleFavorite(macro.id)}
+                        className={`flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border transition-colors ${
+                          isFavorite
+                            ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        <Star className={`h-3 w-3 ${isFavorite ? "fill-current" : ""}`} />
+                      </button>
                       <button
                         type="button"
                         data-testid="actions-run-button"
@@ -555,22 +713,77 @@ export function ActionsMacroPanel({
                           <RotateCcw className="h-3 w-3" />
                         </button>
                       ) : (
-                        <button
-                          type="button"
-                          title="この独自アクションを削除"
-                          aria-label={`${macro.name} を削除`}
-                          onClick={() => handleDeleteMacro(macro)}
-                          className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[#ef4444]/60 hover:bg-[#ef4444]/15 hover:text-[#fca5a5]"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            data-testid="actions-edit-btn"
+                            title="名前と説明を編集"
+                            aria-label={`${macro.name} を編集`}
+                            onClick={() => handleStartEditMeta(macro)}
+                            className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            title="この独自アクションを削除"
+                            aria-label={`${macro.name} を削除`}
+                            onClick={() => handleDeleteMacro(macro)}
+                            className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>
 
-                  <p className="px-2 pb-1.5 text-[10px] leading-snug text-[var(--text-secondary)]">
-                    {macro.description}
-                  </p>
+                  {isEditing ? (
+                    <div
+                      data-testid="actions-edit-form"
+                      className="space-y-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-2"
+                    >
+                      <input
+                        type="text"
+                        data-testid="actions-edit-name-input"
+                        aria-label="編集するアクション名"
+                        value={editNameDraft}
+                        onChange={(e) => setEditNameDraft(e.target.value)}
+                        className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                      />
+                      <input
+                        type="text"
+                        data-testid="actions-edit-desc-input"
+                        aria-label="編集するアクションの説明"
+                        value={editDescDraft}
+                        onChange={(e) => setEditDescDraft(e.target.value)}
+                        placeholder="説明（任意）"
+                        className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                      />
+                      <div className="flex justify-end gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setEditingMacroId(null)}
+                          className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                        >
+                          キャンセル
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="actions-edit-save-btn"
+                          onClick={() => handleSaveEditMeta(macro)}
+                          className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        >
+                          <Check className="h-3 w-3" />
+                          保存
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="px-2 pb-1.5 text-[10px] leading-snug text-[var(--text-secondary)]">
+                      {macro.description}
+                    </p>
+                  )}
 
                   {expanded && (
                     <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1.5">
@@ -629,7 +842,7 @@ export function ActionsMacroPanel({
                                 title="この手順を削除"
                                 aria-label={`${step.labelJa} を削除`}
                                 onClick={() => handleRemoveStep(macro.id, step.id)}
-                                className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[#ef4444]/60 hover:bg-[#ef4444]/15 hover:text-[#fca5a5] disabled:cursor-not-allowed disabled:opacity-35"
+                                className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:opacity-35"
                               >
                                 <X className="h-2.5 w-2.5" />
                               </button>
@@ -637,6 +850,37 @@ export function ActionsMacroPanel({
                           </li>
                         ))}
                       </ol>
+
+                      {isBuiltIn ? (
+                        <p className="mt-1.5 text-[9px] text-[var(--text-muted)]">
+                          定番アクションは保護されています（右上の複製から編集・手順追加ができます）。
+                        </p>
+                      ) : (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1 border-t border-[var(--border-subtle)] pt-1.5">
+                          <select
+                            aria-label="追加する手順を選択"
+                            data-testid="actions-append-step-select"
+                            value={appendTemplateId}
+                            onChange={(e) => setAppendTemplateId(e.target.value)}
+                            className="h-[22px] min-w-[120px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                          >
+                            {QUICK_MACRO_STEP_TEMPLATES.map((tpl) => (
+                              <option key={tpl.templateId} value={tpl.templateId}>
+                                [{formatMacroStepKindLabelJa(tpl.kind)}] {tpl.labelJa}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            data-testid="actions-append-step-btn"
+                            onClick={() => handleAppendStep(macro)}
+                            className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                          >
+                            <Plus className="h-2.5 w-2.5" />
+                            <span>手順を追加</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </li>

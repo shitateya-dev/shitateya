@@ -682,6 +682,192 @@ export function duplicateActionMacro(
   };
 }
 
+// ---------------------------------------------------------------------------
+// Favorites, Search/Sort, Inline Rename & Append-Step helpers (#599)
+// ---------------------------------------------------------------------------
+
+export const ACTION_MACRO_FAVORITES_STORAGE_KEY = "shitateya:actionsMacroFavorites:v1";
+
+export type ActionMacroEditResult =
+  | { readonly ok: true; readonly macro: RecordedActionMacro; readonly messageJa: string }
+  | {
+      readonly ok: false;
+      readonly reason: "builtin_protected" | "empty_name";
+      readonly messageJa: string;
+    };
+
+export function loadActionMacroFavorites(): string[] {
+  if (typeof globalThis.localStorage === "undefined") {
+    return [];
+  }
+  try {
+    const raw = globalThis.localStorage.getItem(ACTION_MACRO_FAVORITES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const unique: string[] = [];
+    const seen = new Set<string>();
+    for (const item of parsed) {
+      if (typeof item === "string") {
+        const trimmed = item.trim();
+        if (trimmed.length > 0 && !seen.has(trimmed)) {
+          seen.add(trimmed);
+          unique.push(trimmed);
+        }
+      }
+    }
+    return unique;
+  } catch {
+    return [];
+  }
+}
+
+export function saveActionMacroFavorites(favoriteIds: readonly string[]): string[] {
+  const unique = Array.from(new Set(favoriteIds.map((id) => id.trim()).filter(Boolean)));
+  if (typeof globalThis.localStorage !== "undefined") {
+    try {
+      globalThis.localStorage.setItem(ACTION_MACRO_FAVORITES_STORAGE_KEY, JSON.stringify(unique));
+    } catch {
+      // Ignore storage access errors
+    }
+  }
+  return unique;
+}
+
+export function toggleActionMacroFavorite(
+  favoriteIds: readonly string[],
+  macroId: string,
+): string[] {
+  const trimmed = macroId.trim();
+  if (!trimmed) return [...favoriteIds];
+  if (favoriteIds.includes(trimmed)) {
+    return favoriteIds.filter((id) => id !== trimmed);
+  }
+  return [...favoriteIds, trimmed];
+}
+
+export function countActiveActionMacroFavorites(
+  macros: readonly RecordedActionMacro[],
+  favoriteIds: readonly string[],
+): number {
+  const existingIds = new Set(macros.map((macro) => macro.id));
+  const seen = new Set<string>();
+  let count = 0;
+  for (const id of favoriteIds) {
+    if (existingIds.has(id) && !seen.has(id)) {
+      seen.add(id);
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function filterAndSortActionMacros(
+  macros: readonly RecordedActionMacro[],
+  options: {
+    readonly category: "all" | MacroActionCategory;
+    readonly query: string;
+    readonly favoritesOnly: boolean;
+    readonly favoriteIds: readonly string[];
+  },
+): RecordedActionMacro[] {
+  const favoriteSet = new Set(options.favoriteIds);
+  const needle = options.query.trim().toLowerCase();
+
+  const matched = macros.filter((macro) => {
+    if (options.category !== "all" && macro.category !== options.category) {
+      return false;
+    }
+    if (options.favoritesOnly && !favoriteSet.has(macro.id)) {
+      return false;
+    }
+    if (needle.length > 0) {
+      const haystacks = [macro.name, macro.description, ...macro.steps.map((s) => s.labelJa)];
+      if (!haystacks.some((text) => text.toLowerCase().includes(needle))) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  const pinned: RecordedActionMacro[] = [];
+  const rest: RecordedActionMacro[] = [];
+  for (const macro of matched) {
+    if (favoriteSet.has(macro.id)) {
+      pinned.push(macro);
+    } else {
+      rest.push(macro);
+    }
+  }
+  return [...pinned, ...rest];
+}
+
+export function updateCustomActionMacroMeta(
+  macro: RecordedActionMacro,
+  nextName: string,
+  nextDescription: string,
+): ActionMacroEditResult {
+  if (macro.builtIn || isBuiltInActionMacroId(macro.id)) {
+    return {
+      ok: false,
+      reason: "builtin_protected",
+      messageJa: "定番アクションは編集できません。複製してから変更してください。",
+    };
+  }
+  const trimmedName = nextName.trim();
+  if (trimmedName.length === 0) {
+    return {
+      ok: false,
+      reason: "empty_name",
+      messageJa: "アクション名を入力してください。",
+    };
+  }
+  const trimmedDesc = nextDescription.trim();
+  return {
+    ok: true,
+    macro: {
+      ...cloneActionMacro(macro),
+      name: trimmedName,
+      description: trimmedDesc.length > 0 ? trimmedDesc : macro.description,
+    },
+    messageJa: `独自アクション「${trimmedName}」を更新しました。`,
+  };
+}
+
+export function appendStepToCustomActionMacro(
+  macro: RecordedActionMacro,
+  stepInput: RecordableMacroStepInput,
+): ActionMacroEditResult {
+  if (macro.builtIn || isBuiltInActionMacroId(macro.id)) {
+    return {
+      ok: false,
+      reason: "builtin_protected",
+      messageJa: "定番アクションには手順を追加できません。複製してから編集してください。",
+    };
+  }
+  const existingIds = new Set(macro.steps.map((s) => s.id));
+  let newId = stepInput.id?.trim() || generateUniqueId("step");
+  while (existingIds.has(newId)) {
+    newId = generateUniqueId("step");
+  }
+  const newStep: MacroActionStep = {
+    id: newId,
+    kind: stepInput.kind,
+    labelJa: stepInput.labelJa.trim() || formatMacroStepKindLabelJa(stepInput.kind),
+    enabled: stepInput.enabled ?? true,
+    params: { ...stepInput.params },
+  };
+  const cloned = cloneActionMacro(macro);
+  return {
+    ok: true,
+    macro: {
+      ...cloned,
+      steps: [...cloned.steps, newStep],
+    },
+    messageJa: `「${cloned.name}」に手順「${newStep.labelJa}」を追加しました。`,
+  };
+}
+
 /**
  * Live Recorder Session (both class and pure helpers)
  */
