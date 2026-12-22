@@ -233,7 +233,7 @@ export function VideoMultiAspectSection({
               data-testid="video-multiaspect-export-btn"
               disabled={disabled || running || selectedVariants.length === 0}
               onClick={() => void handleBatchExport()}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-[3px] bg-[var(--accent-focus)] px-3 py-1.5 text-[11px] font-semibold text-[#111318] hover:brightness-110 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-[3px] bg-[var(--accent-focus)] px-3 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-50"
             >
               <Download className="h-3.5 w-3.5 shrink-0" />
               <span>

@@ -68,6 +68,26 @@ type DragTarget =
 const SVG_WIDTH = 320;
 const SVG_HEIGHT = 176;
 
+function resolveChannelReadoutColorVar(channelId: string): string {
+  switch (channelId) {
+    case "zoom":
+      return "var(--tone-blue-fg)";
+    case "pan_x":
+    case "opacity":
+      return "var(--tone-amber-fg)";
+    case "pan_y":
+      return "var(--tone-emerald-fg)";
+    case "rotation":
+      return "var(--tone-purple-fg)";
+    case "crop":
+      return "var(--badge-bonus-fg)";
+    case "blur_radius":
+      return "var(--tone-cyan-fg)";
+    default:
+      return "var(--tone-blue-fg)";
+  }
+}
+
 export function KeyframeGraphEditor({
   clip,
   property,
@@ -95,6 +115,7 @@ export function KeyframeGraphEditor({
   const propMeta = getKeyframePropertyMeta(property);
   const activeChannel = resolveGraphChannelForProperty(property);
   const accentColor = getKeyframePropertyColor(property);
+  const readoutColorVar = resolveChannelReadoutColorVar(activeChannel.id);
   const precision = propMeta.step >= 1 ? 0 : 2;
 
   const baseNodes = useMemo(
@@ -342,11 +363,11 @@ export function KeyframeGraphEditor({
       {/* Header: Title + Live Value Readout */}
       <div className="flex items-center justify-between gap-1.5 text-[10px]">
         <span className="flex items-center gap-1 font-semibold text-[var(--text-primary)]">
-          <Activity className="h-3 w-3" style={{ color: accentColor }} />
+          <Activity className="h-3 w-3" style={{ color: readoutColorVar }} />
           スプライングラフ
         </span>
-        <div className="flex items-center gap-1.5 tabular-nums text-[var(--text-muted)]">
-          <span style={{ color: accentColor }} className="font-semibold">
+        <div className="flex items-center gap-1.5 tabular-nums text-[var(--text-secondary)]">
+          <span style={{ color: readoutColorVar }} className="font-semibold">
             {evaluatedNow.value.toFixed(precision)}
             {propMeta.unit}
           </span>
@@ -710,9 +731,12 @@ export function KeyframeGraphEditor({
         </svg>
 
         {nodes.length < 2 && (
-          <div className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[#15181e]/95 px-2 py-1 text-[9px] text-[var(--text-muted)]">
+          <div
+            data-testid="keyframe-graph-hint-bar"
+            className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1 text-[9px] text-[var(--text-secondary)]"
+          >
             <span className="flex items-center gap-1">
-              <Diamond className="h-2.5 w-2.5 text-[#f0c05a]" />
+              <Diamond className="h-2.5 w-2.5 text-[var(--status-warn)]" />
               {nodes.length === 0
                 ? `${propMeta.label}に2点以上打つとスプライン曲線を編集できます`
                 : "もう1点追加するとベジェハンドルで緩急を調整できます"}
@@ -734,10 +758,19 @@ export function KeyframeGraphEditor({
         <div className="flex items-center justify-between gap-1 text-[10px]">
           <span className="whitespace-nowrap text-[var(--text-secondary)]">緩急プリセット</span>
           {activeSegment ? (
-            <span className="font-timecode truncate text-[9px] text-[var(--text-muted)]">
+            <span
+              data-testid="keyframe-easing-summary"
+              title={
+                activeSegment.isHold
+                  ? "段階切替（次の変化点まで値を固定）"
+                  : formatBezierHandlesCss(activeSegment.handles)
+              }
+              className="truncate text-[10px] font-medium text-[var(--text-primary)]"
+            >
               {activeSegment.isHold
                 ? "段階切替（停止補間）"
-                : formatBezierHandlesCss(activeSegment.handles)}
+                : (SPLINE_CURVE_PRESETS.find((p) => p.id === activeSegment.presetId)?.label ??
+                  "カスタム緩急")}
             </span>
           ) : (
             <span className="whitespace-nowrap text-[9px] text-[var(--text-muted)]">
@@ -815,8 +848,11 @@ export function KeyframeGraphEditor({
               </button>
             </div>
           ) : (
-            <div className="flex items-center gap-1">
-              <div className="grid flex-1 grid-cols-4 gap-1">
+            <div className="flex items-start gap-1.5">
+              <div
+                data-testid="keyframe-bezier-inputs-grid"
+                className="grid min-w-0 flex-1 grid-cols-2 gap-1"
+              >
                 {(
                   [
                     {
@@ -824,55 +860,56 @@ export function KeyframeGraphEditor({
                       label: "X1",
                       min: MIN_HANDLE_X,
                       max: MAX_HANDLE_X,
-                      tone: "text-[#63a8eb]",
+                      tone: "text-[var(--tone-blue-fg)]",
                     },
                     {
                       idx: 1,
                       label: "Y1",
                       min: MIN_HANDLE_Y,
                       max: MAX_HANDLE_Y,
-                      tone: "text-[#63a8eb]",
+                      tone: "text-[var(--tone-blue-fg)]",
                     },
                     {
                       idx: 2,
                       label: "X2",
                       min: MIN_HANDLE_X,
                       max: MAX_HANDLE_X,
-                      tone: "text-[#f0c05a]",
+                      tone: "text-[var(--tone-amber-fg)]",
                     },
                     {
                       idx: 3,
                       label: "Y2",
                       min: MIN_HANDLE_Y,
                       max: MAX_HANDLE_Y,
-                      tone: "text-[#f0c05a]",
+                      tone: "text-[var(--tone-amber-fg)]",
                     },
                   ] as const
                 ).map((field) => (
                   <label
                     key={field.label}
-                    className="flex items-center justify-between rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[9px]"
+                    className="flex min-w-0 items-center justify-between gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px]"
                   >
-                    <span className={`font-semibold ${field.tone}`}>{field.label}</span>
+                    <span className={`shrink-0 font-semibold ${field.tone}`}>{field.label}</span>
                     <input
                       type="number"
+                      data-testid={`keyframe-handle-input-${field.label.toLowerCase()}`}
                       aria-label={`スプライン制御点 ${field.label}`}
                       min={field.min}
                       max={field.max}
                       step={0.05}
                       value={Number(activeSegment.handles[field.idx].toFixed(2))}
                       onChange={(e) => handleNumericHandleInput(field.idx, e.target.value)}
-                      className="w-9 bg-transparent text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none"
+                      className="min-w-0 flex-1 bg-transparent text-right font-mono text-[10.5px] text-[var(--text-primary)] tabular-nums outline-none"
                     />
                   </label>
                 ))}
               </div>
               <button
                 type="button"
-                aria-label="アクティブ区間のカーブを Smooth S に戻す"
-                title="Smooth S に初期化"
+                aria-label="アクティブ区間のカーブを滑らかS字に戻す"
+                title="滑らかS字に初期化"
                 onClick={() => onApplySplinePreset(activeSegment.k0.id, "smooth_s")}
-                className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 <RotateCcw className="h-3 w-3" />
               </button>

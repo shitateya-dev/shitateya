@@ -131,6 +131,22 @@ impl ShitateyaApp {
                     name,
                     track_id: None,
                 },
+                TimelineMediaUser::ImageSequenceFrame {
+                    track_id,
+                    clip_id,
+                    name,
+                    ..
+                }
+                | TimelineMediaUser::ImageSequenceSubstitute {
+                    track_id,
+                    clip_id,
+                    name,
+                } => AssetUser {
+                    kind: AssetUserKind::TimelineClip,
+                    id: clip_id,
+                    name,
+                    track_id: Some(track_id),
+                },
             };
             (source.path, user)
         });

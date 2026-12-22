@@ -628,8 +628,8 @@ export function MotionTrackingPanel({
               }
               className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                 activeStabConfig.enabled
-                  ? "border-[var(--status-ok)] bg-[rgba(63,185,122,0.14)] text-[var(--status-ok)]"
-                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+                  ? "border-[var(--status-ok)] bg-[var(--tone-emerald-bg)] text-[var(--status-ok)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
               }`}
             >
               <Power className="h-2.5 w-2.5 shrink-0" strokeWidth={2} />
@@ -700,7 +700,7 @@ export function MotionTrackingPanel({
           >
             <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10px] text-[var(--text-secondary)]">
               <span className="whitespace-nowrap font-medium">追跡領域</span>
-              <span className="whitespace-nowrap font-timecode text-[10px] text-[var(--text-muted)]">
+              <span className="whitespace-nowrap font-timecode text-[10px] text-[var(--text-secondary)]">
                 {activeRegion.x},{activeRegion.y} · {activeRegion.width}×{activeRegion.height}px
               </span>
             </div>
@@ -807,7 +807,7 @@ export function MotionTrackingPanel({
                 className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium transition-colors ${
                   subpixelRefinement
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
                 }`}
               >
                 サブピクセル補間
@@ -887,7 +887,7 @@ export function MotionTrackingPanel({
               <span className="whitespace-nowrap text-[10px] font-medium text-[var(--text-secondary)]">
                 追従対象
               </span>
-              <p className="m-0 text-[9px] leading-snug text-[var(--text-muted)]">
+              <p className="m-0 text-[9px] leading-snug text-[var(--text-secondary)]">
                 {FOLLOW_TARGET_DEFAULTS[activeAttachment.targetKind].description}
               </p>
             </div>
@@ -1024,7 +1024,7 @@ export function MotionTrackingPanel({
                 {activeManualOverrides.length} 区間有効
               </span>
             </div>
-            <p className="m-0 text-[9px] leading-snug text-[var(--text-muted)]">
+            <p className="m-0 text-[9px] leading-snug text-[var(--text-secondary)]">
               自動追跡の元軌跡を保ったまま、隠れて外れた区間だけ位置補正を重ねます。補正を解除すれば再追跡なしで元に戻ります。
             </p>
 
@@ -1179,7 +1179,7 @@ export function MotionTrackingPanel({
                           className={`flex h-5 items-center gap-0.5 rounded-[2px] border px-1 text-[9px] font-medium ${
                             ov.enabled
                               ? "border-[var(--status-ok)] bg-[var(--bg-canvas)] text-[var(--status-ok)]"
-                              : "border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-muted)]"
+                              : "border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
                           }`}
                         >
                           {ov.enabled ? (
@@ -1193,9 +1193,9 @@ export function MotionTrackingPanel({
                           type="button"
                           disabled={disabled}
                           data-testid={`tracking-override-delete-${ov.id}`}
-                          aria-label={`手動補正区間 ${ov.id} を削除`}
+                          aria-label={`手動補正区間 ${(ov.startMs / 1000).toFixed(2)}秒〜${(ov.endMs / 1000).toFixed(2)}秒 を削除`}
                           onClick={() => handleRemoveManualOverride(ov.id)}
-                          className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:text-[var(--status-danger)]"
+                          className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--status-danger)]"
                         >
                           <Trash2 className="h-2.5 w-2.5" strokeWidth={2} />
                         </button>
@@ -1263,22 +1263,36 @@ export function MotionTrackingPanel({
               viewBox="0 0 240 74"
               role="img"
               aria-label="フレーム別トラッキング信頼度グラフ"
-              className="h-[74px] w-full rounded-[2px] border border-[var(--border-subtle)] bg-[#111317]"
+              className="h-[74px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)]"
             >
               {/* Grid lines (100%, 50%, 35% threshold) */}
-              <line x1="10" y1="8" x2="230" y2="8" stroke="#262a33" strokeWidth="1" />
-              <line x1="10" y1="37" x2="230" y2="37" stroke="#262a33" strokeWidth="1" />
+              <line x1="10" y1="8" x2="230" y2="8" stroke="var(--border-default)" strokeWidth="1" />
+              <line
+                x1="10"
+                y1="37"
+                x2="230"
+                y2="37"
+                stroke="var(--border-default)"
+                strokeWidth="1"
+              />
               <line
                 x1="10"
                 y1="45.7"
                 x2="230"
                 y2="45.7"
-                stroke="#d9a441"
+                stroke="var(--status-warn)"
                 strokeDasharray="3 3"
                 strokeWidth="1"
-                opacity="0.7"
+                opacity="0.8"
               />
-              <line x1="10" y1="66" x2="230" y2="66" stroke="#262a33" strokeWidth="1" />
+              <line
+                x1="10"
+                y1="66"
+                x2="230"
+                y2="66"
+                stroke="var(--border-default)"
+                strokeWidth="1"
+              />
 
               {overrideBands.map((band) => (
                 <rect
@@ -1288,20 +1302,20 @@ export function MotionTrackingPanel({
                   y={8}
                   width={band.width}
                   height={58}
-                  fill="rgba(75, 141, 248, 0.24)"
-                  stroke="#4b8df8"
+                  fill="var(--accent-tint)"
+                  stroke="var(--accent-focus)"
                   strokeWidth="0.75"
                 />
               ))}
 
               {confidenceGraph.areaPath ? (
-                <path d={confidenceGraph.areaPath} fill="rgba(63, 185, 122, 0.18)" />
+                <path d={confidenceGraph.areaPath} fill="var(--tone-emerald-bg)" />
               ) : null}
               {confidenceGraph.linePath ? (
                 <path
                   d={confidenceGraph.linePath}
                   fill="none"
-                  stroke="#3fb97a"
+                  stroke="var(--status-ok)"
                   strokeWidth="1.75"
                   strokeLinejoin="round"
                   strokeLinecap="round"
@@ -1314,12 +1328,12 @@ export function MotionTrackingPanel({
                   cx={pt.x}
                   cy={pt.y}
                   r={pt.lost ? 3 : 2}
-                  fill={pt.lost ? "#e05a5a" : "#5be39b"}
+                  fill={pt.lost ? "var(--status-danger)" : "var(--status-ok)"}
                 />
               ))}
             </svg>
 
-            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[9px] text-[var(--text-muted)] font-timecode">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[9px] text-[var(--text-secondary)] font-timecode">
               <span className="whitespace-nowrap">
                 累積移動: ΔX {lastTrackPoint ? lastTrackPoint.dx.toFixed(1) : "0.0"}px / ΔY{" "}
                 {lastTrackPoint ? lastTrackPoint.dy.toFixed(1) : "0.0"}px
@@ -1334,16 +1348,16 @@ export function MotionTrackingPanel({
             disabled={disabled || trackResult.points.length === 0}
             data-testid="tracking-bake-keyframes-button"
             onClick={handleBakeKeyframes}
-            className="flex items-center justify-center gap-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-3 py-1.5 text-[11px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+            className="flex items-center justify-center gap-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-3 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] transition-opacity hover:opacity-90 disabled:opacity-50"
           >
             <KeyRound className="h-3.5 w-3.5" strokeWidth={2} />
             <span>キーフレームへ焼き付け</span>
             {lastBakedCount !== null ? (
               <span
                 data-testid="tracking-baked-badge"
-                className="ml-1 inline-flex items-center gap-0.5 rounded-[2px] bg-black/25 px-1.5 py-0.5 text-[9px] font-medium"
+                className="ml-1 inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] font-semibold text-[var(--text-primary)]"
               >
-                <CheckCircle2 className="h-2.5 w-2.5" strokeWidth={2} />
+                <CheckCircle2 className="h-2.5 w-2.5 text-[var(--status-ok)]" strokeWidth={2} />
                 {lastBakedCount}KF 適用済
               </span>
             ) : null}
@@ -1360,7 +1374,7 @@ export function MotionTrackingPanel({
               onClick={() => {
                 void onAnalyzeRealStabilization(activeStabConfig);
               }}
-              className="flex w-full items-center justify-center gap-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 py-1.5 text-[11px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+              className="flex w-full items-center justify-center gap-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] transition-opacity hover:opacity-90 disabled:opacity-50"
             >
               <Activity className="h-3.5 w-3.5" strokeWidth={2} />
               <span>{analyzing ? "実映像を解析中..." : "実映像を解析して手ブレ補正"}</span>
@@ -1508,13 +1522,13 @@ export function MotionTrackingPanel({
               <span className="whitespace-nowrap font-medium text-[var(--text-secondary)]">
                 ブレ低減プレビューグラフ
               </span>
-              <div className="flex items-center gap-2 text-[9px]">
-                <span className="flex items-center gap-1 whitespace-nowrap text-[#f08c5a]">
-                  <span className="inline-block h-0.5 w-2.5 bg-[#f08c5a]" />
+              <div className="flex items-center gap-2 text-[9px] font-semibold">
+                <span className="flex items-center gap-1 whitespace-nowrap text-[var(--tone-amber-fg)]">
+                  <span className="inline-block h-0.5 w-2.5 bg-[var(--tone-amber-fg)]" />
                   補正前
                 </span>
-                <span className="flex items-center gap-1 whitespace-nowrap text-[#5eb3f6]">
-                  <span className="inline-block h-0.5 w-2.5 bg-[#5eb3f6]" />
+                <span className="flex items-center gap-1 whitespace-nowrap text-[var(--tone-blue-fg)]">
+                  <span className="inline-block h-0.5 w-2.5 bg-[var(--tone-blue-fg)]" />
                   補正後
                 </span>
               </div>
@@ -1525,31 +1539,31 @@ export function MotionTrackingPanel({
               viewBox="0 0 240 82"
               role="img"
               aria-label="手ブレ補正前後の軌跡比較グラフ"
-              className="h-[82px] w-full rounded-[2px] border border-[var(--border-subtle)] bg-[#111317]"
+              className="h-[82px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)]"
             >
               <line
                 x1="10"
                 y1={stabilizationGraph.zeroY}
                 x2="230"
                 y2={stabilizationGraph.zeroY}
-                stroke="#262a33"
+                stroke="var(--border-default)"
                 strokeWidth="1"
               />
               {stabilizationGraph.rawPath ? (
                 <path
                   d={stabilizationGraph.rawPath}
                   fill="none"
-                  stroke="#f08c5a"
+                  stroke="var(--tone-amber-fg)"
                   strokeWidth="1.25"
                   strokeDasharray="3 2"
-                  opacity="0.85"
+                  opacity="0.9"
                 />
               ) : null}
               {stabilizationGraph.smoothPath ? (
                 <path
                   d={stabilizationGraph.smoothPath}
                   fill="none"
-                  stroke="#5eb3f6"
+                  stroke="var(--tone-blue-fg)"
                   strokeWidth="2"
                   strokeLinejoin="round"
                   strokeLinecap="round"
@@ -1563,20 +1577,20 @@ export function MotionTrackingPanel({
               className="grid grid-cols-3 gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5 text-center"
             >
               <div className="flex flex-col">
-                <span className="text-[9px] text-[var(--text-muted)]">変位分散低減</span>
+                <span className="text-[9px] text-[var(--text-secondary)]">変位分散低減</span>
                 <span className="font-timecode text-[11px] font-semibold text-[var(--status-ok)]">
                   -{stabilizationResult.varianceReductionPercent.toFixed(1)}%
                 </span>
               </div>
               <div className="flex flex-col">
-                <span className="text-[9px] text-[var(--text-muted)]">必要ズーム</span>
+                <span className="text-[9px] text-[var(--text-secondary)]">必要ズーム</span>
                 <span className="font-timecode inline-flex items-center justify-center gap-0.5 text-[11px] font-semibold text-[var(--text-primary)]">
                   <ZoomIn className="h-2.5 w-2.5 text-[var(--accent-focus)]" strokeWidth={2} />
                   {stabilizationResult.requiredZoom.toFixed(2)}x
                 </span>
               </div>
               <div className="flex flex-col">
-                <span className="text-[9px] text-[var(--text-muted)]">適用ズーム</span>
+                <span className="text-[9px] text-[var(--text-secondary)]">適用ズーム</span>
                 <span className="font-timecode text-[11px] font-semibold text-[var(--accent-focus)]">
                   {stabilizationResult.appliedZoom.toFixed(2)}x
                 </span>
@@ -1585,12 +1599,12 @@ export function MotionTrackingPanel({
           </div>
           {/* FFmpeg vidstab Filter Preview */}
           <div className="flex flex-col gap-1 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
-            <span className="text-[9px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+            <span className="text-[9px] font-medium uppercase tracking-wider text-[var(--text-secondary)]">
               FFmpeg vidstab フィルタ式
             </span>
             <code
               data-testid="stab-ffmpeg-filter"
-              className="block break-all rounded-[2px] bg-[#111317] px-1.5 py-1 font-timecode text-[9px] text-[var(--text-secondary)]"
+              className="block break-all rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 font-timecode text-[9px] text-[var(--text-primary)]"
             >
               {stabilizationResult.ffmpegFilterChain}
             </code>

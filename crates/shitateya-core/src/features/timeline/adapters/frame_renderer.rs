@@ -400,6 +400,9 @@ fn render_standalone_layer_onto_canvas(
     frame_seed: i32,
     model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
 ) -> bool {
+    if layer.is_blank_frame {
+        return false;
+    }
     let scale = normalize_preview_scale(preview_scale);
     let (opacity_mult, extra_blur_sigma, dip_color, slide_progress, angled_wipe, styled_effect) =
         match layer.transition.as_ref() {
@@ -529,6 +532,11 @@ fn render_standalone_layer_onto_canvas(
                 canvas_h,
                 scale,
             )
+        } else if is_identity_clip_transform(&layer.transform)
+            && raw_img.width() == canvas_w
+            && raw_img.height() == canvas_h
+        {
+            (*raw_img).clone()
         } else {
             let mapping = SmoothZoomMapping::compute(
                 raw_img.width(),
@@ -618,6 +626,9 @@ fn render_layer_onto_transparent_canvas(
     frame_seed: i32,
     model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
 ) -> Option<RgbaImage> {
+    if layer.is_blank_frame {
+        return None;
+    }
     let scale = normalize_preview_scale(preview_scale);
     let scaled_extra_blur = extra_blur_sigma * scale;
     let mut buf = RgbaImage::from_pixel(canvas_w, canvas_h, Rgba([0, 0, 0, 0]));
@@ -667,6 +678,11 @@ fn render_layer_onto_transparent_canvas(
                 canvas_h,
                 scale,
             )
+        } else if is_identity_clip_transform(&layer.transform)
+            && raw_img.width() == canvas_w
+            && raw_img.height() == canvas_h
+        {
+            (*raw_img).clone()
         } else {
             let mapping = SmoothZoomMapping::compute(
                 raw_img.width(),
@@ -1611,12 +1627,21 @@ fn blend_pixel(dst: &mut Rgba<u8>, src: Rgba<u8>, opacity: f64, blend_mode: Time
 }
 
 fn parse_hex_rgba(hex: &str) -> Option<Rgba<u8>> {
-    let clean = hex.trim().trim_start_matches('#');
+    let trimmed = hex.trim();
+    if trimmed.eq_ignore_ascii_case("transparent") {
+        return Some(Rgba([0, 0, 0, 0]));
+    }
+    let clean = trimmed.trim_start_matches('#');
     if clean.len() != 6 && clean.len() != 8 {
         return None;
     }
     let r = u8::from_str_radix(&clean[0..2], 16).ok()?;
     let g = u8::from_str_radix(&clean[2..4], 16).ok()?;
     let b = u8::from_str_radix(&clean[4..6], 16).ok()?;
-    Some(Rgba([r, g, b, 255]))
+    let a = if clean.len() == 8 {
+        u8::from_str_radix(&clean[6..8], 16).ok()?
+    } else {
+        255
+    };
+    Some(Rgba([r, g, b, a]))
 }

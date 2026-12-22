@@ -12,14 +12,32 @@
   --border-default: #343841;
   --border-subtle: #2b2f37;
   --text-primary: #e6e8ec;
-  --text-secondary: #9aa0ad;
-  --text-muted: #636977;
+  --text-secondary: #b0b6c2;
+  --text-muted: #939aa9;
   --accent-focus: #4b8df8;
   --accent-tint: rgba(75, 141, 248, 0.14);
   --accent-on-solid: #111318;
   --status-ok: #3fb97a;
   --status-warn: #d9a441;
   --status-danger: #e05a5a;
+  --status-ok-on-solid: #111318;
+  --status-warn-on-solid: #111318;
+  --status-danger-on-solid: #111318;
+
+  /* Always-dark canvas/monitor/3D HUD overlay & studio meter well tokens */
+  --canvas-hud-bg: rgba(16, 18, 22, 0.88);
+  --canvas-hud-border: rgba(255, 255, 255, 0.16);
+  --canvas-hud-fg: #f3f5f8;
+  --canvas-hud-muted: #cbd5e1;
+  --meter-well-bg: #101216;
+  --meter-track-bg: #1b1e25;
+
+  /* High-contrast R/G/B, X/Y/Z axis and Bezier handle coordinate tokens */
+  --axis-x-fg: #f07171;
+  --axis-y-fg: #4fd18b;
+  --axis-z-fg: #6ba5ff;
+  --bezier-p1-fg: #6ba5ff;
+  --bezier-p2-fg: #ebb65a;
 
   /* Sub-bar / popover / toast / danger-action / semantic tone tokens (dark studio default) */
   --bg-subbar: #191b1f;
@@ -173,6 +191,20 @@
   --status-ok: #065f46;
   --status-warn: #92400e;
   --status-danger: #991b1b;
+  --status-ok-on-solid: #ffffff;
+  --status-warn-on-solid: #ffffff;
+  --status-danger-on-solid: #ffffff;
+  --canvas-hud-bg: rgba(15, 23, 42, 0.88);
+  --canvas-hud-border: rgba(255, 255, 255, 0.22);
+  --canvas-hud-fg: #f8fafc;
+  --canvas-hud-muted: #cbd5e1;
+  --meter-well-bg: #0f172a;
+  --meter-track-bg: #cbd5e1;
+  --axis-x-fg: #b91c1c;
+  --axis-y-fg: #047857;
+  --axis-z-fg: #1d4ed8;
+  --bezier-p1-fg: #1d4ed8;
+  --bezier-p2-fg: #9a3412;
   --bg-subbar: #e9eef6;
   --bg-popover: #ffffff;
   --toast-error-bg: #fef2f2;

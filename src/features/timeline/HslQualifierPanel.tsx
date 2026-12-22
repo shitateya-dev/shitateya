@@ -42,7 +42,7 @@ function HueSpectrumBar({ config }: { readonly config: HslQualifierConfig }) {
   return (
     <div
       data-testid="hsl-qualifier-spectrum-bar"
-      className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[#0f1116] p-1.5"
+      className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-1.5"
     >
       <div className="flex items-center justify-between gap-1 text-[9px]">
         <span className="flex items-center gap-1 text-[var(--text-muted)]">

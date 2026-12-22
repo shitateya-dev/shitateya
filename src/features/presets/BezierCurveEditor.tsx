@@ -213,7 +213,7 @@ export function BezierCurveEditor({
       </div>
 
       {/* Interactive SVG Cubic Bezier Graph */}
-      <div className="relative overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#16181c]">
+      <div className="relative overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)]">
         <svg
           ref={svgRef}
           viewBox={`0 0 ${layout.width} ${layout.height}`}
@@ -229,14 +229,14 @@ export function BezierCurveEditor({
             y={layout.padTop}
             width={unitWidth}
             height={Math.max(0, unitTop - layout.padTop)}
-            fill="#1b1e25"
+            fill="var(--bg-subbar)"
           />
           <rect
             x={unitLeft}
             y={unitBottom}
             width={unitWidth}
             height={Math.max(0, layout.height - layout.padBottom - unitBottom)}
-            fill="#1b1e25"
+            fill="var(--bg-subbar)"
           />
 
           {/* Unit [0,1] x [0,1] Primary Coordinate Box */}
@@ -245,8 +245,8 @@ export function BezierCurveEditor({
             y={unitTop}
             width={unitWidth}
             height={unitHeight}
-            fill="#14161a"
-            stroke="#343841"
+            fill="var(--bg-panel)"
+            stroke="var(--border-default)"
             strokeWidth="1"
           />
 
@@ -255,7 +255,7 @@ export function BezierCurveEditor({
             const gx = unitLeft + tick * unitWidth;
             const gy = unitBottom - tick * unitHeight;
             return (
-              <g key={tick} stroke="#252932" strokeWidth="1">
+              <g key={tick} stroke="var(--border-subtle)" strokeWidth="1">
                 <line x1={gx} y1={unitTop} x2={gx} y2={unitBottom} />
                 <line x1={unitLeft} y1={gy} x2={unitRight} y2={gy} />
               </g>
@@ -263,10 +263,22 @@ export function BezierCurveEditor({
           })}
 
           {/* Axis labels */}
-          <text x={unitLeft - 4} y={unitTop + 3} textAnchor="end" fill="#636977" fontSize="8">
+          <text
+            x={unitLeft - 4}
+            y={unitTop + 3}
+            textAnchor="end"
+            fill="var(--text-secondary)"
+            fontSize="8"
+          >
             1.0
           </text>
-          <text x={unitLeft - 4} y={unitBottom + 3} textAnchor="end" fill="#636977" fontSize="8">
+          <text
+            x={unitLeft - 4}
+            y={unitBottom + 3}
+            textAnchor="end"
+            fill="var(--text-secondary)"
+            fontSize="8"
+          >
             0.0
           </text>
 
@@ -398,28 +410,28 @@ export function BezierCurveEditor({
               label: "X1",
               min: MIN_BEZIER_X,
               max: MAX_BEZIER_X,
-              color: "text-[#63a8eb]",
+              color: "text-[var(--bezier-p1-fg)]",
             },
             {
               key: "y1",
               label: "Y1",
               min: MIN_BEZIER_Y,
               max: MAX_BEZIER_Y,
-              color: "text-[#63a8eb]",
+              color: "text-[var(--bezier-p1-fg)]",
             },
             {
               key: "x2",
               label: "X2",
               min: MIN_BEZIER_X,
               max: MAX_BEZIER_X,
-              color: "text-[#e0a84f]",
+              color: "text-[var(--bezier-p2-fg)]",
             },
             {
               key: "y2",
               label: "Y2",
               min: MIN_BEZIER_Y,
               max: MAX_BEZIER_Y,
-              color: "text-[#e0a84f]",
+              color: "text-[var(--bezier-p2-fg)]",
             },
           ] as const
         ).map((item) => (

@@ -677,7 +677,7 @@ export function SpeedRampPanel({
         </svg>
 
         {/* Bottom inline graph bar */}
-        <div className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[#15181e]/95 px-2 py-1 text-[9px] text-[var(--text-muted)]">
+        <div className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1 text-[9px] text-[var(--text-secondary)]">
           <span>
             {liveConfig.points.length === 0
               ? "点未設定（等速 1.00x）"
