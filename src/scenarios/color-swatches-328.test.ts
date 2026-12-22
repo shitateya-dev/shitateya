@@ -12,7 +12,10 @@ import {
   type ShapeLayerUpdatePatch,
   type TextLayerUpdatePatch,
 } from "../features/inspector/textShapeEditorModel";
-import { ColorSwatchesPanel } from "../features/photo/ColorSwatchesPanel";
+import {
+  ColorSwatchesPanel,
+  resolveNextSwatchApplyTarget,
+} from "../features/photo/ColorSwatchesPanel";
 import {
   BUILTIN_COLOR_PALETTES,
   evaluateContrastReadability,
@@ -418,5 +421,111 @@ describe("Issue #328: Photoshop 級スウォッチパレット・代表色自動
     );
     expect(resolvedSolid.gradient.enabled).toBe(true);
     expect(resolvedSolid.gradient.stops[0]?.color.toLowerCase()).toBe("#0d5c63");
+  });
+
+  it("シナリオ 5 (Issue #357): 写真レイヤーから文字・図形・単色レイヤーへ切り替えた瞬間に適用先が自動追従し、同一レイヤー上の手動選択は維持され、定番チップ名も720p幅で収まる", () => {
+    const textOptions = [
+      { id: "text_color" },
+      { id: "text_outline" },
+      { id: "foreground" },
+      { id: "contrast_bg" },
+    ] as const;
+    const shapeOptions = [
+      { id: "shape_fill" },
+      { id: "shape_stroke" },
+      { id: "foreground" },
+      { id: "contrast_bg" },
+    ] as const;
+    const lineShapeOptions = [
+      { id: "shape_stroke" },
+      { id: "foreground" },
+      { id: "contrast_bg" },
+    ] as const;
+    const solidOptions = [
+      { id: "solid_fill" },
+      { id: "foreground" },
+      { id: "contrast_bg" },
+    ] as const;
+    const imageOptions = [{ id: "foreground" }, { id: "contrast_bg" }] as const;
+
+    // 1. 写真レイヤー (前景色) -> 文字レイヤー選択で即座に「文字色」へ自動切替
+    expect(
+      resolveNextSwatchApplyTarget({
+        prevTarget: "foreground",
+        prevLayerId: "layer_photo_1",
+        prevDefaultTarget: "foreground",
+        nextLayerId: "layer_text_1",
+        nextDefaultTarget: "text_color",
+        nextTargetOptions: textOptions,
+      }),
+    ).toBe("text_color");
+
+    // 2. 同じ文字レイヤー上で手動選択した「縁取り」「背景比較」「前景色」は維持される
+    for (const manualTarget of ["text_outline", "contrast_bg", "foreground"] as const) {
+      expect(
+        resolveNextSwatchApplyTarget({
+          prevTarget: manualTarget,
+          prevLayerId: "layer_text_1",
+          prevDefaultTarget: "text_color",
+          nextLayerId: "layer_text_1",
+          nextDefaultTarget: "text_color",
+          nextTargetOptions: textOptions,
+        }),
+      ).toBe(manualTarget);
+    }
+
+    // 3. 写真レイヤーまたは文字レイヤー -> 図形レイヤー選択で「図形塗り」へ自動切替
+    expect(
+      resolveNextSwatchApplyTarget({
+        prevTarget: "foreground",
+        prevLayerId: "layer_photo_1",
+        prevDefaultTarget: "foreground",
+        nextLayerId: "layer_shape_1",
+        nextDefaultTarget: "shape_fill",
+        nextTargetOptions: shapeOptions,
+      }),
+    ).toBe("shape_fill");
+
+    // 4. 同じ図形レイヤーで線種別 (line) へ切り替わると「枠線色」へ追従
+    expect(
+      resolveNextSwatchApplyTarget({
+        prevTarget: "shape_fill",
+        prevLayerId: "layer_shape_1",
+        prevDefaultTarget: "shape_fill",
+        nextLayerId: "layer_shape_1",
+        nextDefaultTarget: "shape_stroke",
+        nextTargetOptions: lineShapeOptions,
+      }),
+    ).toBe("shape_stroke");
+
+    // 5. 単色塗りレイヤーへ移ると「単色塗り」、写真レイヤーへ戻ると「前景色」へ自動切替
+    expect(
+      resolveNextSwatchApplyTarget({
+        prevTarget: "foreground",
+        prevLayerId: "layer_photo_1",
+        prevDefaultTarget: "foreground",
+        nextLayerId: "layer_solid_1",
+        nextDefaultTarget: "solid_fill",
+        nextTargetOptions: solidOptions,
+      }),
+    ).toBe("solid_fill");
+
+    expect(
+      resolveNextSwatchApplyTarget({
+        prevTarget: "solid_fill",
+        prevLayerId: "layer_solid_1",
+        prevDefaultTarget: "solid_fill",
+        nextLayerId: "layer_photo_1",
+        nextDefaultTarget: "foreground",
+        nextTargetOptions: imageOptions,
+      }),
+    ).toBe("foreground");
+
+    // 6. 全定番パレットの色名が 1280×720 4列チップ幅で省略されないコンパクト長（5文字以内）に収まる
+    for (const palette of BUILTIN_COLOR_PALETTES) {
+      for (const swatch of palette.swatches) {
+        expect(swatch.name.length).toBeLessThanOrEqual(5);
+      }
+    }
   });
 });

@@ -42,6 +42,7 @@ import {
   estimateExportFileSize,
   evaluateDeliverCompliance,
   getDeliverSocialPreset,
+  mapDeliverPresetToSummaryPlatformId,
   mapLegacySnsToDeliverPreset,
   resolveDeliverPresetForCanvas,
 } from "./deliverPresetsEngine";
@@ -620,6 +621,21 @@ export function ExportModal({
     videoFps,
   ]);
 
+  const activeSummaryPlatformId = useMemo(
+    () => mapDeliverPresetToSummaryPlatformId(complianceTargetPreset.id),
+    [complianceTargetPreset.id],
+  );
+
+  const secondaryPlatformChecks = useMemo(() => {
+    if (target !== "video") {
+      return estimate.platformChecks.filter((c) => c.platformId === "x_post");
+    }
+    if (!activeSummaryPlatformId) {
+      return estimate.platformChecks;
+    }
+    return estimate.platformChecks.filter((c) => c.platformId !== activeSummaryPlatformId);
+  }, [activeSummaryPlatformId, estimate.platformChecks, target]);
+
   const queueTotals = useMemo(() => computeQueueTotals(queueJobs), [queueJobs]);
 
   if (!studio.exportModalOpen || !studio.project) {
@@ -761,6 +777,13 @@ export function ExportModal({
     setCustomBitrateKbps(null);
   };
 
+  const handleKeepCanvasAspect = () => {
+    setVideoResolutionId(resolveProjectResolutionId());
+    setActiveDeliverPresetId(null);
+    setActiveSnsPresetId(null);
+    setCustomBitrateKbps(null);
+  };
+
   const handleApplyComplianceAction = (check: DeliverComplianceCheck) => {
     const action = check.suggestedAction;
     if (!action) return;
@@ -769,12 +792,34 @@ export function ExportModal({
         if (onOpenProjectSettings) {
           onOpenProjectSettings();
         } else {
+          handleKeepCanvasAspect();
+        }
+        break;
+      case "match_canvas_resolution": {
+        const presetResolved = resolveDeliverPresetForCanvas(complianceTargetPreset, {
+          width: projectVideoWidth,
+          height: projectVideoHeight,
+          fps: projectVideoFps,
+        });
+        const canvasRatio = projectVideoWidth / Math.max(1, projectVideoHeight);
+        const presetRatio = presetResolved.width / Math.max(1, presetResolved.height);
+        const aspectDiff = Math.abs(canvasRatio - presetRatio) / Math.max(canvasRatio, presetRatio);
+        if (aspectDiff > 0.06) {
+          handleKeepCanvasAspect();
+        } else {
           setVideoResolutionId(resolveProjectResolutionId());
         }
         break;
-      case "match_canvas_resolution":
-        setVideoResolutionId(resolveProjectResolutionId());
+      }
+      case "match_preset_resolution": {
+        const presetResolved = resolveDeliverPresetForCanvas(complianceTargetPreset, {
+          width: projectVideoWidth,
+          height: projectVideoHeight,
+          fps: projectVideoFps,
+        });
+        setVideoResolutionId(presetResolved.resolutionOptionId);
         break;
+      }
       case "apply_loudness":
         if (action.targetLoudness) {
           setLoudnessTarget(action.targetLoudness);
@@ -1198,6 +1243,7 @@ export function ExportModal({
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate text-[10px] font-medium text-[var(--text-secondary)]">
                     事前適合チェック：{deliverCompliance.presetLabel}
+                    {activeDeliverPreset ? "" : "（作品比率基準）"}
                   </span>
                   <span
                     data-testid="deliver-compliance-summary-badge"
@@ -1247,7 +1293,7 @@ export function ExportModal({
                               <button
                                 type="button"
                                 data-testid="deliver-keep-canvas-aspect-btn"
-                                onClick={() => setVideoResolutionId(resolveProjectResolutionId())}
+                                onClick={handleKeepCanvasAspect}
                                 className="whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                               >
                                 作品比率を維持
@@ -1762,6 +1808,9 @@ export function ExportModal({
                 {target === "video" && (
                   <span
                     data-testid="export-summary-compliance-pill"
+                    {...(activeSummaryPlatformId
+                      ? { "data-compliance-platform": activeSummaryPlatformId }
+                      : {})}
                     data-compliance-status={deliverCompliance.overallStatus}
                     className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium ${deliverComplianceBadgeStyle(deliverCompliance.overallStatus)}`}
                   >
@@ -1774,10 +1823,7 @@ export function ExportModal({
                     </span>
                   </span>
                 )}
-                {(target === "video"
-                  ? estimate.platformChecks
-                  : estimate.platformChecks.filter((c) => c.platformId === "x_post")
-                ).map((check) => (
+                {secondaryPlatformChecks.map((check) => (
                   <span
                     key={check.platformId}
                     data-compliance-platform={check.platformId}

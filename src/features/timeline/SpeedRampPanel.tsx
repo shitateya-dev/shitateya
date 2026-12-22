@@ -389,23 +389,37 @@ export function SpeedRampPanel({
       }`}
     >
       {/* Header: Title + Live Output Duration Readout */}
-      <div className="flex items-center justify-between gap-2 text-[10px]">
-        <div className="flex items-center gap-1.5">
+      <div
+        data-testid="speed-ramp-header"
+        className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1 text-[10px]"
+      >
+        <div className="flex shrink-0 items-center gap-1 whitespace-nowrap">
           <Gauge className="h-3.5 w-3.5 shrink-0" style={{ color: accentStroke }} />
-          <span className="font-semibold text-[var(--text-primary)]">
-            スピードランプ / リタイム
+          <span
+            data-testid="speed-ramp-title"
+            className="whitespace-nowrap font-semibold text-[var(--text-primary)]"
+          >
+            スピードランプ
           </span>
         </div>
         <div
           data-testid="speed-ramp-duration-readout"
-          className="flex items-center gap-1 font-mono text-[10px] tabular-nums"
+          className="flex shrink-0 items-center gap-1 whitespace-nowrap font-mono text-[10px] tabular-nums"
         >
-          <span className="text-[var(--text-muted)]">{formatDurationSeconds(safeDurationMs)}</span>
-          <span className="text-[var(--text-muted)]">-&gt;</span>
-          <span className="font-semibold" style={{ color: accentStroke }}>
+          <span className="whitespace-nowrap text-[var(--text-muted)]">
+            {formatDurationSeconds(safeDurationMs)}
+          </span>
+          <span
+            data-testid="speed-ramp-duration-arrow"
+            aria-hidden="true"
+            className="shrink-0 whitespace-nowrap text-[var(--text-muted)]"
+          >
+            →
+          </span>
+          <span className="whitespace-nowrap font-semibold" style={{ color: accentStroke }}>
             {formatDurationSeconds(retimedDurationMs)}
           </span>
-          <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 text-[9px] text-[var(--text-secondary)]">
+          <span className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 text-[9px] text-[var(--text-secondary)]">
             {deltaBadgeText}
           </span>
         </div>
