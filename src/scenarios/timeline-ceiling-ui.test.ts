@@ -22,6 +22,7 @@ import {
   mapTransitionStyleToLegacyKind,
   proEditsStoreActions,
   resetProEditsState,
+  resolveAdjustmentScopeMode,
   resolveAudioSplitWindow,
   snapPlayheadToMarkersAndPoints,
   summarizeAdjustmentEffects,
@@ -646,6 +647,7 @@ describe("Timeline プロ演出 UI 利用者シナリオ (Issue #29)", () => {
 
     // 除外開始トラック（より下のみ）モードでも英語トラック名が露出しない
     proEditsStoreActions.updateAdjustmentClip(adj.id, {
+      scopeMode: "below",
       targetTrackIds: [],
       applyBelowTrackId: "v2",
     });
@@ -657,5 +659,78 @@ describe("Timeline プロ演出 UI 利用者シナリオ (Issue #29)", () => {
     );
     expect(belowHtml).toContain("V2 オーバーレイ より下");
     expect(belowHtml).not.toContain("Video 2 (Overlay / PiP)");
+
+    // 7. Issue #437: 「指定トラックのみ」で V1 のチェックを先に外しても「すべての映像トラック」に戻らず、
+    //    チェックボックスと案内を維持したまま V2 オーバーレイだけを選び直せること
+    proEditsStoreActions.updateAdjustmentClip(adj.id, {
+      scopeMode: "selected",
+      targetTrackIds: ["v1"],
+      applyBelowTrackId: null,
+    });
+    proEditsStoreActions.updateAdjustmentClip(adj.id, {
+      scopeMode: "selected",
+      targetTrackIds: [],
+      applyBelowTrackId: null,
+    });
+    const clearedSpecific = getProEditsState().adjustmentClips[0];
+    expect(resolveAdjustmentScopeMode(clearedSpecific)).toBe("selected");
+    expect(clearedSpecific.targetTrackIds).toEqual([]);
+    // 0 件選択の過渡状態で全トラック適用へ勝手に切り替わらず、プレビュー上は未適用（none）に留まる
+    expect(resolveAdjustmentTrackPlacement(clearedSpecific, ["v1", "v2"], ["v1", "v2"])).toEqual({
+      kind: "none",
+    });
+    expect(summarizeAdjustmentEffects(clearedSpecific, timeline.tracks)).toContain(
+      "対象トラック未選択",
+    );
+
+    const clearedHtml = renderToStaticMarkup(
+      createElement(ProEditsInspectorTab, {
+        studio,
+        selectedClip: timeline.tracks[0].clips[0],
+      }),
+    );
+    expect(clearedHtml).toContain('<option value="selected" selected="">');
+    expect(clearedHtml).toContain('aria-label="調整対象 V1 メイン映像"');
+    expect(clearedHtml).toContain('aria-label="調整対象 V2 オーバーレイ"');
+    expect(clearedHtml).toContain("適用する映像トラックを1つ以上選んでください");
+
+    // そのまま V2 オーバーレイだけをチェックし直すと、V1 には掛からず V2 だけが対象になる
+    proEditsStoreActions.updateAdjustmentClip(adj.id, {
+      scopeMode: "selected",
+      targetTrackIds: ["v2"],
+      applyBelowTrackId: null,
+    });
+    const reselectedV2 = getProEditsState().adjustmentClips[0];
+    expect(resolveAdjustmentScopeMode(reselectedV2)).toBe("selected");
+    expect(resolveAdjustmentTrackPlacement(reselectedV2, ["v1", "v2"], ["v1"])).toEqual({
+      kind: "none",
+    });
+    expect(resolveAdjustmentTrackPlacement(reselectedV2, ["v1", "v2"], ["v1", "v2"])).toEqual({
+      kind: "isolated_orders",
+      orders: [1],
+    });
+    const reselectedHtml = renderToStaticMarkup(
+      createElement(ProEditsInspectorTab, {
+        studio,
+        selectedClip: timeline.tracks[0].clips[0],
+      }),
+    );
+    expect(reselectedHtml).toContain('<option value="selected" selected="">');
+    expect(reselectedHtml).not.toContain("適用する映像トラックを1つ以上選んでください");
+    expect(summarizeAdjustmentEffects(reselectedV2, timeline.tracks)).toContain(
+      "V2 オーバーレイ のみ",
+    );
+
+    // 明示的に「すべての映像トラック」へ戻した場合のみ after_all へ戻る
+    proEditsStoreActions.updateAdjustmentClip(adj.id, {
+      scopeMode: "all",
+      targetTrackIds: [],
+      applyBelowTrackId: null,
+    });
+    const allAgain = getProEditsState().adjustmentClips[0];
+    expect(resolveAdjustmentScopeMode(allAgain)).toBe("all");
+    expect(resolveAdjustmentTrackPlacement(allAgain, ["v1", "v2"], ["v1", "v2"])).toEqual({
+      kind: "after_all",
+    });
   });
 });
