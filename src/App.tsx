@@ -2814,8 +2814,16 @@ export function App({
             className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]"
           >
             <FairlightRackPanel
+              projectId={activeProjectId ?? undefined}
               chain={activeAudioChain}
               onChange={handleAudioChainChange}
+              onVoiceCleanupChange={(trackId, nextState) => {
+                void studio.syncTrackVoiceCleanup?.(
+                  trackId,
+                  nextState?.spec ?? null,
+                  nextState?.bypassCompare ?? false,
+                );
+              }}
               targetLabel={activeAudioTarget.label}
               targetOptions={audioTargets}
               selectedTargetId={activeAudioTarget.id}

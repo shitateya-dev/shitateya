@@ -82,6 +82,7 @@ import {
   type SetSubtitleKaraokeInput_Deserialize,
   type SetTrackAudioMixInput,
   type SetTrackStateInput_Deserialize,
+  type SetTrackVoiceCleanupInput_Deserialize,
   type SetTransitionInput_Deserialize,
   type SetWorkspaceInput,
   type SplitTimelineClipInput_Deserialize,
@@ -105,6 +106,7 @@ import {
   type UpsertCustomLutInput,
   type UpsertDuckingRuleInput,
   type UpsertSubtitleCueInput,
+  type VoiceCleanupSpecDto_Serialize,
 } from "../generated/bindings";
 import {
   DEFAULT_CLIP_TRANSFORM,
@@ -152,6 +154,9 @@ export interface ExtendedStudioClient extends StudioClient {
   ) => Promise<TimelineSnapshotDto_Serialize>;
   setDefaultKaraokeSubtitle?: (
     input: SetDefaultKaraokeSubtitleInput_Deserialize,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
+  setTrackVoiceCleanup?: (
+    input: SetTrackVoiceCleanupInput_Deserialize,
   ) => Promise<TimelineSnapshotDto_Serialize>;
   updateClipKeyframe?: (
     input: UpdateClipKeyframeInput_Deserialize,
@@ -2247,6 +2252,48 @@ export function createBrowserStudioClient(options?: {
       return deepClone(tl);
     },
 
+    async setTrackVoiceCleanup(
+      input: SetTrackVoiceCleanupInput_Deserialize,
+    ): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const trackId = input.trackId.trim();
+      if (trackId !== "master") {
+        const track = tl.tracks.find((item) => item.id === trackId);
+        if (!track) {
+          throw new Error(`Track not found: ${trackId}`);
+        }
+        if (track.kind === "subtitle") {
+          throw new Error(`Voice cleanup cannot be applied to subtitle track: ${trackId}`);
+        }
+      }
+      const nextMap: Record<string, VoiceCleanupSpecDto_Serialize> = {
+        ...(tl.trackVoiceCleanup ?? {}),
+      };
+      if (input.voiceCleanup) {
+        nextMap[trackId] = {
+          enabled: Boolean(input.voiceCleanup.enabled),
+          presetId: input.voiceCleanup.presetId,
+          voiceIsolationPct: input.voiceCleanup.voiceIsolationPct ?? 0,
+          rumbleCutHz: input.voiceCleanup.rumbleCutHz,
+          deEsserReductionDb: input.voiceCleanup.deEsserReductionDb ?? 0,
+          deEsserFreqHz: input.voiceCleanup.deEsserFreqHz,
+          humRemovalMode: input.voiceCleanup.humRemovalMode,
+          clarityBoostDb: input.voiceCleanup.clarityBoostDb ?? 0,
+          bypassed: Boolean(input.voiceCleanup.bypassed),
+        };
+      } else {
+        delete nextMap[trackId];
+      }
+      if (Object.keys(nextMap).length > 0) {
+        tl.trackVoiceCleanup = nextMap;
+      } else {
+        delete tl.trackVoiceCleanup;
+      }
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
     async upsertClipKeyframe(
       input: UpsertClipKeyframeInput,
     ): Promise<TimelineSnapshotDto_Serialize> {
@@ -2877,6 +2924,7 @@ export function createTauriStudioClient(
     deleteCustomLut: (input) => tauriCommands.deleteCustomLut(input),
     setSubtitleKaraoke: (input) => tauriCommands.setSubtitleKaraoke(input),
     setDefaultKaraokeSubtitle: (input) => tauriCommands.setDefaultKaraokeSubtitle(input),
+    setTrackVoiceCleanup: (input) => tauriCommands.setTrackVoiceCleanup(input),
     upsertClipKeyframe: (input) => tauriCommands.upsertClipKeyframe(input),
     updateClipKeyframe: (input) => tauriCommands.updateClipKeyframe(input),
     removeClipKeyframe: (input) => tauriCommands.removeClipKeyframe(input),

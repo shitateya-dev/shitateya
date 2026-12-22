@@ -85,6 +85,7 @@ export const commands = {
 	deleteCustomLut: (input: DeleteCustomLutInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("delete_custom_lut", { input }, options),
 	setSubtitleKaraoke: (input: SetSubtitleKaraokeInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_subtitle_karaoke", { input }, options),
 	setDefaultKaraokeSubtitle: (input: SetDefaultKaraokeSubtitleInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_default_karaoke_subtitle", { input }, options),
+	setTrackVoiceCleanup: (input: SetTrackVoiceCleanupInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_track_voice_cleanup", { input }, options),
 	upsertClipKeyframe: (input: UpsertClipKeyframeInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("upsert_clip_keyframe", { input }, options),
 	updateClipKeyframe: (input: UpdateClipKeyframeInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("update_clip_keyframe", { input }, options),
 	removeClipKeyframe: (input: RemoveClipKeyframeInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_clip_keyframe", { input }, options),
@@ -1598,6 +1599,8 @@ export type HslQualifierSpecDto = {
 	grade: HslQualifierGradeDto,
 };
 
+export type HumRemovalModeDto = "off" | "50hz_east_jp" | "60hz_west_jp";
+
 export type ImageExportFormatDto = "png" | "jpeg" | "webp";
 
 export type ImportLibraryAssetResultDto = ImportLibraryAssetResultDto_Serialize | ImportLibraryAssetResultDto_Deserialize;
@@ -2807,6 +2810,20 @@ export type SetTrackStateInput_Serialize = {
 	volumeDb: number | null,
 };
 
+export type SetTrackVoiceCleanupInput = SetTrackVoiceCleanupInput_Serialize | SetTrackVoiceCleanupInput_Deserialize;
+
+export type SetTrackVoiceCleanupInput_Deserialize = {
+	projectId: string,
+	trackId: string,
+	voiceCleanup?: VoiceCleanupSpecDto_Deserialize | null,
+};
+
+export type SetTrackVoiceCleanupInput_Serialize = {
+	projectId: string,
+	trackId: string,
+	voiceCleanup?: VoiceCleanupSpecDto_Serialize,
+};
+
 export type SetTransitionInput = SetTransitionInput_Serialize | SetTransitionInput_Deserialize;
 
 export type SetTransitionInput_Deserialize = {
@@ -3110,6 +3127,7 @@ export type TimelineSnapshotDto_Deserialize = {
 	markers?: TimelineMarkerDto_Deserialize[] | null,
 	customLuts?: CustomLutEntryDto[] | null,
 	defaultKaraokeSubtitle?: KaraokeSubtitleSpecDto_Deserialize | null,
+	trackVoiceCleanup?: { [key in string]: VoiceCleanupSpecDto_Deserialize } | null,
 	revision: number,
 };
 
@@ -3130,6 +3148,7 @@ export type TimelineSnapshotDto_Serialize = {
 	markers?: TimelineMarkerDto_Serialize[],
 	customLuts?: CustomLutEntryDto[],
 	defaultKaraokeSubtitle?: KaraokeSubtitleSpecDto_Serialize,
+	trackVoiceCleanup?: { [key in string]: VoiceCleanupSpecDto_Serialize },
 	revision: number,
 };
 
@@ -3435,6 +3454,32 @@ export type Vec3Dto = {
 	x: number | null,
 	y: number | null,
 	z: number | null,
+};
+
+export type VoiceCleanupSpecDto = VoiceCleanupSpecDto_Serialize | VoiceCleanupSpecDto_Deserialize;
+
+export type VoiceCleanupSpecDto_Deserialize = {
+	enabled: boolean,
+	presetId: string,
+	voiceIsolationPct: number | null,
+	rumbleCutHz: number,
+	deEsserReductionDb: number | null,
+	deEsserFreqHz: number,
+	humRemovalMode: HumRemovalModeDto,
+	clarityBoostDb: number | null,
+	bypassed?: boolean,
+};
+
+export type VoiceCleanupSpecDto_Serialize = {
+	enabled: boolean,
+	presetId: string,
+	voiceIsolationPct: number | null,
+	rumbleCutHz: number,
+	deEsserReductionDb: number | null,
+	deEsserFreqHz: number,
+	humRemovalMode: HumRemovalModeDto,
+	clarityBoostDb: number | null,
+	bypassed: boolean,
 };
 
 export type WorkspaceModeDto = "photo" | "timeline";

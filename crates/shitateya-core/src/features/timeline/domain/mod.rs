@@ -16,6 +16,7 @@ pub mod subtitle_wrap;
 pub mod subtitles;
 pub mod transitions;
 pub mod visibility;
+pub mod voice_cleanup;
 
 pub use advanced_color::{
     evaluate_effective_grade_with_node_graph, ClipAdvancedColorSpec, ClipLutSpec, ColorCurvePoint,
@@ -130,6 +131,14 @@ pub use visibility::{
     collect_renderable_visual_clips, is_subtitle_track_renderable, is_visual_clip_renderable,
     is_visual_track_renderable, resolve_visible_visual_clips_at, visual_clip_visible_end_ms,
     RenderableVisualClipRef, VisibleVisualClipRef,
+};
+pub use voice_cleanup::{
+    build_voice_cleanup_ffmpeg_filters, build_voice_cleanup_filter_stages,
+    encode_stereo_f32_pcm_to_wav_i16_bytes, HumRemovalMode, VoiceCleanupBiquadKind,
+    VoiceCleanupFilterStage, VoiceCleanupProcessor, VoiceCleanupSpec, DEFAULT_DEESSER_FREQ_HZ,
+    MAX_CLARITY_BOOST_DB, MAX_DEESSER_FREQ_HZ, MAX_DEESSER_REDUCTION_DB, MAX_RUMBLE_CUT_HZ,
+    MAX_VOICE_ISOLATION_PCT, MIN_CLARITY_BOOST_DB, MIN_DEESSER_FREQ_HZ, MIN_DEESSER_REDUCTION_DB,
+    MIN_RUMBLE_CUT_HZ, MIN_VOICE_ISOLATION_PCT, VOICE_CLEANUP_PRESET_IDS,
 };
 
 use std::collections::BTreeMap;
@@ -1122,6 +1131,9 @@ pub struct TimelineSequence {
     /// Optional project-wide default karaoke / broadcast subtitle styling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_karaoke_subtitle: Option<KaraokeSubtitleSpec>,
+    /// Per-track (and `"master"` bus) Fairlight Voice Cleanup specifications persisted inside `.sht`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub track_voice_cleanup: BTreeMap<String, VoiceCleanupSpec>,
     pub revision: u32,
 }
 
@@ -1155,6 +1167,7 @@ impl TimelineSequence {
             clip_advanced_color: BTreeMap::new(),
             custom_luts: BTreeMap::new(),
             default_karaoke_subtitle: None,
+            track_voice_cleanup: BTreeMap::new(),
             revision: 1,
         }
     }
@@ -1632,6 +1645,53 @@ impl TimelineSequence {
 
     pub fn clip_advanced_color(&self, clip_id: &str) -> Option<&ClipAdvancedColorSpec> {
         self.clip_advanced_color.get(clip_id)
+    }
+
+    pub fn track_voice_cleanup(&self, track_id: &str) -> Option<&VoiceCleanupSpec> {
+        self.track_voice_cleanup.get(track_id)
+    }
+
+    pub fn set_track_voice_cleanup(
+        &mut self,
+        track_id: &str,
+        spec: Option<VoiceCleanupSpec>,
+    ) -> Result<(), TimelineError> {
+        let normalized_id = track_id.trim();
+        if normalized_id.is_empty() {
+            return Err(TimelineError::InvalidSpec(
+                "voice_cleanup track_id must not be empty".to_string(),
+            ));
+        }
+        if normalized_id != "master" {
+            let track = self
+                .tracks
+                .iter()
+                .find(|t| t.id == normalized_id)
+                .ok_or_else(|| TimelineError::TrackNotFound(normalized_id.to_string()))?;
+            if track.kind == TrackKind::Subtitle {
+                return Err(TimelineError::InvalidSpec(format!(
+                    "Voice cleanup applies to audio/video tracks or 'master' only (track '{normalized_id}' is a subtitle track)"
+                )));
+            }
+        }
+        match spec {
+            Some(mut s) => {
+                if s.preset_id.trim().is_empty() {
+                    s.preset_id = "custom".to_string();
+                }
+                s.validate()?;
+                if s.is_default() {
+                    self.track_voice_cleanup.remove(normalized_id);
+                } else {
+                    self.track_voice_cleanup
+                        .insert(normalized_id.to_string(), s);
+                }
+            }
+            None => {
+                self.track_voice_cleanup.remove(normalized_id);
+            }
+        }
+        Ok(())
     }
 
     pub fn set_clip_advanced_color(

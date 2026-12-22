@@ -133,7 +133,7 @@ import {
   toggleMasteringAbCompare,
 } from "./loudnessMasteringEngine";
 import { VoiceCleanupPanel } from "./VoiceCleanupPanel";
-import { useVoiceCleanupTrackState } from "./voiceCleanupStore";
+import { useVoiceCleanupTrackState, type VoiceCleanupTrackState } from "./voiceCleanupStore";
 
 export type FairlightWorkspaceView = "dsp" | "mixer";
 export type FairlightRackSection = "all" | "eq" | "dynamics" | "fx" | "pitch_auto";
@@ -159,6 +159,7 @@ export const FAIRLIGHT_WORKSPACE_VIEWS: readonly {
 export interface FairlightTargetOption {
   id: string;
   label: string;
+  trackId?: string;
 }
 
 export interface FairlightClipSyncStatus {
@@ -225,6 +226,7 @@ export interface FairlightRackPanelProps {
   ) => void;
   duckingCurveOptions?: AutoDuckingCurveOptions;
   onDuckingCurveOptionsChange?: (next: Required<AutoDuckingCurveOptions>) => void;
+  onVoiceCleanupChange?: (trackId: string, nextState: VoiceCleanupTrackState | null) => void;
 }
 
 const EQ_SVG_WIDTH = 520;
@@ -503,6 +505,7 @@ export function FairlightRackPanel({
   onVolumeAutomationPointsChange,
   duckingCurveOptions,
   onDuckingCurveOptionsChange,
+  onVoiceCleanupChange,
 }: FairlightRackPanelProps) {
   const [internalChain, setInternalChain] = useState<FairlightAudioChain>(
     createDefaultFairlightChain,
@@ -641,7 +644,24 @@ export function FairlightRackPanel({
     [rawSelectedMixerStripId, resolvedMixerState.tracks, targetLabel],
   );
 
-  const voiceCleanupTrackId = selectedTargetId ?? effectiveSelectedMixerStripId ?? "master";
+  const selectedTargetOption = useMemo(
+    () => targetOptions?.find((opt) => opt.id === selectedTargetId) ?? null,
+    [selectedTargetId, targetOptions],
+  );
+  const voiceCleanupTrackId = useMemo(() => {
+    if (selectedTargetOption?.trackId) {
+      return selectedTargetOption.trackId;
+    }
+    if (selectedTargetId) {
+      if (selectedTargetId.startsWith("track:")) {
+        return selectedTargetId.slice("track:".length);
+      }
+      if (!selectedTargetId.startsWith("clip:")) {
+        return selectedTargetId;
+      }
+    }
+    return effectiveSelectedMixerStripId ?? "master";
+  }, [effectiveSelectedMixerStripId, selectedTargetId, selectedTargetOption]);
   const voiceCleanupState = useVoiceCleanupTrackState(projectId, voiceCleanupTrackId);
 
   const commitChain = (next: FairlightAudioChain, meta?: { immediate?: boolean }) => {
@@ -1996,6 +2016,7 @@ export function FairlightRackPanel({
                 trackId={voiceCleanupTrackId}
                 disabled={chainBypassed}
                 sampleRateHz={chain.sampleRateHz}
+                onVoiceCleanupChange={onVoiceCleanupChange}
               />
             )}
 

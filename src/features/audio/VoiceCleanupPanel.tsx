@@ -22,7 +22,11 @@ import {
   type VoiceCleanupPresetId,
   type VoiceCleanupSpec,
 } from "./voiceCleanupEngine";
-import { useVoiceCleanupTrackState, voiceCleanupActions } from "./voiceCleanupStore";
+import {
+  useVoiceCleanupTrackState,
+  type VoiceCleanupTrackState,
+  voiceCleanupActions,
+} from "./voiceCleanupStore";
 
 export interface VoiceCleanupPanelProps {
   projectId?: string;
@@ -31,6 +35,7 @@ export interface VoiceCleanupPanelProps {
   defaultOpen?: boolean;
   sampleRateHz?: number;
   className?: string;
+  onVoiceCleanupChange?: (trackId: string, nextState: VoiceCleanupTrackState | null) => void;
 }
 
 const SVG_WIDTH = 720;
@@ -63,6 +68,7 @@ export function VoiceCleanupPanel({
   defaultOpen = false,
   sampleRateHz = DEFAULT_AUDIO_SAMPLE_RATE_HZ,
   className = "",
+  onVoiceCleanupChange,
 }: VoiceCleanupPanelProps) {
   const [isOpen, setIsOpen] = useState<boolean>(defaultOpen);
   const trackState = useVoiceCleanupTrackState(projectId, trackId);
@@ -147,27 +153,32 @@ export function VoiceCleanupPanel({
 
   const handleSelectPreset = (presetId: VoiceCleanupPresetId) => {
     if (disabled) return;
-    voiceCleanupActions.applyPreset(projectId, trackId, presetId);
+    const next = voiceCleanupActions.applyPreset(projectId, trackId, presetId);
+    onVoiceCleanupChange?.(trackId, next);
   };
 
   const handleUpdate = (patch: Partial<VoiceCleanupSpec>) => {
     if (disabled) return;
-    voiceCleanupActions.updateSpec(projectId, trackId, patch);
+    const next = voiceCleanupActions.updateSpec(projectId, trackId, patch);
+    onVoiceCleanupChange?.(trackId, next);
   };
 
   const handleToggleEnabled = () => {
     if (disabled) return;
-    voiceCleanupActions.setEnabled(projectId, trackId, !spec.enabled);
+    const next = voiceCleanupActions.setEnabled(projectId, trackId, !spec.enabled);
+    onVoiceCleanupChange?.(trackId, next);
   };
 
   const handleToggleBypassCompare = () => {
     if (disabled) return;
-    voiceCleanupActions.toggleBypassCompare(projectId, trackId);
+    const next = voiceCleanupActions.toggleBypassCompare(projectId, trackId);
+    onVoiceCleanupChange?.(trackId, next);
   };
 
   const handleReset = () => {
     if (disabled) return;
     voiceCleanupActions.resetTrack(projectId, trackId);
+    onVoiceCleanupChange?.(trackId, null);
   };
 
   const statusBadgeText = bypassCompare

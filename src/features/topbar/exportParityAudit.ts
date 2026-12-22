@@ -12,6 +12,7 @@ import {
   useVoiceCleanupStore,
   type VoiceCleanupStoreState,
 } from "../audio/voiceCleanupStore";
+import { voiceCleanupTrackStateFromDto } from "../audio/voiceCleanupSync";
 import {
   type ClipLutStoreState,
   getClipLutStoreState,
@@ -153,8 +154,8 @@ export const EFFECT_EXPORT_BACKEND_SUPPORT: Readonly<
   voice_cleanup: Object.freeze({
     id: "voice_cleanup",
     labelJa: "音声クリア化",
-    backendExportSupported: false,
-    detailJa: PREVIEW_ONLY_DETAIL_JA,
+    backendExportSupported: true,
+    detailJa: BACKEND_SUPPORTED_DETAIL_JA,
   }),
   basic_color: Object.freeze({
     id: "basic_color",
@@ -512,7 +513,8 @@ export function auditExportEffectParity(input: ExportParityAuditInput): ExportPa
     }
   }
 
-  // Voice Cleanup (per-project / per-track Web Audio dialogue cleanup)
+  // Voice Cleanup (per-project / per-track & master bus — persisted in `.sht` and rendered in Rust export)
+  const countedVoiceCleanupTrackIds = new Set<string>();
   if (input.voiceCleanupState) {
     const projectPrefix = makeVoiceCleanupStorageKey(projectId, "master").slice(
       0,
@@ -528,6 +530,22 @@ export function auditExportEffectParity(input: ExportParityAuditInput): ExportPa
         buildVoiceCleanupFilterStageSpecs(entry.spec).length > 0
       ) {
         counts.voice_cleanup += 1;
+        countedVoiceCleanupTrackIds.add(trackId);
+      }
+    }
+  }
+  if (timeline?.trackVoiceCleanup) {
+    for (const [trackId, dto] of Object.entries(timeline.trackVoiceCleanup)) {
+      if (!dto || countedVoiceCleanupTrackIds.has(trackId)) continue;
+      if (!audibleTrackIds.has(trackId)) continue;
+      const entry = voiceCleanupTrackStateFromDto(dto);
+      if (
+        !entry.bypassCompare &&
+        entry.spec.enabled &&
+        buildVoiceCleanupFilterStageSpecs(entry.spec).length > 0
+      ) {
+        counts.voice_cleanup += 1;
+        countedVoiceCleanupTrackIds.add(trackId);
       }
     }
   }

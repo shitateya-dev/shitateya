@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -859,6 +861,9 @@ pub struct TimelineSnapshotDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub default_karaoke_subtitle: Option<KaraokeSubtitleSpecDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub track_voice_cleanup: Option<BTreeMap<String, VoiceCleanupSpecDto>>,
     pub revision: u32,
 }
 
@@ -1453,4 +1458,40 @@ pub struct SetDefaultKaraokeSubtitleInput {
     #[serde(default)]
     #[specta(optional)]
     pub apply_to_existing_cues: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+pub enum HumRemovalModeDto {
+    #[default]
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "50hz_east_jp")]
+    EastJp50Hz,
+    #[serde(rename = "60hz_west_jp")]
+    WestJp60Hz,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceCleanupSpecDto {
+    pub enabled: bool,
+    pub preset_id: String,
+    pub voice_isolation_pct: f64,
+    pub rumble_cut_hz: u32,
+    pub de_esser_reduction_db: f64,
+    pub de_esser_freq_hz: u32,
+    pub hum_removal_mode: HumRemovalModeDto,
+    pub clarity_boost_db: f64,
+    #[serde(default)]
+    pub bypassed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetTrackVoiceCleanupInput {
+    pub project_id: String,
+    pub track_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub voice_cleanup: Option<VoiceCleanupSpecDto>,
 }

@@ -77,9 +77,9 @@ use crate::commands::timeline::{
     set_audio_mix_preset, set_audio_split_edit, set_clip_advanced_color, set_clip_audio_mix,
     set_clip_blend_mode, set_clip_speed_ramp, set_clip_transition, set_default_karaoke_subtitle,
     set_styled_transition, set_subtitle_karaoke, set_track_audio_mix, set_track_state,
-    snap_to_nearest_marker, split_timeline_clip, trim_timeline_clip, update_clip_adjustment,
-    update_clip_keyframe, update_clip_transform, upsert_adjustment_clip, upsert_clip_keyframe,
-    upsert_custom_lut, upsert_ducking_rule, upsert_subtitle_cue,
+    set_track_voice_cleanup, snap_to_nearest_marker, split_timeline_clip, trim_timeline_clip,
+    update_clip_adjustment, update_clip_keyframe, update_clip_transform, upsert_adjustment_clip,
+    upsert_clip_keyframe, upsert_custom_lut, upsert_ducking_rule, upsert_subtitle_cue,
 };
 use crate::commands::AppState;
 use crate::contracts::{AgentSyncEventDto, ExportProgressEventDto};
@@ -481,6 +481,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             delete_custom_lut,
             set_subtitle_karaoke,
             set_default_karaoke_subtitle,
+            set_track_voice_cleanup,
             upsert_clip_keyframe,
             update_clip_keyframe,
             remove_clip_keyframe,
@@ -1358,6 +1359,7 @@ mod tests {
                             ),
                             custom_luts: None,
                             default_karaoke_subtitle: None,
+                            track_voice_cleanup: None,
                             revision: seq.revision,
                         },
                     };
