@@ -1311,6 +1311,12 @@ fn to_model3d_layer_spec_dto(spec: Model3dLayerSpec) -> Model3dLayerSpecDto {
         metallic: spec.metallic,
         roughness: spec.roughness,
         supersample: spec.supersample,
+        environment_preset: spec.environment_preset.as_str().to_string(),
+        environment_intensity: spec.environment_intensity,
+        rim_light_intensity: spec.rim_light_intensity,
+        ground_shadow_enabled: spec.ground_shadow_enabled,
+        ground_shadow_opacity: spec.ground_shadow_opacity,
+        ground_shadow_softness: spec.ground_shadow_softness,
     }
 }
 

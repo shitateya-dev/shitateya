@@ -13,6 +13,10 @@ use crate::features::scene3d::domain::scene::{
     validate_camera, AlphaMode, BackgroundMode, LightingRig, Material3D, RenderSettings, Scene3D,
     Scene3DError,
 };
+use crate::features::scene3d::domain::studio_lighting::{
+    evaluate_studio_rim_and_fill, sample_studio_environment, sample_studio_environment_irradiance,
+    ObjectShadowFootprint, PreparedGroundShadow, StudioEnvPreset,
+};
 
 /// Number of output pixel rows per L2-cache-resident rasterization strip.
 /// At `ss=2` and 1080px width (`rw=2160`), 32 output rows = 64 supersampled rows:
@@ -258,6 +262,10 @@ struct PreparedLighting {
     ambient_linear: Vec3,
     directional: Vec<PreparedDirectionalLight>,
     point: Vec<PreparedPointLight>,
+    environment_preset: StudioEnvPreset,
+    environment_intensity: f32,
+    effective_rim_intensity: f32,
+    has_studio_ibl: bool,
 }
 
 impl PreparedLighting {
@@ -285,10 +293,24 @@ impl PreparedLighting {
                 }
             })
             .collect();
+        let environment_preset = lighting.environment_preset;
+        let environment_intensity = lighting.environment_intensity.clamp(0.0, 2.0);
+        let effective_rim_intensity = if lighting.rim_light_intensity > 0.0 {
+            lighting.rim_light_intensity.clamp(0.0, 2.0)
+        } else {
+            environment_preset.default_rim_intensity()
+        };
+        let has_studio_ibl = (environment_preset != StudioEnvPreset::None
+            && environment_intensity > 0.0)
+            || effective_rim_intensity > 0.0;
         Self {
             ambient_linear,
             directional,
             point,
+            environment_preset,
+            environment_intensity,
+            effective_rim_intensity,
+            has_studio_ibl,
         }
     }
 }
@@ -480,6 +502,13 @@ fn render_objects_into_rgba(
     let mut union_min_y = i32::MAX;
     let mut union_max_x = i32::MIN;
     let mut union_max_y = i32::MIN;
+    let collect_footprints =
+        lighting_rig.ground_shadow_enabled && lighting_rig.ground_shadow_opacity > 0.001;
+    let mut shadow_footprints: Vec<ObjectShadowFootprint> = if collect_footprints {
+        Vec::with_capacity(objects.len())
+    } else {
+        Vec::new()
+    };
 
     // Geometry stage: transform unique vertices once per object, stack-clip, cull, and build
     // prepared triangle lists + tight screen-space bounding box.
@@ -491,13 +520,26 @@ fn render_objects_into_rgba(
 
         scratch.transformed_verts.clear();
         scratch.transformed_verts.reserve(obj.mesh.vertices.len());
+        let mut fp_min = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
+        let mut fp_max = Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
         for v in &obj.mesh.vertices {
+            let world_pos = model_mat.transform_point(v.position);
+            if collect_footprints {
+                fp_min = fp_min.min(world_pos);
+                fp_max = fp_max.max(world_pos);
+            }
             scratch.transformed_verts.push(ClipVertex {
                 clip: mvp.mul_vec4(Vec4::from_vec3(v.position, 1.0)),
-                world_pos: model_mat.transform_point(v.position),
+                world_pos,
                 world_normal: transform_normal(&normal_mat, v.normal),
                 uv: v.uv,
                 color: v.color,
+            });
+        }
+        if collect_footprints && fp_min.is_finite() && fp_max.is_finite() {
+            shadow_footprints.push(ObjectShadowFootprint {
+                min: fp_min,
+                max: fp_max,
             });
         }
 
@@ -626,6 +668,32 @@ fn render_objects_into_rgba(
         }
     }
 
+    let ground_shadow = if collect_footprints && !shadow_footprints.is_empty() {
+        let key_ray_dir = lighting_rig
+            .directional_lights
+            .iter()
+            .find(|l| l.enabled && l.intensity > 0.0)
+            .map(|l| l.direction)
+            .unwrap_or(Vec3::new(-0.35, -0.55, -0.75));
+        PreparedGroundShadow::build(
+            &shadow_footprints,
+            key_ray_dir,
+            lighting_rig.ground_shadow_opacity,
+            lighting_rig.ground_shadow_softness,
+            camera,
+            view_proj,
+            settings.width,
+            settings.height,
+        )
+    } else {
+        None
+    };
+    let bg_ground_shadow = if is_transparent_bg {
+        None
+    } else {
+        ground_shadow.as_ref()
+    };
+
     if !translucent_tris.is_empty() {
         translucent_tris.sort_by(|a, b| b.view_depth.total_cmp(&a.view_depth));
     }
@@ -661,6 +729,7 @@ fn render_objects_into_rgba(
             &masked_tris,
             &translucent_tris,
             &lighting,
+            bg_ground_shadow,
             eye_world,
             settings,
             out_x0,
@@ -705,6 +774,7 @@ fn render_objects_into_rgba(
                         masked_ref,
                         translucent_ref,
                         lighting_ref,
+                        bg_ground_shadow,
                         eye_world,
                         settings,
                         out_x0,
@@ -721,6 +791,16 @@ fn render_objects_into_rgba(
             }
         });
     }
+
+    if is_transparent_bg {
+        if let Some(ref shadow) = ground_shadow {
+            shadow.composite_under_transparent_rgba(
+                out_pixels,
+                settings.width,
+                settings.alpha_mode,
+            );
+        }
+    }
 }
 
 /// Renders output rows `[band_y0, band_y1)` in L2-cache-resident horizontal strips using:
@@ -734,6 +814,7 @@ fn render_band_in_strips(
     masked_tris: &[PreparedTriangle<'_>],
     translucent_tris: &[PreparedTriangle<'_>],
     lighting: &PreparedLighting,
+    bg_ground_shadow: Option<&PreparedGroundShadow>,
     eye_world: Vec3,
     settings: RenderSettings,
     out_x0: u32,
@@ -825,6 +906,7 @@ fn render_band_in_strips(
                 tri_id_slice,
                 depth_slice,
                 lighting,
+                bg_ground_shadow,
                 eye_world,
                 settings,
                 tile_ox,
@@ -848,10 +930,13 @@ fn render_band_in_strips(
             fill_background_strip(
                 color_slice,
                 tile_rw,
+                tile_ox as u32,
                 strip_sy0 as u32,
                 strip_rh,
                 rh_total,
+                ss,
                 settings.background,
+                bg_ground_shadow,
             );
             resolve_opaque_strip_into_color_buf(
                 opaque_tris,
@@ -1123,6 +1208,20 @@ fn background_premul_at_sy(mode: BackgroundMode, sy: u32, total_rh: u32) -> [f32
     }
 }
 
+#[inline]
+fn darken_bg_premul(bg: [f32; 4], shadow_a: f32) -> [f32; 4] {
+    if shadow_a <= 0.002 {
+        return bg;
+    }
+    let keep = (1.0 - shadow_a).clamp(0.0, 1.0);
+    [
+        bg[0] * keep,
+        bg[1] * keep,
+        bg[2] * keep,
+        (bg[3] + shadow_a * (1.0 - bg[3])).clamp(0.0, 1.0),
+    ]
+}
+
 /// Pass 2 fast path: resolves visible opaque `tri_id_buf` directly to RGBA8 output without
 /// touching `color_buf`, applying 4x MSAA single-center shading on interior untextured blocks
 /// and full 4-subpixel shading on silhouette/crease edges & textured surfaces.
@@ -1132,6 +1231,7 @@ fn resolve_opaque_strip_direct_to_rgba8(
     tri_id_buf: &[u32],
     depth_buf: &[f32],
     lighting: &PreparedLighting,
+    bg_ground_shadow: Option<&PreparedGroundShadow>,
     eye_world: Vec3,
     settings: RenderSettings,
     tile_ox: i32,
@@ -1154,6 +1254,9 @@ fn resolve_opaque_strip_direct_to_rgba8(
             let row0 = (ly * 2) * src_w;
             let row1 = row0 + src_w;
             let gy0 = strip_sy0 + (ly * 2) as i32;
+            let out_y = (gy0 / 2) as u32;
+            let row_in_shadow = bg_ground_shadow
+                .is_some_and(|sh| out_y >= sh.screen_min_y && out_y < sh.screen_max_y);
             let bg0 = background_premul_at_sy(settings.background, gy0 as u32, total_rh);
             let bg1 = background_premul_at_sy(settings.background, (gy0 + 1) as u32, total_rh);
             let bg_avg = [
@@ -1183,6 +1286,7 @@ fn resolve_opaque_strip_direct_to_rgba8(
                 let id11 = tri_id_buf[row1 + sx + 1];
 
                 let dst = &mut band_out_pixels[dst_row + lx * 4..dst_row + lx * 4 + 4];
+                let out_x = (out_x0 + lx) as u32;
 
                 if id00 == EMPTY_TRI_ID
                     && id10 == EMPTY_TRI_ID
@@ -1190,6 +1294,28 @@ fn resolve_opaque_strip_direct_to_rgba8(
                     && id11 == EMPTY_TRI_ID
                 {
                     if !is_transparent {
+                        if row_in_shadow {
+                            if let Some(sh) = bg_ground_shadow {
+                                if out_x >= sh.screen_min_x && out_x < sh.screen_max_x {
+                                    let sa = sh.sample_shadow_alpha(
+                                        out_x as f32 + 0.5,
+                                        out_y as f32 + 0.5,
+                                    );
+                                    if sa > 0.002 {
+                                        let darkened = darken_bg_premul(bg_avg, sa);
+                                        pack_pixel_rgba8(
+                                            darkened[0],
+                                            darkened[1],
+                                            darkened[2],
+                                            darkened[3],
+                                            alpha_mode,
+                                            dst,
+                                        );
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
                         dst.copy_from_slice(&bg_avg_u8);
                     }
                     continue;
@@ -1276,9 +1402,24 @@ fn resolve_opaque_strip_direct_to_rgba8(
                     }
                 }
 
+                let (px_bg0, px_bg1) = if row_in_shadow {
+                    if let Some(sh) = bg_ground_shadow {
+                        if out_x >= sh.screen_min_x && out_x < sh.screen_max_x {
+                            let sa = sh.sample_shadow_alpha(out_x as f32 + 0.5, out_y as f32 + 0.5);
+                            (darken_bg_premul(bg0, sa), darken_bg_premul(bg1, sa))
+                        } else {
+                            (bg0, bg1)
+                        }
+                    } else {
+                        (bg0, bg1)
+                    }
+                } else {
+                    (bg0, bg1)
+                };
+
                 // Edge, crease, or textured pixel: shade all 4 subpixels accurately.
                 let c00 = if id00 == EMPTY_TRI_ID {
-                    bg0
+                    px_bg0
                 } else {
                     let rgb = shade_opaque_triangle_at(
                         &opaque_tris[id00 as usize],
@@ -1290,7 +1431,7 @@ fn resolve_opaque_strip_direct_to_rgba8(
                     [rgb.x, rgb.y, rgb.z, 1.0]
                 };
                 let c10 = if id10 == EMPTY_TRI_ID {
-                    bg0
+                    px_bg0
                 } else {
                     let rgb = shade_opaque_triangle_at(
                         &opaque_tris[id10 as usize],
@@ -1302,7 +1443,7 @@ fn resolve_opaque_strip_direct_to_rgba8(
                     [rgb.x, rgb.y, rgb.z, 1.0]
                 };
                 let c01 = if id01 == EMPTY_TRI_ID {
-                    bg1
+                    px_bg1
                 } else {
                     let rgb = shade_opaque_triangle_at(
                         &opaque_tris[id01 as usize],
@@ -1314,7 +1455,7 @@ fn resolve_opaque_strip_direct_to_rgba8(
                     [rgb.x, rgb.y, rgb.z, 1.0]
                 };
                 let c11 = if id11 == EMPTY_TRI_ID {
-                    bg1
+                    px_bg1
                 } else {
                     let rgb = shade_opaque_triangle_at(
                         &opaque_tris[id11 as usize],
@@ -1337,9 +1478,16 @@ fn resolve_opaque_strip_direct_to_rgba8(
         for ly in 0..strip_out_h {
             let row = ly * tile_out_w;
             let gy = strip_sy0 + ly as i32;
+            let out_y = gy as u32;
+            let row_in_shadow = bg_ground_shadow
+                .is_some_and(|sh| out_y >= sh.screen_min_y && out_y < sh.screen_max_y);
+            let bg = if !is_transparent {
+                background_premul_at_sy(settings.background, out_y, total_rh)
+            } else {
+                [0.0; 4]
+            };
             let mut bg_u8 = [0_u8; 4];
             if !is_transparent {
-                let bg = background_premul_at_sy(settings.background, gy as u32, total_rh);
                 pack_pixel_rgba8(bg[0], bg[1], bg[2], bg[3], alpha_mode, &mut bg_u8);
             }
             let dst_row = ((strip_rel_y0 + ly) * out_w + out_x0) * 4;
@@ -1349,6 +1497,29 @@ fn resolve_opaque_strip_direct_to_rgba8(
                 let dst = &mut band_out_pixels[dst_row + lx * 4..dst_row + lx * 4 + 4];
                 if id == EMPTY_TRI_ID {
                     if !is_transparent {
+                        if row_in_shadow {
+                            if let Some(sh) = bg_ground_shadow {
+                                let out_x = (out_x0 + lx) as u32;
+                                if out_x >= sh.screen_min_x && out_x < sh.screen_max_x {
+                                    let sa = sh.sample_shadow_alpha(
+                                        out_x as f32 + 0.5,
+                                        out_y as f32 + 0.5,
+                                    );
+                                    if sa > 0.002 {
+                                        let darkened = darken_bg_premul(bg, sa);
+                                        pack_pixel_rgba8(
+                                            darkened[0],
+                                            darkened[1],
+                                            darkened[2],
+                                            darkened[3],
+                                            alpha_mode,
+                                            dst,
+                                        );
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
                         dst.copy_from_slice(&bg_u8);
                     }
                     continue;
@@ -1570,13 +1741,17 @@ pub fn render_scene_over_background(
     composite_rgba_over(background, &rendered_3d)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fill_background_strip(
     buf: &mut [[f32; 4]],
     tile_rw: u32,
+    tile_sx0: u32,
     strip_sy0: u32,
     strip_rh: u32,
     total_rh: u32,
+    ss: u32,
     mode: BackgroundMode,
+    bg_ground_shadow: Option<&PreparedGroundShadow>,
 ) {
     match mode {
         BackgroundMode::Transparent => {
@@ -1595,6 +1770,32 @@ fn fill_background_strip(
                 let premul = premul_color(top.lerp(bottom, t));
                 let row_start = (local_y as usize) * row_w;
                 buf[row_start..row_start + row_w].fill(premul);
+            }
+        }
+    }
+
+    if let Some(sh) = bg_ground_shadow {
+        let row_w = tile_rw as usize;
+        let inv_ss = 1.0 / (ss.max(1) as f32);
+        for local_y in 0..strip_rh {
+            let global_sy = strip_sy0 + local_y;
+            let out_y = global_sy / ss;
+            if out_y < sh.screen_min_y || out_y >= sh.screen_max_y {
+                continue;
+            }
+            let py_center = (global_sy as f32 + 0.5) * inv_ss;
+            let row_start = (local_y as usize) * row_w;
+            for local_x in 0..tile_rw {
+                let global_sx = tile_sx0 + local_x;
+                let out_x = global_sx / ss;
+                if out_x < sh.screen_min_x || out_x >= sh.screen_max_x {
+                    continue;
+                }
+                let sa = sh.sample_shadow_alpha((global_sx as f32 + 0.5) * inv_ss, py_center);
+                if sa > 0.002 {
+                    let cell = &mut buf[row_start + (local_x as usize)];
+                    *cell = darken_bg_premul(*cell, sa);
+                }
             }
         }
     }
@@ -2077,6 +2278,48 @@ fn shade_prepared_fragment(
     if fresnel_glass > 0.0 {
         let glass_refl = fresnel_glass * 0.22 * (1.0 - tri.roughness * 0.5);
         lit_rgb = lit_rgb + Vec3::new(0.88, 0.94, 1.0) * glass_refl;
+    }
+
+    if lighting.has_studio_ibl {
+        let n_dot_v = normal.dot(view_dir).clamp(0.0, 1.0);
+        if lighting.environment_preset != StudioEnvPreset::None
+            && lighting.environment_intensity > 0.0
+        {
+            let reflect_dir = normal * (2.0 * normal.dot(view_dir)) - view_dir;
+            let env_spec =
+                sample_studio_environment(lighting.environment_preset, reflect_dir, tri.roughness);
+            let om = 1.0 - n_dot_v;
+            let om2 = om * om;
+            let om5 = om2 * om2 * om;
+            let inv_r = 1.0 - tri.roughness;
+            let max_f = Vec3::new(inv_r.max(f0.x), inv_r.max(f0.y), inv_r.max(f0.z));
+            let fresnel = f0 + (max_f - f0) * om5;
+            lit_rgb = lit_rgb + env_spec.component_mul(fresnel) * lighting.environment_intensity;
+
+            let env_diff =
+                sample_studio_environment_irradiance(lighting.environment_preset, normal);
+            lit_rgb = lit_rgb
+                + albedo.component_mul(env_diff)
+                    * (tri.one_minus_metallic * 0.24 * lighting.environment_intensity);
+
+            if fresnel_glass > 0.0 {
+                let glass_env_scale = fresnel_glass
+                    * 0.65
+                    * lighting.environment_intensity
+                    * (1.0 - tri.roughness * 0.45);
+                lit_rgb = lit_rgb + env_spec * glass_env_scale;
+            }
+        }
+
+        if lighting.effective_rim_intensity > 0.0 {
+            lit_rgb = lit_rgb
+                + evaluate_studio_rim_and_fill(
+                    lighting.environment_preset,
+                    normal,
+                    n_dot_v,
+                    lighting.effective_rim_intensity,
+                );
+        }
     }
 
     for light in &lighting.directional {

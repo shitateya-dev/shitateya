@@ -12,13 +12,13 @@ use shitateya_core::features::timeline::domain::{
     ColorNodeTopology, ColorPipelineNode, CustomLutEntry, DuckingRule, EasingKind, EffectKind,
     EffectSpec, ExportQuality, FilmGrainSize, FilmLookSpec, HslQualifierGrade, HslQualifierSpec,
     HumRemovalMode, KaraokeMode, KaraokeSubtitleSpec, KeyerMode, KeyframePatch, KeyframeProperty,
-    KeyframeSpec, LoudnessPreset, LumaKeyMode, Model3dClipSpec, PowerWindowGrade, PowerWindowShape,
-    PowerWindowSpec, PreviewCachePlan, PreviewCacheSegmentState, PreviewCacheSegmentStatus,
-    SerialCustomGradeDelta, SpeedRampSegment, SpeedRampSpec, StyledTransitionSpec,
-    SubtitleAnimation, SubtitleCue, SubtitlePosition, SubtitleStyle, TimelineBlendMode,
-    TimelineClip, TimelineMarker, TimelineMarkerKind, TimelineSequence, TimelineTrack, TrackKind,
-    TransitionKind, TransitionSpec, TransitionStyle, VideoEncodingSettings, VideoExportSpec,
-    VoiceCleanupSpec,
+    KeyframeSpec, LoudnessPreset, LumaKeyMode, Model3dClipSpec, Model3dEnvironmentPreset,
+    PowerWindowGrade, PowerWindowShape, PowerWindowSpec, PreviewCachePlan,
+    PreviewCacheSegmentState, PreviewCacheSegmentStatus, SerialCustomGradeDelta, SpeedRampSegment,
+    SpeedRampSpec, StyledTransitionSpec, SubtitleAnimation, SubtitleCue, SubtitlePosition,
+    SubtitleStyle, TimelineBlendMode, TimelineClip, TimelineMarker, TimelineMarkerKind,
+    TimelineSequence, TimelineTrack, TrackKind, TransitionKind, TransitionSpec, TransitionStyle,
+    VideoEncodingSettings, VideoExportSpec, VoiceCleanupSpec,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -38,9 +38,9 @@ use crate::contracts::{
     FilmGrainSizeDto, FilmLookSpecDto, HslQualifierGradeDto, HslQualifierSpecDto,
     HumRemovalModeDto, ImportSubtitlesSrtInput, InspectPreviewCacheInput, KaraokeModeDto,
     KaraokeSubtitleSpecDto, KeyerModeDto, KeyframePropertyDto, KeyframeSpecDto, LumaKeyModeDto,
-    Model3dCameraKeyframeDto, Model3dClipSpecDto, Model3dTransformKeyframeDto,
-    MoveTimelineClipInput, PowerWindowGradeDto, PowerWindowShapeDto, PowerWindowSpecDto,
-    PreparePreviewCacheInput, PreviewCachePlanDto, PreviewCacheSegmentStateDto,
+    Model3dCameraKeyframeDto, Model3dClipSpecDto, Model3dEnvironmentPresetDto,
+    Model3dTransformKeyframeDto, MoveTimelineClipInput, PowerWindowGradeDto, PowerWindowShapeDto,
+    PowerWindowSpecDto, PreparePreviewCacheInput, PreviewCachePlanDto, PreviewCacheSegmentStateDto,
     PreviewCacheSegmentStatusDto, RemoveAdjustmentClipInput, RemoveAudioSplitEditInput,
     RemoveClipEffectInput, RemoveClipKeyframeInput, RemoveClipSpeedRampInput,
     RemoveStyledTransitionInput, RemoveSubtitleCueInput, RemoveTimelineClipInput,
@@ -1839,6 +1839,20 @@ fn to_model3d_clip_spec_dto(spec: &Model3dClipSpec) -> Model3dClipSpecDto {
         metallic: spec.metallic,
         roughness: spec.roughness,
         supersample: spec.supersample,
+        environment_preset: match spec.environment_preset {
+            Model3dEnvironmentPreset::None => Model3dEnvironmentPresetDto::None,
+            Model3dEnvironmentPreset::StudioSoftbox => Model3dEnvironmentPresetDto::StudioSoftbox,
+            Model3dEnvironmentPreset::WarmSunset => Model3dEnvironmentPresetDto::WarmSunset,
+            Model3dEnvironmentPreset::CyberNeon => Model3dEnvironmentPresetDto::CyberNeon,
+            Model3dEnvironmentPreset::NaturalDaylight => {
+                Model3dEnvironmentPresetDto::NaturalDaylight
+            }
+        },
+        environment_intensity: spec.environment_intensity,
+        rim_light_intensity: spec.rim_light_intensity,
+        ground_shadow_enabled: spec.ground_shadow_enabled,
+        ground_shadow_opacity: spec.ground_shadow_opacity,
+        ground_shadow_softness: spec.ground_shadow_softness,
         transform_keyframes: spec
             .transform_keyframes
             .iter()

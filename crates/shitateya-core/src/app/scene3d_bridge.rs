@@ -17,17 +17,19 @@ use crate::features::project::adapters::HostMediaProbeAdapter;
 use crate::features::project::application::ports::MediaProbePort;
 use crate::features::project::domain::{MediaAssetKind, ProbedMediaMetadata, ProjectError};
 use crate::features::render::application::ports::Model3dRasterizerPort;
-use crate::features::render::domain::{DecodedLayerImage, Model3dLayerRenderSpec, RenderError};
+use crate::features::render::domain::{
+    DecodedLayerImage, Model3dLayerRenderSpec, Model3dRenderEnvPreset, RenderError,
+};
 use crate::features::scene3d::domain::{
     extract_obj_mtllibs, parse_glb_bytes_with_texture_decoder, parse_gltf_bytes_with_resolvers,
     parse_mtl_str_with_textures, parse_obj_str_with_materials_and_textures, parse_stl_bytes,
     render_single_mesh_into, AlphaMode, AmbientLight, BackgroundMode, Camera3D, ColorRgb,
     ColorRgba, DirectionalLight, LightingRig, Material3D, Mesh3D, MeshMaterial3D, MeshTexture3D,
-    PointLight, RasterScratch, RenderSettings, Scene3DError, SingleMeshRenderParams, Transform3D,
-    Vec3,
+    PointLight, RasterScratch, RenderSettings, Scene3DError, SingleMeshRenderParams,
+    StudioEnvPreset, Transform3D, Vec3,
 };
 use crate::features::timeline::application::ports::TimelineModel3dRendererPort;
-use crate::features::timeline::domain::{Model3dClipSpec, TimelineError};
+use crate::features::timeline::domain::{Model3dClipSpec, Model3dEnvironmentPreset, TimelineError};
 
 /// Keep enough parsed 3D meshes cached so multi-model timelines (e.g. 10+ 3D numerals) never
 /// thrash disk re-reads / glTF re-parsing across concurrent FIFO feeders.
@@ -220,6 +222,12 @@ impl Scene3dRenderBridge {
         metallic: f64,
         roughness: f64,
         supersample: u8,
+        environment_preset: StudioEnvPreset,
+        environment_intensity: f64,
+        rim_light_intensity: f64,
+        ground_shadow_enabled: bool,
+        ground_shadow_opacity: f64,
+        ground_shadow_softness: f64,
         width: u32,
         height: u32,
         allow_internal_parallel: bool,
@@ -275,6 +283,12 @@ impl Scene3dRenderBridge {
                 range: 14.0,
                 enabled: rim_intensity > 0.0,
             }],
+            environment_preset,
+            environment_intensity: (environment_intensity as f32).clamp(0.0, 2.0),
+            rim_light_intensity: (rim_light_intensity as f32).clamp(0.0, 2.0),
+            ground_shadow_enabled,
+            ground_shadow_opacity: (ground_shadow_opacity as f32).clamp(0.0, 1.0),
+            ground_shadow_softness: (ground_shadow_softness as f32).clamp(0.0, 1.0),
         };
 
         let settings = RenderSettings {
@@ -317,6 +331,12 @@ impl Scene3dRenderBridge {
         metallic: f64,
         roughness: f64,
         supersample: u8,
+        environment_preset: StudioEnvPreset,
+        environment_intensity: f64,
+        rim_light_intensity: f64,
+        ground_shadow_enabled: bool,
+        ground_shadow_opacity: f64,
+        ground_shadow_softness: f64,
         width: u32,
         height: u32,
     ) -> Result<Vec<u8>, String> {
@@ -341,6 +361,12 @@ impl Scene3dRenderBridge {
             metallic,
             roughness,
             supersample,
+            environment_preset,
+            environment_intensity,
+            rim_light_intensity,
+            ground_shadow_enabled,
+            ground_shadow_opacity,
+            ground_shadow_softness,
             w,
             h,
             true,
@@ -382,6 +408,12 @@ impl Model3dRasterizerPort for Scene3dRenderBridge {
             spec.metallic,
             spec.roughness,
             spec.supersample,
+            map_render_env_preset(spec.environment_preset),
+            spec.environment_intensity,
+            spec.rim_light_intensity,
+            spec.ground_shadow_enabled,
+            spec.ground_shadow_opacity,
+            spec.ground_shadow_softness,
             width,
             height,
         )
@@ -429,6 +461,12 @@ impl TimelineModel3dRendererPort for Scene3dRenderBridge {
             spec.metallic,
             spec.roughness,
             spec.supersample,
+            map_timeline_env_preset(spec.environment_preset),
+            spec.environment_intensity,
+            spec.rim_light_intensity,
+            spec.ground_shadow_enabled,
+            spec.ground_shadow_opacity,
+            spec.ground_shadow_softness,
             width,
             height,
         )
@@ -486,6 +524,12 @@ impl TimelineModel3dRendererPort for Scene3dRenderBridge {
                 spec.metallic,
                 spec.roughness,
                 spec.supersample,
+                map_timeline_env_preset(spec.environment_preset),
+                spec.environment_intensity,
+                spec.rim_light_intensity,
+                spec.ground_shadow_enabled,
+                spec.ground_shadow_opacity,
+                spec.ground_shadow_softness,
                 w,
                 h,
                 true,
@@ -539,6 +583,12 @@ impl TimelineModel3dRendererPort for Scene3dRenderBridge {
                             spec.metallic,
                             spec.roughness,
                             spec.supersample,
+                            map_timeline_env_preset(spec.environment_preset),
+                            spec.environment_intensity,
+                            spec.rim_light_intensity,
+                            spec.ground_shadow_enabled,
+                            spec.ground_shadow_opacity,
+                            spec.ground_shadow_softness,
                             w,
                             h,
                             false,
@@ -673,6 +723,26 @@ impl MediaProbePort for Scene3dAwareMediaProbe {
             return Ok(cursor.into_inner());
         }
         self.inner.render_thumbnail_png(path, max_width, max_height)
+    }
+}
+
+fn map_render_env_preset(preset: Model3dRenderEnvPreset) -> StudioEnvPreset {
+    match preset {
+        Model3dRenderEnvPreset::None => StudioEnvPreset::None,
+        Model3dRenderEnvPreset::StudioSoftbox => StudioEnvPreset::StudioSoftbox,
+        Model3dRenderEnvPreset::WarmSunset => StudioEnvPreset::WarmSunset,
+        Model3dRenderEnvPreset::CyberNeon => StudioEnvPreset::CyberNeon,
+        Model3dRenderEnvPreset::NaturalDaylight => StudioEnvPreset::NaturalDaylight,
+    }
+}
+
+fn map_timeline_env_preset(preset: Model3dEnvironmentPreset) -> StudioEnvPreset {
+    match preset {
+        Model3dEnvironmentPreset::None => StudioEnvPreset::None,
+        Model3dEnvironmentPreset::StudioSoftbox => StudioEnvPreset::StudioSoftbox,
+        Model3dEnvironmentPreset::WarmSunset => StudioEnvPreset::WarmSunset,
+        Model3dEnvironmentPreset::CyberNeon => StudioEnvPreset::CyberNeon,
+        Model3dEnvironmentPreset::NaturalDaylight => StudioEnvPreset::NaturalDaylight,
     }
 }
 

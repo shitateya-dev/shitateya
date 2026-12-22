@@ -57,6 +57,53 @@ fn default_supersample() -> u8 {
     1
 }
 
+fn default_environment_intensity() -> f64 {
+    0.85
+}
+
+fn default_ground_shadow_opacity() -> f64 {
+    0.52
+}
+
+fn default_ground_shadow_softness() -> f64 {
+    0.45
+}
+
+/// Procedural studio HDRI environment reflection preset for 3D timeline clips.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Model3dEnvironmentPreset {
+    #[default]
+    None,
+    StudioSoftbox,
+    WarmSunset,
+    CyberNeon,
+    NaturalDaylight,
+}
+
+impl Model3dEnvironmentPreset {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::StudioSoftbox => "studio_softbox",
+            Self::WarmSunset => "warm_sunset",
+            Self::CyberNeon => "cyber_neon",
+            Self::NaturalDaylight => "natural_daylight",
+        }
+    }
+
+    pub fn from_str_key(key: &str) -> Option<Self> {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "none" | "off" => Some(Self::None),
+            "studio_softbox" | "softbox" => Some(Self::StudioSoftbox),
+            "warm_sunset" | "sunset" => Some(Self::WarmSunset),
+            "cyber_neon" | "neon" => Some(Self::CyberNeon),
+            "natural_daylight" | "daylight" => Some(Self::NaturalDaylight),
+            _ => None,
+        }
+    }
+}
+
 /// Timed 3D transform keyframe relative to the clip start (`time_ms`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Model3dTransformKeyframeSpec {
@@ -175,6 +222,18 @@ pub struct Model3dClipSpec {
     #[serde(default = "default_supersample")]
     pub supersample: u8,
     #[serde(default)]
+    pub environment_preset: Model3dEnvironmentPreset,
+    #[serde(default = "default_environment_intensity")]
+    pub environment_intensity: f64,
+    #[serde(default)]
+    pub rim_light_intensity: f64,
+    #[serde(default)]
+    pub ground_shadow_enabled: bool,
+    #[serde(default = "default_ground_shadow_opacity")]
+    pub ground_shadow_opacity: f64,
+    #[serde(default = "default_ground_shadow_softness")]
+    pub ground_shadow_softness: f64,
+    #[serde(default)]
     pub transform_keyframes: Vec<Model3dTransformKeyframeSpec>,
     #[serde(default)]
     pub camera_keyframes: Vec<Model3dCameraKeyframeSpec>,
@@ -198,6 +257,12 @@ impl Default for Model3dClipSpec {
             metallic: default_metallic(),
             roughness: default_roughness(),
             supersample: default_supersample(),
+            environment_preset: Model3dEnvironmentPreset::None,
+            environment_intensity: default_environment_intensity(),
+            rim_light_intensity: 0.0,
+            ground_shadow_enabled: false,
+            ground_shadow_opacity: default_ground_shadow_opacity(),
+            ground_shadow_softness: default_ground_shadow_softness(),
             transform_keyframes: Vec::new(),
             camera_keyframes: Vec::new(),
         }
@@ -261,6 +326,37 @@ impl Model3dClipSpec {
             return Err(TimelineError::InvalidSpec(format!(
                 "model3d.supersample ({}) must be 1 or 2",
                 self.supersample
+            )));
+        }
+        if !self.environment_intensity.is_finite()
+            || !(0.0..=2.0).contains(&self.environment_intensity)
+        {
+            return Err(TimelineError::InvalidSpec(format!(
+                "model3d.environment_intensity ({}) must be within [0.0, 2.0]",
+                self.environment_intensity
+            )));
+        }
+        if !self.rim_light_intensity.is_finite() || !(0.0..=2.0).contains(&self.rim_light_intensity)
+        {
+            return Err(TimelineError::InvalidSpec(format!(
+                "model3d.rim_light_intensity ({}) must be within [0.0, 2.0]",
+                self.rim_light_intensity
+            )));
+        }
+        if !self.ground_shadow_opacity.is_finite()
+            || !(0.0..=1.0).contains(&self.ground_shadow_opacity)
+        {
+            return Err(TimelineError::InvalidSpec(format!(
+                "model3d.ground_shadow_opacity ({}) must be within [0.0, 1.0]",
+                self.ground_shadow_opacity
+            )));
+        }
+        if !self.ground_shadow_softness.is_finite()
+            || !(0.0..=1.0).contains(&self.ground_shadow_softness)
+        {
+            return Err(TimelineError::InvalidSpec(format!(
+                "model3d.ground_shadow_softness ({}) must be within [0.0, 1.0]",
+                self.ground_shadow_softness
             )));
         }
         for kf in &self.transform_keyframes {
@@ -483,6 +579,12 @@ pub struct Model3dClipMotionPatch {
     pub metallic: Option<f64>,
     pub roughness: Option<f64>,
     pub supersample: Option<u8>,
+    pub environment_preset: Option<Model3dEnvironmentPreset>,
+    pub environment_intensity: Option<f64>,
+    pub rim_light_intensity: Option<f64>,
+    pub ground_shadow_enabled: Option<bool>,
+    pub ground_shadow_opacity: Option<f64>,
+    pub ground_shadow_softness: Option<f64>,
     pub transform_keyframes: Option<Vec<Model3dTransformKeyframeSpec>>,
     pub camera_keyframes: Option<Vec<Model3dCameraKeyframeSpec>>,
 }
@@ -538,6 +640,24 @@ impl Model3dClipMotionPatch {
         }
         if let Some(supersample) = self.supersample {
             next.supersample = supersample;
+        }
+        if let Some(environment_preset) = self.environment_preset {
+            next.environment_preset = environment_preset;
+        }
+        if let Some(environment_intensity) = self.environment_intensity {
+            next.environment_intensity = environment_intensity;
+        }
+        if let Some(rim_light_intensity) = self.rim_light_intensity {
+            next.rim_light_intensity = rim_light_intensity;
+        }
+        if let Some(ground_shadow_enabled) = self.ground_shadow_enabled {
+            next.ground_shadow_enabled = ground_shadow_enabled;
+        }
+        if let Some(ground_shadow_opacity) = self.ground_shadow_opacity {
+            next.ground_shadow_opacity = ground_shadow_opacity;
+        }
+        if let Some(ground_shadow_softness) = self.ground_shadow_softness {
+            next.ground_shadow_softness = ground_shadow_softness;
         }
 
         if let Some(ref explicit_t_kfs) = self.transform_keyframes {

@@ -85,7 +85,8 @@ pub use markers::{
 };
 pub use model3d::{
     is_model3d_path, EvaluatedModel3dCamera, EvaluatedModel3dTransform, Model3dCameraKeyframeSpec,
-    Model3dClipMotionPatch, Model3dClipSpec, Model3dTransformKeyframeSpec,
+    Model3dClipMotionPatch, Model3dClipSpec, Model3dEnvironmentPreset,
+    Model3dTransformKeyframeSpec,
 };
 pub use preview_cache::{
     build_preview_cache_media_url, collect_visual_source_paths, is_safe_cache_identifier,

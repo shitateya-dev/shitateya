@@ -998,6 +998,7 @@ fn scenario_3_gltf_parent_child_hierarchy_transforms_and_smooth_vertex_normal_sh
                     enabled: true,
                 }],
                 point_lights: Vec::new(),
+                ..LightingRig::default()
             },
             duration_sec: 1.0,
         };
