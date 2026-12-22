@@ -329,3 +329,284 @@ fn scenario_mcp_set_clip_audio_mix_dsp_roundtrip_export_and_strict_validation() 
     );
     assert_eq!(bad_kf_dup["result"]["isError"], true);
 }
+
+fn channel_rms_db(interleaved: &[f32], start_sec: f64, end_sec: f64, channel: usize) -> f64 {
+    let start_frame = (start_sec * SAMPLE_RATE as f64).round() as usize;
+    let end_frame = (end_sec * SAMPLE_RATE as f64)
+        .round()
+        .min((interleaved.len() / CHANNELS) as f64) as usize;
+    let mut sum_sq = 0.0_f64;
+    let mut count = 0_usize;
+    for frame in start_frame..end_frame {
+        let s = f64::from(interleaved[frame * CHANNELS + channel]);
+        sum_sq += s * s;
+        count += 1;
+    }
+    20.0 * (sum_sq / count as f64).sqrt().max(1e-9).log10()
+}
+
+fn tone_energy_db_ch(
+    interleaved: &[f32],
+    start_sec: f64,
+    end_sec: f64,
+    target_hz: f64,
+    channel: usize,
+) -> f64 {
+    let start_frame = (start_sec * SAMPLE_RATE as f64).round() as usize;
+    let end_frame = (end_sec * SAMPLE_RATE as f64)
+        .round()
+        .min((interleaved.len() / CHANNELS) as f64) as usize;
+    let n = end_frame - start_frame;
+    let mut re = 0.0_f64;
+    let mut im = 0.0_f64;
+    let mut win_sum = 0.0_f64;
+    for k in 0..n {
+        let x = f64::from(interleaved[(start_frame + k) * CHANNELS + channel]);
+        let w = 0.5 * (1.0 - (2.0 * PI * k as f64 / (n - 1) as f64).cos());
+        let phase = 2.0 * PI * target_hz * (k as f64) / (SAMPLE_RATE as f64);
+        re += x * w * phase.cos();
+        im -= x * w * phase.sin();
+        win_sum += w;
+    }
+    20.0 * (2.0 * (re * re + im * im).sqrt() / win_sum)
+        .max(1e-9)
+        .log10()
+}
+
+#[test]
+fn scenario_mcp_set_clip_audio_mix_reverb_echo_pan_pitch_88_roundtrip_and_validation() {
+    let dir = ScratchDir::new("spatial_88");
+    let project_path = dir.path("spatial_88.sht");
+    let sine_wav = dir.path("sine_440.wav");
+    write_sine_wav(&sine_wav, 440.0, 2.0, 0.5);
+
+    let app = ShitateyaApp::new();
+    let session = McpSession::new(&app);
+
+    // Confirm exact 89 MCP tools remain synced
+    let tools_resp = session
+        .handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        .expect("tools/list");
+    assert_eq!(
+        tools_resp["result"]["tools"].as_array().unwrap().len(),
+        89,
+        "MCP ツール数は厳密に 89 個のままであること"
+    );
+
+    parse_tool_result(&call_tool(
+        &session,
+        2,
+        "create_project",
+        json!({
+            "project_path": project_path,
+            "name": "MCP Spatial Pitch 88",
+            "width": 160,
+            "height": 90,
+            "fps": 24
+        }),
+    ));
+    parse_tool_result(&call_tool(
+        &session,
+        3,
+        "add_timeline_clip",
+        json!({
+            "project_path": project_path,
+            "track_id": "a_bgm",
+            "id": "clip_spatial",
+            "name": "SpatialTone",
+            "source_path": sine_wav,
+            "start_ms": 0,
+            "duration_ms": 2000,
+            "placement_mode": "exact"
+        }),
+    ));
+
+    // 1. Apply reverb + echo + pan_keyframes + pitch_semitones via MCP `set_clip_audio_mix`
+    let applied = parse_tool_result(&call_tool(
+        &session,
+        4,
+        "set_clip_audio_mix",
+        json!({
+            "project_path": project_path,
+            "clip_id": "clip_spatial",
+            "reverb": {
+                "enabled": false,
+                "preset": "hall",
+                "wet_mix": 0.45,
+                "decay_sec": 1.5,
+                "damping": 0.4,
+                "pre_delay_ms": 15.0
+            },
+            "echo": {
+                "enabled": false,
+                "delay_ms": 250.0,
+                "feedback": 0.4,
+                "wet_mix": 0.5,
+                "ping_pong": true
+            },
+            "pan_keyframes": [
+                { "offset_ms": 0, "pan": -1.0, "easing": "linear" },
+                { "offset_ms": 2000, "pan": 1.0, "easing": "linear" }
+            ],
+            "pitch_semitones": 12.0
+        }),
+    ));
+
+    let dsp = &applied["timeline"]["clip_audio_dsp"]["clip_spatial"];
+    assert_eq!(dsp["reverb"]["preset"], "hall");
+    assert_eq!(dsp["echo"]["ping_pong"], true);
+    assert_eq!(dsp["pan_keyframes"].as_array().unwrap().len(), 2);
+    assert_eq!(dsp["pitch_semitones"], 12.0);
+
+    // 2. Fresh session reloads `.sht` with all new fields intact
+    let fresh_app = ShitateyaApp::new();
+    let fresh_session = McpSession::new(&fresh_app);
+    let inspected = parse_tool_result(&call_tool(
+        &fresh_session,
+        5,
+        "inspect_project",
+        json!({ "project_path": project_path }),
+    ));
+    let persisted = &inspected["timeline"]["clip_audio_dsp"]["clip_spatial"];
+    assert_eq!(persisted["reverb"]["preset"], "hall");
+    assert_eq!(persisted["echo"]["delay_ms"], 250.0);
+    assert_eq!(persisted["pan_keyframes"][0]["pan"], -1.0);
+    assert_eq!(persisted["pan_keyframes"][1]["pan"], 1.0);
+    assert_eq!(persisted["pitch_semitones"], 12.0);
+
+    // 3. Export MP4 via MCP and verify pan automation + +12st pitch shift numerically
+    let has_ffmpeg = Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if has_ffmpeg {
+        let out_mp4 = dir.path("mcp_spatial_pitch.mp4");
+        parse_tool_result(&call_tool(
+            &fresh_session,
+            6,
+            "export_video",
+            json!({
+                "project_path": project_path,
+                "output_path": out_mp4,
+                "width": 160,
+                "height": 90,
+                "fps": 24,
+                "mix_preset": "full_mix",
+                "include_subtitles": false
+            }),
+        ));
+        let pcm = decode_media_to_f32(&out_mp4);
+        let l_start = channel_rms_db(&pcm, 0.05, 0.15, 0);
+        let r_start = channel_rms_db(&pcm, 0.05, 0.15, 1);
+        let l_end = channel_rms_db(&pcm, 1.85, 1.95, 0);
+        let r_end = channel_rms_db(&pcm, 1.85, 1.95, 1);
+        assert!(
+            l_start - r_start >= 18.0,
+            "MCP 書き出し MP4 で t=0.1s が左優勢であること (L={l_start:.2}, R={r_start:.2})"
+        );
+        assert!(
+            r_end - l_end >= 18.0,
+            "MCP 書き出し MP4 で t=1.9s が右優勢であること (L={l_end:.2}, R={r_end:.2})"
+        );
+        let e880 = tone_energy_db_ch(&pcm, 0.3, 1.2, 880.0, 0);
+        let e440 = tone_energy_db_ch(&pcm, 0.3, 1.2, 440.0, 0);
+        assert!(
+            e880 - e440 >= 20.0,
+            "MCP 書き出し MP4 で 440Hz→880Hz (+12st) ピッチシフトが反映されること (880Hz={e880:.2} dB, 440Hz={e440:.2} dB)"
+        );
+    }
+
+    // 4. Strict nested validation with "did you mean" hints and range checks
+    let bad_reverb_key = call_tool(
+        &session,
+        7,
+        "set_clip_audio_mix",
+        json!({
+            "project_path": project_path,
+            "clip_id": "clip_spatial",
+            "reverb": { "enabled": true, "wetmix": 0.4 }
+        }),
+    );
+    assert_eq!(bad_reverb_key["result"]["isError"], true);
+    let reverb_err = bad_reverb_key["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        reverb_err.contains("did you mean") && reverb_err.contains("wet_mix"),
+        "reverb 未知キーで did you mean ヒントが出ること: {reverb_err}"
+    );
+
+    let bad_reverb_preset = call_tool(
+        &session,
+        8,
+        "set_clip_audio_mix",
+        json!({
+            "project_path": project_path,
+            "clip_id": "clip_spatial",
+            "reverb": { "enabled": true, "preset": "cathedral" }
+        }),
+    );
+    assert_eq!(bad_reverb_preset["result"]["isError"], true);
+
+    let bad_echo_key = call_tool(
+        &session,
+        9,
+        "set_clip_audio_mix",
+        json!({
+            "project_path": project_path,
+            "clip_id": "clip_spatial",
+            "echo": { "enabled": true, "pingpong": true }
+        }),
+    );
+    assert_eq!(bad_echo_key["result"]["isError"], true);
+    let echo_err = bad_echo_key["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        echo_err.contains("did you mean") && echo_err.contains("ping_pong"),
+        "echo 未知キーで did you mean ヒントが出ること: {echo_err}"
+    );
+
+    let bad_echo_fb = call_tool(
+        &session,
+        10,
+        "set_clip_audio_mix",
+        json!({
+            "project_path": project_path,
+            "clip_id": "clip_spatial",
+            "echo": { "enabled": true, "feedback": 0.99 }
+        }),
+    );
+    assert_eq!(bad_echo_fb["result"]["isError"], true);
+
+    let bad_pan_key = call_tool(
+        &session,
+        11,
+        "set_clip_audio_mix",
+        json!({
+            "project_path": project_path,
+            "clip_id": "clip_spatial",
+            "pan_keyframes": [{ "offset": 0, "pan": -1.0 }]
+        }),
+    );
+    assert_eq!(bad_pan_key["result"]["isError"], true);
+    let pan_err = bad_pan_key["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        pan_err.contains("did you mean") && pan_err.contains("offset_ms"),
+        "pan_keyframes 未知キーで did you mean ヒントが出ること: {pan_err}"
+    );
+
+    let bad_pitch = call_tool(
+        &session,
+        12,
+        "set_clip_audio_mix",
+        json!({
+            "project_path": project_path,
+            "clip_id": "clip_spatial",
+            "pitch_semitones": 15.0
+        }),
+    );
+    assert_eq!(bad_pitch["result"]["isError"], true);
+}

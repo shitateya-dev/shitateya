@@ -851,6 +851,7 @@ fn scenario_6_sht_persistence_backwards_compat_split_remove_and_undo() {
         },
         crossfade_in_ms: 200,
         crossfade_out_ms: 300,
+        ..Default::default()
     };
 
     app.set_clip_audio_dsp(&project_id, "voice_1", expected_dsp.clone(), "gui")

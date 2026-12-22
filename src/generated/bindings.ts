@@ -407,6 +407,14 @@ export type AudioDspPresetDto = {
 	chainJson: string,
 };
 
+export type AudioEchoSpecDto = {
+	enabled: boolean,
+	delayMs: number | null,
+	feedback: number | null,
+	wetMix: number | null,
+	pingPong: boolean,
+};
+
 export type AudioEqSpecDto = AudioEqSpecDto_Serialize | AudioEqSpecDto_Deserialize;
 
 export type AudioEqSpecDto_Deserialize = {
@@ -431,6 +439,29 @@ export type AudioNoiseReductionSpecDto = {
 	enabled: boolean,
 	strength: number | null,
 	floorDb: number | null,
+};
+
+export type AudioPanKeyframeDto = AudioPanKeyframeDto_Serialize | AudioPanKeyframeDto_Deserialize;
+
+export type AudioPanKeyframeDto_Deserialize = {
+	offsetMs: number,
+	pan: number | null,
+	easing?: string | null,
+};
+
+export type AudioPanKeyframeDto_Serialize = {
+	offsetMs: number,
+	pan: number | null,
+	easing?: string | null,
+};
+
+export type AudioReverbSpecDto = {
+	enabled: boolean,
+	preset: string,
+	wetMix: number | null,
+	decaySec: number | null,
+	damping: number | null,
+	preDelayMs: number | null,
 };
 
 export type AudioSpectrumAnalysisDto = AudioSpectrumAnalysisDto_Serialize | AudioSpectrumAnalysisDto_Deserialize;
@@ -563,6 +594,10 @@ export type ClipAudioDspSpecDto_Deserialize = {
 	eq: AudioEqSpecDto_Deserialize,
 	compressor: AudioCompressorSpecDto,
 	noiseReduction: AudioNoiseReductionSpecDto,
+	reverb?: AudioReverbSpecDto | null,
+	echo?: AudioEchoSpecDto | null,
+	panKeyframes?: AudioPanKeyframeDto_Deserialize[] | null,
+	pitchSemitones?: number | null,
 	crossfadeInMs: number,
 	crossfadeOutMs: number,
 };
@@ -572,6 +607,10 @@ export type ClipAudioDspSpecDto_Serialize = {
 	eq: AudioEqSpecDto_Serialize,
 	compressor: AudioCompressorSpecDto,
 	noiseReduction: AudioNoiseReductionSpecDto,
+	reverb?: AudioReverbSpecDto,
+	echo?: AudioEchoSpecDto,
+	panKeyframes?: AudioPanKeyframeDto_Serialize[],
+	pitchSemitones?: number | null,
 	crossfadeInMs: number,
 	crossfadeOutMs: number,
 };
@@ -1779,6 +1818,10 @@ export type SetClipAudioMixInput_Deserialize = {
 	eq?: AudioEqSpecDto_Deserialize | null,
 	compressor?: AudioCompressorSpecDto | null,
 	noiseReduction?: AudioNoiseReductionSpecDto | null,
+	reverb?: AudioReverbSpecDto | null,
+	echo?: AudioEchoSpecDto | null,
+	panKeyframes?: AudioPanKeyframeDto_Deserialize[] | null,
+	pitchSemitones?: number | null,
 	crossfadeInMs?: number | null,
 	crossfadeOutMs?: number | null,
 };
@@ -1793,6 +1836,10 @@ export type SetClipAudioMixInput_Serialize = {
 	eq?: AudioEqSpecDto_Serialize | null,
 	compressor?: AudioCompressorSpecDto | null,
 	noiseReduction?: AudioNoiseReductionSpecDto | null,
+	reverb?: AudioReverbSpecDto | null,
+	echo?: AudioEchoSpecDto | null,
+	panKeyframes?: AudioPanKeyframeDto_Serialize[] | null,
+	pitchSemitones?: number | null,
 	crossfadeInMs?: number | null,
 	crossfadeOutMs?: number | null,
 };

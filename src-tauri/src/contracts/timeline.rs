@@ -381,12 +381,55 @@ pub struct AudioNoiseReductionSpecDto {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct AudioReverbSpecDto {
+    pub enabled: bool,
+    pub preset: String,
+    pub wet_mix: f32,
+    pub decay_sec: f32,
+    pub damping: f32,
+    pub pre_delay_ms: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioEchoSpecDto {
+    pub enabled: bool,
+    pub delay_ms: f32,
+    pub feedback: f32,
+    pub wet_mix: f32,
+    pub ping_pong: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioPanKeyframeDto {
+    pub offset_ms: u32,
+    pub pan: f32,
+    #[serde(default)]
+    #[specta(optional)]
+    pub easing: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct ClipAudioDspSpecDto {
     #[serde(default)]
     pub volume_keyframes: Vec<AudioVolumeKeyframeDto>,
     pub eq: AudioEqSpecDto,
     pub compressor: AudioCompressorSpecDto,
     pub noise_reduction: AudioNoiseReductionSpecDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub reverb: Option<AudioReverbSpecDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub echo: Option<AudioEchoSpecDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub pan_keyframes: Option<Vec<AudioPanKeyframeDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub pitch_semitones: Option<f32>,
     pub crossfade_in_ms: u32,
     pub crossfade_out_ms: u32,
 }
@@ -583,6 +626,18 @@ pub struct SetClipAudioMixInput {
     #[serde(default)]
     #[specta(optional)]
     pub noise_reduction: Option<AudioNoiseReductionSpecDto>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub reverb: Option<AudioReverbSpecDto>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub echo: Option<AudioEchoSpecDto>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub pan_keyframes: Option<Vec<AudioPanKeyframeDto>>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub pitch_semitones: Option<f32>,
     #[serde(default)]
     #[specta(optional)]
     pub crossfade_in_ms: Option<u32>,

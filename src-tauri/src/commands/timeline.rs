@@ -4,15 +4,15 @@ use std::sync::Arc;
 use shitateya_core::app::{AppendMediaClipRequest, AppendMediaClipsOptions, ClipTrimPatch};
 use shitateya_core::features::timeline::application::flows::TrackStatePatch;
 use shitateya_core::features::timeline::domain::{
-    AdjustmentClip, AudioCompressorSpec, AudioEqSpec, AudioMixPreset, AudioNoiseReductionSpec,
-    AudioSplitEdit, AudioVolumeInterpolation, AudioVolumeKeyframe, BeatDetectionOptions,
-    ClipAudioDspSpec, ClipColorAdjustment, ClipPlacementMode, ClipTransform, DuckingRule,
-    EasingKind, EffectKind, EffectSpec, ExportQuality, KeyframePatch, KeyframeProperty,
-    KeyframeSpec, LoudnessPreset, Model3dClipSpec, SpeedRampSegment, SpeedRampSpec,
-    StyledTransitionSpec, SubtitleAnimation, SubtitleCue, SubtitlePosition, SubtitleStyle,
-    TimelineBlendMode, TimelineClip, TimelineMarker, TimelineMarkerKind, TimelineSequence,
-    TimelineTrack, TrackKind, TransitionKind, TransitionSpec, TransitionStyle,
-    VideoEncodingSettings, VideoExportSpec,
+    AdjustmentClip, AudioCompressorSpec, AudioEchoSpec, AudioEqSpec, AudioMixPreset,
+    AudioNoiseReductionSpec, AudioPanKeyframe, AudioReverbSpec, AudioSplitEdit,
+    AudioVolumeInterpolation, AudioVolumeKeyframe, BeatDetectionOptions, ClipAudioDspSpec,
+    ClipColorAdjustment, ClipPlacementMode, ClipTransform, DuckingRule, EasingKind, EffectKind,
+    EffectSpec, ExportQuality, KeyframePatch, KeyframeProperty, KeyframeSpec, LoudnessPreset,
+    Model3dClipSpec, SpeedRampSegment, SpeedRampSpec, StyledTransitionSpec, SubtitleAnimation,
+    SubtitleCue, SubtitlePosition, SubtitleStyle, TimelineBlendMode, TimelineClip, TimelineMarker,
+    TimelineMarkerKind, TimelineSequence, TimelineTrack, TrackKind, TransitionKind, TransitionSpec,
+    TransitionStyle, VideoEncodingSettings, VideoExportSpec,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -20,27 +20,28 @@ use crate::commands::photo::MEDIA_PROTOCOL_SCHEME;
 use crate::commands::{run_blocking, AppState};
 use crate::contracts::{
     AddClipEffectInput, AddClipInput, AddTimelineMarkerInput, AddTrackInput, AdjustmentClipDto,
-    AppError, AppendMediaClipsInput, AudioCompressorSpecDto, AudioEqSpecDto, AudioMixPresetDto,
-    AudioNoiseReductionSpecDto, AudioSplitEditDto, AudioVolumeInterpolationDto,
-    AudioVolumeKeyframeDto, ClipAudioDspSpecDto, ClipColorAdjustmentDto, ClipPlacementModeDto,
-    ClipTransformDto, DetectAudioBeatsInput, DetectAudioBeatsResultDto, DuckingRuleDto,
-    EasingKindDto, EffectKindDto, EffectSpecDto, ExportProgressEventDto, ExportSubtitlesSrtInput,
-    ExportVideoInput, ExportVideoResultDto, ImportSubtitlesSrtInput, KeyframePropertyDto,
-    KeyframeSpecDto, Model3dCameraKeyframeDto, Model3dClipSpecDto, Model3dTransformKeyframeDto,
-    MoveTimelineClipInput, RemoveAdjustmentClipInput, RemoveAudioSplitEditInput,
-    RemoveClipEffectInput, RemoveClipKeyframeInput, RemoveClipSpeedRampInput,
-    RemoveStyledTransitionInput, RemoveSubtitleCueInput, RemoveTimelineClipInput,
-    RemoveTimelineMarkerInput, RenderTimelineFrameInput, SetAudioMixPresetInput,
-    SetAudioSplitEditInput, SetClipAudioMixInput, SetClipBlendModeInput, SetClipSpeedRampInput,
-    SetStyledTransitionInput, SetTrackAudioMixInput, SetTrackStateInput, SetTransitionInput,
-    SnapToNearestMarkerInput, SnapToNearestMarkerResultDto, SpeedRampSegmentDto, SpeedRampSpecDto,
-    SplitTimelineClipInput, SplitTimelineClipResultDto, StyledTransitionSpecDto,
-    SubtitleAnimationDto, SubtitleCueDto, SubtitlePositionDto, SubtitleStyleDto,
-    TimelineBlendModeDto, TimelineClipDto, TimelineFrameMetaDto, TimelineMarkerDto,
-    TimelineMarkerKindDto, TimelineSnapshotDto, TimelineTrackDto, TrackKindDto, TransitionKindDto,
-    TransitionSpecDto, TransitionStyleDto, TrimTimelineClipInput, UpdateClipAdjustmentInput,
-    UpdateClipKeyframeInput, UpdateClipTransformInput, UpsertAdjustmentClipInput,
-    UpsertClipKeyframeInput, UpsertDuckingRuleInput, UpsertSubtitleCueInput,
+    AppError, AppendMediaClipsInput, AudioCompressorSpecDto, AudioEchoSpecDto, AudioEqSpecDto,
+    AudioMixPresetDto, AudioNoiseReductionSpecDto, AudioPanKeyframeDto, AudioReverbSpecDto,
+    AudioSplitEditDto, AudioVolumeInterpolationDto, AudioVolumeKeyframeDto, ClipAudioDspSpecDto,
+    ClipColorAdjustmentDto, ClipPlacementModeDto, ClipTransformDto, DetectAudioBeatsInput,
+    DetectAudioBeatsResultDto, DuckingRuleDto, EasingKindDto, EffectKindDto, EffectSpecDto,
+    ExportProgressEventDto, ExportSubtitlesSrtInput, ExportVideoInput, ExportVideoResultDto,
+    ImportSubtitlesSrtInput, KeyframePropertyDto, KeyframeSpecDto, Model3dCameraKeyframeDto,
+    Model3dClipSpecDto, Model3dTransformKeyframeDto, MoveTimelineClipInput,
+    RemoveAdjustmentClipInput, RemoveAudioSplitEditInput, RemoveClipEffectInput,
+    RemoveClipKeyframeInput, RemoveClipSpeedRampInput, RemoveStyledTransitionInput,
+    RemoveSubtitleCueInput, RemoveTimelineClipInput, RemoveTimelineMarkerInput,
+    RenderTimelineFrameInput, SetAudioMixPresetInput, SetAudioSplitEditInput, SetClipAudioMixInput,
+    SetClipBlendModeInput, SetClipSpeedRampInput, SetStyledTransitionInput, SetTrackAudioMixInput,
+    SetTrackStateInput, SetTransitionInput, SnapToNearestMarkerInput, SnapToNearestMarkerResultDto,
+    SpeedRampSegmentDto, SpeedRampSpecDto, SplitTimelineClipInput, SplitTimelineClipResultDto,
+    StyledTransitionSpecDto, SubtitleAnimationDto, SubtitleCueDto, SubtitlePositionDto,
+    SubtitleStyleDto, TimelineBlendModeDto, TimelineClipDto, TimelineFrameMetaDto,
+    TimelineMarkerDto, TimelineMarkerKindDto, TimelineSnapshotDto, TimelineTrackDto, TrackKindDto,
+    TransitionKindDto, TransitionSpecDto, TransitionStyleDto, TrimTimelineClipInput,
+    UpdateClipAdjustmentInput, UpdateClipKeyframeInput, UpdateClipTransformInput,
+    UpsertAdjustmentClipInput, UpsertClipKeyframeInput, UpsertDuckingRuleInput,
+    UpsertSubtitleCueInput,
 };
 
 #[tauri::command]
@@ -115,6 +116,10 @@ pub fn set_clip_audio_mix(
         || input.eq.is_some()
         || input.compressor.is_some()
         || input.noise_reduction.is_some()
+        || input.reverb.is_some()
+        || input.echo.is_some()
+        || input.pan_keyframes.is_some()
+        || input.pitch_semitones.is_some()
         || input.crossfade_in_ms.is_some()
         || input.crossfade_out_ms.is_some();
 
@@ -135,6 +140,21 @@ pub fn set_clip_audio_mix(
         }
         if let Some(nr) = input.noise_reduction {
             dsp.noise_reduction = from_audio_noise_reduction_dto(nr);
+        }
+        if let Some(reverb) = input.reverb {
+            dsp.reverb = from_audio_reverb_dto(reverb);
+        }
+        if let Some(echo) = input.echo {
+            dsp.echo = from_audio_echo_dto(echo);
+        }
+        if let Some(pan_kfs) = input.pan_keyframes {
+            dsp.pan_keyframes = pan_kfs
+                .into_iter()
+                .map(from_audio_pan_keyframe_dto)
+                .collect();
+        }
+        if let Some(pitch) = input.pitch_semitones {
+            dsp.pitch_semitones = pitch;
         }
         if let Some(in_ms) = input.crossfade_in_ms {
             dsp.crossfade_in_ms = in_ms;
@@ -1250,6 +1270,64 @@ fn to_audio_noise_reduction_dto(nr: &AudioNoiseReductionSpec) -> AudioNoiseReduc
     }
 }
 
+fn from_audio_reverb_dto(dto: AudioReverbSpecDto) -> AudioReverbSpec {
+    AudioReverbSpec {
+        enabled: dto.enabled,
+        preset: dto.preset,
+        wet_mix: dto.wet_mix,
+        decay_sec: dto.decay_sec,
+        damping: dto.damping,
+        pre_delay_ms: dto.pre_delay_ms,
+    }
+}
+
+fn to_audio_reverb_dto(reverb: &AudioReverbSpec) -> AudioReverbSpecDto {
+    AudioReverbSpecDto {
+        enabled: reverb.enabled,
+        preset: reverb.preset.clone(),
+        wet_mix: reverb.wet_mix,
+        decay_sec: reverb.decay_sec,
+        damping: reverb.damping,
+        pre_delay_ms: reverb.pre_delay_ms,
+    }
+}
+
+fn from_audio_echo_dto(dto: AudioEchoSpecDto) -> AudioEchoSpec {
+    AudioEchoSpec {
+        enabled: dto.enabled,
+        delay_ms: dto.delay_ms,
+        feedback: dto.feedback,
+        wet_mix: dto.wet_mix,
+        ping_pong: dto.ping_pong,
+    }
+}
+
+fn to_audio_echo_dto(echo: &AudioEchoSpec) -> AudioEchoSpecDto {
+    AudioEchoSpecDto {
+        enabled: echo.enabled,
+        delay_ms: echo.delay_ms,
+        feedback: echo.feedback,
+        wet_mix: echo.wet_mix,
+        ping_pong: echo.ping_pong,
+    }
+}
+
+fn from_audio_pan_keyframe_dto(dto: AudioPanKeyframeDto) -> AudioPanKeyframe {
+    AudioPanKeyframe {
+        offset_ms: u64::from(dto.offset_ms),
+        pan: dto.pan,
+        easing: dto.easing.unwrap_or_else(|| "linear".to_string()),
+    }
+}
+
+fn to_audio_pan_keyframe_dto(kf: &AudioPanKeyframe) -> AudioPanKeyframeDto {
+    AudioPanKeyframeDto {
+        offset_ms: u32::try_from(kf.offset_ms).unwrap_or(u32::MAX),
+        pan: kf.pan,
+        easing: Some(kf.easing.clone()),
+    }
+}
+
 fn from_clip_audio_dsp_dto(dto: ClipAudioDspSpecDto) -> ClipAudioDspSpec {
     ClipAudioDspSpec {
         volume_keyframes: dto
@@ -1260,6 +1338,15 @@ fn from_clip_audio_dsp_dto(dto: ClipAudioDspSpecDto) -> ClipAudioDspSpec {
         eq: from_audio_eq_dto(dto.eq),
         compressor: from_audio_compressor_dto(dto.compressor),
         noise_reduction: from_audio_noise_reduction_dto(dto.noise_reduction),
+        reverb: dto.reverb.map(from_audio_reverb_dto).unwrap_or_default(),
+        echo: dto.echo.map(from_audio_echo_dto).unwrap_or_default(),
+        pan_keyframes: dto
+            .pan_keyframes
+            .unwrap_or_default()
+            .into_iter()
+            .map(from_audio_pan_keyframe_dto)
+            .collect(),
+        pitch_semitones: dto.pitch_semitones.unwrap_or(0.0),
         crossfade_in_ms: dto.crossfade_in_ms,
         crossfade_out_ms: dto.crossfade_out_ms,
     }
@@ -1275,6 +1362,15 @@ fn to_clip_audio_dsp_dto(dsp: &ClipAudioDspSpec) -> ClipAudioDspSpecDto {
         eq: to_audio_eq_dto(&dsp.eq),
         compressor: to_audio_compressor_dto(&dsp.compressor),
         noise_reduction: to_audio_noise_reduction_dto(&dsp.noise_reduction),
+        reverb: (!dsp.reverb.is_default()).then(|| to_audio_reverb_dto(&dsp.reverb)),
+        echo: (!dsp.echo.is_default()).then(|| to_audio_echo_dto(&dsp.echo)),
+        pan_keyframes: (!dsp.pan_keyframes.is_empty()).then(|| {
+            dsp.pan_keyframes
+                .iter()
+                .map(to_audio_pan_keyframe_dto)
+                .collect()
+        }),
+        pitch_semitones: (dsp.pitch_semitones.abs() > 1e-6).then_some(dsp.pitch_semitones),
         crossfade_in_ms: dsp.crossfade_in_ms,
         crossfade_out_ms: dsp.crossfade_out_ms,
     }

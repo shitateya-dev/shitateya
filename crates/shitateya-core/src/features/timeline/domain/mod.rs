@@ -13,17 +13,22 @@ pub mod transitions;
 pub mod visibility;
 
 pub use audio_dsp::{
-    clamp_brickwall_stereo, equal_power_fade_in, equal_power_fade_out,
-    evaluate_volume_keyframes_db, evaluate_volume_keyframes_gain, AudioCompressorSpec, AudioEqSpec,
-    AudioNoiseReductionSpec, AudioVolumeInterpolation, AudioVolumeKeyframe, ClipAudioDspProcessor,
-    ClipAudioDspSpec, BRICKWALL_LIMITER_CEILING_DB, EQ_HIGH_SHELF_HZ, EQ_LOW_SHELF_HZ,
+    clamp_brickwall_stereo, constant_power_pan_gains, equal_power_fade_in, equal_power_fade_out,
+    evaluate_pan_keyframes, evaluate_volume_keyframes_db, evaluate_volume_keyframes_gain,
+    pitch_shift_stereo_pcm, AudioCompressorSpec, AudioEchoSpec, AudioEqSpec,
+    AudioNoiseReductionSpec, AudioPanKeyframe, AudioReverbSpec, AudioVolumeInterpolation,
+    AudioVolumeKeyframe, ClipAudioDspProcessor, ClipAudioDspSpec, AUDIO_PAN_EASINGS,
+    AUDIO_REVERB_PRESETS, BRICKWALL_LIMITER_CEILING_DB, EQ_HIGH_SHELF_HZ, EQ_LOW_SHELF_HZ,
     EQ_MID_PEAK_HZ, EQ_MID_PEAK_Q, EQ_SHELF_SLOPE, MAX_COMPRESSOR_ATTACK_MS,
     MAX_COMPRESSOR_MAKEUP_DB, MAX_COMPRESSOR_RATIO, MAX_COMPRESSOR_RELEASE_MS,
-    MAX_COMPRESSOR_THRESHOLD_DB, MAX_EQ_BAND_GAIN_DB, MAX_EQ_LOW_CUT_HZ,
-    MAX_NOISE_REDUCTION_FLOOR_DB, MAX_VOLUME_KEYFRAME_DB, MIN_COMPRESSOR_ATTACK_MS,
-    MIN_COMPRESSOR_MAKEUP_DB, MIN_COMPRESSOR_RATIO, MIN_COMPRESSOR_RELEASE_MS,
-    MIN_COMPRESSOR_THRESHOLD_DB, MIN_EQ_BAND_GAIN_DB, MIN_EQ_LOW_CUT_HZ,
-    MIN_NOISE_REDUCTION_FLOOR_DB, MIN_VOLUME_KEYFRAME_DB,
+    MAX_COMPRESSOR_THRESHOLD_DB, MAX_ECHO_DELAY_MS, MAX_ECHO_FEEDBACK, MAX_ECHO_WET_MIX,
+    MAX_EQ_BAND_GAIN_DB, MAX_EQ_LOW_CUT_HZ, MAX_NOISE_REDUCTION_FLOOR_DB, MAX_PAN_KEYFRAME_VALUE,
+    MAX_PITCH_SEMITONES, MAX_REVERB_DAMPING, MAX_REVERB_DECAY_SEC, MAX_REVERB_PRE_DELAY_MS,
+    MAX_REVERB_WET_MIX, MAX_VOLUME_KEYFRAME_DB, MIN_COMPRESSOR_ATTACK_MS, MIN_COMPRESSOR_MAKEUP_DB,
+    MIN_COMPRESSOR_RATIO, MIN_COMPRESSOR_RELEASE_MS, MIN_COMPRESSOR_THRESHOLD_DB,
+    MIN_ECHO_DELAY_MS, MIN_ECHO_FEEDBACK, MIN_ECHO_WET_MIX, MIN_EQ_BAND_GAIN_DB, MIN_EQ_LOW_CUT_HZ,
+    MIN_NOISE_REDUCTION_FLOOR_DB, MIN_PAN_KEYFRAME_VALUE, MIN_PITCH_SEMITONES, MIN_REVERB_DAMPING,
+    MIN_REVERB_DECAY_SEC, MIN_REVERB_PRE_DELAY_MS, MIN_REVERB_WET_MIX, MIN_VOLUME_KEYFRAME_DB,
 };
 pub use audio_mix::{
     db_to_linear_gain, decode_audio_chunk_binary, ducking_window_linear_gain,
