@@ -28,6 +28,10 @@ use crate::commands::agent_bridge::{
     get_agent_bridge_status, get_app_info, get_launch_project_path, list_mcp_tools,
     list_recent_sync_events,
 };
+use crate::commands::asset_library::{
+    delete_asset_library_entry, get_asset_library_entry, import_library_asset_to_project,
+    list_asset_library_entries, save_asset_to_library, update_asset_library_entry,
+};
 use crate::commands::audio_dsp::{
     evaluate_audio_dsp_curve, list_audio_dsp_presets, measure_audio_dsp_spectrum,
     process_audio_dsp_file,
@@ -362,6 +366,12 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             inspect_scene3d_mesh_file,
             render_scene3d_frame_png,
             export_scene3d_animation_video,
+            list_asset_library_entries,
+            get_asset_library_entry,
+            save_asset_to_library,
+            update_asset_library_entry,
+            delete_asset_library_entry,
+            import_library_asset_to_project,
         ])
 }
 
@@ -476,6 +486,18 @@ pub fn run_with_launch_path(launch_project_path: Option<String>) {
                         } else if segments.len() >= 3 && segments[0] == "media-thumb" {
                             if let Ok(png_bytes) =
                                 core.render_media_thumbnail(segments[1], segments[2], 320, 180)
+                            {
+                                return Response::builder()
+                                    .status(StatusCode::OK)
+                                    .header(CONTENT_TYPE, "image/png")
+                                    .header(CACHE_CONTROL, "private, max-age=300")
+                                    .header(ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                                    .body(png_bytes)
+                                    .unwrap_or_else(|_| Response::new(Vec::new()));
+                            }
+                        } else if segments.len() >= 2 && segments[0] == "library-thumb" {
+                            if let Ok(Some(png_bytes)) =
+                                core.read_asset_library_thumbnail(segments[1])
                             {
                                 return Response::builder()
                                     .status(StatusCode::OK)

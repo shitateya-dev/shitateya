@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use shitateya_core::app::CoreError;
 use shitateya_core::features::agent_bridge::domain::AgentBridgeError;
+use shitateya_core::features::asset_library::domain::AssetLibraryError;
 use shitateya_core::features::presets::domain::PresetError;
 use shitateya_core::features::project::domain::ProjectError;
 use shitateya_core::features::render::domain::RenderError;
@@ -68,6 +69,11 @@ impl From<CoreError> for AppError {
                 err @ AgentBridgeError::BatchRolledBack { .. } => {
                     Self::InvalidInput(err.to_string())
                 }
+            },
+            CoreError::AssetLibrary(e) => match e {
+                AssetLibraryError::NotFound(msg) => Self::NotFound(msg),
+                AssetLibraryError::InvalidSpec(msg) => Self::InvalidInput(msg),
+                AssetLibraryError::Storage(msg) => Self::IoError(msg),
             },
         }
     }

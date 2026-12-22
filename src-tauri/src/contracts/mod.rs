@@ -5,12 +5,14 @@
 //! than JSON IPC payloads.
 
 pub mod agent_bridge;
+pub mod asset_library;
 pub mod error;
 pub mod photo;
 pub mod presets;
 pub mod timeline;
 
 pub use agent_bridge::*;
+pub use asset_library::*;
 pub use error::AppError;
 pub use photo::*;
 pub use presets::*;

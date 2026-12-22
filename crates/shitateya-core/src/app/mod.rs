@@ -4,6 +4,7 @@
 //! translate bounded-context types across `project`, `render`, `timeline`,
 //! `presets`, and `agent_bridge`.
 
+mod asset_library_bridge;
 mod edit_history;
 mod preflight;
 mod preset_application;
@@ -15,6 +16,7 @@ pub use preset_application::{AppliedPresetItem, ClipPresetApplicationOutcome, Sk
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use asset_library_bridge::{AppProjectAssetImporter, Scene3dLibraryInspector};
 use edit_history::{ProjectEditHistoryStore, UndoEntry};
 use preset_application::build_clip_preset_patch;
 use scene3d_bridge::{Scene3dAwareMediaProbe, Scene3dRenderBridge};
@@ -26,6 +28,12 @@ use crate::features::agent_bridge::adapters::InMemorySyncEventBus;
 use crate::features::agent_bridge::application::flows::AgentBridgeFlows;
 use crate::features::agent_bridge::domain::{
     AgentBridgeError, AgentBridgeStatus, AgentSyncEvent, McpToolDescriptor,
+};
+use crate::features::asset_library::adapters::{FsAssetLibraryStore, SystemLibraryClock};
+use crate::features::asset_library::application::flows::AssetLibraryFlows;
+use crate::features::asset_library::domain::{
+    AssetLibraryEntry, AssetLibraryError, AssetLibraryPort, AssetLibraryQuery,
+    ImportedLibraryAsset, SaveAssetToLibraryRequest, UpdateAssetLibraryEntryRequest,
 };
 use crate::features::presets::adapters::{InMemoryPresetStore, JsonFilePresetStore};
 use crate::features::presets::application::flows::{PresetLibraryFlows, PresetSearchQuery};
@@ -141,6 +149,8 @@ pub enum CoreError {
     Preset(#[from] PresetError),
     #[error(transparent)]
     AgentBridge(#[from] AgentBridgeError),
+    #[error(transparent)]
+    AssetLibrary(#[from] AssetLibraryError),
 }
 
 fn default_preset_store_dir() -> PathBuf {
@@ -187,6 +197,9 @@ pub struct ShitateyaApp {
     audio_decoder: Arc<FfmpegAudioClipDecoder>,
     beat_detector: BeatDetectionAdapter,
     preset_store: Box<dyn PresetStorePort>,
+    asset_library_store: Box<dyn AssetLibraryPort>,
+    asset_library_clock: SystemLibraryClock,
+    asset_library_inspector: Scene3dLibraryInspector,
     sync_bus: InMemorySyncEventBus,
     edit_history: ProjectEditHistoryStore,
 }
@@ -210,9 +223,15 @@ impl ShitateyaApp {
         Self::with_preset_store(Box::new(JsonFilePresetStore::new(root_dir)))
     }
 
+    pub fn with_asset_library_dir(mut self, root_dir: impl Into<PathBuf>) -> Self {
+        self.asset_library_store = Box::new(FsAssetLibraryStore::with_root_dir(root_dir));
+        self
+    }
+
     pub fn with_preset_store(preset_store: Box<dyn PresetStorePort>) -> Self {
         let audio_decoder = Arc::new(FfmpegAudioClipDecoder::new());
         let scene3d_bridge = Arc::new(Scene3dRenderBridge::default());
+        let asset_library_inspector = Scene3dLibraryInspector::new(Arc::clone(&scene3d_bridge));
         Self {
             project_repo: InMemoryProjectRepository::default(),
             psd_importer: WalkingSkeletonPsdImporter::default(),
@@ -237,6 +256,9 @@ impl ShitateyaApp {
             audio_decoder,
             beat_detector: BeatDetectionAdapter,
             preset_store,
+            asset_library_store: Box::new(FsAssetLibraryStore::from_env_or_default()),
+            asset_library_clock: SystemLibraryClock::default(),
+            asset_library_inspector,
             sync_bus: InMemorySyncEventBus::default(),
             edit_history: ProjectEditHistoryStore::default(),
         }
@@ -274,6 +296,75 @@ impl ShitateyaApp {
 
     pub fn agent_bridge_flows(&self) -> AgentBridgeFlows<'_> {
         AgentBridgeFlows::new(&self.sync_bus)
+    }
+
+    pub fn asset_library_flows(&self) -> AssetLibraryFlows<'_> {
+        AssetLibraryFlows::new(self.asset_library_store.as_ref(), &self.asset_library_clock)
+            .with_inspector(&self.asset_library_inspector)
+    }
+
+    pub fn save_asset_to_library(
+        &self,
+        request: SaveAssetToLibraryRequest,
+    ) -> Result<AssetLibraryEntry, CoreError> {
+        Ok(self.asset_library_flows().save_asset(request)?)
+    }
+
+    pub fn search_asset_library(
+        &self,
+        query: &AssetLibraryQuery,
+    ) -> Result<Vec<AssetLibraryEntry>, CoreError> {
+        Ok(self.asset_library_flows().search_assets(query)?)
+    }
+
+    pub fn get_asset_library_entry(&self, entry_id: &str) -> Result<AssetLibraryEntry, CoreError> {
+        Ok(self.asset_library_flows().get_entry(entry_id)?)
+    }
+
+    pub fn update_asset_library_entry(
+        &self,
+        request: UpdateAssetLibraryEntryRequest,
+    ) -> Result<AssetLibraryEntry, CoreError> {
+        Ok(self.asset_library_flows().update_entry(request)?)
+    }
+
+    pub fn delete_asset_library_entry(&self, entry_id: &str) -> Result<(), CoreError> {
+        Ok(self.asset_library_flows().delete_entry(entry_id)?)
+    }
+
+    pub fn resolve_asset_library_asset_path(
+        &self,
+        entry: &AssetLibraryEntry,
+    ) -> Result<String, CoreError> {
+        Ok(self.asset_library_flows().resolve_asset_path(entry)?)
+    }
+
+    pub fn resolve_asset_library_thumbnail_path(
+        &self,
+        entry: &AssetLibraryEntry,
+    ) -> Result<Option<String>, CoreError> {
+        Ok(self.asset_library_flows().resolve_thumbnail_path(entry)?)
+    }
+
+    pub fn read_asset_library_thumbnail(
+        &self,
+        entry_id: &str,
+    ) -> Result<Option<Vec<u8>>, CoreError> {
+        Ok(self.asset_library_flows().read_thumbnail_bytes(entry_id)?)
+    }
+
+    pub fn import_library_asset_to_project(
+        &self,
+        project_id: &str,
+        entry_id: &str,
+        source: &str,
+    ) -> Result<(ImportedLibraryAsset, ProjectSnapshot), CoreError> {
+        let importer = AppProjectAssetImporter::new(self);
+        let imported = self
+            .asset_library_flows()
+            .import_into_project(project_id, entry_id, source, &importer)?;
+        let snapshot = self.get_project(&imported.project_id)?;
+        Ok((imported, snapshot))
     }
 
     pub fn create_project(

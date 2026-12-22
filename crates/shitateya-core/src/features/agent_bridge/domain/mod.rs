@@ -1761,6 +1761,64 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                 }
             }),
         ),
+        tool(
+            "save_to_asset_library",
+            "Save a local 3D model (.glb/.gltf/.obj/.stl), image, video, or audio asset into the cross-project Shared Asset Library together with an auto-generated thumbnail, 3D geometry specs, tags, quality notes, style summary, and its exact creation recipe (generator script or AI prompt).",
+            json!({
+                "type": "object",
+                "required": ["source_path", "title"],
+                "properties": {
+                    "source_path": { "type": "string", "description": "Path to the local asset file to copy into the shared library" },
+                    "title": { "type": "string", "description": "Human-readable title for the library entry" },
+                    "kind": { "type": "string", "enum": ["model3d", "image", "video", "audio"], "description": "Optional asset kind (auto-detected from file extension when omitted)" },
+                    "language": { "type": "string", "description": "Optional generator script language (e.g. 'python')" },
+                    "script": { "type": "string", "description": "Optional exact generator script (e.g. trimesh/cadquery/bpy Python script) saved verbatim in the recipe card" },
+                    "prompt": { "type": "string", "description": "Optional AI prompt used to create or refine the asset" },
+                    "quality_notes": { "type": "string", "description": "Quality, finish, bevel, material, or lighting notes for matching the same quality bar" },
+                    "style_summary": { "type": "string", "description": "Concise visual/style summary (e.g. '精密プロダクト調・スタジオ照明')" },
+                    "tags": { "type": "array", "items": { "type": "string" }, "description": "Searchable tags" },
+                    "rating": { "type": "integer", "minimum": 1, "maximum": 5, "default": 5 },
+                    "source_project": { "type": "string", "description": "Optional project name or path where this asset originated" }
+                }
+            }),
+        ),
+        tool(
+            "search_asset_library",
+            "Search the cross-project Shared Asset Library by keyword (matching title, tags, style_summary, quality_notes, prompt, and filename), asset kind, tags, or minimum rating.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "description": "Case-insensitive keyword query across title, tags, style_summary, quality_notes, prompt, and filename" },
+                    "kind": { "type": "string", "enum": ["model3d", "image", "video", "audio"] },
+                    "tags": { "type": "array", "items": { "type": "string" }, "description": "Required tags to filter by" },
+                    "min_rating": { "type": "integer", "minimum": 1, "maximum": 5 },
+                    "limit": { "type": "integer", "minimum": 1 }
+                }
+            }),
+        ),
+        tool(
+            "get_asset_library_recipe",
+            "Retrieve a Shared Asset Library entry together with its complete Quality/Style Recipe Card (exact generator script, AI prompt, quality notes, style summary, tags, 3D geometry specs, and stored asset/thumbnail paths) so humans and AI agents can match the same quality level.",
+            json!({
+                "type": "object",
+                "required": ["entry_id"],
+                "properties": {
+                    "entry_id": { "type": "string", "description": "Shared Asset Library entry ID" }
+                }
+            }),
+        ),
+        tool(
+            "import_from_asset_library",
+            "Copy a Shared Asset Library entry (including .mtl/texture/binary companion files) into the target project's library_imports/ directory, register it into the project MediaPool, record project usage, and persist the .sht project.",
+            json!({
+                "type": "object",
+                "required": ["project_path", "entry_id"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "entry_id": { "type": "string", "description": "Shared Asset Library entry ID to import" }
+                }
+            }),
+        ),
     ]
 }
 
