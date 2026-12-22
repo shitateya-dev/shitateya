@@ -19,6 +19,8 @@ use super::subtitle_renderer::render_subtitle_cues_to_pngs;
 #[cfg(unix)]
 use super::subtitle_renderer::KaraokeSubtitleFifoSession;
 use super::subtitle_renderer::SubtitleOverlayMedia;
+#[cfg(unix)]
+use super::trim_path_renderer::TrimPathFifoSession;
 use crate::features::timeline::application::ports::{
     TimelineModel3dRendererPort, VideoExporterPort,
 };
@@ -189,7 +191,10 @@ impl FfmpegVideoExporter {
                     slice_pcm_for_range(&rendered_audio.samples, plan.active_range_ms());
                 let pcm_path = write_mixed_pcm_temp(&plan.project_id, pcm_slice)?;
                 mixed_audio_scratch.pcm_path = Some(pcm_path.clone());
-                let audio_input_idx = plan.video_inputs().len() + subtitle_overlays.len();
+                let has_trim_path_stream = !plan.trim_paths.is_empty();
+                let audio_input_idx = plan.video_inputs().len()
+                    + subtitle_overlays.len()
+                    + usize::from(has_trim_path_stream);
                 let audio_input_label = format!("[{audio_input_idx}:a]");
                 prepare_loudness_from_pcm(&ffmpeg.path, &pcm_path, &audio_input_label, encoding)?
             } else {
@@ -417,6 +422,7 @@ impl FfmpegVideoExporter {
         plan: &TimelineRenderPlan,
         subtitle_overlays: &[SubtitleOverlayMedia],
         smooth_zoom_fifos: &[(usize, PathBuf)],
+        trim_path_fifo: Option<&Path>,
         mixed_audio_pcm: Option<&Path>,
         finish: &OutputFinish<'_>,
     ) -> Vec<String> {
@@ -469,8 +475,29 @@ impl FfmpegVideoExporter {
             overlay_input_indices.push(input_idx);
         }
 
-        let audio_input_idx = if let Some(pcm_path) = mixed_audio_pcm {
+        let trim_path_input_idx = if let Some(fifo_path) = trim_path_fifo {
             let idx = video_inputs.len() + overlay_input_indices.len();
+            args.extend([
+                "-f".to_string(),
+                "rawvideo".to_string(),
+                "-pixel_format".to_string(),
+                "rgba".to_string(),
+                "-video_size".to_string(),
+                format!("{}x{}", plan.width, plan.height),
+                "-framerate".to_string(),
+                plan.fps.to_string(),
+                "-i".to_string(),
+                fifo_path.to_string_lossy().to_string(),
+            ]);
+            Some(idx)
+        } else {
+            None
+        };
+
+        let audio_input_idx = if let Some(pcm_path) = mixed_audio_pcm {
+            let idx = video_inputs.len()
+                + overlay_input_indices.len()
+                + usize::from(trim_path_input_idx.is_some());
             args.extend([
                 "-f".to_string(),
                 "f32le".to_string(),
@@ -488,9 +515,10 @@ impl FfmpegVideoExporter {
 
         let smooth_zoom_indices: Vec<usize> =
             smooth_zoom_fifos.iter().map(|(idx, _)| *idx).collect();
-        let mut finished_graph = plan.build_video_filter_complex_with_overrides(
+        let mut finished_graph = plan.build_video_filter_complex_with_trim_paths(
             &smooth_zoom_indices,
             &overlay_input_indices,
+            trim_path_input_idx,
         );
         finished_graph.push(';');
         finished_graph.push_str(&finishing_video_chain(finish.encoding));
@@ -852,7 +880,18 @@ fn run_export_ffmpeg(
         } else {
             None
         };
-        if video_session.is_some() || karaoke_session.is_some() {
+        let mut trim_path_session = if !plan.trim_paths.is_empty() {
+            TrimPathFifoSession::prepare(
+                &plan.trim_paths,
+                plan.width,
+                plan.height,
+                plan.fps,
+                plan.trim_path_scale,
+            )?
+        } else {
+            None
+        };
+        if video_session.is_some() || karaoke_session.is_some() || trim_path_session.is_some() {
             let fifos: Vec<(usize, PathBuf)> = video_session
                 .as_ref()
                 .map(|session| {
@@ -866,10 +905,14 @@ fn run_export_ffmpeg(
                         .collect()
                 })
                 .unwrap_or_default();
+            let trim_fifo_path = trim_path_session
+                .as_ref()
+                .map(|session| session.fifo_path());
             let args = FfmpegVideoExporter::build_unified_export_args_with_overrides(
                 plan,
                 subtitle_overlays,
                 &fifos,
+                trim_fifo_path,
                 mixed_audio_pcm,
                 finish,
             );
@@ -890,6 +933,9 @@ fn run_export_ffmpeg(
             if let Some(ref mut k_session) = karaoke_session {
                 k_session.start_feeders();
             }
+            if let Some(ref mut tp_session) = trim_path_session {
+                tp_session.start_feeders();
+            }
             let output_res = wait_ffmpeg_with_progress(child, progress);
             let ffmpeg_ok = output_res.as_ref().is_ok_and(|out| out.status.success());
             if let Some(session) = video_session {
@@ -897,6 +943,9 @@ fn run_export_ffmpeg(
             }
             if let Some(k_session) = karaoke_session {
                 k_session.finish(ffmpeg_ok)?;
+            }
+            if let Some(tp_session) = trim_path_session {
+                tp_session.finish(ffmpeg_ok)?;
             }
             return Ok((args, output_res));
         }
@@ -918,6 +967,7 @@ fn run_export_ffmpeg(
         plan,
         subtitle_overlays,
         &[],
+        None,
         mixed_audio_pcm,
         finish,
     );

@@ -125,6 +125,12 @@ impl ShitateyaApp {
                     id: clip_id,
                     track_id: None,
                 },
+                TimelineMediaUser::TrimPathMarker { overlay_id, name } => AssetUser {
+                    kind: AssetUserKind::TimelineClip,
+                    id: overlay_id,
+                    name,
+                    track_id: None,
+                },
             };
             (source.path, user)
         });

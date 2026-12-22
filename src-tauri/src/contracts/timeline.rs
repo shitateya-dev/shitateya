@@ -78,6 +78,98 @@ pub struct StyledTransitionSpecDto {
     pub angle_deg: Option<f64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum TrimPathLineCapDto {
+    #[default]
+    Round,
+    Butt,
+    Square,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum TrimPathLineJoinDto {
+    #[default]
+    Round,
+    Miter,
+    Bevel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum TrimPathMarkerKindDto {
+    None,
+    #[default]
+    Arrow,
+    Pin,
+    Circle,
+    Image,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TrimPathAnchorDto {
+    pub x: f64,
+    pub y: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub handle_in_x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub handle_in_y: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub handle_out_x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub handle_out_y: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TrimPathMarkerSpecDto {
+    pub kind: TrimPathMarkerKindDto,
+    pub size_px: f64,
+    pub color_hex: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub border_color_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub image_path: Option<String>,
+    pub orient_to_path: bool,
+    pub rotation_offset_deg: f64,
+    pub visible_at_start: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TrimPathOverlayDto {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub start_ms: u32,
+    pub duration_ms: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub draw_duration_ms: Option<u32>,
+    pub trim_start_pct: f64,
+    pub trim_end_pct: f64,
+    pub easing: EasingKindDto,
+    pub anchors: Vec<TrimPathAnchorDto>,
+    pub closed: bool,
+    pub stroke_color_hex: String,
+    pub stroke_width_px: f64,
+    pub line_cap: TrimPathLineCapDto,
+    pub line_join: TrimPathLineJoinDto,
+    pub opacity: f64,
+    pub dashed: bool,
+    pub dash_length_px: f64,
+    pub dash_gap_px: f64,
+    pub marker: TrimPathMarkerSpecDto,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AdjustmentClipDto {
@@ -968,6 +1060,9 @@ pub struct TimelineSnapshotDto {
     pub adjustment_clips: Option<Vec<AdjustmentClipDto>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
+    pub trim_paths: Option<Vec<TrimPathOverlayDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
     pub audio_split_edits: Option<Vec<AudioSplitEditDto>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
@@ -1442,6 +1537,20 @@ pub struct UpsertAdjustmentClipInput {
 pub struct RemoveAdjustmentClipInput {
     pub project_id: String,
     pub adjustment_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertTrimPathInput {
+    pub project_id: String,
+    pub trim_path: TrimPathOverlayDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveTrimPathInput {
+    pub project_id: String,
+    pub trim_path_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

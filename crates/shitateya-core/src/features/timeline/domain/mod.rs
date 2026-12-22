@@ -19,6 +19,7 @@ pub mod smooth_zoom;
 pub mod subtitle_wrap;
 pub mod subtitles;
 pub mod transitions;
+pub mod trim_path;
 pub mod visibility;
 pub mod voice_cleanup;
 
@@ -164,6 +165,13 @@ pub use transitions::{
     whip_zoom_amount, whip_zoom_in_factor, whip_zoom_out_factor, ActiveLayerTransition,
     IncomingTransition, PreviewTransitionMode, SameTrackTransitionPair,
     StyledPreviewTransitionEffect, TrackClipTransitionInput, ANGLED_WIPE_FEATHER,
+};
+pub use trim_path::{
+    evaluate_trim_path_at_frame, evaluate_trim_path_at_ms, parse_trim_path_hex_rgba,
+    trim_paths_active_frame_span, EvaluatedTrimPath, TrimPathAnchor, TrimPathLineCap,
+    TrimPathLineJoin, TrimPathMarkerKind, TrimPathMarkerSpec, TrimPathOverlay, TrimPathPoint,
+    MAX_TRIM_PATH_MARKER_SIZE_PX, MAX_TRIM_PATH_STROKE_WIDTH_PX, MIN_TRIM_PATH_MARKER_SIZE_PX,
+    MIN_TRIM_PATH_STROKE_WIDTH_PX,
 };
 pub use visibility::{
     clip_is_active_at_frame, collect_renderable_visual_clips, is_subtitle_track_renderable,
@@ -1353,6 +1361,9 @@ pub struct TimelineSequence {
     pub ducking_rules: Vec<DuckingRule>,
     #[serde(default)]
     pub adjustment_clips: Vec<AdjustmentClip>,
+    /// Non-destructive animated Trim Paths (progressive line drawing + tip-following marker) persisted in `.sht`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trim_paths: Vec<TrimPathOverlay>,
     #[serde(default)]
     pub audio_split_edits: Vec<AudioSplitEdit>,
     #[serde(default)]
@@ -1421,6 +1432,7 @@ impl TimelineSequence {
             tracks,
             ducking_rules: Vec::new(),
             adjustment_clips: Vec::new(),
+            trim_paths: Vec::new(),
             audio_split_edits: Vec::new(),
             speed_ramps: Vec::new(),
             styled_transitions: Vec::new(),
@@ -1486,6 +1498,13 @@ impl TimelineSequence {
             .map(AdjustmentClip::end_ms)
             .max()
             .unwrap_or(0);
+        let max_trim_path = self
+            .trim_paths
+            .iter()
+            .filter(|tp| tp.enabled)
+            .map(TrimPathOverlay::end_ms)
+            .max()
+            .unwrap_or(0);
         let max_split_audio = self
             .audio_split_edits
             .iter()
@@ -1499,6 +1518,7 @@ impl TimelineSequence {
         max_clip
             .max(max_subtitle)
             .max(max_adjustment)
+            .max(max_trim_path)
             .max(max_split_audio)
     }
 
@@ -1538,6 +1558,33 @@ impl TimelineSequence {
         if self.adjustment_clips.len() == before {
             return Err(TimelineError::NotFound(format!(
                 "AdjustmentClip not found: {adjustment_id}"
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn upsert_trim_path(&mut self, overlay: TrimPathOverlay) -> Result<(), TimelineError> {
+        overlay.validate()?;
+        if let Some(existing) = self
+            .trim_paths
+            .iter_mut()
+            .find(|item| item.id == overlay.id)
+        {
+            *existing = overlay;
+        } else {
+            self.trim_paths.push(overlay);
+        }
+        self.trim_paths
+            .sort_by_key(|item| (item.start_ms, item.id.clone()));
+        Ok(())
+    }
+
+    pub fn remove_trim_path(&mut self, trim_path_id: &str) -> Result<(), TimelineError> {
+        let before = self.trim_paths.len();
+        self.trim_paths.retain(|item| item.id != trim_path_id);
+        if self.trim_paths.len() == before {
+            return Err(TimelineError::NotFound(format!(
+                "TrimPathOverlay not found: {trim_path_id}"
             )));
         }
         Ok(())
@@ -3137,6 +3184,17 @@ impl TimelineSequence {
             .cloned()
             .collect();
 
+        let active_trim_paths: Vec<TrimPathOverlay> = seq
+            .trim_paths
+            .iter()
+            .filter(|tp| {
+                tp.enabled
+                    && frame_index >= tp.start_frame_index(seq.fps)
+                    && frame_index < tp.end_frame_index(seq.fps)
+            })
+            .cloned()
+            .collect();
+
         let mut active_subtitles: Vec<SubtitleCue> = seq
             .tracks
             .iter()
@@ -3181,6 +3239,7 @@ impl TimelineSequence {
             video_track_ids,
             layers: active_layers,
             adjustment_clips: active_adjustment_clips,
+            trim_paths: active_trim_paths,
             subtitles: active_subtitles,
             custom_luts: seq.custom_luts.clone(),
         }
@@ -3646,6 +3705,8 @@ pub struct TimelineFrameSpec {
     pub layers: Vec<ActiveFrameLayer>,
     #[serde(default)]
     pub adjustment_clips: Vec<AdjustmentClip>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trim_paths: Vec<TrimPathOverlay>,
     pub subtitles: Vec<SubtitleCue>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_luts: BTreeMap<String, CustomLutEntry>,

@@ -2762,6 +2762,32 @@ impl ShitateyaApp {
         })
     }
 
+    pub fn upsert_trim_path(
+        &self,
+        project_id: &str,
+        overlay: crate::features::timeline::domain::TrimPathOverlay,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Trim path updated", || {
+            Ok(self
+                .timeline_flows()
+                .upsert_trim_path(project_id, overlay)?)
+        })
+    }
+
+    pub fn remove_trim_path(
+        &self,
+        project_id: &str,
+        trim_path_id: &str,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Trim path removed", || {
+            Ok(self
+                .timeline_flows()
+                .remove_trim_path(project_id, trim_path_id)?)
+        })
+    }
+
     pub fn set_audio_split_edit(
         &self,
         project_id: &str,
