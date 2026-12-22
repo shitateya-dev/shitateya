@@ -15,6 +15,7 @@ import {
   Plus,
   RefreshCw,
   Repeat,
+  ShieldCheck,
   SkipBack,
   SkipForward,
   Trash2,
@@ -112,6 +113,7 @@ import {
   resolveMulticamWaveformMsPerBin,
   useMulticamStoreState,
 } from "./multicamStore";
+import { PreviewCacheDiagnosticsPanel } from "./PreviewCacheDiagnosticsPanel";
 import {
   advancePlayheadMs,
   applyShuttleKey,
@@ -142,11 +144,13 @@ import {
 } from "./playbackEngine";
 import { applyPowerWindowGradeToRgba, type PowerWindowConfig } from "./powerWindowEngine";
 import {
+  analyzeCacheInvalidation,
   computeVideoSyncCorrection,
   type DualBufferSlot,
   formatPreviewCacheStatusLabel,
   planDualBufferSegmentPlayback,
   previewCacheStoreActions,
+  usePreviewCacheDiagnostics,
   usePreviewCachePlan,
 } from "./previewCacheStore";
 import { useProEditsState } from "./proEditsStore";
@@ -766,6 +770,9 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const timeline = studio.timeline;
   const projectId = project?.id ?? null;
   const previewCachePlan = usePreviewCachePlan(projectId);
+  const previewCacheDiagnostics = usePreviewCacheDiagnostics(projectId);
+  const [cacheDiagnosticsOpen, setCacheDiagnosticsOpen] = useState(false);
+  const prevCachePlanRef = useRef<typeof previewCachePlan>(null);
 
   const multicamSourceAssets = useMemo(
     () => collectMulticamSourceAssets(studio.mediaAssets, timeline),
@@ -940,6 +947,33 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     },
     [studio],
   );
+
+  const handleReinspectPreviewCache = useCallback(() => {
+    frameCacheRef.current.clear();
+    setFrameCacheBadge({
+      size: 0,
+      capacity: frameCacheRef.current.capacity,
+      dropped: droppedFramesRef.current,
+    });
+    if (!projectId) return;
+    const prevPlan = prevCachePlanRef.current ?? previewCachePlan;
+    void studio.inspectPreviewCache?.(proxyMode).then((latest) => {
+      if (!latest) return;
+      if (prevPlan && timeline) {
+        const report = analyzeCacheInvalidation({
+          before: prevPlan,
+          after: latest,
+          timelineAfter: timeline,
+          changedSourcePaths: [],
+        });
+        previewCacheStoreActions.setDiagnostics(projectId, { lastInvalidation: report });
+      }
+      prevCachePlanRef.current = latest;
+      if (latest.readyCount < latest.totalCount) {
+        void studio.preparePreviewCache?.(proxyMode, playheadRef.current);
+      }
+    });
+  }, [previewCachePlan, projectId, proxyMode, studio, timeline]);
 
   const handleClearPreviewCache = useCallback(() => {
     const targetFps = Math.max(1, Math.round(timeline?.fps ?? 30));
@@ -2539,12 +2573,15 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
 
         {/* Non-Blocking Smart Render Cache Status Pill */}
         {smartCacheStatusLabel && (
-          <div
+          <button
+            type="button"
             data-testid="monitor-smart-cache-pill"
             data-cache-ready={isSmartCacheReady ? "true" : "false"}
             data-cache-ready-count={String(previewCachePlan?.readyCount ?? 0)}
             data-cache-total-count={String(previewCachePlan?.totalCount ?? 0)}
-            className={`pointer-events-none absolute right-2 top-2 z-10 inline-flex items-center gap-1.5 rounded-[2px] border px-2 py-0.5 font-timecode text-[10px] shadow-sm backdrop-blur-sm ${
+            onClick={() => setCacheDiagnosticsOpen(true)}
+            title="クリックしてキャッシュ整合・性能比較パネルを開く"
+            className={`absolute right-2 top-2 z-10 inline-flex cursor-pointer items-center gap-1.5 rounded-[2px] border px-2 py-0.5 font-timecode text-[10px] shadow-sm backdrop-blur-sm transition-opacity hover:opacity-95 ${
               isSmartCacheReady
                 ? "border-[#38bdf8]/45 bg-[#0c1a24]/85 text-[#7dd3fc]"
                 : "border-[#f59e0b]/55 bg-[#1f1608]/90 text-[#fcd34d]"
@@ -2557,7 +2594,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
               }`}
             />
             <span className="whitespace-nowrap">{smartCacheStatusLabel}</span>
-          </div>
+          </button>
         )}
 
         {/* Initial Tauri Frame Loading Overlay */}
@@ -2968,6 +3005,19 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             {fpsTelemetry.label}
           </span>
 
+          {/* Compact Preview Cache Integrity & Performance Diagnostics Trigger */}
+          <button
+            type="button"
+            data-testid="monitor-cache-diagnostics-button"
+            onClick={() => setCacheDiagnosticsOpen(true)}
+            aria-label="キャッシュ診断"
+            title="プレビューキャッシュの整合性（古い絵チェック・影響区間）と修正前後の性能比較を表示"
+            className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <ShieldCheck className="h-2.5 w-2.5 shrink-0 text-[var(--tone-cyan-fg)]" />
+            <span className="hidden whitespace-nowrap 2xl:inline">キャッシュ診断</span>
+          </button>
+
           {/* Compact Preview Frame Cache Clear Action */}
           <button
             type="button"
@@ -3261,6 +3311,16 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           {programTransportBarElement}
         </>
       )}
+      <PreviewCacheDiagnosticsPanel
+        open={cacheDiagnosticsOpen}
+        onClose={() => setCacheDiagnosticsOpen(false)}
+        timeline={timeline}
+        plan={previewCachePlan}
+        lastInvalidation={previewCacheDiagnostics.lastInvalidation}
+        benchmarkReport={previewCacheDiagnostics.benchmarkReport}
+        liveDroppedFrames={fpsTelemetry.droppedFrames}
+        onReinspectCache={handleReinspectPreviewCache}
+      />
     </section>
   );
 }
