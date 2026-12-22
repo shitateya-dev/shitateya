@@ -132,6 +132,8 @@ import {
   RollingLoudnessAccumulator,
   toggleMasteringAbCompare,
 } from "./loudnessMasteringEngine";
+import { VoiceCleanupPanel } from "./VoiceCleanupPanel";
+import { useVoiceCleanupTrackState } from "./voiceCleanupStore";
 
 export type FairlightWorkspaceView = "dsp" | "mixer";
 export type FairlightRackSection = "all" | "eq" | "dynamics" | "fx" | "pitch_auto";
@@ -167,6 +169,7 @@ export interface FairlightClipSyncStatus {
 }
 
 export interface FairlightRackPanelProps {
+  projectId?: string;
   chain?: FairlightAudioChain;
   onChange?: (next: FairlightAudioChain, meta?: { immediate?: boolean }) => void;
   targetLabel?: string;
@@ -448,6 +451,7 @@ function ModuleHeader({
 }
 
 export function FairlightRackPanel({
+  projectId = "default",
   chain: controlledChain,
   onChange: controlledOnChange,
   targetLabel = "マスターバス",
@@ -637,6 +641,9 @@ export function FairlightRackPanel({
     [rawSelectedMixerStripId, resolvedMixerState.tracks, targetLabel],
   );
 
+  const voiceCleanupTrackId = selectedTargetId ?? effectiveSelectedMixerStripId ?? "master";
+  const voiceCleanupState = useVoiceCleanupTrackState(projectId, voiceCleanupTrackId);
+
   const commitChain = (next: FairlightAudioChain, meta?: { immediate?: boolean }) => {
     if (controlledOnChange) {
       controlledOnChange(next, meta);
@@ -668,6 +675,10 @@ export function FairlightRackPanel({
       const engine = new FairlightWebAudioEngine({
         context: injectedContext ?? undefined,
         initialChain: chain,
+        initialVoiceCleanup: voiceCleanupState.spec,
+      });
+      engine.applyVoiceCleanup(voiceCleanupState.spec, {
+        bypassCompare: voiceCleanupState.bypassCompare,
       });
       audioEngineRef.current = engine;
       return engine;
@@ -683,6 +694,15 @@ export function FairlightRackPanel({
     if (!engine) return;
     engine.applyChain(chain);
   }, [chain]);
+
+  // Sync live Web Audio pre-EQ dialogue cleanup biquad bank whenever Voice Cleanup state changes
+  useEffect(() => {
+    const engine = audioEngineRef.current;
+    if (!engine) return;
+    engine.applyVoiceCleanup(voiceCleanupState.spec, {
+      bypassCompare: voiceCleanupState.bypassCompare,
+    });
+  }, [voiceCleanupState]);
 
   // Poll AnalyserNode FFT spectrum and Peak/RMS meter while preview playback is active
   useEffect(() => {
@@ -1964,6 +1984,18 @@ export function FairlightRackPanel({
                 durationMs={effectiveDurationMs}
                 disabled={chainBypassed}
                 onChangeChain={commitChain}
+              />
+            )}
+
+            {/* ================================================================ */}
+            {/* RACK 0.7: Collapsible Dialogue Voice Cleanup & Noise Removal     */}
+            {/* ================================================================ */}
+            {(activeSection === "all" || showEq || showFx) && (
+              <VoiceCleanupPanel
+                projectId={projectId}
+                trackId={voiceCleanupTrackId}
+                disabled={chainBypassed}
+                sampleRateHz={chain.sampleRateHz}
               />
             )}
 

@@ -34,6 +34,13 @@ import {
   type ReverbSettings,
 } from "./audioDspTypes";
 import { dbToLinear, dbToMeterRatio, frequencyToNormalizedX, linearToDb } from "./audioEqMath";
+import {
+  buildVoiceCleanupFilterStageSpecs,
+  createDefaultVoiceCleanupSpec,
+  normalizeVoiceCleanupSpec,
+  VOICE_CLEANUP_FILTER_SLOT_COUNT,
+  type VoiceCleanupSpec,
+} from "./voiceCleanupEngine";
 
 export type FairlightPreviewSourceId = "vocal_formant" | "bgm_beat" | "noise_test";
 
@@ -176,6 +183,7 @@ export interface FairlightLiveMeterReading {
 }
 
 export interface FairlightWebAudioNodes {
+  voiceCleanupFilters: readonly BiquadFilterNodeLike[];
   inputGain: GainNodeLike;
   eqFilters: readonly [
     BiquadFilterNodeLike,
@@ -210,6 +218,7 @@ export interface FairlightWebAudioNodes {
 export interface FairlightWebAudioEngineOptions {
   context?: AudioContextLike;
   initialChain?: FairlightAudioChain;
+  initialVoiceCleanup?: VoiceCleanupSpec;
   fftSize?: number;
 }
 
@@ -464,6 +473,8 @@ export class FairlightWebAudioEngine {
   private readonly previewBuffers = new Map<FairlightPreviewSourceId, AudioBufferLike>();
 
   private currentChain: FairlightAudioChain;
+  private currentVoiceCleanup: VoiceCleanupSpec;
+  private voiceCleanupBypassCompare = false;
   private abBypassed = false;
   private activeSourceId: FairlightPreviewSourceId = "vocal_formant";
   private activeSourceNode: AudioBufferSourceNodeLike | null = null;
@@ -489,6 +500,11 @@ export class FairlightWebAudioEngine {
       this.ctx = browserCtx;
       this.ownsContext = true;
     }
+
+    const voiceCleanupFilters: BiquadFilterNodeLike[] = Array.from(
+      { length: VOICE_CLEANUP_FILTER_SLOT_COUNT },
+      () => this.ctx.createBiquadFilter(),
+    );
 
     const inputGain = this.ctx.createGain();
     inputGain.gain.value = 1;
@@ -530,6 +546,12 @@ export class FairlightWebAudioEngine {
     analyser.maxDecibels = -6;
 
     // Wire DSP graph:
+    // 0. Pre-EQ Dialogue Cleanup biquad bank -> inputGain
+    for (let i = 0; i < voiceCleanupFilters.length - 1; i += 1) {
+      voiceCleanupFilters[i].connect(voiceCleanupFilters[i + 1]);
+    }
+    voiceCleanupFilters[voiceCleanupFilters.length - 1].connect(inputGain);
+
     // 1. Input -> 6-band EQ in series
     inputGain.connect(eqFilters[0]);
     for (let i = 0; i < eqFilters.length - 1; i += 1) {
@@ -596,6 +618,7 @@ export class FairlightWebAudioEngine {
     }
 
     this.nodes = {
+      voiceCleanupFilters,
       inputGain,
       eqFilters,
       compressor,
@@ -630,7 +653,11 @@ export class FairlightWebAudioEngine {
     this.stereoRightFloatBuffer = new Float32Array(new ArrayBuffer(stereoSize * 4));
 
     this.currentChain = options.initialChain ?? createDefaultFairlightChain();
+    this.currentVoiceCleanup = normalizeVoiceCleanupSpec(
+      options.initialVoiceCleanup ?? createDefaultVoiceCleanupSpec(),
+    );
     this.applyChain(this.currentChain);
+    this.syncVoiceCleanupNodes();
   }
 
   getNodes(): FairlightWebAudioNodes {
@@ -690,11 +717,62 @@ export class FairlightWebAudioEngine {
 
   /**
    * Connects an external audio source node (e.g. HTMLMediaElement or decoded clip)
-   * into the Fairlight DSP input bus.
+   * into the Fairlight pre-EQ dialogue cleanup / DSP input bus.
    */
   connectExternalSource(sourceNode: AudioNodeLike): void {
     if (this.disposed) return;
-    sourceNode.connect(this.nodes.inputGain);
+    sourceNode.connect(this.nodes.voiceCleanupFilters[0] ?? this.nodes.inputGain);
+  }
+
+  getVoiceCleanupSpec(): VoiceCleanupSpec {
+    return this.currentVoiceCleanup;
+  }
+
+  /**
+   * Synchronizes Dialogue Cleanup (Voice Isolation, Rumble HPF, 50/60Hz Hum Notch,
+   * De-Esser, Clarity) onto the pre-EQ biquad filter bank without disrupting the
+   * downstream 6-band EQ / Dynamics / Spatial chain.
+   */
+  applyVoiceCleanup(spec: VoiceCleanupSpec, options?: { bypassCompare?: boolean }): void {
+    if (this.disposed) return;
+    this.currentVoiceCleanup = normalizeVoiceCleanupSpec(spec);
+    if (options?.bypassCompare !== undefined) {
+      this.voiceCleanupBypassCompare = options.bypassCompare;
+    }
+    this.syncVoiceCleanupNodes();
+  }
+
+  private syncVoiceCleanupNodes(): void {
+    const sampleRate = Math.max(8_000, this.ctx.sampleRate || DEFAULT_AUDIO_SAMPLE_RATE_HZ);
+    const active =
+      this.currentChain.enabled &&
+      !this.abBypassed &&
+      this.currentVoiceCleanup.enabled &&
+      !this.voiceCleanupBypassCompare;
+    const stages = active
+      ? buildVoiceCleanupFilterStageSpecs(this.currentVoiceCleanup, sampleRate)
+      : [];
+
+    for (let i = 0; i < this.nodes.voiceCleanupFilters.length; i += 1) {
+      const node = this.nodes.voiceCleanupFilters[i];
+      const stage = stages[i];
+      if (!stage) {
+        node.type = "peaking";
+        setParamValue(node.frequency, 1_000);
+        setParamValue(node.Q, 1.0);
+        setParamValue(node.gain, 0);
+      } else {
+        node.type = stage.type;
+        setParamValue(node.frequency, stage.frequencyHz);
+        setParamValue(node.Q, stage.q);
+        setParamValue(
+          node.gain,
+          stage.type === "highpass" || stage.type === "lowpass" || stage.type === "notch"
+            ? 0
+            : stage.gainDb,
+        );
+      }
+    }
   }
 
   /**
@@ -841,6 +919,8 @@ export class FairlightWebAudioEngine {
         setParamValue(this.nodes.panner.pan, 0);
       }
     }
+
+    this.syncVoiceCleanupNodes();
   }
 
   /**
@@ -870,7 +950,7 @@ export class FairlightWebAudioEngine {
     const source = this.ctx.createBufferSource();
     source.buffer = buffer;
     source.loop = true;
-    source.connect(this.nodes.inputGain);
+    source.connect(this.nodes.voiceCleanupFilters[0] ?? this.nodes.inputGain);
     source.start(0);
 
     this.activeSourceNode = source;
@@ -1109,6 +1189,7 @@ export class FairlightWebAudioEngine {
     this.previewBuffers.clear();
 
     const allNodes: Array<AudioNodeLike | null> = [
+      ...this.nodes.voiceCleanupFilters,
       this.nodes.inputGain,
       ...this.nodes.eqFilters,
       this.nodes.compressor,
