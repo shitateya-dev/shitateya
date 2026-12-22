@@ -9,6 +9,7 @@ use super::audio_dsp::{
     ClipAudioDspProcessor,
 };
 use super::render_plan::{collect_audio_tracks, AudioClipPlan, AudioTrackPlan, DuckingWindow};
+use super::voice_cleanup::{VoiceCleanupProcessor, VoiceCleanupSpec};
 use super::{AudioMixPreset, TimelineRenderPlan, TimelineSequence};
 
 pub const AUDIO_SAMPLE_RATE: u32 = 48_000;
@@ -34,6 +35,8 @@ pub struct AudioMixPlan {
     pub total_duration_ms: u32,
     pub audible_track_ids: Vec<String>,
     pub tracks: Vec<AudioTrackPlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master_voice_cleanup: Option<VoiceCleanupSpec>,
     pub has_audio_output: bool,
 }
 
@@ -50,6 +53,7 @@ impl AudioMixPlan {
             total_duration_ms: sequence.total_duration_ms(),
             audible_track_ids,
             tracks,
+            master_voice_cleanup: sequence.track_voice_cleanup("master").cloned(),
             has_audio_output,
         }
     }
@@ -62,6 +66,7 @@ impl AudioMixPlan {
             total_duration_ms: plan.total_duration_ms,
             audible_track_ids: plan.audible_track_ids.clone(),
             tracks: plan.audio_tracks.clone(),
+            master_voice_cleanup: plan.master_voice_cleanup.clone(),
             has_audio_output: plan.has_audio_output,
         }
     }
@@ -550,6 +555,13 @@ pub fn mix_audio_window(
             }
         }
 
+        if let Some(ref vc_spec) = track.voice_cleanup {
+            if vc_spec.is_effective() {
+                let mut vc_proc = VoiceCleanupProcessor::new(vc_spec, AUDIO_SAMPLE_RATE);
+                vc_proc.process_interleaved_stereo_in_place(&mut track_buf);
+            }
+        }
+
         let track_gain_db = track.effective_gain_db();
         let track_gain = if track_gain_db.abs() > 0.01 {
             db_to_linear_gain(track_gain_db)
@@ -602,6 +614,13 @@ pub fn mix_audio_window(
             clipping: track_peak_l > 1.0 || track_peak_r > 1.0,
             max_ducking_attenuation_db,
         });
+    }
+
+    if let Some(ref master_vc) = plan.master_voice_cleanup {
+        if master_vc.is_effective() {
+            let mut vc_proc = VoiceCleanupProcessor::new(master_vc, AUDIO_SAMPLE_RATE);
+            vc_proc.process_interleaved_stereo_in_place(&mut master);
+        }
     }
 
     let mut master_peak_left = 0.0_f32;

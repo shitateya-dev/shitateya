@@ -15,6 +15,7 @@ use super::visibility::{
     collect_renderable_visual_clips, is_subtitle_track_renderable, is_visual_track_renderable,
     visual_clip_visible_end_ms,
 };
+use super::voice_cleanup::{build_voice_cleanup_ffmpeg_filters, VoiceCleanupSpec};
 use super::{
     fit_target_box, is_model3d_path, is_still_image_path, required_source_duration_ms,
     resolve_clip_fit_mode, speed_ramp_segments_for_output, vignette_angle_for_intensity,
@@ -162,6 +163,8 @@ pub struct AudioTrackPlan {
     pub pan: f64,
     pub clips: Vec<AudioClipPlan>,
     pub ducking_windows: Vec<DuckingWindow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_cleanup: Option<VoiceCleanupSpec>,
 }
 
 impl AudioTrackPlan {
@@ -246,6 +249,8 @@ pub struct TimelineRenderPlan {
     pub video_track_ids: Vec<String>,
     pub video_layers: Vec<VideoLayerPlan>,
     pub audio_tracks: Vec<AudioTrackPlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master_voice_cleanup: Option<VoiceCleanupSpec>,
     #[serde(default)]
     pub adjustment_clips: Vec<AdjustmentClip>,
     pub subtitle_cues: Vec<SubtitleCue>,
@@ -337,6 +342,7 @@ impl TimelineRenderPlan {
         let video_layers = collect_video_layers(sequence, spec.width, spec.height);
         let audio_tracks =
             collect_audio_tracks(sequence, &audible_track_ids, &active_rules, spec.mix_preset);
+        let master_voice_cleanup = sequence.track_voice_cleanup("master").cloned();
         let adjustment_clips: Vec<AdjustmentClip> = sequence
             .adjustment_clips
             .iter()
@@ -370,6 +376,7 @@ impl TimelineRenderPlan {
             &video_layers,
             &adjustment_clips,
             &audio_tracks,
+            master_voice_cleanup.as_ref(),
             &[],
         );
 
@@ -436,6 +443,7 @@ impl TimelineRenderPlan {
             video_track_ids,
             video_layers,
             audio_tracks,
+            master_voice_cleanup,
             adjustment_clips,
             subtitle_cues,
             custom_luts: sequence.custom_luts.clone(),
@@ -617,6 +625,7 @@ impl TimelineRenderPlan {
                 &self.video_layers,
                 &self.adjustment_clips,
                 &self.audio_tracks,
+                self.master_voice_cleanup.as_ref(),
                 smooth_zoom_layers,
             );
             (
@@ -882,6 +891,7 @@ pub(crate) fn collect_audio_tracks(
             pan: track.pan,
             clips,
             ducking_windows,
+            voice_cleanup: sequence.track_voice_cleanup(&track.id).cloned(),
         });
     }
 
@@ -942,6 +952,7 @@ pub(crate) fn collect_audio_tracks(
                 pan: track.pan,
                 clips,
                 ducking_windows,
+                voice_cleanup: sequence.track_voice_cleanup(&track.id).cloned(),
             });
         }
     }
@@ -1009,6 +1020,7 @@ pub(crate) fn collect_audio_tracks(
                 pan: 0.0,
                 clips: split_clips,
                 ducking_windows: Vec::new(),
+                voice_cleanup: None,
             });
         }
     }
@@ -1147,6 +1159,7 @@ fn build_filter_graph(
     video_layers: &[VideoLayerPlan],
     adjustment_clips: &[AdjustmentClip],
     audio_tracks: &[AudioTrackPlan],
+    master_voice_cleanup: Option<&VoiceCleanupSpec>,
     smooth_zoom_layers: &[usize],
 ) -> BuiltFilterGraph {
     let total_sec = f64::from(total_duration_ms.max(1_000)) / 1_000.0;
@@ -1969,6 +1982,9 @@ fn build_filter_graph(
         };
 
         let mut track_ops = Vec::new();
+        if let Some(ref voice_cleanup) = track.voice_cleanup {
+            track_ops.extend(build_voice_cleanup_ffmpeg_filters(voice_cleanup));
+        }
         let track_gain_db = track.effective_gain_db();
         if track_gain_db.abs() > 0.01 {
             track_ops.push(format!("volume={track_gain_db:.2}dB"));
@@ -2001,15 +2017,23 @@ fn build_filter_graph(
         }
         None => format!("atrim=duration={total_sec:.3}"),
     };
+    let master_cleanup_filters = master_voice_cleanup
+        .map(build_voice_cleanup_ffmpeg_filters)
+        .unwrap_or_default();
+    let master_suffix = if master_cleanup_filters.is_empty() {
+        audio_trim_expr
+    } else {
+        format!("{},{audio_trim_expr}", master_cleanup_filters.join(","))
+    };
     if track_bus_labels.len() == 1 {
-        audio_filters.push(format!("[{}]{audio_trim_expr}[aout]", track_bus_labels[0]));
+        audio_filters.push(format!("[{}]{master_suffix}[aout]", track_bus_labels[0]));
     } else if track_bus_labels.len() > 1 {
         let joined: String = track_bus_labels
             .iter()
             .map(|label| format!("[{label}]"))
             .collect();
         audio_filters.push(format!(
-            "{joined}amix=inputs={}:duration=first:normalize=0,{audio_trim_expr}[aout]",
+            "{joined}amix=inputs={}:duration=first:normalize=0,{master_suffix}[aout]",
             track_bus_labels.len()
         ));
     }

@@ -1216,6 +1216,17 @@ impl<'a> TimelineFlows<'a> {
         })
     }
 
+    pub fn set_track_voice_cleanup(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        spec: Option<crate::features::timeline::domain::VoiceCleanupSpec>,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.set_track_voice_cleanup(track_id, spec)
+        })
+    }
+
     fn mutate_timeline<F>(
         &self,
         project_id: &str,

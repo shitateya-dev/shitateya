@@ -1753,6 +1753,20 @@ impl ShitateyaApp {
         )
     }
 
+    pub fn set_track_voice_cleanup(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        spec: Option<crate::features::timeline::domain::VoiceCleanupSpec>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Track voice cleanup updated", || {
+            Ok(self
+                .timeline_flows()
+                .set_track_voice_cleanup(project_id, track_id, spec)?)
+        })
+    }
+
     pub fn upsert_clip_keyframe(
         &self,
         project_id: &str,
@@ -2021,6 +2035,36 @@ impl ShitateyaApp {
         Ok(self
             .timeline_flows()
             .render_export_audio_pcm(project_id, mix_preset)?)
+    }
+
+    /// Exports the mixed timeline audio (including per-clip DSP and per-track/master
+    /// Fairlight Voice Cleanup) to a 48 kHz 16-bit stereo PCM `.wav` file.
+    pub fn export_audio_wav(
+        &self,
+        project_id: &str,
+        output_path: impl AsRef<std::path::Path>,
+        mix_preset: AudioMixPreset,
+    ) -> Result<RenderedAudioChunk, CoreError> {
+        let rendered = self.render_export_audio_pcm(project_id, mix_preset)?;
+        let out_path = output_path.as_ref();
+        if let Some(parent) = out_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|err| {
+                    TimelineError::Export(format!("Failed to create WAV output directory: {err}"))
+                })?;
+            }
+        }
+        let wav_bytes = crate::features::timeline::domain::encode_stereo_f32_pcm_to_wav_i16_bytes(
+            &rendered.samples,
+            rendered.sample_rate,
+        );
+        std::fs::write(out_path, wav_bytes).map_err(|err| {
+            TimelineError::Export(format!(
+                "Failed to write WAV export '{}': {err}",
+                out_path.display()
+            ))
+        })?;
+        Ok(rendered)
     }
 
     pub fn export_video(
