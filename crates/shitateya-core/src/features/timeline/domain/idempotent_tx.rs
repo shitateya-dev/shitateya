@@ -101,6 +101,62 @@ impl TransactionRollbackSnapshot {
         seq.compound_definitions = self.compound_definitions.clone();
         seq.clip_scene_settings = self.clip_scene_settings.clone();
     }
+
+    /// Restores ONLY the targets listed in `target_ids`, leaving all unrelated human edits,
+    /// newly added clips, scene settings, and compound definitions completely untouched.
+    pub fn restore_targets_into(&self, seq: &mut TimelineSequence, target_ids: &[String]) {
+        for tid in target_ids {
+            if let Some(compound_id) = tid.strip_prefix("compound:") {
+                if let Some(orig_def) = self.compound_definitions.get(compound_id) {
+                    seq.compound_definitions
+                        .insert(compound_id.to_string(), orig_def.clone());
+                } else {
+                    seq.compound_definitions.remove(compound_id);
+                }
+                continue;
+            }
+
+            let orig_clip_entry = self.tracks.iter().find_map(|track| {
+                track
+                    .clips
+                    .iter()
+                    .find(|c| c.id == *tid)
+                    .map(|clip| (track.id.as_str(), clip))
+            });
+
+            match orig_clip_entry {
+                Some((orig_track_id, orig_clip)) => {
+                    let mut restored = false;
+                    for track in &mut seq.tracks {
+                        if let Some(live_clip) = track.clips.iter_mut().find(|c| c.id == *tid) {
+                            *live_clip = orig_clip.clone();
+                            restored = true;
+                            break;
+                        }
+                    }
+                    if !restored {
+                        if let Some(orig_track) =
+                            seq.tracks.iter_mut().find(|t| t.id == orig_track_id)
+                        {
+                            orig_track.clips.push(orig_clip.clone());
+                        }
+                    }
+                }
+                None => {
+                    for track in &mut seq.tracks {
+                        track.clips.retain(|c| c.id != *tid);
+                    }
+                }
+            }
+
+            if let Some(orig_settings) = self.clip_scene_settings.get(tid) {
+                seq.clip_scene_settings
+                    .insert(tid.clone(), orig_settings.clone());
+            } else {
+                seq.clip_scene_settings.remove(tid);
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -315,49 +371,50 @@ pub fn execute_idempotent_transaction(
 
     // Pre-apply human-edit conflict check before mutating anything.
     for (target_key, expected_hash) in &req.expected_target_hashes {
-        let live_hash = if let Some(cid) = target_key.strip_prefix("compound:") {
-            compute_compound_state_hash(seq, cid)
+        let (expected_label, live_hash) = if let Some(cid) = target_key.strip_prefix("compound:") {
+            ("複合クリップ", compute_compound_state_hash(seq, cid))
         } else {
-            compute_clip_state_hash(seq, target_key)
+            ("対象場面", compute_clip_state_hash(seq, target_key))
         };
-        if let Some(actual) = live_hash {
-            if actual != *expected_hash {
-                let tx_id = next_tx_id(seq);
-                let rec = EditTransactionRecord {
-                    tx_id,
-                    idempotency_key,
-                    request_digest,
-                    label: if req.label.trim().is_empty() {
-                        "自動編集".to_string()
-                    } else {
-                        req.label.trim().to_string()
-                    },
-                    source_label: if req.source_label.trim().is_empty() {
-                        "CLI / MCP".to_string()
-                    } else {
-                        req.source_label.trim().to_string()
-                    },
-                    status: EditTransactionStatus::Conflicted,
-                    step_count: req.steps.len(),
-                    target_ids: vec![target_key.clone()],
-                    target_labels: vec![target_key.clone()],
-                    after_target_hashes: BTreeMap::new(),
-                    before_snapshot: None,
-                    conflict_detail: Some(
-                        "依頼の作成後に人が対象場面を手直ししています。自動上書きせず停止しました。"
-                            .to_string(),
-                    ),
-                    note: None,
-                };
-                seq.edit_transactions.push(rec.clone());
-                trim_tx_history(seq);
-                return Ok(ExecuteIdempotentTransactionOutcome {
-                    record: rec,
-                    deduplicated: false,
-                    applied: false,
-                    conflicted: true,
-                });
-            }
+        if live_hash.as_deref() != Some(expected_hash.as_str()) {
+            let conflict_msg = if live_hash.is_none() {
+                format!("依頼の作成後に人が{expected_label}を削除しています。自動復元・上書きせず停止しました。")
+            } else {
+                "依頼の作成後に人が対象場面を手直ししています。自動上書きせず停止しました。"
+                    .to_string()
+            };
+            let tx_id = next_tx_id(seq);
+            let rec = EditTransactionRecord {
+                tx_id,
+                idempotency_key,
+                request_digest,
+                label: if req.label.trim().is_empty() {
+                    "自動編集".to_string()
+                } else {
+                    req.label.trim().to_string()
+                },
+                source_label: if req.source_label.trim().is_empty() {
+                    "CLI / MCP".to_string()
+                } else {
+                    req.source_label.trim().to_string()
+                },
+                status: EditTransactionStatus::Conflicted,
+                step_count: req.steps.len(),
+                target_ids: vec![target_key.clone()],
+                target_labels: vec![target_key.clone()],
+                after_target_hashes: BTreeMap::new(),
+                before_snapshot: None,
+                conflict_detail: Some(conflict_msg),
+                note: None,
+            };
+            seq.edit_transactions.push(rec.clone());
+            trim_tx_history(seq);
+            return Ok(ExecuteIdempotentTransactionOutcome {
+                record: rec,
+                deduplicated: false,
+                applied: false,
+                conflicted: true,
+            });
         }
     }
 
@@ -493,12 +550,23 @@ pub fn execute_idempotent_transaction(
             }
             EditTransactionStep::EnsureClipOnTrack { track_id, clip } => {
                 clip.validate()?;
-                let track = working
+                if let Some(existing_track) = working
                     .tracks
-                    .iter_mut()
-                    .find(|t| t.id == *track_id)
-                    .ok_or_else(|| TimelineError::TrackNotFound(track_id.clone()))?;
-                if !track.clips.iter().any(|existing| existing.id == clip.id) {
+                    .iter()
+                    .find(|t| t.clips.iter().any(|existing| existing.id == clip.id))
+                {
+                    if existing_track.id != *track_id {
+                        return Err(TimelineError::InvalidSpec(format!(
+                            "クリップ識別子「{}」はすでに別トラック「{}」に存在するため重複登録できません",
+                            clip.id, existing_track.id
+                        )));
+                    }
+                } else {
+                    let track = working
+                        .tracks
+                        .iter_mut()
+                        .find(|t| t.id == *track_id)
+                        .ok_or_else(|| TimelineError::TrackNotFound(track_id.clone()))?;
                     track.clips.push(clip.clone());
                 }
                 if !target_ids.contains(&clip.id) {
@@ -600,13 +668,14 @@ pub fn undo_edit_transaction(
         }
     }
 
+    let target_ids = seq.edit_transactions[idx].target_ids.clone();
     let snapshot = seq.edit_transactions[idx]
         .before_snapshot
         .clone()
         .ok_or_else(|| {
             TimelineError::InvalidSpec("取り消し用の直前スナップショットがありません".to_string())
         })?;
-    snapshot.restore_into(seq);
+    snapshot.restore_targets_into(seq, &target_ids);
 
     let rec = &mut seq.edit_transactions[idx];
     rec.status = EditTransactionStatus::Undone;

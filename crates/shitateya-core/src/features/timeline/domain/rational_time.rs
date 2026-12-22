@@ -292,7 +292,11 @@ pub fn format_timecode_for_frame(
         } else {
             ((rem_in_10_min - drop_frames) / frames_per_minute) * drop_frames
         };
-        frame_index + ten_min_blocks * drop_frames * 9 + extra_drops
+        let drop_total = ten_min_blocks
+            .saturating_mul(drop_frames)
+            .saturating_mul(9)
+            .saturating_add(extra_drops);
+        frame_index.saturating_add(drop_total)
     } else {
         frame_index
     };
@@ -440,13 +444,25 @@ pub fn audit_av_sync_cues(
     let mut max_abs_offset_ms = 0.0_f64;
     let mut max_abs_offset_frames = 0.0_f64;
 
+    let merge_max = |current: f64, next: f64| -> f64 {
+        if !current.is_finite() || !next.is_finite() {
+            if current.is_nan() || next.is_nan() {
+                f64::NAN
+            } else {
+                f64::INFINITY
+            }
+        } else {
+            current.max(next)
+        }
+    };
+
     for sample in samples {
         let signed_offset_ms = (sample.video_flash_sec - sample.audio_beep_sec) * 1_000.0;
         let abs_offset_ms = signed_offset_ms.abs();
         let abs_offset_frames = (abs_offset_ms / 1_000.0) * fps_f;
-        let within_one_frame = abs_offset_frames < 1.0;
-        max_abs_offset_ms = max_abs_offset_ms.max(abs_offset_ms);
-        max_abs_offset_frames = max_abs_offset_frames.max(abs_offset_frames);
+        let within_one_frame = abs_offset_frames.is_finite() && abs_offset_frames < 1.0;
+        max_abs_offset_ms = merge_max(max_abs_offset_ms, abs_offset_ms);
+        max_abs_offset_frames = merge_max(max_abs_offset_frames, abs_offset_frames);
         cues.push(AvSyncCueAudit {
             label: sample.label.clone(),
             nominal_time_sec: sample.nominal_time_sec,
