@@ -45,6 +45,7 @@ import {
   setActiveDraftCrop,
   subscribeActiveDraftCrop,
 } from "./cropGeometry";
+import { resolveProjectGradientPatternMap, useGradientPatternState } from "./gradientPatternStore";
 import {
   type ActiveSnapLine,
   getPhotoGuidesSnapshot,
@@ -623,6 +624,11 @@ export function PhotoViewport({
         : proState.layerLiquify,
     [proState.layerLiquify, proState.layerLiquifyByProject, projectId],
   );
+  const gradientPatternState = useGradientPatternState();
+  const activeLayerGradientPattern = useMemo(
+    () => resolveProjectGradientPatternMap(gradientPatternState, projectId),
+    [gradientPatternState, projectId],
+  );
   const activeLayerBlendIf = useMemo(
     () =>
       projectId && proState.layerBlendIfByProject[projectId]
@@ -1024,6 +1030,7 @@ export function PhotoViewport({
       layerStyles: proState.layerStyles,
       layerLiquify: activeLayerLiquify,
       layerBlendIf: activeLayerBlendIf,
+      layerGradientPattern: activeLayerGradientPattern,
       colorMatchWipe: activeColorMatchWipe,
       lensPerspective: activeLensPerspective,
       cropStraighten: activeCropStraighten,
@@ -1056,6 +1063,7 @@ export function PhotoViewport({
         layerStyles: null,
         layerLiquify: null,
         layerBlendIf: null,
+        layerGradientPattern: null,
         colorMatchWipe: null,
         lensPerspective: null,
         cropStraighten: null,
@@ -1081,6 +1089,7 @@ export function PhotoViewport({
     proState.layerStyles,
     activeLayerLiquify,
     activeLayerBlendIf,
+    activeLayerGradientPattern,
     activeColorMatchWipe,
     activeLensPerspective,
     activeCropStraighten,
