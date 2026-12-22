@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   BookOpen,
+  CalendarClock,
   Clapperboard,
   GitBranch,
   Library,
@@ -21,11 +22,14 @@ import { BibleVersionPanel } from "./BibleVersionPanel";
 import { getAdoptionsForEntry, getEntryRevisions } from "./bibleVersionEngine";
 import { bibleVersionActions, useBibleVersionState } from "./bibleVersionStore";
 import { ShotCastingBoard } from "./ShotCastingBoard";
+import { StoryTimelinePanel } from "./StoryTimelinePanel";
 import {
   shotCastingActions,
   useShotCastingState,
   type WorldBibleWorkspaceTab,
 } from "./shotCastingStore";
+import { getScopedStoryEvents, getScopedTemporalFacts } from "./storyTimelineEngine";
+import { storyTimelineActions, useStoryTimelineState } from "./storyTimelineStore";
 import { WorldBibleEditor } from "./WorldBibleEditor";
 import { WorldBibleSidebar } from "./WorldBibleSidebar";
 import { WorldGraphPanel } from "./WorldGraphPanel";
@@ -62,6 +66,7 @@ export function WorldBibleWorkspace({
   const castingState = useShotCastingState();
   const versionState = useBibleVersionState();
   const graphMapState = useWorldGraphMapState();
+  const storyTimelineState = useStoryTimelineState();
   const libraryState = useAssetLibraryState();
 
   const {
@@ -90,6 +95,7 @@ export function WorldBibleWorkspace({
     shotCastingActions.syncContext(syncedContext);
     bibleVersionActions.syncContext(syncedContext);
     worldGraphMapActions.syncContext(syncedContext);
+    storyTimelineActions.syncContext(syncedContext);
   }, [
     episodeId,
     episodeNumber,
@@ -134,27 +140,33 @@ export function WorldBibleWorkspace({
   const canUndo =
     activeTab === "casting"
       ? castingState.past.length > 0
-      : activeTab === "graph" || activeTab === "map"
-        ? graphMapState.past.length > 0
-        : activeTab === "articles"
-          ? bibleState.past.length > 0
-          : false;
+      : activeTab === "timeline"
+        ? storyTimelineState.past.length > 0
+        : activeTab === "graph" || activeTab === "map"
+          ? graphMapState.past.length > 0
+          : activeTab === "articles"
+            ? bibleState.past.length > 0
+            : false;
   const canRedo =
     activeTab === "casting"
       ? castingState.future.length > 0
-      : activeTab === "graph" || activeTab === "map"
-        ? graphMapState.future.length > 0
-        : activeTab === "articles"
-          ? bibleState.future.length > 0
-          : false;
+      : activeTab === "timeline"
+        ? storyTimelineState.future.length > 0
+        : activeTab === "graph" || activeTab === "map"
+          ? graphMapState.future.length > 0
+          : activeTab === "articles"
+            ? bibleState.future.length > 0
+            : false;
   const activeStatusMessage =
     activeTab === "casting"
       ? castingState.statusMessage
-      : activeTab === "versions"
-        ? versionState.statusMessage
-        : activeTab === "graph" || activeTab === "map"
-          ? graphMapState.statusMessage
-          : bibleState.statusMessage;
+      : activeTab === "timeline"
+        ? storyTimelineState.statusMessage
+        : activeTab === "versions"
+          ? versionState.statusMessage
+          : activeTab === "graph" || activeTab === "map"
+            ? graphMapState.statusMessage
+            : bibleState.statusMessage;
   const castingLayerCount = Object.keys(castingState.document.layers).length;
   const totalRevisionCount = useMemo(
     () =>
@@ -296,6 +308,32 @@ export function WorldBibleWorkspace({
       graphMapState.document.pins.filter((pin) => visibleEntryIds.has(pin.locationEntryId)).length,
     [graphMapState.document.pins, visibleEntryIds],
   );
+
+  const scopedStoryEvents = useMemo(
+    () => getScopedStoryEvents(storyTimelineState.document, storyTimelineState.scopeKey),
+    [storyTimelineState.document, storyTimelineState.scopeKey],
+  );
+
+  const scopedStoryFacts = useMemo(
+    () => getScopedTemporalFacts(storyTimelineState.document, storyTimelineState.scopeKey),
+    [storyTimelineState.document, storyTimelineState.scopeKey],
+  );
+
+  const selectedEntryTimelineSummary = useMemo(() => {
+    if (!selectedEntry) return undefined;
+    const eventCount = scopedStoryEvents.filter(
+      (ev) =>
+        ev.involvedEntryIds.includes(selectedEntry.entryId) ||
+        ev.locationEntryId === selectedEntry.entryId,
+    ).length;
+    const factCount = scopedStoryFacts.filter(
+      (fact) =>
+        fact.subjectEntryId === selectedEntry.entryId ||
+        fact.relatedEntryId === selectedEntry.entryId,
+    ).length;
+    if (eventCount === 0 && factCount === 0) return undefined;
+    return { eventCount, factCount };
+  }, [scopedStoryEvents, scopedStoryFacts, selectedEntry]);
 
   const selectedEntryGraphMapSummary = useMemo(() => {
     if (!selectedEntry) return undefined;
@@ -457,6 +495,26 @@ export function WorldBibleWorkspace({
             <button
               type="button"
               role="tab"
+              aria-selected={activeTab === "timeline"}
+              data-testid="world-bible-tab-timeline"
+              onClick={() => handleSwitchTab("timeline")}
+              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] px-2 py-0.5 font-semibold transition-colors ${
+                activeTab === "timeline"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <CalendarClock className="h-3 w-3" />
+              <span>年表・時系列</span>
+              {scopedStoryEvents.length > 0 && (
+                <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] tabular-nums text-[var(--text-secondary)]">
+                  {scopedStoryEvents.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={activeTab === "casting"}
               data-testid="world-bible-tab-casting"
               onClick={() => handleSwitchTab("casting")}
@@ -528,9 +586,11 @@ export function WorldBibleWorkspace({
               onClick={() =>
                 activeTab === "casting"
                   ? shotCastingActions.undo()
-                  : activeTab === "graph" || activeTab === "map"
-                    ? worldGraphMapActions.undo()
-                    : worldBibleActions.undo()
+                  : activeTab === "timeline"
+                    ? storyTimelineActions.undo()
+                    : activeTab === "graph" || activeTab === "map"
+                      ? worldGraphMapActions.undo()
+                      : worldBibleActions.undo()
               }
               title="変更を元に戻す"
               aria-label="設定資料を元に戻す"
@@ -545,9 +605,11 @@ export function WorldBibleWorkspace({
               onClick={() =>
                 activeTab === "casting"
                   ? shotCastingActions.redo()
-                  : activeTab === "graph" || activeTab === "map"
-                    ? worldGraphMapActions.redo()
-                    : worldBibleActions.redo()
+                  : activeTab === "timeline"
+                    ? storyTimelineActions.redo()
+                    : activeTab === "graph" || activeTab === "map"
+                      ? worldGraphMapActions.redo()
+                      : worldBibleActions.redo()
               }
               title="変更をやり直す"
               aria-label="設定資料をやり直す"
@@ -615,6 +677,17 @@ export function WorldBibleWorkspace({
           onJumpToCastingScene={handleJumpToCastingScene}
           onCreateEntry={handleCreateEntry}
         />
+      ) : activeTab === "timeline" ? (
+        <StoryTimelinePanel
+          context={effectiveContext}
+          visibleEntries={allVisibleEntries}
+          castingDocument={castingState.document}
+          versionDocument={versionState.document}
+          timeline={timeline}
+          onJumpToArticle={handleJumpToArticle}
+          onJumpToCastingCut={handleJumpToCastingCut}
+          onJumpToVersions={() => handleSwitchTab("versions")}
+        />
       ) : activeTab === "casting" ? (
         <ShotCastingBoard
           context={effectiveContext}
@@ -681,6 +754,8 @@ export function WorldBibleWorkspace({
                 ? () => handleJumpToMapLocation(selectedEntry.entryId)
                 : undefined
             }
+            storyTimelineSummary={selectedEntryTimelineSummary}
+            onOpenTimelineTab={() => handleSwitchTab("timeline")}
             onUpdateEntry={(entryId, patch, label) =>
               worldBibleActions.updateEntry(entryId, patch, label)
             }
