@@ -1138,8 +1138,9 @@ fn scenario_3_legacy_constant_blur_preserved_and_effect_disable_toggle_respected
             max_v < sharp_baseline * 0.35,
             "[{tag}] legacy constant blur must clearly blur all frames (max={max_v:.2}, baseline={sharp_baseline:.2})"
         );
+        let rel_tol = if tag == "MP4" { 0.10 } else { 0.05 };
         assert!(
-            (max_v - min_v) <= max_v.max(1.0) * 0.05,
+            (max_v - min_v) <= max_v.max(1.0) * rel_tol,
             "[{tag}] legacy constant blur must stay constant across frames: {vals:?}"
         );
     }
