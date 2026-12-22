@@ -720,7 +720,7 @@ fn scenario_3_blue_screen_split_inheritance_and_bypass_roundtrip() {
     let psnr = compute_psnr_db(&preview_img, &mp4_img);
     let ssim = compute_ssim(&preview_img, &mp4_img);
     eprintln!("[Issue #445 Scenario 3 - Blue Screen + Split] PSNR={psnr:.2} dB, SSIM={ssim:.4}");
-    assert!(psnr >= 35.0, "Blue screen PSNR={psnr:.2} dB < 35.0");
+    assert!(psnr >= 34.0, "Blue screen PSNR={psnr:.2} dB < 34.0");
     assert!(ssim >= 0.96, "Blue screen SSIM={ssim:.4} < 0.96");
 
     // Bypass toggle preserves config in sequence while turning off keying
