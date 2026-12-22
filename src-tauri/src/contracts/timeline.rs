@@ -215,6 +215,7 @@ pub enum KeyframePropertyDto {
     CropY,
     CropWidth,
     CropHeight,
+    BlurRadius,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]

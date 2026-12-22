@@ -692,7 +692,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "upsert_clip_keyframe",
-            "Create or update a generic keyframe (pan_x, pan_y, zoom, rotation, opacity, crop_*) on a timeline clip, supporting linear/ease_in/ease_out/ease_in_out/hold and custom cubic_bezier easing",
+            "Create or update a generic keyframe (pan_x, pan_y, zoom, rotation, opacity, crop_*, blur_radius) on a timeline clip, supporting linear/ease_in/ease_out/ease_in_out/hold and custom cubic_bezier easing",
             json!({
                 "type": "object",
                 "required": ["project_path", "track_id", "clip_id", "id", "property", "time_ms", "value"],
@@ -701,7 +701,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "track_id": { "type": "string" },
                     "clip_id": { "type": "string" },
                     "id": { "type": "string" },
-                    "property": { "type": "string", "enum": ["pan_x", "pan_y", "zoom", "rotation", "opacity", "crop_x", "crop_y", "crop_width", "crop_height"] },
+                    "property": { "type": "string", "enum": ["pan_x", "pan_y", "zoom", "rotation", "opacity", "crop_x", "crop_y", "crop_width", "crop_height", "blur_radius"] },
                     "time_ms": { "type": "integer" },
                     "value": { "type": "number" },
                     "easing": { "type": "string", "enum": ["linear", "ease_in", "ease_out", "ease_in_out", "hold", "cubic_bezier"], "default": "linear", "description": "Easing mode ('hold' keeps the value constant until the next keyframe; 'cubic_bezier' pairs with 'bezier': [x1, y1, x2, y2]; a structured easing object {\"cubic_bezier\": {\"x1\":..,\"y1\":..,\"x2\":..,\"y2\":..}} is also accepted)" },
@@ -720,7 +720,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "track_id": { "type": "string" },
                     "clip_id": { "type": "string" },
                     "keyframe_id": { "type": "string", "description": "Existing keyframe ID (alternative to property + old_offset_ms)" },
-                    "property": { "type": "string", "enum": ["pan_x", "pan_y", "zoom", "rotation", "opacity", "crop_x", "crop_y", "crop_width", "crop_height"] },
+                    "property": { "type": "string", "enum": ["pan_x", "pan_y", "zoom", "rotation", "opacity", "crop_x", "crop_y", "crop_width", "crop_height", "blur_radius"] },
                     "old_offset_ms": { "type": "integer", "description": "Existing keyframe timestamp in ms (used with property when keyframe_id is omitted)" },
                     "new_offset_ms": { "type": "integer", "description": "New keyframe timestamp in ms (alias: time_ms)" },
                     "time_ms": { "type": "integer", "description": "New keyframe timestamp in ms (alias: new_offset_ms)" },

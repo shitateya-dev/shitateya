@@ -729,6 +729,7 @@ fn keyframe_property_discriminant(prop: KeyframeProperty) -> u8 {
         KeyframeProperty::CropY => 6,
         KeyframeProperty::CropWidth => 7,
         KeyframeProperty::CropHeight => 8,
+        KeyframeProperty::BlurRadius => 9,
     }
 }
 
@@ -747,6 +748,7 @@ fn resample_clip_keyframes(
         KeyframeProperty::CropY,
         KeyframeProperty::CropWidth,
         KeyframeProperty::CropHeight,
+        KeyframeProperty::BlurRadius,
     ];
     let window_end_local_ms = window_start_local_ms.saturating_add(window_duration_ms);
     let mut out = Vec::new();

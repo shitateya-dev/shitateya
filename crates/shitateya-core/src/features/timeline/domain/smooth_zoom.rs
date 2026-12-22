@@ -6,8 +6,8 @@
 
 use super::{
     fit_target_box, hold_switch_threshold_sec, resolve_segment_easing, ClipFitMode, ClipTransform,
-    EasingKind, EffectSpec, KeyframeProperty, KeyframeSpec, SpeedRampSpec, StyledTransitionSpec,
-    TransitionKind, TransitionSpec, TransitionStyle,
+    EasingKind, EffectKind, EffectSpec, KeyframeProperty, KeyframeSpec, SpeedRampSpec,
+    StyledTransitionSpec, TransitionKind, TransitionSpec, TransitionStyle,
 };
 
 /// クリップが単一パス・サブピクセル補間（ズームおよび回転の統一レンダラ）の対象かを判定する。
@@ -147,6 +147,45 @@ pub fn evaluate_keyframes_at_ms_f64_with_fps(
     }
 
     Some(last.value)
+}
+
+/// クリップのキーフレームとエフェクト設定から、指定ローカル時刻 `local_time_ms` における
+/// ガウスぼかし強度（0.0..=50.0）を評価する単一ソース。
+///
+/// - `KeyframeProperty::BlurRadius` キーフレームが 1 つもない場合は `None` を返し、
+///   従来の一定強度 `EffectKind::GaussianBlur` を 100% 維持する。
+/// - クリップに明示登録された `GaussianBlur` エフェクトがすべて無効（`enabled == false`）の場合は
+///   `Some(0.0)` を返して無効化トグルを尊重する。
+/// - それ以外は既存の補間規則（`Linear`/`EaseIn`/`EaseOut`/`EaseInOut`/`Hold`/`CubicBezier`）と
+///   `fps` 整合境界で評価し `[0.0, 50.0]` へ丸める。
+pub fn evaluate_blur_radius_at_ms_with_fps(
+    keyframes: &[KeyframeSpec],
+    effects: &[EffectSpec],
+    local_time_ms: f64,
+    fps: Option<u32>,
+) -> Option<f64> {
+    let has_blur_kfs = keyframes
+        .iter()
+        .any(|kf| kf.property == KeyframeProperty::BlurRadius);
+    if !has_blur_kfs {
+        return None;
+    }
+    let has_explicit_blur_effect = effects
+        .iter()
+        .any(|eff| eff.kind == EffectKind::GaussianBlur);
+    let has_enabled_blur_effect = effects
+        .iter()
+        .any(|eff| eff.kind == EffectKind::GaussianBlur && eff.enabled);
+    if has_explicit_blur_effect && !has_enabled_blur_effect {
+        return Some(0.0);
+    }
+    evaluate_keyframes_at_ms_f64_with_fps(
+        keyframes,
+        KeyframeProperty::BlurRadius,
+        local_time_ms,
+        fps,
+    )
+    .map(|v| v.clamp(0.0, 50.0))
 }
 
 /// 滑らかなズーム対象クリップの、指定時刻 `local_time_ms` における変換パラメータを解決する。

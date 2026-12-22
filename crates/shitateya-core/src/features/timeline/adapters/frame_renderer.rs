@@ -1257,7 +1257,7 @@ fn apply_visual_effects_with_filter(
             EffectKind::GaussianBlur if effect.intensity > 0.05 => {
                 let sigma = effect.intensity * preview_scale;
                 if sigma > 0.05 {
-                    img = imageops::blur(&img, (sigma as f32).clamp(0.1, 30.0));
+                    img = imageops::blur(&img, (sigma as f32).clamp(0.1, 50.0));
                 }
             }
             EffectKind::Border if include_box_frame_effects && effect.intensity >= 1.0 => {

@@ -333,6 +333,7 @@ fn parse_clip_keyframe_property(raw: &str) -> Option<KeyframeProperty> {
         "crop_y" => Some(KeyframeProperty::CropY),
         "crop_width" => Some(KeyframeProperty::CropWidth),
         "crop_height" => Some(KeyframeProperty::CropHeight),
+        "blur_radius" => Some(KeyframeProperty::BlurRadius),
         _ => None,
     }
 }
