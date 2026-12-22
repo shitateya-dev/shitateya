@@ -55,10 +55,11 @@ pub use model3d::{
 };
 pub use pro_edits::{
     map_clip_output_to_source_ms, map_clip_output_to_source_sec, required_source_duration_ms,
-    speed_ramp_segments_for_output, AdjustmentClip, AudioSplitEdit, ResolvedAudioWindow,
-    ResolvedSpeedRampSegment, SpeedKeyframe, SpeedRampSegment, SpeedRampSpec, StyledTransitionSpec,
-    TransitionStyle, MAX_ADJUSTMENT_ZOOM, MAX_SPEED_MULTIPLIER, MAX_TRANSITION_DURATION_MS,
-    MIN_ADJUSTMENT_ZOOM, MIN_SPEED_MULTIPLIER,
+    speed_ramp_segments_for_output, vignette_angle_for_intensity, AdjustmentClip,
+    AdjustmentPlacement, AudioSplitEdit, ResolvedAudioWindow, ResolvedSpeedRampSegment,
+    SpeedKeyframe, SpeedRampSegment, SpeedRampSpec, StyledTransitionSpec, TransitionStyle,
+    MAX_ADJUSTMENT_ZOOM, MAX_SPEED_MULTIPLIER, MAX_TRANSITION_DURATION_MS, MIN_ADJUSTMENT_ZOOM,
+    MIN_SPEED_MULTIPLIER,
 };
 pub(crate) use render_plan::build_video_cfr_retime_filter;
 pub use render_plan::{
@@ -2298,6 +2299,19 @@ impl TimelineSequence {
         // Same stacking order as the exported video's overlays.
         active_subtitles.sort_by_key(|cue| (cue.start_ms, cue.end_ms));
 
+        let all_video_track_ids: Vec<String> = self
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Video)
+            .map(|t| t.id.clone())
+            .collect();
+        let video_track_ids: Vec<String> = self
+            .tracks
+            .iter()
+            .filter(|t| is_visual_track_renderable(t))
+            .map(|t| t.id.clone())
+            .collect();
+
         TimelineFrameSpec {
             project_id: self.project_id.clone(),
             revision: self.revision,
@@ -2306,6 +2320,8 @@ impl TimelineSequence {
             height: out_height,
             preview_scale,
             background_hex,
+            all_video_track_ids,
+            video_track_ids,
             layers: active_layers,
             adjustment_clips: active_adjustment_clips,
             subtitles: active_subtitles,
@@ -2373,6 +2389,7 @@ impl TimelineSequence {
             .or_else(|| is_model3d_path(&clip.source_path).then(Model3dClipSpec::default));
         ActiveFrameLayer {
             track_id: track.id.clone(),
+            track_order: video_track_order,
             clip_id: clip.id.clone(),
             source_path: clip.source_path.clone(),
             is_still_image: is_still_image_path(&clip.source_path),
@@ -2624,6 +2641,8 @@ fn snap_timeline_ms_to_frame_sec(ms: u32, fps: u32) -> f64 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActiveFrameLayer {
     pub track_id: String,
+    #[serde(default)]
+    pub track_order: usize,
     pub clip_id: String,
     pub source_path: String,
     pub is_still_image: bool,
@@ -2664,6 +2683,10 @@ pub struct TimelineFrameSpec {
     #[serde(default = "default_preview_scale")]
     pub preview_scale: f64,
     pub background_hex: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub all_video_track_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub video_track_ids: Vec<String>,
     pub layers: Vec<ActiveFrameLayer>,
     #[serde(default)]
     pub adjustment_clips: Vec<AdjustmentClip>,

@@ -14,11 +14,11 @@ use super::visibility::{
 };
 use super::{
     fit_target_box, is_model3d_path, is_still_image_path, required_source_duration_ms,
-    resolve_clip_fit_mode, speed_ramp_segments_for_output, AdjustmentClip, AudioMixPreset,
-    ClipAudioDspSpec, ClipColorAdjustment, ClipFitMode, ClipTransform, EasingKind, EffectKind,
-    EffectSpec, KeyframeProperty, KeyframeSpec, Model3dClipSpec, SpeedRampSpec,
-    StyledTransitionSpec, TimelineBlendMode, TimelineError, TimelineSequence, TrackKind,
-    TransitionKind, TransitionSpec, TransitionStyle, VideoExportSpec,
+    resolve_clip_fit_mode, speed_ramp_segments_for_output, vignette_angle_for_intensity,
+    AdjustmentClip, AdjustmentPlacement, AudioMixPreset, ClipAudioDspSpec, ClipColorAdjustment,
+    ClipFitMode, ClipTransform, EasingKind, EffectKind, EffectSpec, KeyframeProperty, KeyframeSpec,
+    Model3dClipSpec, SpeedRampSpec, StyledTransitionSpec, TimelineBlendMode, TimelineError,
+    TimelineSequence, TrackKind, TransitionKind, TransitionSpec, TransitionStyle, VideoExportSpec,
 };
 
 /// Extra source-read headroom (ms) added to FFmpeg `-t` input windows for speed-ramped
@@ -227,6 +227,10 @@ pub struct TimelineRenderPlan {
     pub include_subtitles: bool,
     pub audible_track_ids: Vec<String>,
     pub active_ducking_rule_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub all_video_track_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub video_track_ids: Vec<String>,
     pub video_layers: Vec<VideoLayerPlan>,
     pub audio_tracks: Vec<AudioTrackPlan>,
     #[serde(default)]
@@ -266,6 +270,18 @@ impl TimelineRenderPlan {
         let active_ducking_rule_ids: Vec<String> =
             active_rules.iter().map(|rule| rule.id.clone()).collect();
 
+        let all_video_track_ids: Vec<String> = sequence
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Video)
+            .map(|t| t.id.clone())
+            .collect();
+        let video_track_ids: Vec<String> = sequence
+            .tracks
+            .iter()
+            .filter(|t| is_visual_track_renderable(t))
+            .map(|t| t.id.clone())
+            .collect();
         let video_layers = collect_video_layers(sequence, spec.width, spec.height);
         let audio_tracks =
             collect_audio_tracks(sequence, &audible_track_ids, &active_rules, spec.mix_preset);
@@ -297,6 +313,8 @@ impl TimelineRenderPlan {
             background_hex,
             total_duration_ms,
             resolved_range,
+            &all_video_track_ids,
+            &video_track_ids,
             &video_layers,
             &adjustment_clips,
             &audio_tracks,
@@ -362,6 +380,8 @@ impl TimelineRenderPlan {
             include_subtitles: spec.include_subtitles,
             audible_track_ids,
             active_ducking_rule_ids,
+            all_video_track_ids,
+            video_track_ids,
             video_layers,
             audio_tracks,
             adjustment_clips,
@@ -529,6 +549,8 @@ impl TimelineRenderPlan {
                 self.background_hex.as_deref(),
                 self.total_duration_ms,
                 self.active_range_ms(),
+                &self.all_video_track_ids,
+                &self.video_track_ids,
                 &self.video_layers,
                 &self.adjustment_clips,
                 &self.audio_tracks,
@@ -686,9 +708,17 @@ pub(crate) fn collect_video_layers(
         }
         let (scaled_width, scaled_height) = if rotated_cover {
             let max_dim = f64::from(out_width.max(out_height).saturating_mul(4));
+            let is_exact_right_angle = rot_kfs.len() < 2 && {
+                let deg = rot_kfs
+                    .first()
+                    .map_or(clip.transform.rotation_deg, |k| k.value);
+                let rem = deg.rem_euclid(90.0);
+                rem.min(90.0 - rem) < 0.05
+            };
+            let pad_margin = if is_exact_right_angle { 0.0 } else { 2.0 };
             (
-                ceil_even_px((box_w + 2.0).clamp(16.0, max_dim)),
-                ceil_even_px((box_h + 2.0).clamp(16.0, max_dim)),
+                ceil_even_px((box_w + pad_margin).clamp(16.0, max_dim)),
+                ceil_even_px((box_h + pad_margin).clamp(16.0, max_dim)),
             )
         } else if fit_mode == ClipFitMode::Contain {
             (
@@ -1016,6 +1046,23 @@ struct BuiltFilterGraph {
     has_audio_output: bool,
 }
 
+/// Computes the exact half-open output frame index range `[start_frame, end_frame)`
+/// on the `fps` grid covered by `enable='gte(t, start_sec)*lt(t, visible_end_sec)'`.
+///
+/// Subtracting `1e-4` frames before `ceil` guarantees exact grid hits (e.g. `100ms @ 30fps = 3.0`)
+/// never overshoot by `+1` frame under IEEE-754 rounding, while fractional beat-cut timestamps
+/// (e.g. `513ms @ 30fps = 15.39`) align frame 0 directly onto the first enabled output frame (`16`).
+fn clip_output_frame_span(start_ms: u32, visible_end_ms: u32, fps: u32) -> (u64, u64) {
+    let fps_f = f64::from(fps.max(1));
+    let start_frame = ((f64::from(start_ms) * fps_f) / 1_000.0 - 1e-4)
+        .ceil()
+        .max(0.0) as u64;
+    let end_frame = ((f64::from(visible_end_ms) * fps_f) / 1_000.0 - 1e-4)
+        .ceil()
+        .max((start_frame + 1) as f64) as u64;
+    (start_frame, end_frame)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_filter_graph(
     width: u32,
@@ -1024,6 +1071,8 @@ fn build_filter_graph(
     background_hex: Option<&str>,
     total_duration_ms: u32,
     export_range_ms: Option<(u32, u32)>,
+    all_video_track_ids: &[String],
+    video_track_ids: &[String],
     video_layers: &[VideoLayerPlan],
     adjustment_clips: &[AdjustmentClip],
     audio_tracks: &[AudioTrackPlan],
@@ -1053,346 +1102,453 @@ fn build_filter_graph(
         .collect();
     let same_track_pairs = plan_same_track_transitions(&transition_inputs);
 
-    for (idx, layer) in video_layers.iter().enumerate() {
-        let input_idx = inputs.len();
-        let source_duration_ms = if layer.is_still_image {
-            layer.duration_ms
-        } else if layer.speed_ramp.is_some() {
-            required_source_duration_ms(layer.duration_ms, layer.speed, layer.speed_ramp.as_ref())
-                .saturating_add(SPEED_RAMP_INPUT_READ_MARGIN_MS)
-        } else {
-            required_source_duration_ms(layer.duration_ms, layer.speed, None)
-        };
-        inputs.push(FfmpegInputSpec {
-            source_path: layer.source_path.clone(),
-            is_still_image: layer.is_still_image,
-            source_in_ms: layer.source_in_ms,
-            duration_ms: source_duration_ms,
-        });
-
-        let start_sec = f64::from(layer.start_ms) / 1_000.0;
-        let dur_sec = f64::from(layer.duration_ms) / 1_000.0;
-        let outgoing_pair = same_track_pairs
+    // Partition adjustment clips by their resolved target-track placement so scoped
+    // adjustments apply right after their targeted footage tracks and before upper title tracks.
+    let effective_video_track_ids: Vec<String> = if !video_track_ids.is_empty() {
+        video_track_ids.to_vec()
+    } else {
+        let mut ids = Vec::new();
+        for layer in video_layers {
+            if !ids.contains(&layer.track_id) {
+                ids.push(layer.track_id.clone());
+            }
+        }
+        ids
+    };
+    let track_count = effective_video_track_ids.len().max(
+        video_layers
             .iter()
-            .find(|pair| pair.track_id == layer.track_id && pair.outgoing_clip_id == layer.clip_id);
-        let outgoing_hold_ms = outgoing_pair.map_or(0, |pair| pair.outgoing_hold_ms);
-        let visible_end_ms =
-            visual_clip_visible_end_ms(layer.start_ms, layer.duration_ms, outgoing_pair);
-        let visible_end_sec = f64::from(visible_end_ms) / 1_000.0;
-        let incoming_pair = same_track_pairs
-            .iter()
-            .find(|pair| pair.incoming_clip_id == layer.clip_id);
-        let needs_full_canvas_dissolve_backdrop = incoming_pair.is_some_and(|pair| {
-            layer.track_order == 0
-                && pair.kind.uses_full_canvas_dissolve_backdrop()
-                && !is_guaranteed_full_canvas_opaque(layer, width, height)
-        });
-        let is_smooth_zoom_stream = smooth_zoom_layers.contains(&idx);
+            .map(|l| l.track_order + 1)
+            .max()
+            .unwrap_or(0),
+    );
+    let mut after_track_adjs: Vec<Vec<(usize, &AdjustmentClip)>> = vec![Vec::new(); track_count];
+    let mut isolated_adjs: Vec<(Vec<usize>, usize, &AdjustmentClip)> = Vec::new();
+    let mut global_adjs: Vec<(usize, &AdjustmentClip)> = Vec::new();
 
-        // Crop bounds: static, dynamic-position native crop, or dynamic-size/edge alpha crop mask
-        let crop_x_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::CropX);
-        let crop_y_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::CropY);
-        let crop_w_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::CropWidth);
-        let crop_h_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::CropHeight);
-
-        let crop_x = crop_x_kfs
-            .first()
-            .map_or(layer.transform.crop_x, |k| k.value);
-        let crop_y = crop_y_kfs
-            .first()
-            .map_or(layer.transform.crop_y, |k| k.value);
-        let crop_w = crop_w_kfs
-            .first()
-            .map_or(layer.transform.crop_width, |k| k.value);
-        let crop_h = crop_h_kfs
-            .first()
-            .map_or(layer.transform.crop_height, |k| k.value);
-
-        let crop_size_animated = crop_w_kfs.len() >= 2 || crop_h_kfs.len() >= 2;
-        let crop_pos_animated = crop_x_kfs.len() >= 2 || crop_y_kfs.len() >= 2;
-        let needs_alpha_crop_mask = !is_smooth_zoom_stream
-            && (crop_size_animated
-                || (crop_x_kfs.len() >= 2 && crop_w >= 0.999_9)
-                || (crop_y_kfs.len() >= 2 && crop_h >= 0.999_9));
-        let is_static_cover_slot_crop = layer.fit_mode == ClipFitMode::Cover
-            && !needs_alpha_crop_mask
-            && !crop_pos_animated
-            && (crop_x > 1e-4 || crop_y > 1e-4 || crop_w < 0.999_9 || crop_h < 0.999_9);
-        let cover_focal_x = if crop_w < 0.999_9 {
-            (crop_x / (1.0 - crop_w)).clamp(0.0, 1.0)
-        } else {
-            0.5
-        };
-        let cover_focal_y = if crop_h < 0.999_9 {
-            (crop_y / (1.0 - crop_h)).clamp(0.0, 1.0)
-        } else {
-            0.5
-        };
-
-        let mut chain = if is_smooth_zoom_stream {
-            // サブピクセル Lanczos3 供給器が既に fps・クロップ・ズーム・パン・回転をフルキャンバス RGBA へ焼き込み済み
-            format!("[{input_idx}:v]null")
-        } else {
-            let mut prefix = if !layer.is_still_image {
-                if let Some(ref ramp) = layer.speed_ramp {
-                    build_video_speed_ramp_prefix(
-                        input_idx,
-                        fps,
-                        layer.duration_ms,
-                        layer.speed,
-                        ramp,
-                    )
-                } else {
-                    format!(
-                        "[{input_idx}:v]{}",
-                        build_video_cfr_retime_filter(fps, layer.speed, layer.duration_ms)
-                    )
-                }
-            } else {
-                format!("[{input_idx}:v]fps={fps},setpts=(PTS-STARTPTS),trim=duration={dur_sec:.3}")
-            };
-
-            if !needs_alpha_crop_mask && !is_static_cover_slot_crop {
-                if crop_pos_animated {
-                    let x_expr = if crop_x_kfs.len() >= 2 {
-                        let expr = build_keyframe_expr(&crop_x_kfs, "t");
-                        format!("min(iw-ow,max(0,trunc(iw*({expr}))))")
-                    } else {
-                        format!("min(iw-ow,max(0,trunc(iw*{crop_x:.6})))")
-                    };
-                    let y_expr = if crop_y_kfs.len() >= 2 {
-                        let expr = build_keyframe_expr(&crop_y_kfs, "t");
-                        format!("min(ih-oh,max(0,trunc(ih*({expr}))))")
-                    } else {
-                        format!("min(ih-oh,max(0,trunc(ih*{crop_y:.6})))")
-                    };
-                    prefix.push_str(&format!(
-                        ",crop=w=max(2\\,trunc(iw*{crop_w:.6}/2)*2):h=max(2\\,trunc(ih*{crop_h:.6}/2)*2):x='{x_expr}':y='{y_expr}'"
-                    ));
-                } else if crop_x > 1e-4 || crop_y > 1e-4 || crop_w < 0.999_9 || crop_h < 0.999_9 {
-                    prefix.push_str(&format!(
-                        ",crop=w=max(2\\,trunc(iw*{crop_w:.6}/2)*2):h=max(2\\,trunc(ih*{crop_h:.6}/2)*2):x=trunc(iw*{crop_x:.6}):y=trunc(ih*{crop_y:.6})"
-                    ));
+    for (adj_idx, adj) in adjustment_clips.iter().enumerate() {
+        match adj.resolve_placement(all_video_track_ids, &effective_video_track_ids) {
+            AdjustmentPlacement::AfterAllVideoTracks => global_adjs.push((adj_idx, adj)),
+            AdjustmentPlacement::AfterTrackOrder(order) => {
+                if let Some(slot) = after_track_adjs.get_mut(order) {
+                    slot.push((adj_idx, adj));
                 }
             }
+            AdjustmentPlacement::IsolatedTrackOrders(orders) => {
+                isolated_adjs.push((orders, adj_idx, adj));
+            }
+            AdjustmentPlacement::NoTargetTracks => {}
+        }
+    }
 
-            // Animated zoom via zoompan (keeps output frame size constant for downstream filters)
-            let zoom_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::Zoom);
-            if zoom_kfs.len() >= 2 {
-                let min_zoom = zoom_kfs
-                    .iter()
-                    .map(|k| k.value)
-                    .fold(f64::INFINITY, f64::min)
-                    .max(0.1);
-                let rot_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::Rotation);
-                let (mut zp_box_w, mut zp_box_h, rotated_cover) = cover_rotation_target_box(
-                    layer.fit_mode,
-                    width,
-                    height,
-                    min_zoom,
-                    &rot_kfs,
-                    layer.transform.rotation_deg,
-                );
-                if is_static_cover_slot_crop {
-                    zp_box_w = (zp_box_w * crop_w.clamp(0.01, 1.0)).max(2.0);
-                    zp_box_h = (zp_box_h * crop_h.clamp(0.01, 1.0)).max(2.0);
-                }
-                let (zp_w, zp_h) = if rotated_cover {
-                    let max_dim = f64::from(width.max(height).saturating_mul(4));
-                    (
-                        ceil_even_px((zp_box_w + 2.0).clamp(16.0, max_dim)),
-                        ceil_even_px((zp_box_h + 2.0).clamp(16.0, max_dim)),
-                    )
-                } else {
-                    (
-                        round_even_px(zp_box_w.clamp(16.0, f64::from(width.saturating_mul(2)))),
-                        round_even_px(zp_box_h.clamp(16.0, f64::from(height.saturating_mul(2)))),
-                    )
-                };
-                let scaled_kfs: Vec<KeyframeSpec> = zoom_kfs
-                    .iter()
-                    .map(|kf| KeyframeSpec {
-                        id: kf.id.clone(),
-                        property: kf.property,
-                        time_ms: kf.time_ms,
-                        value: (kf.value / min_zoom).clamp(1.0, 10.0),
-                        easing: kf.easing,
-                    })
-                    .collect();
-                let zoom_expr = build_keyframe_expr(&scaled_kfs, &format!("(on/{fps})"));
-                let pre_scale = match layer.fit_mode {
-                    ClipFitMode::Cover if is_static_cover_slot_crop => format!(
-                        "scale={zp_w}:{zp_h}:force_original_aspect_ratio=increase,crop=min(iw\\,{zp_w}):min(ih\\,{zp_h}):trunc((iw-ow)*{cover_focal_x:.6}):trunc((ih-oh)*{cover_focal_y:.6})"
-                    ),
-                    ClipFitMode::Cover => format!(
-                        "scale={zp_w}:{zp_h}:force_original_aspect_ratio=increase,crop=min(iw\\,{zp_w}):min(ih\\,{zp_h})"
-                    ),
-                    ClipFitMode::Contain => {
-                        format!("scale={zp_w}:{zp_h}:force_original_aspect_ratio=decrease")
-                    }
-                };
-                prefix.push_str(&format!(
-                    ",{pre_scale},zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={zp_w}x{zp_h}:fps={fps}"
-                ));
+    let mut layer_cursor = 0usize;
+    for track_order in 0..track_count {
+        let isolated_for_track: Vec<(usize, &AdjustmentClip)> = isolated_adjs
+            .iter()
+            .filter(|(orders, _, _)| orders.contains(&track_order))
+            .map(|(_, adj_idx, adj)| (*adj_idx, *adj))
+            .collect();
+
+        let (mut target_canvas_label, saved_main_label) = if isolated_for_track.is_empty() {
+            (current_video_label.clone(), None)
+        } else {
+            let iso_base = format!("v_iso_base_{track_order}");
+            video_filters.push(format!(
+                "color=c=black@0:s={width}x{height}:r={fps}:d={total_sec:.3},format=rgba[{iso_base}]"
+            ));
+            (iso_base, Some(current_video_label.clone()))
+        };
+
+        while layer_cursor < video_layers.len()
+            && video_layers[layer_cursor].track_order == track_order
+        {
+            let idx = layer_cursor;
+            let layer = &video_layers[idx];
+            layer_cursor += 1;
+
+            let input_idx = inputs.len();
+            let start_sec = f64::from(layer.start_ms) / 1_000.0;
+            let outgoing_pair = same_track_pairs.iter().find(|pair| {
+                pair.track_id == layer.track_id && pair.outgoing_clip_id == layer.clip_id
+            });
+            let outgoing_hold_ms = outgoing_pair.map_or(0, |pair| pair.outgoing_hold_ms);
+            let visible_end_ms =
+                visual_clip_visible_end_ms(layer.start_ms, layer.duration_ms, outgoing_pair);
+            let visible_end_sec = f64::from(visible_end_ms) / 1_000.0;
+            let (start_frame, end_frame) =
+                clip_output_frame_span(layer.start_ms, visible_end_ms, fps);
+            let base_end_frame = clip_output_frame_span(
+                layer.start_ms,
+                layer.start_ms.saturating_add(layer.duration_ms),
+                fps,
+            )
+            .1;
+            let needed_clip_frames = base_end_frame.saturating_sub(start_frame).max(1);
+            let _ = end_frame;
+            let effective_clip_dur_ms = layer
+                .duration_ms
+                .max(((needed_clip_frames as f64 / f64::from(fps.max(1))) * 1_000.0).ceil() as u32);
+            let dur_sec = f64::from(effective_clip_dur_ms) / 1_000.0;
+
+            let source_duration_ms = if layer.is_still_image {
+                effective_clip_dur_ms.saturating_add(100)
+            } else if layer.speed_ramp.is_some() {
+                required_source_duration_ms(
+                    effective_clip_dur_ms,
+                    layer.speed,
+                    layer.speed_ramp.as_ref(),
+                )
+                .saturating_add(SPEED_RAMP_INPUT_READ_MARGIN_MS)
             } else {
-                match layer.fit_mode {
-                    ClipFitMode::Cover if is_static_cover_slot_crop => {
-                        prefix.push_str(&format!(
-                            ",scale={w}:{h}:force_original_aspect_ratio=increase,crop=min(iw\\,{w}):min(ih\\,{h}):trunc((iw-ow)*{cover_focal_x:.6}):trunc((ih-oh)*{cover_focal_y:.6})",
-                            w = layer.scaled_width,
-                            h = layer.scaled_height
-                        ));
+                required_source_duration_ms(effective_clip_dur_ms, layer.speed, None)
+                    .saturating_add(100)
+            };
+            inputs.push(FfmpegInputSpec {
+                source_path: layer.source_path.clone(),
+                is_still_image: layer.is_still_image,
+                source_in_ms: layer.source_in_ms,
+                duration_ms: source_duration_ms,
+            });
+
+            let incoming_pair = same_track_pairs
+                .iter()
+                .find(|pair| pair.incoming_clip_id == layer.clip_id);
+            let needs_full_canvas_dissolve_backdrop = incoming_pair.is_some_and(|pair| {
+                layer.track_order == 0
+                    && pair.kind.uses_full_canvas_dissolve_backdrop()
+                    && !is_guaranteed_full_canvas_opaque(layer, width, height)
+            });
+            let is_smooth_zoom_stream = smooth_zoom_layers.contains(&idx);
+
+            // Crop bounds: static, dynamic-position native crop, or dynamic-size/edge alpha crop mask
+            let crop_x_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::CropX);
+            let crop_y_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::CropY);
+            let crop_w_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::CropWidth);
+            let crop_h_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::CropHeight);
+
+            let crop_x = crop_x_kfs
+                .first()
+                .map_or(layer.transform.crop_x, |k| k.value);
+            let crop_y = crop_y_kfs
+                .first()
+                .map_or(layer.transform.crop_y, |k| k.value);
+            let crop_w = crop_w_kfs
+                .first()
+                .map_or(layer.transform.crop_width, |k| k.value);
+            let crop_h = crop_h_kfs
+                .first()
+                .map_or(layer.transform.crop_height, |k| k.value);
+
+            let crop_size_animated = crop_w_kfs.len() >= 2 || crop_h_kfs.len() >= 2;
+            let crop_pos_animated = crop_x_kfs.len() >= 2 || crop_y_kfs.len() >= 2;
+            let needs_alpha_crop_mask = !is_smooth_zoom_stream
+                && (crop_size_animated
+                    || (crop_x_kfs.len() >= 2 && crop_w >= 0.999_9)
+                    || (crop_y_kfs.len() >= 2 && crop_h >= 0.999_9));
+            let is_static_cover_slot_crop = layer.fit_mode == ClipFitMode::Cover
+                && !needs_alpha_crop_mask
+                && !crop_pos_animated
+                && (crop_x > 1e-4 || crop_y > 1e-4 || crop_w < 0.999_9 || crop_h < 0.999_9);
+            let cover_focal_x = if crop_w < 0.999_9 {
+                (crop_x / (1.0 - crop_w)).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            let cover_focal_y = if crop_h < 0.999_9 {
+                (crop_y / (1.0 - crop_h)).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+
+            let mut chain = if is_smooth_zoom_stream {
+                // サブピクセル Lanczos3 供給器が既に fps・クロップ・ズーム・パン・回転をフルキャンバス RGBA へ焼き込み済み
+                format!("[{input_idx}:v]null")
+            } else {
+                let mut prefix = if !layer.is_still_image {
+                    if let Some(ref ramp) = layer.speed_ramp {
+                        build_video_speed_ramp_prefix(
+                            input_idx,
+                            fps,
+                            layer.duration_ms,
+                            layer.speed,
+                            ramp,
+                        )
+                    } else {
+                        format!(
+                            "[{input_idx}:v]{}",
+                            build_video_cfr_retime_filter(fps, layer.speed, effective_clip_dur_ms)
+                        )
                     }
-                    ClipFitMode::Cover => {
-                        prefix.push_str(&format!(
-                            ",scale={w}:{h}:force_original_aspect_ratio=increase,crop=min(iw\\,{w}):min(ih\\,{h})",
-                            w = layer.scaled_width,
-                            h = layer.scaled_height
-                        ));
-                    }
-                    ClipFitMode::Contain => {
-                        if !layer.scaled_width.is_multiple_of(2)
-                            || !layer.scaled_height.is_multiple_of(2)
-                        {
-                            prefix.push_str(&format!(
-                                ",format=rgba,scale={w}:{h}:force_original_aspect_ratio=decrease",
-                                w = layer.scaled_width,
-                                h = layer.scaled_height
-                            ));
+                } else {
+                    format!(
+                        "[{input_idx}:v]fps={fps},setpts=(PTS-STARTPTS),trim=duration={dur_sec:.3}"
+                    )
+                };
+
+                if !needs_alpha_crop_mask && !is_static_cover_slot_crop {
+                    if crop_pos_animated {
+                        let x_expr = if crop_x_kfs.len() >= 2 {
+                            let expr = build_keyframe_expr(&crop_x_kfs, "t");
+                            format!("min(iw-ow,max(0,trunc(iw*({expr}))))")
                         } else {
+                            format!("min(iw-ow,max(0,trunc(iw*{crop_x:.6})))")
+                        };
+                        let y_expr = if crop_y_kfs.len() >= 2 {
+                            let expr = build_keyframe_expr(&crop_y_kfs, "t");
+                            format!("min(ih-oh,max(0,trunc(ih*({expr}))))")
+                        } else {
+                            format!("min(ih-oh,max(0,trunc(ih*{crop_y:.6})))")
+                        };
+                        prefix.push_str(&format!(
+                            ",crop=w=max(2\\,trunc(iw*{crop_w:.6}/2)*2):h=max(2\\,trunc(ih*{crop_h:.6}/2)*2):x='{x_expr}':y='{y_expr}'"
+                        ));
+                    } else if crop_x > 1e-4 || crop_y > 1e-4 || crop_w < 0.999_9 || crop_h < 0.999_9
+                    {
+                        prefix.push_str(&format!(
+                            ",crop=w=max(2\\,trunc(iw*{crop_w:.6}/2)*2):h=max(2\\,trunc(ih*{crop_h:.6}/2)*2):x=trunc(iw*{crop_x:.6}):y=trunc(ih*{crop_y:.6})"
+                        ));
+                    }
+                }
+
+                // Animated zoom via zoompan (keeps output frame size constant for downstream filters)
+                let zoom_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::Zoom);
+                if zoom_kfs.len() >= 2 {
+                    let min_zoom = zoom_kfs
+                        .iter()
+                        .map(|k| k.value)
+                        .fold(f64::INFINITY, f64::min)
+                        .max(0.1);
+                    let rot_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::Rotation);
+                    let (mut zp_box_w, mut zp_box_h, rotated_cover) = cover_rotation_target_box(
+                        layer.fit_mode,
+                        width,
+                        height,
+                        min_zoom,
+                        &rot_kfs,
+                        layer.transform.rotation_deg,
+                    );
+                    if is_static_cover_slot_crop {
+                        zp_box_w = (zp_box_w * crop_w.clamp(0.01, 1.0)).max(2.0);
+                        zp_box_h = (zp_box_h * crop_h.clamp(0.01, 1.0)).max(2.0);
+                    }
+                    let (zp_w, zp_h) = if rotated_cover {
+                        let max_dim = f64::from(width.max(height).saturating_mul(4));
+                        (
+                            ceil_even_px((zp_box_w + 2.0).clamp(16.0, max_dim)),
+                            ceil_even_px((zp_box_h + 2.0).clamp(16.0, max_dim)),
+                        )
+                    } else {
+                        (
+                            round_even_px(zp_box_w.clamp(16.0, f64::from(width.saturating_mul(2)))),
+                            round_even_px(
+                                zp_box_h.clamp(16.0, f64::from(height.saturating_mul(2))),
+                            ),
+                        )
+                    };
+                    let scaled_kfs: Vec<KeyframeSpec> = zoom_kfs
+                        .iter()
+                        .map(|kf| KeyframeSpec {
+                            id: kf.id.clone(),
+                            property: kf.property,
+                            time_ms: kf.time_ms,
+                            value: (kf.value / min_zoom).clamp(1.0, 10.0),
+                            easing: kf.easing,
+                        })
+                        .collect();
+                    let zoom_expr = build_keyframe_expr(&scaled_kfs, &format!("(on/{fps})"));
+                    let pre_scale = match layer.fit_mode {
+                        ClipFitMode::Cover if is_static_cover_slot_crop => format!(
+                            "scale={zp_w}:{zp_h}:force_original_aspect_ratio=increase,crop=min(iw\\,{zp_w}):min(ih\\,{zp_h}):trunc((iw-ow)*{cover_focal_x:.6}):trunc((ih-oh)*{cover_focal_y:.6})"
+                        ),
+                        ClipFitMode::Cover => format!(
+                            "scale={zp_w}:{zp_h}:force_original_aspect_ratio=increase,crop=min(iw\\,{zp_w}):min(ih\\,{zp_h})"
+                        ),
+                        ClipFitMode::Contain => {
+                            format!("scale={zp_w}:{zp_h}:force_original_aspect_ratio=decrease")
+                        }
+                    };
+                    prefix.push_str(&format!(
+                        ",{pre_scale},zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={zp_w}x{zp_h}:fps={fps}"
+                    ));
+                } else {
+                    match layer.fit_mode {
+                        ClipFitMode::Cover if is_static_cover_slot_crop => {
                             prefix.push_str(&format!(
-                                ",scale={w}:{h}:force_original_aspect_ratio=decrease",
+                                ",scale={w}:{h}:force_original_aspect_ratio=increase,crop=min(iw\\,{w}):min(ih\\,{h}):trunc((iw-ow)*{cover_focal_x:.6}):trunc((ih-oh)*{cover_focal_y:.6})",
                                 w = layer.scaled_width,
                                 h = layer.scaled_height
                             ));
                         }
+                        ClipFitMode::Cover => {
+                            prefix.push_str(&format!(
+                                ",scale={w}:{h}:force_original_aspect_ratio=increase,crop=min(iw\\,{w}):min(ih\\,{h})",
+                                w = layer.scaled_width,
+                                h = layer.scaled_height
+                            ));
+                        }
+                        ClipFitMode::Contain => {
+                            if !layer.scaled_width.is_multiple_of(2)
+                                || !layer.scaled_height.is_multiple_of(2)
+                            {
+                                prefix.push_str(&format!(
+                                    ",format=rgba,scale={w}:{h}:force_original_aspect_ratio=decrease",
+                                    w = layer.scaled_width,
+                                    h = layer.scaled_height
+                                ));
+                            } else {
+                                prefix.push_str(&format!(
+                                    ",scale={w}:{h}:force_original_aspect_ratio=decrease",
+                                    w = layer.scaled_width,
+                                    h = layer.scaled_height
+                                ));
+                            }
+                        }
                     }
                 }
+                prefix
+            };
+
+            if let Some(eq_filter) = build_eq_filter(&layer.adjustment) {
+                chain.push(',');
+                chain.push_str(&eq_filter);
             }
-            prefix
-        };
-
-        if let Some(eq_filter) = build_eq_filter(&layer.adjustment) {
-            chain.push(',');
-            chain.push_str(&eq_filter);
-        }
-        if let Some(cb_filter) = build_colorbalance_filter(&layer.adjustment) {
-            chain.push(',');
-            chain.push_str(&cb_filter);
-        }
-
-        chain.push_str(",format=rgba");
-
-        // Dynamic crop mask when crop_width / crop_height (or full-width crop_x/y) are keyframed
-        if needs_alpha_crop_mask {
-            let cx_expr = if crop_x_kfs.len() >= 2 {
-                format!("min(0.99,max(0,{}))", build_keyframe_expr(&crop_x_kfs, "T"))
-            } else {
-                format!("{:.6}", crop_x.clamp(0.0, 0.99))
-            };
-            let cy_expr = if crop_y_kfs.len() >= 2 {
-                format!("min(0.99,max(0,{}))", build_keyframe_expr(&crop_y_kfs, "T"))
-            } else {
-                format!("{:.6}", crop_y.clamp(0.0, 0.99))
-            };
-            let cw_expr = if crop_w_kfs.len() >= 2 {
-                format!("min(1,max(0.01,{}))", build_keyframe_expr(&crop_w_kfs, "T"))
-            } else {
-                format!("{:.6}", crop_w.clamp(0.01, 1.0))
-            };
-            let ch_expr = if crop_h_kfs.len() >= 2 {
-                format!("min(1,max(0.01,{}))", build_keyframe_expr(&crop_h_kfs, "T"))
-            } else {
-                format!("{:.6}", crop_h.clamp(0.01, 1.0))
-            };
-            let rgb_lbl = format!("vc_{idx}_crgb");
-            let alpha_lbl = format!("vc_{idx}_ca");
-            let masked_lbl = format!("vc_{idx}_cam");
-            let merged_lbl = format!("vc_{idx}_cm");
-            chain.push_str(&format!(",split[{rgb_lbl}][{alpha_lbl}]"));
-            video_filters.push(chain);
-            video_filters.push(format!(
-                "[{alpha_lbl}]alphaextract,geq=lum='if(gte(X,W*({cx_expr}))*lte(X,W*(({cx_expr})+({cw_expr})))*gte(Y,H*({cy_expr}))*lte(Y,H*(({cy_expr})+({ch_expr}))),lum(X,Y),0)'[{masked_lbl}]"
-            ));
-            video_filters.push(format!("[{rgb_lbl}][{masked_lbl}]alphamerge[{merged_lbl}]"));
-            chain = format!("[{merged_lbl}]null");
-        }
-
-        // Effect stack (in user-defined order) applied BEFORE rotation so frame effects
-        // (`Border`, `DropShadow`, etc.) rotate rigidly with the clip, matching `frame_renderer`.
-        let mut current_clip_stream = format!("vc_pre_{idx}");
-        let mut glow_counter = 0usize;
-        for effect in &layer.effects {
-            match effect.kind {
-                EffectKind::GaussianBlur if effect.intensity > 0.01 => {
-                    chain.push_str(&format!(",gblur=sigma={:.2}", effect.intensity));
-                }
-                EffectKind::Border if effect.intensity >= 1.0 && !is_smooth_zoom_stream => {
-                    let px = effect.intensity.round() as u32;
-                    let hex = normalize_hex_arg(effect.color_hex.as_deref(), "#ffffff");
-                    chain.push_str(&format!(
-                        ",pad=w=iw+{double}:h=ih+{double}:x={px}:y={px}:color={hex}",
-                        double = px * 2
-                    ));
-                }
-                EffectKind::DropShadow if effect.intensity > 0.01 && !is_smooth_zoom_stream => {
-                    let offset = effect
-                        .secondary
-                        .unwrap_or(8.0)
-                        .abs()
-                        .clamp(2.0, 48.0)
-                        .round() as u32;
-                    let hex = normalize_hex_arg(effect.color_hex.as_deref(), "#000000");
-                    chain.push_str(&format!(
-                        ",pad=w=iw+{offset}:h=ih+{offset}:x=0:y=0:color={hex}@{:.2}",
-                        effect.intensity.clamp(0.05, 1.0)
-                    ));
-                }
-                EffectKind::Vignette if effect.intensity > 0.01 => {
-                    let angle = (0.3 + effect.intensity * 1.2).clamp(0.1, 1.5);
-                    chain.push_str(&format!(",vignette=angle={angle:.3}"));
-                }
-                EffectKind::ChromaKey => {
-                    let hex = normalize_hex_arg(effect.color_hex.as_deref(), "#00ff00");
-                    let blend = effect.secondary.unwrap_or(0.08).clamp(0.0, 1.0);
-                    chain.push_str(&format!(
-                        ",colorkey=color={hex}:similarity={:.3}:blend={blend:.3}",
-                        effect.intensity.clamp(0.01, 1.0)
-                    ));
-                }
-                EffectKind::Glow if effect.intensity > 0.01 => {
-                    let radius = effect.secondary.unwrap_or(6.0).clamp(1.0, 30.0);
-                    let split_a = format!("vc_{idx}_gla_{glow_counter}");
-                    let split_b = format!("vc_{idx}_glb_{glow_counter}");
-                    let blur_b = format!("vc_{idx}_glblur_{glow_counter}");
-                    let merged = format!("vc_{idx}_glm_{glow_counter}");
-                    glow_counter += 1;
-                    chain.push_str(&format!(",split[{split_a}][{split_b}]"));
-                    video_filters.push(chain);
-                    video_filters.push(format!("[{split_b}]gblur=sigma={radius:.2}[{blur_b}]"));
-                    video_filters.push(format!(
-                        "[{split_a}][{blur_b}]blend=all_mode=screen:all_opacity={:.3}[{merged}]",
-                        effect.intensity.clamp(0.05, 1.0)
-                    ));
-                    current_clip_stream = merged.clone();
-                    chain = format!("[{merged}]null");
-                }
-                EffectKind::Speed
-                | EffectKind::GaussianBlur
-                | EffectKind::Border
-                | EffectKind::DropShadow
-                | EffectKind::Vignette
-                | EffectKind::Glow => {}
+            if let Some(cb_filter) = build_colorbalance_filter(&layer.adjustment) {
+                chain.push(',');
+                chain.push_str(&cb_filter);
             }
-        }
-        let _ = current_clip_stream;
 
-        // Rotation (animated or static; smooth_zoom streams already include rotation).
-        // Add a 1px transparent pad before `rotate` so FFmpeg's bilinear sampler anti-aliases
-        // all 4 edges smoothly against alpha=0 instead of duplicating opaque edge pixels outward.
-        if !is_smooth_zoom_stream {
+            chain.push_str(",format=rgba");
+
+            // Dynamic crop mask when crop_width / crop_height (or full-width crop_x/y) are keyframed
+            if needs_alpha_crop_mask {
+                let cx_expr = if crop_x_kfs.len() >= 2 {
+                    format!("min(0.99,max(0,{}))", build_keyframe_expr(&crop_x_kfs, "T"))
+                } else {
+                    format!("{:.6}", crop_x.clamp(0.0, 0.99))
+                };
+                let cy_expr = if crop_y_kfs.len() >= 2 {
+                    format!("min(0.99,max(0,{}))", build_keyframe_expr(&crop_y_kfs, "T"))
+                } else {
+                    format!("{:.6}", crop_y.clamp(0.0, 0.99))
+                };
+                let cw_expr = if crop_w_kfs.len() >= 2 {
+                    format!("min(1,max(0.01,{}))", build_keyframe_expr(&crop_w_kfs, "T"))
+                } else {
+                    format!("{:.6}", crop_w.clamp(0.01, 1.0))
+                };
+                let ch_expr = if crop_h_kfs.len() >= 2 {
+                    format!("min(1,max(0.01,{}))", build_keyframe_expr(&crop_h_kfs, "T"))
+                } else {
+                    format!("{:.6}", crop_h.clamp(0.01, 1.0))
+                };
+                let rgb_lbl = format!("vc_{idx}_crgb");
+                let alpha_lbl = format!("vc_{idx}_ca");
+                let masked_lbl = format!("vc_{idx}_cam");
+                let merged_lbl = format!("vc_{idx}_cm");
+                chain.push_str(&format!(",split[{rgb_lbl}][{alpha_lbl}]"));
+                video_filters.push(chain);
+                video_filters.push(format!(
+                    "[{alpha_lbl}]alphaextract,geq=lum='if(gte(X,W*({cx_expr}))*lte(X,W*(({cx_expr})+({cw_expr})))*gte(Y,H*({cy_expr}))*lte(Y,H*(({cy_expr})+({ch_expr}))),lum(X,Y),0)'[{masked_lbl}]"
+                ));
+                video_filters.push(format!("[{rgb_lbl}][{masked_lbl}]alphamerge[{merged_lbl}]"));
+                chain = format!("[{merged_lbl}]null");
+            }
+
+            // Effect stack (in user-defined order) applied BEFORE rotation so frame effects
+            // (`Border`, `DropShadow`, etc.) rotate rigidly with the clip, matching `frame_renderer`.
+            let mut current_clip_stream = format!("vc_pre_{idx}");
+            let mut glow_counter = 0usize;
+            let mut vig_counter = 0usize;
+            for effect in &layer.effects {
+                match effect.kind {
+                    EffectKind::GaussianBlur if effect.intensity > 0.01 => {
+                        chain.push_str(&format!(",gblur=sigma={:.2}", effect.intensity));
+                    }
+                    EffectKind::Border if effect.intensity >= 1.0 && !is_smooth_zoom_stream => {
+                        let px = effect.intensity.round() as u32;
+                        let hex = normalize_hex_arg(effect.color_hex.as_deref(), "#ffffff");
+                        chain.push_str(&format!(
+                            ",pad=w=iw+{double}:h=ih+{double}:x={px}:y={px}:color={hex}",
+                            double = px * 2
+                        ));
+                    }
+                    EffectKind::DropShadow if effect.intensity > 0.01 && !is_smooth_zoom_stream => {
+                        let offset = effect
+                            .secondary
+                            .unwrap_or(8.0)
+                            .abs()
+                            .clamp(2.0, 48.0)
+                            .round() as u32;
+                        let hex = normalize_hex_arg(effect.color_hex.as_deref(), "#000000");
+                        chain.push_str(&format!(
+                            ",pad=w=iw+{offset}:h=ih+{offset}:x=0:y=0:color={hex}@{:.2}",
+                            effect.intensity.clamp(0.05, 1.0)
+                        ));
+                    }
+                    EffectKind::Vignette if effect.intensity > 0.01 => {
+                        // Force RGB24 cos^4 vignette with shared angle formula while preserving
+                        // original alpha so Preview and Export match within <= 2/255.
+                        let angle = vignette_angle_for_intensity(effect.intensity);
+                        let rgb_lbl = format!("vc_{idx}_vrgb_{vig_counter}");
+                        let alpha_lbl = format!("vc_{idx}_va_{vig_counter}");
+                        let vig_lbl = format!("vc_{idx}_vf_{vig_counter}");
+                        let alpha_ext_lbl = format!("vc_{idx}_vae_{vig_counter}");
+                        let merged_lbl = format!("vc_{idx}_vm_{vig_counter}");
+                        vig_counter += 1;
+                        chain.push_str(&format!(",format=rgba,split[{rgb_lbl}][{alpha_lbl}]"));
+                        video_filters.push(chain);
+                        video_filters.push(format!(
+                            "[{rgb_lbl}]format=rgb24,vignette=angle={angle:.4}:dither=0,format=rgba[{vig_lbl}]"
+                        ));
+                        video_filters.push(format!("[{alpha_lbl}]alphaextract[{alpha_ext_lbl}]"));
+                        video_filters.push(format!(
+                            "[{vig_lbl}][{alpha_ext_lbl}]alphamerge[{merged_lbl}]"
+                        ));
+                        current_clip_stream = merged_lbl.clone();
+                        chain = format!("[{merged_lbl}]null");
+                    }
+                    EffectKind::ChromaKey => {
+                        let hex = normalize_hex_arg(effect.color_hex.as_deref(), "#00ff00");
+                        let blend = effect.secondary.unwrap_or(0.08).clamp(0.0, 1.0);
+                        chain.push_str(&format!(
+                            ",colorkey=color={hex}:similarity={:.3}:blend={blend:.3}",
+                            effect.intensity.clamp(0.01, 1.0)
+                        ));
+                    }
+                    EffectKind::Glow if effect.intensity > 0.01 => {
+                        let radius = effect.secondary.unwrap_or(6.0).clamp(1.0, 30.0);
+                        let split_a = format!("vc_{idx}_gla_{glow_counter}");
+                        let split_b = format!("vc_{idx}_glb_{glow_counter}");
+                        let blur_b = format!("vc_{idx}_glblur_{glow_counter}");
+                        let merged = format!("vc_{idx}_glm_{glow_counter}");
+                        glow_counter += 1;
+                        chain.push_str(&format!(",split[{split_a}][{split_b}]"));
+                        video_filters.push(chain);
+                        video_filters.push(format!("[{split_b}]gblur=sigma={radius:.2}[{blur_b}]"));
+                        video_filters.push(format!(
+                            "[{split_a}][{blur_b}]blend=all_mode=screen:all_opacity={:.3}[{merged}]",
+                            effect.intensity.clamp(0.05, 1.0)
+                        ));
+                        current_clip_stream = merged.clone();
+                        chain = format!("[{merged}]null");
+                    }
+                    EffectKind::Speed
+                    | EffectKind::GaussianBlur
+                    | EffectKind::Border
+                    | EffectKind::DropShadow
+                    | EffectKind::Vignette
+                    | EffectKind::Glow => {}
+                }
+            }
+            let _ = current_clip_stream;
+
+            // Rotation (animated or static; smooth_zoom streams already include rotation).
+            // Track the post-rotation bounding box so downstream styled transitions (`WhipZoomIn` /
+            // `WhipZoomOut`) preserve full-bleed orientation on rotated clips (e.g. 90° portrait Cover).
             let rot_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::Rotation);
-            if rot_kfs.len() >= 2 {
+            let (post_rot_w, post_rot_h) = if is_smooth_zoom_stream {
+                (width, height)
+            } else if rot_kfs.len() >= 2 {
                 let rad_kfs: Vec<KeyframeSpec> = rot_kfs
                     .iter()
                     .map(|kf| KeyframeSpec {
@@ -1407,176 +1563,235 @@ fn build_filter_graph(
                 chain.push_str(&format!(
                     ",format=rgba,pad=w=iw+2:h=ih+2:x=1:y=1:color=black@0,rotate='{rot_expr}':ow='ceil(hypot(iw,ih)/2)*2':oh='ceil(hypot(iw,ih)/2)*2':c=none"
                 ));
+                let diag = ceil_even_px(
+                    f64::from(layer.scaled_width + 2).hypot(f64::from(layer.scaled_height + 2)),
+                );
+                (diag, diag)
             } else {
                 let deg = rot_kfs
                     .first()
                     .map_or(layer.transform.rotation_deg, |k| k.value);
                 if deg.abs() > 0.05 {
-                    // Grow the output to an even rotated bounding box so a rotated clip keeps its
-                    // corners and centers cleanly on the integer overlay grid without 0.5px drift.
                     let rad = deg.to_radians();
                     chain.push_str(&format!(
                         ",format=rgba,pad=w=iw+2:h=ih+2:x=1:y=1:color=black@0,rotate={rad:.5}:ow='ceil(rotw({rad:.5})/2)*2':oh='ceil(roth({rad:.5})/2)*2':c=none"
                     ));
+                    let cos_a = rad.cos().abs();
+                    let sin_a = rad.sin().abs();
+                    let w_f = f64::from(layer.scaled_width);
+                    let h_f = f64::from(layer.scaled_height);
+                    (
+                        round_even_px(w_f * cos_a + h_f * sin_a),
+                        round_even_px(w_f * sin_a + h_f * cos_a),
+                    )
+                } else {
+                    (layer.scaled_width, layer.scaled_height)
+                }
+            };
+
+            let opacity_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::Opacity);
+            if opacity_kfs.len() >= 2 {
+                let op_expr = build_keyframe_expr(&opacity_kfs, "T");
+                let rgb_lbl = format!("vc_{idx}_orgb");
+                let alpha_lbl = format!("vc_{idx}_oa");
+                let mod_lbl = format!("vc_{idx}_oam");
+                let merged_lbl = format!("vc_{idx}_om");
+                chain.push_str(&format!(",format=rgba,split[{rgb_lbl}][{alpha_lbl}]"));
+                video_filters.push(chain);
+                video_filters.push(format!(
+                    "[{alpha_lbl}]alphaextract,geq=lum='lum(X,Y)*min(1,max(0,{op_expr}))'[{mod_lbl}]"
+                ));
+                video_filters.push(format!("[{rgb_lbl}][{mod_lbl}]alphamerge[{merged_lbl}]"));
+                chain = format!("[{merged_lbl}]null");
+            } else {
+                let effective_opacity = opacity_kfs
+                    .first()
+                    .map_or(layer.transform.opacity, |k| k.value)
+                    .clamp(0.0, 1.0);
+                if effective_opacity < 0.999 {
+                    chain.push_str(&format!(",colorchannelmixer=aa={effective_opacity:.3}"));
                 }
             }
-        }
 
-        let opacity_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::Opacity);
-        if opacity_kfs.len() >= 2 {
-            let op_expr = build_keyframe_expr(&opacity_kfs, "T");
-            let rgb_lbl = format!("vc_{idx}_orgb");
-            let alpha_lbl = format!("vc_{idx}_oa");
-            let mod_lbl = format!("vc_{idx}_oam");
-            let merged_lbl = format!("vc_{idx}_om");
-            chain.push_str(&format!(",format=rgba,split[{rgb_lbl}][{alpha_lbl}]"));
-            video_filters.push(chain);
-            video_filters.push(format!(
-                "[{alpha_lbl}]alphaextract,geq=lum='lum(X,Y)*min(1,max(0,{op_expr}))'[{mod_lbl}]"
-            ));
-            video_filters.push(format!("[{rgb_lbl}][{mod_lbl}]alphamerge[{merged_lbl}]"));
-            chain = format!("[{merged_lbl}]null");
-        } else {
-            let effective_opacity = opacity_kfs
-                .first()
-                .map_or(layer.transform.opacity, |k| k.value)
-                .clamp(0.0, 1.0);
-            if effective_opacity < 0.999 {
-                chain.push_str(&format!(",colorchannelmixer=aa={effective_opacity:.3}"));
+            if needs_full_canvas_dissolve_backdrop {
+                let (local_x_expr, local_y_expr) =
+                    resolve_overlay_position_exprs(layer, is_smooth_zoom_stream, start_sec, true);
+                let raw_lbl = format!("vc_{idx}_dissolve_raw");
+                let bg_lbl = format!("vc_{idx}_dissolve_bg");
+                let canvas_lbl = format!("vc_{idx}_dissolve_canvas");
+                let backdrop_dur_sec = dur_sec + 0.100;
+                chain.push_str(&format!("[{raw_lbl}]"));
+                video_filters.push(chain);
+                video_filters.push(format!(
+                    "color=c={bg_color}:s={width}x{height}:r={fps}:d={backdrop_dur_sec:.3},format=rgba[{bg_lbl}]"
+                ));
+                video_filters.push(format!(
+                    "[{bg_lbl}][{raw_lbl}]overlay=x='{local_x_expr}':y='{local_y_expr}':format=rgb:eof_action=repeat:shortest=0,format=rgba[{canvas_lbl}]"
+                ));
+                chain = format!("[{canvas_lbl}]null");
             }
-        }
 
-        if needs_full_canvas_dissolve_backdrop {
-            let (local_x_expr, local_y_expr) =
-                resolve_overlay_position_exprs(layer, is_smooth_zoom_stream, start_sec, true);
-            let raw_lbl = format!("vc_{idx}_dissolve_raw");
-            let bg_lbl = format!("vc_{idx}_dissolve_bg");
-            let canvas_lbl = format!("vc_{idx}_dissolve_canvas");
-            chain.push_str(&format!("[{raw_lbl}]"));
-            video_filters.push(chain);
-            video_filters.push(format!(
-                "color=c={bg_color}:s={width}x{height}:r={fps}:d={dur_sec:.3},format=rgba[{bg_lbl}]"
-            ));
-            video_filters.push(format!(
-                "[{bg_lbl}][{raw_lbl}]overlay=x='{local_x_expr}':y='{local_y_expr}':format=rgb:eof_action=pass:shortest=0,format=rgba[{canvas_lbl}]"
-            ));
-            chain = format!("[{canvas_lbl}]null");
-        }
-
-        if let Some(ref styled) = layer.styled_transition_in {
-            append_styled_transition_filters(
-                idx,
-                styled,
-                dur_sec,
-                fps,
-                layer.scaled_width.min(width).max(16),
-                layer.scaled_height.min(height).max(16),
-                &mut chain,
-                &mut video_filters,
-            );
-        } else if let Some(ref transition) = layer.transition_in {
-            let tr_ms = transition.duration_ms.min(layer.duration_ms);
-            if tr_ms > 0 {
-                let tr_sec = f64::from(tr_ms) / 1_000.0;
-                match transition.kind {
-                    TransitionKind::Fade | TransitionKind::CrossDissolve => {
-                        chain.push_str(&format!(",fade=t=in:st=0:d={tr_sec:.3}:alpha=1"));
+            if let Some(ref styled) = layer.styled_transition_in {
+                let styled_box_w = post_rot_w.min(width).max(16);
+                let styled_box_h = post_rot_h.min(height).max(16);
+                let is_cover_full_bleed = layer.fit_mode == ClipFitMode::Cover
+                    && post_rot_w >= styled_box_w
+                    && post_rot_h >= styled_box_h;
+                append_styled_transition_filters(
+                    idx,
+                    styled,
+                    dur_sec,
+                    fps,
+                    styled_box_w,
+                    styled_box_h,
+                    is_cover_full_bleed,
+                    &mut chain,
+                    &mut video_filters,
+                );
+            } else if let Some(ref transition) = layer.transition_in {
+                let tr_ms = transition.duration_ms.min(layer.duration_ms);
+                if tr_ms > 0 {
+                    let tr_sec = f64::from(tr_ms) / 1_000.0;
+                    match transition.kind {
+                        TransitionKind::Fade | TransitionKind::CrossDissolve => {
+                            chain.push_str(&format!(",fade=t=in:st=0:d={tr_sec:.3}:alpha=1"));
+                        }
+                        TransitionKind::DipToBlack => {
+                            append_dip_to_color_filter(
+                                idx,
+                                tr_sec,
+                                0.0,
+                                "#000000",
+                                &mut chain,
+                                &mut video_filters,
+                            );
+                        }
+                        TransitionKind::Slide => {}
                     }
-                    TransitionKind::DipToBlack => {
-                        append_dip_to_color_filter(
-                            idx,
-                            tr_sec,
-                            0.0,
-                            "#000000",
-                            &mut chain,
-                            &mut video_filters,
-                        );
-                    }
-                    TransitionKind::Slide => {}
                 }
             }
-        }
 
-        if outgoing_hold_ms > 0 {
-            // フレーム丸めによる 1 コマ早い途切れを防ぐため、tpad 側だけ 100ms 余裕を持たせ、
-            // 実際の表示終了は下の overlay enable（visible_end_sec）で厳密に打ち切る。
-            let tpad_sec = (f64::from(outgoing_hold_ms) / 1_000.0) + 0.100;
+            if outgoing_hold_ms > 0 {
+                // フレーム丸めによる 1 コマ早い途切れを防ぐため、tpad 側だけ 100ms 余裕を持たせ、
+                // 実際の表示終了は下の overlay enable（visible_end_sec）で厳密に打ち切る。
+                let tpad_sec = (f64::from(outgoing_hold_ms) / 1_000.0) + 0.100;
+                chain.push_str(&format!(
+                    ",tpad=stop_mode=clone:stop_duration={tpad_sec:.3}"
+                ));
+            }
+
+            let clip_label = format!("vc{idx}");
             chain.push_str(&format!(
-                ",tpad=stop_mode=clone:stop_duration={tpad_sec:.3}"
+                ",setpts=PTS+round({start_frame}/({fps}*TB))[{clip_label}]"
             ));
+            video_filters.push(chain);
+
+            // Pan X / Pan Y (keyframed or static)
+            let (x_expr, y_expr) = if needs_full_canvas_dissolve_backdrop {
+                ("0".to_string(), "0".to_string())
+            } else {
+                resolve_overlay_position_exprs(layer, is_smooth_zoom_stream, start_sec, false)
+            };
+
+            let next_label = format!("v_stage_{idx}");
+            if let Some(ffmpeg_mode) = layer.blend_mode.ffmpeg_mode_name() {
+                let base_orig_lbl = format!("vb_{idx}_orig");
+                let base_for_blend_lbl = format!("vb_{idx}_bin");
+                let base_rgb_lbl = format!("vb_{idx}_brgb");
+                let canvas_zero_lbl = format!("vb_{idx}_zero");
+                let top_full_lbl = format!("vb_{idx}_tfull");
+                let top_rgb_in_lbl = format!("vb_{idx}_trgbin");
+                let top_a_in_lbl = format!("vb_{idx}_tain");
+                let top_rgb_lbl = format!("vb_{idx}_trgb");
+                let top_a_lbl = format!("vb_{idx}_ta");
+                let blended_rgb_lbl = format!("vb_{idx}_blrgb");
+                let blended_rgba_lbl = format!("vb_{idx}_blrgba");
+                let blended_masked_lbl = format!("vb_{idx}_blm");
+
+                video_filters.push(format!(
+                    "[{target_canvas_label}]split[{base_orig_lbl}][{base_for_blend_lbl}]"
+                ));
+                video_filters.push(format!(
+                    "[{base_for_blend_lbl}]format=rgb24[{base_rgb_lbl}]"
+                ));
+                video_filters.push(format!(
+                    "color=c=black@0:s={width}x{height}:r={fps}:d={total_sec:.3},format=rgba[{canvas_zero_lbl}]"
+                ));
+                video_filters.push(format!(
+                    "[{canvas_zero_lbl}][{clip_label}]overlay=x='{x_expr}':y='{y_expr}':format=rgb:enable='gte(t,{start_sec:.3})*lt(t,{visible_end_sec:.3})':eof_action=repeat:shortest=0,format=rgba[{top_full_lbl}]"
+                ));
+                video_filters.push(format!(
+                    "[{top_full_lbl}]split[{top_rgb_in_lbl}][{top_a_in_lbl}]"
+                ));
+                video_filters.push(format!("[{top_rgb_in_lbl}]format=rgb24[{top_rgb_lbl}]"));
+                video_filters.push(format!("[{top_a_in_lbl}]alphaextract[{top_a_lbl}]"));
+                video_filters.push(format!(
+                    "[{base_rgb_lbl}][{top_rgb_lbl}]blend=all_mode={ffmpeg_mode}:all_opacity=1:shortest=0[{blended_rgb_lbl}]"
+                ));
+                video_filters.push(format!(
+                    "[{blended_rgb_lbl}]format=rgba[{blended_rgba_lbl}]"
+                ));
+                video_filters.push(format!(
+                    "[{blended_rgba_lbl}][{top_a_lbl}]alphamerge[{blended_masked_lbl}]"
+                ));
+                video_filters.push(format!(
+                    "[{base_orig_lbl}][{blended_masked_lbl}]overlay=x=0:y=0:format=rgb:enable='gte(t,{start_sec:.3})*lt(t,{visible_end_sec:.3})':eof_action=repeat:shortest=0[{next_label}]"
+                ));
+            } else {
+                video_filters.push(format!(
+                    "[{target_canvas_label}][{clip_label}]overlay=x='{x_expr}':y='{y_expr}':format=rgb:enable='gte(t,{start_sec:.3})*lt(t,{visible_end_sec:.3})':eof_action=repeat:shortest=0[{next_label}]"
+                ));
+            }
+            target_canvas_label = next_label;
         }
 
-        let clip_label = format!("vc{idx}");
-        chain.push_str(&format!(",setpts=PTS+{start_sec:.3}/TB[{clip_label}]"));
-        video_filters.push(chain);
-
-        // Pan X / Pan Y (keyframed or static)
-        let (x_expr, y_expr) = if needs_full_canvas_dissolve_backdrop {
-            ("0".to_string(), "0".to_string())
+        if let Some(main_label) = saved_main_label {
+            for (adj_idx, adj) in isolated_for_track {
+                append_adjustment_clip_filters(
+                    adj_idx,
+                    adj,
+                    width,
+                    height,
+                    &bg_color,
+                    true,
+                    &mut target_canvas_label,
+                    &mut video_filters,
+                );
+            }
+            let merged_iso = format!("v_iso_merged_{track_order}");
+            video_filters.push(format!(
+                "[{main_label}][{target_canvas_label}]overlay=x=0:y=0:format=rgb:eof_action=pass:shortest=0[{merged_iso}]"
+            ));
+            current_video_label = merged_iso;
         } else {
-            resolve_overlay_position_exprs(layer, is_smooth_zoom_stream, start_sec, false)
-        };
-
-        let next_label = format!("v_stage_{idx}");
-        if let Some(ffmpeg_mode) = layer.blend_mode.ffmpeg_mode_name() {
-            let base_orig_lbl = format!("vb_{idx}_orig");
-            let base_for_blend_lbl = format!("vb_{idx}_bin");
-            let base_rgb_lbl = format!("vb_{idx}_brgb");
-            let canvas_zero_lbl = format!("vb_{idx}_zero");
-            let top_full_lbl = format!("vb_{idx}_tfull");
-            let top_rgb_in_lbl = format!("vb_{idx}_trgbin");
-            let top_a_in_lbl = format!("vb_{idx}_tain");
-            let top_rgb_lbl = format!("vb_{idx}_trgb");
-            let top_a_lbl = format!("vb_{idx}_ta");
-            let blended_rgb_lbl = format!("vb_{idx}_blrgb");
-            let blended_rgba_lbl = format!("vb_{idx}_blrgba");
-            let blended_masked_lbl = format!("vb_{idx}_blm");
-
-            video_filters.push(format!(
-                "[{current_video_label}]split[{base_orig_lbl}][{base_for_blend_lbl}]"
-            ));
-            video_filters.push(format!(
-                "[{base_for_blend_lbl}]format=rgb24[{base_rgb_lbl}]"
-            ));
-            video_filters.push(format!(
-                "color=c=black@0:s={width}x{height}:r={fps}:d={total_sec:.3},format=rgba[{canvas_zero_lbl}]"
-            ));
-            video_filters.push(format!(
-                "[{canvas_zero_lbl}][{clip_label}]overlay=x='{x_expr}':y='{y_expr}':format=rgb:enable='gte(t,{start_sec:.3})*lt(t,{visible_end_sec:.3})':eof_action=pass:shortest=0,format=rgba[{top_full_lbl}]"
-            ));
-            video_filters.push(format!(
-                "[{top_full_lbl}]split[{top_rgb_in_lbl}][{top_a_in_lbl}]"
-            ));
-            video_filters.push(format!("[{top_rgb_in_lbl}]format=rgb24[{top_rgb_lbl}]"));
-            video_filters.push(format!("[{top_a_in_lbl}]alphaextract[{top_a_lbl}]"));
-            video_filters.push(format!(
-                "[{base_rgb_lbl}][{top_rgb_lbl}]blend=all_mode={ffmpeg_mode}:all_opacity=1:shortest=0[{blended_rgb_lbl}]"
-            ));
-            video_filters.push(format!(
-                "[{blended_rgb_lbl}]format=rgba[{blended_rgba_lbl}]"
-            ));
-            video_filters.push(format!(
-                "[{blended_rgba_lbl}][{top_a_lbl}]alphamerge[{blended_masked_lbl}]"
-            ));
-            video_filters.push(format!(
-                "[{base_orig_lbl}][{blended_masked_lbl}]overlay=x=0:y=0:format=rgb:enable='gte(t,{start_sec:.3})*lt(t,{visible_end_sec:.3})':eof_action=pass:shortest=0[{next_label}]"
-            ));
-        } else {
-            video_filters.push(format!(
-                "[{current_video_label}][{clip_label}]overlay=x='{x_expr}':y='{y_expr}':format=rgb:enable='gte(t,{start_sec:.3})*lt(t,{visible_end_sec:.3})':eof_action=pass:shortest=0[{next_label}]"
-            ));
+            current_video_label = target_canvas_label;
         }
-        current_video_label = next_label;
+
+        if let Some(adjs) = after_track_adjs.get(track_order) {
+            for &(adj_idx, adj) in adjs {
+                append_adjustment_clip_filters(
+                    adj_idx,
+                    adj,
+                    width,
+                    height,
+                    &bg_color,
+                    false,
+                    &mut current_video_label,
+                    &mut video_filters,
+                );
+            }
+        }
     }
 
-    // Global adjustment clips spanning arbitrary cut boundaries
-    for (adj_idx, adj) in adjustment_clips.iter().enumerate() {
+    // Global adjustment clips spanning all video tracks across arbitrary cut boundaries
+    for (adj_idx, adj) in global_adjs {
         append_adjustment_clip_filters(
             adj_idx,
             adj,
             width,
             height,
             &bg_color,
+            false,
             &mut current_video_label,
             &mut video_filters,
         );
@@ -2268,6 +2483,7 @@ fn append_styled_transition_filters(
     fps: u32,
     box_w: u32,
     box_h: u32,
+    is_cover_full_bleed: bool,
     chain: &mut String,
     video_filters: &mut Vec<String>,
 ) {
@@ -2305,8 +2521,15 @@ fn append_styled_transition_filters(
             let blur = styled_motion_blur_sigma(intensity);
             let zp_w = round_even_px(f64::from(box_w));
             let zp_h = round_even_px(f64::from(box_h));
+            let fit_stage = if is_cover_full_bleed {
+                format!("crop=min(iw\\,{zp_w}):min(ih\\,{zp_h}):(iw-ow)/2:(ih-oh)/2")
+            } else {
+                format!(
+                    "scale={zp_w}:{zp_h}:force_original_aspect_ratio=decrease,pad={zp_w}:{zp_h}:(ow-iw)/2:(oh-ih)/2:color=black@0"
+                )
+            };
             chain.push_str(&format!(
-                ",scale={zp_w}:{zp_h}:force_original_aspect_ratio=decrease,pad={zp_w}:{zp_h}:(ow-iw)/2:(oh-ih)/2:color=black@0,zoompan=z='if(lt(on,{half_frames}),1+{amt:.3}*pow(on/{half_frames},2),if(lt(on,{tr_frames}),1+{amt:.3}*pow(1-(on-{half_frames})/{half_frames},2),1))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={zp_w}x{zp_h}:fps={fps},setpts=PTS-STARTPTS,trim=duration={dur_sec:.3},format=rgba,gblur=sigma={blur:.2}:enable='{tr_enable}',fade=t=in:st=0:d={fade_d:.3}:alpha=1"
+                ",{fit_stage},zoompan=z='if(lt(on,{half_frames}),1+{amt:.3}*pow(on/{half_frames},2),if(lt(on,{tr_frames}),1+{amt:.3}*pow(1-(on-{half_frames})/{half_frames},2),1))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={zp_w}x{zp_h}:fps={fps},setpts=PTS-STARTPTS,trim=duration={dur_sec:.3},format=rgba,gblur=sigma={blur:.2}:enable='{tr_enable}',fade=t=in:st=0:d={fade_d:.3}:alpha=1"
             ));
         }
         TransitionStyle::WhipZoomOut => {
@@ -2315,8 +2538,15 @@ fn append_styled_transition_filters(
             let blur = styled_motion_blur_sigma(intensity);
             let zp_w = round_even_px(f64::from(box_w));
             let zp_h = round_even_px(f64::from(box_h));
+            let fit_stage = if is_cover_full_bleed {
+                format!("crop=min(iw\\,{zp_w}):min(ih\\,{zp_h}):(iw-ow)/2:(ih-oh)/2")
+            } else {
+                format!(
+                    "scale={zp_w}:{zp_h}:force_original_aspect_ratio=decrease,pad={zp_w}:{zp_h}:(ow-iw)/2:(oh-ih)/2:color=black@0"
+                )
+            };
             chain.push_str(&format!(
-                ",scale={zp_w}:{zp_h}:force_original_aspect_ratio=decrease,pad={zp_w}:{zp_h}:(ow-iw)/2:(oh-ih)/2:color=black@0,zoompan=z='if(lt(on,{tr_frames}),1+{amt:.3}*pow(1-on/{tr_frames},2),1)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={zp_w}x{zp_h}:fps={fps},setpts=PTS-STARTPTS,trim=duration={dur_sec:.3},format=rgba,gblur=sigma={blur:.2}:enable='{tr_enable}',fade=t=in:st=0:d={fade_d:.3}:alpha=1"
+                ",{fit_stage},zoompan=z='if(lt(on,{tr_frames}),1+{amt:.3}*pow(1-on/{tr_frames},2),1)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={zp_w}x{zp_h}:fps={fps},setpts=PTS-STARTPTS,trim=duration={dur_sec:.3},format=rgba,gblur=sigma={blur:.2}:enable='{tr_enable}',fade=t=in:st=0:d={fade_d:.3}:alpha=1"
             ));
         }
         TransitionStyle::Spin => {
@@ -2424,16 +2654,18 @@ fn append_dip_to_color_filter(
     *chain = format!("[{merged_lbl}]null");
 }
 
-/// Applies a global `AdjustmentClip` across arbitrary cut boundaries via `split` +
-/// effect chain + `overlay=enable='between(t,...)'` so every effect (including zoom,
+/// Applies a global or track-scoped `AdjustmentClip` across arbitrary cut boundaries via
+/// `split` + effect chain + `overlay=enable='between(t,...)'` so every effect (including zoom,
 /// blur, color grading, light leak, RGB glitch, vignette, flash, and transitions)
 /// activates strictly within `[start_ms, end_ms)`.
+#[allow(clippy::too_many_arguments)]
 fn append_adjustment_clip_filters(
     adj_idx: usize,
     adj: &AdjustmentClip,
     width: u32,
     height: u32,
     bg_color: &str,
+    preserve_alpha: bool,
     current_video_label: &mut String,
     video_filters: &mut Vec<String>,
 ) {
@@ -2446,9 +2678,20 @@ fn append_adjustment_clip_filters(
     let fx_out_lbl = format!("adj_{adj_idx}_fx_out");
     let next_lbl = format!("v_adj_{adj_idx}");
 
-    video_filters.push(format!(
-        "[{current_video_label}]split[{base_lbl}][{fx_in_lbl}]"
-    ));
+    let alpha_save_lbl = if preserve_alpha {
+        let a_in = format!("adj_{adj_idx}_alpha_in");
+        let a_ext = format!("adj_{adj_idx}_alpha");
+        video_filters.push(format!(
+            "[{current_video_label}]split=3[{base_lbl}][{fx_in_lbl}][{a_in}]"
+        ));
+        video_filters.push(format!("[{a_in}]format=rgba,alphaextract[{a_ext}]"));
+        Some(a_ext)
+    } else {
+        video_filters.push(format!(
+            "[{current_video_label}]split[{base_lbl}][{fx_in_lbl}]"
+        ));
+        None
+    };
 
     let mut fx_chain = format!("[{fx_in_lbl}]format=rgba");
 
@@ -2496,8 +2739,10 @@ fn append_adjustment_clip_filters(
         ));
     }
     if adj.vignette_intensity > 0.01 {
-        let angle = (0.3 + adj.vignette_intensity * 1.2).clamp(0.1, 1.5);
-        fx_chain.push_str(&format!(",vignette=angle={angle:.3}"));
+        let angle = vignette_angle_for_intensity(adj.vignette_intensity);
+        fx_chain.push_str(&format!(
+            ",format=rgb24,vignette=angle={angle:.4}:dither=0,format=rgba"
+        ));
     }
     if adj.flash_intensity > 0.01 {
         let br = (adj.flash_intensity * 0.75).clamp(0.05, 0.90);
@@ -2550,8 +2795,15 @@ fn append_adjustment_clip_filters(
         }
     }
 
-    fx_chain.push_str(&format!("[{fx_out_lbl}]"));
-    video_filters.push(fx_chain);
+    if let Some(a_ext) = alpha_save_lbl {
+        let fx_rgb_lbl = format!("adj_{adj_idx}_fx_rgb");
+        fx_chain.push_str(&format!(",format=rgba[{fx_rgb_lbl}]"));
+        video_filters.push(fx_chain);
+        video_filters.push(format!("[{fx_rgb_lbl}][{a_ext}]alphamerge[{fx_out_lbl}]"));
+    } else {
+        fx_chain.push_str(&format!("[{fx_out_lbl}]"));
+        video_filters.push(fx_chain);
+    }
     video_filters.push(format!(
         "[{base_lbl}][{fx_out_lbl}]overlay=x=0:y=0:enable='between(t,{start_sec:.3},{end_sec:.3})':eof_action=pass:shortest=0[{next_lbl}]"
     ));

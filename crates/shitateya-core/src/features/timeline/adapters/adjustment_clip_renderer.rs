@@ -2,7 +2,9 @@ use image::imageops::{self, FilterType};
 use image::{Rgba, RgbaImage};
 
 use super::styled_transition_renderer::apply_film_burn_grain;
-use crate::features::timeline::domain::{AdjustmentClip, TransitionStyle};
+use crate::features::timeline::domain::{
+    vignette_angle_for_intensity, AdjustmentClip, TransitionStyle,
+};
 
 #[derive(Debug, Clone, Copy, Default)]
 struct ColorBalanceParams {
@@ -112,25 +114,17 @@ pub(super) fn apply_adjustment_clip(
         }
     }
 
-    // 6 & 7. Vignette (`vignette=angle=...`) followed by Flash (`eq=brightness=...` + optional tint).
-    // In FFmpeg both run consecutively in BT.601 YUV without an intermediate RGB clamp (so darkened
-    // corner luma values below 16 are lifted directly by flash instead of being raised to 16 first).
-    let has_vignette = adj.vignette_intensity > 0.01;
-    let has_flash = adj.flash_intensity > 0.01;
-    let flash_br = if has_flash {
-        Some((adj.flash_intensity * 0.75).clamp(0.05, 0.90))
-    } else {
-        None
-    };
-
-    if has_vignette {
-        let angle = (0.3 + adj.vignette_intensity * 1.2).clamp(0.1, 1.5);
-        apply_ffmpeg_vignette_yuv(&mut img, angle, flash_br);
-    } else if let Some(br) = flash_br {
-        apply_ffmpeg_eq(&mut img, br, 1.0, 1.0, 1.0);
+    // 6. Vignette (`format=rgb24,vignette=angle=...:dither=0,format=rgba`) using the same
+    // shared `vignette_angle_for_intensity` RGB cos^4 curve as clip-level `EffectKind::Vignette`.
+    if adj.vignette_intensity > 0.01 {
+        let angle = vignette_angle_for_intensity(adj.vignette_intensity);
+        apply_ffmpeg_vignette_rgb(&mut img, angle);
     }
 
-    if has_flash {
+    // 7. Flash (`eq=brightness=...` + optional tint)
+    if adj.flash_intensity > 0.01 {
+        let br = (adj.flash_intensity * 0.75).clamp(0.05, 0.90);
+        apply_ffmpeg_eq(&mut img, br, 1.0, 1.0, 1.0);
         if let Some(ref hex) = adj.flash_color_hex {
             let norm = normalize_hex_arg(Some(hex), "#ffffff");
             if !norm.eq_ignore_ascii_case("#ffffff") {
@@ -324,8 +318,32 @@ fn apply_ffmpeg_rgbashift(src: &RgbaImage, rh: i32, bh: i32, gv: i32) -> RgbaIma
     dst
 }
 
+/// Matches FFmpeg `format=rgb24,vignette=angle={angle}:dither=0,format=rgba`
+/// (`cos^4(angle * dnorm)` directly in RGB, preserving alpha).
+fn apply_ffmpeg_vignette_rgb(img: &mut RgbaImage, angle: f64) {
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return;
+    }
+    let x0 = f64::from(w) * 0.5;
+    let y0 = f64::from(h) * 0.5;
+    let dmax = x0.hypot(y0).max(1.0);
+    let angle_div_dmax = angle / dmax;
+
+    for (x, y, px) in img.enumerate_pixels_mut() {
+        let dx = f64::from(x) - x0;
+        let dy = f64::from(y) - y0;
+        let theta = (dx.hypot(dy) * angle_div_dmax).min(std::f64::consts::FRAC_PI_2);
+        let c = theta.cos();
+        let factor = c * c * c * c;
+        px[0] = (f64::from(px[0]) * factor).round().clamp(0.0, 255.0) as u8;
+        px[1] = (f64::from(px[1]) * factor).round().clamp(0.0, 255.0) as u8;
+        px[2] = (f64::from(px[2]) * factor).round().clamp(0.0, 255.0) as u8;
+    }
+}
+
 /// Matches FFmpeg `vignette=angle={angle}` operating in BT.601 YUV (`cos^4(angle * dnorm)`),
-/// optionally fusing a subsequent flash `eq=brightness={br}` directly in YUV space.
+/// used by FilmBurn transition style.
 fn apply_ffmpeg_vignette_yuv(img: &mut RgbaImage, angle: f64, trailing_flash_br: Option<f64>) {
     let (w, h) = img.dimensions();
     if w == 0 || h == 0 {

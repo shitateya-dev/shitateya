@@ -1593,6 +1593,11 @@ fn from_adjustment_clip_dto(dto: AdjustmentClipDto) -> AdjustmentClip {
         flash_intensity: dto.flash_intensity.unwrap_or(0.0),
         flash_color_hex: dto.flash_color_hex,
         transition_style: dto.transition_style.map(from_transition_style_dto),
+        target_track_ids: dto.target_track_ids.unwrap_or_default(),
+        apply_below_track_id: dto
+            .apply_below_track_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
     }
 }
 
@@ -1613,6 +1618,8 @@ fn to_adjustment_clip_dto(adj: AdjustmentClip) -> AdjustmentClipDto {
         flash_intensity: Some(adj.flash_intensity),
         flash_color_hex: adj.flash_color_hex,
         transition_style: adj.transition_style.map(to_transition_style_dto),
+        target_track_ids: (!adj.target_track_ids.is_empty()).then_some(adj.target_track_ids),
+        apply_below_track_id: adj.apply_below_track_id,
     }
 }
 

@@ -263,6 +263,8 @@ export type AdjustmentClipDto_Deserialize = {
 	flashIntensity?: number | null,
 	flashColorHex?: string | null,
 	transitionStyle?: TransitionStyleDto | null,
+	targetTrackIds?: string[] | null,
+	applyBelowTrackId?: string | null,
 };
 
 export type AdjustmentClipDto_Serialize = {
@@ -281,6 +283,8 @@ export type AdjustmentClipDto_Serialize = {
 	flashIntensity?: number | null,
 	flashColorHex?: string | null,
 	transitionStyle?: TransitionStyleDto | null,
+	targetTrackIds?: string[],
+	applyBelowTrackId?: string,
 };
 
 export type AgentBridgeStatusDto = AgentBridgeStatusDto_Serialize | AgentBridgeStatusDto_Deserialize;

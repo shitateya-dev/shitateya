@@ -1349,7 +1349,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "upsert_adjustment_clip",
-            "Create or update a global AdjustmentClip spanning across timeline cut boundaries with color grading, zoom, blur, light leak, RGB glitch, vignette, flash, or transition styling",
+            "Create or update a global or track-scoped AdjustmentClip spanning across timeline cut boundaries with color grading, zoom, blur, light leak, RGB glitch, vignette, flash, or transition styling (optionally restricted to specific target_track_ids or tracks below apply_below_track_id so upper titles/headings stay unaffected)",
             json!({
                 "type": "object",
                 "required": ["project_path", "id", "name", "start_ms", "duration_ms"],
@@ -1384,6 +1384,15 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                             "film_burn",
                             "angled_wipe"
                         ]
+                    },
+                    "target_track_ids": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional video track IDs to target (e.g. [\"v1\"]). Empty/omitted applies to all video tracks."
+                    },
+                    "apply_below_track_id": {
+                        "type": "string",
+                        "description": "Optional video track ID upper bound: applies only to video tracks stacked strictly below this track (e.g. \"v2\" affects \"v1\" while leaving titles on \"v2\" untouched)."
                     }
                 }
             }),

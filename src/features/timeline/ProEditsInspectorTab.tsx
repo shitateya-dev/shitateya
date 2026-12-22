@@ -570,6 +570,22 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                     </div>
 
                     <PrecisionSlider
+                      label="周辺減光 (ビネット)"
+                      value={Math.round(selectedAdjustment.vignetteIntensity * 100)}
+                      min={0}
+                      max={100}
+                      step={1}
+                      defaultValue={0}
+                      precision={0}
+                      unit="%"
+                      disabled={!selectedAdjustment.enabled}
+                      onChange={(pct) =>
+                        proEditsStoreActions.updateAdjustmentClip(selectedAdjustment.id, {
+                          vignetteIntensity: pct / 100,
+                        })
+                      }
+                    />
+                    <PrecisionSlider
                       label="フラッシュ強度"
                       value={Math.round(selectedAdjustment.flashIntensity * 100)}
                       min={0}
@@ -683,6 +699,124 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                         })
                       }
                     />
+
+                    {/* 適用対象トラック範囲（上の題字・見出しを除外） */}
+                    {(() => {
+                      const videoTracks = (timeline?.tracks ?? []).filter(
+                        (t) => t.kind === "video",
+                      );
+                      const targetIds = selectedAdjustment.targetTrackIds ?? [];
+                      const belowId = selectedAdjustment.applyBelowTrackId ?? null;
+                      const scopeMode: "all" | "selected" | "below" = belowId
+                        ? "below"
+                        : targetIds.length > 0
+                          ? "selected"
+                          : "all";
+                      return (
+                        <div
+                          data-testid="adjustment-target-scope"
+                          className="space-y-1.5 border-t border-[var(--border-subtle)] pt-1.5"
+                        >
+                          <label className="flex flex-col gap-1 text-[10px] text-[var(--text-secondary)]">
+                            <span>適用範囲（重なり対象）</span>
+                            <select
+                              aria-label="調整クリップの適用範囲"
+                              disabled={!selectedAdjustment.enabled}
+                              value={scopeMode}
+                              onChange={(e) => {
+                                const mode = e.target.value as "all" | "selected" | "below";
+                                if (mode === "all") {
+                                  proEditsStoreActions.updateAdjustmentClip(selectedAdjustment.id, {
+                                    targetTrackIds: [],
+                                    applyBelowTrackId: null,
+                                  });
+                                } else if (mode === "selected") {
+                                  const defaultTrack = videoTracks[0]?.id ?? "v1";
+                                  proEditsStoreActions.updateAdjustmentClip(selectedAdjustment.id, {
+                                    targetTrackIds:
+                                      targetIds.length > 0 ? targetIds : [defaultTrack],
+                                    applyBelowTrackId: null,
+                                  });
+                                } else {
+                                  const defaultBelow =
+                                    videoTracks[1]?.id ?? videoTracks[0]?.id ?? "v2";
+                                  proEditsStoreActions.updateAdjustmentClip(selectedAdjustment.id, {
+                                    targetTrackIds: [],
+                                    applyBelowTrackId: belowId ?? defaultBelow,
+                                  });
+                                }
+                              }}
+                              className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)]"
+                            >
+                              <option value="all">すべての映像トラック</option>
+                              <option value="selected">
+                                指定トラックのみ（上の題字・見出しを除外）
+                              </option>
+                              <option value="below">指定トラックより下のみ</option>
+                            </select>
+                          </label>
+
+                          {scopeMode === "selected" && videoTracks.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 pt-0.5">
+                              {videoTracks.map((track) => {
+                                const checked = targetIds.includes(track.id);
+                                return (
+                                  <label
+                                    key={track.id}
+                                    className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      aria-label={`調整対象 ${track.name}`}
+                                      disabled={!selectedAdjustment.enabled}
+                                      checked={checked}
+                                      onChange={(e) => {
+                                        const next = e.target.checked
+                                          ? [...new Set([...targetIds, track.id])]
+                                          : targetIds.filter((id) => id !== track.id);
+                                        proEditsStoreActions.updateAdjustmentClip(
+                                          selectedAdjustment.id,
+                                          {
+                                            targetTrackIds: next,
+                                            applyBelowTrackId: null,
+                                          },
+                                        );
+                                      }}
+                                      className="accent-[#a882ff]"
+                                    />
+                                    <span>{track.name}</span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {scopeMode === "below" && videoTracks.length > 0 && (
+                            <label className="flex items-center justify-between gap-1.5 text-[10px] text-[var(--text-secondary)]">
+                              <span>除外開始トラック</span>
+                              <select
+                                aria-label="除外開始トラック"
+                                disabled={!selectedAdjustment.enabled}
+                                value={belowId ?? videoTracks[1]?.id ?? videoTracks[0]?.id}
+                                onChange={(e) =>
+                                  proEditsStoreActions.updateAdjustmentClip(selectedAdjustment.id, {
+                                    targetTrackIds: [],
+                                    applyBelowTrackId: e.target.value,
+                                  })
+                                }
+                                className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)]"
+                              >
+                                {videoTracks.map((track) => (
+                                  <option key={track.id} value={track.id}>
+                                    {track.name} より下
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
               </>

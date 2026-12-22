@@ -264,6 +264,9 @@ describe("Timeline プロ演出 UI 利用者シナリオ (Issue #29)", () => {
       lightLeakIntensity: 0.5,
       rgbGlitchPx: 8,
       zoom: 1.18,
+      vignetteIntensity: 0.45,
+      targetTrackIds: ["v1"],
+      applyBelowTrackId: null,
       colorAdjustment: {
         exposure: 0.35,
         contrast: 0.2,
@@ -275,6 +278,9 @@ describe("Timeline プロ演出 UI 利用者シナリオ (Issue #29)", () => {
     expect(storedAdj.startMs).toBe(3200);
     expect(storedAdj.durationMs).toBe(1600);
     expect(storedAdj.flashIntensity).toBe(0.75);
+    expect(storedAdj.vignetteIntensity).toBe(0.45);
+    expect(storedAdj.targetTrackIds).toEqual(["v1"]);
+    expect(storedAdj.applyBelowTrackId).toBeNull();
     expect(storedAdj.gaussianBlurSigma).toBe(6.5);
     expect(storedAdj.rgbGlitchPx).toBe(8);
     expect(storedAdj.zoom).toBe(1.18);
