@@ -1584,11 +1584,11 @@ fn spawn_video_frame_decoder(
 ) -> Result<Child, String> {
     let dur_sec = f64::from(layer.duration_ms) / 1_000.0;
     let source_dur_sec = (dur_sec * layer.speed).max(0.1) + 0.5;
-    let mut vf = format!("fps={fps},setpts=(PTS-STARTPTS)");
-    if (layer.speed - 1.0).abs() > 1e-3 {
-        vf.push_str(&format!("/{:.4}", layer.speed));
-    }
-    vf.push_str(&format!(",trim=duration={dur_sec:.3}"));
+    let vf = crate::features::timeline::domain::build_video_cfr_retime_filter(
+        fps,
+        layer.speed,
+        layer.duration_ms,
+    );
 
     let mut cmd = Command::new(ffmpeg_path);
     cmd.args(["-v", "error"]);

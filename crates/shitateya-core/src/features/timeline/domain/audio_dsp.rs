@@ -534,6 +534,28 @@ impl ClipAudioDspSpec {
         self.pitch_semitones.is_finite() && self.pitch_semitones.abs() > 1e-3
     }
 
+    /// Bounded natural ring-out tail extension (ms) past a trimmed clip's end when
+    /// reverb and/or echo is active. Returns `0` when neither spatial effect is active
+    /// so normal clips incur zero extra work.
+    pub fn spatial_tail_extension_ms(&self) -> u32 {
+        const MAX_TAIL_MS: u32 = 6_000;
+        let reverb_tail_ms = if self.reverb.is_active() {
+            (f64::from(self.reverb.decay_sec) * 1_500.0 + f64::from(self.reverb.pre_delay_ms))
+                .ceil()
+                .clamp(0.0, f64::from(MAX_TAIL_MS)) as u32
+        } else {
+            0
+        };
+        let echo_tail_ms = if self.echo.is_active() {
+            (f64::from(self.echo.delay_ms) * (1.0 + f64::from(self.echo.feedback) * 8.0))
+                .ceil()
+                .clamp(0.0, f64::from(MAX_TAIL_MS)) as u32
+        } else {
+            0
+        };
+        reverb_tail_ms.saturating_add(echo_tail_ms).min(MAX_TAIL_MS)
+    }
+
     /// Normalizes keyframe ordering and validates every DSP parameter and duration bound.
     pub fn normalize_and_validate(&mut self, clip_duration_ms: u32) -> Result<(), TimelineError> {
         self.volume_keyframes.sort_by_key(|kf| kf.time_ms);
@@ -1391,8 +1413,12 @@ impl ClipAudioDspProcessor {
         self.compressor.is_some()
     }
 
+    pub fn has_spatial_dsp(&self) -> bool {
+        self.echo.is_some() || self.reverb.is_some()
+    }
+
     #[inline]
-    pub fn process_stereo_frame(&mut self, mut l: f64, mut r: f64) -> (f64, f64) {
+    pub fn process_pre_spatial_frame(&mut self, mut l: f64, mut r: f64) -> (f64, f64) {
         if let Some(ref mut gate) = self.noise_gate {
             (l, r) = gate.process_stereo(l, r);
         }
@@ -1402,6 +1428,11 @@ impl ClipAudioDspProcessor {
         if let Some(ref mut comp) = self.compressor {
             (l, r) = comp.process_stereo(l, r);
         }
+        (l, r)
+    }
+
+    #[inline]
+    pub fn process_spatial_frame(&mut self, mut l: f64, mut r: f64) -> (f64, f64) {
         if let Some(ref mut echo) = self.echo {
             (l, r) = echo.process_stereo(l, r);
         }
@@ -1409,6 +1440,12 @@ impl ClipAudioDspProcessor {
             (l, r) = reverb.process_stereo(l, r);
         }
         (l, r)
+    }
+
+    #[inline]
+    pub fn process_stereo_frame(&mut self, l: f64, r: f64) -> (f64, f64) {
+        let (l, r) = self.process_pre_spatial_frame(l, r);
+        self.process_spatial_frame(l, r)
     }
 }
 
