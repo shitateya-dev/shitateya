@@ -34,6 +34,7 @@ export interface StoryboardCutEditorProps {
   mediaPool: readonly MediaPoolItem[];
   mediaThumbUrls: ReadonlyMap<string, string>;
   onOpenReviewCompare?: () => void;
+  onJumpToScriptSource?: (cutId: string) => void;
   onUpdateCut: (cutId: string, patch: StoryboardCutPatch, label?: string) => void;
   onSetDurationMs: (cutId: string, durationMs: number) => void;
   onNudgeDurationMs: (cutId: string, deltaMs: number) => void;
@@ -69,6 +70,7 @@ export function StoryboardCutEditor({
   mediaPool,
   mediaThumbUrls,
   onOpenReviewCompare,
+  onJumpToScriptSource,
   onUpdateCut,
   onSetDurationMs,
   onNudgeDurationMs,
@@ -666,10 +668,23 @@ export function StoryboardCutEditor({
 
                 {/* Script Scene Reference */}
                 <div className="space-y-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
-                  <span className="flex items-center gap-1 text-[10px] font-semibold text-[var(--text-primary)]">
-                    <BookOpen className="h-3 w-3 text-[var(--accent-focus)]" />
-                    元の脚本シーン
-                  </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1 text-[10px] font-semibold text-[var(--text-primary)]">
+                      <BookOpen className="h-3 w-3 text-[var(--accent-focus)]" />
+                      元の脚本シーン
+                    </span>
+                    {cut.scriptLink && onJumpToScriptSource && (
+                      <button
+                        type="button"
+                        data-testid="cut-editor-jump-script-source-btn"
+                        onClick={() => onJumpToScriptSource(cut.cutId)}
+                        className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)]/60 bg-[var(--accent-tint)] px-1.5 text-[9px] font-semibold text-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+                      >
+                        <BookOpen className="h-2.5 w-2.5" />
+                        <span>脚本の出典へ戻る</span>
+                      </button>
+                    )}
+                  </div>
                   <div className="grid grid-cols-[72px_1fr] gap-1.5">
                     <input
                       type="text"

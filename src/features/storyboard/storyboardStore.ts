@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import type { WorldBibleEntry } from "../bible/worldBibleEngine";
 import {
   adoptCutVersion,
   type CreateCutReviewAnnotationInput,
@@ -21,6 +22,26 @@ import {
   updateCutReviewAnnotation,
   updateCutVersionStatus,
 } from "./cutReviewEngine";
+import {
+  type ApplyScriptUpdatesResult,
+  applySelectedScriptUpdatesToCuts,
+  autoBindScriptToWorldBible,
+  bindScriptSceneCharacter,
+  bindScriptSceneLocation,
+  cloneScriptDocument,
+  createCutInputFromScriptBeats,
+  createDefaultScriptDocument,
+  linkScriptBeatsToCut,
+  parseJapaneseScriptText,
+  type ResolvedCutScriptSource,
+  resolveCutScriptSource,
+  reviseScriptDocumentFromText,
+  type ScriptCutApplyDecision,
+  type ScriptDocument,
+  unlinkScriptBeatFromCut,
+  updateScriptBeatText,
+  updateScriptSceneMeta,
+} from "./scriptStoryboardEngine";
 import {
   addStoryboardCut,
   type CreateStoryboardCutInput,
@@ -45,12 +66,19 @@ import {
   updateStoryboardCutDuration,
 } from "./storyboardEngine";
 
+export interface StoryboardHighlightedScriptTarget {
+  readonly sceneId: string;
+  readonly beatIds: readonly string[];
+  readonly cutId?: string;
+}
+
 export interface StoryboardHistoryStep {
   readonly label: string;
   readonly cuts: StoryboardCut[];
   readonly selectedCutId: string | null;
   readonly annotations: CutReviewAnnotation[];
   readonly sharedReferenceMaster: StoryboardSharedReferenceMaster;
+  readonly scriptDocument: ScriptDocument | null;
 }
 
 export interface StoryboardProjectSession {
@@ -59,6 +87,8 @@ export interface StoryboardProjectSession {
   readonly selectedCutId: string | null;
   readonly annotations: CutReviewAnnotation[];
   readonly sharedReferenceMaster: StoryboardSharedReferenceMaster;
+  readonly scriptDocument: ScriptDocument | null;
+  readonly highlightedScriptTarget: StoryboardHighlightedScriptTarget | null;
   readonly playheadMs: number;
   readonly isPlaying: boolean;
   readonly loopPlayback: boolean;
@@ -119,6 +149,7 @@ function writePersistedDocument(session: StoryboardProjectSession): void {
       lastSyncedAtIso: session.lastSyncedAtIso,
       annotations: session.annotations.map(cloneCutReviewAnnotation),
       sharedReferenceMaster: { ...session.sharedReferenceMaster },
+      scriptDocument: session.scriptDocument ? cloneScriptDocument(session.scriptDocument) : null,
     };
     storage.setItem(getStorageKey(session.projectId), JSON.stringify(payload));
   } catch {
@@ -146,6 +177,12 @@ function createSessionForProject(projectKey: string, fromStorage = true): Storyb
   const sharedReferenceMaster = persisted?.sharedReferenceMaster
     ? { ...persisted.sharedReferenceMaster }
     : createDefaultSharedReferenceMaster();
+  const scriptDocument =
+    persisted?.scriptDocument !== undefined
+      ? persisted.scriptDocument
+        ? cloneScriptDocument(persisted.scriptDocument)
+        : null
+      : createDefaultScriptDocument();
   const selectedCutId =
     persisted?.selectedCutId && cuts.some((c) => c.cutId === persisted.selectedCutId)
       ? persisted.selectedCutId
@@ -157,6 +194,8 @@ function createSessionForProject(projectKey: string, fromStorage = true): Storyb
     selectedCutId,
     annotations,
     sharedReferenceMaster,
+    scriptDocument,
+    highlightedScriptTarget: null,
     playheadMs: 0,
     isPlaying: false,
     loopPlayback: true,
@@ -198,6 +237,8 @@ function commitSessionMutation(
     selectedCutId?: string | null;
     annotations?: CutReviewAnnotation[];
     sharedReferenceMaster?: StoryboardSharedReferenceMaster;
+    scriptDocument?: ScriptDocument | null;
+    highlightedScriptTarget?: StoryboardHighlightedScriptTarget | null;
     statusMessage?: string;
     recordHistory?: boolean;
     lastSyncedAtIso?: string | null;
@@ -213,6 +254,18 @@ function commitSessionMutation(
   const nextSharedMaster = patch.sharedReferenceMaster
     ? { ...patch.sharedReferenceMaster }
     : { ...prev.sharedReferenceMaster };
+  const nextScriptDocument =
+    patch.scriptDocument !== undefined
+      ? patch.scriptDocument
+        ? cloneScriptDocument(patch.scriptDocument)
+        : null
+      : prev.scriptDocument
+        ? cloneScriptDocument(prev.scriptDocument)
+        : null;
+  const nextHighlightedScriptTarget =
+    patch.highlightedScriptTarget !== undefined
+      ? patch.highlightedScriptTarget
+      : prev.highlightedScriptTarget;
   const nextSelected =
     patch.selectedCutId !== undefined
       ? patch.selectedCutId
@@ -233,6 +286,7 @@ function commitSessionMutation(
           selectedCutId: prev.selectedCutId,
           annotations: prev.annotations.map(cloneCutReviewAnnotation),
           sharedReferenceMaster: { ...prev.sharedReferenceMaster },
+          scriptDocument: prev.scriptDocument ? cloneScriptDocument(prev.scriptDocument) : null,
         },
       ]
     : prev.past;
@@ -243,6 +297,8 @@ function commitSessionMutation(
     selectedCutId: nextSelected,
     annotations: nextAnnotations,
     sharedReferenceMaster: nextSharedMaster,
+    scriptDocument: nextScriptDocument,
+    highlightedScriptTarget: nextHighlightedScriptTarget,
     playheadMs: clampedPlayheadMs,
     lastSyncedAtIso:
       patch.lastSyncedAtIso !== undefined ? patch.lastSyncedAtIso : prev.lastSyncedAtIso,
@@ -694,6 +750,329 @@ export const storyboardActions = {
     });
   },
 
+  importScriptFromText(
+    rawText: string,
+    options?: {
+      title?: string;
+      bibleEntries?: readonly WorldBibleEntry[];
+      replaceExisting?: boolean;
+    },
+  ): ScriptDocument | null {
+    if (!rawText.trim()) return null;
+    let nextDoc: ScriptDocument | null = null;
+    commitSessionMutation(activeProjectId, "脚本を取り込み", (prev) => {
+      const shouldReplace = options?.replaceExisting === true || !prev.scriptDocument;
+      const parsed = shouldReplace
+        ? parseJapaneseScriptText(rawText, {
+            title: options?.title ?? prev.scriptDocument?.title ?? "本編脚本",
+            revisionNumber: 1,
+            bibleEntries: options?.bibleEntries,
+          })
+        : reviseScriptDocumentFromText(prev.scriptDocument, rawText, {
+            title: options?.title,
+            bibleEntries: options?.bibleEntries,
+          });
+      nextDoc = parsed;
+      const beatCount = parsed.scenes.reduce((sum, s) => sum + s.beats.length, 0);
+      return {
+        cuts: prev.cuts,
+        scriptDocument: parsed,
+        highlightedScriptTarget: null,
+        sharedReferenceMaster: {
+          ...prev.sharedReferenceMaster,
+          latestScriptVersionLabel: `脚本 rev.${parsed.revisionNumber}`,
+          latestScriptSummary: `${parsed.title}（${parsed.scenes.length}場面・${beatCount}ビート）`,
+          updatedAt: parsed.updatedAtIso,
+        },
+        statusMessage: shouldReplace
+          ? `脚本「${parsed.title}」を取り込みました（rev.${parsed.revisionNumber} · ${parsed.scenes.length}場面 / ${beatCount}ビート）`
+          : `脚本を rev.${parsed.revisionNumber} へ改訂保存しました（${parsed.scenes.length}場面 / ${beatCount}ビート）`,
+      };
+    });
+    return nextDoc;
+  },
+
+  reviseScriptFromText(
+    rawText: string,
+    options?: {
+      title?: string;
+      bibleEntries?: readonly WorldBibleEntry[];
+    },
+  ): ScriptDocument | null {
+    return storyboardActions.importScriptFromText(rawText, {
+      ...options,
+      replaceExisting: false,
+    });
+  },
+
+  editScriptBeatText(
+    sceneId: string,
+    beatId: string,
+    nextText: string,
+    options?: { speakerName?: string },
+  ): ScriptDocument | null {
+    if (!nextText.trim()) return null;
+    let updated: ScriptDocument | null = null;
+    commitSessionMutation(activeProjectId, "脚本のセリフ・ト書きを改訂", (prev) => {
+      if (!prev.scriptDocument) return null;
+      const nextDoc = updateScriptBeatText(prev.scriptDocument, sceneId, beatId, nextText, options);
+      updated = nextDoc;
+      return {
+        cuts: prev.cuts,
+        scriptDocument: nextDoc,
+        sharedReferenceMaster: {
+          ...prev.sharedReferenceMaster,
+          latestScriptVersionLabel: `脚本 rev.${nextDoc.revisionNumber}`,
+          updatedAt: nextDoc.updatedAtIso,
+        },
+        statusMessage: `脚本を rev.${nextDoc.revisionNumber} へ改訂しました（影響カットを差分確認できます）`,
+      };
+    });
+    return updated;
+  },
+
+  editScriptSceneMeta(
+    sceneId: string,
+    patch: { locationName?: string; timeOfDay?: string; heading?: string },
+  ): ScriptDocument | null {
+    let updated: ScriptDocument | null = null;
+    commitSessionMutation(activeProjectId, "脚本の場面設定（場所・時間帯）を改訂", (prev) => {
+      if (!prev.scriptDocument) return null;
+      const nextDoc = updateScriptSceneMeta(prev.scriptDocument, sceneId, patch);
+      updated = nextDoc;
+      return {
+        cuts: prev.cuts,
+        scriptDocument: nextDoc,
+        sharedReferenceMaster: {
+          ...prev.sharedReferenceMaster,
+          latestScriptVersionLabel: `脚本 rev.${nextDoc.revisionNumber}`,
+          updatedAt: nextDoc.updatedAtIso,
+        },
+        statusMessage: `場面の場所・時間帯を rev.${nextDoc.revisionNumber} へ改訂しました`,
+      };
+    });
+    return updated;
+  },
+
+  bindScriptLocation(sceneId: string, bibleEntryId?: string): void {
+    commitSessionMutation(activeProjectId, "脚本の場所を設定資料へ紐づけ", (prev) => {
+      if (!prev.scriptDocument) return null;
+      const nextDoc = bindScriptSceneLocation(prev.scriptDocument, sceneId, bibleEntryId);
+      return {
+        cuts: prev.cuts,
+        scriptDocument: nextDoc,
+        statusMessage: bibleEntryId
+          ? "場面の場所を既存の設定資料へ結び付けました"
+          : "場面の場所と設定資料の紐づけを解除しました",
+      };
+    });
+  },
+
+  bindScriptCharacter(sceneId: string, speakerName: string, bibleEntryId?: string): void {
+    commitSessionMutation(activeProjectId, "脚本の登場人物を設定資料へ紐づけ", (prev) => {
+      if (!prev.scriptDocument) return null;
+      const nextDoc = bindScriptSceneCharacter(
+        prev.scriptDocument,
+        sceneId,
+        speakerName,
+        bibleEntryId,
+      );
+      return {
+        cuts: prev.cuts,
+        scriptDocument: nextDoc,
+        statusMessage: bibleEntryId
+          ? `「${speakerName}」を既存の設定資料へ結び付けました`
+          : `「${speakerName}」の設定資料紐づけを解除しました`,
+      };
+    });
+  },
+
+  autoBindScriptToBible(bibleEntries: readonly WorldBibleEntry[]): void {
+    if (bibleEntries.length === 0) return;
+    commitSessionMutation(activeProjectId, "脚本を既存設定資料へ自動紐づけ", (prev) => {
+      if (!prev.scriptDocument) return null;
+      const nextDoc = autoBindScriptToWorldBible(prev.scriptDocument, bibleEntries);
+      return {
+        cuts: prev.cuts,
+        scriptDocument: nextDoc,
+        statusMessage: "脚本の場所・登場人物を既存の設定資料へ自動照合しました",
+      };
+    });
+  },
+
+  assignScriptBeatsToNewCut(
+    sceneId: string,
+    beatIds: readonly string[],
+    options?: {
+      bibleEntries?: readonly WorldBibleEntry[];
+      cutCode?: string;
+      title?: string;
+      durationMs?: number;
+      directionNotes?: string;
+    },
+  ): StoryboardCut | null {
+    let created: StoryboardCut | null = null;
+    commitSessionMutation(activeProjectId, "脚本ビートから新規カットを作成", (prev) => {
+      if (!prev.scriptDocument) return null;
+      const cutInput = createCutInputFromScriptBeats(
+        prev.scriptDocument,
+        sceneId,
+        beatIds,
+        options,
+      );
+      if (!cutInput) return null;
+      const { cuts, addedCut } = addStoryboardCut(prev.cuts, cutInput);
+      created = addedCut;
+      return {
+        cuts,
+        selectedCutId: addedCut.cutId,
+        statusMessage: `脚本から新規カット ${addedCut.cutCode}「${addedCut.title}」を割り当てました`,
+      };
+    });
+    return created;
+  },
+
+  assignScriptBeatsToExistingCut(
+    cutId: string,
+    sceneId: string,
+    beatIds: readonly string[],
+    options?: {
+      bibleEntries?: readonly WorldBibleEntry[];
+      mode?: "replace" | "append";
+    },
+  ): void {
+    commitSessionMutation(activeProjectId, "脚本ビートを既存カットへ割当", (prev) => {
+      if (!prev.scriptDocument) return null;
+      const target = prev.cuts.find((c) => c.cutId === cutId);
+      if (!target) return null;
+      const nextCuts = linkScriptBeatsToCut(
+        prev.scriptDocument,
+        prev.cuts,
+        cutId,
+        sceneId,
+        beatIds,
+        options,
+      );
+      return {
+        cuts: nextCuts,
+        selectedCutId: cutId,
+        statusMessage: `${target.cutCode} へ脚本ビート（${beatIds.length}件）を割り当てました`,
+      };
+    });
+  },
+
+  unassignScriptBeatFromCut(cutId: string, beatId: string): void {
+    commitSessionMutation(activeProjectId, "カットの脚本ビート割当を解除", (prev) => {
+      const target = prev.cuts.find((c) => c.cutId === cutId);
+      if (!target?.scriptLink) return null;
+      const nextCuts = unlinkScriptBeatFromCut(prev.cuts, cutId, beatId);
+      return {
+        cuts: nextCuts,
+        statusMessage: `${target.cutCode} の脚本割当を解除しました`,
+      };
+    });
+  },
+
+  setCutDialogueApproved(cutId: string, approved: boolean): void {
+    commitSessionMutation(
+      activeProjectId,
+      approved ? "カットのセリフを承認保護" : "カットのセリフ承認保護を解除",
+      (prev) => {
+        const target = prev.cuts.find((c) => c.cutId === cutId);
+        if (!target?.scriptLink) return null;
+        const nextCuts = updateStoryboardCut(prev.cuts, cutId, {
+          scriptLink: {
+            ...target.scriptLink,
+            dialogueApproved: approved,
+          },
+        });
+        return {
+          cuts: nextCuts,
+          statusMessage: approved
+            ? `${target.cutCode} のセリフを承認済み保護に設定しました`
+            : `${target.cutCode} のセリフ承認保護を解除しました`,
+        };
+      },
+    );
+  },
+
+  applyScriptRevisionDecisions(
+    decisions: readonly ScriptCutApplyDecision[],
+    bibleEntries: readonly WorldBibleEntry[] = [],
+  ): ApplyScriptUpdatesResult {
+    let result: ApplyScriptUpdatesResult = {
+      cuts: ensureSession(activeProjectId).cuts,
+      appliedCutIds: [],
+      rejectedCutIds: [],
+      skippedProtectedCutIds: [],
+    };
+    commitSessionMutation(activeProjectId, "脚本改訂の採否をカットへ反映", (prev) => {
+      if (!prev.scriptDocument) return null;
+      const applied = applySelectedScriptUpdatesToCuts(
+        prev.scriptDocument,
+        prev.cuts,
+        decisions,
+        bibleEntries,
+      );
+      result = applied;
+      if (
+        applied.appliedCutIds.length === 0 &&
+        applied.rejectedCutIds.length === 0 &&
+        applied.skippedProtectedCutIds.length === 0
+      ) {
+        return null;
+      }
+      const parts: string[] = [];
+      if (applied.appliedCutIds.length > 0) {
+        parts.push(`${applied.appliedCutIds.length}カットへ反映`);
+      }
+      if (applied.rejectedCutIds.length > 0) {
+        parts.push(`${applied.rejectedCutIds.length}カットを見送り（現状維持）`);
+      }
+      if (applied.skippedProtectedCutIds.length > 0) {
+        parts.push(`${applied.skippedProtectedCutIds.length}カットを承認保護でスキップ`);
+      }
+      return {
+        cuts: applied.cuts,
+        statusMessage: `脚本改訂の採否を確定しました（${parts.join("・")}／独自演出指示は保持）`,
+      };
+    });
+    return result;
+  },
+
+  jumpToCutScriptSource(cutId: string): ResolvedCutScriptSource | null {
+    const prev = ensureSession(activeProjectId);
+    const cut = prev.cuts.find((c) => c.cutId === cutId);
+    if (!cut) return null;
+    const resolved = resolveCutScriptSource(cut, prev.scriptDocument);
+    if (!resolved) return null;
+
+    updateEphemeralSession(activeProjectId, (current) => ({
+      ...current,
+      selectedCutId: cutId,
+      highlightedScriptTarget: {
+        sceneId: resolved.sceneId,
+        beatIds: resolved.beats.map((b) => b.beatId),
+        cutId,
+      },
+      statusMessage: resolved.isAvailable
+        ? `${cut.cutCode} の出典（${resolved.scene?.sceneCode ?? resolved.sceneId} / ${resolved.beats.length}ビート）を表示しています`
+        : `${cut.cutCode} に紐づく脚本出典が見つかりません`,
+    }));
+
+    return resolved;
+  },
+
+  clearHighlightedScriptTarget(): void {
+    updateEphemeralSession(activeProjectId, (current) => {
+      if (!current.highlightedScriptTarget) return current;
+      return {
+        ...current,
+        highlightedScriptTarget: null,
+      };
+    });
+  },
+
   markTimelineSynced(
     linksByCutId: Record<
       string,
@@ -800,6 +1179,7 @@ export const storyboardActions = {
         selectedCutId: prev.selectedCutId,
         annotations: prev.annotations.map(cloneCutReviewAnnotation),
         sharedReferenceMaster: { ...prev.sharedReferenceMaster },
+        scriptDocument: prev.scriptDocument ? cloneScriptDocument(prev.scriptDocument) : null,
       },
     ];
     const layout = computeStoryboardTimelineLayout(step.cuts);
@@ -809,6 +1189,7 @@ export const storyboardActions = {
       selectedCutId: step.selectedCutId,
       annotations: step.annotations.map(cloneCutReviewAnnotation),
       sharedReferenceMaster: { ...step.sharedReferenceMaster },
+      scriptDocument: step.scriptDocument ? cloneScriptDocument(step.scriptDocument) : null,
       playheadMs: Math.min(prev.playheadMs, layout.totalDurationMs),
       past: nextPast,
       future: nextFuture,
@@ -835,6 +1216,7 @@ export const storyboardActions = {
         selectedCutId: prev.selectedCutId,
         annotations: prev.annotations.map(cloneCutReviewAnnotation),
         sharedReferenceMaster: { ...prev.sharedReferenceMaster },
+        scriptDocument: prev.scriptDocument ? cloneScriptDocument(prev.scriptDocument) : null,
       },
     ];
     const layout = computeStoryboardTimelineLayout(step.cuts);
@@ -844,6 +1226,7 @@ export const storyboardActions = {
       selectedCutId: step.selectedCutId,
       annotations: step.annotations.map(cloneCutReviewAnnotation),
       sharedReferenceMaster: { ...step.sharedReferenceMaster },
+      scriptDocument: step.scriptDocument ? cloneScriptDocument(step.scriptDocument) : null,
       playheadMs: Math.min(prev.playheadMs, layout.totalDurationMs),
       past: nextPast,
       future: nextFuture,
@@ -865,6 +1248,7 @@ export const storyboardActions = {
       lastSyncedAtIso: session.lastSyncedAtIso,
       annotations: session.annotations.map(cloneCutReviewAnnotation),
       sharedReferenceMaster: { ...session.sharedReferenceMaster },
+      scriptDocument: session.scriptDocument ? cloneScriptDocument(session.scriptDocument) : null,
     };
   },
 
@@ -881,6 +1265,10 @@ export const storyboardActions = {
       annotations: normalized.annotations ?? [],
       sharedReferenceMaster:
         normalized.sharedReferenceMaster ?? createDefaultSharedReferenceMaster(),
+      scriptDocument:
+        normalized.scriptDocument !== undefined
+          ? normalized.scriptDocument
+          : createDefaultScriptDocument(),
       lastSyncedAtIso: normalized.lastSyncedAtIso,
       recordHistory: options?.recordHistory ?? false,
       statusMessage: `絵コンテを読み込みました（${normalized.cuts.length} カット）`,
