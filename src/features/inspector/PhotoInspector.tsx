@@ -39,6 +39,18 @@ import {
   isIdentityCropStraightenConfig,
   resetCropStraightenConfig,
 } from "../photo/cropStraightenEngine";
+import { DodgeBurnPanel } from "../photo/DodgeBurnPanel";
+import {
+  type DodgeBurnToolMode,
+  hasActiveDodgeBurn,
+  type TonalRangeTarget,
+} from "../photo/dodgeBurnEngine";
+import {
+  type DodgeBurnBrushParamsPatch,
+  dodgeBurnActions,
+  resolveLayerDodgeBurn,
+  useDodgeBurnState,
+} from "../photo/dodgeBurnStore";
 import { GradientPatternPanel } from "../photo/GradientPatternPanel";
 import {
   createDefaultLayerGradientPatternConfig,
@@ -272,6 +284,7 @@ export interface PhotoInspectorProps {
   initialGradientPatternOpen?: boolean;
   initialTextWarpTelopOpen?: boolean;
   initialRetouchHealOpen?: boolean;
+  initialDodgeBurnOpen?: boolean;
   initialMagicWandOpen?: boolean;
   initialLiquifyOpen?: boolean;
   initialCropStraightenOpen?: boolean;
@@ -352,6 +365,7 @@ export function PhotoInspector({
   initialGradientPatternOpen,
   initialTextWarpTelopOpen,
   initialRetouchHealOpen,
+  initialDodgeBurnOpen,
   initialMagicWandOpen,
   initialLiquifyOpen,
   initialCropStraightenOpen,
@@ -380,6 +394,7 @@ export function PhotoInspector({
   const gradientPatternState = useGradientPatternState();
   const textWarpTelopState = useTextWarpTelopState();
   const retouchHealState = useRetouchHealState();
+  const dodgeBurnState = useDodgeBurnState();
   const compareEyedropperState = usePhotoCompareEyedropperState();
   const isAllOpenInitial = initialOpenSection === "all";
   const normalizedInitialSection = normalizePhotoInspectorSectionId(initialOpenSection);
@@ -422,6 +437,7 @@ export function PhotoInspector({
   );
   const [textWarpTelopOpen, setTextWarpTelopOpen] = useState(initialTextWarpTelopOpen ?? false);
   const [retouchHealOpen, setRetouchHealOpen] = useState(initialRetouchHealOpen ?? false);
+  const [dodgeBurnOpen, setDodgeBurnOpen] = useState(initialDodgeBurnOpen ?? false);
   const [magicWandOpen, setMagicWandOpen] = useState(
     initialMagicWandOpen ?? (isAllOpenInitial || normalizedInitialSection === "magicWand"),
   );
@@ -1216,6 +1232,47 @@ export function PhotoInspector({
     retouchHealActions.applyQuickDemoHeal(activeRetouchLayerId, project?.id ?? null);
   };
 
+  const activeDodgeBurn = useMemo(
+    () => resolveLayerDodgeBurn(dodgeBurnState, activeRetouchLayerId, project?.id ?? null),
+    [dodgeBurnState, activeRetouchLayerId, project?.id],
+  );
+  const dodgeBurnModified = hasActiveDodgeBurn(activeDodgeBurn);
+
+  const handleDodgeBurnSetMode = (mode: DodgeBurnToolMode) => {
+    if (!activeRetouchLayerId) return;
+    dodgeBurnActions.setMode(activeRetouchLayerId, mode, project?.id ?? null);
+  };
+
+  const handleDodgeBurnSetRange = (range: TonalRangeTarget) => {
+    if (!activeRetouchLayerId) return;
+    dodgeBurnActions.setRange(activeRetouchLayerId, range, project?.id ?? null);
+  };
+
+  const handleDodgeBurnUpdateBrushParams = (patch: DodgeBurnBrushParamsPatch) => {
+    if (!activeRetouchLayerId) return;
+    dodgeBurnActions.setBrushParams(activeRetouchLayerId, patch, project?.id ?? null);
+  };
+
+  const handleDodgeBurnToggleEnabled = () => {
+    if (!activeRetouchLayerId) return;
+    dodgeBurnActions.toggleEnabled(activeRetouchLayerId, project?.id ?? null);
+  };
+
+  const handleDodgeBurnToggleShowBefore = (showBefore: boolean) => {
+    if (!activeRetouchLayerId) return;
+    dodgeBurnActions.setShowBeforeOriginal(activeRetouchLayerId, showBefore, project?.id ?? null);
+  };
+
+  const handleDodgeBurnUndoStroke = () => {
+    if (!activeRetouchLayerId) return;
+    dodgeBurnActions.undoLastStroke(activeRetouchLayerId, project?.id ?? null);
+  };
+
+  const handleDodgeBurnClearStrokes = () => {
+    if (!activeRetouchLayerId) return;
+    dodgeBurnActions.clearStrokes(activeRetouchLayerId, project?.id ?? null);
+  };
+
   const handleToggleMagicWandSeedPick = () => {
     if (!project || layers.length === 0) return;
     photoProActions.toggleMagicWandSeedPickActive();
@@ -1433,15 +1490,78 @@ export function PhotoInspector({
             disabled={!project || !activeRetouchLayerId}
             onSetMode={handleRetouchSetMode}
             onUpdateBrushParams={handleRetouchUpdateBrushParams}
-            onTogglePaintActive={() => retouchHealActions.togglePaintActive()}
-            onStartPickCloneSource={() =>
-              retouchHealActions.setPickingCloneSource(!retouchHealState.pickingCloneSource)
-            }
+            onTogglePaintActive={() => {
+              if (!retouchHealState.paintActive) {
+                dodgeBurnActions.setPaintActive(false);
+              }
+              retouchHealActions.togglePaintActive();
+            }}
+            onStartPickCloneSource={() => {
+              if (!retouchHealState.pickingCloneSource) {
+                dodgeBurnActions.setPaintActive(false);
+              }
+              retouchHealActions.setPickingCloneSource(!retouchHealState.pickingCloneSource);
+            }}
             onToggleEnabled={handleRetouchToggleEnabled}
             onToggleShowBeforeOriginal={handleRetouchToggleShowBefore}
             onUndoLastStroke={handleRetouchUndoStroke}
             onClearStrokes={handleRetouchClearStrokes}
             onQuickDemoHeal={handleRetouchQuickDemoHeal}
+          />
+        </details>
+
+        {/* 覆い焼き・焼き込み・スポンジ（初期折りたたみ <details>） */}
+        <details
+          data-testid="photo-inspector-dodge-burn-section"
+          open={dodgeBurnOpen}
+          onToggle={(e) => setDodgeBurnOpen(e.currentTarget.open)}
+          className="border-b border-[var(--border-subtle)]"
+        >
+          <summary
+            data-testid="photo-dodge-burn-summary"
+            className="flex h-[28px] cursor-pointer list-none items-center justify-between gap-1 bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] select-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] [&::-webkit-details-marker]:hidden"
+          >
+            <span className="flex min-w-0 items-center gap-1">
+              {dodgeBurnOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate whitespace-nowrap">覆い焼き・焼き込み・スポンジ</span>
+              {(!activeDodgeBurn.enabled || activeDodgeBurn.strokes.length > 0) && (
+                <span
+                  data-testid="photo-dodge-burn-badge"
+                  className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                >
+                  {activeDodgeBurn.showBeforeOriginal
+                    ? "比較中"
+                    : !activeDodgeBurn.enabled
+                      ? "一時無効"
+                      : `${activeDodgeBurn.strokes.length}回`}
+                </span>
+              )}
+            </span>
+            {dodgeBurnModified && (
+              <span
+                aria-hidden="true"
+                data-testid="photo-dodge-burn-modified-dot"
+                className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
+          </summary>
+          <DodgeBurnPanel
+            state={activeDodgeBurn}
+            layerName={selectedLayer?.name}
+            paintActive={dodgeBurnState.paintActive}
+            disabled={!project || !activeRetouchLayerId}
+            onSetMode={handleDodgeBurnSetMode}
+            onSetRange={handleDodgeBurnSetRange}
+            onUpdateBrushParams={handleDodgeBurnUpdateBrushParams}
+            onTogglePaintActive={() => dodgeBurnActions.togglePaintActive()}
+            onToggleEnabled={handleDodgeBurnToggleEnabled}
+            onToggleShowBeforeOriginal={handleDodgeBurnToggleShowBefore}
+            onUndoLastStroke={handleDodgeBurnUndoStroke}
+            onClearStrokes={handleDodgeBurnClearStrokes}
           />
         </details>
 

@@ -44,6 +44,13 @@ import {
   hasActiveCropStraighten,
 } from "./cropStraightenEngine";
 import {
+  applyDodgeBurnStrokesToImageData,
+  type DodgeBurnStroke,
+  hasActiveDodgeBurn,
+  type LayerDodgeBurnState,
+} from "./dodgeBurnEngine";
+import { getDodgeBurnState, resolveProjectDodgeBurnMap } from "./dodgeBurnStore";
+import {
   applyGradientPatternToImageData,
   applyGradientPatternToRgbaBuffer,
   hasActiveGradientPattern,
@@ -129,6 +136,8 @@ export interface PhotoProRenderOptions {
   layerTextWarpTelop?: Readonly<Record<string, TextWarpTelopConfig>> | null;
   layerRetouchHeal?: Readonly<Record<string, LayerRetouchHealState>> | null;
   activeRetouchHealStroke?: RetouchStroke | null;
+  layerDodgeBurn?: Readonly<Record<string, LayerDodgeBurnState>> | null;
+  activeDodgeBurnStroke?: DodgeBurnStroke | null;
   lensPerspective?: LensPerspectiveConfig | null;
   cropStraighten?: CropStraightenConfig | null;
   canvasExtensionFill?: CanvasExtensionFillConfig | null;
@@ -1505,6 +1514,44 @@ function resolveFallbackLayerRetouchStrokesToApply(
   return strokes;
 }
 
+function collectLayerDodgeBurnStrokes(
+  state: LayerDodgeBurnState | undefined,
+  activeStroke: DodgeBurnStroke | null | undefined,
+): DodgeBurnStroke[] {
+  if (state && (!state.enabled || state.showBeforeOriginal)) {
+    return [];
+  }
+  const strokes: DodgeBurnStroke[] = [];
+  if (state && hasActiveDodgeBurn(state)) {
+    strokes.push(...state.strokes);
+  }
+  if (activeStroke) {
+    strokes.push(activeStroke);
+  }
+  return strokes;
+}
+
+function resolveFallbackLayerDodgeBurnStrokesToApply(
+  project: ProjectSnapshotDto_Serialize,
+  layerDodgeBurn: Readonly<Record<string, LayerDodgeBurnState>>,
+  activeLayerId?: string | null,
+  activeStroke?: DodgeBurnStroke | null,
+): DodgeBurnStroke[] {
+  const visibleLayers = project.layers.filter((layer) => layer.visible);
+  const targetActiveId =
+    activeLayerId && visibleLayers.some((layer) => layer.id === activeLayerId)
+      ? activeLayerId
+      : (visibleLayers[visibleLayers.length - 1]?.id ?? null);
+
+  const strokes: DodgeBurnStroke[] = [];
+  for (const layer of visibleLayers) {
+    const cfg = layerDodgeBurn[layer.id];
+    const extra = layer.id === targetActiveId ? activeStroke : null;
+    strokes.push(...collectLayerDodgeBurnStrokes(cfg, extra));
+  }
+  return strokes;
+}
+
 function createSolidRgbaBuffer(width: number, height: number, hex: string): Uint8ClampedArray {
   const [r, g, b] = hexToRgba(hex || "#141518");
   const out = new Uint8ClampedArray(width * height * 4);
@@ -1622,6 +1669,10 @@ export function renderPhotoProToCanvas(
     options.layerRetouchHeal !== undefined
       ? (options.layerRetouchHeal ?? {})
       : resolveProjectRetouchHealMap(getRetouchHealState(), project.id);
+  const effectiveLayerDodgeBurn: Readonly<Record<string, LayerDodgeBurnState>> =
+    options.layerDodgeBurn !== undefined
+      ? (options.layerDodgeBurn ?? {})
+      : resolveProjectDodgeBurnMap(getDodgeBurnState(), project.id);
   const effectiveMagicWand: MagicWandConfig | null =
     options.magicWand !== undefined
       ? options.magicWand
@@ -1739,6 +1790,15 @@ export function renderPhotoProToCanvas(
         );
         if (fallbackRetouchStrokes.length > 0) {
           applyRetouchStrokesToImageData(imageData, fallbackRetouchStrokes);
+        }
+        const fallbackDodgeBurnStrokes = resolveFallbackLayerDodgeBurnStrokesToApply(
+          project,
+          effectiveLayerDodgeBurn,
+          options.activeLayerId,
+          options.activeDodgeBurnStroke,
+        );
+        if (fallbackDodgeBurnStrokes.length > 0) {
+          applyDodgeBurnStrokesToImageData(imageData, fallbackDodgeBurnStrokes);
         }
         if (hasMagicWand && effectiveMagicWand) {
           applyMagicWandToImageData(imageData, effectiveMagicWand);
@@ -1864,6 +1924,7 @@ export function renderPhotoProToCanvas(
   let appliedPerLayerBlendIfOffscreen = false;
   let appliedPerLayerGradientPatternOffscreen = false;
   let appliedPerLayerRetouchHealOffscreen = false;
+  let appliedPerLayerDodgeBurnOffscreen = false;
   let appliedMagicWandOffscreen = false;
   for (const layer of project.layers) {
     if (!layer.visible) continue;
@@ -1886,6 +1947,13 @@ export function renderPhotoProToCanvas(
         )
       : [];
     const layerHasActiveRetouchHeal = layerRetouchStrokes.length > 0;
+    const layerDodgeBurnStrokes = !options.bypassAdjustment
+      ? collectLayerDodgeBurnStrokes(
+          effectiveLayerDodgeBurn[layer.id],
+          layer.id === retouchTargetLayerId ? options.activeDodgeBurnStroke : null,
+        )
+      : [];
+    const layerHasActiveDodgeBurn = layerDodgeBurnStrokes.length > 0;
     const layerHasActiveGradientPattern = Boolean(
       gradPatConfig && hasActiveGradientPattern(gradPatConfig),
     );
@@ -1898,7 +1966,8 @@ export function renderPhotoProToCanvas(
       layerHasMagicWand ||
       layerHasActiveBlendIf ||
       layerHasActiveGradientPattern ||
-      layerHasActiveRetouchHeal
+      layerHasActiveRetouchHeal ||
+      layerHasActiveDodgeBurn
     ) {
       const offscreen = createOffscreenStyleCanvas(w, h, options.createOffscreenCanvas);
       if (offscreen) {
@@ -1917,6 +1986,9 @@ export function renderPhotoProToCanvas(
           const layerImageData = offscreen.ctx.getImageData(0, 0, w, h);
           if (layerHasActiveRetouchHeal) {
             applyRetouchStrokesToImageData(layerImageData, layerRetouchStrokes);
+          }
+          if (layerHasActiveDodgeBurn) {
+            applyDodgeBurnStrokesToImageData(layerImageData, layerDodgeBurnStrokes);
           }
           if (layerHasActiveLiquify && liquifyConfig) {
             const warped = applyLiquifyWarpToRgba(layerImageData.data, w, h, liquifyConfig);
@@ -1985,6 +2057,9 @@ export function renderPhotoProToCanvas(
           if (layerHasActiveRetouchHeal) {
             appliedPerLayerRetouchHealOffscreen = true;
           }
+          if (layerHasActiveDodgeBurn) {
+            appliedPerLayerDodgeBurnOffscreen = true;
+          }
           continue;
         } catch {
           // Fallback to direct layer draw if offscreen pixel read is restricted.
@@ -2029,6 +2104,17 @@ export function renderPhotoProToCanvas(
     );
     if (fallbackRetouchStrokes.length > 0) {
       applyRetouchStrokesToImageData(imageData, fallbackRetouchStrokes);
+    }
+  }
+  if (!options.bypassAdjustment && !appliedPerLayerDodgeBurnOffscreen) {
+    const fallbackDodgeBurnStrokes = resolveFallbackLayerDodgeBurnStrokesToApply(
+      project,
+      effectiveLayerDodgeBurn,
+      options.activeLayerId,
+      options.activeDodgeBurnStroke,
+    );
+    if (fallbackDodgeBurnStrokes.length > 0) {
+      applyDodgeBurnStrokesToImageData(imageData, fallbackDodgeBurnStrokes);
     }
   }
   if (!options.bypassAdjustment && !appliedPerLayerLiquifyOffscreen) {
@@ -2204,6 +2290,7 @@ export function captureMagicWandPreviewSample(
     layerGradientPattern: null,
     layerTextWarpTelop: null,
     layerRetouchHeal: null,
+    layerDodgeBurn: null,
     colorMatchWipe: null,
     lensPerspective: null,
     cropStraighten: null,

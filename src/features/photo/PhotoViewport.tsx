@@ -53,6 +53,19 @@ import {
   setActiveDraftCrop,
   subscribeActiveDraftCrop,
 } from "./cropGeometry";
+import {
+  DODGE_BURN_MODE_LABELS,
+  type DodgeBurnStroke,
+  dodgeBurnRadiusPxToNormalized,
+  TONAL_RANGE_LABELS,
+} from "./dodgeBurnEngine";
+import {
+  dodgeBurnActions,
+  getDodgeBurnState,
+  resolveLayerDodgeBurn,
+  resolveProjectDodgeBurnMap,
+  useDodgeBurnState,
+} from "./dodgeBurnStore";
 import { resolveProjectGradientPatternMap, useGradientPatternState } from "./gradientPatternStore";
 import {
   type ActiveSnapLine,
@@ -499,6 +512,7 @@ export function PhotoViewport({
   const [activeRetouchHealStroke, setActiveRetouchHealStroke] = useState<RetouchStroke | null>(
     null,
   );
+  const [activeDodgeBurnStroke, setActiveDodgeBurnStroke] = useState<DodgeBurnStroke | null>(null);
   const [activeRetouchClonePreview, setActiveRetouchClonePreview] =
     useState<NormalizedPoint | null>(null);
   const [cloneHintHud, setCloneHintHud] = useState<string | null>(null);
@@ -701,6 +715,18 @@ export function PhotoViewport({
   );
   const isRetouchPaintInteractive = Boolean(
     hasLayers && retouchTargetLayerId && retouchHealState.paintActive,
+  );
+  const dodgeBurnState = useDodgeBurnState();
+  const activeLayerDodgeBurnMap = useMemo(
+    () => resolveProjectDodgeBurnMap(dodgeBurnState, projectId),
+    [dodgeBurnState, projectId],
+  );
+  const activeLayerDodgeBurn = useMemo(
+    () => resolveLayerDodgeBurn(dodgeBurnState, retouchTargetLayerId, projectId),
+    [dodgeBurnState, retouchTargetLayerId, projectId],
+  );
+  const isDodgeBurnPaintInteractive = Boolean(
+    hasLayers && retouchTargetLayerId && dodgeBurnState.paintActive,
   );
   const activeLayerBlendIf = useMemo(
     () =>
@@ -936,6 +962,7 @@ export function PhotoViewport({
   useEffect(() => {
     if (
       !isRetouchPaintInteractive &&
+      !isDodgeBurnPaintInteractive &&
       activeTool !== "brush" &&
       activeTool !== "mask" &&
       activeTool !== "healing" &&
@@ -946,7 +973,7 @@ export function PhotoViewport({
     if (activeTool !== "pen" && activeTool !== "polygonal_lasso") {
       setPathCursorDoc(null);
     }
-  }, [activeTool, isRetouchPaintInteractive]);
+  }, [activeTool, isRetouchPaintInteractive, isDodgeBurnPaintInteractive]);
 
   // Enter / Escape / Backspace shortcuts for Pen & Lasso interactive drawing
   useEffect(() => {
@@ -1128,6 +1155,8 @@ export function PhotoViewport({
       layerTextWarpTelop: activeLayerTextWarpTelop,
       layerRetouchHeal: activeLayerRetouchHealMap,
       activeRetouchHealStroke,
+      layerDodgeBurn: activeLayerDodgeBurnMap,
+      activeDodgeBurnStroke,
       colorMatchWipe: activeColorMatchWipe,
       lensPerspective: activeLensPerspective,
       cropStraighten: activeCropStraighten,
@@ -1164,6 +1193,7 @@ export function PhotoViewport({
         layerGradientPattern: null,
         layerTextWarpTelop: null,
         layerRetouchHeal: null,
+        layerDodgeBurn: null,
         colorMatchWipe: null,
         lensPerspective: null,
         cropStraighten: null,
@@ -1193,6 +1223,8 @@ export function PhotoViewport({
     activeLayerTextWarpTelop,
     activeLayerRetouchHealMap,
     activeRetouchHealStroke,
+    activeLayerDodgeBurnMap,
+    activeDodgeBurnStroke,
     activeColorMatchWipe,
     activeLensPerspective,
     activeCropStraighten,
@@ -1872,6 +1904,49 @@ export function PhotoViewport({
     window.addEventListener("mouseup", onUp);
   };
 
+  const beginDodgeBurnDrag = (startClientX: number, startClientY: number, layerId: string) => {
+    if (!project) return;
+    const startPt = clientToNormalizedCanvasPoint(startClientX, startClientY);
+    if (!startPt) return;
+    const currentLayerCfg = resolveLayerDodgeBurn(getDodgeBurnState(), layerId, project.id);
+    const radiusNorm = dodgeBurnRadiusPxToNormalized(
+      currentLayerCfg.radiusPx,
+      project.canvas.width,
+      project.canvas.height,
+    );
+    let latestStroke: DodgeBurnStroke = {
+      id: `dodge_burn_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      mode: currentLayerCfg.mode,
+      range: currentLayerCfg.range,
+      exposurePct: currentLayerCfg.exposurePct,
+      radiusNorm,
+      hardness: currentLayerCfg.hardness,
+      protectTones: currentLayerCfg.protectTones,
+      points: [startPt],
+    };
+    setActiveDodgeBurnStroke(latestStroke);
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      const pt = clientToNormalizedCanvasPoint(ev.clientX, ev.clientY);
+      if (!pt) return;
+      const last = latestStroke.points[latestStroke.points.length - 1];
+      if (last && Math.hypot(pt.x - last.x, pt.y - last.y) < 0.004) return;
+      latestStroke = {
+        ...latestStroke,
+        points: [...latestStroke.points, pt],
+      };
+      setActiveDodgeBurnStroke(latestStroke);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      setActiveDodgeBurnStroke(null);
+      dodgeBurnActions.appendStroke(layerId, latestStroke, project.id);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
   const beginHealingDrag = (startClientX: number, startClientY: number) => {
     const startPt = clientToDocumentPoint(startClientX, startClientY);
     if (!startPt) return;
@@ -2545,13 +2620,19 @@ export function PhotoViewport({
       return;
     }
 
+    if (isDodgeBurnPaintInteractive && retouchTargetLayerId) {
+      e.preventDefault();
+      beginDodgeBurnDrag(e.clientX, e.clientY, retouchTargetLayerId);
+      return;
+    }
+
     if (activeToneEyedropper) {
       e.preventDefault();
       sampleToneEyedropperAt(e.clientX, e.clientY);
       return;
     }
 
-    if (isRetouchPaintInteractive) {
+    if (isRetouchPaintInteractive || isDodgeBurnPaintInteractive) {
       return;
     }
     if (proState.magicWandSeedPickActive || activeTool === "magic_wand") {
@@ -2673,7 +2754,7 @@ export function PhotoViewport({
       }
       return;
     }
-    if (isRetouchPaintInteractive) {
+    if (isRetouchPaintInteractive || isDodgeBurnPaintInteractive) {
       return;
     }
     if (proState.magicWandSeedPickActive || activeTool === "magic_wand") {
@@ -2702,6 +2783,7 @@ export function PhotoViewport({
 
     if (
       isRetouchPaintInteractive ||
+      isDodgeBurnPaintInteractive ||
       activeTool === "brush" ||
       activeTool === "mask" ||
       activeTool === "healing" ||
@@ -2862,6 +2944,7 @@ export function PhotoViewport({
 
   const isBrushLikeTool =
     isRetouchPaintInteractive ||
+    isDodgeBurnPaintInteractive ||
     activeTool === "brush" ||
     activeTool === "mask" ||
     activeTool === "healing" ||
@@ -3008,9 +3091,11 @@ export function PhotoViewport({
       isPointNearPathOrigin(pathCursorDoc, proState.draftLasso.points[0], effectiveScale),
   );
 
-  const effectiveBrushRadiusPx = isRetouchPaintInteractive
-    ? activeLayerRetouchHeal.radiusPx
-    : proState.brushRadiusPx;
+  const effectiveBrushRadiusPx = isDodgeBurnPaintInteractive
+    ? activeLayerDodgeBurn.radiusPx
+    : isRetouchPaintInteractive
+      ? activeLayerRetouchHeal.radiusPx
+      : proState.brushRadiusPx;
   const brushCursorDiameterPx = computeBrushCursorDiameterPx(
     effectiveBrushRadiusPx,
     displayW,
@@ -3024,7 +3109,10 @@ export function PhotoViewport({
     activeTool,
     isSpacePanning,
     compareBefore:
-      isSplitCompareActive || Boolean(activeToneEyedropper) || isRetouchPaintInteractive,
+      isSplitCompareActive ||
+      Boolean(activeToneEyedropper) ||
+      isRetouchPaintInteractive ||
+      isDodgeBurnPaintInteractive,
     magicWandSeedPickActive: proState.magicWandSeedPickActive,
   });
   const effectiveSelectedTransform = selectedLayer
@@ -3992,7 +4080,7 @@ export function PhotoViewport({
                       type="button"
                       aria-label={`${selectedLayer.name} をドラッグ移動`}
                       onMouseDown={(e) => {
-                        if (isRetouchPaintInteractive) {
+                        if (isRetouchPaintInteractive || isDodgeBurnPaintInteractive) {
                           return;
                         }
                         if (proState.magicWandSeedPickActive || activeTool === "magic_wand") {
@@ -4179,19 +4267,27 @@ export function PhotoViewport({
                 top: `${brushCursorPos.y}px`,
                 width: `${brushCursorDiameterPx}px`,
                 height: `${brushCursorDiameterPx}px`,
-                border: isRetouchPaintInteractive
-                  ? activeLayerRetouchHeal.activeMode === "clone_stamp"
-                    ? "1.5px solid rgba(56, 189, 248, 0.95)"
-                    : "1.5px solid rgba(52, 211, 153, 0.95)"
-                  : activeTool === "mask"
-                    ? proState.maskMode === "mask_hide"
-                      ? "1.5px solid rgba(239, 68, 68, 0.95)"
-                      : "1.5px solid rgba(248, 250, 252, 0.95)"
-                    : activeTool === "healing"
-                      ? "1.5px solid rgba(52, 211, 153, 0.95)"
-                      : activeTool === "clone"
-                        ? "1.5px solid rgba(56, 189, 248, 0.95)"
-                        : "1.5px solid rgba(255, 255, 255, 0.95)",
+                border: isDodgeBurnPaintInteractive
+                  ? activeLayerDodgeBurn.mode === "dodge"
+                    ? "1.5px solid rgba(251, 191, 36, 0.95)"
+                    : activeLayerDodgeBurn.mode === "burn"
+                      ? "1.5px solid rgba(249, 115, 22, 0.95)"
+                      : activeLayerDodgeBurn.mode === "sponge_saturate"
+                        ? "1.5px solid rgba(232, 121, 249, 0.95)"
+                        : "1.5px solid rgba(148, 163, 184, 0.95)"
+                  : isRetouchPaintInteractive
+                    ? activeLayerRetouchHeal.activeMode === "clone_stamp"
+                      ? "1.5px solid rgba(56, 189, 248, 0.95)"
+                      : "1.5px solid rgba(52, 211, 153, 0.95)"
+                    : activeTool === "mask"
+                      ? proState.maskMode === "mask_hide"
+                        ? "1.5px solid rgba(239, 68, 68, 0.95)"
+                        : "1.5px solid rgba(248, 250, 252, 0.95)"
+                      : activeTool === "healing"
+                        ? "1.5px solid rgba(52, 211, 153, 0.95)"
+                        : activeTool === "clone"
+                          ? "1.5px solid rgba(56, 189, 248, 0.95)"
+                          : "1.5px solid rgba(255, 255, 255, 0.95)",
                 boxShadow: "0 0 0 1px rgba(0, 0, 0, 0.8), inset 0 0 0 1px rgba(0, 0, 0, 0.65)",
               }}
             >
@@ -4242,6 +4338,31 @@ export function PhotoViewport({
                 type="button"
                 data-testid="retouch-hud-exit-btn"
                 onClick={() => retouchHealActions.setPaintActive(false)}
+                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                終了
+              </button>
+            </div>
+          )}
+
+          {/* Interactive Dodge / Burn / Sponge Live HUD Banner */}
+          {isDodgeBurnPaintInteractive && (
+            <div
+              data-testid="dodge-burn-active-hud"
+              data-viewport-control="true"
+              className="absolute top-2 left-2 z-30 flex items-center gap-2 rounded-[2px] border border-[var(--accent-focus)]/80 bg-[var(--bg-canvas)]/92 px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] shadow"
+            >
+              <span>
+                {DODGE_BURN_MODE_LABELS[activeLayerDodgeBurn.mode]}
+                {activeLayerDodgeBurn.mode === "dodge" || activeLayerDodgeBurn.mode === "burn"
+                  ? `・${TONAL_RANGE_LABELS[activeLayerDodgeBurn.range]}`
+                  : ""}
+                （強さ {activeLayerDodgeBurn.exposurePct}%・ドラッグで描画）
+              </span>
+              <button
+                type="button"
+                data-testid="dodge-burn-hud-exit-btn"
+                onClick={() => dodgeBurnActions.setPaintActive(false)}
                 className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 終了
