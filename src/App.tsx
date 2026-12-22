@@ -66,6 +66,12 @@ import {
   type HistoryStore,
   type HistoryWorkspaceKind,
 } from "./features/history/historyStore";
+import {
+  type ProjectSnapshotPayload,
+  type ProjectSnapshotRecord,
+  safeDeepClone,
+} from "./features/history/snapshotCompareEngine";
+import type { CompareSlotId } from "./features/history/snapshotCompareStore";
 import { PhotoInspector } from "./features/inspector/PhotoInspector";
 import { RgbHistogram } from "./features/inspector/RgbHistogram";
 import { LayersPanel } from "./features/layers/LayersPanel";
@@ -140,6 +146,7 @@ import {
   commands,
   type DetectAudioBeatsInput_Deserialize,
   type DetectAudioBeatsResultDto_Serialize,
+  type ProjectSnapshotDto_Serialize,
   type RemoveAdjustmentClipInput,
   type RemoveAudioSplitEditInput,
   type RemoveClipSpeedRampInput,
@@ -1833,6 +1840,141 @@ export function App({
     [activeProjectId, studio],
   );
 
+  const handleRestoreProjectSnapshot = useCallback(
+    (record: ProjectSnapshotRecord, reason: "restore" | "ab_compare", slot?: CompareSlotId) => {
+      const payload = safeDeepClone(record.payload);
+      const statusLabel =
+        reason === "ab_compare" && slot
+          ? `A/B比較 (${slot}): ${record.name}`
+          : `スナップショット復元: ${record.name}`;
+
+      if (payload.audioChains) {
+        fairlightStudioActions.setAudioChainsByTarget(
+          activeProjectId,
+          payload.audioChains as Record<string, FairlightAudioChain>,
+        );
+      }
+      if (payload.activeAudioTargetId) {
+        setSelectedAudioTargetId(payload.activeAudioTargetId);
+      }
+      if (payload.projectSettings) {
+        const nextSettings = payload.projectSettings as unknown as ProjectSettingsDraft;
+        setProjectSettings(nextSettings);
+        setHasCustomProjectSettings(true);
+        studio.setMonitorAspectId(
+          inferAspectPresetFromCanvas(nextSettings.width, nextSettings.height),
+        );
+      }
+      if (payload.scene3d) {
+        suppressScene3DHistoryRef.current = true;
+        restoreScene3DHistorySlice(payload.scene3d as unknown as Scene3DHistorySlice);
+        prevScene3DFingerprintRef.current = computeScene3DHistoryFingerprint(getScene3DState());
+      }
+
+      const restoredProject = payload.projectSnapshot as unknown as
+        | ProjectSnapshotDto_Serialize
+        | null
+        | undefined;
+      if (restoredProject && studio.syncProjectSnapshot) {
+        const nextRevision = Math.max(
+          restoredProject.revision ?? 0,
+          (studio.project?.revision ?? 0) + 1,
+        );
+        suppressProjectHistoryRef.current = true;
+        studio.syncProjectSnapshot(
+          {
+            ...restoredProject,
+            revision: nextRevision,
+          },
+          statusLabel,
+        );
+      } else if (studio.project) {
+        suppressProjectHistoryRef.current = true;
+        if (
+          payload.masterAdjustment &&
+          JSON.stringify(payload.masterAdjustment) !==
+            JSON.stringify(studio.project.masterAdjustment)
+        ) {
+          void studio.applyMasterAdjustment(
+            payload.masterAdjustment as unknown as ColorAdjustmentDto,
+          );
+        }
+        if (
+          payload.crop !== undefined &&
+          JSON.stringify(payload.crop) !== JSON.stringify(studio.project.crop ?? null)
+        ) {
+          void studio.applyCrop(payload.crop as unknown as CropRectDto | null);
+        }
+      }
+
+      const restoredTimeline = payload.timeline as unknown as
+        | TimelineSnapshotDto_Serialize
+        | null
+        | undefined;
+      if (restoredTimeline && studio.timeline) {
+        const currentFp = computeTimelineHistoryFingerprint(studio.timeline);
+        const targetFp = computeTimelineHistoryFingerprint(restoredTimeline);
+        if (currentFp !== targetFp) {
+          suppressTimelineHistoryRef.current = true;
+          void applyTimelineHistorySnapshot(studio, studio.timeline, restoredTimeline);
+        }
+      }
+
+      historyStore.pushEntry({
+        label: statusLabel,
+        workspace: record.workspace,
+        summary:
+          record.note ||
+          `${record.summary.resolutionLabel} · レイヤー ${record.summary.layerCount}`,
+        targetId: record.id,
+        snapshot: buildHistorySnapshot({
+          studioMode: record.workspace,
+          masterAdjustment:
+            (restoredProject?.masterAdjustment as ColorAdjustmentDto | undefined) ??
+            (payload.masterAdjustment as ColorAdjustmentDto | undefined),
+          crop:
+            restoredProject !== undefined && restoredProject !== null
+              ? restoredProject.crop
+              : (payload.crop as CropRectDto | null | undefined),
+          timeline: restoredTimeline ?? studio.timeline,
+          audioChains: payload.audioChains as Record<string, FairlightAudioChain> | undefined,
+          activeAudioTargetId: payload.activeAudioTargetId ?? undefined,
+          scene3d: payload.scene3d as unknown as Scene3DHistorySlice | undefined,
+          projectSettings: payload.projectSettings as unknown as ProjectSettingsDraft | undefined,
+        }),
+      });
+    },
+    [activeProjectId, buildHistorySnapshot, historyStore, studio],
+  );
+
+  const getCurrentProjectSnapshotPayload = useCallback((): ProjectSnapshotPayload => {
+    return {
+      studioMode: toHistoryWorkspaceKind(activeStudioMode),
+      projectRevision: studio.project?.revision ?? 0,
+      canvasWidth: studio.project?.canvas.width ?? projectSettings.width,
+      canvasHeight: studio.project?.canvas.height ?? projectSettings.height,
+      fps: projectSettings.fps,
+      layerCount: studio.project?.layers.length ?? 0,
+      mediaAssetCount: studio.mediaAssets.length,
+      masterAdjustment: studio.project?.masterAdjustment ?? null,
+      crop: (studio.project?.crop as unknown as Record<string, unknown> | null) ?? null,
+      projectSnapshot: (studio.project as unknown as Record<string, unknown> | null) ?? null,
+      timeline: (studio.timeline as unknown as Record<string, unknown> | null) ?? null,
+      audioChains: audioChainsByTarget as unknown as Record<string, unknown>,
+      activeAudioTargetId: activeAudioTarget.id,
+      scene3d: captureScene3DHistorySlice(getScene3DState()) as unknown as Record<string, unknown>,
+      projectSettings: projectSettings as unknown as Record<string, unknown>,
+    };
+  }, [
+    activeAudioTarget.id,
+    activeStudioMode,
+    audioChainsByTarget,
+    projectSettings,
+    studio.mediaAssets.length,
+    studio.project,
+    studio.timeline,
+  ]);
+
   const handleUnifiedUndo = useCallback(() => {
     if (historyStore.canUndo()) {
       const restored = historyStore.undo();
@@ -2803,6 +2945,10 @@ export function App({
               store={historyStore}
               onApplyEntry={handleApplyHistoryEntry}
               shortcutPlatform={shortcutPlatform}
+              projectId={activeProjectId ?? "default"}
+              activeWorkspace={toHistoryWorkspaceKind(activeStudioMode)}
+              getCurrentSnapshotPayload={getCurrentProjectSnapshotPayload}
+              onRestoreProjectSnapshot={handleRestoreProjectSnapshot}
               className="min-h-0 flex-1"
             />
           </aside>
