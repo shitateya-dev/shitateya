@@ -1924,6 +1924,47 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
             }),
         ),
         tool(
+            "execute_idempotent_transaction",
+            "Execute a multi-step automated timeline edit transaction atomically with idempotent retry deduplication, same-name scene disambiguation, cross-project isolation, and pre-apply human-edit conflict detection. Never silently duplicates or overwrites manual edits.",
+            json!({
+                "type": "object",
+                "required": ["project_path", "steps"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "idempotency_key": { "type": "string", "description": "Optional caller idempotency key (same key + different steps returns an error)" },
+                    "expected_project_id": { "type": "string", "description": "Optional project ID guard blocking edits to unrelated same-named projects" },
+                    "label": { "type": "string", "default": "自動編集", "description": "Human-readable transaction label" },
+                    "source_label": { "type": "string", "default": "CLI / MCP", "description": "Caller label" },
+                    "steps": { "type": "array", "items": { "type": "object" }, "description": "Ordered transaction steps" },
+                    "expected_target_hashes": { "type": "object", "description": "Optional map of target clip/compound ID to expected pre-edit hash for conflict detection" }
+                }
+            }),
+        ),
+        tool(
+            "list_edit_transactions",
+            "List persisted automated edit transactions (applied, conflicted, undone) recorded on a project timeline.",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" }
+                }
+            }),
+        ),
+        tool(
+            "undo_edit_transaction",
+            "Revert an applied automated edit transaction in one shot. Stops safely if a human edited any touched target after the transaction unless force is true.",
+            json!({
+                "type": "object",
+                "required": ["project_path", "tx_id"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "tx_id": { "type": "string", "description": "Transaction ID to undo" },
+                    "force": { "type": "boolean", "default": false, "description": "When true, overrides post-apply human-edit conflict stop" }
+                }
+            }),
+        ),
+        tool(
             "get_bible_context",
             "Resolve effective World Bible settings, adopted revisions, 5-layer casting overrides, intentional exclusions, and provenance for a project/episode/scene/cut. Strictly isolates cross-project entries and excludes restricted/internal notes by default.",
             json!({

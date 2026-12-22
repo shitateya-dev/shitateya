@@ -3798,6 +3798,68 @@ fn blend_mode_key(mode: BlendMode) -> &'static str {
 }
 
 impl ShitateyaApp {
+    pub fn execute_idempotent_transaction(
+        &self,
+        project_id: &str,
+        request: crate::features::timeline::domain::idempotent_tx::ExecuteIdempotentTransactionRequest,
+    ) -> Result<
+        crate::features::timeline::domain::idempotent_tx::ExecuteIdempotentTransactionOutcome,
+        CoreError,
+    > {
+        let mut outcome_slot = None;
+        let label = if request.label.trim().is_empty() {
+            "自動編集".to_string()
+        } else {
+            request.label.trim().to_string()
+        };
+        let source = if request.source_label.trim().is_empty() {
+            "agent:mcp".to_string()
+        } else {
+            request.source_label.clone()
+        };
+        let _ = self.record_timeline_edit(project_id, &source, &label, || {
+            let (seq, outcome) = self
+                .timeline_flows()
+                .execute_idempotent_transaction(project_id, request)?;
+            outcome_slot = Some(outcome);
+            Ok(seq)
+        })?;
+        Ok(outcome_slot.expect("transaction outcome populated"))
+    }
+
+    pub fn list_edit_transactions(
+        &self,
+        project_id: &str,
+    ) -> Result<
+        Vec<crate::features::timeline::domain::idempotent_tx::EditTransactionRecord>,
+        CoreError,
+    > {
+        Ok(self.get_timeline(project_id)?.edit_transactions)
+    }
+
+    pub fn undo_edit_transaction(
+        &self,
+        project_id: &str,
+        tx_id: &str,
+        force: bool,
+    ) -> Result<crate::features::timeline::domain::idempotent_tx::EditTransactionRecord, CoreError>
+    {
+        let mut record_slot = None;
+        let _ = self.record_timeline_edit(
+            project_id,
+            "gui",
+            "自動編集の一括取り消し",
+            || {
+                let (seq, record) = self
+                    .timeline_flows()
+                    .undo_edit_transaction(project_id, tx_id, force)?;
+                record_slot = Some(record);
+                Ok(seq)
+            },
+        )?;
+        Ok(record_slot.expect("undo record populated"))
+    }
+
     pub fn set_bible_document(
         &self,
         project_id: &str,

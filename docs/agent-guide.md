@@ -398,13 +398,13 @@ shitateya cli apply ./reel.sht update_clip_transform '{
 
 ---
 
-## 5. MCP ツール一覧（全 103 ツール）
+## 5. MCP ツール一覧（全 106 ツール）
 
-`shitateya mcp` の `tools/list`（および `shitateya cli tools`）が返す全 103 ツールの一覧です。この一覧と実装の同期は CI（`scripts/arch-check.py` および `src/scenarios/mcp-docs-sync.test.ts`）で自動検証されます。
+`shitateya mcp` の `tools/list`（および `shitateya cli tools`）が返す全 106 ツールの一覧です。この一覧と実装の同期は CI（`scripts/arch-check.py` および `src/scenarios/mcp-docs-sync.test.ts`）で自動検証されます。
 
 | カテゴリ | ツール名 | 主な用途 |
 | :--- | :--- | :--- |
-| **エージェント支援・バッチ・事前点検** | `get_editing_recipes`, `batch_edit`, `preflight_project` | 5 つの標準レシピ JSON 取得、複数ステップの一括事前検証（`dry_run`）＆原子的実行（途中失敗時の自動ロールバック・`response_mode: "compact"` 対応）、書き出し前の総合不備点検（素材欠損・トリム超過・重複字幕・無音・不可視クリップ） |
+| **エージェント支援・バッチ・事前点検** | `get_editing_recipes`, `batch_edit`, `preflight_project`, `execute_idempotent_transaction`, `list_edit_transactions`, `undo_edit_transaction` | 5 つの標準レシピ JSON 取得、複数ステップの一括事前検証（`dry_run`）＆原子的実行（途中失敗時の自動ロールバック・`response_mode: "compact"` 対応）、やり直し重複防止・同名場面誤編集防止・競合検出・一括取り消し付き自動編集トランザクション、書き出し前の総合不備点検（素材欠損・トリム超過・重複字幕・無音・不可視クリップ） |
 | **プロジェクト・履歴・メディアプール** | `create_project`, `inspect_project`, `add_media_assets`, `remove_media_asset`, `undo_project`, `redo_project` | `.sht` 作成・検査（欠損素材一覧含む）、実ファイルプローブ（寸法・尺・FPS・波形ピーク）と登録／削除、Undo / Redo |
 | **素材の持ち運び・再リンク** | `list_missing_assets`, `collect_project_assets`, `relink_missing_assets` | 見つからない素材と使用箇所の一覧、素材を `<プロジェクト名>_assets/` へまとめて相対参照で保存、同名探索／明示指定での再リンク |
 | **Photo レイヤー・合成** | `add_layer`, `add_text_layer`, `add_shape_layer`, `update_text_layer`, `update_shape_layer`, `duplicate_layer`, `remove_layer`, `rename_layer`, `set_layer_locked`, `update_layer`, `import_psd` | 画像・調整・単色塗りつぶし（`fill_hex` 必須）・テキスト（`text` 必須）・ベクターシェイプ追加（`width_px`/`height_px`・左上座標 `x`/`y` 指定対応）、既存テキスト／図形の非破壊そのまま編集（寸法・位置・変形・効果を維持）、複製・削除・改名・ロック・ブレンドモード／可視／不透明度変更、PSD 非破壊読込 |

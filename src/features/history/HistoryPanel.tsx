@@ -5,6 +5,7 @@ import {
   Clock,
   GitCompareArrows,
   History,
+  Layers,
   Redo2,
   RotateCcw,
   Trash2,
@@ -12,6 +13,8 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
+import { AutoEditTransactionsSection } from "./AutoEditTransactionsSection";
+import { useAutoEditTxState } from "./autoEditTxStore";
 import { HistoryBookmarkButton, HistorySearchBar } from "./HistorySearchBar";
 import {
   countActiveHistoryBookmarks,
@@ -43,7 +46,7 @@ export type HistoryWorkspaceFilter = "all" | HistoryWorkspaceKind;
 
 export type HistoryApplyReason = "undo" | "redo" | "jump" | "snapshot";
 
-export type HistoryPanelTab = "history" | "snapshots";
+export type HistoryPanelTab = "history" | "snapshots" | "auto_edit";
 
 export interface HistoryPanelProps<TSnapshot = unknown> {
   store?: HistoryStore<TSnapshot>;
@@ -115,6 +118,7 @@ export function HistoryPanel<TSnapshot = unknown>({
     [externalSnapshotCompareStore, projectId],
   );
   const compareState = useSnapshotCompareState(compareStore);
+  const autoEditTxState = useAutoEditTxState();
 
   const [activeTab, setActiveTab] = useState<HistoryPanelTab>(initialTab);
   const [snapshotDraftName, setSnapshotDraftName] = useState("");
@@ -293,11 +297,11 @@ export function HistoryPanel<TSnapshot = unknown>({
         </div>
       </header>
 
-      {/* Panel Mode Tabs: 操作履歴 / スナップショット・A/B比較 */}
+      {/* Panel Mode Tabs: 操作履歴 / スナップショット・A/B比較 / 自動編集履歴 */}
       <div
         role="tablist"
         aria-label="ヒストリー表示切替"
-        className="grid shrink-0 grid-cols-[auto_1fr] gap-1 border-b border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 py-1"
+        className="flex shrink-0 flex-wrap gap-1 border-b border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 py-1"
       >
         <button
           type="button"
@@ -335,6 +339,27 @@ export function HistoryPanel<TSnapshot = unknown>({
             </span>
           )}
         </button>
+
+        <button
+          type="button"
+          role="tab"
+          data-testid="history-tab-auto-edit"
+          aria-selected={activeTab === "auto_edit"}
+          onClick={() => setActiveTab("auto_edit")}
+          className={`flex h-[24px] items-center justify-center gap-1 rounded-[2px] px-2 text-[10px] font-semibold whitespace-nowrap transition-colors ${
+            activeTab === "auto_edit"
+              ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+              : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <Layers className="h-3 w-3 shrink-0" strokeWidth={1.7} />
+          <span>自動編集</span>
+          {autoEditTxState.transactions.length > 0 && (
+            <span className="tabular-nums rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] leading-none text-[var(--text-secondary)]">
+              {autoEditTxState.transactions.length}
+            </span>
+          )}
+        </button>
       </div>
 
       {activeTab === "snapshots" ? (
@@ -344,6 +369,8 @@ export function HistoryPanel<TSnapshot = unknown>({
           getCurrentPayload={resolveCurrentSnapshotPayload}
           onRestoreSnapshot={onRestoreProjectSnapshot}
         />
+      ) : activeTab === "auto_edit" ? (
+        <AutoEditTransactionsSection />
       ) : (
         <>
           {/* Top Section: Named Snapshots (Photoshop-style persistent checkpoints) */}

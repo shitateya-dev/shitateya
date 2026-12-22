@@ -1,0 +1,620 @@
+//! Pure domain model for Premiere Pro UXP-grade idempotent automated edit transactions,
+//! human-edit conflict protection (both pre-apply and post-apply undo), disambiguated
+//! target selection for same-named scenes/compound clips, and atomic one-shot rollback/undo
+//! (Issue #481).
+//!
+//! Zero I/O, zero UI, zero FFmpeg dependencies.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use super::compound::{ClipSceneSettingRefs, CompoundClipDefinition};
+use super::{
+    ClipColorAdjustment, ClipTransform, TimelineClip, TimelineError, TimelineSequence,
+    TimelineTrack,
+};
+
+pub const MAX_EDIT_TRANSACTION_RECORDS: usize = 128;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditTransactionStatus {
+    Applied,
+    Conflicted,
+    Undone,
+}
+
+impl EditTransactionStatus {
+    pub fn label_ja(self) -> &'static str {
+        match self {
+            Self::Applied => "適用済み",
+            Self::Conflicted => "要再確認（競合）",
+            Self::Undone => "取消済み",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum EditTransactionStep {
+    RenameClip {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_clip_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_name_hint: Option<String>,
+        new_name: String,
+    },
+    UpdateClipAdjustment {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_clip_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_name_hint: Option<String>,
+        adjustment: ClipColorAdjustment,
+    },
+    UpdateClipTransform {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_clip_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_name_hint: Option<String>,
+        transform: ClipTransform,
+    },
+    UpdateClipSceneSettings {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_clip_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_name_hint: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_project_id: Option<String>,
+        scene_settings: ClipSceneSettingRefs,
+    },
+    RenameCompoundClip {
+        compound_id: String,
+        new_name: String,
+    },
+    EnsureClipOnTrack {
+        track_id: String,
+        clip: TimelineClip,
+    },
+}
+
+/// Lightweight lossless pre-transaction snapshot used for one-shot atomic Undo.
+/// Intentionally omits `edit_transactions` to prevent exponential nesting growth.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransactionRollbackSnapshot {
+    pub tracks: Vec<TimelineTrack>,
+    pub compound_definitions: BTreeMap<String, CompoundClipDefinition>,
+    pub clip_scene_settings: BTreeMap<String, ClipSceneSettingRefs>,
+}
+
+impl TransactionRollbackSnapshot {
+    pub fn capture(seq: &TimelineSequence) -> Self {
+        Self {
+            tracks: seq.tracks.clone(),
+            compound_definitions: seq.compound_definitions.clone(),
+            clip_scene_settings: seq.clip_scene_settings.clone(),
+        }
+    }
+
+    pub fn restore_into(&self, seq: &mut TimelineSequence) {
+        seq.tracks = self.tracks.clone();
+        seq.compound_definitions = self.compound_definitions.clone();
+        seq.clip_scene_settings = self.clip_scene_settings.clone();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EditTransactionRecord {
+    pub tx_id: String,
+    pub idempotency_key: String,
+    pub request_digest: String,
+    pub label: String,
+    #[serde(default)]
+    pub source_label: String,
+    pub status: EditTransactionStatus,
+    pub step_count: usize,
+    #[serde(default)]
+    pub target_ids: Vec<String>,
+    #[serde(default)]
+    pub target_labels: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub after_target_hashes: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_snapshot: Option<TransactionRollbackSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExecuteIdempotentTransactionRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_project_id: Option<String>,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub source_label: String,
+    pub steps: Vec<EditTransactionStep>,
+    /// Optional map of `clip_id` (or `"compound:<id>"`) -> expected pre-edit hash
+    /// for detecting human edits made before retrying or applying this request.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub expected_target_hashes: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExecuteIdempotentTransactionOutcome {
+    pub record: EditTransactionRecord,
+    pub deduplicated: bool,
+    pub applied: bool,
+    pub conflicted: bool,
+}
+
+fn fnv1a_hex(parts: &[&str]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in parts {
+        for b in part.as_bytes() {
+            hash ^= u64::from(*b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Computes a deterministic content fingerprint for a single clip including its scene settings.
+pub fn compute_clip_state_hash(seq: &TimelineSequence, clip_id: &str) -> Option<String> {
+    let clip = seq
+        .tracks
+        .iter()
+        .flat_map(|t| t.clips.iter())
+        .find(|c| c.id == clip_id)?;
+    let clip_json = serde_json::to_string(clip).unwrap_or_default();
+    let settings_json = seq
+        .clip_scene_settings
+        .get(clip_id)
+        .map(|s| serde_json::to_string(s).unwrap_or_default())
+        .unwrap_or_default();
+    Some(fnv1a_hex(&[clip_id, &clip_json, &settings_json]))
+}
+
+/// Computes a deterministic content fingerprint for a compound clip definition.
+pub fn compute_compound_state_hash(seq: &TimelineSequence, compound_id: &str) -> Option<String> {
+    let def = seq.compound_definitions.get(compound_id)?;
+    let json = serde_json::to_string(def).unwrap_or_default();
+    Some(fnv1a_hex(&["compound", compound_id, &json]))
+}
+
+fn compute_request_digest(req: &ExecuteIdempotentTransactionRequest) -> String {
+    let steps_json = serde_json::to_string(&req.steps).unwrap_or_default();
+    let exp_proj = req.expected_project_id.as_deref().unwrap_or("");
+    fnv1a_hex(&[exp_proj, req.label.trim(), &steps_json])
+}
+
+/// Resolves a single target clip strictly:
+/// - When `target_clip_id` is supplied, matches by immutable clip ID.
+/// - When only `target_name_hint` is supplied, requires EXACTLY 1 match; if >= 2 same-named
+///   clips exist, refuses with an explicit ambiguity error to prevent editing the wrong scene.
+fn resolve_unique_clip_indices(
+    seq: &TimelineSequence,
+    target_clip_id: Option<&str>,
+    target_name_hint: Option<&str>,
+) -> Result<(usize, usize), TimelineError> {
+    if let Some(cid) = target_clip_id.map(str::trim).filter(|s| !s.is_empty()) {
+        for (ti, track) in seq.tracks.iter().enumerate() {
+            if let Some(ci) = track.clips.iter().position(|c| c.id == cid) {
+                return Ok((ti, ci));
+            }
+        }
+        return Err(TimelineError::ClipNotFound(cid.to_string()));
+    }
+    let hint = target_name_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            TimelineError::InvalidSpec(
+                "対象場面の一意識別子または名前を指定してください".to_string(),
+            )
+        })?;
+    let mut matches = Vec::new();
+    for (ti, track) in seq.tracks.iter().enumerate() {
+        for (ci, clip) in track.clips.iter().enumerate() {
+            if clip.name == hint {
+                matches.push((ti, ci));
+            }
+        }
+    }
+    match matches.len() {
+        0 => Err(TimelineError::InvalidSpec(format!(
+            "「{hint}」という場面・クリップが見つかりません"
+        ))),
+        1 => Ok(matches[0]),
+        count => Err(TimelineError::InvalidSpec(format!(
+            "「{hint}」と同名の場面・クリップが {count} 件あるため特定できません。誤編集を防ぐため、対象の場面を一つに指定してください。"
+        ))),
+    }
+}
+
+fn next_tx_id(seq: &TimelineSequence) -> String {
+    let mut max_num = 0_u64;
+    for rec in &seq.edit_transactions {
+        if let Some(rest) = rec.tx_id.strip_prefix("tx_") {
+            if let Ok(n) = rest.parse::<u64>() {
+                max_num = max_num.max(n);
+            }
+        }
+    }
+    format!("tx_{}", max_num + 1)
+}
+
+fn trim_tx_history(seq: &mut TimelineSequence) {
+    if seq.edit_transactions.len() > MAX_EDIT_TRANSACTION_RECORDS {
+        let excess = seq.edit_transactions.len() - MAX_EDIT_TRANSACTION_RECORDS;
+        seq.edit_transactions.drain(0..excess);
+    }
+}
+
+/// Executes a multi-step automated edit transaction atomically with:
+/// - Cross-project isolation (`expected_project_id`)
+/// - Idempotent retry deduplication (and mismatch detection when same key carries different content!)
+/// - Disambiguated same-name scene protection
+/// - Pre-apply human-edit conflict detection (never silently overwrites)
+/// - Full atomic rollback on any mid-transaction failure
+/// - Lossless one-shot Undo snapshot & post-apply target hashes
+pub fn execute_idempotent_transaction(
+    seq: &mut TimelineSequence,
+    req: ExecuteIdempotentTransactionRequest,
+) -> Result<ExecuteIdempotentTransactionOutcome, TimelineError> {
+    if req.steps.is_empty() {
+        return Err(TimelineError::InvalidSpec(
+            "実行する自動編集ステップが 0 件です".to_string(),
+        ));
+    }
+    if let Some(ref exp_pid) = req.expected_project_id {
+        if !exp_pid.trim().is_empty() && exp_pid.trim() != seq.project_id {
+            return Err(TimelineError::InvalidSpec(format!(
+                "別作品（想定外の対象作品）への編集はブロックされました: expected={exp_pid}, actual={}",
+                seq.project_id
+            )));
+        }
+    }
+
+    let request_digest = compute_request_digest(&req);
+    let idempotency_key = req
+        .idempotency_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("idem_{request_digest}"));
+
+    if let Some(existing) = seq
+        .edit_transactions
+        .iter()
+        .rev()
+        .find(|rec| rec.idempotency_key == idempotency_key)
+    {
+        if existing.request_digest != request_digest {
+            return Err(TimelineError::InvalidSpec(
+                "同じ依頼識別子で異なる操作内容が指定されました。誤スキップを防ぐため新しい依頼識別子を指定してください。"
+                    .to_string(),
+            ));
+        }
+        if existing.status == EditTransactionStatus::Applied {
+            return Ok(ExecuteIdempotentTransactionOutcome {
+                record: existing.clone(),
+                deduplicated: true,
+                applied: false,
+                conflicted: false,
+            });
+        }
+    }
+
+    // Pre-apply human-edit conflict check before mutating anything.
+    for (target_key, expected_hash) in &req.expected_target_hashes {
+        let live_hash = if let Some(cid) = target_key.strip_prefix("compound:") {
+            compute_compound_state_hash(seq, cid)
+        } else {
+            compute_clip_state_hash(seq, target_key)
+        };
+        if let Some(actual) = live_hash {
+            if actual != *expected_hash {
+                let tx_id = next_tx_id(seq);
+                let rec = EditTransactionRecord {
+                    tx_id,
+                    idempotency_key,
+                    request_digest,
+                    label: if req.label.trim().is_empty() {
+                        "自動編集".to_string()
+                    } else {
+                        req.label.trim().to_string()
+                    },
+                    source_label: if req.source_label.trim().is_empty() {
+                        "CLI / MCP".to_string()
+                    } else {
+                        req.source_label.trim().to_string()
+                    },
+                    status: EditTransactionStatus::Conflicted,
+                    step_count: req.steps.len(),
+                    target_ids: vec![target_key.clone()],
+                    target_labels: vec![target_key.clone()],
+                    after_target_hashes: BTreeMap::new(),
+                    before_snapshot: None,
+                    conflict_detail: Some(
+                        "依頼の作成後に人が対象場面を手直ししています。自動上書きせず停止しました。"
+                            .to_string(),
+                    ),
+                    note: None,
+                };
+                seq.edit_transactions.push(rec.clone());
+                trim_tx_history(seq);
+                return Ok(ExecuteIdempotentTransactionOutcome {
+                    record: rec,
+                    deduplicated: false,
+                    applied: false,
+                    conflicted: true,
+                });
+            }
+        }
+    }
+
+    let before_snapshot = TransactionRollbackSnapshot::capture(seq);
+    let mut working = seq.clone();
+    working.edit_transactions.clear();
+
+    let mut target_ids: Vec<String> = Vec::new();
+    let mut target_labels: Vec<String> = Vec::new();
+
+    for step in &req.steps {
+        match step {
+            EditTransactionStep::RenameClip {
+                target_clip_id,
+                target_name_hint,
+                new_name,
+            } => {
+                let trimmed = new_name.trim();
+                if trimmed.is_empty() {
+                    return Err(TimelineError::InvalidSpec(
+                        "変更後の場面名を空にはできません".to_string(),
+                    ));
+                }
+                let (ti, ci) = resolve_unique_clip_indices(
+                    &working,
+                    target_clip_id.as_deref(),
+                    target_name_hint.as_deref(),
+                )?;
+                let clip = &mut working.tracks[ti].clips[ci];
+                let cid = clip.id.clone();
+                clip.name = trimmed.to_string();
+                if !target_ids.contains(&cid) {
+                    target_ids.push(cid);
+                    target_labels.push(trimmed.to_string());
+                }
+            }
+            EditTransactionStep::UpdateClipAdjustment {
+                target_clip_id,
+                target_name_hint,
+                adjustment,
+            } => {
+                adjustment.validate()?;
+                let (ti, ci) = resolve_unique_clip_indices(
+                    &working,
+                    target_clip_id.as_deref(),
+                    target_name_hint.as_deref(),
+                )?;
+                let clip = &mut working.tracks[ti].clips[ci];
+                let cid = clip.id.clone();
+                let cname = clip.name.clone();
+                clip.adjustment = adjustment.clone();
+                if !target_ids.contains(&cid) {
+                    target_ids.push(cid);
+                    target_labels.push(cname);
+                }
+            }
+            EditTransactionStep::UpdateClipTransform {
+                target_clip_id,
+                target_name_hint,
+                transform,
+            } => {
+                transform.validate()?;
+                let (ti, ci) = resolve_unique_clip_indices(
+                    &working,
+                    target_clip_id.as_deref(),
+                    target_name_hint.as_deref(),
+                )?;
+                let clip = &mut working.tracks[ti].clips[ci];
+                let cid = clip.id.clone();
+                let cname = clip.name.clone();
+                clip.transform = transform.clone();
+                if !target_ids.contains(&cid) {
+                    target_ids.push(cid);
+                    target_labels.push(cname);
+                }
+            }
+            EditTransactionStep::UpdateClipSceneSettings {
+                target_clip_id,
+                target_name_hint,
+                expected_project_id,
+                scene_settings,
+            } => {
+                if let Some(ref exp_pid) = expected_project_id {
+                    if !exp_pid.trim().is_empty() && exp_pid.trim() != working.project_id {
+                        return Err(TimelineError::InvalidSpec(
+                            "同名の別作品への設定変更はブロックされました".to_string(),
+                        ));
+                    }
+                }
+                let (ti, ci) = resolve_unique_clip_indices(
+                    &working,
+                    target_clip_id.as_deref(),
+                    target_name_hint.as_deref(),
+                )?;
+                let clip = &working.tracks[ti].clips[ci];
+                let cid = clip.id.clone();
+                let cname = clip.name.clone();
+                let normalized = scene_settings.clone().normalized();
+                if normalized.is_empty() {
+                    working.clip_scene_settings.remove(&cid);
+                } else {
+                    working.clip_scene_settings.insert(cid.clone(), normalized);
+                }
+                if !target_ids.contains(&cid) {
+                    target_ids.push(cid);
+                    target_labels.push(cname);
+                }
+            }
+            EditTransactionStep::RenameCompoundClip {
+                compound_id,
+                new_name,
+            } => {
+                let trimmed = new_name.trim();
+                if trimmed.is_empty() {
+                    return Err(TimelineError::InvalidSpec(
+                        "変更後の複合クリップ名を空にはできません".to_string(),
+                    ));
+                }
+                let def = working
+                    .compound_definitions
+                    .get_mut(compound_id)
+                    .ok_or_else(|| {
+                        TimelineError::InvalidSpec(format!(
+                            "複合クリップが見つかりません: {compound_id}"
+                        ))
+                    })?;
+                def.name = trimmed.to_string();
+                let key = format!("compound:{compound_id}");
+                if !target_ids.contains(&key) {
+                    target_ids.push(key);
+                    target_labels.push(trimmed.to_string());
+                }
+            }
+            EditTransactionStep::EnsureClipOnTrack { track_id, clip } => {
+                clip.validate()?;
+                let track = working
+                    .tracks
+                    .iter_mut()
+                    .find(|t| t.id == *track_id)
+                    .ok_or_else(|| TimelineError::TrackNotFound(track_id.clone()))?;
+                if !track.clips.iter().any(|existing| existing.id == clip.id) {
+                    track.clips.push(clip.clone());
+                }
+                if !target_ids.contains(&clip.id) {
+                    target_ids.push(clip.id.clone());
+                    target_labels.push(clip.name.clone());
+                }
+            }
+        }
+    }
+
+    let mut after_target_hashes = BTreeMap::new();
+    for tid in &target_ids {
+        let h_opt = if let Some(cid) = tid.strip_prefix("compound:") {
+            compute_compound_state_hash(&working, cid)
+        } else {
+            compute_clip_state_hash(&working, tid)
+        };
+        if let Some(h) = h_opt {
+            after_target_hashes.insert(tid.clone(), h);
+        }
+    }
+
+    // Commit staged changes atomically.
+    seq.tracks = working.tracks;
+    seq.compound_definitions = working.compound_definitions;
+    seq.clip_scene_settings = working.clip_scene_settings;
+
+    let tx_id = next_tx_id(seq);
+    let rec = EditTransactionRecord {
+        tx_id,
+        idempotency_key,
+        request_digest,
+        label: if req.label.trim().is_empty() {
+            "自動編集".to_string()
+        } else {
+            req.label.trim().to_string()
+        },
+        source_label: if req.source_label.trim().is_empty() {
+            "CLI / MCP".to_string()
+        } else {
+            req.source_label.trim().to_string()
+        },
+        status: EditTransactionStatus::Applied,
+        step_count: req.steps.len(),
+        target_ids,
+        target_labels,
+        after_target_hashes,
+        before_snapshot: Some(before_snapshot),
+        conflict_detail: None,
+        note: None,
+    };
+    seq.edit_transactions.push(rec.clone());
+    trim_tx_history(seq);
+
+    Ok(ExecuteIdempotentTransactionOutcome {
+        record: rec,
+        deduplicated: false,
+        applied: true,
+        conflicted: false,
+    })
+}
+
+/// Reverts an applied automated edit transaction in one shot.
+/// Protects post-apply human edits: refuses to undo if any touched target's live hash
+/// differs from `after_target_hashes` unless `force == true`.
+pub fn undo_edit_transaction(
+    seq: &mut TimelineSequence,
+    tx_id: &str,
+    force: bool,
+) -> Result<EditTransactionRecord, TimelineError> {
+    let idx = seq
+        .edit_transactions
+        .iter()
+        .position(|r| r.tx_id == tx_id)
+        .ok_or_else(|| {
+            TimelineError::InvalidSpec(format!("自動編集履歴が見つかりません: {tx_id}"))
+        })?;
+    let status = seq.edit_transactions[idx].status;
+    if status != EditTransactionStatus::Applied {
+        return Err(TimelineError::InvalidSpec(format!(
+            "状態「{}」の自動編集は取り消しできません",
+            status.label_ja()
+        )));
+    }
+
+    if !force {
+        for (tid, recorded_after_hash) in &seq.edit_transactions[idx].after_target_hashes {
+            let live_hash = if let Some(cid) = tid.strip_prefix("compound:") {
+                compute_compound_state_hash(seq, cid)
+            } else {
+                compute_clip_state_hash(seq, tid)
+            };
+            if live_hash.as_deref() != Some(recorded_after_hash.as_str()) {
+                return Err(TimelineError::InvalidSpec(
+                    "この自動編集の適用後に人が対象場面を手直ししています。手直しを消さないよう一括取り消しを停止しました。"
+                        .to_string(),
+                ));
+            }
+        }
+    }
+
+    let snapshot = seq.edit_transactions[idx]
+        .before_snapshot
+        .clone()
+        .ok_or_else(|| {
+            TimelineError::InvalidSpec("取り消し用の直前スナップショットがありません".to_string())
+        })?;
+    snapshot.restore_into(seq);
+
+    let rec = &mut seq.edit_transactions[idx];
+    rec.status = EditTransactionStatus::Undone;
+    rec.before_snapshot = None;
+    rec.note = Some(if force {
+        "確認のうえ強制一括取り消し".to_string()
+    } else {
+        "一括取り消し完了".to_string()
+    });
+    Ok(rec.clone())
+}

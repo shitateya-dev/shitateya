@@ -8,6 +8,7 @@ pub mod compound;
 pub mod cube_lut;
 pub mod depth_camera;
 pub mod export_encoding;
+pub mod idempotent_tx;
 pub mod image_sequence;
 pub mod karaoke;
 pub mod keying;
@@ -1573,6 +1574,10 @@ pub struct TimelineSequence {
     /// Optional per-instance metadata (usage role & episode label) for compound proxy clips.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub compound_instance_metadata: BTreeMap<String, CompoundInstanceMeta>,
+    /// Persisted automated edit transaction journal for idempotent retries, conflict stops,
+    /// and one-shot atomic undo (Issue #481).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edit_transactions: Vec<idempotent_tx::EditTransactionRecord>,
     /// Optional exact rational delivery frame rate numerator (e.g. `24000` for 23.976fps,
     /// `30000` for 29.97fps). Omitted in legacy integer-fps `.sht` files for 100% compatibility.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1634,6 +1639,7 @@ impl TimelineSequence {
             track_voice_cleanup: BTreeMap::new(),
             compound_definitions: BTreeMap::new(),
             compound_instance_metadata: BTreeMap::new(),
+            edit_transactions: Vec::new(),
             fps_num: None,
             fps_den: None,
             drop_frame_timecode: false,

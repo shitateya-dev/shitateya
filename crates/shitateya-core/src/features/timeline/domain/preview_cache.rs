@@ -1328,6 +1328,7 @@ pub fn slice_sequence_for_preview_segment(
         track_voice_cleanup: BTreeMap::new(),
         compound_definitions: BTreeMap::new(),
         compound_instance_metadata: BTreeMap::new(),
+        edit_transactions: Vec::new(),
         fps_num: sequence.fps_num,
         fps_den: sequence.fps_den,
         drop_frame_timecode: sequence.drop_frame_timecode,
