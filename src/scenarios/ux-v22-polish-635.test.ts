@@ -1,4 +1,6 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -503,16 +505,29 @@ describe("Issue #635 / PR #636: UX v22 polish — contrast, typography, disabled
   });
 
   it("Scenario 4: compiled Tailwind v4 CSS places disabled:* rules after hover:* rules", () => {
-    const assetsDir = "dist/assets";
-    expect(existsSync(assetsDir), "dist/assets must exist after pnpm build").toBe(true);
-    const cssFile = readdirSync(assetsDir).find((f) => f.endsWith(".css"));
-    if (!cssFile) throw new Error("Expected compiled CSS bundle in dist/assets");
-    const css = readFileSync(path.join(assetsDir, cssFile), "utf8");
-    const lastHoverBorder = css.lastIndexOf(".hover\\:border-\\[var\\(--accent-focus\\)\\]:hover");
-    const firstDisabledBorder = css.indexOf(
-      ".disabled\\:border-\\[var\\(--select-border-disabled\\)\\]:disabled",
-    );
-    expect(lastHoverBorder).toBeGreaterThan(-1);
-    expect(firstDisabledBorder).toBeGreaterThan(lastHoverBorder);
-  });
+    let tempOutDir: string | null = null;
+    try {
+      let assetsDir = "dist/assets";
+      if (!existsSync(assetsDir) || !readdirSync(assetsDir).some((f) => f.endsWith(".css"))) {
+        tempOutDir = mkdtempSync(path.join(os.tmpdir(), "shitateya-css-check-"));
+        execFileSync("pnpm", ["exec", "vite", "build", "--outDir", tempOutDir], {
+          stdio: "pipe",
+        });
+        assetsDir = path.join(tempOutDir, "assets");
+      }
+      const cssFile = readdirSync(assetsDir).find((f) => f.endsWith(".css"));
+      if (!cssFile) throw new Error("Expected compiled CSS bundle in assets directory");
+      const css = readFileSync(path.join(assetsDir, cssFile), "utf8");
+      const lastHoverBorder = css.lastIndexOf(
+        ".hover\\:border-\\[var\\(--accent-focus\\)\\]:hover",
+      );
+      const firstDisabledBorder = css.indexOf(
+        ".disabled\\:border-\\[var\\(--select-border-disabled\\)\\]:disabled",
+      );
+      expect(lastHoverBorder).toBeGreaterThan(-1);
+      expect(firstDisabledBorder).toBeGreaterThan(lastHoverBorder);
+    } finally {
+      if (tempOutDir) rmSync(tempOutDir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
