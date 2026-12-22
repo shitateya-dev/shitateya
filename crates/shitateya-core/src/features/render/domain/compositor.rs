@@ -755,6 +755,8 @@ pub(crate) fn render_retouch_layer(
             layer_canvas.width(),
             layer_canvas.height(),
             spec.selection.as_ref(),
+            spec.mask_disabled,
+            spec.mask_inverted,
         )?)
     } else {
         None
@@ -770,9 +772,15 @@ pub(crate) fn render_retouch_layer(
         match effect {
             LayerEffectSpec::GaussianBlur { radius } => {
                 if let Some(ref mut session) = brush_session {
-                    session.flush_mask_phase();
+                    session.flush_mask_phase(&mut layer_canvas);
                 }
-                layer_canvas.apply_gaussian_blur(*radius)?;
+                if let Some(sel) = spec.selection.as_ref() {
+                    apply_with_selection(&mut layer_canvas, sel, |working| {
+                        working.apply_gaussian_blur(*radius)
+                    })?;
+                } else {
+                    layer_canvas.apply_gaussian_blur(*radius)?;
+                }
             }
             LayerEffectSpec::DropShadow {
                 offset_x,
@@ -782,7 +790,7 @@ pub(crate) fn render_retouch_layer(
                 opacity,
             } => {
                 if let Some(ref mut session) = brush_session {
-                    session.flush_mask_phase();
+                    session.flush_mask_phase(&mut layer_canvas);
                 }
                 layer_canvas.apply_drop_shadow(
                     *offset_x,
@@ -798,13 +806,13 @@ pub(crate) fn render_retouch_layer(
                 opacity,
             } => {
                 if let Some(ref mut session) = brush_session {
-                    session.flush_mask_phase();
+                    session.flush_mask_phase(&mut layer_canvas);
                 }
                 layer_canvas.apply_stroke_border(*width_px, color_hex, *opacity)?;
             }
             LayerEffectSpec::RoundedMask { radius_px } => {
                 if let Some(ref mut session) = brush_session {
-                    session.flush_mask_phase();
+                    session.flush_mask_phase(&mut layer_canvas);
                 }
                 apply_rounded_mask_in_transform(
                     &mut layer_canvas,
@@ -816,12 +824,16 @@ pub(crate) fn render_retouch_layer(
             }
             LayerEffectSpec::AlphaMask(mask) => {
                 if let Some(ref mut session) = brush_session {
-                    session.flush_mask_phase();
+                    session.flush_mask_phase(&mut layer_canvas);
                 }
                 layer_canvas.apply_alpha_mask(mask)?;
             }
             LayerEffectSpec::ToneCurve(curve) => {
-                layer_canvas.apply_tone_curve(curve)?;
+                if let Some(sel) = spec.selection.as_ref() {
+                    apply_tone_curve_in_selection(&mut layer_canvas, curve, sel)?;
+                } else {
+                    layer_canvas.apply_tone_curve(curve)?;
+                }
             }
             LayerEffectSpec::BrushStroke(stroke) => {
                 if let Some(ref mut session) = brush_session {
@@ -829,6 +841,10 @@ pub(crate) fn render_retouch_layer(
                 }
             }
         }
+    }
+
+    if let Some(ref mut session) = brush_session {
+        session.flush_mask_phase(&mut layer_canvas);
     }
 
     Ok(layer_canvas)
@@ -1059,6 +1075,16 @@ pub(crate) fn render_adjustment_layer(
             LayerEffectSpec::DropShadow { .. }
             | LayerEffectSpec::StrokeBorder { .. }
             | LayerEffectSpec::BrushStroke(_) => {}
+        }
+    }
+
+    if spec.mask_disabled {
+        mask = None;
+    } else if spec.mask_inverted {
+        if let Some(ref mut mask_canvas) = mask {
+            for px in mask_canvas.pixels_mut() {
+                px.a = (1.0 - px.a).clamp(0.0, 1.0);
+            }
         }
     }
 

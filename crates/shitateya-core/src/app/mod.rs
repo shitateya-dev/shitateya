@@ -59,10 +59,10 @@ use crate::features::project::application::ports::{
 };
 use crate::features::project::domain::hub::{DialogDirs, DialogKind, ProjectHubSnapshot};
 use crate::features::project::domain::{
-    BlendMode, BrushStrokeMode, CanvasSelection, CanvasSpec, ColorAdjustment, ColorWheelsSpec,
-    CropRect, HslAdjustment, HslBandAdjustment, LayerBrushStroke, LayerEffectEntry,
-    LayerEffectKind, LayerKind, LayerTransform, LevelsAdjustment, LevelsChannel, MediaAsset,
-    MediaAssetKind, Model3dLayerEnvironmentPreset, Model3dLayerPatch, Model3dLayerSpec,
+    format_corrupt_project_file_error, BlendMode, BrushStrokeMode, CanvasSelection, CanvasSpec,
+    ColorAdjustment, ColorWheelsSpec, CropRect, HslAdjustment, HslBandAdjustment, LayerBrushStroke,
+    LayerEffectEntry, LayerEffectKind, LayerKind, LayerTransform, LevelsAdjustment, LevelsChannel,
+    MediaAsset, MediaAssetKind, Model3dLayerEnvironmentPreset, Model3dLayerPatch, Model3dLayerSpec,
     ProductionDeliverableKind, ProjectDocument, ProjectError, ProjectToneCurve,
     SelectionShape as ProjectSelectionShape, SeriesEpisodeRecord, SeriesRecord, ShapeKind,
     ShapeLayerPatch, ShapeLayerSpec, TextAlign, TextLayerPatch, TextLayerSpec, WorkspaceMode,
@@ -514,8 +514,9 @@ impl ShitateyaApp {
         let trimmed_path = path.trim();
         let raw = self.project_flows().load_raw_bundle(trimmed_path)?;
         let mut bundle: ShtProjectBundle = serde_json::from_str(&raw).map_err(|err| {
-            CoreError::Project(ProjectError::Storage(format!(
-                "Deserialize '{trimmed_path}' failed: {err}"
+            CoreError::Project(ProjectError::Storage(format_corrupt_project_file_error(
+                trimmed_path,
+                &err.to_string(),
             )))
         })?;
         let existing_uid = bundle
@@ -685,8 +686,9 @@ impl ShitateyaApp {
     ) -> Result<ProjectSnapshot, CoreError> {
         let raw = self.project_flows().load_raw_bundle(path)?;
         let mut bundle: ShtProjectBundle = serde_json::from_str(&raw).map_err(|err| {
-            CoreError::Project(ProjectError::Storage(format!(
-                "Deserialize '{path}' failed: {err}"
+            CoreError::Project(ProjectError::Storage(format_corrupt_project_file_error(
+                path,
+                &err.to_string(),
             )))
         })?;
         self.resolve_bundle_assets(&mut bundle, path)?;
@@ -1236,6 +1238,20 @@ impl ShitateyaApp {
             .project_flows()
             .clear_layer_brush_strokes(project_id, layer_id)?;
         self.finish_project_edit(project_id, snapshot, source, "Layer brush strokes cleared")
+    }
+
+    pub fn set_layer_mask_options(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+        disabled: bool,
+        inverted: bool,
+        source: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        let snapshot = self
+            .project_flows()
+            .set_layer_mask_options(project_id, layer_id, disabled, inverted)?;
+        self.finish_project_edit(project_id, snapshot, source, "Layer mask options updated")
     }
 
     pub fn undo(&self, project_id: &str, source: &str) -> Result<ProjectSnapshot, CoreError> {
@@ -3438,6 +3454,8 @@ fn to_retouch_render_request(doc: &ProjectDocument) -> RetouchRenderRequest {
                     .iter()
                     .map(to_brush_stroke_spec)
                     .collect(),
+                mask_disabled: layer.mask_disabled,
+                mask_inverted: layer.mask_inverted,
                 selection: None,
                 vector: to_vector_layer_spec(layer.text_spec.as_ref(), layer.shape_spec.as_ref())
                     .map(|content| VectorLayerSpec {

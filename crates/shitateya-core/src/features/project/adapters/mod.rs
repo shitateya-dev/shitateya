@@ -21,7 +21,8 @@ use crate::features::project::application::ports::{
     ClockPort, IdGeneratorPort, ProjectRepositoryPort, PsdImporterPort,
 };
 use crate::features::project::domain::{
-    BlendMode, Layer, LayerKind, ProjectDocument, ProjectError, ProjectHistory,
+    format_corrupt_project_file_error, BlendMode, Layer, LayerKind, ProjectDocument, ProjectError,
+    ProjectHistory,
 };
 
 pub struct InMemoryProjectRepository {
@@ -72,9 +73,7 @@ impl ProjectRepositoryPort for InMemoryProjectRepository {
     fn load_document_from_path(&self, path: &str) -> Result<ProjectDocument, ProjectError> {
         let content = self.load_raw_bundle_from_path(path)?;
         serde_json::from_str(&content).map_err(|err| {
-            ProjectError::Storage(format!(
-                "プロジェクトファイル '{path}' を読み込めません（破損または途中切れの可能性があります。バックアップからの復元を確認してください）: {err}"
-            ))
+            ProjectError::Storage(format_corrupt_project_file_error(path, &err.to_string()))
         })
     }
 
@@ -113,8 +112,16 @@ impl ProjectRepositoryPort for InMemoryProjectRepository {
     }
 
     fn load_raw_bundle_from_path(&self, path: &str) -> Result<String, ProjectError> {
-        fs::read_to_string(path)
-            .map_err(|err| ProjectError::Storage(format!("Read '{path}' failed: {err}")))
+        fs::read_to_string(path).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::InvalidData {
+                ProjectError::Storage(format_corrupt_project_file_error(
+                    path,
+                    "文字コード（UTF-8）が不正です",
+                ))
+            } else {
+                ProjectError::Storage(format!("Read '{path}' failed: {err}"))
+            }
+        })
     }
 
     fn list_project_ids(&self) -> Result<Vec<String>, ProjectError> {

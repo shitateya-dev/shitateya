@@ -5,7 +5,7 @@ use std::path::Path;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
-use image::{DynamicImage, ImageFormat, ImageReader, RgbaImage};
+use image::{DynamicImage, ImageFormat, ImageReader, Rgb, RgbImage, RgbaImage};
 
 mod composite_cache;
 mod system_fonts;
@@ -146,22 +146,26 @@ impl ImageRendererPort for LinearF32ImageRenderer {
             ))
         })?;
 
-        let dynamic = match target_dimensions {
-            Some((tw, th)) if tw > 0 && th > 0 && (tw != width || th != height) => {
-                DynamicImage::ImageRgba8(rgba_image).resize_exact(tw, th, FilterType::Lanczos3)
-            }
-            _ => DynamicImage::ImageRgba8(rgba_image),
-        };
-
         let mut cursor = Cursor::new(Vec::new());
         match format {
             ImageExportFormat::Png => {
+                let dynamic = resize_rgba_if_needed(rgba_image, width, height, target_dimensions);
                 dynamic
                     .write_to(&mut cursor, ImageFormat::Png)
                     .map_err(|err| RenderError::Backend(format!("PNG encode failed: {err}")))?;
             }
             ImageExportFormat::Jpeg => {
-                let rgb = dynamic.to_rgb8();
+                // Flatten straight-alpha RGBA onto pure white (Photoshop-standard JPEG matting)
+                // BEFORE resampling so transparent RGB payloads never bleed into opaque edges.
+                let flattened = flatten_rgba_on_white(&rgba_image);
+                let rgb = match target_dimensions {
+                    Some((tw, th)) if tw > 0 && th > 0 && (tw != width || th != height) => {
+                        DynamicImage::ImageRgb8(flattened)
+                            .resize_exact(tw, th, FilterType::Lanczos3)
+                            .to_rgb8()
+                    }
+                    _ => flattened,
+                };
                 let jpeg_quality = quality.unwrap_or(90).clamp(1, 100);
                 let mut encoder = JpegEncoder::new_with_quality(&mut cursor, jpeg_quality);
                 encoder
@@ -169,6 +173,7 @@ impl ImageRendererPort for LinearF32ImageRenderer {
                     .map_err(|err| RenderError::Backend(format!("JPEG encode failed: {err}")))?;
             }
             ImageExportFormat::Webp => {
+                let dynamic = resize_rgba_if_needed(rgba_image, width, height, target_dimensions);
                 // `image-webp` encodes WebP cleanly without external runtime dependencies.
                 dynamic
                     .write_to(&mut cursor, ImageFormat::WebP)
@@ -190,4 +195,41 @@ impl ImageRendererPort for LinearF32ImageRenderer {
         fs::write(target, bytes)
             .map_err(|err| RenderError::Backend(format!("Write image failed: {err}")))
     }
+}
+
+fn resize_rgba_if_needed(
+    rgba_image: RgbaImage,
+    width: u32,
+    height: u32,
+    target_dimensions: Option<(u32, u32)>,
+) -> DynamicImage {
+    match target_dimensions {
+        Some((tw, th)) if tw > 0 && th > 0 && (tw != width || th != height) => {
+            DynamicImage::ImageRgba8(rgba_image).resize_exact(tw, th, FilterType::Lanczos3)
+        }
+        _ => DynamicImage::ImageRgba8(rgba_image),
+    }
+}
+
+fn flatten_rgba_on_white(rgba: &RgbaImage) -> RgbImage {
+    let (width, height) = rgba.dimensions();
+    let mut rgb = RgbImage::new(width, height);
+    for (dst, src) in rgb.pixels_mut().zip(rgba.pixels()) {
+        let [r, g, b, a] = src.0;
+        let out = match a {
+            0 => [255, 255, 255],
+            255 => [r, g, b],
+            alpha => {
+                let a_f = f32::from(alpha) / 255.0;
+                let inv = 1.0 - a_f;
+                [
+                    (f32::from(r) * a_f + 255.0 * inv).round().clamp(0.0, 255.0) as u8,
+                    (f32::from(g) * a_f + 255.0 * inv).round().clamp(0.0, 255.0) as u8,
+                    (f32::from(b) * a_f + 255.0 * inv).round().clamp(0.0, 255.0) as u8,
+                ]
+            }
+        };
+        *dst = Rgb(out);
+    }
+    rgb
 }
