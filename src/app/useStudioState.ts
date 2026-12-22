@@ -93,8 +93,11 @@ import type {
   LayerKindDto,
   MediaAssetDto_Serialize,
   MediaAssetKindDto,
+  ProductionDeliverableKindDto,
   ProjectHubSnapshotDto_Serialize,
   ProjectSnapshotDto_Serialize,
+  SeriesEpisodeRecordDto,
+  SeriesRecordDto,
   ShapeLayerSpecDto_Serialize,
   SubtitleAnimationDto,
   SubtitleCueDto,
@@ -1851,8 +1854,46 @@ export interface StudioStateController {
   removeRegisteredProjectFolder?: (folderIdOrPath: string) => Promise<void>;
   openProjectFromHub?: (path: string) => Promise<void>;
   browseProjectFromOtherLocation?: () => Promise<void>;
-  saveProjectToDefaultFolder?: (fileName?: string) => Promise<void>;
-  saveProjectAsOneOff?: (suggestedFileName?: string) => Promise<void>;
+  saveProjectToDefaultFolder?: (
+    fileName?: string,
+    productionAssignment?: {
+      seriesId: string | null;
+      episodeId: string | null;
+      deliverableKind: ProductionDeliverableKindDto;
+      shareSeriesSettings: boolean;
+    } | null,
+  ) => Promise<void>;
+  saveProjectAsOneOff?: (
+    suggestedFileName?: string,
+    productionAssignment?: {
+      seriesId: string | null;
+      episodeId: string | null;
+      deliverableKind: ProductionDeliverableKindDto;
+      shareSeriesSettings: boolean;
+    } | null,
+  ) => Promise<void>;
+  createProjectSeries?: (title: string) => Promise<SeriesRecordDto | null>;
+  renameProjectSeries?: (seriesId: string, newTitle: string) => Promise<void>;
+  addSeriesEpisode?: (
+    seriesId: string,
+    title: string,
+    episodeNumber?: number,
+  ) => Promise<SeriesEpisodeRecordDto | null>;
+  renameSeriesEpisode?: (seriesId: string, episodeId: string, newTitle: string) => Promise<void>;
+  reorderSeriesEpisodes?: (seriesId: string, orderedEpisodeIds: string[]) => Promise<void>;
+  assignProjectProduction?: (input: {
+    seriesId: string | null;
+    episodeId: string | null;
+    deliverableKind: ProductionDeliverableKindDto;
+    shareSeriesSettings: boolean;
+  }) => Promise<void>;
+  assignProjectFileProduction?: (input: {
+    path: string;
+    seriesId: string | null;
+    episodeId: string | null;
+    deliverableKind: ProductionDeliverableKindDto;
+    shareSeriesSettings: boolean;
+  }) => Promise<void>;
   pickProjectDirectory?: (options: {
     title: string;
     defaultPath?: string;
@@ -2125,11 +2166,13 @@ export function useStudioState(
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [openProjectModalOpen, setOpenProjectModalOpen] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
-    return new URLSearchParams(window.location.search).get("demo") === "project-hub";
+    const demo = new URLSearchParams(window.location.search).get("demo");
+    return demo === "project-hub" || demo === "series-episodes";
   });
   const [saveProjectModalOpen, setSaveProjectModalOpen] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
-    return new URLSearchParams(window.location.search).get("demo") === "save-project";
+    const demo = new URLSearchParams(window.location.search).get("demo");
+    return demo === "save-project" || demo === "save-series";
   });
   const [projectHub, setProjectHub] = useState<ProjectHubSnapshotDto_Serialize | null>(null);
   const [presetsPanelOpen, setPresetsPanelOpen] = useState<boolean>(
@@ -2228,9 +2271,34 @@ export function useStudioState(
         setSyncEvents(events);
 
         const initialWorkspace = readInitialWorkspaceFromQuery();
+        const demoParam =
+          typeof window !== "undefined"
+            ? new URLSearchParams(window.location.search).get("demo")
+            : null;
         let activeProj: ProjectSnapshotDto_Serialize;
         if (launchPath && launchPath.trim() !== "") {
           activeProj = await client.openProject({ path: launchPath });
+        } else if (demoParam === "series-episodes" || demoParam === "series-topbar") {
+          const ext = client as ExtendedStudioClient;
+          const hub = ext.getProjectHub ? await ext.getProjectHub() : null;
+          const demoSeriesPath = hub?.lastOpenedProjectPath ?? null;
+          if (demoSeriesPath) {
+            activeProj = await client.openProject({ path: demoSeriesPath });
+          } else {
+            const created = await client.createProject({
+              name: "Untitled",
+              canvas: {
+                width: 1920,
+                height: 1080,
+                fps: 30,
+                backgroundHex: "#141518",
+              },
+            });
+            activeProj =
+              initialWorkspace !== created.activeWorkspace
+                ? await client.setWorkspace({ projectId: created.id, workspace: initialWorkspace })
+                : created;
+          }
         } else {
           const created = await client.createProject({
             name: "Untitled",
@@ -2586,7 +2654,15 @@ export function useStudioState(
   }, [refreshProjectHub]);
 
   const saveProjectAsOneOff = useCallback(
-    async (suggestedFileName?: string) => {
+    async (
+      suggestedFileName?: string,
+      productionAssignment?: {
+        seriesId: string | null;
+        episodeId: string | null;
+        deliverableKind: ProductionDeliverableKindDto;
+        shareSeriesSettings: boolean;
+      } | null,
+    ) => {
       if (!project) return;
       const picked = await client.pickFilePath({
         title: "今回だけ別の場所にプロジェクトを保存 (.sht)",
@@ -2596,6 +2672,17 @@ export function useStudioState(
         dialogKind: "project_save",
       });
       if (!picked) return;
+      const ext = client as ExtendedStudioClient;
+      if (productionAssignment && ext.assignProjectProduction) {
+        const assigned = await ext.assignProjectProduction({
+          projectId: project.id,
+          seriesId: productionAssignment.seriesId,
+          episodeId: productionAssignment.episodeId,
+          deliverableKind: productionAssignment.deliverableKind,
+          shareSeriesSettings: productionAssignment.shareSeriesSettings,
+        });
+        setProject(assigned);
+      }
       const normalizedPath = ensureShtExtension(picked);
       const saved = await runAction(
         () => client.saveProject({ projectId: project.id, path: normalizedPath }),
@@ -2611,9 +2698,27 @@ export function useStudioState(
   );
 
   const saveProjectToDefaultFolder = useCallback(
-    async (fileName?: string) => {
+    async (
+      fileName?: string,
+      productionAssignment?: {
+        seriesId: string | null;
+        episodeId: string | null;
+        deliverableKind: ProductionDeliverableKindDto;
+        shareSeriesSettings: boolean;
+      } | null,
+    ) => {
       if (!project) return;
       const ext = client as ExtendedStudioClient;
+      if (productionAssignment && ext.assignProjectProduction) {
+        const assigned = await ext.assignProjectProduction({
+          projectId: project.id,
+          seriesId: productionAssignment.seriesId,
+          episodeId: productionAssignment.episodeId,
+          deliverableKind: productionAssignment.deliverableKind,
+          shareSeriesSettings: productionAssignment.shareSeriesSettings,
+        });
+        setProject(assigned);
+      }
       let targetPath: string;
       if (ext.resolveNewProjectSavePath) {
         targetPath = await ext.resolveNewProjectSavePath({
@@ -2634,6 +2739,189 @@ export function useStudioState(
       }
     },
     [client, project, refreshProjectHub, runAction],
+  );
+
+  const createProjectSeries = useCallback(
+    async (title: string): Promise<SeriesRecordDto | null> => {
+      const ext = client as ExtendedStudioClient;
+      const fn = ext.createProjectSeries;
+      if (!fn) return null;
+      const res = await runAction(() => fn({ title }), `シリーズを作成しました: ${title}`);
+      if (!res) return null;
+      setProjectHub(res.hub);
+      return res.series;
+    },
+    [client, runAction],
+  );
+
+  const renameProjectSeries = useCallback(
+    async (seriesId: string, newTitle: string) => {
+      const ext = client as ExtendedStudioClient;
+      const fn = ext.renameProjectSeries;
+      if (!fn) return;
+      const updatedHub = await runAction(
+        () => fn({ seriesId, newTitle }),
+        `シリーズ名を変更しました: ${newTitle}`,
+      );
+      if (updatedHub) {
+        setProjectHub(updatedHub);
+        setProject((prev) =>
+          prev?.productionContext?.seriesId === seriesId
+            ? {
+                ...prev,
+                productionContext: { ...prev.productionContext, seriesTitle: newTitle.trim() },
+              }
+            : prev,
+        );
+      }
+    },
+    [client, runAction],
+  );
+
+  const addSeriesEpisode = useCallback(
+    async (
+      seriesId: string,
+      title: string,
+      episodeNumber?: number,
+    ): Promise<SeriesEpisodeRecordDto | null> => {
+      const ext = client as ExtendedStudioClient;
+      const fn = ext.addSeriesEpisode;
+      if (!fn) return null;
+      const res = await runAction(
+        () => fn({ seriesId, title, episodeNumber: episodeNumber ?? null }),
+        `話を追加しました: ${title}`,
+      );
+      if (!res) return null;
+      setProjectHub(res.hub);
+      return res.episode;
+    },
+    [client, runAction],
+  );
+
+  const renameSeriesEpisode = useCallback(
+    async (seriesId: string, episodeId: string, newTitle: string) => {
+      const ext = client as ExtendedStudioClient;
+      const fn = ext.renameSeriesEpisode;
+      if (!fn) return;
+      const updatedHub = await runAction(
+        () => fn({ seriesId, episodeId, newTitle }),
+        `話の題名を変更しました: ${newTitle}`,
+      );
+      if (updatedHub) {
+        setProjectHub(updatedHub);
+        setProject((prev) =>
+          prev?.productionContext?.seriesId === seriesId &&
+          prev?.productionContext?.episodeId === episodeId
+            ? {
+                ...prev,
+                productionContext: { ...prev.productionContext, episodeTitle: newTitle.trim() },
+              }
+            : prev,
+        );
+      }
+    },
+    [client, runAction],
+  );
+
+  const reorderSeriesEpisodes = useCallback(
+    async (seriesId: string, orderedEpisodeIds: string[]) => {
+      const ext = client as ExtendedStudioClient;
+      const fn = ext.reorderSeriesEpisodes;
+      if (!fn) return;
+      const updatedHub = await runAction(
+        () => fn({ seriesId, orderedEpisodeIds }),
+        "話の順番を変更しました",
+      );
+      if (updatedHub) {
+        setProjectHub(updatedHub);
+        const updatedSeries = updatedHub.series.find((s) => s.id === seriesId);
+        setProject((prev) => {
+          if (!prev?.productionContext || prev.productionContext.seriesId !== seriesId) {
+            return prev;
+          }
+          const matchedEp = updatedSeries?.episodes.find(
+            (ep) => ep.id === prev.productionContext?.episodeId,
+          );
+          if (!matchedEp) return prev;
+          return {
+            ...prev,
+            productionContext: {
+              ...prev.productionContext,
+              episodeOrder: matchedEp.episodeOrder,
+              episodeNumber: matchedEp.episodeNumber,
+              episodeTitle: matchedEp.title,
+            },
+          };
+        });
+      }
+    },
+    [client, runAction],
+  );
+
+  const assignProjectProduction = useCallback(
+    async (input: {
+      seriesId: string | null;
+      episodeId: string | null;
+      deliverableKind: ProductionDeliverableKindDto;
+      shareSeriesSettings: boolean;
+    }) => {
+      if (!project) return;
+      const ext = client as ExtendedStudioClient;
+      const fn = ext.assignProjectProduction;
+      if (!fn) return;
+      const updated = await runAction(
+        () =>
+          fn({
+            projectId: project.id,
+            seriesId: input.seriesId,
+            episodeId: input.episodeId,
+            deliverableKind: input.deliverableKind,
+            shareSeriesSettings: input.shareSeriesSettings,
+          }),
+        input.seriesId ? "作品のシリーズ所属を更新しました" : "単発作品へ切り替えました",
+      );
+      if (updated) {
+        setProject(updated);
+        setIsDirty(true);
+        void refreshProjectHub();
+      }
+    },
+    [client, project, refreshProjectHub, runAction],
+  );
+
+  const assignProjectFileProduction = useCallback(
+    async (input: {
+      path: string;
+      seriesId: string | null;
+      episodeId: string | null;
+      deliverableKind: ProductionDeliverableKindDto;
+      shareSeriesSettings: boolean;
+    }) => {
+      const ext = client as ExtendedStudioClient;
+      const fn = ext.assignProjectFileProduction;
+      if (!fn) return;
+      const updatedHub = await runAction(
+        () =>
+          fn({
+            path: input.path,
+            seriesId: input.seriesId,
+            episodeId: input.episodeId,
+            deliverableKind: input.deliverableKind,
+            shareSeriesSettings: input.shareSeriesSettings,
+          }),
+        input.seriesId ? "作品のシリーズ・各話所属を更新しました" : "単発作品へ切り替えました",
+      );
+      if (updatedHub) {
+        setProjectHub(updatedHub);
+        const matched = updatedHub.projects.find((p) => p.path === input.path);
+        setProject((prev) =>
+          prev && prev.filePath === input.path
+            ? { ...prev, productionContext: matched?.productionContext }
+            : prev,
+        );
+      }
+    },
+    [client, runAction],
   );
 
   const saveProjectAs = useCallback(async () => {
@@ -5296,6 +5584,13 @@ export function useStudioState(
     browseProjectFromOtherLocation,
     saveProjectToDefaultFolder,
     saveProjectAsOneOff,
+    createProjectSeries,
+    renameProjectSeries,
+    addSeriesEpisode,
+    renameSeriesEpisode,
+    reorderSeriesEpisodes,
+    assignProjectProduction,
+    assignProjectFileProduction,
     pickProjectDirectory,
     switchWorkspace,
     updateProjectSettings,

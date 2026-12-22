@@ -5,9 +5,15 @@ import type {
   ProjectHubSnapshotDto_Serialize,
   RegisteredFolderDto,
 } from "../../generated/bindings";
+import { getDeliverableKindLabel, isStandaloneProject } from "../project/seriesProductionModel";
 
 export type ProjectHubFilter =
-  { kind: "all" } | { kind: "recent" } | { kind: "default" } | { kind: "folder"; folderId: string };
+  | { kind: "all" }
+  | { kind: "standalone" }
+  | { kind: "recent" }
+  | { kind: "default" }
+  | { kind: "folder"; folderId: string }
+  | { kind: "series"; seriesId: string };
 
 export const DEFAULT_BROWSER_PROJECTS_DIR = "~/Documents/Shitateya/Projects";
 
@@ -50,10 +56,18 @@ export function filterProjectHubEntries(
 ): DiscoveredProjectFileDto_Serialize[] {
   const query = rawQuery.trim().toLowerCase();
   return projects.filter((item) => {
+    if (filter.kind === "standalone" && !isStandaloneProject(item.productionContext)) return false;
     if (filter.kind === "recent" && !item.isRecent) return false;
     if (filter.kind === "default" && item.sourceKind !== "default_folder") return false;
     if (filter.kind === "folder" && item.sourceFolderId !== filter.folderId) return false;
+    if (filter.kind === "series" && item.productionContext?.seriesId !== filter.seriesId) {
+      return false;
+    }
     if (!query) return true;
+    const ctx = item.productionContext;
+    const epNumText =
+      ctx?.episodeNumber != null ? `第${ctx.episodeNumber}話 ep${ctx.episodeNumber}` : "";
+    const deliverableLabel = getDeliverableKindLabel(ctx?.deliverableKind);
     const haystack = [
       item.title,
       item.fileName,
@@ -61,6 +75,10 @@ export function filterProjectHubEntries(
       item.parentDisplayPath,
       item.relativePath,
       item.path,
+      ctx?.seriesTitle ?? "",
+      ctx?.episodeTitle ?? "",
+      epNumText,
+      deliverableLabel,
     ]
       .join(" ")
       .toLowerCase();
@@ -373,5 +391,6 @@ export function buildDemoProjectHubSnapshot(): ProjectHubSnapshotDto_Serialize {
       exportOutput: "/Users/studio/Movies/Deliveries",
     },
     projects,
+    series: [],
   };
 }

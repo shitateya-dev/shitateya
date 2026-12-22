@@ -3,6 +3,7 @@ import {
   Box,
   ChevronDown,
   CircleHelp,
+  Clapperboard,
   Download,
   FilePlus2,
   Film,
@@ -27,6 +28,10 @@ import {
   type WindowChromeController,
   WindowControlButtons,
 } from "../../app/WindowChrome";
+import {
+  formatTopBarSeriesSummary,
+  getDeliverableBadgeClass,
+} from "../project/seriesProductionModel";
 import { recoveryStoreActions, runWithUnsavedGuard } from "../recovery/recoveryStore";
 import type { AudioSampleRateHz } from "./exportEstimator";
 import type { ProjectColorSpace } from "./ProjectSettingsModal";
@@ -260,6 +265,7 @@ export function TopBar({
     projectFilePath: resolvedFilePath,
     isDirty: resolvedDirty,
   });
+  const seriesSummary = formatTopBarSeriesSummary(studio.project?.productionContext);
   const projectNameMaxWidthClass = isCompact
     ? "max-w-[96px]"
     : isLaptop
@@ -325,6 +331,30 @@ export function TopBar({
             </span>
           )}
         </div>
+
+        {seriesSummary && (
+          <button
+            type="button"
+            data-testid="topbar-series-badge"
+            data-tauri-drag-region="false"
+            title={seriesSummary.tooltip}
+            onClick={handleOpenProject}
+            className="flex h-[24px] max-w-[240px] shrink-0 items-center gap-1 rounded-[3px] border border-[var(--accent-focus)]/45 bg-[var(--accent-tint)] px-1.5 text-[10px] text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)]"
+          >
+            <Clapperboard className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+            <span className="truncate font-medium">{seriesSummary.seriesTitle}</span>
+            {seriesSummary.episodeLabel && (
+              <span className="shrink-0 tabular-nums text-[var(--text-secondary)]">
+                · {seriesSummary.episodeLabel}
+              </span>
+            )}
+            <span
+              className={`shrink-0 rounded-[2px] border px-1 py-0.2 text-[9px] font-semibold leading-tight ${getDeliverableBadgeClass(seriesSummary.deliverableKind)}`}
+            >
+              {seriesSummary.deliverableLabel}
+            </span>
+          </button>
+        )}
 
         <span className="h-4 w-[1px] shrink-0 bg-[var(--border-default)]" />
 
