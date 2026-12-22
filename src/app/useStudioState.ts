@@ -1832,6 +1832,10 @@ export interface StudioStateController {
   addMediaAssetsFromPaths: (paths: string[]) => Promise<void>;
   addMediaAssetsFromFiles: (files: FileList | File[]) => Promise<void>;
   syncProjectSnapshot?: (snapshot: ProjectSnapshotDto_Serialize, statusLabel?: string) => void;
+  syncTimelineSnapshot?: (snapshot: TimelineSnapshotDto_Serialize, statusLabel?: string) => void;
+  syncAdjustmentClipsToTimeline?: (
+    adjustmentClips: TimelineSnapshotDto_Serialize["adjustmentClips"],
+  ) => void;
   removeMediaAsset: (assetId: string) => Promise<void>;
   addImageFromFile: (file: File) => Promise<void>;
   addImageFromDataUrl?: (name: string, dataUrl: string) => Promise<void>;
@@ -2512,10 +2516,36 @@ export function useStudioState(
     [],
   );
 
+  const syncTimelineSnapshot = useCallback(
+    (snapshot: TimelineSnapshotDto_Serialize, statusLabel?: string) => {
+      setTimeline(snapshot);
+      setIsDirty(true);
+      if (statusLabel) {
+        setStatusMessage(statusLabel);
+      }
+    },
+    [],
+  );
+
+  const syncAdjustmentClipsToTimeline = useCallback(
+    (adjustmentClips: TimelineSnapshotDto_Serialize["adjustmentClips"]) => {
+      setTimeline((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          adjustmentClips: adjustmentClips ? [...adjustmentClips] : [],
+          revision: prev.revision + 1,
+        };
+      });
+      setIsDirty(true);
+    },
+    [],
+  );
+
   const addMediaAssetsViaDialog = useCallback(async () => {
     if (!project) return;
     const picked = await client.pickMultipleFilePaths({
-      title: "メディアを追加（写真・動画・音声・PSD）",
+      title: "メディアを追加（写真・動画・音声・PSD・3D）",
       filters: [
         {
           name: "メディアファイル",
@@ -4737,6 +4767,8 @@ export function useStudioState(
     addMediaAssetsFromPaths,
     addMediaAssetsFromFiles,
     syncProjectSnapshot,
+    syncTimelineSnapshot,
+    syncAdjustmentClipsToTimeline,
     removeMediaAsset,
     addImageFromFile,
     addImageFromDataUrl,

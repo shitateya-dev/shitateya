@@ -1,8 +1,14 @@
 import { mapBlendModeToCanvasOperation } from "../features/inspector/blendModeCatalog";
 import {
+  compositeTracksWithScopedAdjustments,
+  listAllVideoTrackIds,
+  mergeEffectiveAdjustmentClips,
+} from "../features/timeline/adjustmentClipPreview";
+import {
   isSubtitleTrackRenderable,
   resolveVisibleVisualClipsAt,
 } from "../features/timeline/playbackEngine";
+import type { AdjustmentClipSpec } from "../features/timeline/proEditsStore";
 import type {
   BlendModeDto,
   ClipColorAdjustmentDto,
@@ -452,6 +458,7 @@ export function renderTimelineFrameToCanvas(
   project: ProjectSnapshotDto_Serialize,
   loadedImages: Map<string, HTMLImageElement>,
   selectedClipId: string | null,
+  adjustmentClipsOverride?: readonly AdjustmentClipSpec[] | null,
 ): void {
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) return;
@@ -464,62 +471,78 @@ export function renderTimelineFrameToCanvas(
   const timeSec = playheadMs / 1000;
   // Render strictly back-to-front using the single visual clip visibility SSOT.
   const visibleClips = resolveVisibleVisualClipsAt(timeline, playheadMs);
+  const effectiveAdjustmentClips = mergeEffectiveAdjustmentClips(
+    timeline.adjustmentClips,
+    adjustmentClipsOverride,
+  );
+  const allVideoTrackIds = listAllVideoTrackIds(timeline);
+  const previewScale = w / Math.max(1, timeline.width || w);
 
   let drewAnyClip = false;
   let activeClipAdjustment: ClipColorAdjustmentDto | null = null;
 
-  for (const { clip: activeClip } of visibleClips) {
-    drewAnyClip = true;
+  compositeTracksWithScopedAdjustments(
+    canvas,
+    visibleClips,
+    (targetCtx, { clip: activeClip }) => {
+      drewAnyClip = true;
 
-    const tr = activeClip.transform;
-    const zoom = tr.zoom ?? 1;
-    const panX = tr.panX ?? 0;
-    const panY = tr.panY ?? 0;
-    const baseOpacity = tr.opacity ?? 1;
+      const tr = activeClip.transform;
+      const zoom = tr.zoom ?? 1;
+      const panX = tr.panX ?? 0;
+      const panY = tr.panY ?? 0;
+      const baseOpacity = tr.opacity ?? 1;
 
-    // Transition opacity ramp
-    let transAlpha = 1;
-    if (activeClip.transitionIn && activeClip.transitionIn.durationMs > 0) {
-      const elapsed = playheadMs - activeClip.startMs;
-      if (elapsed < activeClip.transitionIn.durationMs) {
-        transAlpha = Math.max(0.15, elapsed / activeClip.transitionIn.durationMs);
+      // Transition opacity ramp
+      let transAlpha = 1;
+      if (activeClip.transitionIn && activeClip.transitionIn.durationMs > 0) {
+        const elapsed = playheadMs - activeClip.startMs;
+        if (elapsed < activeClip.transitionIn.durationMs) {
+          transAlpha = Math.max(0.15, elapsed / activeClip.transitionIn.durationMs);
+        }
       }
-    }
 
-    ctx.save();
-    ctx.globalAlpha = Math.max(0, Math.min(1, baseOpacity * transAlpha));
+      targetCtx.save();
+      targetCtx.globalAlpha = Math.max(0, Math.min(1, baseOpacity * transAlpha));
 
-    const drawW = w * zoom;
-    const drawH = h * zoom;
-    const dx = (w - drawW) / 2 + panX * w;
-    const dy = (h - drawH) / 2 + panY * h;
+      const drawW = w * zoom;
+      const drawH = h * zoom;
+      const dx = (w - drawW) / 2 + panX * w;
+      const dy = (h - drawH) / 2 + panY * h;
 
-    // Clip crop mask
-    const cx = dx + (tr.cropX ?? 0) * drawW;
-    const cy = dy + (tr.cropY ?? 0) * drawH;
-    const cw = (tr.cropWidth ?? 1) * drawW;
-    const ch = (tr.cropHeight ?? 1) * drawH;
-    ctx.beginPath();
-    ctx.rect(cx, cy, cw, ch);
-    ctx.clip();
+      // Clip crop mask
+      const cx = dx + (tr.cropX ?? 0) * drawW;
+      const cy = dy + (tr.cropY ?? 0) * drawH;
+      const cw = (tr.cropWidth ?? 1) * drawW;
+      const ch = (tr.cropHeight ?? 1) * drawH;
+      targetCtx.beginPath();
+      targetCtx.rect(cx, cy, cw, ch);
+      targetCtx.clip();
 
-    ctx.translate(dx, dy);
-    ctx.scale(zoom, zoom);
+      targetCtx.translate(dx, dy);
+      targetCtx.scale(zoom, zoom);
 
-    drawTimelineClipVisual(ctx, activeClip, w, h, timeSec, project, loadedImages);
+      drawTimelineClipVisual(targetCtx, activeClip, w, h, timeSec, project, loadedImages);
 
-    if (activeClip.id === selectedClipId) {
-      ctx.strokeStyle = "#4b8df8";
-      ctx.lineWidth = 2 / Math.max(0.25, zoom);
-      ctx.strokeRect(2, 2, w - 4, h - 4);
-    }
+      if (activeClip.id === selectedClipId) {
+        targetCtx.strokeStyle = "#4b8df8";
+        targetCtx.lineWidth = 2 / Math.max(0.25, zoom);
+        targetCtx.strokeRect(2, 2, w - 4, h - 4);
+      }
 
-    ctx.restore();
+      targetCtx.restore();
 
-    if (activeClip.id === selectedClipId || !activeClipAdjustment) {
-      activeClipAdjustment = activeClip.adjustment;
-    }
-  }
+      if (activeClip.id === selectedClipId || !activeClipAdjustment) {
+        activeClipAdjustment = activeClip.adjustment;
+      }
+    },
+    {
+      allVideoTrackIds,
+      adjustmentClips: effectiveAdjustmentClips,
+      playheadMs,
+      previewScale,
+    },
+  );
 
   if (drewAnyClip && activeClipAdjustment) {
     const imgData = ctx.getImageData(0, 0, w, h);

@@ -86,6 +86,143 @@ export interface SceneLayoutSvgPreviewProps {
   className?: string;
 }
 
+export interface SlotPreviewLabelBox {
+  readonly slotKey: string;
+  readonly zOrder: number;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly badgeWidth: number;
+  readonly badgeText: string;
+  readonly displayLabel: string | null;
+}
+
+function boxesOverlap(
+  a: { x: number; y: number; width: number; height: number },
+  b: { x: number; y: number; width: number; height: number },
+  gapX: number,
+  gapY: number,
+): boolean {
+  return !(
+    a.x + a.width + gapX <= b.x ||
+    b.x + b.width + gapX <= a.x ||
+    a.y + a.height + gapY <= b.y ||
+    b.y + b.height + gapY <= a.y
+  );
+}
+
+function estimateTextPx(text: string, fontSize: number): number {
+  let width = 0;
+  for (const ch of text) {
+    width += ch.charCodeAt(0) > 0x7f ? fontSize * 0.98 : fontSize * 0.6;
+  }
+  return Math.ceil(width);
+}
+
+export function computeSlotPreviewLabelLayouts(
+  sortedSlots: readonly { slot: SceneSlotSpecDto_Serialize; index: number }[],
+  stageWidth: number,
+  stageHeight: number,
+  compact: boolean,
+): SlotPreviewLabelBox[] {
+  const placed: SlotPreviewLabelBox[] = [];
+  const gapX = compact ? 2 : 4;
+  const gapY = compact ? 2 : 3;
+
+  for (const { slot } of sortedSlots) {
+    const rect = computeSlotPreviewRect(slot);
+    const rx = rect.x * stageWidth;
+    const ry = rect.y * stageHeight;
+    const rw = Math.max(compact ? 10 : 24, rect.width * stageWidth);
+    const rh = Math.max(compact ? 8 : 18, rect.height * stageHeight);
+    const entrance = detectSlotEntranceKind(slot);
+    const arrow = formatSlotEntranceArrow(entrance);
+    const badgeText = `Z${slot.zOrder}${arrow ? ` ${arrow}` : ""}`;
+
+    if (compact) {
+      const pillW = Math.min(stageWidth - 4, arrow ? 30 : 20);
+      const pillH = 11;
+      const baseX = Math.max(2, Math.min(stageWidth - pillW - 2, rx + 3));
+      const baseY = Math.max(2, Math.min(stageHeight - pillH - 2, ry + 3));
+      let candX = baseX;
+      let candY = baseY;
+
+      for (let attempt = 0; attempt < 16; attempt += 1) {
+        const candidate = { x: candX, y: candY, width: pillW, height: pillH };
+        if (!placed.some((box) => boxesOverlap(candidate, box, gapX, gapY))) {
+          break;
+        }
+        candY += pillH + gapY;
+        if (candY + pillH > stageHeight - 2) {
+          candY = baseY;
+          candX = Math.min(stageWidth - pillW - 2, candX + pillW + gapX);
+        }
+      }
+
+      placed.push({
+        slotKey: slot.slotKey,
+        zOrder: slot.zOrder,
+        x: Math.round(candX * 10) / 10,
+        y: Math.round(candY * 10) / 10,
+        width: pillW,
+        height: pillH,
+        badgeWidth: pillW,
+        badgeText,
+        displayLabel: null,
+      });
+      continue;
+    }
+
+    const badgeW = arrow ? 36 : 24;
+    const pillH = 16;
+    const canShowLabel = rw >= 76 && rh >= 24;
+    const truncated = slot.label.length > 14 ? `${slot.label.slice(0, 13)}…` : slot.label;
+    const displayLabel = canShowLabel ? truncated : null;
+    const labelTextW = displayLabel ? estimateTextPx(displayLabel, 8.8) : 0;
+    const rawPillW = displayLabel ? badgeW + 6 + labelTextW + 6 : badgeW + 2;
+    const maxPillW = Math.max(badgeW + 2, Math.min(stageWidth - 10, rw - 10));
+    const pillW = Math.min(rawPillW, maxPillW);
+
+    const baseX = Math.max(4, Math.min(stageWidth - pillW - 4, rx + 5));
+    const baseY = Math.max(4, Math.min(stageHeight - pillH - 4, ry + 5));
+    let candX = baseX;
+    let candY = baseY;
+
+    for (let attempt = 0; attempt < 24; attempt += 1) {
+      const candidate = { x: candX, y: candY, width: pillW, height: pillH };
+      if (!placed.some((box) => boxesOverlap(candidate, box, gapX, gapY))) {
+        break;
+      }
+      candY += pillH + gapY;
+      if (candY + pillH > Math.min(stageHeight - 4, ry + rh - 4)) {
+        const nextColX = candX + pillW + gapX;
+        if (nextColX + pillW <= stageWidth - 4) {
+          candX = nextColX;
+          candY = baseY;
+        } else {
+          candY = Math.min(stageHeight - pillH - 4, candY);
+          break;
+        }
+      }
+    }
+
+    placed.push({
+      slotKey: slot.slotKey,
+      zOrder: slot.zOrder,
+      x: Math.round(candX * 10) / 10,
+      y: Math.round(candY * 10) / 10,
+      width: Math.round(pillW * 10) / 10,
+      height: pillH,
+      badgeWidth: badgeW,
+      badgeText,
+      displayLabel,
+    });
+  }
+
+  return placed;
+}
+
 export function SceneLayoutSvgPreview({
   preset,
   compact = false,
@@ -100,6 +237,10 @@ export function SceneLayoutSvgPreview({
         .map((slot, index) => ({ slot, index }))
         .sort((a, b) => a.slot.zOrder - b.slot.zOrder || a.index - b.index),
     [preset.slots],
+  );
+  const labelLayouts = useMemo(
+    () => computeSlotPreviewLabelLayouts(sortedSlots, width, height, compact),
+    [sortedSlots, width, height, compact],
   );
 
   return (
@@ -130,7 +271,7 @@ export function SceneLayoutSvgPreview({
         strokeDasharray={compact ? "2 2" : "4 4"}
       />
 
-      {/* Slots ordered by zOrder */}
+      {/* Pass 1: Slot rectangles ordered by zOrder */}
       {sortedSlots.map(({ slot, index }) => {
         const rect = computeSlotPreviewRect(slot);
         const rx = rect.x * width;
@@ -138,8 +279,6 @@ export function SceneLayoutSvgPreview({
         const rw = Math.max(compact ? 10 : 24, rect.width * width);
         const rh = Math.max(compact ? 8 : 18, rect.height * height);
         const palette = SLOT_PALETTE[index % SLOT_PALETTE.length];
-        const entrance = detectSlotEntranceKind(slot);
-        const arrow = formatSlotEntranceArrow(entrance);
         const isHighlighted = highlightedSlotKey === slot.slotKey;
 
         return (
@@ -159,46 +298,88 @@ export function SceneLayoutSvgPreview({
               strokeWidth={isHighlighted ? (compact ? 1.5 : 2.2) : compact ? 1 : 1.4}
               opacity={slot.opacity ?? 1}
             />
-            {compact ? (
-              <text x={rx + 4} y={ry + 10} fill="#f8fafc" fontSize={7.5} fontWeight={700}>
-                {`Z${slot.zOrder}${arrow ? ` ${arrow}` : ""}`}
+            {!compact && slot.startOffsetMs > 0 && rw >= 60 && rh >= 26 && (
+              <text x={rx + rw - 6} y={ry + rh - 6} textAnchor="end" fill="#cbd5e1" fontSize={8}>
+                {`+${slot.startOffsetMs}ms`}
               </text>
-            ) : (
-              <>
-                <rect
-                  x={rx + 5}
-                  y={ry + 5}
-                  width={arrow ? 34 : 22}
-                  height={14}
-                  rx={2}
-                  fill={palette.badge}
-                />
-                <text x={rx + 8} y={ry + 15} fill="#ffffff" fontSize={8.5} fontWeight={700}>
-                  {`Z${slot.zOrder}${arrow ? ` ${arrow}` : ""}`}
-                </text>
-                {rw >= 90 && rh >= 32 && (
-                  <text
-                    x={rx + (arrow ? 43 : 31)}
-                    y={ry + 15}
-                    fill="#e2e8f0"
-                    fontSize={9}
-                    fontWeight={600}
-                  >
-                    {slot.label.length > 14 ? `${slot.label.slice(0, 13)}…` : slot.label}
-                  </text>
-                )}
-                {slot.startOffsetMs > 0 && rw >= 60 && rh >= 26 && (
-                  <text
-                    x={rx + rw - 6}
-                    y={ry + rh - 6}
-                    textAnchor="end"
-                    fill="#cbd5e1"
-                    fontSize={8}
-                  >
-                    {`+${slot.startOffsetMs}ms`}
-                  </text>
-                )}
-              </>
+            )}
+          </g>
+        );
+      })}
+
+      {/* Pass 2: Non-overlapping stacked slot label pills drawn above all slot fills */}
+      {sortedSlots.map(({ slot, index }, sortedIdx) => {
+        const palette = SLOT_PALETTE[index % SLOT_PALETTE.length];
+        const box = labelLayouts[sortedIdx];
+        if (!box) return null;
+
+        if (compact) {
+          return (
+            <g
+              key={`label_${slot.slotKey}_${index}`}
+              data-slot-label-pill={slot.slotKey}
+              data-label-x={box.x}
+              data-label-y={box.y}
+              data-label-width={box.width}
+              data-label-height={box.height}
+            >
+              <rect
+                x={box.x}
+                y={box.y}
+                width={box.width}
+                height={box.height}
+                rx={2}
+                fill="rgba(12, 15, 22, 0.9)"
+                stroke={palette.stroke}
+                strokeWidth={0.7}
+              />
+              <text x={box.x + 2.5} y={box.y + 8.3} fill="#f8fafc" fontSize={7.2} fontWeight={700}>
+                {box.badgeText}
+              </text>
+            </g>
+          );
+        }
+
+        return (
+          <g
+            key={`label_${slot.slotKey}_${index}`}
+            data-slot-label-pill={slot.slotKey}
+            data-label-x={box.x}
+            data-label-y={box.y}
+            data-label-width={box.width}
+            data-label-height={box.height}
+          >
+            <rect
+              x={box.x}
+              y={box.y}
+              width={box.width}
+              height={box.height}
+              rx={3}
+              fill="rgba(12, 15, 22, 0.9)"
+              stroke={palette.stroke}
+              strokeWidth={0.9}
+            />
+            <rect
+              x={box.x + 1}
+              y={box.y + 1}
+              width={box.badgeWidth}
+              height={box.height - 2}
+              rx={2}
+              fill={palette.badge}
+            />
+            <text x={box.x + 4} y={box.y + 11.2} fill="#ffffff" fontSize={8.5} fontWeight={700}>
+              {box.badgeText}
+            </text>
+            {box.displayLabel && (
+              <text
+                x={box.x + box.badgeWidth + 6}
+                y={box.y + 11.2}
+                fill="#f8fafc"
+                fontSize={8.8}
+                fontWeight={600}
+              >
+                {box.displayLabel}
+              </text>
             )}
           </g>
         );

@@ -4819,6 +4819,7 @@ export function PhotoViewport({
             </button>
             <select
               aria-label="ズーム倍率"
+              data-testid="photo-zoom-select"
               value={studio.fitMode ? "fit" : String(effectiveZoom)}
               onChange={(e) => {
                 if (e.target.value === "fit") {
@@ -4827,18 +4828,14 @@ export function PhotoViewport({
                   applyViewportZoom(Number(e.target.value));
                 }
               }}
-              className="h-full border-x border-[var(--border-subtle)] bg-transparent px-1.5 text-[11px] text-[var(--text-primary)] outline-none"
+              className="h-full min-w-[78px] border-x border-[var(--border-subtle)] bg-[var(--select-bg)] pl-1.5 text-[11px] text-[var(--select-fg)] outline-none"
             >
-              <option value="fit" className="bg-[var(--bg-surface)]">
-                Fit ({Math.round(effectiveScale * 100)}%)
-              </option>
+              <option value="fit">Fit ({Math.round(effectiveScale * 100)}%)</option>
               {!studio.fitMode && !hasExactZoomPreset && (
-                <option value={String(effectiveZoom)} className="bg-[var(--bg-surface)]">
-                  {Math.round(effectiveZoom * 100)}%
-                </option>
+                <option value={String(effectiveZoom)}>{Math.round(effectiveZoom * 100)}%</option>
               )}
               {VIEWPORT_ZOOM_PRESETS.map((z) => (
-                <option key={z} value={String(z)} className="bg-[var(--bg-surface)]">
+                <option key={z} value={String(z)}>
                   {Math.round(z * 100)}%
                 </option>
               ))}

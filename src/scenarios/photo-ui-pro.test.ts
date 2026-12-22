@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -570,5 +572,86 @@ describe("Photo ワークスペース プロ向けインタラクティブ GUI �
       "Autumn_Poster",
     );
     expect(pngOk).toBe(true);
+  });
+
+  it("シナリオ 6: すべての <select> と <option> が暗い外観・明るい外観の双方で高コントラストかつ原生ボタン上書き防止を備える (Issue #423)", async () => {
+    const themeCss = fs.readFileSync(path.resolve(process.cwd(), "src/styles/theme.css"), "utf8");
+
+    // 1. appearance: none と SVG シェブロン、color-scheme: dark、暗/明テーマ用トークン定義を検証
+    expect(themeCss).toContain("appearance: none;");
+    expect(themeCss).toContain("-webkit-appearance: none;");
+    expect(themeCss).toContain("color-scheme: dark;");
+    expect(themeCss).toContain("@media (prefers-color-scheme: light)");
+    expect(themeCss).toContain('[data-theme="light"]');
+    expect(themeCss).toContain("select:hover");
+    expect(themeCss).toContain("select:focus-visible");
+    expect(themeCss).toContain("select:disabled");
+    expect(themeCss).toContain("select option");
+    expect(themeCss).toContain("select option:checked");
+
+    // 2. CSS トークンの WCAG コントラスト比を数学的に検証（通常/ホバー/フォーカス/候補 >= 7:1、無効 >= 4.5:1）
+    const hexToLuminance = (hex: string): number => {
+      const clean = hex.replace("#", "");
+      const [r, g, b] = [0, 2, 4].map((offset) => {
+        const c = Number.parseInt(clean.slice(offset, offset + 2), 16) / 255;
+        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const contrastRatio = (fg: string, bg: string): number => {
+      const l1 = hexToLuminance(fg);
+      const l2 = hexToLuminance(bg);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+    const extractBlock = (pattern: RegExp): Record<string, string> => {
+      const match = themeCss.match(pattern);
+      expect(match).not.toBeNull();
+      const vars: Record<string, string> = {};
+      for (const m of (match?.[1] ?? "").matchAll(/(--select-[a-z-]+):\s*(#[0-9a-fA-F]{6})/g)) {
+        vars[m[1]] = m[2];
+      }
+      return vars;
+    };
+
+    const darkVars = extractBlock(/:root\s*\{([\s\S]*?)\n\}/);
+    const lightMediaVars = extractBlock(
+      /@media \(prefers-color-scheme: light\)\s*\{\s*:root\s*\{([\s\S]*?)\n\s*\}\s*\}/,
+    );
+    const explicitLightVars = extractBlock(/\[data-theme="light"\]\s*\{([\s\S]*?)\n\}/);
+
+    for (const palette of [darkVars, lightMediaVars, explicitLightVars]) {
+      expect(contrastRatio(palette["--select-fg"], palette["--select-bg"])).toBeGreaterThanOrEqual(
+        7.0,
+      );
+      expect(
+        contrastRatio(palette["--select-fg"], palette["--select-bg-hover"]),
+      ).toBeGreaterThanOrEqual(7.0);
+      expect(
+        contrastRatio(palette["--select-fg"], palette["--select-bg-focus"]),
+      ).toBeGreaterThanOrEqual(7.0);
+      expect(
+        contrastRatio(palette["--select-fg-disabled"], palette["--select-bg-disabled"]),
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrastRatio(palette["--select-option-fg"], palette["--select-option-bg"]),
+      ).toBeGreaterThanOrEqual(7.0);
+      expect(
+        contrastRatio(palette["--select-option-checked-fg"], palette["--select-option-checked-bg"]),
+      ).toBeGreaterThanOrEqual(6.5);
+    }
+
+    // 3. PhotoViewport の倍率プルダウンが bg-transparent を使わず明示的な選択欄トークンで描画される
+    const client = createBrowserStudioClient();
+    const project = await client.createProject({
+      name: "Zoom Select Contrast",
+      canvas: { width: 1200, height: 800, fps: 30, backgroundHex: "#141518" },
+    });
+    const viewportHtml = renderToStaticMarkup(
+      createElement(PhotoViewport, { studio: buildMockStudioController(project) }),
+    );
+    const zoomSelectMatch = viewportHtml.match(/<select[^>]*data-testid="photo-zoom-select"[^>]*>/);
+    expect(zoomSelectMatch).not.toBeNull();
+    expect(zoomSelectMatch?.[0]).not.toContain("bg-transparent");
+    expect(zoomSelectMatch?.[0]).toContain("bg-[var(--select-bg)]");
   });
 });

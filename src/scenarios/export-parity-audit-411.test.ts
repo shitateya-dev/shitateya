@@ -539,7 +539,8 @@ describe("書き出し前の演出反映チェック＆正直ガイド 利用者
     expect(cleanHtml).toContain('data-parity-status="all_backed"');
     expect(cleanHtml).toContain('data-unexported-count="0"');
     expect(cleanHtml).toContain("書き出し反映チェック");
-    expect(cleanHtml).toContain("✅ 使用中の演出はすべて書き出し動画に反映されます");
+    expect(cleanHtml).toContain("使用中の演出はすべて書き出し動画に反映されます");
+    expect(cleanHtml).not.toContain("✅ 使用中の演出はすべて書き出し動画に反映されます");
     expect(cleanHtml).not.toContain('data-testid="export-parity-preview-only-list"');
 
     // 2. Enable FilmLook + ColorCurves + KaraokeSubtitle -> amber warning box with exact count & names
@@ -557,8 +558,9 @@ describe("書き出し前の演出反映チェック＆正直ガイド 利用者
     expect(warningHtml).toContain('data-parity-status="preview_only_warning"');
     expect(warningHtml).toContain('data-unexported-count="3"');
     expect(warningHtml).toContain(
-      "⚠ 確認画面のみの演出が 3 件あります（書き出し動画には入りません）",
+      "確認画面のみの演出が 3 件あります（書き出し動画には入りません）",
     );
+    expect(warningHtml).not.toContain("⚠ 確認画面のみの演出が");
     expect(warningHtml).toContain("フィルムルック・ハレーション");
     expect(warningHtml).toContain("カラオケ字幕ハイライト");
     expect(warningHtml).toContain("色相・彩度・輝度カーブ");

@@ -1,8 +1,10 @@
 import { useSyncExternalStore } from "react";
 import { isTauriRuntime } from "../../app/studioClient";
+import { formatTrackDisplayName } from "../../app/studioTypes";
 import type {
   TimelineClipDto_Serialize,
   TimelineSnapshotDto_Serialize,
+  TimelineTrackDto_Serialize,
   TransitionKindDto,
 } from "../../generated/bindings";
 import {
@@ -397,22 +399,51 @@ export function createDefaultAdjustmentClip(
   };
 }
 
-export function summarizeAdjustmentEffects(clip: AdjustmentClipSpec): string[] {
+export function formatAdjustmentScopeTrackLabel(
+  trackId: string,
+  tracks?: readonly TimelineTrackDto_Serialize[],
+): string {
+  const matched = tracks?.find((track) => track.id === trackId);
+  if (matched) {
+    return formatTrackDisplayName(matched);
+  }
+  const normalized = trackId.trim().toLowerCase();
+  if (normalized === "v1") return "V1 メイン映像";
+  if (normalized === "v2") return "V2 オーバーレイ";
+  const vMatch = /^v(\d+)$/.exec(normalized);
+  if (vMatch) return `V${vMatch[1]} 映像`;
+  return trackId;
+}
+
+export function summarizeAdjustmentEffects(
+  clip: AdjustmentClipSpec,
+  tracks?: readonly TimelineTrackDto_Serialize[],
+): string[] {
   const tags: string[] = [];
   if (clip.applyBelowTrackId) {
-    tags.push(`${clip.applyBelowTrackId}より下`);
+    tags.push(`${formatAdjustmentScopeTrackLabel(clip.applyBelowTrackId, tracks)} より下`);
   } else if (clip.targetTrackIds && clip.targetTrackIds.length > 0) {
-    tags.push(`${clip.targetTrackIds.join(",")}のみ`);
+    const names = clip.targetTrackIds.map((id) => formatAdjustmentScopeTrackLabel(id, tracks));
+    tags.push(`${names.join("・")} のみ`);
   }
   if (clip.vignetteIntensity > 0.01) {
-    tags.push(`Vignette ${Math.round(clip.vignetteIntensity * 100)}%`);
+    tags.push(`周辺減光 ${Math.round(clip.vignetteIntensity * 100)}%`);
   }
-  if (clip.flashIntensity > 0.01) tags.push(`Flash ${Math.round(clip.flashIntensity * 100)}%`);
-  if (clip.gaussianBlurSigma > 0.1) tags.push(`Blur ${clip.gaussianBlurSigma.toFixed(1)}`);
-  if (clip.lightLeakIntensity > 0.01)
-    tags.push(`Leak ${Math.round(clip.lightLeakIntensity * 100)}%`);
-  if (clip.rgbGlitchPx >= 1) tags.push(`Glitch ${Math.round(clip.rgbGlitchPx)}px`);
-  if (Math.abs(clip.zoom - 1.0) > 0.01) tags.push(`Zoom ${clip.zoom.toFixed(2)}x`);
+  if (clip.flashIntensity > 0.01) {
+    tags.push(`フラッシュ ${Math.round(clip.flashIntensity * 100)}%`);
+  }
+  if (clip.gaussianBlurSigma > 0.1) {
+    tags.push(`ぼかし ${clip.gaussianBlurSigma.toFixed(1)}px`);
+  }
+  if (clip.lightLeakIntensity > 0.01) {
+    tags.push(`光漏れ ${Math.round(clip.lightLeakIntensity * 100)}%`);
+  }
+  if (clip.rgbGlitchPx >= 1) {
+    tags.push(`グリッチ ${Math.round(clip.rgbGlitchPx)}px`);
+  }
+  if (Math.abs(clip.zoom - 1.0) > 0.01) {
+    tags.push(`ズーム ${clip.zoom.toFixed(2)}x`);
+  }
   const c = clip.colorAdjustment;
   if (
     Math.abs(c.exposure) > 0.01 ||
@@ -420,7 +451,7 @@ export function summarizeAdjustmentEffects(clip: AdjustmentClipSpec): string[] {
     Math.abs(c.saturation) > 0.01 ||
     Math.abs(c.temperature) > 0.01
   ) {
-    tags.push("Grade");
+    tags.push("色調補正");
   }
   return tags;
 }
@@ -1060,6 +1091,22 @@ export const proEditsStoreActions = {
 
   selectAdjustmentClip(id: string | null): void {
     updateState((prev) => ({ ...prev, selectedAdjustmentClipId: id }));
+  },
+
+  hydrateAdjustmentClips(clips: readonly AdjustmentClipSpec[]): void {
+    const sorted = [...clips].sort((a, b) => a.startMs - b.startMs);
+    updateState((prev) => {
+      const nextSelected =
+        prev.selectedAdjustmentClipId &&
+        sorted.some((clip) => clip.id === prev.selectedAdjustmentClipId)
+          ? prev.selectedAdjustmentClipId
+          : (sorted[0]?.id ?? null);
+      return {
+        ...prev,
+        adjustmentClips: sorted,
+        selectedAdjustmentClipId: nextSelected,
+      };
+    });
   },
 
   setAudioSplitEdit(edit: AudioSplitEditSpec): void {

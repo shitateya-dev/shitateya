@@ -1,8 +1,15 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createTauriProEditsIpcBridge } from "../App";
 import { createBrowserStudioClient } from "../app/studioClient";
 import type { StudioStateController } from "../app/useStudioState";
+import {
+  applyAdjustmentClipToRgbaBuffer,
+  applyVignetteCos4ToRgba,
+  resolveAdjustmentTrackPlacement,
+  vignetteAngleForIntensity,
+} from "../features/timeline/adjustmentClipPreview";
 import { MultiTrackTimeline } from "../features/timeline/MultiTrackTimeline";
 import { ProEditsInspectorTab } from "../features/timeline/ProEditsInspectorTab";
 import {
@@ -17,6 +24,7 @@ import {
   resetProEditsState,
   resolveAudioSplitWindow,
   snapPlayheadToMarkersAndPoints,
+  summarizeAdjustmentEffects,
   TRANSITION_STYLE_CATALOG,
 } from "../features/timeline/proEditsStore";
 import { TimelineInspector } from "../features/timeline/TimelineInspector";
@@ -497,5 +505,157 @@ describe("Timeline プロ演出 UI 利用者シナリオ (Issue #29)", () => {
 
     proEditsStoreActions.addSpeedRampSegment("clip_detached", 3000);
     expect(getProEditsState().speedRamps.clip_detached.segments).toHaveLength(4);
+  });
+
+  it("シナリオ 4: 調整クリップの周辺減光(cos^4)・露出補正・対象トラック絞り込みがプレビュー画素とタイムライン同期へ反映され、表記も純日本語で統一される (Issue #424 / #427)", async () => {
+    const { project, timeline } = await createSampleTimelineFixtures();
+
+    // 1. 調整クリップを追加し、周辺減光 100% + 露出 +2.0 + V1 のみ対象に設定
+    const adj = proEditsStoreActions.addAdjustmentClip(0, 2000, "全体ビネット調整");
+    proEditsStoreActions.updateAdjustmentClip(adj.id, {
+      vignetteIntensity: 1.0,
+      colorAdjustment: {
+        exposure: 2.0,
+        contrast: 0,
+        saturation: 0,
+        temperature: 0,
+      },
+      targetTrackIds: ["v1"],
+      applyBelowTrackId: null,
+    });
+    const stored = getProEditsState().adjustmentClips[0];
+
+    // 2. cos^4 周辺減光の数式一致（中心=ほぼ100%、四隅=1 - 0.85 * 1.0 = 15% 近傍）
+    const angle100 = vignetteAngleForIntensity(1.0);
+    expect(Math.cos(angle100) ** 4).toBeCloseTo(0.15, 2);
+
+    const w = 16;
+    const h = 16;
+    const uniformVignette = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < uniformVignette.length; i += 4) {
+      uniformVignette[i] = 200;
+      uniformVignette[i + 1] = 200;
+      uniformVignette[i + 2] = 200;
+      uniformVignette[i + 3] = 255;
+    }
+    applyVignetteCos4ToRgba(uniformVignette, w, h, 1.0);
+    const centerIdx = (Math.floor(h / 2) * w + Math.floor(w / 2)) * 4;
+    const cornerIdx = 0;
+    expect(uniformVignette[centerIdx]).toBeGreaterThanOrEqual(195);
+    expect(uniformVignette[cornerIdx]).toBeLessThanOrEqual(40);
+    expect(uniformVignette[cornerIdx]).toBeGreaterThanOrEqual(24);
+
+    // 3. 露出 +2.0 + 周辺減光 100% 適用で画素が即座に変化すること
+    const gradedBuf = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < gradedBuf.length; i += 4) {
+      gradedBuf[i] = 120;
+      gradedBuf[i + 1] = 120;
+      gradedBuf[i + 2] = 120;
+      gradedBuf[i + 3] = 255;
+    }
+    const beforeSnapshot = new Uint8ClampedArray(gradedBuf);
+    const changed = applyAdjustmentClipToRgbaBuffer(gradedBuf, w, h, stored, 1.0);
+    expect(changed).toBe(true);
+    expect(gradedBuf).not.toEqual(beforeSnapshot);
+    expect(gradedBuf[centerIdx]).toBeGreaterThan(150);
+
+    // 4. トラック絞り込み評価: V1 のみ / V2 より下 / V2 のみ（V1 のみのときは未適用）
+    expect(resolveAdjustmentTrackPlacement(stored, ["v1", "v2"], ["v1", "v2"])).toEqual({
+      kind: "after_order",
+      order: 0,
+    });
+    expect(
+      resolveAdjustmentTrackPlacement(
+        { targetTrackIds: [], applyBelowTrackId: "v2" },
+        ["v1", "v2"],
+        ["v1", "v2"],
+      ),
+    ).toEqual({ kind: "after_order", order: 0 });
+    expect(
+      resolveAdjustmentTrackPlacement(
+        { targetTrackIds: ["v2"], applyBelowTrackId: null },
+        ["v1", "v2"],
+        ["v1"],
+      ),
+    ).toEqual({ kind: "none" });
+    expect(
+      resolveAdjustmentTrackPlacement(
+        { targetTrackIds: ["v2"], applyBelowTrackId: null },
+        ["v1", "v2"],
+        ["v1", "v2"],
+      ),
+    ).toEqual({ kind: "isolated_orders", orders: [1] });
+
+    // 5. Tauri IPC ブリッジが upsert / remove の返却タイムラインをコールバックへ即時同期する
+    const syncedTimelines: TimelineSnapshotDto_Serialize[] = [];
+    const updatedTimeline: TimelineSnapshotDto_Serialize = {
+      ...timeline,
+      revision: timeline.revision + 1,
+    };
+    const mockBackend = {
+      upsertAdjustmentClip: vi.fn().mockResolvedValue(updatedTimeline),
+      removeAdjustmentClip: vi.fn().mockResolvedValue({
+        ...updatedTimeline,
+        revision: updatedTimeline.revision + 1,
+      }),
+      setAudioSplitEdit: vi.fn(),
+      removeAudioSplitEdit: vi.fn(),
+      setClipSpeedRamp: vi.fn(),
+      removeClipSpeedRamp: vi.fn(),
+      setStyledTransition: vi.fn(),
+      removeStyledTransition: vi.fn(),
+      addTimelineMarker: vi.fn(),
+      removeTimelineMarker: vi.fn(),
+      detectAudioBeatsToMarkers: vi.fn(),
+    };
+    const bridge = createTauriProEditsIpcBridge(
+      () => project.id,
+      mockBackend,
+      (tl) => syncedTimelines.push(tl),
+    );
+    await bridge.upsertAdjustmentClip?.(stored);
+    await bridge.removeAdjustmentClip?.(stored.id);
+    expect(syncedTimelines).toHaveLength(2);
+    expect(syncedTimelines[0].revision).toBe(timeline.revision + 1);
+    expect(syncedTimelines[1].revision).toBe(timeline.revision + 2);
+
+    // 6. 表記統一 (Issue #427): タイムライン左側と同じ日本語トラック名＆日本語効果タグ
+    const tags = summarizeAdjustmentEffects(stored, timeline.tracks);
+    expect(tags).toContain("V1 メイン映像 のみ");
+    expect(tags).toContain("周辺減光 100%");
+    expect(tags).toContain("色調補正");
+    expect(tags.join(" ")).not.toMatch(/Vignette|Grade|v1のみ/);
+
+    const studio = buildMockStudio(project, timeline, { playheadMs: 500 });
+    const inspectorHtml = renderToStaticMarkup(
+      createElement(ProEditsInspectorTab, {
+        studio,
+        selectedClip: timeline.tracks[0].clips[0],
+      }),
+    );
+    expect(inspectorHtml).toContain("V1 メイン映像");
+    expect(inspectorHtml).toContain("V2 オーバーレイ");
+    expect(inspectorHtml).not.toContain("Video 1 (Main)");
+    expect(inspectorHtml).not.toContain("Video 2 (Overlay / PiP)");
+
+    const timelineHtml = renderToStaticMarkup(createElement(MultiTrackTimeline, { studio }));
+    expect(timelineHtml).toContain("V1 メイン映像 のみ");
+    expect(timelineHtml).toContain("周辺減光 100%");
+    expect(timelineHtml).not.toContain("Vignette 100%");
+    expect(timelineHtml).not.toContain("v1のみ");
+
+    // 除外開始トラック（より下のみ）モードでも英語トラック名が露出しない
+    proEditsStoreActions.updateAdjustmentClip(adj.id, {
+      targetTrackIds: [],
+      applyBelowTrackId: "v2",
+    });
+    const belowHtml = renderToStaticMarkup(
+      createElement(ProEditsInspectorTab, {
+        studio,
+        selectedClip: timeline.tracks[0].clips[0],
+      }),
+    );
+    expect(belowHtml).toContain("V2 オーバーレイ より下");
+    expect(belowHtml).not.toContain("Video 2 (Overlay / PiP)");
   });
 });
