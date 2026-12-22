@@ -59,7 +59,9 @@ import {
   type LoudnessStandardId,
 } from "./features/audio/loudnessMasteringEngine";
 import {
+  getShotCastingState,
   isEntryVisibleInContext,
+  shotCastingActions,
   useWorldBibleState,
   type WorldBibleContext,
   WorldBibleWorkspace,
@@ -987,10 +989,16 @@ export function App({
       seriesId: studio.project?.productionContext?.seriesId ?? null,
       seriesTitle: studio.project?.productionContext?.seriesTitle ?? null,
       sharedScopeId: studio.project?.productionContext?.sharedScopeId,
+      episodeId: studio.project?.productionContext?.episodeId ?? null,
+      episodeTitle: studio.project?.productionContext?.episodeTitle ?? null,
+      episodeNumber: studio.project?.productionContext?.episodeNumber ?? null,
     }),
     [
       studio.project?.id,
       studio.project?.name,
+      studio.project?.productionContext?.episodeId,
+      studio.project?.productionContext?.episodeNumber,
+      studio.project?.productionContext?.episodeTitle,
       studio.project?.productionContext?.seriesId,
       studio.project?.productionContext?.seriesTitle,
       studio.project?.productionContext?.sharedScopeId,
@@ -999,6 +1007,7 @@ export function App({
   useEffect(() => {
     if (!activeWorldBibleContext.projectId) return;
     worldBibleActions.syncContext(activeWorldBibleContext);
+    shotCastingActions.syncContext(activeWorldBibleContext);
   }, [activeWorldBibleContext]);
   const fairlightSession = useFairlightStudioSession(activeProjectId);
 
@@ -2054,8 +2063,11 @@ export function App({
     if (activeStudioMode === "storyboard" && storyboardActions.undo()) {
       return;
     }
-    if (activeStudioMode === "bible" && worldBibleActions.undo()) {
-      return;
+    if (activeStudioMode === "bible") {
+      const castingActive = getShotCastingState().activeTab === "casting";
+      if (castingActive ? shotCastingActions.undo() : worldBibleActions.undo()) {
+        return;
+      }
     }
     if (historyStore.canUndo()) {
       const restored = historyStore.undo();
@@ -2073,8 +2085,11 @@ export function App({
     if (activeStudioMode === "storyboard" && storyboardActions.redo()) {
       return;
     }
-    if (activeStudioMode === "bible" && worldBibleActions.redo()) {
-      return;
+    if (activeStudioMode === "bible") {
+      const castingActive = getShotCastingState().activeTab === "casting";
+      if (castingActive ? shotCastingActions.redo() : worldBibleActions.redo()) {
+        return;
+      }
     }
     if (historyStore.canRedo()) {
       const restored = historyStore.redo();
@@ -3014,6 +3029,7 @@ export function App({
         ) : activeStudioMode === "bible" ? (
           <WorldBibleWorkspace
             context={activeWorldBibleContext}
+            timeline={studio.timeline}
             onOpenAssetLibrary={handleOpenAssetLibraryFromBible}
           />
         ) : (
