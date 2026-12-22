@@ -9,6 +9,7 @@ import {
   LayoutGrid,
   Loader2,
   Monitor,
+  Move,
   Pause,
   Play,
   Plus,
@@ -27,6 +28,7 @@ import { audioMixPresetLabel, formatTimecode } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
   ClipColorAdjustmentDto,
+  ClipTransformDto,
   SubtitleCueDto,
   TimelineClipDto_Serialize,
 } from "../../generated/bindings";
@@ -56,6 +58,7 @@ import {
   resolveKaraokeCueConfig,
   useKaraokeSubtitleStore,
 } from "./karaokeSubtitleStore";
+import { MonitorTransformOverlay } from "./MonitorTransformOverlay";
 import {
   type MulticamAssignableAsset,
   MulticamSwitcherPanel,
@@ -66,6 +69,10 @@ import {
   resolveEffectiveMonitorSafeGuides,
   useMonitorSafeZoneState,
 } from "./monitorSafeZoneStore";
+import {
+  computeLetterboxedCanvasRect,
+  evaluateClipTransformAtPlayhead,
+} from "./monitorTransformMath";
 import {
   type CompiledMulticamTimelineClip,
   type MulticamAngleIndex,
@@ -628,7 +635,17 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const cacheFeedbackTimerRef = useRef<number | null>(null);
   const audioEngineRef = useRef<TimelineWebAudioEngine | null>(null);
 
-  const [stageHeight, setStageHeight] = useState(320);
+  const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
+    width: 569,
+    height: 320,
+  });
+  const stageHeight = stageSize.height;
+  const [directTransformEnabled, setDirectTransformEnabled] = useState(true);
+  const [liveTransformPreview, setLiveTransformPreview] = useState<{
+    clipId: string;
+    transform: ClipTransformDto;
+  } | null>(null);
+  const [liveSubtitlePreview, setLiveSubtitlePreview] = useState<SubtitleCueDto | null>(null);
   const [debouncedTimeMs, setDebouncedTimeMs] = useState(0);
   const [displayedFrameUri, setDisplayedFrameUri] = useState<string | null>(null);
   const [frameImgError, setFrameImgError] = useState(false);
@@ -1131,21 +1148,32 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     return () => el.removeEventListener("pointerdown", onPointerDown, true);
   }, [isDualViewMode]);
 
-  // Track stage height for proportional subtitle typography scaling
+  const hasTimeline = Boolean(timeline);
+
+  // Track stage dimensions for proportional subtitle scaling and direct transform overlay math
   useEffect(() => {
-    if (isMulticamMode || isSourceOnlyMode) return;
+    if (!hasTimeline || isMulticamMode || isSourceOnlyMode) return;
     const el = stageRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
+    if (!el) return;
+    const syncRect = (width: number, height: number) => {
+      if (width <= 0 || height <= 0) return;
+      setStageSize((prev) =>
+        Math.abs(prev.width - width) < 0.5 && Math.abs(prev.height - height) < 0.5
+          ? prev
+          : { width, height },
+      );
+    };
+    const initialRect = el.getBoundingClientRect();
+    syncRect(initialRect.width, initialRect.height);
+    if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        if (entry.contentRect.height > 0) {
-          setStageHeight(entry.contentRect.height);
-        }
+        syncRect(entry.contentRect.width, entry.contentRect.height);
       }
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [isMulticamMode, isSourceOnlyMode]);
+  }, [hasTimeline, isMulticamMode, isSourceOnlyMode]);
 
   // Throttle Tauri timeline-frame requests during continuous scrubbing & shuttle playback
   useEffect(() => {
@@ -1274,6 +1302,113 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
         ),
       );
   }, [studio.playheadMs, timeline]);
+
+  const effectiveSubtitleCues = useMemo(() => {
+    if (!liveSubtitlePreview) return activeSubtitleCues;
+    return activeSubtitleCues.map((cue) =>
+      cue.id === liveSubtitlePreview.id ? liveSubtitlePreview : cue,
+    );
+  }, [activeSubtitleCues, liveSubtitlePreview]);
+
+  const letterboxedCanvasRect = useMemo(
+    () =>
+      computeLetterboxedCanvasRect(
+        stageSize.width,
+        stageSize.height,
+        activePreset.width,
+        activePreset.height,
+      ),
+    [activePreset.height, activePreset.width, stageSize.height, stageSize.width],
+  );
+
+  const selectedVisualClip = useMemo(() => {
+    if (!studio.selectedClipId) return null;
+    return activeVideoClips.find((clip) => clip.id === studio.selectedClipId) ?? null;
+  }, [activeVideoClips, studio.selectedClipId]);
+
+  const handlePreviewClipTransform = useCallback(
+    (next: ClipTransformDto | null) => {
+      if (!next || !selectedVisualClip) {
+        setLiveTransformPreview(null);
+        return;
+      }
+      setLiveTransformPreview({ clipId: selectedVisualClip.id, transform: next });
+    },
+    [selectedVisualClip],
+  );
+
+  const handleCommitClipTransform = useCallback(
+    (next: ClipTransformDto) => {
+      void studio.updateSelectedClipTransform?.(next);
+      if (selectedVisualClip && studio.upsertClipKeyframe) {
+        const localTimeMs = Math.max(0, Math.round(studio.playheadMs - selectedVisualClip.startMs));
+        const evaluated = evaluateClipTransformAtPlayhead(selectedVisualClip, studio.playheadMs);
+        const keyframePatches: Array<{
+          readonly property: "pan_x" | "pan_y" | "zoom" | "rotation";
+          readonly active: boolean;
+          readonly value: number;
+          readonly prev: number;
+        }> = [
+          {
+            property: "pan_x",
+            active: evaluated.isKeyframed.panX,
+            value: next.panX ?? 0,
+            prev: evaluated.panX,
+          },
+          {
+            property: "pan_y",
+            active: evaluated.isKeyframed.panY,
+            value: next.panY ?? 0,
+            prev: evaluated.panY,
+          },
+          {
+            property: "zoom",
+            active: evaluated.isKeyframed.zoom,
+            value: next.zoom ?? 1,
+            prev: evaluated.zoom,
+          },
+          {
+            property: "rotation",
+            active: evaluated.isKeyframed.rotationDeg,
+            value: next.rotationDeg ?? 0,
+            prev: evaluated.rotationDeg,
+          },
+        ];
+        for (const patch of keyframePatches) {
+          if (!patch.active || Math.abs(patch.value - patch.prev) < 1e-4) continue;
+          const existing = selectedVisualClip.keyframes.find(
+            (kf) => kf.property === patch.property && Math.abs(kf.timeMs - localTimeMs) <= 20,
+          );
+          void studio.upsertClipKeyframe({
+            id: existing?.id ?? `kf_${patch.property}_${localTimeMs}`,
+            property: patch.property,
+            timeMs: localTimeMs,
+            value: patch.value,
+            easing: existing?.easing ?? "ease_in_out",
+          });
+        }
+      }
+    },
+    [selectedVisualClip, studio],
+  );
+
+  const handlePreviewSubtitleCue = useCallback((next: SubtitleCueDto | null) => {
+    setLiveSubtitlePreview(next);
+  }, []);
+
+  const handleCommitSubtitleCue = useCallback(
+    (next: SubtitleCueDto) => {
+      void studio.upsertSubtitleCue?.(next);
+    },
+    [studio],
+  );
+
+  const handleSelectSubtitleCue = useCallback(
+    (cueId: string) => {
+      studio.setSelectedSubtitleCueId?.(cueId);
+    },
+    [studio],
+  );
 
   const sourceProjectWidth = project?.canvas.width ?? timeline?.width ?? activePreset.width;
   const maxFrameWidth = computeProxyPreviewMaxWidth(sourceProjectWidth, proxyMode);
@@ -1580,13 +1715,20 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           ? { ...track, subtitleCues: [] }
           : {
               ...track,
-              clips: track.clips.map((clip) => ({
-                ...clip,
-                adjustment: evaluateEffectiveGradeWithNodeGraph(
-                  clip.adjustment,
-                  resolveClipColorNodeGraph(colorNodeGraphState, project?.id, clip.id),
-                ),
-              })),
+              clips: track.clips.map((clip) => {
+                const previewTransform =
+                  liveTransformPreview?.clipId === clip.id
+                    ? liveTransformPreview.transform
+                    : clip.transform;
+                return {
+                  ...clip,
+                  transform: previewTransform,
+                  adjustment: evaluateEffectiveGradeWithNodeGraph(
+                    clip.adjustment,
+                    resolveClipColorNodeGraph(colorNodeGraphState, project?.id, clip.id),
+                  ),
+                };
+              }),
             },
       ),
     };
@@ -1594,8 +1736,18 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     const hasRealLoadedImage = activeVideoClips.some((clip) =>
       studio.loadedImages.has(clip.sourcePath),
     );
+    const hasRotatedVisualClip = visibleVisualClips.some(({ clip }) => {
+      const effectiveClip =
+        liveTransformPreview?.clipId === clip.id
+          ? { ...clip, transform: liveTransformPreview.transform, keyframes: [] }
+          : clip;
+      return (
+        Math.abs(evaluateClipTransformAtPlayhead(effectiveClip, studio.playheadMs).rotationDeg) >
+        0.05
+      );
+    });
 
-    if (hasRealLoadedImage) {
+    if (hasRealLoadedImage && !hasRotatedVisualClip) {
       renderTimelineFrameToCanvas(
         canvas,
         timelineWithoutSubtitles,
@@ -1611,43 +1763,69 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       return;
     }
 
-    // Clean studio slate preview in browser mode when real file isn't decoded as HTMLImageElement
+    // Clean studio preview in browser mode (supports loaded images + full pan/zoom/rotation parity)
     ctx.fillStyle = "#111419";
     ctx.fillRect(0, 0, renderW, renderH);
 
     for (const { track, clip } of visibleVisualClips) {
-      const tr = clip.transform;
-      const zoom = tr.zoom ?? 1;
-      const panX = tr.panX ?? 0;
-      const panY = tr.panY ?? 0;
-      const drawW = renderW * Math.min(1, zoom);
-      const drawH = renderH * Math.min(1, zoom);
-      const dx = (renderW - drawW) / 2 + panX * renderW * 0.4;
-      const dy = (renderH - drawH) / 2 + panY * renderH * 0.4;
+      const effectiveClip =
+        liveTransformPreview?.clipId === clip.id
+          ? { ...clip, transform: liveTransformPreview.transform, keyframes: [] }
+          : clip;
+      const tr = evaluateClipTransformAtPlayhead(effectiveClip, studio.playheadMs);
+      const zoom = tr.zoom;
+      const panX = tr.panX;
+      const panY = tr.panY;
+      const rotationRad = (tr.rotationDeg * Math.PI) / 180;
+      const drawW = renderW * zoom;
+      const drawH = renderH * zoom;
+      const centerX = renderW * 0.5 + panX * renderW;
+      const centerY = renderH * 0.5 + panY * renderH;
+      const halfW = drawW * 0.5;
+      const halfH = drawH * 0.5;
 
       ctx.save();
-      ctx.globalAlpha = Math.max(0.05, Math.min(1, tr.opacity ?? 1));
-      const grad = ctx.createLinearGradient(dx, dy, dx + drawW, dy + drawH);
-      const isOverlay = track.id !== "v1";
-      grad.addColorStop(0, isOverlay ? "#2a233b" : "#1c2a3a");
-      grad.addColorStop(1, isOverlay ? "#1c1829" : "#141a24");
-      ctx.fillStyle = grad;
-      ctx.fillRect(dx, dy, drawW, drawH);
+      ctx.globalAlpha = Math.max(0.05, Math.min(1, tr.opacity));
+      ctx.translate(centerX, centerY);
+      if (Math.abs(rotationRad) > 1e-4) {
+        ctx.rotate(rotationRad);
+      }
 
-      ctx.strokeStyle = clip.id === studio.selectedClipId ? "#4b8df8" : "#3a4150";
-      ctx.lineWidth = clip.id === studio.selectedClipId ? 2 : 1;
-      ctx.strokeRect(dx + 1, dy + 1, drawW - 2, drawH - 2);
+      const loadedImg = studio.loadedImages.get(clip.sourcePath);
+      if (loadedImg?.complete && loadedImg.naturalWidth > 0 && loadedImg.naturalHeight > 0) {
+        ctx.beginPath();
+        ctx.rect(-halfW, -halfH, drawW, drawH);
+        ctx.clip();
+        const coverScale = Math.max(
+          drawW / loadedImg.naturalWidth,
+          drawH / loadedImg.naturalHeight,
+        );
+        const imgW = loadedImg.naturalWidth * coverScale;
+        const imgH = loadedImg.naturalHeight * coverScale;
+        ctx.drawImage(loadedImg, -imgW * 0.5, -imgH * 0.5, imgW, imgH);
+      } else {
+        const grad = ctx.createLinearGradient(-halfW, -halfH, halfW, halfH);
+        const isOverlay = track.id !== "v1";
+        grad.addColorStop(0, isOverlay ? "#2a233b" : "#1c2a3a");
+        grad.addColorStop(1, isOverlay ? "#1c1829" : "#141a24");
+        ctx.fillStyle = grad;
+        ctx.fillRect(-halfW, -halfH, drawW, drawH);
 
-      ctx.fillStyle = "#e6e8ec";
-      ctx.font = `600 ${Math.max(12, Math.round(renderH * 0.045))}px system-ui, sans-serif`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(clip.name, dx + drawW / 2, dy + drawH / 2 - 8, drawW - 24);
+        ctx.strokeStyle = clip.id === studio.selectedClipId ? "#4b8df8" : "#3a4150";
+        ctx.lineWidth = clip.id === studio.selectedClipId ? 2 : 1;
+        ctx.strokeRect(-halfW + 1, -halfH + 1, Math.max(2, drawW - 2), Math.max(2, drawH - 2));
 
-      ctx.fillStyle = "#9aa0ad";
-      ctx.font = `400 ${Math.max(10, Math.round(renderH * 0.03))}px monospace`;
-      const meta = `${track.id.toUpperCase()} · ${formatTimecode(studio.playheadMs - clip.startMs, timeline.fps)} · zoom ${(zoom * 100).toFixed(0)}%`;
-      ctx.fillText(meta, dx + drawW / 2, dy + drawH / 2 + 16, drawW - 24);
+        ctx.fillStyle = "#e6e8ec";
+        ctx.font = `600 ${Math.max(12, Math.round(renderH * 0.045))}px system-ui, sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(clip.name, 0, -8, Math.max(32, drawW - 24));
+
+        ctx.fillStyle = "#9aa0ad";
+        ctx.font = `400 ${Math.max(10, Math.round(renderH * 0.03))}px monospace`;
+        const meta = `${track.id.toUpperCase()} · ${formatTimecode(studio.playheadMs - clip.startMs, timeline.fps)} · zoom ${(zoom * 100).toFixed(0)}%${Math.abs(tr.rotationDeg) >= 0.5 ? ` · ${tr.rotationDeg.toFixed(0)}°` : ""}`;
+        ctx.fillText(meta, 0, 16, Math.max(32, drawW - 24));
+      }
       ctx.restore();
     }
 
@@ -1669,6 +1847,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     filmLookFrameSeed,
     isMulticamMode,
     isSourceOnlyMode,
+    liveTransformPreview,
     project,
     proxyMode,
     studio.loadedImages,
@@ -1925,7 +2104,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
         {/* Browser-only subtitle approximation; the desktop app shows the core frame, which already has them */}
         {studio.clientMode !== "tauri" && (
           <SubtitleOverlay
-            cues={activeSubtitleCues}
+            cues={effectiveSubtitleCues}
             playheadMs={studio.playheadMs}
             stageHeight={stageHeight}
             projectId={projectId}
@@ -1943,6 +2122,23 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           opacity={safeZoneState.opacity}
           visible={isSafeZoneVisible}
           showLabels={safeZoneState.showLabels}
+        />
+
+        {/* Direct On-Monitor Interactive Transform Handles & Subtitle Vertical Dragging */}
+        <MonitorTransformOverlay
+          enabled={directTransformEnabled}
+          canvasRect={letterboxedCanvasRect}
+          frameWidth={activePreset.width}
+          frameHeight={activePreset.height}
+          playheadMs={studio.playheadMs}
+          selectedClip={selectedVisualClip}
+          activeSubtitleCues={effectiveSubtitleCues}
+          selectedSubtitleCueId={studio.selectedSubtitleCueId}
+          onPreviewClipTransform={handlePreviewClipTransform}
+          onCommitClipTransform={handleCommitClipTransform}
+          onPreviewSubtitleCue={handlePreviewSubtitleCue}
+          onCommitSubtitleCue={handleCommitSubtitleCue}
+          onSelectSubtitleCue={handleSelectSubtitleCue}
         />
       </div>
     </div>
@@ -2175,6 +2371,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       data-view-mode={effectiveMonitorViewMode}
       data-proxy-mode={proxyMode}
       data-preview-max-width={String(maxFrameWidth)}
+      data-direct-transform={directTransformEnabled ? "true" : "false"}
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]"
     >
       {/* Top Monitor Controls (28px) */}
@@ -2377,6 +2574,24 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
               }`}
             >
               {isSafeZoneVisible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+            </button>
+          )}
+          {!isMulticamMode && !isSourceOnlyMode && (
+            <button
+              type="button"
+              data-testid="monitor-direct-transform-toggle"
+              onClick={() => setDirectTransformEnabled((prev) => !prev)}
+              aria-pressed={directTransformEnabled}
+              aria-label="画面上で直接変形"
+              title="画面上で直接変形（クリップの移動・四隅拡大縮小・回転・字幕の上下ドラッグ）"
+              className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] transition-colors ${
+                directTransformEnabled
+                  ? "border-[#38bdf8]/60 bg-[#38bdf8]/15 font-medium text-[#7dd3fc]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Move className="h-3 w-3 shrink-0" />
+              <span className="hidden whitespace-nowrap xl:inline">画面上で直接変形</span>
             </button>
           )}
           <button
