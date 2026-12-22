@@ -5,6 +5,15 @@ import {
   type LookDevShadingMode,
 } from "./lookDevShading";
 import {
+  buildThreeAngleCutKeyframes,
+  cloneScene3DDepthOfField,
+  createDefaultScene3DDepthOfField,
+  getScene3DDofPreset,
+  normalizeScene3DDepthOfField,
+  type Scene3DDepthOfFieldConfig,
+  type Scene3DDofPresetId,
+} from "./scene3dDof";
+import {
   cloneScene3DEnvironment,
   createDefaultScene3DEnvironment,
   createDefaultText3DExtrusionStyle,
@@ -116,6 +125,7 @@ export interface Scene3DState {
   lightingRigId: StudioLightingRigId;
   useCustomLighting: boolean;
   environment: Scene3DEnvironmentConfig;
+  dof: Scene3DDepthOfFieldConfig;
   defaultTextExtrusion: Text3DExtrusionStyle;
   timelineDurationMs: number;
   currentTimeMs: number;
@@ -137,6 +147,7 @@ export interface EvaluatedScene3DFrame {
   lighting: LightingRig3D;
   lightingRigId?: StudioLightingRigId;
   environment: Scene3DEnvironmentConfig;
+  dof: Scene3DDepthOfFieldConfig;
   renderObjects: Scene3DRenderObject[];
 }
 
@@ -145,6 +156,7 @@ export interface PersistedScene3DSnapshot {
   lightingRigId: StudioLightingRigId;
   useCustomLighting: boolean;
   environment?: Scene3DEnvironmentConfig;
+  dof?: Scene3DDepthOfFieldConfig;
   defaultTextExtrusion?: Text3DExtrusionStyle;
   camera: Camera3D;
   cameraKeyframes: CameraKeyframe3D[];
@@ -321,6 +333,7 @@ function createInitialScene3DState(): Scene3DState {
     lightingRigId: "three_point",
     useCustomLighting: false,
     environment: createDefaultScene3DEnvironment(),
+    dof: createDefaultScene3DDepthOfField(),
     defaultTextExtrusion: createDefaultText3DExtrusionStyle(),
     timelineDurationMs: 6000,
     currentTimeMs: 0,
@@ -408,6 +421,7 @@ export function evaluateScene3DAtTime(
     lighting: sceneState.lighting,
     lightingRigId: sceneState.useCustomLighting ? undefined : sceneState.lightingRigId,
     environment: cloneScene3DEnvironment(sceneState.environment),
+    dof: cloneScene3DDepthOfField(sceneState.dof),
     renderObjects,
   };
 }
@@ -423,6 +437,7 @@ export function exportScene3DStateSnapshot(
     lightingRigId: sceneState.lightingRigId,
     useCustomLighting: sceneState.useCustomLighting,
     environment: cloneScene3DEnvironment(sceneState.environment),
+    dof: cloneScene3DDepthOfField(sceneState.dof),
     defaultTextExtrusion: normalizeText3DExtrusionStyle(sceneState.defaultTextExtrusion),
     camera: {
       ...sceneState.camera,
@@ -431,6 +446,7 @@ export function exportScene3DStateSnapshot(
     cameraKeyframes: sceneState.cameraKeyframes.map((kf) => ({
       ...kf,
       target: cloneVec3(kf.target),
+      hold: Boolean(kf.hold),
     })),
     cameraMotion: cloneCameraMotionConfig(sceneState.cameraMotion),
     lighting: {
@@ -536,6 +552,7 @@ export function hydrateScene3DStateSnapshot(
   );
 
   const environment = normalizeScene3DEnvironment(raw.environment);
+  const dof = normalizeScene3DDepthOfField(raw.dof);
   const defaultTextExtrusion = normalizeText3DExtrusionStyle(raw.defaultTextExtrusion);
 
   const objects: Scene3DObject[] = Array.isArray(raw.objects)
@@ -582,7 +599,11 @@ export function hydrateScene3DStateSnapshot(
         }
       : base.camera,
     cameraKeyframes: Array.isArray(raw.cameraKeyframes)
-      ? raw.cameraKeyframes.map((kf) => ({ ...kf, target: cloneVec3(kf.target) }))
+      ? raw.cameraKeyframes.map((kf) => ({
+          ...kf,
+          target: cloneVec3(kf.target),
+          hold: Boolean(kf.hold),
+        }))
       : [],
     cameraMotion: {
       ...cameraMotion,
@@ -608,6 +629,7 @@ export function hydrateScene3DStateSnapshot(
     lightingRigId,
     useCustomLighting: Boolean(raw.useCustomLighting),
     environment,
+    dof,
     defaultTextExtrusion,
     timelineDurationMs,
     currentTimeMs,
@@ -1359,7 +1381,7 @@ export const scene3dActions = {
     }));
   },
 
-  recordCameraKeyframe(easing: EasingKind = "ease_in_out", timeMs?: number): void {
+  recordCameraKeyframe(easing: EasingKind = "ease_in_out", timeMs?: number, hold = false): void {
     setState((prev) => {
       const targetTime = clampNumber(
         timeMs ?? prev.currentTimeMs,
@@ -1376,10 +1398,58 @@ export const scene3dActions = {
           pitchDeg: prev.camera.pitchDeg,
           fovDeg: prev.camera.fovDeg,
           easing,
+          hold,
         }),
         statusMessage: `カメラキーフレームを ${(targetTime / 1000).toFixed(2)}s へ打刻しました`,
       };
     });
+  },
+
+  setCameraKeyframeHold(timeMs: number, hold: boolean): void {
+    setState((prev) => ({
+      ...prev,
+      cameraKeyframes: prev.cameraKeyframes.map((kf) =>
+        Math.abs(kf.timeMs - timeMs) <= 15 ? { ...kf, hold } : kf,
+      ),
+      statusMessage: hold
+        ? `${(timeMs / 1000).toFixed(2)}s のカメラ切替を「瞬時カット（ホールド）」へ設定しました`
+        : `${(timeMs / 1000).toFixed(2)}s のカメラ切替を「滑らか移動」へ戻しました`,
+    }));
+  },
+
+  applyMultiAngleCutPreset(): void {
+    setState((prev) => {
+      const keyframes = buildThreeAngleCutKeyframes(prev.camera, prev.timelineDurationMs);
+      return {
+        ...prev,
+        cameraKeyframes: keyframes,
+        cameraMotion: {
+          ...prev.cameraMotion,
+          presetId: "static",
+        },
+        currentTimeMs: 0,
+        statusMessage: "3アングル・カット割り（正面 → 斜めアップ → 俯瞰）を適用しました",
+      };
+    });
+  },
+
+  updateDof(patch: Partial<Scene3DDepthOfFieldConfig>): void {
+    setState((prev) => ({
+      ...prev,
+      dof: normalizeScene3DDepthOfField({
+        ...prev.dof,
+        ...patch,
+      }),
+    }));
+  },
+
+  applyDofPreset(presetId: Scene3DDofPresetId): void {
+    const preset = getScene3DDofPreset(presetId);
+    setState((prev) => ({
+      ...prev,
+      dof: cloneScene3DDepthOfField(preset.config),
+      statusMessage: `被写界深度プリセットを「${preset.label}」へ切り替えました`,
+    }));
   },
 
   removeCameraKeyframeAt(timeMs: number): void {

@@ -5,6 +5,11 @@ import {
   shadeWireframeBaseSurface,
 } from "./lookDevShading";
 import {
+  computeScene3DDofBlurPx,
+  resolveScene3DDofFocusDistance,
+  type Scene3DDepthOfFieldConfig,
+} from "./scene3dDof";
+import {
   getScene3DBackdropPreset,
   normalizeScene3DEnvironment,
   normalizeText3DExtrusionStyle,
@@ -78,6 +83,7 @@ export interface Scene3DRenderOptions {
   objects: readonly Scene3DRenderObject[];
   background?: Scene3DBackgroundSpec;
   environment?: Scene3DEnvironmentConfig;
+  dof?: Scene3DDepthOfFieldConfig;
   renderTarget?: Scene3DRenderTarget;
   showGrid?: boolean;
   showGizmo?: boolean;
@@ -103,6 +109,7 @@ export interface ProjectedTriangle2D {
   isBackface?: boolean;
   luminance: number;
   shadedRgb?: { r: number; g: number; b: number };
+  dofBlurPx?: number;
 }
 
 export interface ProjectedLineSegment2D {
@@ -133,6 +140,9 @@ export interface Scene3DRenderStats {
   reflectionTriangleCount?: number;
   extrusionLayerPasses?: number;
   transparentExport?: boolean;
+  dofActive?: boolean;
+  dofBlurredTriangleCount?: number;
+  dofResolvedFocusDistance?: number;
 }
 
 export interface Scene3DTextExtrusionPlanItem {
@@ -309,6 +319,12 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
   const envIntensity = options.environment?.environmentIntensity ?? 0.85;
   const rimLightIntensity = options.environment?.rimLightIntensity ?? 0;
   const hasStudioEnvironment = (envPreset !== "none" && envIntensity > 0) || rimLightIntensity > 0;
+  const dofConfig = options.dof;
+  const dofActive = Boolean(dofConfig?.enabled && dofConfig.blurRadius > 0.01);
+  const dofResolvedFocusDistance = dofConfig
+    ? resolveScene3DDofFocusDistance(dofConfig, options.camera)
+    : options.camera.distance;
+  let dofBlurredTriangleCount = 0;
   let totalTriangles = 0;
   let culledTriangles = 0;
   let visibleObjects = 0;
@@ -490,6 +506,14 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
         [p2.x, p2.y],
       ];
 
+      const dofBlurPx =
+        dofActive && dofConfig
+          ? computeScene3DDofBlurPx(depth, dofConfig, dofResolvedFocusDistance)
+          : 0;
+      if (dofBlurPx > 0.25) {
+        dofBlurredTriangleCount += 1;
+      }
+
       projectedTriangles.push({
         objectId: obj.id,
         selected: obj.selected,
@@ -514,6 +538,7 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
         isBackface,
         luminance: shaded.luminance,
         shadedRgb: { r: shaded.r, g: shaded.g, b: shaded.b },
+        dofBlurPx,
       });
 
       if (effectiveShadingMode === "pbr" && isText3D && !isPureWireframe) {
@@ -607,6 +632,9 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
               b: Math.round(blueSum / drawnTriangles),
             }
           : { r: 0, g: 0, b: 0 },
+      dofActive,
+      dofBlurredTriangleCount,
+      dofResolvedFocusDistance,
     },
   };
 }
@@ -701,9 +729,20 @@ export function renderScene3DToCanvas(
     extrusionLayerPasses += extRes.layerPasses;
   }
 
-  // 5. 深度ソート済みポリゴン描画
+  // 5. 深度ソート済みポリゴン描画（被写界深度有効時は深度に応じた視覚ボケを適用）
   ctx.lineJoin = "round";
+  const supportsFilter = "filter" in ctx;
+  let activeFilter = "none";
   for (const tri of plan.triangles) {
+    if (supportsFilter && plan.stats.dofActive) {
+      const blurPx = tri.dofBlurPx ?? 0;
+      const quantized = blurPx > 0.25 ? Math.round(blurPx * 2) / 2 : 0;
+      const nextFilter = quantized > 0 ? `blur(${quantized}px)` : "none";
+      if (nextFilter !== activeFilter) {
+        ctx.filter = nextFilter;
+        activeFilter = nextFilter;
+      }
+    }
     const [[x0, y0], [x1, y1], [x2, y2]] = tri.points;
     ctx.beginPath();
     ctx.moveTo(x0, y0);
@@ -726,6 +765,9 @@ export function renderScene3DToCanvas(
             : 0.65;
       ctx.stroke();
     }
+  }
+  if (supportsFilter && activeFilter !== "none") {
+    ctx.filter = "none";
   }
 
   // 6. 3D 文字の輪郭リム発光オーバーレイ

@@ -67,6 +67,11 @@ import {
   type Scene3DAssetLibraryHandoff,
 } from "./lookDevEngine";
 import {
+  getScene3DDofPreset,
+  resolveScene3DDofFocusDistance,
+  SCENE3D_DOF_PRESETS,
+} from "./scene3dDof";
+import {
   getScene3DBackdropPreset,
   getStudioEnvPreset,
   normalizeText3DExtrusionStyle,
@@ -414,6 +419,10 @@ export function Scene3DStudioPanel({
     () => getStudioEnvPreset(scene.environment.environmentPreset),
     [scene.environment.environmentPreset],
   );
+  const resolvedDofFocusDistance = useMemo(
+    () => resolveScene3DDofFocusDistance(scene.dof, evaluatedFrame.camera),
+    [scene.dof, evaluatedFrame.camera],
+  );
   const activeTextExtrusion = useMemo(() => {
     if (selectedObject?.kind === "text3d") {
       return normalizeText3DExtrusionStyle({
@@ -534,6 +543,7 @@ export function Scene3DStudioPanel({
       lightingRigId: evaluatedFrame.lightingRigId,
       objects: evaluatedFrame.renderObjects,
       environment: scene.environment,
+      dof: scene.dof,
       renderTarget: "viewport",
       showGrid: scene.showGrid,
       showGizmo: scene.showGizmo,
@@ -550,6 +560,7 @@ export function Scene3DStudioPanel({
     evaluatedFrame,
     viewportSize,
     scene.environment,
+    scene.dof,
     scene.showGrid,
     scene.showGizmo,
     scene.showWireframe,
@@ -667,6 +678,7 @@ export function Scene3DStudioPanel({
             lightingRigId: latestFrame.lightingRigId,
             objects: latestFrame.renderObjects,
             environment: latestScene.environment,
+            dof: latestScene.dof,
             renderTarget: "export",
             showGrid:
               latestScene.environment.backdropId === "transparent" ? false : latestScene.showGrid,
@@ -2356,72 +2368,279 @@ export function Scene3DStudioPanel({
             )}
 
             {inspectorTab === "camera" && (
-              <div className="space-y-2.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-semibold text-[var(--text-primary)]">
-                    3D カメラ制御
-                  </span>
-                  <button
-                    type="button"
-                    data-scene3d-stamp-camera-kf="true"
-                    title="現在時刻に多点カメラ軌跡キーフレームを追加"
-                    aria-label="現在時刻に多点カメラ軌跡キーフレームを追加"
-                    onClick={() => scene3dActions.recordCameraKeyframe()}
-                    className="flex items-center gap-1 rounded-[2px] border border-[#2f4d78] bg-[#1c2b42] px-1.5 py-0.5 text-[10px] text-[#7bb2ff] hover:bg-[#243857]"
-                  >
-                    <Diamond className="h-2.5 w-2.5" />
-                    <span>軌跡キー</span>
-                  </button>
+              <div className="space-y-2.5">
+                <div className="space-y-2.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-semibold text-[var(--text-primary)]">
+                      3D カメラ制御
+                    </span>
+                    <button
+                      type="button"
+                      data-scene3d-stamp-camera-kf="true"
+                      title="現在時刻に多点カメラ軌跡キーフレームを追加"
+                      aria-label="現在時刻に多点カメラ軌跡キーフレームを追加"
+                      onClick={() => scene3dActions.recordCameraKeyframe()}
+                      className="flex items-center gap-1 rounded-[2px] border border-[#2f4d78] bg-[#1c2b42] px-1.5 py-0.5 text-[10px] text-[#7bb2ff] hover:bg-[#243857]"
+                    >
+                      <Diamond className="h-2.5 w-2.5" />
+                      <span>軌跡キー</span>
+                    </button>
+                  </div>
+
+                  <CompactRangeField
+                    label="画角"
+                    value={scene.camera.fovDeg}
+                    min={15}
+                    max={110}
+                    step={1}
+                    unit="°"
+                    precision={0}
+                    onChange={(fovDeg) => scene3dActions.updateCamera({ fovDeg })}
+                  />
+                  <CompactRangeField
+                    label="カメラ距離"
+                    value={scene.camera.distance}
+                    min={1.0}
+                    max={25}
+                    step={0.1}
+                    onChange={(distance) => scene3dActions.updateCamera({ distance })}
+                  />
+                  <CompactRangeField
+                    label="水平角"
+                    value={scene.camera.yawDeg}
+                    min={-180}
+                    max={180}
+                    step={1}
+                    unit="°"
+                    precision={1}
+                    onChange={(yawDeg) => scene3dActions.updateCamera({ yawDeg })}
+                  />
+                  <CompactRangeField
+                    label="上下角"
+                    value={scene.camera.pitchDeg}
+                    min={-85}
+                    max={85}
+                    step={1}
+                    unit="°"
+                    precision={1}
+                    onChange={(pitchDeg) => scene3dActions.updateCamera({ pitchDeg })}
+                  />
+                  <CompactAxisRow
+                    label="注視点"
+                    x={scene.camera.target.x}
+                    y={scene.camera.target.y}
+                    z={scene.camera.target.z}
+                    min={-20}
+                    max={20}
+                    step={0.1}
+                    onChange={(axis, val) =>
+                      scene3dActions.updateCamera({ target: { [axis]: val } })
+                    }
+                  />
                 </div>
 
-                <CompactRangeField
-                  label="画角"
-                  value={scene.camera.fovDeg}
-                  min={15}
-                  max={110}
-                  step={1}
-                  unit="°"
-                  precision={0}
-                  onChange={(fovDeg) => scene3dActions.updateCamera({ fovDeg })}
-                />
-                <CompactRangeField
-                  label="カメラ距離"
-                  value={scene.camera.distance}
-                  min={1.0}
-                  max={25}
-                  step={0.1}
-                  onChange={(distance) => scene3dActions.updateCamera({ distance })}
-                />
-                <CompactRangeField
-                  label="水平角"
-                  value={scene.camera.yawDeg}
-                  min={-180}
-                  max={180}
-                  step={1}
-                  unit="°"
-                  precision={1}
-                  onChange={(yawDeg) => scene3dActions.updateCamera({ yawDeg })}
-                />
-                <CompactRangeField
-                  label="上下角"
-                  value={scene.camera.pitchDeg}
-                  min={-85}
-                  max={85}
-                  step={1}
-                  unit="°"
-                  precision={1}
-                  onChange={(pitchDeg) => scene3dActions.updateCamera({ pitchDeg })}
-                />
-                <CompactAxisRow
-                  label="注視点"
-                  x={scene.camera.target.x}
-                  y={scene.camera.target.y}
-                  z={scene.camera.target.z}
-                  min={-20}
-                  max={20}
-                  step={0.1}
-                  onChange={(axis, val) => scene3dActions.updateCamera({ target: { [axis]: val } })}
-                />
+                {/* 被写界深度（カメラボケ） */}
+                <div
+                  data-testid="scene3d-dof-card"
+                  className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[10px] font-semibold text-[var(--text-primary)]">
+                      被写界深度（カメラボケ）
+                    </span>
+                    <label className="flex cursor-pointer items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                      <input
+                        type="checkbox"
+                        data-testid="scene3d-dof-enabled-toggle"
+                        checked={scene.dof.enabled}
+                        onChange={(e) =>
+                          scene3dActions.updateDof({
+                            enabled: e.target.checked,
+                            blurRadius:
+                              e.target.checked && scene.dof.blurRadius < 0.5
+                                ? 4.0
+                                : scene.dof.blurRadius,
+                          })
+                        }
+                      />
+                      <span>有効</span>
+                    </label>
+                  </div>
+
+                  <div data-testid="scene3d-dof-presets" className="grid grid-cols-2 gap-1">
+                    {SCENE3D_DOF_PRESETS.map((preset) => {
+                      const active =
+                        scene.dof.enabled === preset.config.enabled &&
+                        Math.abs(scene.dof.blurRadius - preset.config.blurRadius) < 0.25 &&
+                        Math.abs(scene.dof.focusRange - preset.config.focusRange) < 0.1;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          data-scene3d-dof-preset={preset.id}
+                          aria-pressed={active}
+                          title={preset.description}
+                          onClick={() => scene3dActions.applyDofPreset(preset.id)}
+                          className={`truncate rounded-[2px] border px-1.5 py-1 text-left text-[9px] font-medium transition-colors ${
+                            active
+                              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                              : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1">
+                    <label className="flex cursor-pointer items-center gap-1.5 text-[10px] text-[var(--text-secondary)]">
+                      <input
+                        type="checkbox"
+                        data-testid="scene3d-dof-autofocus-toggle"
+                        disabled={!scene.dof.enabled}
+                        checked={scene.dof.autoFocusSubject}
+                        onChange={(e) =>
+                          scene3dActions.updateDof({ autoFocusSubject: e.target.checked })
+                        }
+                      />
+                      <span>自動ピント合わせ（被写体中心へ追従）</span>
+                    </label>
+                    <span
+                      data-testid="scene3d-dof-resolved-focus"
+                      className="font-mono text-[9px] tabular-nums text-[var(--text-muted)]"
+                    >
+                      {resolvedDofFocusDistance.toFixed(1)}m
+                    </span>
+                  </div>
+
+                  <CompactRangeField
+                    label="ピント距離"
+                    dataTestId="scene3d-dof-focus-distance-slider"
+                    value={
+                      scene.dof.autoFocusSubject
+                        ? resolvedDofFocusDistance
+                        : scene.dof.focusDistance
+                    }
+                    min={0.5}
+                    max={30}
+                    step={0.1}
+                    precision={1}
+                    disabled={!scene.dof.enabled || scene.dof.autoFocusSubject}
+                    onChange={(focusDistance) =>
+                      scene3dActions.updateDof({ focusDistance, autoFocusSubject: false })
+                    }
+                  />
+                  <CompactRangeField
+                    label="ピント幅"
+                    dataTestId="scene3d-dof-focus-range-slider"
+                    value={scene.dof.focusRange}
+                    min={0.1}
+                    max={10}
+                    step={0.05}
+                    precision={2}
+                    disabled={!scene.dof.enabled}
+                    onChange={(focusRange) => scene3dActions.updateDof({ focusRange })}
+                  />
+                  <CompactRangeField
+                    label="ボケ強度"
+                    dataTestId="scene3d-dof-blur-radius-slider"
+                    value={scene.dof.blurRadius}
+                    min={0}
+                    max={24}
+                    step={0.5}
+                    unit="px"
+                    precision={1}
+                    disabled={!scene.dof.enabled}
+                    onChange={(blurRadius) => scene3dActions.updateDof({ blurRadius })}
+                  />
+                  <p className="text-[9px] leading-relaxed text-[var(--text-muted)]">
+                    {scene.dof.enabled
+                      ? `Z深度ベースボケ有効（ピント面 ${resolvedDofFocusDistance.toFixed(1)} · 幅 ${scene.dof.focusRange.toFixed(2)} · 半径 ${scene.dof.blurRadius.toFixed(1)}px）`
+                      : getScene3DDofPreset("sharp").description}
+                  </p>
+                </div>
+
+                {/* マルチカメラ・カット割りコントロール */}
+                <div
+                  data-testid="scene3d-camcut-card"
+                  className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[10px] font-semibold text-[var(--text-primary)]">
+                      マルチカメラ・カット割り
+                    </span>
+                    <span className="font-mono text-[9px] tabular-nums text-[var(--text-muted)]">
+                      {scene.cameraKeyframes.length} 点
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="scene3d-apply-3angle-cut-preset"
+                    onClick={() => scene3dActions.applyMultiAngleCutPreset()}
+                    className="w-full rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-1 text-left text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+                  >
+                    3アングル・カット割り（正面→斜めアップ→俯瞰）
+                  </button>
+
+                  {scene.cameraKeyframes.length === 0 ? (
+                    <p className="text-[9px] leading-relaxed text-[var(--text-muted)]">
+                      「軌跡キー」または上のカット割りプリセットで複数アングルを登録すると、各点で「滑らか移動」と「瞬時カット（ホールド）」を使い分けられます。
+                    </p>
+                  ) : (
+                    <div
+                      data-testid="scene3d-camera-kf-list"
+                      className="max-h-36 space-y-1 overflow-y-auto pr-0.5"
+                    >
+                      {scene.cameraKeyframes.map((kf, idx) => (
+                        <div
+                          key={`cam-kf-row-${kf.timeMs}`}
+                          className="flex items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-1 text-[9px]"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => scene3dActions.setCurrentTimeMs(kf.timeMs)}
+                            className="flex min-w-0 items-center gap-1 text-left font-mono tabular-nums text-[var(--text-primary)] hover:underline"
+                          >
+                            <span className="text-[var(--text-muted)]">#{idx + 1}</span>
+                            <span>{formatTimecode(kf.timeMs)}</span>
+                          </button>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              data-scene3d-cam-kf-hold={kf.timeMs}
+                              aria-pressed={Boolean(kf.hold)}
+                              title={
+                                kf.hold
+                                  ? "瞬時カット（ホールド）: 次キーフレーム直前まで姿勢を維持し瞬時に切替"
+                                  : "滑らか移動: 次キーフレームへ滑らかにカメラ移動"
+                              }
+                              onClick={() =>
+                                scene3dActions.setCameraKeyframeHold(kf.timeMs, !kf.hold)
+                              }
+                              className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium ${
+                                kf.hold
+                                  ? "border-[#c47d2b] bg-[#3b2912] text-[#f5c77e]"
+                                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                              }`}
+                            >
+                              {kf.hold ? "瞬時カット" : "滑らか移動"}
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`${formatTimecode(kf.timeMs)} のカメラキーフレームを削除`}
+                              onClick={() => scene3dActions.removeCameraKeyframeAt(kf.timeMs)}
+                              className="rounded-[2px] p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            >
+                              <Trash2 className="h-2.5 w-2.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
@@ -2890,10 +3109,12 @@ export function Scene3DStudioPanel({
                 <button
                   key={`cam-${kf.timeMs}`}
                   type="button"
-                  title={`カメラ KF: ${formatTimecode(kf.timeMs)}`}
+                  title={`カメラ KF (${kf.hold ? "瞬時カット" : "滑らか移動"}): ${formatTimecode(kf.timeMs)}`}
                   onClick={() => scene3dActions.setCurrentTimeMs(kf.timeMs)}
                   style={{ left: `${leftPct}%` }}
-                  className="absolute top-0.5 h-2 w-2 -translate-x-1/2 rotate-45 bg-[#4b8df8]"
+                  className={`absolute top-0.5 h-2 w-2 -translate-x-1/2 ${
+                    kf.hold ? "bg-[#f0a848]" : "rotate-45 bg-[#4b8df8]"
+                  }`}
                 />
               );
             })}
