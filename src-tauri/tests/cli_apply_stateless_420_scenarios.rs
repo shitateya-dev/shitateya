@@ -94,7 +94,7 @@ fn scenario_cli_apply_search_asset_library_by_tag_and_reuse_across_projects() {
         code, 0,
         "empty search_asset_library via cli apply must succeed, stderr={stderr}, out={empty_res}"
     );
-    assert_eq!(empty_res["entry_count"].as_u64(), Some(0));
+    assert_eq!(empty_res["count"].as_u64(), Some(0));
     assert_eq!(
         fs::read(&project_a).expect("read project A after search"),
         project_a_before,
@@ -144,7 +144,7 @@ fn scenario_cli_apply_search_asset_library_by_tag_and_reuse_across_projects() {
         code, 0,
         "tag search failed: stderr={stderr}, out={found_res}"
     );
-    assert_eq!(found_res["entry_count"].as_u64(), Some(1));
+    assert_eq!(found_res["count"].as_u64(), Some(1));
     assert_eq!(
         found_res["entries"][0]["id"].as_str(),
         Some(saved_id.as_str())
@@ -170,7 +170,7 @@ fn scenario_cli_apply_search_asset_library_by_tag_and_reuse_across_projects() {
         ],
     );
     assert_eq!(code, 0, "non-matching tag search failed: stderr={stderr}");
-    assert_eq!(miss_res["entry_count"].as_u64(), Some(0));
+    assert_eq!(miss_res["count"].as_u64(), Some(0));
 
     // 5. Create second project B and import the found shared photo into project B via cli apply
     let (code, _, stderr) = run_shitateya_cli(
@@ -195,7 +195,7 @@ fn scenario_cli_apply_search_asset_library_by_tag_and_reuse_across_projects() {
         "import_from_asset_library into project B failed: stderr={stderr}, out={import_res}"
     );
     assert!(
-        import_res["imported_asset"]["id"]
+        import_res["media_asset_id"]
             .as_str()
             .is_some_and(|id| !id.is_empty()),
         "project B should receive an imported media asset id: {import_res}"
