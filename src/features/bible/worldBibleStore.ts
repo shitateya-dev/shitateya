@@ -526,6 +526,17 @@ export const worldBibleActions = {
     return true;
   },
 
+  clearHistory(): void {
+    if (state.past.length === 0 && state.future.length === 0) return;
+    state = {
+      ...state,
+      past: [],
+      future: [],
+      statusMessage: "設定記事の編集履歴（Undo/Redo）を消去しました",
+    };
+    emit();
+  },
+
   reloadFromStorage(): void {
     const persisted = readPersistedDocument();
     const entries = persisted ? persisted.entries : [];
