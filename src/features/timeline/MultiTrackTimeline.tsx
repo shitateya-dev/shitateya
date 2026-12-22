@@ -127,6 +127,7 @@ import {
   TRIM_EDIT_MODE_OPTIONS,
   type TrimEditMode,
 } from "./proTrimEngine";
+import { SequenceTimebasePopover } from "./SequenceTimebasePopover";
 import {
   clearActiveTimelineDragSession,
   computeDropTimeMs,
@@ -4050,7 +4051,19 @@ export function MultiTrackTimeline({
                       {previewCachePlan.readyCount}/{previewCachePlan.totalCount}
                     </span>
                   )}
-                  <span className="tabular-nums">{timeline.fps}fps</span>
+                  <SequenceTimebasePopover
+                    timeline={timeline}
+                    onSelectDeliveryFps={(next) =>
+                      studio.updateProjectSettings?.({
+                        width: timeline.width,
+                        height: timeline.height,
+                        fps: next.fps,
+                        fpsNum: next.fpsNum,
+                        fpsDen: next.fpsDen,
+                        dropFrameTimecode: next.dropFrameTimecode,
+                      })
+                    }
+                  />
                 </div>
               </div>
 

@@ -1913,6 +1913,9 @@ export interface StudioStateController {
     width: number;
     height: number;
     fps: number;
+    fpsNum?: number | null;
+    fpsDen?: number | null;
+    dropFrameTimecode?: boolean;
     backgroundHex?: string | null;
   }) => Promise<void>;
   subscribeExportProgress?: (
@@ -5697,6 +5700,9 @@ export function useStudioState(
       width: number;
       height: number;
       fps: number;
+      fpsNum?: number | null;
+      fpsDen?: number | null;
+      dropFrameTimecode?: boolean;
       backgroundHex?: string | null;
     }) => {
       if (!project) return;
@@ -5705,6 +5711,12 @@ export function useStudioState(
       const nextWidth = Math.max(16, Math.min(7680, Math.round(settings.width)));
       const nextHeight = Math.max(16, Math.min(7680, Math.round(settings.height)));
       const nextFps = Math.max(1, Math.min(240, Math.round(settings.fps)));
+      const fpsLabel =
+        settings.fpsNum && settings.fpsDen && settings.fpsDen !== 1
+          ? `${(settings.fpsNum / settings.fpsDen).toFixed(settings.fpsNum === 24_000 ? 3 : 2)}fps${
+              settings.dropFrameTimecode ? " DF" : ""
+            }`
+          : `${nextFps}fps`;
       const updated = await runAction(
         () =>
           updateFn({
@@ -5712,9 +5724,14 @@ export function useStudioState(
             width: nextWidth,
             height: nextHeight,
             fps: nextFps,
+            ...(settings.fpsNum != null ? { fpsNum: settings.fpsNum } : {}),
+            ...(settings.fpsDen != null ? { fpsDen: settings.fpsDen } : {}),
+            ...(settings.dropFrameTimecode != null
+              ? { dropFrameTimecode: settings.dropFrameTimecode }
+              : {}),
             ...(settings.backgroundHex ? { backgroundHex: settings.backgroundHex } : {}),
           }),
-        `作品設定を更新しました (${nextWidth}×${nextHeight} · ${nextFps}fps)`,
+        `作品設定を更新しました (${nextWidth}×${nextHeight} · ${fpsLabel})`,
       );
       if (updated) {
         setProject(updated.project);
