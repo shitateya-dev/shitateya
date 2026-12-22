@@ -476,7 +476,7 @@ export function ImageSequencePanel({
                       disabled={prevMissingIdx === null}
                       title="前の欠番コマへジャンプ"
                       onClick={() => handleJumpMissing("prev")}
-                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[9px] text-[var(--text-secondary)] hover:border-[var(--tone-amber-border)] hover:text-[var(--tone-amber-fg)] disabled:cursor-not-allowed disabled:opacity-40"
+                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[10px] text-[var(--text-secondary)] hover:border-[var(--tone-amber-border)] hover:text-[var(--tone-amber-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <SkipBack className="h-3 w-3" />
                     </button>
@@ -522,7 +522,7 @@ export function ImageSequencePanel({
                       disabled={nextMissingIdx === null}
                       title="次の欠番コマへジャンプ"
                       onClick={() => handleJumpMissing("next")}
-                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[9px] text-[var(--text-secondary)] hover:border-[var(--tone-amber-border)] hover:text-[var(--tone-amber-fg)] disabled:cursor-not-allowed disabled:opacity-40"
+                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[10px] text-[var(--text-secondary)] hover:border-[var(--tone-amber-border)] hover:text-[var(--tone-amber-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <SkipForward className="h-3 w-3" />
                     </button>
@@ -742,7 +742,7 @@ export function ImageSequencePanel({
                 {lastExportSummary && (
                   <p
                     data-testid="png-seq-export-summary"
-                    className="text-[9px] text-[var(--status-success)]"
+                    className="text-[10px] text-[var(--status-ok)]"
                   >
                     {lastExportSummary}
                   </p>

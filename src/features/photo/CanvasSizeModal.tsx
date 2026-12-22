@@ -8,7 +8,8 @@ import {
   Unlock,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { LayerTransformDto, ProjectSnapshotDto_Serialize } from "../../generated/bindings";
 import {
@@ -229,18 +230,18 @@ export function CanvasSizeModal({
     initialRelativeMode,
   ]);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+
   useEffect(() => {
     if (!open) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [open, onClose]);
+    return registerModalEscapeHandler(() => {
+      if (busyRef.current) return;
+      onCloseRef.current();
+    });
+  }, [open]);
 
   const plan = useMemo(
     () =>
@@ -429,12 +430,20 @@ export function CanvasSizeModal({
       aria-modal="true"
       aria-label="キャンバスサイズ・余白変更"
       data-testid="canvas-size-modal"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !busy) {
+          onClose();
+        }
+      }}
     >
       <button
         type="button"
         aria-label="背景をクリックして閉じる"
         tabIndex={-1}
-        onClick={onClose}
+        disabled={busy}
+        onClick={() => {
+          if (!busy) onClose();
+        }}
         className="fixed inset-0 cursor-default border-0 bg-transparent p-0"
       />
       <div className="relative z-10 flex max-h-[calc(100vh-24px)] w-full max-w-[640px] flex-col rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] shadow-2xl">
@@ -450,9 +459,12 @@ export function CanvasSizeModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            disabled={busy}
+            onClick={() => {
+              if (!busy) onClose();
+            }}
             aria-label="閉じる"
-            className="flex h-6 w-6 items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="flex h-6 w-6 items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <X className="h-4 w-4" />
           </button>
@@ -574,7 +586,7 @@ export function CanvasSizeModal({
                         className="flex items-center gap-1 px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                       >
                         <span className="max-w-[140px] truncate font-medium">{preset.label}</span>
-                        <span className="text-[9.5px] text-[var(--text-muted)] tabular-nums">
+                        <span className="text-[10px] text-[var(--text-muted)] tabular-nums">
                           {preset.width}×{preset.height}
                         </span>
                       </button>
@@ -636,7 +648,7 @@ export function CanvasSizeModal({
                   aria-pressed={aspectLocked}
                   disabled={relativeMode}
                   onClick={handleToggleAspectLock}
-                  className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium disabled:cursor-not-allowed disabled:opacity-45 ${
+                  className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                     aspectLocked
                       ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                       : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -979,7 +991,7 @@ export function CanvasSizeModal({
                     <span className="whitespace-nowrap text-[11px] font-medium">
                       {option.label}
                     </span>
-                    <span className="mt-0.5 text-[9px] leading-tight text-[var(--text-muted)]">
+                    <span className="mt-0.5 text-[10px] leading-tight text-[var(--text-muted)]">
                       {option.description}
                     </span>
                   </button>
@@ -999,8 +1011,11 @@ export function CanvasSizeModal({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={onClose}
-              className="whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              disabled={busy}
+              onClick={() => {
+                if (!busy) onClose();
+              }}
+              className="whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               キャンセル
             </button>
@@ -1009,7 +1024,7 @@ export function CanvasSizeModal({
               data-testid="canvas-size-apply-button"
               disabled={busy}
               onClick={() => void handleApply()}
-              className="whitespace-nowrap rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-50"
+              className="whitespace-nowrap rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               {busy ? "適用中..." : "サイズを適用"}
             </button>

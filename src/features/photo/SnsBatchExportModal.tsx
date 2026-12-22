@@ -271,16 +271,16 @@ function SnsVariantPreviewCard({
           </div>
           <div
             title={previewFileName}
-            className="truncate font-mono text-[9.5px] text-[var(--text-muted)]"
+            className="truncate font-mono text-[10px] text-[var(--text-muted)]"
           >
             {previewFileName}
           </div>
         </div>
         <div className="flex shrink-0 flex-col items-end gap-0.5 tabular-nums">
-          <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-[var(--text-primary)]">
+          <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--text-primary)]">
             {aspectLabel}
           </span>
-          <span className="text-[9.5px] text-[var(--text-secondary)]">
+          <span className="text-[10px] text-[var(--text-secondary)]">
             {variant.width}×{variant.height}
           </span>
         </div>
@@ -302,7 +302,7 @@ function SnsVariantPreviewCard({
             aspectRatio: `${variant.width} / ${variant.height}`,
           }}
         />
-        <span className="pointer-events-none absolute right-1.5 bottom-1.5 rounded-[2px] bg-black/75 px-1.5 py-0.5 text-[9px] font-medium text-white/95 tabular-nums">
+        <span className="pointer-events-none absolute right-1.5 bottom-1.5 rounded-[2px] bg-black/75 px-1.5 py-0.5 text-[10px] font-medium text-white/95 tabular-nums">
           {fitMeta.shortLabelJa}
           {variant.fitMode === "cover_crop" && layoutInfo.isCropped
             ? ` · 表示 ${layoutInfo.visibleAreaPct}%`
@@ -490,25 +490,22 @@ export function SnsBatchExportModal({
 
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const exportingRef = useRef(exporting);
+  exportingRef.current = exporting;
+  const customFormOpenRef = useRef(customFormOpen);
+  customFormOpenRef.current = customFormOpen;
 
   useEffect(() => {
     if (!open) return;
-    const unregisterEscape = registerModalEscapeHandler(() => {
+    return registerModalEscapeHandler(() => {
+      if (exportingRef.current) return;
+      if (customFormOpenRef.current) {
+        setCustomFormOpen(false);
+        setCustomError(null);
+        return;
+      }
       onCloseRef.current();
     });
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        event.stopPropagation();
-        onCloseRef.current();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown, { capture: true });
-    return () => {
-      unregisterEscape();
-      window.removeEventListener("keydown", handleKeyDown, { capture: true });
-    };
   }, [open]);
 
   const enabledVariants = useMemo(() => variants.filter((variant) => variant.enabled), [variants]);
@@ -699,6 +696,11 @@ export function SnsBatchExportModal({
       aria-modal="true"
       aria-label="SNS マルチサイズ一括展開・書き出しスタジオ"
       data-testid="sns-batch-export-modal"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !exporting) {
+          onClose();
+        }
+      }}
     >
       <div
         data-testid="sns-batch-export-dialog"
@@ -726,8 +728,11 @@ export function SnsBatchExportModal({
               type="button"
               data-testid="sns-batch-close-btn"
               aria-label="閉じる"
-              onClick={onClose}
-              className="flex h-6 w-6 items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              disabled={exporting}
+              onClick={() => {
+                if (!exporting) onClose();
+              }}
+              className="flex h-6 w-6 items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <X className="h-4 w-4" />
             </button>
@@ -884,7 +889,7 @@ export function SnsBatchExportModal({
                     type="button"
                     data-testid="sns-select-core5-btn"
                     onClick={() => handleSelectPresetGroup("core5")}
-                    className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >
                     主要5種
                   </button>
@@ -892,7 +897,7 @@ export function SnsBatchExportModal({
                     type="button"
                     data-testid="sns-select-all-btn"
                     onClick={() => handleSelectPresetGroup("all")}
-                    className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >
                     全選択
                   </button>
@@ -910,7 +915,7 @@ export function SnsBatchExportModal({
                       className={`flex items-center justify-between gap-1.5 rounded-[3px] border px-2 py-1.5 transition-colors ${
                         variant.enabled
                           ? "border-[var(--accent-focus)]/60 bg-[var(--accent-tint)]"
-                          : "border-[var(--border-subtle)] bg-[var(--bg-panel)] opacity-75 hover:opacity-100"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-panel)] hover:bg-[var(--bg-hover)]"
                       }`}
                     >
                       <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
@@ -926,11 +931,11 @@ export function SnsBatchExportModal({
                           <div className="truncate text-[11px] font-medium text-[var(--text-primary)]">
                             {variant.labelJa}
                           </div>
-                          <div className="flex items-center gap-1.5 text-[9.5px] text-[var(--text-secondary)] tabular-nums">
+                          <div className="flex items-center gap-1.5 text-[10px] text-[var(--text-secondary)] tabular-nums">
                             <span>
                               {variant.width}×{variant.height}
                             </span>
-                            <span className="rounded-[2px] bg-[var(--bg-surface)] px-1 font-mono text-[9px] text-[var(--text-muted)]">
+                            <span className="rounded-[2px] bg-[var(--bg-surface)] px-1 font-mono text-[10px] text-[var(--text-secondary)]">
                               {ratio}
                             </span>
                           </div>
@@ -983,7 +988,7 @@ export function SnsBatchExportModal({
                     />
                     <div className="grid grid-cols-2 gap-1.5">
                       <label className="block space-y-0.5">
-                        <span className="text-[9.5px] text-[var(--text-secondary)]">幅 (px)</span>
+                        <span className="text-[10px] text-[var(--text-secondary)]">幅 (px)</span>
                         <input
                           type="number"
                           aria-label="カスタム幅"
@@ -999,7 +1004,7 @@ export function SnsBatchExportModal({
                         />
                       </label>
                       <label className="block space-y-0.5">
-                        <span className="text-[9.5px] text-[var(--text-secondary)]">高さ (px)</span>
+                        <span className="text-[10px] text-[var(--text-secondary)]">高さ (px)</span>
                         <input
                           type="number"
                           aria-label="カスタム高さ"
@@ -1138,8 +1143,11 @@ export function SnsBatchExportModal({
           <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
-              onClick={onClose}
-              className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              disabled={exporting}
+              onClick={() => {
+                if (!exporting) onClose();
+              }}
+              className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               閉じる
             </button>
@@ -1148,7 +1156,7 @@ export function SnsBatchExportModal({
               data-testid="sns-batch-export-btn"
               disabled={exporting || enabledVariants.length === 0}
               onClick={() => void handleRunBatchExport()}
-              className="inline-flex items-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+              className="inline-flex items-center gap-1.5 rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-3.5 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Download className="h-3.5 w-3.5" />
               <span className="tabular-nums">

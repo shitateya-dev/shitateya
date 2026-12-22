@@ -1,6 +1,7 @@
 import { FolderOpen, HardDrive, Save, Settings2, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ensureShtExtension } from "../../app/studioTypes";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
   ProductionDeliverableKindDto,
@@ -76,6 +77,25 @@ export function SaveProjectModal({
   });
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const editingDefaultDirRef = useRef(editingDefaultDir);
+  editingDefaultDirRef.current = editingDefaultDir;
+
+  useEffect(() => {
+    if (!open) return;
+    return registerModalEscapeHandler(() => {
+      if (busyRef.current) return;
+      if (editingDefaultDirRef.current) {
+        setEditingDefaultDir(false);
+        return;
+      }
+      onCloseRef.current();
+    });
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -258,7 +278,7 @@ export function SaveProjectModal({
       aria-label="プロジェクトを保存"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px]"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) {
+        if (event.target === event.currentTarget && !busy) {
           onClose();
         }
       }}
@@ -277,7 +297,10 @@ export function SaveProjectModal({
             type="button"
             data-testid="save-project-modal-close"
             aria-label="保存ダイアログを閉じる"
-            onClick={onClose}
+            disabled={busy}
+            onClick={() => {
+              if (!busy) onClose();
+            }}
             className="flex h-[24px] w-[24px] items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <X className="h-4 w-4" />
@@ -328,7 +351,7 @@ export function SaveProjectModal({
                 <span className="text-[11px] font-semibold text-[var(--text-primary)]">
                   既定の保存先
                 </span>
-                <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-muted)]">
+                <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
                   {isCustomDefault ? "カスタム" : "標準"}
                 </span>
               </div>
@@ -366,7 +389,7 @@ export function SaveProjectModal({
                   data-testid="save-project-default-dir-apply-btn"
                   disabled={busy}
                   onClick={() => void applyDefaultDir(defaultDirDraft)}
-                  className="h-[26px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-white"
+                  className="h-[26px] rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   適用
                 </button>
@@ -400,7 +423,7 @@ export function SaveProjectModal({
               data-testid="save-project-default-btn"
               disabled={busy}
               onClick={() => void handleSaveDefault()}
-              className="flex h-[32px] w-full items-center justify-center gap-1.5 rounded-[4px] bg-[var(--accent-focus)] px-3 text-[12px] font-semibold text-white hover:brightness-110 disabled:opacity-45"
+              className="flex h-[32px] w-full items-center justify-center gap-1.5 rounded-[4px] border enabled:border-transparent bg-[var(--accent-focus)] px-3 text-[12px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Save className="h-3.5 w-3.5" />
               <span>既定の保存先に保存</span>
@@ -412,7 +435,7 @@ export function SaveProjectModal({
                 data-testid="save-project-oneoff-btn"
                 disabled={busy}
                 onClick={() => void handleSaveOneOff()}
-                className="flex h-[28px] items-center gap-1.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 text-[11px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                className="flex h-[28px] items-center gap-1.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 text-[11px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <FolderOpen className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                 <span>今回だけ別の場所に保存...</span>

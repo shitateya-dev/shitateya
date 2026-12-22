@@ -1,6 +1,7 @@
 import { ArrowLeftRight, Lock, Settings2, Unlock, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { inferAspectPresetFromCanvas } from "../../app/studioTypes";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { AudioSampleRateHz } from "./exportEstimator";
 
@@ -238,6 +239,19 @@ export function ProjectSettingsModal({
   );
   const [busy, setBusy] = useState(false);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+
+  useEffect(() => {
+    if (!open) return;
+    return registerModalEscapeHandler(() => {
+      if (busyRef.current) return;
+      onCloseRef.current();
+    });
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
     setDraft({
@@ -354,6 +368,11 @@ export function ProjectSettingsModal({
       aria-modal="true"
       aria-label="プロジェクト設定"
       data-testid="project-settings-modal"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !busy) {
+          onClose();
+        }
+      }}
     >
       <div className="flex max-h-[90vh] w-full max-w-[520px] flex-col rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] shadow-2xl">
         {/* Header */}
@@ -367,9 +386,12 @@ export function ProjectSettingsModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            disabled={busy}
+            onClick={() => {
+              if (!busy) onClose();
+            }}
             aria-label="閉じる"
-            className="flex h-6 w-6 items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="flex h-6 w-6 items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <X className="h-4 w-4" />
           </button>
@@ -401,7 +423,13 @@ export function ProjectSettingsModal({
                   }`}
                 >
                   <span className="text-[11px] font-medium leading-tight">{preset.shortLabel}</span>
-                  <span className="tabular-nums text-[10px] text-[var(--text-muted)]">
+                  <span
+                    className={`tabular-nums text-[10px] ${
+                      activePresetId === preset.id
+                        ? "text-[var(--text-secondary)]"
+                        : "text-[var(--text-muted)]"
+                    }`}
+                  >
                     {preset.width}×{preset.height}
                   </span>
                 </button>
@@ -416,7 +444,7 @@ export function ProjectSettingsModal({
                 <div
                   data-testid="project-aspect-preview"
                   style={{ width: `${previewW}px`, height: `${previewH}px` }}
-                  className="flex items-center justify-center rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[9px] font-medium text-[var(--text-primary)] tabular-nums"
+                  className="flex items-center justify-center rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[10px] font-medium text-[var(--text-primary)] tabular-nums"
                 >
                   {aspectLabel}
                 </div>
@@ -569,7 +597,13 @@ export function ProjectSettingsModal({
                   }`}
                 >
                   <span className="text-[11px] font-medium">{policy.label}</span>
-                  <span className="mt-0.5 text-[10px] leading-snug text-[var(--text-muted)]">
+                  <span
+                    className={`mt-0.5 text-[10px] leading-snug ${
+                      draft.resizePolicy === policy.id
+                        ? "text-[var(--text-secondary)]"
+                        : "text-[var(--text-muted)]"
+                    }`}
+                  >
                     {policy.description}
                   </span>
                 </button>
@@ -582,8 +616,11 @@ export function ProjectSettingsModal({
         <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[var(--border-default)] px-3.5 py-2.5">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            disabled={busy}
+            onClick={() => {
+              if (!busy) onClose();
+            }}
+            className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             キャンセル
           </button>
@@ -591,7 +628,7 @@ export function ProjectSettingsModal({
             type="button"
             disabled={busy}
             onClick={() => void handleApply()}
-            className="rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-50"
+            className="rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             {busy ? "適用中..." : "設定を適用"}
           </button>

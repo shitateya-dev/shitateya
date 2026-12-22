@@ -1343,7 +1343,7 @@ export function ColorWheelsPanel({
               disabled={!selectedClip}
               onClick={handleToggleAllBypass}
               title="全ノード・全色調を一括バイパスして元映像と前後比較 (Shift+D)"
-              className={`flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[9.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+              className={`flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 activeClipNodeSummary.allBypassed
                   ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                   : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
@@ -1359,7 +1359,7 @@ export function ColorWheelsPanel({
               disabled={!canColorUndo}
               onClick={handleColorPanelUndo}
               title="カラーノード・カーブ操作を元に戻す"
-              className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+              className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Undo2 className="h-2.5 w-2.5" />
             </button>
@@ -1370,7 +1370,7 @@ export function ColorWheelsPanel({
               disabled={!canColorRedo}
               onClick={handleColorPanelRedo}
               title="カラーノード・カーブ操作をやり直す"
-              className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+              className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Redo2 className="h-2.5 w-2.5" />
             </button>
@@ -1388,7 +1388,7 @@ export function ColorWheelsPanel({
               }
               onClick={handleResetAll}
               title="全ホイールと色調をリセット"
-              className="flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9.5px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+              className="flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <RotateCcw className="h-2.5 w-2.5 shrink-0" />
               <span>全戻し</span>
@@ -1404,7 +1404,7 @@ export function ColorWheelsPanel({
             disabled={!selectedClip}
             onClick={handleCopyGrade}
             title="選択クリップの色調レシピ（ホイール・トーン・WB・LUT・ノード・カーブ）をコピー"
-            className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Copy className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
             <span>コピー</span>
@@ -1426,7 +1426,7 @@ export function ColorWheelsPanel({
                   ? "コピー元とは別のクリップを選択して貼り付けてください"
                   : `${activeClipboard.sourceClipName} の色調を選択項目 (${pasteMaskSummary}) へ貼り付け`
             }
-            className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25 disabled:cursor-not-allowed disabled:border-[var(--border-default)] disabled:bg-[var(--bg-panel)] disabled:text-[var(--text-muted)] disabled:opacity-45"
+            className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <ClipboardPaste className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
             <span>貼り付け</span>
@@ -1910,7 +1910,7 @@ export function ColorWheelsPanel({
             onClick={handleResetClipLut}
             title="選択クリップの LUT 設定を初期化"
             aria-label="クリップの LUT を初期化"
-            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <RotateCcw className="h-2.5 w-2.5 shrink-0" />
             <span>初期化</span>
@@ -1976,7 +1976,7 @@ export function ColorWheelsPanel({
                 aria-pressed={activeClipColorMatch.bypassed}
                 onClick={handleToggleClipColorMatchBypass}
                 title="選択クリップの色合わせを一時バイパス"
-                className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+                className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   activeClipColorMatch.bypassed
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1992,7 +1992,7 @@ export function ColorWheelsPanel({
                 onClick={handleResetClipColorMatch}
                 title="選択クリップの色合わせと分割比較を初期化"
                 aria-label="クリップの色合わせを初期化"
-                className="flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-35"
+                className="flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <RotateCcw className="h-2.5 w-2.5 shrink-0" />
                 <span>初期化</span>

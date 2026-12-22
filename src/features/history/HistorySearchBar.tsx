@@ -63,7 +63,7 @@ export function HistorySearchBar({
           aria-pressed={bookmarksOnly}
           onClick={onToggleBookmarksOnly}
           title={bookmarksOnly ? "全件表示へ戻す" : "目印付き履歴のみ表示"}
-          className={`inline-flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[9.5px] font-medium transition-colors ${
+          className={`inline-flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
             bookmarksOnly
               ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
               : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
@@ -77,7 +77,7 @@ export function HistorySearchBar({
       {hasActiveFilter && (
         <div
           data-testid="history-match-count"
-          className="flex items-center justify-between text-[9.5px] text-[var(--text-secondary)] tabular-nums"
+          className="flex items-center justify-between text-[10px] text-[var(--text-secondary)] tabular-nums"
         >
           <span>
             一致: {matchCount} / {totalCount} 件

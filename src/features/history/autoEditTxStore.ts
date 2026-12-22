@@ -30,6 +30,16 @@ export interface AutoEditTxStoreState {
   readonly initialized: boolean;
 }
 
+export const AUTO_EDIT_TX_DEFAULT_SOURCE_LABEL = "外部連携";
+
+export function normalizeAutoEditSourceLabel(raw?: string | null): string {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (trimmed.length === 0 || trimmed === "CLI / MCP") {
+    return AUTO_EDIT_TX_DEFAULT_SOURCE_LABEL;
+  }
+  return trimmed;
+}
+
 export const AUTO_EDIT_TX_STORAGE_KEY = "shitateya.auto_edit_tx.v1";
 
 const INITIAL_STATE: AutoEditTxStoreState = {
@@ -77,7 +87,12 @@ function loadFromStorage() {
     const raw = storage.getItem(AUTO_EDIT_TX_STORAGE_KEY);
     if (!raw) return;
     const parsed = JSON.parse(raw) as Partial<AutoEditTxStoreState>;
-    const transactions = Array.isArray(parsed.transactions) ? parsed.transactions : [];
+    const transactions = Array.isArray(parsed.transactions)
+      ? parsed.transactions.map((item) => ({
+          ...item,
+          sourceLabel: normalizeAutoEditSourceLabel(item?.sourceLabel),
+        }))
+      : [];
     const statusMessage =
       typeof parsed.statusMessage === "string" && parsed.statusMessage.trim().length > 0
         ? parsed.statusMessage
@@ -166,7 +181,7 @@ export const autoEditTxActions = {
       idempotencyKey: params.idempotencyKey,
       requestDigest: params.requestDigest,
       label: params.label.trim() || "自動編集",
-      sourceLabel: params.sourceLabel?.trim() || "CLI / MCP",
+      sourceLabel: normalizeAutoEditSourceLabel(params.sourceLabel),
       status: params.preApplyConflict ? "conflicted" : "applied",
       stepCount: Math.max(1, params.stepCount),
       targetLabels: params.targetLabels,

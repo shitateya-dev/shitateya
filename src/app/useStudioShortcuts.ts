@@ -152,7 +152,12 @@ export function handleStudioPriorityShortcutKeyDown(
   }
 
   if (isShortcutsHelpKey(event)) {
-    if (recovery.pendingGuard || studio.exportModalOpen || options?.modalOpen) {
+    if (
+      recovery.pendingGuard ||
+      studio.exportModalOpen ||
+      options?.modalOpen ||
+      hasActiveModalEscapeHandler()
+    ) {
       return false;
     }
     event.preventDefault();

@@ -11,12 +11,13 @@
 - オープン PR `#619` が編集する 11 ファイル（`TrackMatteStudioModal`, `ExportModal`, `SequenceTimebasePopover`, `FairlightRackPanel`, `FairlightMixerConsole`, `Scene3DStudioPanel`, `MultiTrackTimeline`, `PhotoViewport`, `PhotoOptionBar`, `LayersPanel`, `RenderQueuePanel`）は編集しない。
 - Rust 側ファイル（`crates/`, `src-tauri/`）は編集しない。
 
-## 対象ファイル（生産コード 19 ファイル）
+## 対象ファイル（生産コード 20 ファイル）
 
-1. R1 自動編集履歴・ヒストリー（3 ファイル）
+1. R1 自動編集履歴・ヒストリー（4 ファイル）
    - `src/features/history/autoEditTxStore.ts`
    - `src/features/history/AutoEditTransactionsSection.tsx`
    - `src/features/history/HistoryPanel.tsx`
+   - `src/features/history/HistorySearchBar.tsx`（ブックマーク件数・検索一致件数の `9.5px` 解消）
 2. 未定義 CSS 変数参照の解消・無効状態／配色統一（4 ファイル）
    - `src/features/timeline/ParticleLayerPanel.tsx`（`--bg-elevated` 解消、`disabled:opacity-45` 解消）
    - `src/features/timeline/TrimPathPanel.tsx`（`--bg-elevated` 解消）

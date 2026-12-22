@@ -505,7 +505,7 @@ describe("統合 Undo/Redo・ヒストリーパネル 利用者シナリオ (Iss
     expect(html).toContain('data-coalesced-count="2"');
     expect(html).toContain(formatHistoryTimestamp(t0));
 
-    // 過去・現在・未来の各状態属性と半透明表示（opacity-45）
+    // 過去・現在・未来の各状態属性と高コントラストな斜体区別表示（Issue #625 で opacity-45 低コントラスト減光を廃止）
     expect(html).toContain(`data-history-entry-id="${e0.id}" data-history-status="past"`);
     expect(html).toContain(`data-history-entry-id="${e1.id}" data-history-status="past"`);
     expect(html).toContain(
@@ -513,7 +513,8 @@ describe("統合 Undo/Redo・ヒストリーパネル 利用者シナリオ (Iss
     );
     expect(html).toContain(`data-history-entry-id="${e3.id}" data-history-status="future"`);
     expect(html).toContain(`data-history-entry-id="${e4.id}" data-history-status="future"`);
-    expect(html).toContain("opacity-45");
+    expect(html).not.toContain("opacity-45");
+    expect(html).toContain("italic");
 
     // 空状態でも安全に描画され、案内文と無効ボタンが表示される
     const emptyStore = createHistoryStore<UnifiedProjectState>();
