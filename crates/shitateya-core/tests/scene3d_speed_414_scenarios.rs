@@ -441,6 +441,7 @@ fn make_textured_scene_for_parity() -> Scene3D {
             ..LightingRig::default()
         },
         duration_sec: 3.0,
+        ..Scene3D::default()
     }
 }
 

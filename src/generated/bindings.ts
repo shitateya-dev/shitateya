@@ -2060,6 +2060,7 @@ export type Model3dCameraKeyframeDto = {
 	fovYDeg: number | null,
 	rollDeg: number | null,
 	easing: EasingKindDto,
+	hold: boolean,
 };
 
 export type Model3dClipSpecDto = {
@@ -2084,6 +2085,11 @@ export type Model3dClipSpecDto = {
 	groundShadowEnabled: boolean,
 	groundShadowOpacity: number | null,
 	groundShadowSoftness: number | null,
+	dofEnabled: boolean,
+	dofFocusDistance: number | null,
+	dofFocusRange: number | null,
+	dofBlurRadius: number | null,
+	dofAutoFocusSubject: boolean,
 	transformKeyframes: Model3dTransformKeyframeDto[],
 	cameraKeyframes: Model3dCameraKeyframeDto[],
 };

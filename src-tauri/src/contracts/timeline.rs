@@ -507,6 +507,7 @@ pub struct Model3dCameraKeyframeDto {
     pub fov_y_deg: f64,
     pub roll_deg: f64,
     pub easing: EasingKindDto,
+    pub hold: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
@@ -544,6 +545,11 @@ pub struct Model3dClipSpecDto {
     pub ground_shadow_enabled: bool,
     pub ground_shadow_opacity: f64,
     pub ground_shadow_softness: f64,
+    pub dof_enabled: bool,
+    pub dof_focus_distance: f64,
+    pub dof_focus_range: f64,
+    pub dof_blur_radius: f64,
+    pub dof_auto_focus_subject: bool,
     pub transform_keyframes: Vec<Model3dTransformKeyframeDto>,
     pub camera_keyframes: Vec<Model3dCameraKeyframeDto>,
 }

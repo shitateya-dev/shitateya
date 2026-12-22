@@ -661,6 +661,7 @@ fn scenario_3_timeline_keyframed_3d_overlay_preview_and_mp4_parity() {
                 fov_y_deg: 45.0,
                 roll_deg: 0.0,
                 easing: EasingKind::Linear,
+                hold: false,
             },
             Model3dCameraKeyframeSpec {
                 time_ms: 3_000,
@@ -669,6 +670,7 @@ fn scenario_3_timeline_keyframed_3d_overlay_preview_and_mp4_parity() {
                 fov_y_deg: 45.0,
                 roll_deg: 0.0,
                 easing: EasingKind::EaseInOut,
+                hold: false,
             },
         ],
         ..Model3dClipSpec::default()

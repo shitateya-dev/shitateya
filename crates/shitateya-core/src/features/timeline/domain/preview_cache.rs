@@ -795,27 +795,62 @@ fn resample_model3d_spec(
         out.transform_keyframes = resampled;
     }
     if !spec.camera_keyframes.is_empty() {
-        let mut resampled = Vec::new();
-        let mut t = 0_u32;
-        loop {
-            let src_t = f64::from(window_start_local_ms.saturating_add(t));
-            let eval = spec.evaluate_camera_at_ms(src_t);
-            resampled.push(Model3dCameraKeyframeSpec {
-                time_ms: t,
-                position: eval.position,
-                target: eval.target,
-                fov_y_deg: eval.fov_y_deg,
-                roll_deg: eval.roll_deg,
-                easing: EasingKind::Linear,
-            });
-            if t >= window_duration_ms {
-                break;
+        if spec.camera_keyframes.iter().any(|kf| kf.hold) {
+            let mut sorted: Vec<&Model3dCameraKeyframeSpec> =
+                spec.camera_keyframes.iter().collect();
+            sorted.sort_by_key(|kf| kf.time_ms);
+            let window_end_local_ms = window_start_local_ms.saturating_add(window_duration_ms);
+            let start_eval = spec.evaluate_camera_at_ms(f64::from(window_start_local_ms));
+            let active_hold = sorted
+                .iter()
+                .rev()
+                .find(|kf| kf.time_ms <= window_start_local_ms)
+                .is_some_and(|kf| kf.hold);
+            let mut shifted = Vec::new();
+            let has_exact_start = sorted.iter().any(|kf| kf.time_ms == window_start_local_ms);
+            if !has_exact_start {
+                shifted.push(Model3dCameraKeyframeSpec {
+                    time_ms: 0,
+                    position: start_eval.position,
+                    target: start_eval.target,
+                    fov_y_deg: start_eval.fov_y_deg,
+                    roll_deg: start_eval.roll_deg,
+                    easing: EasingKind::Linear,
+                    hold: active_hold,
+                });
             }
-            t = t
-                .saturating_add(KEYFRAME_RESAMPLE_STEP_MS)
-                .min(window_duration_ms);
+            for kf in sorted {
+                if kf.time_ms >= window_start_local_ms && kf.time_ms <= window_end_local_ms {
+                    let mut cloned = kf.clone();
+                    cloned.time_ms = kf.time_ms.saturating_sub(window_start_local_ms);
+                    shifted.push(cloned);
+                }
+            }
+            out.camera_keyframes = shifted;
+        } else {
+            let mut resampled = Vec::new();
+            let mut t = 0_u32;
+            loop {
+                let src_t = f64::from(window_start_local_ms.saturating_add(t));
+                let eval = spec.evaluate_camera_at_ms(src_t);
+                resampled.push(Model3dCameraKeyframeSpec {
+                    time_ms: t,
+                    position: eval.position,
+                    target: eval.target,
+                    fov_y_deg: eval.fov_y_deg,
+                    roll_deg: eval.roll_deg,
+                    easing: EasingKind::Linear,
+                    hold: false,
+                });
+                if t >= window_duration_ms {
+                    break;
+                }
+                t = t
+                    .saturating_add(KEYFRAME_RESAMPLE_STEP_MS)
+                    .min(window_duration_ms);
+            }
+            out.camera_keyframes = resampled;
         }
-        out.camera_keyframes = resampled;
     }
     out
 }
