@@ -2,11 +2,13 @@ import { useSyncExternalStore } from "react";
 import type { WorldBibleEntry } from "../bible/worldBibleEngine";
 import {
   adoptCutVersion,
+  appendCutReviewReply,
   type CreateCutReviewAnnotationInput,
   type CutReviewAnnotation,
   type CutReviewAnnotationPatch,
   type CutReviewAnnotationStatus,
   type CutReviewJumpTarget,
+  type CutReviewReply,
   type CutVersionStatus,
   type CutVersionTake,
   cloneCutReviewAnnotation,
@@ -20,6 +22,7 @@ import {
   rollbackCutToVersion,
   type StoryboardSharedReferenceMaster,
   updateCutReviewAnnotation,
+  updateCutReviewInstruction,
   updateCutVersionStatus,
 } from "./cutReviewEngine";
 import {
@@ -637,6 +640,7 @@ export const storyboardActions = {
   },
 
   addReviewAnnotation(input: CreateCutReviewAnnotationInput): CutReviewAnnotation | null {
+    if (!input.instruction.trim()) return null;
     let created: CutReviewAnnotation | null = null;
     commitSessionMutation(activeProjectId, "修正指示を登録", (prev) => {
       const targetCut = prev.cuts.find((c) => c.cutId === input.cutId);
@@ -651,6 +655,40 @@ export const storyboardActions = {
       };
     });
     return created;
+  },
+
+  editReviewAnnotationInstruction(annotationId: string, nextInstruction: string): boolean {
+    let ok = false;
+    commitSessionMutation(activeProjectId, "修正指示文面を編集", (prev) => {
+      const res = updateCutReviewInstruction(prev.annotations, annotationId, nextInstruction);
+      if (!res.updated) return null;
+      ok = true;
+      return {
+        cuts: prev.cuts,
+        annotations: res.annotations,
+        statusMessage: "修正指示の文面を更新しました",
+      };
+    });
+    return ok;
+  },
+
+  addReviewAnnotationReply(
+    annotationId: string,
+    author: string,
+    body: string,
+  ): CutReviewReply | null {
+    let added: CutReviewReply | null = null;
+    commitSessionMutation(activeProjectId, "修正指示へ返信を追記", (prev) => {
+      const res = appendCutReviewReply(prev.annotations, annotationId, { author, body });
+      if (!res.added) return null;
+      added = res.added;
+      return {
+        cuts: prev.cuts,
+        annotations: res.annotations,
+        statusMessage: `修正指示へ返信を追記しました（${res.added.author}）`,
+      };
+    });
+    return added;
   },
 
   updateReviewAnnotation(annotationId: string, patch: CutReviewAnnotationPatch): void {
