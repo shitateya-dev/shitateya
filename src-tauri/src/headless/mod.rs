@@ -7,6 +7,7 @@
 
 mod args;
 mod audio;
+mod bible;
 mod cli;
 mod library;
 mod photo;
@@ -416,6 +417,9 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
             return result;
         }
         if let Some(result) = scene_presets::try_execute(self, tool_name, project_path, args) {
+            return result;
+        }
+        if let Some(result) = bible::try_execute(self, tool_name, project_path, args) {
             return result;
         }
 

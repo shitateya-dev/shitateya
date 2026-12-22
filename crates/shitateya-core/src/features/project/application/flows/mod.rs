@@ -166,6 +166,14 @@ impl<'a> ProjectFlows<'a> {
         self.mutate_project(project_id, |doc| doc.set_production_context(context))
     }
 
+    pub fn set_bible_document(
+        &self,
+        project_id: &str,
+        bible: Option<crate::features::project::domain::bible_sync::ProjectBibleDocument>,
+    ) -> Result<ProjectSnapshot, ProjectError> {
+        self.mutate_project(project_id, |doc| doc.set_bible_document(bible))
+    }
+
     /// Updates the canvas dimensions, FPS, and optional background color of an existing
     /// project mid-edit, incrementing revision and recording an undoable snapshot.
     pub fn update_project_settings(

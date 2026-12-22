@@ -1,0 +1,1576 @@
+//! Pure domain model for Kitsu/Gazu-grade World Bible sync, effective context resolution,
+//! idempotent change proposals with diff & human-edit conflict detection, and strict
+//! external-send scope control (Issue #510).
+//!
+//! Shared identically by desktop UI, headless CLI, and stdio MCP server through `.sht` persistence.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use super::ProjectError;
+
+pub const BIBLE_SCHEMA_VERSION: u32 = 1;
+
+pub const CASTING_SCOPE_PRIORITY: [BibleCastingScopeLevel; 5] = [
+    BibleCastingScopeLevel::Cut,
+    BibleCastingScopeLevel::Scene,
+    BibleCastingScopeLevel::Episode,
+    BibleCastingScopeLevel::Project,
+    BibleCastingScopeLevel::Series,
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BibleEntryKind {
+    Character,
+    Organization,
+    Nation,
+    Culture,
+    WorldRule,
+    Location,
+    Costume,
+    Prop,
+    Product,
+    ArtStyle,
+    BrandRule,
+    Custom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BibleEntryScope {
+    Series,
+    Project,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BibleVisibility {
+    #[default]
+    Public,
+    Internal,
+    Restricted,
+}
+
+impl BibleVisibility {
+    pub fn label_ja(self) -> &'static str {
+        match self {
+            Self::Public => "公開可",
+            Self::Internal => "内部メモ",
+            Self::Restricted => "未公開・制限",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BibleAdoptionScopeKind {
+    Project,
+    Episode,
+    Scene,
+    Cut,
+}
+
+impl BibleAdoptionScopeKind {
+    pub fn label_ja(self) -> &'static str {
+        match self {
+            Self::Project => "作品",
+            Self::Episode => "各話",
+            Self::Scene => "場面",
+            Self::Cut => "カット",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BibleCastingScopeLevel {
+    Series,
+    Project,
+    Episode,
+    Scene,
+    Cut,
+}
+
+impl BibleCastingScopeLevel {
+    pub fn label_ja(self) -> &'static str {
+        match self {
+            Self::Series => "シリーズ",
+            Self::Project => "作品",
+            Self::Episode => "各話",
+            Self::Scene => "場面",
+            Self::Cut => "カット例外",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BibleCastingSlot {
+    Character,
+    Age,
+    Costume,
+    Prop,
+    Location,
+    TimeOfDay,
+    Weather,
+    Product,
+    BrandNote,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BibleCastingMode {
+    Set,
+    Exclude,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BibleScopeMetadata {
+    pub project_id: String,
+    #[serde(default)]
+    pub project_title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_id: Option<String>,
+    #[serde(default)]
+    pub series_title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_scope_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episode_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episode_number: Option<u32>,
+    #[serde(default)]
+    pub episode_title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BibleEntrySnapshot {
+    pub entry_id: String,
+    pub kind: BibleEntryKind,
+    pub scope: BibleEntryScope,
+    pub owner_project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_series_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_scope_id: Option<String>,
+    pub title: String,
+    #[serde(default)]
+    pub disambiguation_tag: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub rules: Vec<String>,
+    #[serde(default)]
+    pub details: String,
+    #[serde(default)]
+    pub visibility: BibleVisibility,
+    #[serde(default = "default_version_one")]
+    pub current_version_number: u32,
+    #[serde(default)]
+    pub updated_at_iso: String,
+    #[serde(default)]
+    pub revision_hash: String,
+}
+
+fn default_version_one() -> u32 {
+    1
+}
+
+impl BibleEntrySnapshot {
+    pub fn recompute_hash(&mut self) {
+        self.revision_hash = compute_entry_revision_hash(self);
+    }
+
+    pub fn is_visible_to_project(&self, active_scope: &BibleScopeMetadata) -> bool {
+        if self.owner_project_id == active_scope.project_id {
+            return true;
+        }
+        if self.scope != BibleEntryScope::Series {
+            return false;
+        }
+        let shared_matches = match (&self.shared_scope_id, &active_scope.shared_scope_id) {
+            (Some(a), Some(b)) if !a.trim().is_empty() && !b.trim().is_empty() => a == b,
+            _ => false,
+        };
+        let series_matches = match (&self.owner_series_id, &active_scope.series_id) {
+            (Some(a), Some(b)) if !a.trim().is_empty() && !b.trim().is_empty() => a == b,
+            _ => false,
+        };
+        shared_matches || series_matches
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BibleRevisionSnapshot {
+    pub version_id: String,
+    pub entry_id: String,
+    pub version_number: u32,
+    pub label: String,
+    #[serde(default)]
+    pub change_reason: String,
+    #[serde(default)]
+    pub created_at_iso: String,
+    pub title: String,
+    #[serde(default)]
+    pub disambiguation_tag: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub rules: Vec<String>,
+    #[serde(default)]
+    pub details: String,
+    #[serde(default)]
+    pub visibility: BibleVisibility,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BibleAdoptionSnapshot {
+    pub entry_id: String,
+    pub scope_kind: BibleAdoptionScopeKind,
+    pub scope_id: String,
+    pub adopted_version_number: u32,
+    #[serde(default)]
+    pub adopted_version_id: String,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub approved: bool,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BibleCastingOverride {
+    pub scope_kind: BibleCastingScopeLevel,
+    pub scope_id: String,
+    pub slot: BibleCastingSlot,
+    pub mode: BibleCastingMode,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BibleProposalOperation {
+    CreateEntry,
+    UpdateEntry,
+    SetAdoption,
+    AddCastingOverride,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BibleProposalStatus {
+    Pending,
+    Conflicted,
+    Applied,
+    Rejected,
+    Undone,
+}
+
+impl BibleProposalStatus {
+    pub fn label_ja(self) -> &'static str {
+        match self {
+            Self::Pending => "確認待ち",
+            Self::Conflicted => "要再確認（競合）",
+            Self::Applied => "採用済み",
+            Self::Rejected => "却下済み",
+            Self::Undone => "取り消し済み",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BibleProposalDecision {
+    Apply,
+    Reject,
+    Undo,
+    RebaseAccept,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BibleFieldDiff {
+    pub field: String,
+    pub label_ja: String,
+    pub before: String,
+    pub after: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BibleProposalPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<BibleEntryKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<BibleEntryScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disambiguation_tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<BibleVisibility>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adopted_version_number: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub casting_slot: Option<BibleCastingSlot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub casting_mode: Option<BibleCastingMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub casting_value: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BibleUndoSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_entry_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_revision_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_entry: Option<BibleEntrySnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_adoption: Option<BibleAdoptionSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_override: Option<BibleCastingOverride>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_override_key: Option<(BibleCastingScopeLevel, String, BibleCastingSlot)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_adoption_key: Option<(String, BibleAdoptionScopeKind, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BibleChangeProposal {
+    pub proposal_id: String,
+    pub idempotency_key: String,
+    pub operation: BibleProposalOperation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_entry_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_scope_kind: Option<BibleCastingScopeLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_scope_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_revision_hash: Option<String>,
+    pub payload: BibleProposalPayload,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub source_label: String,
+    pub status: BibleProposalStatus,
+    #[serde(default)]
+    pub diff_fields: Vec<BibleFieldDiff>,
+    #[serde(default)]
+    pub conflict_fields: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_snapshot: Option<BibleUndoSnapshot>,
+    #[serde(default)]
+    pub created_at_iso: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at_iso: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BibleExternalSendPolicy {
+    #[serde(default)]
+    pub allow_external_send: bool,
+    #[serde(default)]
+    pub selected_entry_ids: Vec<String>,
+    #[serde(default)]
+    pub include_internal_notes: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectBibleDocument {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    pub scope: BibleScopeMetadata,
+    #[serde(default)]
+    pub entries: Vec<BibleEntrySnapshot>,
+    #[serde(default)]
+    pub revisions: Vec<BibleRevisionSnapshot>,
+    #[serde(default)]
+    pub adoptions: Vec<BibleAdoptionSnapshot>,
+    #[serde(default)]
+    pub casting_overrides: Vec<BibleCastingOverride>,
+    #[serde(default)]
+    pub proposals: Vec<BibleChangeProposal>,
+    #[serde(default)]
+    pub external_send_policy: BibleExternalSendPolicy,
+    #[serde(default = "default_proposal_seq")]
+    pub next_proposal_seq: u64,
+    #[serde(default = "default_proposal_seq")]
+    pub next_entry_seq: u64,
+}
+
+fn default_schema_version() -> u32 {
+    BIBLE_SCHEMA_VERSION
+}
+
+fn default_proposal_seq() -> u64 {
+    1
+}
+
+impl ProjectBibleDocument {
+    pub fn new(project_id: String, project_title: String) -> Self {
+        Self {
+            schema_version: BIBLE_SCHEMA_VERSION,
+            scope: BibleScopeMetadata {
+                project_id,
+                project_title,
+                series_id: None,
+                series_title: String::new(),
+                shared_scope_id: None,
+                episode_id: None,
+                episode_number: None,
+                episode_title: String::new(),
+            },
+            entries: Vec::new(),
+            revisions: Vec::new(),
+            adoptions: Vec::new(),
+            casting_overrides: Vec::new(),
+            proposals: Vec::new(),
+            external_send_policy: BibleExternalSendPolicy::default(),
+            next_proposal_seq: 1,
+            next_entry_seq: 1,
+        }
+    }
+
+    pub fn normalize(&mut self) {
+        for entry in &mut self.entries {
+            entry.revision_hash = compute_entry_revision_hash(entry);
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), ProjectError> {
+        if self.scope.project_id.trim().is_empty() {
+            return Err(ProjectError::InvalidSpec(
+                "Bible scope project_id must not be empty".to_string(),
+            ));
+        }
+        let mut seen_entries = BTreeSet::new();
+        for entry in &self.entries {
+            if entry.entry_id.trim().is_empty() || entry.title.trim().is_empty() {
+                return Err(ProjectError::InvalidSpec(
+                    "Bible entry id and title must not be empty".to_string(),
+                ));
+            }
+            if !seen_entries.insert(entry.entry_id.as_str()) {
+                return Err(ProjectError::InvalidSpec(format!(
+                    "Duplicate bible entry id: {}",
+                    entry.entry_id
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BibleContextQuery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episode_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_id: Option<String>,
+    #[serde(default)]
+    pub include_internal: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedBibleEntryContext {
+    pub entry_id: String,
+    pub kind: BibleEntryKind,
+    pub scope: BibleEntryScope,
+    pub title: String,
+    pub disambiguation_tag: String,
+    pub summary: String,
+    pub rules: Vec<String>,
+    pub details: String,
+    pub visibility: BibleVisibility,
+    pub adopted_version_number: u32,
+    pub adopted_version_id: String,
+    pub adoption_source_kind: String,
+    pub pinned: bool,
+    pub approved: bool,
+    pub revision_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedBibleCastingSlot {
+    pub slot: BibleCastingSlot,
+    pub status: String,
+    pub value: Option<String>,
+    pub source_level: Option<BibleCastingScopeLevel>,
+    pub source_label_ja: String,
+    pub reason: String,
+    pub entry_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedBibleContext {
+    pub project_id: String,
+    pub episode_id: Option<String>,
+    pub scene_id: Option<String>,
+    pub cut_id: Option<String>,
+    pub entries: Vec<ResolvedBibleEntryContext>,
+    pub casting: Vec<ResolvedBibleCastingSlot>,
+    pub filtered_out_count: usize,
+    pub filtered_out_reasons: BTreeMap<String, usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposeBibleChangeRequest {
+    pub operation: BibleProposalOperation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_entry_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_scope_kind: Option<BibleCastingScopeLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_scope_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_revision_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+    pub payload: BibleProposalPayload,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub source_label: String,
+    #[serde(default)]
+    pub now_iso: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposeBibleChangeOutcome {
+    pub proposal: BibleChangeProposal,
+    pub deduplicated: bool,
+    pub applied_immediately: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecideBibleProposalRequest {
+    pub proposal_id: String,
+    pub decision: BibleProposalDecision,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub allow_unpin: bool,
+    #[serde(default)]
+    pub now_iso: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalSendPreviewRequest {
+    pub selected_entry_ids: Vec<String>,
+    #[serde(default)]
+    pub include_internal_notes: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episode_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalSendExcludedItem {
+    pub entry_id: String,
+    pub reason: String,
+    pub label_ja: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalSendPreviewResult {
+    pub allow_external_send: bool,
+    pub external_send_performed: bool,
+    pub outgoing_entries: Vec<ResolvedBibleEntryContext>,
+    pub excluded_items: Vec<ExternalSendExcludedItem>,
+}
+
+fn fnv1a_hex(parts: &[&str]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in parts {
+        for b in part.as_bytes() {
+            hash ^= u64::from(*b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+pub fn compute_entry_revision_hash(entry: &BibleEntrySnapshot) -> String {
+    let rules_joined = entry.rules.join("\n");
+    let vis = match entry.visibility {
+        BibleVisibility::Public => "public",
+        BibleVisibility::Internal => "internal",
+        BibleVisibility::Restricted => "restricted",
+    };
+    let ver = entry.current_version_number.to_string();
+    fnv1a_hex(&[
+        &entry.entry_id,
+        &entry.title,
+        &entry.disambiguation_tag,
+        &entry.summary,
+        &rules_joined,
+        &entry.details,
+        vis,
+        &ver,
+    ])
+}
+
+pub fn compute_proposal_idempotency_key(req: &ProposeBibleChangeRequest) -> String {
+    if let Some(ref explicit) = req.idempotency_key {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    let op = format!("{:?}", req.operation);
+    let target = req.target_entry_id.as_deref().unwrap_or("");
+    let scope_k = req
+        .target_scope_kind
+        .map(|k| format!("{k:?}"))
+        .unwrap_or_default();
+    let scope_id = req.target_scope_id.as_deref().unwrap_or("");
+    let payload_json = serde_json::to_string(&req.payload).unwrap_or_default();
+    format!(
+        "idem_{}",
+        fnv1a_hex(&[&op, target, &scope_k, scope_id, &payload_json])
+    )
+}
+
+fn find_effective_adoption<'a>(
+    bible: &'a ProjectBibleDocument,
+    entry_id: &str,
+    episode_id: Option<&str>,
+    scene_id: Option<&str>,
+    cut_id: Option<&str>,
+) -> Option<&'a BibleAdoptionSnapshot> {
+    let lookup = [
+        (BibleAdoptionScopeKind::Cut, cut_id),
+        (BibleAdoptionScopeKind::Scene, scene_id),
+        (BibleAdoptionScopeKind::Episode, episode_id),
+        (
+            BibleAdoptionScopeKind::Project,
+            Some(bible.scope.project_id.as_str()),
+        ),
+    ];
+    for (kind, id_opt) in lookup {
+        if let Some(sid) = id_opt {
+            if let Some(found) = bible
+                .adoptions
+                .iter()
+                .find(|a| a.entry_id == entry_id && a.scope_kind == kind && a.scope_id == sid)
+            {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn resolve_entry_for_scope(
+    bible: &ProjectBibleDocument,
+    entry: &BibleEntrySnapshot,
+    episode_id: Option<&str>,
+    scene_id: Option<&str>,
+    cut_id: Option<&str>,
+) -> ResolvedBibleEntryContext {
+    let adoption = find_effective_adoption(bible, &entry.entry_id, episode_id, scene_id, cut_id);
+    let target_ver = adoption.map_or(entry.current_version_number, |a| a.adopted_version_number);
+    let rev = bible
+        .revisions
+        .iter()
+        .find(|r| r.entry_id == entry.entry_id && r.version_number == target_ver);
+
+    let (title, tag, summary, rules, details, visibility, ver_id) = if let Some(r) = rev {
+        (
+            r.title.clone(),
+            r.disambiguation_tag.clone(),
+            r.summary.clone(),
+            r.rules.clone(),
+            r.details.clone(),
+            r.visibility,
+            r.version_id.clone(),
+        )
+    } else {
+        (
+            entry.title.clone(),
+            entry.disambiguation_tag.clone(),
+            entry.summary.clone(),
+            entry.rules.clone(),
+            entry.details.clone(),
+            entry.visibility,
+            format!("v{target_ver}"),
+        )
+    };
+
+    ResolvedBibleEntryContext {
+        entry_id: entry.entry_id.clone(),
+        kind: entry.kind,
+        scope: entry.scope,
+        title,
+        disambiguation_tag: tag,
+        summary,
+        rules,
+        details,
+        visibility,
+        adopted_version_number: target_ver,
+        adopted_version_id: ver_id,
+        adoption_source_kind: adoption
+            .map(|a| a.scope_kind.label_ja().to_string())
+            .unwrap_or_else(|| "既定版".to_string()),
+        pinned: adoption.is_some_and(|a| a.pinned),
+        approved: adoption.is_some_and(|a| a.approved),
+        revision_hash: compute_entry_revision_hash(entry),
+    }
+}
+
+pub fn resolve_effective_bible_context(
+    bible: &ProjectBibleDocument,
+    query: &BibleContextQuery,
+) -> ResolvedBibleContext {
+    let episode_id = query
+        .episode_id
+        .as_deref()
+        .or(bible.scope.episode_id.as_deref());
+    let scene_id = query.scene_id.as_deref();
+    let cut_id = query.cut_id.as_deref();
+
+    let mut entries = Vec::new();
+    let mut filtered_out_count = 0_usize;
+    let mut filtered_out_reasons: BTreeMap<String, usize> = BTreeMap::new();
+
+    for entry in &bible.entries {
+        if !entry.is_visible_to_project(&bible.scope) {
+            filtered_out_count += 1;
+            *filtered_out_reasons
+                .entry("cross_project".to_string())
+                .or_insert(0) += 1;
+            continue;
+        }
+        match entry.visibility {
+            BibleVisibility::Restricted => {
+                filtered_out_count += 1;
+                *filtered_out_reasons
+                    .entry("restricted_unreleased".to_string())
+                    .or_insert(0) += 1;
+                continue;
+            }
+            BibleVisibility::Internal if !query.include_internal => {
+                filtered_out_count += 1;
+                *filtered_out_reasons
+                    .entry("internal_excluded".to_string())
+                    .or_insert(0) += 1;
+                continue;
+            }
+            _ => {}
+        }
+        entries.push(resolve_entry_for_scope(
+            bible, entry, episode_id, scene_id, cut_id,
+        ));
+    }
+
+    let visible_entry_ids: BTreeSet<&str> = entries.iter().map(|e| e.entry_id.as_str()).collect();
+
+    let all_slots = [
+        BibleCastingSlot::Character,
+        BibleCastingSlot::Age,
+        BibleCastingSlot::Costume,
+        BibleCastingSlot::Prop,
+        BibleCastingSlot::Location,
+        BibleCastingSlot::TimeOfDay,
+        BibleCastingSlot::Weather,
+        BibleCastingSlot::Product,
+        BibleCastingSlot::BrandNote,
+    ];
+
+    let mut casting = Vec::new();
+    for slot in all_slots {
+        let mut resolved: Option<&BibleCastingOverride> = None;
+        for level in CASTING_SCOPE_PRIORITY {
+            let scope_id_opt = match level {
+                BibleCastingScopeLevel::Cut => cut_id,
+                BibleCastingScopeLevel::Scene => scene_id,
+                BibleCastingScopeLevel::Episode => episode_id,
+                BibleCastingScopeLevel::Project => Some(bible.scope.project_id.as_str()),
+                BibleCastingScopeLevel::Series => bible
+                    .scope
+                    .shared_scope_id
+                    .as_deref()
+                    .or(bible.scope.series_id.as_deref()),
+            };
+            let Some(sid) = scope_id_opt else {
+                continue;
+            };
+            if let Some(ov) = bible.casting_overrides.iter().find(|o| {
+                o.scope_kind == level
+                    && o.scope_id == sid
+                    && o.slot == slot
+                    && o.entry_id
+                        .as_deref()
+                        .is_none_or(|eid| visible_entry_ids.contains(eid))
+            }) {
+                resolved = Some(ov);
+                break;
+            }
+        }
+        match resolved {
+            Some(ov) => {
+                let status = match ov.mode {
+                    BibleCastingMode::Set => "override",
+                    BibleCastingMode::Exclude => "excluded",
+                };
+                let value = match ov.mode {
+                    BibleCastingMode::Set => Some(ov.value.clone()),
+                    BibleCastingMode::Exclude => None,
+                };
+                casting.push(ResolvedBibleCastingSlot {
+                    slot,
+                    status: status.to_string(),
+                    value,
+                    source_level: Some(ov.scope_kind),
+                    source_label_ja: ov.scope_kind.label_ja().to_string(),
+                    reason: ov.reason.clone(),
+                    entry_id: ov.entry_id.clone(),
+                });
+            }
+            None => {
+                casting.push(ResolvedBibleCastingSlot {
+                    slot,
+                    status: "inherited".to_string(),
+                    value: None,
+                    source_level: None,
+                    source_label_ja: "未指定（継承なし）".to_string(),
+                    reason: String::new(),
+                    entry_id: None,
+                });
+            }
+        }
+    }
+
+    ResolvedBibleContext {
+        project_id: bible.scope.project_id.clone(),
+        episode_id: episode_id.map(str::to_string),
+        scene_id: scene_id.map(str::to_string),
+        cut_id: cut_id.map(str::to_string),
+        entries,
+        casting,
+        filtered_out_count,
+        filtered_out_reasons,
+    }
+}
+
+fn compute_diff_for_entry(
+    entry: &BibleEntrySnapshot,
+    payload: &BibleProposalPayload,
+) -> Vec<BibleFieldDiff> {
+    let mut diffs = Vec::new();
+    if let Some(ref title) = payload.title {
+        if title != &entry.title {
+            diffs.push(BibleFieldDiff {
+                field: "title".to_string(),
+                label_ja: "名称".to_string(),
+                before: entry.title.clone(),
+                after: title.clone(),
+            });
+        }
+    }
+    if let Some(ref tag) = payload.disambiguation_tag {
+        if tag != &entry.disambiguation_tag {
+            diffs.push(BibleFieldDiff {
+                field: "disambiguation_tag".to_string(),
+                label_ja: "区別タグ".to_string(),
+                before: entry.disambiguation_tag.clone(),
+                after: tag.clone(),
+            });
+        }
+    }
+    if let Some(ref summary) = payload.summary {
+        if summary != &entry.summary {
+            diffs.push(BibleFieldDiff {
+                field: "summary".to_string(),
+                label_ja: "要点".to_string(),
+                before: entry.summary.clone(),
+                after: summary.clone(),
+            });
+        }
+    }
+    if let Some(ref rules) = payload.rules {
+        if rules != &entry.rules {
+            diffs.push(BibleFieldDiff {
+                field: "rules".to_string(),
+                label_ja: "決まり".to_string(),
+                before: entry.rules.join(" / "),
+                after: rules.join(" / "),
+            });
+        }
+    }
+    if let Some(ref details) = payload.details {
+        if details != &entry.details {
+            diffs.push(BibleFieldDiff {
+                field: "details".to_string(),
+                label_ja: "詳細説明".to_string(),
+                before: entry.details.clone(),
+                after: details.clone(),
+            });
+        }
+    }
+    if let Some(vis) = payload.visibility {
+        if vis != entry.visibility {
+            diffs.push(BibleFieldDiff {
+                field: "visibility".to_string(),
+                label_ja: "公開範囲".to_string(),
+                before: entry.visibility.label_ja().to_string(),
+                after: vis.label_ja().to_string(),
+            });
+        }
+    }
+    diffs
+}
+
+fn scope_level_to_adoption_kind(level: BibleCastingScopeLevel) -> BibleAdoptionScopeKind {
+    match level {
+        BibleCastingScopeLevel::Cut => BibleAdoptionScopeKind::Cut,
+        BibleCastingScopeLevel::Scene => BibleAdoptionScopeKind::Scene,
+        BibleCastingScopeLevel::Episode => BibleAdoptionScopeKind::Episode,
+        BibleCastingScopeLevel::Project | BibleCastingScopeLevel::Series => {
+            BibleAdoptionScopeKind::Project
+        }
+    }
+}
+
+pub fn propose_bible_change(
+    bible: &mut ProjectBibleDocument,
+    req: ProposeBibleChangeRequest,
+) -> Result<ProposeBibleChangeOutcome, ProjectError> {
+    let idem_key = compute_proposal_idempotency_key(&req);
+    if let Some(existing) = bible.proposals.iter().find(|p| {
+        p.idempotency_key == idem_key
+            && matches!(
+                p.status,
+                BibleProposalStatus::Pending
+                    | BibleProposalStatus::Conflicted
+                    | BibleProposalStatus::Applied
+            )
+    }) {
+        return Ok(ProposeBibleChangeOutcome {
+            proposal: existing.clone(),
+            deduplicated: true,
+            applied_immediately: false,
+        });
+    }
+
+    let mut status = BibleProposalStatus::Pending;
+    let mut diff_fields = Vec::new();
+    let mut conflict_fields = Vec::new();
+    let mut conflict_detail = None;
+    let mut base_hash = req.base_revision_hash.clone();
+
+    match req.operation {
+        BibleProposalOperation::CreateEntry => {
+            let title = req
+                .payload
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    ProjectError::InvalidSpec("新規登録提案には名称（title）が必要です".to_string())
+                })?;
+            diff_fields.push(BibleFieldDiff {
+                field: "title".to_string(),
+                label_ja: "名称（新規）".to_string(),
+                before: "（未登録）".to_string(),
+                after: title.to_string(),
+            });
+            if let Some(ref s) = req.payload.summary {
+                diff_fields.push(BibleFieldDiff {
+                    field: "summary".to_string(),
+                    label_ja: "要点".to_string(),
+                    before: String::new(),
+                    after: s.clone(),
+                });
+            }
+        }
+        BibleProposalOperation::UpdateEntry => {
+            let target_id = req.target_entry_id.as_deref().ok_or_else(|| {
+                ProjectError::InvalidSpec(
+                    "更新提案には対象設定（target_entry_id）が必要です".to_string(),
+                )
+            })?;
+            let entry = bible
+                .entries
+                .iter()
+                .find(|e| e.entry_id == target_id)
+                .ok_or_else(|| {
+                    ProjectError::InvalidSpec(format!("対象の設定が見つかりません: {target_id}"))
+                })?;
+            if !entry.is_visible_to_project(&bible.scope) {
+                return Err(ProjectError::InvalidSpec(
+                    "別作品の設定資料は変更提案の対象にできません".to_string(),
+                ));
+            }
+            let live_hash = compute_entry_revision_hash(entry);
+            diff_fields = compute_diff_for_entry(entry, &req.payload);
+            if let Some(ref supplied_hash) = req.base_revision_hash {
+                if supplied_hash != &live_hash {
+                    status = BibleProposalStatus::Conflicted;
+                    conflict_fields = diff_fields.iter().map(|d| d.label_ja.clone()).collect();
+                    conflict_detail = Some(
+                        "提案作成の基準版から人が先に内容を編集しています。最新内容で差分を再確認してください。"
+                            .to_string(),
+                    );
+                }
+            } else {
+                base_hash = Some(live_hash);
+            }
+        }
+        BibleProposalOperation::SetAdoption => {
+            let target_id = req.target_entry_id.as_deref().ok_or_else(|| {
+                ProjectError::InvalidSpec(
+                    "採用版変更提案には target_entry_id が必要です".to_string(),
+                )
+            })?;
+            let entry = bible
+                .entries
+                .iter()
+                .find(|e| e.entry_id == target_id)
+                .ok_or_else(|| {
+                    ProjectError::InvalidSpec(format!("対象の設定が見つかりません: {target_id}"))
+                })?;
+            if !entry.is_visible_to_project(&bible.scope) {
+                return Err(ProjectError::InvalidSpec(
+                    "別作品の設定資料の採用版は変更できません".to_string(),
+                ));
+            }
+            let target_ver = req.payload.adopted_version_number.ok_or_else(|| {
+                ProjectError::InvalidSpec(
+                    "採用版変更提案には adopted_version_number が必要です".to_string(),
+                )
+            })?;
+            let scope_level = req
+                .target_scope_kind
+                .unwrap_or(BibleCastingScopeLevel::Episode);
+            let adopt_kind = scope_level_to_adoption_kind(scope_level);
+            let scope_id = req
+                .target_scope_id
+                .as_deref()
+                .or(bible.scope.episode_id.as_deref())
+                .unwrap_or(bible.scope.project_id.as_str());
+            let prev = bible.adoptions.iter().find(|a| {
+                a.entry_id == target_id && a.scope_kind == adopt_kind && a.scope_id == scope_id
+            });
+            let before_str = prev
+                .map(|a| format!("v{}", a.adopted_version_number))
+                .unwrap_or_else(|| format!("v{}", entry.current_version_number));
+            diff_fields.push(BibleFieldDiff {
+                field: "adopted_version_number".to_string(),
+                label_ja: "採用版".to_string(),
+                before: before_str,
+                after: format!("v{target_ver}"),
+            });
+        }
+        BibleProposalOperation::AddCastingOverride => {
+            let slot = req.payload.casting_slot.ok_or_else(|| {
+                ProjectError::InvalidSpec("場面例外提案には casting_slot が必要です".to_string())
+            })?;
+            let mode = req.payload.casting_mode.unwrap_or(BibleCastingMode::Set);
+            let after_val = match mode {
+                BibleCastingMode::Set => req.payload.casting_value.clone().unwrap_or_default(),
+                BibleCastingMode::Exclude => "（意図的に除外）".to_string(),
+            };
+            diff_fields.push(BibleFieldDiff {
+                field: format!("casting_{slot:?}"),
+                label_ja: "場面・カット指定".to_string(),
+                before: "（上位を継承）".to_string(),
+                after: after_val,
+            });
+        }
+    }
+
+    let proposal_id = format!("prop_{}", bible.next_proposal_seq);
+    bible.next_proposal_seq = bible.next_proposal_seq.saturating_add(1);
+    let proposal = BibleChangeProposal {
+        proposal_id,
+        idempotency_key: idem_key,
+        operation: req.operation,
+        target_entry_id: req.target_entry_id,
+        target_scope_kind: req.target_scope_kind,
+        target_scope_id: req.target_scope_id,
+        base_revision_hash: base_hash,
+        payload: req.payload,
+        reason: req.reason,
+        source_label: if req.source_label.trim().is_empty() {
+            "CLI / MCP".to_string()
+        } else {
+            req.source_label
+        },
+        status,
+        diff_fields,
+        conflict_fields,
+        conflict_detail,
+        decision_note: None,
+        undo_snapshot: None,
+        created_at_iso: req.now_iso,
+        resolved_at_iso: None,
+    };
+    bible.proposals.push(proposal.clone());
+    Ok(ProposeBibleChangeOutcome {
+        proposal,
+        deduplicated: false,
+        applied_immediately: false,
+    })
+}
+
+pub fn decide_bible_proposal(
+    bible: &mut ProjectBibleDocument,
+    req: DecideBibleProposalRequest,
+) -> Result<BibleChangeProposal, ProjectError> {
+    let idx = bible
+        .proposals
+        .iter()
+        .position(|p| p.proposal_id == req.proposal_id)
+        .ok_or_else(|| {
+            ProjectError::InvalidSpec(format!("変更提案が見つかりません: {}", req.proposal_id))
+        })?;
+
+    let current_status = bible.proposals[idx].status;
+    match req.decision {
+        BibleProposalDecision::Reject => {
+            if !matches!(
+                current_status,
+                BibleProposalStatus::Pending | BibleProposalStatus::Conflicted
+            ) {
+                return Err(ProjectError::InvalidSpec(format!(
+                    "状態「{}」の提案は却下できません",
+                    current_status.label_ja()
+                )));
+            }
+            let p = &mut bible.proposals[idx];
+            p.status = BibleProposalStatus::Rejected;
+            p.decision_note = Some(req.note);
+            p.resolved_at_iso = Some(req.now_iso);
+            Ok(p.clone())
+        }
+        BibleProposalDecision::RebaseAccept => {
+            if current_status != BibleProposalStatus::Conflicted {
+                return Err(ProjectError::InvalidSpec(
+                    "再確認（競合解消）は「要再確認（競合）」状態の提案に対してのみ実行できます"
+                        .to_string(),
+                ));
+            }
+            let (new_hash, new_diffs) = if bible.proposals[idx].operation
+                == BibleProposalOperation::UpdateEntry
+            {
+                let tid = bible.proposals[idx]
+                    .target_entry_id
+                    .as_deref()
+                    .ok_or_else(|| ProjectError::InvalidSpec("対象設定がありません".to_string()))?;
+                let entry = bible
+                    .entries
+                    .iter()
+                    .find(|e| e.entry_id == tid)
+                    .ok_or_else(|| {
+                        ProjectError::InvalidSpec(format!("対象の設定が見つかりません: {tid}"))
+                    })?;
+                (
+                    Some(compute_entry_revision_hash(entry)),
+                    compute_diff_for_entry(entry, &bible.proposals[idx].payload),
+                )
+            } else {
+                (
+                    bible.proposals[idx].base_revision_hash.clone(),
+                    bible.proposals[idx].diff_fields.clone(),
+                )
+            };
+            let p = &mut bible.proposals[idx];
+            p.base_revision_hash = new_hash;
+            p.diff_fields = new_diffs;
+            p.conflict_fields.clear();
+            p.conflict_detail = None;
+            p.status = BibleProposalStatus::Pending;
+            p.decision_note = Some(req.note);
+            Ok(p.clone())
+        }
+        BibleProposalDecision::Apply => {
+            if current_status == BibleProposalStatus::Conflicted {
+                return Err(ProjectError::InvalidSpec(
+                    "この提案は人の先行編集と競合しています。最新内容で再確認してから採用してください。"
+                        .to_string(),
+                ));
+            }
+            if current_status != BibleProposalStatus::Pending {
+                return Err(ProjectError::InvalidSpec(format!(
+                    "状態「{}」の提案はそのまま採用できません（再度適用するには新しい提案を作成してください）",
+                    current_status.label_ja()
+                )));
+            }
+
+            let op = bible.proposals[idx].operation;
+            let payload = bible.proposals[idx].payload.clone();
+            let target_entry_id = bible.proposals[idx].target_entry_id.clone();
+            let target_scope_kind = bible.proposals[idx].target_scope_kind;
+            let target_scope_id = bible.proposals[idx].target_scope_id.clone();
+            let base_hash = bible.proposals[idx].base_revision_hash.clone();
+            let reason = bible.proposals[idx].reason.clone();
+
+            let undo_snapshot = match op {
+                BibleProposalOperation::CreateEntry => {
+                    let entry_id = format!("entry_{}", bible.next_entry_seq);
+                    bible.next_entry_seq = bible.next_entry_seq.saturating_add(1);
+                    let mut created = BibleEntrySnapshot {
+                        entry_id: entry_id.clone(),
+                        kind: payload.kind.unwrap_or(BibleEntryKind::Custom),
+                        scope: payload.scope.unwrap_or(BibleEntryScope::Project),
+                        owner_project_id: bible.scope.project_id.clone(),
+                        owner_series_id: bible.scope.series_id.clone(),
+                        shared_scope_id: bible.scope.shared_scope_id.clone(),
+                        title: payload.title.clone().unwrap_or_default(),
+                        disambiguation_tag: payload.disambiguation_tag.clone().unwrap_or_default(),
+                        summary: payload.summary.clone().unwrap_or_default(),
+                        rules: payload.rules.clone().unwrap_or_default(),
+                        details: payload.details.clone().unwrap_or_default(),
+                        visibility: payload.visibility.unwrap_or(BibleVisibility::Public),
+                        current_version_number: 1,
+                        updated_at_iso: req.now_iso.clone(),
+                        revision_hash: String::new(),
+                    };
+                    created.recompute_hash();
+                    let rev_id = format!("{entry_id}_v1");
+                    bible.revisions.push(BibleRevisionSnapshot {
+                        version_id: rev_id.clone(),
+                        entry_id: entry_id.clone(),
+                        version_number: 1,
+                        label: "v1".to_string(),
+                        change_reason: reason,
+                        created_at_iso: req.now_iso.clone(),
+                        title: created.title.clone(),
+                        disambiguation_tag: created.disambiguation_tag.clone(),
+                        summary: created.summary.clone(),
+                        rules: created.rules.clone(),
+                        details: created.details.clone(),
+                        visibility: created.visibility,
+                    });
+                    bible.entries.push(created);
+                    BibleUndoSnapshot {
+                        created_entry_id: Some(entry_id),
+                        created_revision_id: Some(rev_id),
+                        previous_entry: None,
+                        previous_adoption: None,
+                        previous_override: None,
+                        added_override_key: None,
+                        added_adoption_key: None,
+                    }
+                }
+                BibleProposalOperation::UpdateEntry => {
+                    let tid = target_entry_id.as_deref().ok_or_else(|| {
+                        ProjectError::InvalidSpec("更新対象がありません".to_string())
+                    })?;
+                    let e_idx = bible
+                        .entries
+                        .iter()
+                        .position(|e| e.entry_id == tid)
+                        .ok_or_else(|| {
+                            ProjectError::InvalidSpec(format!("対象の設定が見つかりません: {tid}"))
+                        })?;
+                    let live_hash = compute_entry_revision_hash(&bible.entries[e_idx]);
+                    if let Some(ref bh) = base_hash {
+                        if bh != &live_hash {
+                            let p = &mut bible.proposals[idx];
+                            p.status = BibleProposalStatus::Conflicted;
+                            p.conflict_fields =
+                                p.diff_fields.iter().map(|d| d.label_ja.clone()).collect();
+                            p.conflict_detail = Some(
+                                "採用直前に人の先行編集が検出されました。自動上書きを停止しました。"
+                                    .to_string(),
+                            );
+                            return Ok(p.clone());
+                        }
+                    }
+                    let previous_entry = bible.entries[e_idx].clone();
+                    let next_ver = previous_entry.current_version_number.saturating_add(1);
+                    let entry = &mut bible.entries[e_idx];
+                    if let Some(v) = payload.title {
+                        entry.title = v;
+                    }
+                    if let Some(v) = payload.disambiguation_tag {
+                        entry.disambiguation_tag = v;
+                    }
+                    if let Some(v) = payload.summary {
+                        entry.summary = v;
+                    }
+                    if let Some(v) = payload.rules {
+                        entry.rules = v;
+                    }
+                    if let Some(v) = payload.details {
+                        entry.details = v;
+                    }
+                    if let Some(v) = payload.visibility {
+                        entry.visibility = v;
+                    }
+                    entry.current_version_number = next_ver;
+                    entry.updated_at_iso = req.now_iso.clone();
+                    entry.recompute_hash();
+                    let rev_id = format!("{tid}_v{next_ver}");
+                    let snapshot_entry = entry.clone();
+                    bible.revisions.push(BibleRevisionSnapshot {
+                        version_id: rev_id.clone(),
+                        entry_id: tid.to_string(),
+                        version_number: next_ver,
+                        label: format!("v{next_ver}"),
+                        change_reason: reason,
+                        created_at_iso: req.now_iso.clone(),
+                        title: snapshot_entry.title,
+                        disambiguation_tag: snapshot_entry.disambiguation_tag,
+                        summary: snapshot_entry.summary,
+                        rules: snapshot_entry.rules,
+                        details: snapshot_entry.details,
+                        visibility: snapshot_entry.visibility,
+                    });
+                    BibleUndoSnapshot {
+                        created_entry_id: None,
+                        created_revision_id: Some(rev_id),
+                        previous_entry: Some(previous_entry),
+                        previous_adoption: None,
+                        previous_override: None,
+                        added_override_key: None,
+                        added_adoption_key: None,
+                    }
+                }
+                BibleProposalOperation::SetAdoption => {
+                    let tid = target_entry_id.as_deref().ok_or_else(|| {
+                        ProjectError::InvalidSpec("採用版変更対象がありません".to_string())
+                    })?;
+                    let target_ver = payload.adopted_version_number.ok_or_else(|| {
+                        ProjectError::InvalidSpec("採用版番号がありません".to_string())
+                    })?;
+                    let scope_level = target_scope_kind.unwrap_or(BibleCastingScopeLevel::Episode);
+                    let adopt_kind = scope_level_to_adoption_kind(scope_level);
+                    let scope_id = target_scope_id
+                        .as_deref()
+                        .or(bible.scope.episode_id.as_deref())
+                        .unwrap_or(bible.scope.project_id.as_str())
+                        .to_string();
+
+                    let existing_pos = bible.adoptions.iter().position(|a| {
+                        a.entry_id == tid && a.scope_kind == adopt_kind && a.scope_id == scope_id
+                    });
+                    let previous_adoption = existing_pos.map(|i| bible.adoptions[i].clone());
+                    if previous_adoption.as_ref().is_some_and(|a| a.pinned) && !req.allow_unpin {
+                        return Err(ProjectError::InvalidSpec(
+                            "承認済み固定（保護ロック）されている話の採用版は、固定解除なしには変更できません"
+                                .to_string(),
+                        ));
+                    }
+                    let new_adoption = BibleAdoptionSnapshot {
+                        entry_id: tid.to_string(),
+                        scope_kind: adopt_kind,
+                        scope_id: scope_id.clone(),
+                        adopted_version_number: target_ver,
+                        adopted_version_id: format!("{tid}_v{target_ver}"),
+                        pinned: previous_adoption.as_ref().is_some_and(|a| a.pinned)
+                            && !req.allow_unpin,
+                        approved: previous_adoption.as_ref().is_some_and(|a| a.approved),
+                        reason,
+                    };
+                    if let Some(i) = existing_pos {
+                        bible.adoptions[i] = new_adoption;
+                    } else {
+                        bible.adoptions.push(new_adoption);
+                    }
+                    BibleUndoSnapshot {
+                        created_entry_id: None,
+                        created_revision_id: None,
+                        previous_entry: None,
+                        previous_adoption,
+                        previous_override: None,
+                        added_override_key: None,
+                        added_adoption_key: Some((tid.to_string(), adopt_kind, scope_id)),
+                    }
+                }
+                BibleProposalOperation::AddCastingOverride => {
+                    let slot = payload.casting_slot.ok_or_else(|| {
+                        ProjectError::InvalidSpec("場面例外の項目がありません".to_string())
+                    })?;
+                    let mode = payload.casting_mode.unwrap_or(BibleCastingMode::Set);
+                    let level = target_scope_kind.unwrap_or(BibleCastingScopeLevel::Cut);
+                    let scope_id =
+                        target_scope_id.unwrap_or_else(|| bible.scope.project_id.clone());
+                    let existing_pos = bible.casting_overrides.iter().position(|o| {
+                        o.scope_kind == level && o.scope_id == scope_id && o.slot == slot
+                    });
+                    let previous_override =
+                        existing_pos.map(|i| bible.casting_overrides[i].clone());
+                    let next_ov = BibleCastingOverride {
+                        scope_kind: level,
+                        scope_id: scope_id.clone(),
+                        slot,
+                        mode,
+                        value: payload.casting_value.unwrap_or_default(),
+                        reason,
+                        entry_id: target_entry_id,
+                    };
+                    if let Some(i) = existing_pos {
+                        bible.casting_overrides[i] = next_ov;
+                    } else {
+                        bible.casting_overrides.push(next_ov);
+                    }
+                    BibleUndoSnapshot {
+                        created_entry_id: None,
+                        created_revision_id: None,
+                        previous_entry: None,
+                        previous_adoption: None,
+                        previous_override,
+                        added_override_key: Some((level, scope_id, slot)),
+                        added_adoption_key: None,
+                    }
+                }
+            };
+
+            let p = &mut bible.proposals[idx];
+            p.status = BibleProposalStatus::Applied;
+            p.undo_snapshot = Some(undo_snapshot);
+            p.decision_note = Some(req.note);
+            p.resolved_at_iso = Some(req.now_iso);
+            Ok(p.clone())
+        }
+        BibleProposalDecision::Undo => {
+            if current_status != BibleProposalStatus::Applied {
+                return Err(ProjectError::InvalidSpec(format!(
+                    "状態「{}」の提案は取り消しできません",
+                    current_status.label_ja()
+                )));
+            }
+            let snap = bible.proposals[idx].undo_snapshot.clone().ok_or_else(|| {
+                ProjectError::InvalidSpec(
+                    "取り消し用の直前スナップショットがありません".to_string(),
+                )
+            })?;
+            if let Some(ref created_eid) = snap.created_entry_id {
+                bible.entries.retain(|e| e.entry_id != *created_eid);
+            }
+            if let Some(ref created_rid) = snap.created_revision_id {
+                bible.revisions.retain(|r| r.version_id != *created_rid);
+            }
+            if let Some(prev_entry) = snap.previous_entry {
+                if let Some(slot) = bible
+                    .entries
+                    .iter_mut()
+                    .find(|e| e.entry_id == prev_entry.entry_id)
+                {
+                    *slot = prev_entry;
+                }
+            }
+            if let Some((eid, kind, sid)) = snap.added_adoption_key {
+                bible
+                    .adoptions
+                    .retain(|a| !(a.entry_id == eid && a.scope_kind == kind && a.scope_id == sid));
+                if let Some(prev_a) = snap.previous_adoption {
+                    bible.adoptions.push(prev_a);
+                }
+            }
+            if let Some((level, sid, slot)) = snap.added_override_key {
+                bible
+                    .casting_overrides
+                    .retain(|o| !(o.scope_kind == level && o.scope_id == sid && o.slot == slot));
+                if let Some(prev_o) = snap.previous_override {
+                    bible.casting_overrides.push(prev_o);
+                }
+            }
+
+            let p = &mut bible.proposals[idx];
+            p.status = BibleProposalStatus::Undone;
+            p.undo_snapshot = None;
+            p.decision_note = Some(req.note);
+            p.resolved_at_iso = Some(req.now_iso);
+            Ok(p.clone())
+        }
+    }
+}
+
+pub fn preview_bible_external_send(
+    bible: &ProjectBibleDocument,
+    req: &ExternalSendPreviewRequest,
+) -> Result<ExternalSendPreviewResult, ProjectError> {
+    if req.selected_entry_ids.is_empty() {
+        return Err(ProjectError::InvalidSpec(
+            "外部送信の対象が 0 件です。送信する項目を 1 件以上明示選択してください。".to_string(),
+        ));
+    }
+
+    let episode_id = req
+        .episode_id
+        .as_deref()
+        .or(bible.scope.episode_id.as_deref());
+    let scene_id = req.scene_id.as_deref();
+    let cut_id = req.cut_id.as_deref();
+    let selected: BTreeSet<&str> = req.selected_entry_ids.iter().map(String::as_str).collect();
+
+    let mut outgoing_entries = Vec::new();
+    let mut excluded_items = Vec::new();
+
+    for entry in &bible.entries {
+        let is_selected = selected.contains(entry.entry_id.as_str());
+        if !entry.is_visible_to_project(&bible.scope) {
+            excluded_items.push(ExternalSendExcludedItem {
+                entry_id: entry.entry_id.clone(),
+                reason: "cross_project".to_string(),
+                label_ja: "別作品の資料のため送信不可".to_string(),
+            });
+            continue;
+        }
+        if entry.visibility == BibleVisibility::Restricted {
+            excluded_items.push(ExternalSendExcludedItem {
+                entry_id: entry.entry_id.clone(),
+                reason: "restricted_unreleased".to_string(),
+                label_ja: "未公開・制限設定のため送信不可".to_string(),
+            });
+            continue;
+        }
+        if entry.visibility == BibleVisibility::Internal && !req.include_internal_notes {
+            excluded_items.push(ExternalSendExcludedItem {
+                entry_id: entry.entry_id.clone(),
+                reason: "internal_excluded".to_string(),
+                label_ja: "内部メモ除外（既定オフ）".to_string(),
+            });
+            continue;
+        }
+        if !is_selected {
+            excluded_items.push(ExternalSendExcludedItem {
+                entry_id: entry.entry_id.clone(),
+                reason: "not_selected".to_string(),
+                label_ja: "未選択".to_string(),
+            });
+            continue;
+        }
+        outgoing_entries.push(resolve_entry_for_scope(
+            bible, entry, episode_id, scene_id, cut_id,
+        ));
+    }
+
+    Ok(ExternalSendPreviewResult {
+        allow_external_send: !outgoing_entries.is_empty(),
+        external_send_performed: false,
+        outgoing_entries,
+        excluded_items,
+    })
+}
