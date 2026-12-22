@@ -1,4 +1,13 @@
-import { AlertTriangle, BookOpen, Clapperboard, Library, Plus, Redo2, Undo2 } from "lucide-react";
+import {
+  AlertTriangle,
+  BookOpen,
+  Clapperboard,
+  GitBranch,
+  Library,
+  Plus,
+  Redo2,
+  Undo2,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
   AssetLibraryEntryDto_Serialize,
@@ -6,6 +15,9 @@ import type {
 } from "../../generated/bindings";
 import { buildAssetThumbnailDataUri } from "../library/assetLibraryClient";
 import { assetLibraryActions, useAssetLibraryState } from "../library/assetLibraryStore";
+import { BibleVersionPanel } from "./BibleVersionPanel";
+import { getAdoptionsForEntry, getEntryRevisions } from "./bibleVersionEngine";
+import { bibleVersionActions, useBibleVersionState } from "./bibleVersionStore";
 import { ShotCastingBoard } from "./ShotCastingBoard";
 import {
   shotCastingActions,
@@ -43,6 +55,7 @@ export function WorldBibleWorkspace({
 }: WorldBibleWorkspaceProps) {
   const bibleState = useWorldBibleState();
   const castingState = useShotCastingState();
+  const versionState = useBibleVersionState();
   const libraryState = useAssetLibraryState();
 
   const {
@@ -69,6 +82,7 @@ export function WorldBibleWorkspace({
     };
     worldBibleActions.syncContext(syncedContext);
     shotCastingActions.syncContext(syncedContext);
+    bibleVersionActions.syncContext(syncedContext);
   }, [
     episodeId,
     episodeNumber,
@@ -111,12 +125,32 @@ export function WorldBibleWorkspace({
   }, []);
 
   const canUndo =
-    activeTab === "casting" ? castingState.past.length > 0 : bibleState.past.length > 0;
+    activeTab === "casting"
+      ? castingState.past.length > 0
+      : activeTab === "articles"
+        ? bibleState.past.length > 0
+        : false;
   const canRedo =
-    activeTab === "casting" ? castingState.future.length > 0 : bibleState.future.length > 0;
+    activeTab === "casting"
+      ? castingState.future.length > 0
+      : activeTab === "articles"
+        ? bibleState.future.length > 0
+        : false;
   const activeStatusMessage =
-    activeTab === "casting" ? castingState.statusMessage : bibleState.statusMessage;
+    activeTab === "casting"
+      ? castingState.statusMessage
+      : activeTab === "versions"
+        ? versionState.statusMessage
+        : bibleState.statusMessage;
   const castingLayerCount = Object.keys(castingState.document.layers).length;
+  const totalRevisionCount = useMemo(
+    () =>
+      Object.values(versionState.document.revisionsByEntry).reduce(
+        (sum, list) => sum + list.length,
+        0,
+      ),
+    [versionState.document.revisionsByEntry],
+  );
 
   const allVisibleEntries = useMemo(
     () => bibleState.entries.filter((entry) => isEntryVisibleInContext(entry, effectiveContext)),
@@ -181,6 +215,33 @@ export function WorldBibleWorkspace({
     if (!key) return [];
     return allVisibleEntries.filter((e) => e.title.trim().toLowerCase() === key);
   }, [allVisibleEntries, selectedEntry]);
+
+  const versionBadgeByEntryId = useMemo(() => {
+    const map: Record<string, { latestLabel: string; pinnedCount: number }> = {};
+    for (const entry of allVisibleEntries) {
+      const revs = getEntryRevisions(versionState.document, entry.entryId);
+      const adoptions = getAdoptionsForEntry(versionState.document, entry.entryId);
+      if (revs.length > 0 || adoptions.length > 0) {
+        map[entry.entryId] = {
+          latestLabel: revs[revs.length - 1]?.label ?? "v1",
+          pinnedCount: adoptions.filter((a) => a.pinned).length,
+        };
+      }
+    }
+    return map;
+  }, [allVisibleEntries, versionState.document]);
+
+  const selectedEntryVersionSummary = useMemo(() => {
+    if (!selectedEntry) return undefined;
+    const revs = getEntryRevisions(versionState.document, selectedEntry.entryId);
+    const adoptions = getAdoptionsForEntry(versionState.document, selectedEntry.entryId);
+    return {
+      latestLabel: revs[revs.length - 1]?.label ?? "v1",
+      revisionCount: Math.max(1, revs.length),
+      adoptionCount: adoptions.length,
+      pinnedCount: adoptions.filter((a) => a.pinned).length,
+    };
+  }, [selectedEntry, versionState.document]);
 
   const resolveAssetThumbUrl = useCallback((asset: AssetLibraryEntryDto_Serialize): string => {
     if (asset.thumbnailUri) return asset.thumbnailUri;
@@ -270,6 +331,26 @@ export function WorldBibleWorkspace({
                 </span>
               )}
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "versions"}
+              data-testid="world-bible-tab-versions"
+              onClick={() => handleSwitchTab("versions")}
+              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] px-2 py-0.5 font-semibold transition-colors ${
+                activeTab === "versions"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <GitBranch className="h-3 w-3" />
+              <span>版管理・選択改訂</span>
+              {totalRevisionCount > 0 && (
+                <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] tabular-nums text-[var(--text-secondary)]">
+                  {totalRevisionCount}
+                </span>
+              )}
+            </button>
           </div>
 
           <span
@@ -355,12 +436,22 @@ export function WorldBibleWorkspace({
         </div>
       </div>
 
-      {/* Main Content: Articles (#507) OR Shot Casting Board (#508) */}
+      {/* Main Content: Articles (#507) OR Shot Casting Board (#508) OR Version Stack (#509) */}
       {activeTab === "casting" ? (
         <ShotCastingBoard
           context={effectiveContext}
           bibleEntries={allVisibleEntries}
           timeline={timeline}
+        />
+      ) : activeTab === "versions" ? (
+        <BibleVersionPanel
+          context={effectiveContext}
+          entries={allVisibleEntries}
+          selectedEntry={selectedEntry}
+          libraryEntries={libraryState.entries}
+          timeline={timeline}
+          resolveAssetThumbUrl={resolveAssetThumbUrl}
+          onSelectEntry={(id) => worldBibleActions.selectEntry(id)}
         />
       ) : (
         <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -377,6 +468,7 @@ export function WorldBibleWorkspace({
             searchText={bibleState.searchText}
             onlyWithMissingSamples={bibleState.onlyWithMissingSamples}
             libraryEntries={libraryState.entries}
+            versionBadgeByEntryId={versionBadgeByEntryId}
             onSelectEntry={(id) => worldBibleActions.selectEntry(id)}
             onChangeScopeFilter={(scope) => worldBibleActions.setScopeFilter(scope)}
             onChangeKindFilter={(kind) => worldBibleActions.setKindFilter(kind)}
@@ -400,6 +492,8 @@ export function WorldBibleWorkspace({
             sameTitleEntries={sameTitleEntries}
             libraryEntries={libraryState.entries}
             resolveAssetThumbUrl={resolveAssetThumbUrl}
+            versionSummary={selectedEntryVersionSummary}
+            onOpenVersionsTab={() => handleSwitchTab("versions")}
             onUpdateEntry={(entryId, patch, label) =>
               worldBibleActions.updateEntry(entryId, patch, label)
             }
