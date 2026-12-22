@@ -21,12 +21,24 @@ import {
   VolumeX,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { renderTimelineFrameToCanvas } from "../../app/canvasRenderer";
+import { applyColorGradeToImageData, renderTimelineFrameToCanvas } from "../../app/canvasRenderer";
 import { PROJECT_ASPECT_PRESETS, type ProjectAspectPresetId } from "../../app/studioTypes";
 import { audioMixPresetLabel, formatTimecode } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
-import type { SubtitleCueDto, TimelineClipDto_Serialize } from "../../generated/bindings";
+import type {
+  ClipColorAdjustmentDto,
+  SubtitleCueDto,
+  TimelineClipDto_Serialize,
+} from "../../generated/bindings";
+import { resolveClipActiveLut, useClipLutStore } from "../color/clipLutStore";
+import { applyLutToRgbaBuffer, type ParsedLut } from "../color/lutCubeEngine";
 import { recoveryStoreActions } from "../recovery/recoveryStore";
+import {
+  evaluateEffectiveGradeWithNodeGraph,
+  summarizeColorNodePipeline,
+} from "./colorNodeGraphEngine";
+import { resolveClipColorNodeGraph, useColorNodeGraphStore } from "./colorNodeGraphStore";
+import { isClipColorAdjustmentModified } from "./colorWheelsModel";
 import { applyHslQualifierToRgba, type HslQualifierConfig } from "./hslQualifierEngine";
 import {
   buildSubtitleOutlineShadow,
@@ -537,6 +549,44 @@ export function applyHslQualifierPostProcessToCanvas(
   }
 }
 
+export function applyColorGradePostProcessToCanvas(
+  canvas: HTMLCanvasElement,
+  adjustment: ClipColorAdjustmentDto | null | undefined,
+): boolean {
+  if (!adjustment || !isClipColorAdjustmentModified(adjustment)) return false;
+  if (canvas.width <= 0 || canvas.height <= 0) return false;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return false;
+  try {
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    applyColorGradeToImageData(imgData, adjustment);
+    ctx.putImageData(imgData, 0, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function applyClipLutPostProcessToCanvas(
+  canvas: HTMLCanvasElement,
+  activeLut: { readonly lut: ParsedLut; readonly intensity: number } | null | undefined,
+): boolean {
+  if (!activeLut || activeLut.intensity <= 0 || canvas.width <= 0 || canvas.height <= 0) {
+    return false;
+  }
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return false;
+  try {
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const graded = applyLutToRgbaBuffer(imgData.data, activeLut.lut, activeLut.intensity);
+    imgData.data.set(graded);
+    ctx.putImageData(imgData, 0, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const powerWindowOverlayCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -576,6 +626,8 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const multicamState = useMulticamStoreState();
   const sourceMonitorStore = useSourceMonitorStore();
   const proEditsState = useProEditsState();
+  const colorNodeGraphState = useColorNodeGraphStore();
+  const clipLutState = useClipLutStore();
   const karaokeSnapshot = useKaraokeSubtitleStore();
   const project = studio.project;
   const timeline = studio.timeline;
@@ -1098,28 +1150,68 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     [visibleVisualClips],
   );
 
-  const activePowerWindow = useMemo(
-    () =>
-      resolveActivePowerWindowForFrame(
-        activeVideoClips,
-        studio.selectedClipId,
-        proEditsState.powerWindows,
-      ),
-    [activeVideoClips, proEditsState.powerWindows, studio.selectedClipId],
+  const activeColorClip = useMemo(() => {
+    if (activeVideoClips.length === 0) return null;
+    if (studio.selectedClipId) {
+      const selected = activeVideoClips.find((clip) => clip.id === studio.selectedClipId);
+      if (selected) return selected;
+    }
+    return activeVideoClips[activeVideoClips.length - 1] ?? null;
+  }, [activeVideoClips, studio.selectedClipId]);
+
+  const activeColorNodeGraph = useMemo(
+    () => resolveClipColorNodeGraph(colorNodeGraphState, project?.id, activeColorClip?.id),
+    [activeColorClip?.id, colorNodeGraphState, project?.id],
   );
 
-  const activeHslQualifier = useMemo(
-    () =>
-      resolveActiveHslQualifierForFrame(
-        activeVideoClips,
-        studio.selectedClipId,
-        proEditsState.hslQualifiers,
-      ),
-    [activeVideoClips, proEditsState.hslQualifiers, studio.selectedClipId],
+  const activeColorNodeSummary = useMemo(
+    () => summarizeColorNodePipeline(activeColorNodeGraph),
+    [activeColorNodeGraph],
   );
+
+  const activeEffectiveColorGrade = useMemo(
+    () =>
+      activeColorClip
+        ? evaluateEffectiveGradeWithNodeGraph(activeColorClip.adjustment, activeColorNodeGraph)
+        : null,
+    [activeColorClip, activeColorNodeGraph],
+  );
+
+  const activeClipLut = useMemo(() => {
+    if (!activeColorClip || activeColorNodeSummary.lutBypassed) return null;
+    return resolveClipActiveLut(clipLutState, activeColorClip.id);
+  }, [activeColorClip, activeColorNodeSummary.lutBypassed, clipLutState]);
+
+  const activePowerWindow = useMemo(() => {
+    if (activeColorNodeSummary.powerWindowBypassed) return null;
+    return resolveActivePowerWindowForFrame(
+      activeVideoClips,
+      studio.selectedClipId,
+      proEditsState.powerWindows,
+    );
+  }, [
+    activeColorNodeSummary.powerWindowBypassed,
+    activeVideoClips,
+    proEditsState.powerWindows,
+    studio.selectedClipId,
+  ]);
+
+  const activeHslQualifier = useMemo(() => {
+    if (activeColorNodeSummary.hslBypassed) return null;
+    return resolveActiveHslQualifierForFrame(
+      activeVideoClips,
+      studio.selectedClipId,
+      proEditsState.hslQualifiers,
+    );
+  }, [
+    activeColorNodeSummary.hslBypassed,
+    activeVideoClips,
+    proEditsState.hslQualifiers,
+    studio.selectedClipId,
+  ]);
 
   const hasActiveSecondaryGradePostProcess = Boolean(
-    activePowerWindow?.enabled || activeHslQualifier?.enabled,
+    activePowerWindow?.enabled || activeHslQualifier?.enabled || activeClipLut,
   );
 
   const activeSubtitleCues = useMemo(() => {
@@ -1434,7 +1526,18 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     const timelineWithoutSubtitles = {
       ...timeline,
       tracks: timeline.tracks.map((track) =>
-        track.kind === "subtitle" ? { ...track, subtitleCues: [] } : track,
+        track.kind === "subtitle"
+          ? { ...track, subtitleCues: [] }
+          : {
+              ...track,
+              clips: track.clips.map((clip) => ({
+                ...clip,
+                adjustment: evaluateEffectiveGradeWithNodeGraph(
+                  clip.adjustment,
+                  resolveClipColorNodeGraph(colorNodeGraphState, project?.id, clip.id),
+                ),
+              })),
+            },
       ),
     };
 
@@ -1453,6 +1556,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       );
       applyPowerWindowPostProcessToCanvas(canvas, activePowerWindow);
       applyHslQualifierPostProcessToCanvas(canvas, activeHslQualifier);
+      applyClipLutPostProcessToCanvas(canvas, activeClipLut);
       return;
     }
 
@@ -1496,14 +1600,19 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       ctx.restore();
     }
 
+    applyColorGradePostProcessToCanvas(canvas, activeEffectiveColorGrade);
     applyPowerWindowPostProcessToCanvas(canvas, activePowerWindow);
     applyHslQualifierPostProcessToCanvas(canvas, activeHslQualifier);
+    applyClipLutPostProcessToCanvas(canvas, activeClipLut);
   }, [
+    activeClipLut,
+    activeEffectiveColorGrade,
     activeHslQualifier,
     activePowerWindow,
     activePreset.height,
     activePreset.width,
     activeVideoClips,
+    colorNodeGraphState,
     isMulticamMode,
     isSourceOnlyMode,
     project,
@@ -1550,7 +1659,9 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     ctx.drawImage(img, (renderW - dw) / 2, (renderH - dh) / 2, dw, dh);
     applyPowerWindowPostProcessToCanvas(overlayCanvas, activePowerWindow);
     applyHslQualifierPostProcessToCanvas(overlayCanvas, activeHslQualifier);
+    applyClipLutPostProcessToCanvas(overlayCanvas, activeClipLut);
   }, [
+    activeClipLut,
     activeHslQualifier,
     activePowerWindow,
     activePreset.height,
@@ -1662,6 +1773,9 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
         data-hsl-qualifier-matte-overlay={
           activeHslQualifier?.enabled && activeHslQualifier.showMatteOverlay ? "true" : "false"
         }
+        data-color-node-topology={activeColorNodeGraph.topology}
+        data-color-node-active-count={String(activeColorNodeSummary.activeCount)}
+        data-color-node-bypassed-count={String(activeColorNodeSummary.bypassedCount)}
         className="relative flex max-h-full max-w-full items-center justify-center overflow-hidden border border-[var(--border-default)] bg-[#0c0d10] shadow-md"
         style={{
           aspectRatio: `${activePreset.width} / ${activePreset.height}`,
