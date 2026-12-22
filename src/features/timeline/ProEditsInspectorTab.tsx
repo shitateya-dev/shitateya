@@ -459,7 +459,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
             ) : (
               <ChevronRight className="h-3.5 w-3.5" />
             )}
-            <Layers className="h-3 w-3 text-[#a882ff]" />
+            <Layers className="h-3 w-3 text-[var(--tone-purple-icon)]" />
             <span>調整クリップ</span>
           </span>
           <span className="text-[10px] font-normal text-[var(--text-muted)] tabular-nums">
@@ -476,7 +476,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                 onClick={() => proEditsStoreActions.addAdjustmentClip(studio.playheadMs, 2000)}
                 className="flex h-[24px] flex-1 items-center justify-center gap-1 rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg-strong)] px-2 text-[10px] font-medium text-[var(--tone-purple-fg)] hover:bg-[var(--tone-purple-bg-hover)]"
               >
-                <Plus className="h-3 w-3 text-[#c4a7ff]" />
+                <Plus className="h-3 w-3 text-[var(--tone-purple-icon)]" />
                 <span>現在位置に調整クリップを追加</span>
               </button>
             </div>
@@ -496,7 +496,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                         key={adj.id}
                         className={`flex items-center justify-between gap-1 rounded-[2px] border px-1.5 py-1 ${
                           active
-                            ? "border-[#a882ff] bg-[#342847]/75"
+                            ? "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg-strong)]"
                             : "border-[var(--border-subtle)] bg-[var(--bg-surface)]"
                         }`}
                       >
@@ -522,7 +522,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                           <div className="truncate text-[10px] font-medium text-[var(--text-primary)]">
                             {adj.name}
                           </div>
-                          <div className="truncate text-[9px] text-[var(--text-muted)] tabular-nums">
+                          <div className="truncate text-[9px] text-[var(--text-secondary)] tabular-nums">
                             {formatRulerLabel(adj.startMs)} –{" "}
                             {formatRulerLabel(adj.startMs + adj.durationMs)}
                             {tags.length > 0 ? ` · ${tags.join(" / ")}` : ""}

@@ -4730,7 +4730,7 @@ export function PhotoViewport({
                         aria-label="レイヤーを回転 (Shift で15°スナップ)"
                         title="ドラッグで回転 (Shift キーで 15° スナップ)"
                         onMouseDown={beginTransformRotateDrag}
-                        className="pointer-events-auto absolute -top-9 left-1/2 flex h-5 w-5 -translate-x-1/2 cursor-grab items-center justify-center rounded-full border border-[#4b8df8] bg-[var(--bg-surface)] text-[#4b8df8] shadow hover:bg-[#4b8df8] hover:text-[#111318]"
+                        className="pointer-events-auto absolute -top-9 left-1/2 flex h-5 w-5 -translate-x-1/2 cursor-grab items-center justify-center rounded-full border border-[var(--accent-focus)] bg-[var(--bg-surface)] text-[var(--accent-focus)] shadow hover:bg-[var(--accent-focus)] hover:text-[var(--accent-on-solid)]"
                       >
                         <RotateCw className="h-2.5 w-2.5" strokeWidth={2.1} />
                       </button>
