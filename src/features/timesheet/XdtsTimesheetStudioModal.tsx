@@ -1,0 +1,768 @@
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Download,
+  FileUp,
+  Minus,
+  Plus,
+  RotateCcw,
+  Table2,
+  X,
+} from "lucide-react";
+import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
+import {
+  applyXdtsEdit,
+  diffXdts,
+  findMissingDrawings,
+  parseDrawingNumberSpec,
+  parseXdts,
+  resolveTrackCells,
+  serializeXdts,
+  trackRoleLabel,
+  verifyXdtsRoundTrip,
+  type XdtsDocument,
+  type XdtsSwitchEdit,
+} from "./xdtsEngine";
+import { buildSampleXdtsText } from "./xdtsSample";
+import {
+  clearXdtsSession,
+  loadXdtsSession,
+  saveXdtsSession,
+  type XdtsSessionStorageLike,
+} from "./xdtsSession";
+
+export interface XdtsTimesheetStudioModalProps {
+  readonly open: boolean;
+  readonly onClose: () => void;
+  readonly storage?: XdtsSessionStorageLike | null;
+  /** Test/preview hook: load this text as soon as the modal opens. */
+  readonly initialText?: string;
+  readonly fileBaseName?: string;
+}
+
+interface Notice {
+  readonly tone: "ok" | "warn";
+  readonly message: string;
+}
+
+interface BootState {
+  readonly rawText: string;
+  readonly original: XdtsDocument;
+  readonly current: XdtsDocument;
+  readonly edits: XdtsSwitchEdit[];
+  readonly availableByLabel: Record<string, string>;
+}
+
+function bootstrapXdtsState(
+  initialText: string | undefined,
+  storage: XdtsSessionStorageLike | null | undefined,
+): BootState | null {
+  if (initialText) {
+    const res = parseXdts(initialText);
+    if (res.ok) {
+      return {
+        rawText: initialText,
+        original: res.doc,
+        current: res.doc,
+        edits: [],
+        availableByLabel: {},
+      };
+    }
+  }
+  return loadXdtsSession(storage);
+}
+
+function frameLabel(frame: number): string {
+  return String(frame + 1);
+}
+
+export function XdtsTimesheetStudioModal({
+  open,
+  onClose,
+  storage,
+  initialText,
+  fileBaseName = "timesheet",
+}: XdtsTimesheetStudioModalProps) {
+  const [boot] = useState(() => (open ? bootstrapXdtsState(initialText, storage) : null));
+  const [rawText, setRawText] = useState<string | null>(boot?.rawText ?? null);
+  const [original, setOriginal] = useState<XdtsDocument | null>(boot?.original ?? null);
+  const [current, setCurrent] = useState<XdtsDocument | null>(boot?.current ?? null);
+  const [edits, setEdits] = useState<XdtsSwitchEdit[]>(boot?.edits ?? []);
+  const [availableByLabel, setAvailableByLabel] = useState<Record<string, string>>(
+    boot?.availableByLabel ?? {},
+  );
+  const [pasteText, setPasteText] = useState("");
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [selected, setSelected] = useState<{ trackNo: number; segmentIndex: number } | null>(null);
+  const [moveInput, setMoveInput] = useState("");
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const tableIndex = 0;
+
+  const loadText = (text: string) => {
+    const res = parseXdts(text);
+    if (!res.ok) {
+      setLoadError(res.error);
+      return false;
+    }
+    setLoadError(null);
+    setRawText(text);
+    setOriginal(res.doc);
+    setCurrent(res.doc);
+    setEdits([]);
+    setAvailableByLabel({});
+    setSelected(null);
+    setNotice(null);
+    return true;
+  };
+
+  useEffect(() => {
+    if (!open || original) return;
+    const restored = bootstrapXdtsState(initialText, storage);
+    if (restored) {
+      setRawText(restored.rawText);
+      setOriginal(restored.original);
+      setCurrent(restored.current);
+      setEdits(restored.edits);
+      setAvailableByLabel(restored.availableByLabel);
+    }
+  }, [open, original, initialText, storage]);
+
+  useEffect(() => {
+    if (!open || !rawText) return;
+    saveXdtsSession({ rawText, edits, availableByLabel }, storage);
+  }, [open, rawText, edits, availableByLabel, storage]);
+
+  const table = current?.tables[tableIndex] ?? null;
+
+  const specByLabel = useMemo(() => {
+    const parsed: Record<string, ReturnType<typeof parseDrawingNumberSpec>> = {};
+    for (const [label, spec] of Object.entries(availableByLabel)) {
+      if (spec.trim()) parsed[label] = parseDrawingNumberSpec(spec);
+    }
+    return parsed;
+  }, [availableByLabel]);
+
+  const missing = useMemo(() => {
+    if (!current) return [];
+    const sets: Record<string, ReadonlySet<string> | undefined> = {};
+    for (const [label, spec] of Object.entries(specByLabel)) sets[label] = spec.numbers;
+    return findMissingDrawings(current, tableIndex, sets);
+  }, [current, specByLabel]);
+
+  const missingKeys = useMemo(
+    () => new Set(missing.map((m) => `${m.trackLabel}:${m.startFrame}`)),
+    [missing],
+  );
+
+  const diff = useMemo(
+    () => (original && current ? diffXdts(original, current) : null),
+    [original, current],
+  );
+
+  const frameNumbers = useMemo(
+    () => (table ? Array.from({ length: table.duration }, (_, i) => i) : []),
+    [table],
+  );
+
+  const resolved = useMemo(() => {
+    if (!table) return [];
+    const originalTable = original?.tables[tableIndex];
+    return table.cellTracks.map((track) => {
+      const origTrack = originalTable?.cellTracks.find((t) => t.trackNo === track.trackNo);
+      return {
+        track,
+        cells: resolveTrackCells(track, table.duration),
+        originalCells:
+          track.edited && origTrack ? resolveTrackCells(origTrack, table.duration) : null,
+        starts: new Map(track.segments.map((seg, idx) => [seg.startFrame, idx])),
+      };
+    });
+  }, [table, original]);
+
+  if (!open) return null;
+
+  const selectedTrack = table?.cellTracks.find((t) => t.trackNo === selected?.trackNo) ?? null;
+  const selectedSegment =
+    selectedTrack && selected ? (selectedTrack.segments[selected.segmentIndex] ?? null) : null;
+
+  const handleFile = async (file: File | null | undefined) => {
+    if (!file) return;
+    try {
+      loadText(await file.text());
+    } catch {
+      setLoadError("ファイルを読み込めませんでした");
+    }
+  };
+
+  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    void handleFile(file);
+  };
+
+  const selectSwitch = (trackNo: number, segmentIndex: number, startFrame: number) => {
+    setSelected({ trackNo, segmentIndex });
+    setMoveInput(frameLabel(startFrame));
+    setNotice(null);
+  };
+
+  const applyMove = (targetFrameOneBased: number) => {
+    if (!current || !selectedTrack || !selected) return;
+    const edit: XdtsSwitchEdit = {
+      tableIndex,
+      trackNo: selected.trackNo,
+      segmentIndex: selected.segmentIndex,
+      newStartFrame: targetFrameOneBased - 1,
+    };
+    const res = applyXdtsEdit(current, edit);
+    if (!res.ok) {
+      setNotice({ tone: "warn", message: res.error });
+      return;
+    }
+    if (!res.changed) {
+      setNotice({ tone: "ok", message: "同じ位置のため変更はありません" });
+      return;
+    }
+    setCurrent(res.doc);
+    setEdits((prev) => [...prev, edit]);
+    setMoveInput(String(targetFrameOneBased));
+    setNotice({
+      tone: "ok",
+      message: `「${selectedTrack.label}」列の切替位置をコマ ${targetFrameOneBased} へ移動しました`,
+    });
+  };
+
+  const handleResetEdits = () => {
+    if (!original) return;
+    setCurrent(original);
+    setEdits([]);
+    setNotice({ tone: "ok", message: "編集をすべて取り消し、原本の状態へ戻しました" });
+  };
+
+  const handleDiscard = () => {
+    setRawText(null);
+    setOriginal(null);
+    setCurrent(null);
+    setEdits([]);
+    setAvailableByLabel({});
+    setSelected(null);
+    setNotice(null);
+    clearXdtsSession(storage);
+  };
+
+  const handleExport = () => {
+    if (!current) return;
+    const check = verifyXdtsRoundTrip(current);
+    if (!check.ok) {
+      setNotice({ tone: "warn", message: `書き戻し内容の確認に失敗しました: ${check.mismatchJa}` });
+      return;
+    }
+    const text = serializeXdts(current);
+    try {
+      if (typeof Blob !== "undefined" && typeof URL !== "undefined") {
+        const blob = new Blob([text], { type: "application/json;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `${fileBaseName}.xdts`;
+        link.click();
+        URL.revokeObjectURL(url);
+      }
+    } catch {
+      // Download may be blocked; the verification result is still shown.
+    }
+    setNotice({
+      tone: "ok",
+      message:
+        "書き戻し内容を読み直して一致を確認し、別ファイルとして保存しました（原本は変更していません）",
+    });
+  };
+
+  return (
+    <div
+      data-testid="xdts-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="タイムシートスタジオ"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 backdrop-blur-[2px]"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div
+        data-testid="xdts-modal"
+        className="flex h-[min(720px,calc(100vh-24px))] w-[min(1240px,calc(100vw-24px))] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl"
+      >
+        <div className="flex h-[42px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <Table2 className="h-4 w-4 shrink-0 text-[var(--accent-focus)]" />
+            <h2 className="m-0 whitespace-nowrap text-[13px] font-semibold">
+              タイムシートスタジオ
+            </h2>
+            <span className="hidden truncate text-[10.5px] text-[var(--text-secondary)] md:inline">
+              外部の作画環境（XDTS）と絵の出し方・間を見比べて往復します
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {original && (
+              <button
+                type="button"
+                data-testid="xdts-discard-btn"
+                onClick={handleDiscard}
+                className="h-[26px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                別のファイルを読み込む
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label="閉じる"
+              onClick={onClose}
+              className="flex h-[26px] w-[26px] items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {!original || !current || !table ? (
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto p-6">
+            <div className="w-full max-w-[640px] space-y-2.5">
+              <p className="m-0 text-[12px] font-semibold">XDTS ファイルを読み込みます</p>
+              <p className="m-0 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                作画担当から受け取った XDTS（見出し行つき・JSON
+                のみのどちらでも可）を選ぶか、中身を貼り付けてください。
+                読み込んだ原本は編集しても変わりません。
+              </p>
+              <textarea
+                data-testid="xdts-load-textarea"
+                aria-label="XDTS の内容"
+                rows={7}
+                value={pasteText}
+                onChange={(e) => {
+                  setLoadError(null);
+                  setPasteText(e.target.value);
+                }}
+                placeholder={'exchangeDigitalTimeSheet Save Data\n{"timeTables":[...]}'}
+                className="w-full resize-none rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 font-mono text-[10.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+              {loadError && (
+                <p
+                  role="alert"
+                  data-testid="xdts-load-error"
+                  className="m-0 rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] px-2.5 py-1.5 text-[11px] text-[var(--btn-danger-fg)]"
+                >
+                  {loadError}
+                </p>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="xdts-load-btn"
+                  onClick={() => loadText(pasteText)}
+                  className="h-[28px] rounded-[4px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
+                >
+                  貼り付けた内容を読み込む
+                </button>
+                <button
+                  type="button"
+                  data-testid="xdts-file-btn"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex h-[28px] items-center gap-1.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <FileUp className="h-3.5 w-3.5" />
+                  <span>ファイルを選ぶ</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="xdts-sample-btn"
+                  onClick={() => loadText(buildSampleXdtsText())}
+                  className="h-[28px] rounded-[4px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-3 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25"
+                >
+                  サンプルで試す
+                </button>
+                <input
+                  ref={fileInputRef}
+                  data-testid="xdts-file-input"
+                  type="file"
+                  accept=".xdts,.json,.txt"
+                  aria-label="XDTS ファイルを選択"
+                  onChange={handleFileChange}
+                  className="hidden"
+                />
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="flex min-h-0 flex-1 overflow-hidden">
+            {/* Time sheet grid */}
+            <section className="flex min-w-0 flex-1 flex-col overflow-hidden border-r border-[var(--border-default)]">
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[10.5px]">
+                <span
+                  data-testid="xdts-total-frames"
+                  className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-semibold tabular-nums"
+                >
+                  総コマ数 {table.duration}
+                </span>
+                <span className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 tabular-nums">
+                  絵の列 {table.cellTracks.length}
+                </span>
+                <span
+                  data-testid="xdts-original-badge"
+                  className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[var(--tone-emerald-fg)]"
+                >
+                  <CheckCircle2 className="h-3 w-3" />
+                  <span>原本は読み込んだまま保持中</span>
+                </span>
+                <span className="text-[var(--text-muted)]">
+                  絵が切り替わるコマをクリックして選びます
+                </span>
+              </div>
+              <div
+                data-testid="xdts-grid"
+                className="min-h-0 flex-1 overflow-auto bg-[var(--bg-canvas)]"
+              >
+                <table className="w-full border-collapse text-[11px] tabular-nums">
+                  <thead className="sticky top-0 z-10 bg-[var(--bg-surface)]">
+                    <tr>
+                      <th className="w-[46px] border-b border-r border-[var(--border-default)] px-1 py-1 text-right text-[10px] font-medium text-[var(--text-muted)]">
+                        コマ
+                      </th>
+                      {resolved.map(({ track }) => (
+                        <th
+                          key={track.trackNo}
+                          className="min-w-[76px] border-b border-r border-[var(--border-default)] px-1 py-1 text-center text-[11px] font-semibold"
+                        >
+                          <div>{track.label}</div>
+                          <div className="text-[9px] font-normal text-[var(--text-muted)]">
+                            {trackRoleLabel(track.role)}
+                            {track.edited ? "・編集済み" : ""}
+                          </div>
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {frameNumbers.map((frame) => (
+                      <tr key={frame} className={frame % 2 === 0 ? "" : "bg-[var(--bg-panel)]/50"}>
+                        <td className="border-r border-[var(--border-subtle)] px-1 text-right text-[10px] text-[var(--text-muted)]">
+                          {frameLabel(frame)}
+                        </td>
+                        {resolved.map(({ track, cells, originalCells, starts }) => {
+                          const segIdx = starts.get(frame);
+                          const isStart = segIdx !== undefined;
+                          const seg = isStart ? track.segments[segIdx] : null;
+                          const cell = cells[frame];
+                          const isSelected =
+                            selected?.trackNo === track.trackNo && selected.segmentIndex === segIdx;
+                          const isMissing = missingKeys.has(`${track.label}:${frame}`);
+                          const changed = originalCells !== null && originalCells[frame] !== cell;
+                          const clickable = isStart && (segIdx ?? 0) >= 1;
+                          return (
+                            <td
+                              key={track.trackNo}
+                              data-testid={`xdts-cell-${track.trackNo}-${frame}`}
+                              className={`h-[20px] border-r border-[var(--border-subtle)] px-1 text-center ${
+                                isSelected
+                                  ? "bg-[var(--accent-tint)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                                  : changed
+                                    ? "bg-[var(--tone-amber-bg)]"
+                                    : ""
+                              }`}
+                            >
+                              {isStart && seg ? (
+                                <button
+                                  type="button"
+                                  disabled={!clickable}
+                                  onClick={() => selectSwitch(track.trackNo, segIdx ?? 0, frame)}
+                                  title={
+                                    clickable
+                                      ? `絵 ${seg.cell ?? "空白"} の切替位置（コマ ${frameLabel(frame)}）を選ぶ`
+                                      : "最初の絵の開始位置は動かせません"
+                                  }
+                                  className={`w-full rounded-[2px] px-1 font-semibold ${
+                                    seg.cell === null
+                                      ? "text-[var(--text-muted)]"
+                                      : isMissing
+                                        ? "text-[var(--btn-danger-fg)] underline decoration-wavy"
+                                        : "text-[var(--text-primary)]"
+                                  } ${clickable ? "hover:bg-[var(--bg-hover)]" : "cursor-default"}`}
+                                >
+                                  {seg.cell ?? "×"}
+                                </button>
+                              ) : (
+                                <span className="text-[var(--text-muted)]">
+                                  {cell === null ? "" : "│"}
+                                </span>
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            {/* Inspector */}
+            <aside className="flex w-[368px] shrink-0 flex-col gap-2.5 overflow-y-auto bg-[var(--bg-panel)] p-3">
+              {/* Selected switch editor */}
+              <div className="space-y-1.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5">
+                <div className="text-[11px] font-semibold">切替位置の編集</div>
+                {selectedTrack && selectedSegment ? (
+                  <>
+                    <p className="m-0 text-[10.5px] text-[var(--text-secondary)]">
+                      「{selectedTrack.label}」列の絵 {selectedSegment.cell ?? "（空白）"}{" "}
+                      は、現在コマ {frameLabel(selectedSegment.startFrame)} から{" "}
+                      {selectedSegment.length} コマ続きます
+                    </p>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid="xdts-move-minus"
+                        aria-label="1 コマ前へ"
+                        onClick={() => applyMove(selectedSegment.startFrame)}
+                        className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] hover:border-[var(--accent-focus)]"
+                      >
+                        <Minus className="h-3 w-3" />
+                      </button>
+                      <input
+                        type="number"
+                        data-testid="xdts-move-input"
+                        aria-label="新しい開始コマ"
+                        value={moveInput}
+                        onChange={(e) => setMoveInput(e.target.value)}
+                        className="h-[26px] w-[72px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-center text-[11px] tabular-nums outline-none focus:border-[var(--accent-focus)]"
+                      />
+                      <button
+                        type="button"
+                        data-testid="xdts-move-plus"
+                        aria-label="1 コマ後ろへ"
+                        onClick={() => applyMove(selectedSegment.startFrame + 2)}
+                        className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] hover:border-[var(--accent-focus)]"
+                      >
+                        <Plus className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="xdts-move-apply"
+                        onClick={() => applyMove(Number.parseInt(moveInput, 10))}
+                        className="h-[26px] flex-1 rounded-[3px] bg-[var(--accent-focus)] px-2 text-[10.5px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
+                      >
+                        この位置へ移動
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <p className="m-0 text-[10.5px] text-[var(--text-muted)]">
+                    左の表で、絵が切り替わるコマ（番号が書かれたセル）をクリックしてください。
+                  </p>
+                )}
+                {notice && (
+                  <p
+                    role="status"
+                    data-testid="xdts-notice"
+                    className={`m-0 text-[10.5px] leading-snug ${
+                      notice.tone === "warn"
+                        ? "text-[var(--status-warn)]"
+                        : "text-[var(--status-ok)]"
+                    }`}
+                  >
+                    {notice.message}
+                  </p>
+                )}
+              </div>
+
+              {/* Segment list per column */}
+              <div className="space-y-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5">
+                <div className="text-[11px] font-semibold">各列の切替（開始・長さ・絵）</div>
+                {table.cellTracks.map((track) => (
+                  <div key={track.trackNo} className="text-[10.5px]">
+                    <div className="font-medium text-[var(--text-secondary)]">
+                      {track.label}（{trackRoleLabel(track.role)}）
+                    </div>
+                    <div className="flex flex-wrap gap-x-2 gap-y-0.5 tabular-nums text-[var(--text-primary)]">
+                      {track.segments.map((seg) => (
+                        <span key={seg.startFrame} className="whitespace-nowrap">
+                          {frameLabel(seg.startFrame)}〜{seg.length}コマ:{" "}
+                          <strong>{seg.cell ?? "空白"}</strong>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Missing drawings */}
+              <div
+                data-testid="xdts-missing-section"
+                className="space-y-1.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5"
+              >
+                <div className="text-[11px] font-semibold">絵の不足の確認</div>
+                {table.cellTracks.map((track) => {
+                  const spec = specByLabel[track.label];
+                  return (
+                    <label key={track.trackNo} className="flex items-center gap-1.5 text-[10.5px]">
+                      <span className="w-[44px] shrink-0 text-[var(--text-secondary)]">
+                        {track.label}
+                      </span>
+                      <input
+                        type="text"
+                        data-testid={`xdts-available-${track.trackNo}`}
+                        aria-label={`${track.label} 列の用意済みの絵`}
+                        value={availableByLabel[track.label] ?? ""}
+                        onChange={(e) =>
+                          setAvailableByLabel((prev) => ({
+                            ...prev,
+                            [track.label]: e.target.value,
+                          }))
+                        }
+                        placeholder="用意済みの絵（例: 1-12, 15）"
+                        className="h-[24px] min-w-0 flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10.5px] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)]"
+                      />
+                      {!spec && (
+                        <span className="shrink-0 text-[9.5px] text-[var(--text-muted)]">
+                          未確認
+                        </span>
+                      )}
+                    </label>
+                  );
+                })}
+                {Object.entries(specByLabel).some(([, s]) => s.invalidTokens.length > 0) && (
+                  <p className="m-0 text-[10px] text-[var(--status-warn)]">
+                    読み取れない指定があります:{" "}
+                    {Object.values(specByLabel)
+                      .flatMap((s) => s.invalidTokens)
+                      .join("、")}
+                  </p>
+                )}
+                {Object.keys(specByLabel).length === 0 ? (
+                  <p className="m-0 text-[10px] text-[var(--text-muted)]">
+                    用意済みの絵の番号を入れると、指示にあって足りない絵を一覧にします。
+                  </p>
+                ) : missing.length === 0 ? (
+                  <p
+                    data-testid="xdts-missing-none"
+                    className="m-0 flex items-center gap-1 text-[10.5px] text-[var(--status-ok)]"
+                  >
+                    <CheckCircle2 className="h-3 w-3" />
+                    <span>確認した列に不足している絵はありません</span>
+                  </p>
+                ) : (
+                  <ul
+                    data-testid="xdts-missing-list"
+                    className="m-0 space-y-0.5 pl-0 text-[10.5px]"
+                  >
+                    {missing.map((m) => (
+                      <li
+                        key={`${m.trackLabel}-${m.startFrame}`}
+                        className="flex items-start gap-1 text-[var(--btn-danger-fg)]"
+                      >
+                        <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                        <span>
+                          「{m.trackLabel}」列 コマ {frameLabel(m.startFrame)}（{m.length}コマ）: 絵{" "}
+                          {m.cell} がありません
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {/* Unsupported instructions */}
+              <div
+                data-testid="xdts-unsupported-section"
+                className="space-y-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5"
+              >
+                <div className="text-[11px] font-semibold">引き継げない指示</div>
+                {current.unsupported.length === 0 ? (
+                  <p className="m-0 flex items-center gap-1 text-[10.5px] text-[var(--status-ok)]">
+                    <CheckCircle2 className="h-3 w-3" />
+                    <span>引き継げない指示はありません</span>
+                  </p>
+                ) : (
+                  <ul
+                    data-testid="xdts-unsupported-list"
+                    className="m-0 space-y-0.5 pl-0 text-[10.5px]"
+                  >
+                    {current.unsupported.map((item) => (
+                      <li
+                        key={`${item.kind}-${item.label}`}
+                        className="flex items-start gap-1 text-[var(--tone-amber-fg)]"
+                      >
+                        <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                        <span>{item.detailJa}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              {/* Change confirmation */}
+              {diff && (
+                <div
+                  data-testid="xdts-diff-summary"
+                  className="space-y-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 text-[10.5px]"
+                >
+                  <div className="text-[11px] font-semibold">変更内容の確認</div>
+                  {edits.length === 0 ? (
+                    <p className="m-0 text-[var(--text-muted)]">
+                      まだ編集していません（原本のままです）
+                    </p>
+                  ) : (
+                    <>
+                      <p className="m-0">
+                        総コマ数 {diff.totalFramesBefore} → {diff.totalFramesAfter}（
+                        {diff.totalFramesMatch ? "一致" : "不一致"}）
+                      </p>
+                      <p
+                        className={`m-0 ${diff.outsideEditsIdentical ? "text-[var(--status-ok)]" : "text-[var(--btn-danger-fg)]"}`}
+                      >
+                        {diff.outsideEditsIdentical
+                          ? "変更箇所以外の指示はすべて原本と一致しています"
+                          : "変更箇所以外にも差があります"}
+                      </p>
+                      <ul className="m-0 space-y-0.5 pl-0 tabular-nums">
+                        {diff.changedRanges.map((r) => (
+                          <li key={`${r.trackLabel}-${r.fromFrame}`}>
+                            「{r.trackLabel}」列 コマ {frameLabel(r.fromFrame)}
+                            {r.toFrame > r.fromFrame ? `〜${frameLabel(r.toFrame)}` : ""}: 絵{" "}
+                            {r.before ?? "空白"} → {r.after ?? "空白"}
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                </div>
+              )}
+
+              <div className="mt-auto flex flex-col gap-1.5">
+                <button
+                  type="button"
+                  data-testid="xdts-export-btn"
+                  onClick={handleExport}
+                  className="inline-flex h-[32px] items-center justify-center gap-1.5 rounded-[4px] bg-[var(--accent-focus)] px-3 text-[11.5px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>XDTS として書き戻し（別ファイルで保存）</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="xdts-reset-edits-btn"
+                  disabled={edits.length === 0}
+                  onClick={handleResetEdits}
+                  className="inline-flex h-[28px] items-center justify-center gap-1.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>編集をすべて取り消す</span>
+                </button>
+              </div>
+            </aside>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
