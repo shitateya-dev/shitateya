@@ -24,6 +24,12 @@ pub struct AssetUser {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track_id: Option<String>,
+    /// 複合クリップ（まとめた場面）内の素材の場合に所属場面の ID を保持する。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compound_id: Option<String>,
+    /// 複合クリップ（まとめた場面）内の素材の場合に所属場面の名前を保持する。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compound_name: Option<String>,
 }
 
 /// 1 つの素材ファイルと、それを使っているすべての箇所。
@@ -42,6 +48,58 @@ pub struct AssetMove {
     pub to: String,
 }
 
+/// 収集先フォルダへ同梱する作品設定の要約ファイル名。
+pub const PORTABLE_SETTINGS_MANIFEST_FILENAME: &str = "settings_manifest.json";
+
+/// クリップ（本編・複合クリップ内）が参照する設定・見本・採用版・例外の記録。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortableSettingUsage {
+    pub clip_id: String,
+    pub clip_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compound_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compound_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub character_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub costume_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setting_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub costume_override: Option<String>,
+}
+
+/// 作品から参照された設定・採用版・カット固有例外のみを保持する可搬マニフェスト。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortableSettingsManifest {
+    pub schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub production_uid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episode_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_scope_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adopted_versions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub referenced_character_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub referenced_location_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub referenced_costume_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cut_overrides: Vec<PortableSettingUsage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usages: Vec<PortableSettingUsage>,
+}
+
 /// 素材をまとめた結果。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssetCollectionReport {
@@ -52,6 +110,12 @@ pub struct AssetCollectionReport {
     /// すでにプロジェクトのフォルダの中にあり、そのまま持ち運べる素材の数。
     pub already_inside_count: u32,
     pub missing: Vec<AssetReference>,
+    /// 同梱した設定マニフェストの保存先（設定参照がある場合のみ）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_manifest_path: Option<String>,
+    /// 元の場所へ接続せずに確認できる設定・採用版・例外の要約。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_manifest: Option<PortableSettingsManifest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,6 +327,8 @@ impl super::ProjectDocument {
                         id: layer.id.clone(),
                         name: layer.name.clone(),
                         track_id: None,
+                        compound_id: None,
+                        compound_name: None,
                     },
                 )
             })
@@ -275,6 +341,8 @@ impl super::ProjectDocument {
                     id: asset.id.clone(),
                     name: asset.name.clone(),
                     track_id: None,
+                    compound_id: None,
+                    compound_name: None,
                 },
             )
         });
