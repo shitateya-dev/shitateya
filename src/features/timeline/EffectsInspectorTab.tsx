@@ -1,8 +1,10 @@
 import {
+  Activity,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Crosshair,
+  Diamond,
   Plus,
   Sparkles,
   Trash2,
@@ -10,8 +12,10 @@ import {
 import { useMemo, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import { EFFECT_CATALOG } from "../../app/studioTypes";
+import { formatRulerLabel } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
+  EasingKindDto,
   EffectKindDto,
   EffectSpecDto_Deserialize,
   TimelineClipDto_Serialize,
@@ -44,6 +48,15 @@ import type {
   StabilizationResult,
 } from "../tracking/motionTrackingMath";
 import { clipKeyerSpecFromDto } from "./advancedEffectsSync";
+import {
+  bezierHandlesToEasingKind,
+  clampKeyframePropertyValue,
+  evaluateClipBlurRadiusAtPlayhead,
+  getSplinePresetById,
+  isHoldEasing,
+  SPLINE_CURVE_PRESETS,
+  type SplinePresetId,
+} from "./keyframeCurveMath";
 
 export function deriveClipKeyerConfig(
   clip: TimelineClipDto_Serialize,
@@ -104,6 +117,7 @@ export interface EffectsInspectorTabProps {
     config: StabilizationConfig,
     result: StabilizationResult,
   ) => void;
+  onOpenBlurKeyframeGraph?: () => void;
 }
 
 export function EffectsInspectorTab({
@@ -116,8 +130,10 @@ export function EffectsInspectorTab({
   initialMotionTrackingTab,
   onMotionTrackingBake,
   onMotionTrackingStabilizationApply,
+  onOpenBlurKeyframeGraph,
 }: EffectsInspectorTabProps) {
   const [nextKind, setNextKind] = useState<EffectKindDto>("gaussian_blur");
+  const [blurKeyframePresetId, setBlurKeyframePresetId] = useState<SplinePresetId>("smooth_s");
   const [keyerOpen, setKeyerOpen] = useState(initialKeyerOpen);
   const [motionTrackingOpen, setMotionTrackingOpen] = useState(initialMotionTrackingOpen);
   const [analyzingMotion, setAnalyzingMotion] = useState(false);
@@ -359,6 +375,54 @@ export function EffectsInspectorTab({
     } else {
       void studio.addClipEffect(buildClipKeyerEffectSpec(selectedClip, normalized));
     }
+  };
+
+  const clipLocalMs = Math.max(
+    0,
+    Math.min(selectedClip.durationMs, Math.round(studio.playheadMs - selectedClip.startMs)),
+  );
+  const blurKeyframes = selectedClip.keyframes
+    .filter((kf) => kf.property === "blur_radius")
+    .slice()
+    .sort((a, b) => a.timeMs - b.timeMs || a.id.localeCompare(b.id));
+  const evaluatedBlurRadius = evaluateClipBlurRadiusAtPlayhead(selectedClip, studio.playheadMs);
+
+  const upsertBlurKeyframeAtPlayhead = (value: number, chosenPresetId?: SplinePresetId) => {
+    const preset = getSplinePresetById(chosenPresetId ?? blurKeyframePresetId);
+    const nextEasing: EasingKindDto = isHoldEasing(preset.easing)
+      ? "hold"
+      : bezierHandlesToEasingKind(preset.handles);
+    const clampedValue = clampKeyframePropertyValue("blur_radius", value);
+    const existingAtPlayhead = blurKeyframes.find((kf) => Math.abs(kf.timeMs - clipLocalMs) <= 2);
+    if (existingAtPlayhead) {
+      if (studio.updateClipKeyframe && studio.selectedTrackId) {
+        void studio.updateClipKeyframe(
+          studio.selectedTrackId,
+          selectedClip.id,
+          existingAtPlayhead.id,
+          {
+            timeMs: clipLocalMs,
+            value: clampedValue,
+            easing: nextEasing,
+          },
+        );
+        return;
+      }
+      void studio.upsertClipKeyframe({
+        ...existingAtPlayhead,
+        timeMs: clipLocalMs,
+        value: clampedValue,
+        easing: nextEasing,
+      });
+      return;
+    }
+    void studio.upsertClipKeyframe({
+      id: `kf_blur_radius_${clipLocalMs}_${Date.now().toString(36).slice(-3)}`,
+      property: "blur_radius",
+      timeMs: clipLocalMs,
+      value: clampedValue,
+      easing: nextEasing,
+    });
   };
 
   const handleAddEffect = () => {
@@ -664,7 +728,11 @@ export function EffectsInspectorTab({
 
                 <PrecisionSlider
                   label={spec.intensityLabel}
-                  value={effect.intensity ?? spec.defaultIntensity}
+                  value={
+                    effect.kind === "gaussian_blur" && blurKeyframes.length > 0
+                      ? evaluatedBlurRadius
+                      : (effect.intensity ?? spec.defaultIntensity)
+                  }
                   min={spec.min}
                   max={spec.max}
                   step={spec.step}
@@ -673,6 +741,10 @@ export function EffectsInspectorTab({
                   unit={spec.unit}
                   disabled={!effect.enabled}
                   onChange={(intensity) => {
+                    if (effect.kind === "gaussian_blur" && blurKeyframes.length > 0) {
+                      upsertBlurKeyframeAtPlayhead(intensity);
+                      return;
+                    }
                     if (effect.kind === "chroma_key" && !controlledKeyerConfig) {
                       setKeyerByClip((prev) => ({
                         ...prev,
@@ -690,6 +762,107 @@ export function EffectsInspectorTab({
                     });
                   }}
                 />
+
+                {effect.kind === "gaussian_blur" && (
+                  <div
+                    data-testid="effects-blur-keyframes-section"
+                    className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[10px]">
+                      <span className="flex items-center gap-1 font-medium text-[var(--text-secondary)]">
+                        <Diamond className="h-2.5 w-2.5 text-[#38bdf8]" />
+                        <span>ぼかし強度の時間変化</span>
+                      </span>
+                      <span
+                        data-testid="effects-blur-keyframes-badge"
+                        className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-0 text-[9px] tabular-nums text-[var(--text-primary)]"
+                      >
+                        {blurKeyframes.length > 0
+                          ? `KF ${blurKeyframes.length}点 · ${evaluatedBlurRadius.toFixed(1)}px`
+                          : "一定強度"}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      <select
+                        aria-label="ぼかしキーフレームの緩急"
+                        value={blurKeyframePresetId}
+                        disabled={!effect.enabled}
+                        onChange={(e) => setBlurKeyframePresetId(e.target.value as SplinePresetId)}
+                        className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-primary)] outline-none disabled:opacity-50"
+                      >
+                        {SPLINE_CURVE_PRESETS.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        data-testid="effects-blur-add-keyframe"
+                        disabled={!effect.enabled}
+                        onClick={() =>
+                          upsertBlurKeyframeAtPlayhead(
+                            blurKeyframes.length > 0
+                              ? evaluatedBlurRadius
+                              : (effect.intensity ?? spec.defaultIntensity),
+                          )
+                        }
+                        className="flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[#38bdf8]/60 bg-[#38bdf8]/15 px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#38bdf8]/25 disabled:opacity-50"
+                      >
+                        <Diamond className="h-2.5 w-2.5 text-[#38bdf8]" />
+                        <span>打つ</span>
+                      </button>
+                      {onOpenBlurKeyframeGraph && (
+                        <button
+                          type="button"
+                          data-testid="effects-blur-open-graph"
+                          onClick={onOpenBlurKeyframeGraph}
+                          className="flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        >
+                          <Activity className="h-2.5 w-2.5 text-[#38bdf8]" />
+                          <span>グラフ</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {blurKeyframes.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {blurKeyframes.map((kf) => (
+                          <div
+                            key={kf.id}
+                            data-blur-keyframe-chip={kf.id}
+                            className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] tabular-nums text-[var(--text-secondary)]"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => studio.setPlayheadMs(selectedClip.startMs + kf.timeMs)}
+                              className="flex items-center gap-1 hover:text-[var(--text-primary)]"
+                            >
+                              <span>+{formatRulerLabel(kf.timeMs)}</span>
+                              <span className="font-semibold text-[#38bdf8]">
+                                {(kf.value ?? 0).toFixed(1)}px
+                              </span>
+                              {isHoldEasing(kf.easing) && (
+                                <span className="rounded-[2px] bg-[var(--accent-tint)] px-0.5 text-[8px] text-[var(--text-primary)]">
+                                  停止
+                                </span>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`ぼかしキーフレーム ${kf.id} を削除`}
+                              onClick={() => void studio.removeClipKeyframe(kf.id)}
+                              className="text-[var(--text-muted)] hover:text-[var(--status-danger)]"
+                            >
+                              <Trash2 className="h-2.5 w-2.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {spec.hasColor && (
                   <label className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">

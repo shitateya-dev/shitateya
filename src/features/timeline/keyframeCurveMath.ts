@@ -1,6 +1,11 @@
 import { useSyncExternalStore } from "react";
 import { KEYFRAME_PROPERTIES, type KeyframePropertyMeta } from "../../app/studioTypes";
-import type { EasingKindDto, KeyframePropertyDto, KeyframeSpecDto } from "../../generated/bindings";
+import type {
+  EasingKindDto,
+  KeyframePropertyDto,
+  KeyframeSpecDto,
+  TimelineClipDto_Serialize,
+} from "../../generated/bindings";
 
 export type KeyframeBezierHandles = readonly [number, number, number, number];
 
@@ -16,7 +21,8 @@ export interface SplinePresetOption {
   handles: KeyframeBezierHandles;
 }
 
-export type KeyframeGraphChannelId = "zoom" | "pan_x" | "pan_y" | "rotation" | "opacity" | "crop";
+export type KeyframeGraphChannelId =
+  "zoom" | "pan_x" | "pan_y" | "rotation" | "opacity" | "crop" | "blur_radius";
 
 export interface KeyframeGraphChannelMeta {
   id: KeyframeGraphChannelId;
@@ -193,6 +199,14 @@ export const KEYFRAME_GRAPH_CHANNELS: readonly KeyframeGraphChannelMeta[] = [
     color: "#ef6c8e",
     properties: ["crop_x", "crop_y", "crop_width", "crop_height"],
     defaultProperty: "crop_x",
+  },
+  {
+    id: "blur_radius",
+    label: "ぼかし強度",
+    jpLabel: "ぼかし強度",
+    color: "#38bdf8",
+    properties: ["blur_radius"],
+    defaultProperty: "blur_radius",
   },
 ] as const;
 
@@ -634,6 +648,39 @@ export function evaluateKeyframeSeries(
     easedProgress: 1,
     velocityPerSec: 0,
   };
+}
+
+/**
+ * Evaluates a clip's effective Gaussian blur radius (0..=50 px) at timeline `playheadMs`,
+ * matching Rust `evaluate_blur_radius_at_ms_with_fps`:
+ * - Explicitly disabled `gaussian_blur` effect(s) suppress blur to 0.
+ * - `blur_radius` keyframes take precedence over static `gaussian_blur` intensity.
+ * - Clips without `blur_radius` keyframes preserve legacy constant `gaussian_blur` intensity.
+ */
+export function evaluateClipBlurRadiusAtPlayhead(
+  clip: Pick<TimelineClipDto_Serialize, "startMs" | "durationMs" | "keyframes" | "effects">,
+  playheadMs: number,
+  customHandlesById?: Readonly<Record<string, KeyframeBezierHandles>>,
+): number {
+  const blurEffects = (clip.effects ?? []).filter((eff) => eff.kind === "gaussian_blur");
+  const enabledBlurEffect = blurEffects.find((eff) => eff.enabled);
+  if (blurEffects.length > 0 && !enabledBlurEffect) {
+    return 0;
+  }
+
+  const blurNodes = normalizeKeyframesForProperty(
+    clip.keyframes ?? [],
+    "blur_radius",
+    customHandlesById,
+  );
+  if (blurNodes.length > 0) {
+    const localMs = Math.max(0, Math.min(clip.durationMs, playheadMs - clip.startMs));
+    const evaluated = evaluateKeyframeSeries(blurNodes, localMs, 0).value;
+    return Math.max(0, Math.min(50, Number.isFinite(evaluated) ? evaluated : 0));
+  }
+
+  const staticRadius = enabledBlurEffect?.intensity ?? 0;
+  return Math.max(0, Math.min(50, Number.isFinite(staticRadius) ? staticRadius : 0));
 }
 
 export function computeGraphValueBounds(

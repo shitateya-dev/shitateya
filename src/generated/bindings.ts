@@ -2142,7 +2142,7 @@ export type KaraokeSubtitleSpecDto_Serialize = {
 
 export type KeyerModeDto = "chroma" | "luma";
 
-export type KeyframePropertyDto = "pan_x" | "pan_y" | "zoom" | "rotation" | "opacity" | "crop_x" | "crop_y" | "crop_width" | "crop_height";
+export type KeyframePropertyDto = "pan_x" | "pan_y" | "zoom" | "rotation" | "opacity" | "crop_x" | "crop_y" | "crop_width" | "crop_height" | "blur_radius";
 
 export type KeyframeSpecDto = {
 	id: string,

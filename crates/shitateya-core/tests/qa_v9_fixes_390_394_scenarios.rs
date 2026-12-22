@@ -1099,6 +1099,7 @@ fn scenario_394_short_duration_scales_offsets_and_deduplicates_keyframes_cleanly
                     KeyframeProperty::CropY => 6,
                     KeyframeProperty::CropWidth => 7,
                     KeyframeProperty::CropHeight => 8,
+                    KeyframeProperty::BlurRadius => 9,
                 };
                 assert!(
                     seen_prop_times.insert((prop_tag, kf.time_ms)),

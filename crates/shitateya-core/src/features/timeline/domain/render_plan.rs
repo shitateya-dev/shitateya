@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::advanced_color::{ClipAdvancedColorSpec, CustomLutEntry};
 use super::keying::ClipKeyerSpec;
 use super::motion_tracking::{ClipMotionTrackSpec, ClipStabilizationSpec, ResolvedTrackPin};
-use super::smooth_zoom::is_smooth_zoom_eligible;
+use super::smooth_zoom::{evaluate_blur_radius_at_ms_with_fps, is_smooth_zoom_eligible};
 use super::subtitles::{SubtitleCue, SubtitleMotionPlan};
 use super::transitions::{
     ffmpeg_angled_wipe_alpha_expr, ffmpeg_slide_in_x_expr, film_burn_grain_strength,
@@ -78,6 +78,8 @@ pub struct VideoLayerPlan {
     pub duration_frames: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_in_frame: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub blur_effect_disabled: bool,
 }
 
 impl VideoLayerPlan {
@@ -128,6 +130,28 @@ impl VideoLayerPlan {
             .is_some_and(ClipStabilizationSpec::is_active)
             || self.has_active_mosaic_blur()
             || self.resolved_track_pin.is_some()
+    }
+
+    /// このレイヤーがキーフレームによる動的ガウスぼかしの対象かを返す。
+    pub fn has_keyframed_blur(&self) -> bool {
+        !self.blur_effect_disabled
+            && self
+                .keyframes
+                .iter()
+                .any(|kf| kf.property == KeyframeProperty::BlurRadius)
+    }
+
+    /// 指定ローカル時刻（ms）でのキーフレームぼかし強度（0.0..=50.0）を単一ソースで評価する。
+    pub fn evaluate_blur_radius_at_ms(&self, local_time_ms: f64, fps: u32) -> Option<f64> {
+        if self.blur_effect_disabled {
+            return Some(0.0);
+        }
+        evaluate_blur_radius_at_ms_with_fps(
+            &self.keyframes,
+            &self.effects,
+            local_time_ms,
+            Some(fps),
+        )
     }
 
     /// このレイヤーが単一パス・サブピクセル Lanczos3 ズームの対象かを返す。
@@ -547,7 +571,8 @@ impl TimelineRenderPlan {
     }
 
     /// raw RGBA FIFO ストリームで FFmpeg へ供給する `video_layers` のインデックス一覧
-    /// （スムーズズーム対象、3D モデル描画対象、高度色補正パイプライン対象、キーヤー透過対象の和集合）。
+    /// （スムーズズーム対象、3D モデル描画対象、高度色補正パイプライン対象、キーヤー透過対象、
+    /// モーショントラッキング／手ブレ補正対象、キーフレームぼかし対象の和集合）。
     pub fn raw_rgba_stream_layer_indices(&self) -> Vec<usize> {
         self.video_layers
             .iter()
@@ -557,7 +582,8 @@ impl TimelineRenderPlan {
                     || layer.is_model3d()
                     || layer.has_advanced_color_grade()
                     || layer.has_active_keyer()
-                    || layer.has_motion_tracking_or_stabilization())
+                    || layer.has_motion_tracking_or_stabilization()
+                    || layer.has_keyframed_blur())
                 .then_some(idx)
             })
             .collect()
@@ -943,6 +969,7 @@ pub(crate) fn collect_video_layers(
             } else {
                 None
             },
+            blur_effect_disabled: clip.is_blur_effect_explicitly_disabled(),
         });
     }
 
@@ -1683,7 +1710,8 @@ fn build_filter_graph(
             let skip_ffmpeg_primary_color = is_smooth_zoom_stream
                 && (layer.has_advanced_color_grade()
                     || layer.has_active_keyer()
-                    || layer.has_active_mosaic_blur());
+                    || layer.has_active_mosaic_blur()
+                    || layer.has_keyframed_blur());
             if !skip_ffmpeg_primary_color {
                 if let Some(eq_filter) = build_eq_filter(&layer.adjustment) {
                     chain.push(',');
@@ -1751,7 +1779,10 @@ fn build_filter_graph(
             let mut vig_counter = 0usize;
             for effect in &layer.effects {
                 match effect.kind {
-                    EffectKind::GaussianBlur if effect.intensity > 0.01 => {
+                    EffectKind::GaussianBlur
+                        if effect.intensity > 0.01
+                            && !(is_smooth_zoom_stream && layer.has_keyframed_blur()) =>
+                    {
                         chain.push_str(&format!(",gblur=sigma={:.2}", effect.intensity));
                     }
                     EffectKind::Border if effect.intensity >= 1.0 && !is_smooth_zoom_stream => {

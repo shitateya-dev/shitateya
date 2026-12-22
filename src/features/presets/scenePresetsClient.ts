@@ -921,6 +921,7 @@ function mapKeyframeProperty(prop: string): KeyframePropertyDto | null {
     case "crop_y":
     case "crop_width":
     case "crop_height":
+    case "blur_radius":
       return prop;
     default:
       return null;

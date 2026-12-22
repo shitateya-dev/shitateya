@@ -1327,6 +1327,7 @@ fn parse_keyframe_property(key: &str) -> Result<KeyframeProperty, AgentBridgeErr
         "crop_y" => Ok(KeyframeProperty::CropY),
         "crop_width" => Ok(KeyframeProperty::CropWidth),
         "crop_height" => Ok(KeyframeProperty::CropHeight),
+        "blur_radius" => Ok(KeyframeProperty::BlurRadius),
         other => Err(AgentBridgeError::InvalidRequest(format!(
             "Invalid keyframe property '{other}'"
         ))),

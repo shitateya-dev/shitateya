@@ -137,9 +137,9 @@ pub use render_plan::{
     DuckingWindow, FfmpegInputSpec, ReferencedMediaAsset, TimelineRenderPlan, VideoLayerPlan,
 };
 pub use smooth_zoom::{
-    evaluate_keyframes_at_ms_f64, evaluate_keyframes_at_ms_f64_with_fps, is_smooth_zoom_eligible,
-    resolve_smooth_zoom_transform, resolve_smooth_zoom_transform_with_fps, smooth_zoom_frame_count,
-    SmoothZoomMapping,
+    evaluate_blur_radius_at_ms_with_fps, evaluate_keyframes_at_ms_f64,
+    evaluate_keyframes_at_ms_f64_with_fps, is_smooth_zoom_eligible, resolve_smooth_zoom_transform,
+    resolve_smooth_zoom_transform_with_fps, smooth_zoom_frame_count, SmoothZoomMapping,
 };
 pub use subtitle_wrap::{
     char_width_factor, estimate_line_width_px, is_line_end_prohibited, is_line_start_prohibited,
@@ -469,6 +469,7 @@ pub enum KeyframeProperty {
     CropY,
     CropWidth,
     CropHeight,
+    BlurRadius,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
@@ -686,6 +687,7 @@ impl KeyframeSpec {
             KeyframeProperty::CropWidth | KeyframeProperty::CropHeight => {
                 (0.01..=1.0).contains(&self.value)
             }
+            KeyframeProperty::BlurRadius => (0.0..=50.0).contains(&self.value),
         };
         if !valid {
             return Err(TimelineError::InvalidSpec(format!(
@@ -1048,6 +1050,36 @@ impl TimelineClip {
         self.keyframes
             .iter()
             .any(|kf| kf.easing == EasingKind::Hold)
+    }
+
+    /// クリップに明示登録された `GaussianBlur` エフェクトがすべて無効化されているかを返す。
+    pub fn is_blur_effect_explicitly_disabled(&self) -> bool {
+        let mut found = false;
+        for effect in &self.effects {
+            if effect.kind == EffectKind::GaussianBlur {
+                found = true;
+                if effect.enabled {
+                    return false;
+                }
+            }
+        }
+        found
+    }
+
+    /// `KeyframeProperty::BlurRadius` のキーフレームが 1 点以上あり、かつぼかしエフェクトが
+    /// 明示無効化されていないかを返す。
+    pub fn has_keyframed_blur(&self) -> bool {
+        !self.is_blur_effect_explicitly_disabled()
+            && self
+                .keyframes
+                .iter()
+                .any(|kf| kf.property == KeyframeProperty::BlurRadius)
+    }
+
+    /// 指定ローカル時刻（ms）でのキーフレームぼかし強度（0.0..=50.0）を評価する。
+    /// 変化点（`BlurRadius` キーフレーム）がない場合は `None` を返し従来の一定ぼかしを保つ。
+    pub fn evaluate_blur_radius_at_ms(&self, local_time_ms: f64, fps: Option<u32>) -> Option<f64> {
+        evaluate_blur_radius_at_ms_with_fps(&self.keyframes, &self.effects, local_time_ms, fps)
     }
 
     pub fn evaluate_property(&self, property: KeyframeProperty, local_time_ms: u32) -> Option<f64> {
@@ -3267,8 +3299,31 @@ impl TimelineSequence {
             evaluated_transform.pan_x = (evaluated_transform.pan_x + dx_norm).clamp(-2.0, 2.0);
             evaluated_transform.pan_y = (evaluated_transform.pan_y + dy_norm).clamp(-2.0, 2.0);
         }
-        let active_effects: Vec<EffectSpec> =
+        let mut active_effects: Vec<EffectSpec> =
             clip.effects.iter().filter(|e| e.enabled).cloned().collect();
+        let has_keyframed_blur = clip.has_keyframed_blur();
+        if let Some(evaluated_blur) =
+            clip.evaluate_blur_radius_at_ms(local_time_ms_f64, Some(self.fps))
+        {
+            let mut updated_existing_blur = false;
+            for effect in &mut active_effects {
+                if effect.kind == EffectKind::GaussianBlur {
+                    effect.intensity = evaluated_blur;
+                    updated_existing_blur = true;
+                    break;
+                }
+            }
+            if !updated_existing_blur && evaluated_blur > 0.05 {
+                active_effects.push(EffectSpec {
+                    id: "__keyframed_blur_radius__".to_string(),
+                    kind: EffectKind::GaussianBlur,
+                    enabled: true,
+                    intensity: evaluated_blur,
+                    color_hex: None,
+                    secondary: None,
+                });
+            }
+        }
         let fit_mode = resolve_clip_fit_mode(
             clip.fit_mode,
             track.default_fit_mode,
@@ -3311,6 +3366,7 @@ impl TimelineSequence {
         let uses_keyer_full_canvas =
             keyer.as_ref().is_some_and(ClipKeyerSpec::is_active) && !is_slide_transition;
         let uses_motion_full_canvas = has_motion_tracking && !is_slide_transition;
+        let uses_keyframed_blur_full_canvas = has_keyframed_blur && !is_slide_transition;
         ActiveFrameLayer {
             track_id: track.id.clone(),
             track_order: video_track_order,
@@ -3329,7 +3385,8 @@ impl TimelineSequence {
             smooth_zoom: smooth_zoom
                 || uses_advanced_full_canvas
                 || uses_keyer_full_canvas
-                || uses_motion_full_canvas,
+                || uses_motion_full_canvas
+                || uses_keyframed_blur_full_canvas,
             transition,
             model3d,
             advanced_color,
