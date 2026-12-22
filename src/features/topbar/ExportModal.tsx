@@ -5,6 +5,7 @@ import {
   Film,
   Image as ImageIcon,
   Layers,
+  LayoutGrid,
   ListVideo,
   Play,
   Plus,
@@ -34,6 +35,7 @@ import {
   photoErrorCategoryLabel,
 } from "../photo/photoErrorDiagnostics";
 import { getPhotoProState, photoProActions, usePhotoProState } from "../photo/photoProStore";
+import { SnsBatchExportModal } from "../photo/SnsBatchExportModal";
 import {
   DELIVER_SOCIAL_PRESETS,
   type DeliverComplianceCheck,
@@ -415,6 +417,7 @@ export function ExportModal({
   );
   const [queueRunning, setQueueRunning] = useState(false);
   const [stagedNotice, setStagedNotice] = useState<string | null>(null);
+  const [snsBatchOpen, setSnsBatchOpen] = useState(false);
   const cancelRequestedRef = useRef(false);
   const queueAbortRef = useRef<AbortController | null>(null);
 
@@ -433,6 +436,7 @@ export function ExportModal({
     setLocalProgress(null);
     setLocalExportDiagnostic(null);
     setStagedNotice(null);
+    setSnsBatchOpen(false);
     cancelRequestedRef.current = false;
     if (ioRangeMs?.inPointMs != null) {
       setInPointSec(Math.max(0, ioRangeMs.inPointMs / 1000));
@@ -1187,6 +1191,24 @@ export function ExportModal({
                   />
                 </div>
               )}
+
+              {/* Multi-Size SNS Variant Preview & One-Click Batch Export Entry */}
+              <div className="border-t border-[var(--border-subtle)] pt-2">
+                <button
+                  type="button"
+                  data-testid="export-open-sns-batch-btn"
+                  onClick={() => setSnsBatchOpen(true)}
+                  className="flex w-full items-center justify-between gap-2 rounded-[3px] border border-[var(--accent-focus)]/60 bg-[var(--accent-tint)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:brightness-110"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
+                    <span>複数 SNS サイズへ一括書き出し...</span>
+                  </span>
+                  <span className="shrink-0 font-mono text-[9.5px] text-[var(--text-secondary)]">
+                    16:9 / 4:5 / 9:16 / 1:1 / OGP
+                  </span>
+                </button>
+              </div>
             </div>
           ) : (
             <div className="space-y-3 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2.5">
@@ -2036,6 +2058,13 @@ export function ExportModal({
           )}
         </div>
       </div>
+      <SnsBatchExportModal
+        open={snsBatchOpen}
+        studio={studio}
+        initialFormat={photoFormat === "psd" ? "png" : photoFormat}
+        initialQuality={photoQuality}
+        onClose={() => setSnsBatchOpen(false)}
+      />
     </div>
   );
 }
