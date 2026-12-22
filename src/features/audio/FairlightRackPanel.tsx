@@ -29,6 +29,7 @@ import {
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import type { AudioSpectrumAnalysisDto_Serialize } from "../../generated/bindings";
 import { AudioAutomationEnvelopePanel } from "./AudioAutomationEnvelopePanel";
+import { AudioSpectrumPhasePanel } from "./AudioSpectrumPhasePanel";
 import {
   type Audio3dIpcBridge,
   formatAudio3dIpcError,
@@ -84,6 +85,12 @@ import {
   svgXToFrequency,
   svgYToGainDb,
 } from "./audioEqMath";
+import {
+  compute31BandSpectrumFromFft,
+  computeStereoPhaseCorrelation,
+  type Spectrum31BandPoint,
+  type StereoPhaseCorrelationResult,
+} from "./audioSpectrumPhaseEngine";
 import { FairlightMixerConsole } from "./FairlightMixerConsole";
 import {
   createDefaultFairlightCrossfade,
@@ -512,6 +519,10 @@ export function FairlightRackPanel({
   const [liveSpectrumBars, setLiveSpectrumBars] = useState<readonly FairlightSpectrumBar[]>(
     initialSpectrumBars ?? [],
   );
+  const [liveSpectrum31Bands, setLiveSpectrum31Bands] = useState<
+    readonly Spectrum31BandPoint[] | null
+  >(null);
+  const [livePhaseResult, setLivePhaseResult] = useState<StereoPhaseCorrelationResult | null>(null);
   const [liveMeter, setLiveMeter] = useState<FairlightLiveMeterReading | null>(null);
   const [liveLoudness, setLiveLoudness] = useState<LoudnessAnalysisResult | null>(null);
   const [internalLoudnessStandardId, setInternalLoudnessStandardId] = useState<LoudnessStandardId>(
@@ -684,6 +695,12 @@ export function FairlightRackPanel({
         const engine = audioEngineRef.current;
         if (engine?.isPlaying()) {
           setLiveSpectrumBars(engine.getSpectrumBins(48));
+          const rawFft = engine.getFftMagnitudesDb();
+          setLiveSpectrum31Bands(
+            compute31BandSpectrumFromFft(rawFft.magnitudesDb, rawFft.sampleRate, rawFft.fftSize),
+          );
+          const stereoFrame = engine.getStereoTimeDomainSamples();
+          setLivePhaseResult(computeStereoPhaseCorrelation(stereoFrame.left, stereoFrame.right));
           setLiveMeter(engine.getMeterReading());
           const frame = engine.getTimeDomainSamples();
           if (frame.length > 0) {
@@ -728,6 +745,8 @@ export function FairlightRackPanel({
       setLiveMeter(null);
       setLiveLoudness(null);
       setLiveSpectrumBars(initialSpectrumBars ?? []);
+      setLiveSpectrum31Bands(null);
+      setLivePhaseResult(null);
       return;
     }
     setPreviewError(null);
@@ -1902,6 +1921,20 @@ export function FairlightRackPanel({
                 sampleRate={chain.sampleRateHz}
                 targetLabel={targetLabel}
                 compact={compact}
+              />
+            )}
+
+            {/* ================================================================ */}
+            {/* RACK 0.5: Collapsible 31-Band Spectrum Analyzer & Phase Meter    */}
+            {/* ================================================================ */}
+            {showEq && (
+              <AudioSpectrumPhasePanel
+                chain={chain}
+                liveSpectrumBands={liveSpectrum31Bands}
+                livePhaseResult={livePhaseResult}
+                previewSourceId={previewSourceId}
+                isPreviewPlaying={isPreviewPlaying}
+                inputLevelDb={inputLevelDb}
               />
             )}
 
