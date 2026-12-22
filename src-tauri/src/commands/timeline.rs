@@ -1068,36 +1068,40 @@ fn from_subtitle_cue_dto(dto: SubtitleCueDto) -> SubtitleCue {
     }
 }
 
+pub(crate) fn to_subtitle_style_dto(style: SubtitleStyle) -> SubtitleStyleDto {
+    SubtitleStyleDto {
+        font_family: style.font_family,
+        font_size: style.font_size,
+        font_weight: style.font_weight,
+        color_hex: style.color_hex,
+        outline_color_hex: style.outline_color_hex,
+        outline_width: style.outline_width,
+        background_hex: style.background_hex,
+        background_opacity: style.background_opacity,
+        position: match style.position {
+            SubtitlePosition::Top => SubtitlePositionDto::Top,
+            SubtitlePosition::Center => SubtitlePositionDto::Center,
+            SubtitlePosition::Bottom => SubtitlePositionDto::Bottom,
+        },
+        offset_x: style.offset_x,
+        offset_y: style.offset_y,
+        letter_spacing: style.letter_spacing,
+        animation: match style.animation {
+            SubtitleAnimation::None => SubtitleAnimationDto::None,
+            SubtitleAnimation::Fade => SubtitleAnimationDto::Fade,
+            SubtitleAnimation::SlideUp => SubtitleAnimationDto::SlideUp,
+            SubtitleAnimation::Pop => SubtitleAnimationDto::Pop,
+        },
+    }
+}
+
 fn to_subtitle_cue_dto(cue: SubtitleCue) -> SubtitleCueDto {
     SubtitleCueDto {
         id: cue.id,
         start_ms: cue.start_ms,
         end_ms: cue.end_ms,
         text: cue.text,
-        style: SubtitleStyleDto {
-            font_family: cue.style.font_family,
-            font_size: cue.style.font_size,
-            font_weight: cue.style.font_weight,
-            color_hex: cue.style.color_hex,
-            outline_color_hex: cue.style.outline_color_hex,
-            outline_width: cue.style.outline_width,
-            background_hex: cue.style.background_hex,
-            background_opacity: cue.style.background_opacity,
-            position: match cue.style.position {
-                SubtitlePosition::Top => SubtitlePositionDto::Top,
-                SubtitlePosition::Center => SubtitlePositionDto::Center,
-                SubtitlePosition::Bottom => SubtitlePositionDto::Bottom,
-            },
-            offset_x: cue.style.offset_x,
-            offset_y: cue.style.offset_y,
-            letter_spacing: cue.style.letter_spacing,
-            animation: match cue.style.animation {
-                SubtitleAnimation::None => SubtitleAnimationDto::None,
-                SubtitleAnimation::Fade => SubtitleAnimationDto::Fade,
-                SubtitleAnimation::SlideUp => SubtitleAnimationDto::SlideUp,
-                SubtitleAnimation::Pop => SubtitleAnimationDto::Pop,
-            },
-        },
+        style: to_subtitle_style_dto(cue.style),
     }
 }
 
@@ -1504,6 +1508,7 @@ fn to_track_dto(
             .into_iter()
             .map(to_subtitle_cue_dto)
             .collect(),
+        default_subtitle_style: track.default_subtitle_style.map(to_subtitle_style_dto),
     }
 }
 

@@ -4,6 +4,7 @@ pub mod audio_dsp;
 pub mod photo;
 pub mod presets;
 pub mod scene3d;
+pub mod scene_presets;
 pub mod timeline;
 
 use std::panic::{self, AssertUnwindSafe};

@@ -168,6 +168,7 @@ fn build_rich_multitrack_sequence(dir: &TempScenarioDir) -> TimelineSequence {
             clips: Vec::new(),
             subtitle_cues: Vec::new(),
             default_fit_mode: None,
+            default_subtitle_style: None,
         },
     );
     seq.tracks.insert(
@@ -185,6 +186,7 @@ fn build_rich_multitrack_sequence(dir: &TempScenarioDir) -> TimelineSequence {
             clips: Vec::new(),
             subtitle_cues: Vec::new(),
             default_fit_mode: None,
+            default_subtitle_style: None,
         },
     );
 

@@ -110,6 +110,12 @@ export const commands = {
 	updateAssetLibraryEntry: (request: UpdateAssetLibraryEntryRequestDto_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AssetLibraryEntryDto_Serialize>("update_asset_library_entry", { request }, options),
 	deleteAssetLibraryEntry: (entryId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_asset_library_entry", { entryId }, options),
 	importLibraryAssetToProject: (projectId: string, entryId: string, options?: InvokeOptions) => __TAURI_INVOKE<ImportLibraryAssetResultDto_Serialize>("import_library_asset_to_project", { projectId, entryId }, options),
+	listSceneCompositionPresets: (options?: InvokeOptions) => __TAURI_INVOKE<SceneCompositionPresetDto_Serialize[]>("list_scene_composition_presets", undefined, options),
+	saveSceneCompositionPreset: (input: SaveSceneCompositionPresetInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SceneCompositionPresetDto_Serialize>("save_scene_composition_preset", { input }, options),
+	deleteSceneCompositionPreset: (input: DeleteSceneCompositionPresetInput, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_scene_composition_preset", { input }, options),
+	captureTimelineRangeAsScenePreset: (input: CaptureTimelineRangeAsScenePresetInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SceneCompositionPresetDto_Serialize>("capture_timeline_range_as_scene_preset", { input }, options),
+	applySceneCompositionPreset: (input: ApplySceneCompositionPresetInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ApplySceneCompositionPresetResultDto_Serialize>("apply_scene_composition_preset", { input }, options),
+	applySubtitleDefaultPreset: (input: ApplySubtitleDefaultPresetInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ApplySubtitleDefaultPresetResultDto_Serialize>("apply_subtitle_default_preset", { input }, options),
 };
 
 /* Types */
@@ -378,6 +384,90 @@ export type ApplyCropInput_Deserialize = {
 export type ApplyCropInput_Serialize = {
 	projectId: string,
 	crop: CropRectDto | null,
+};
+
+export type ApplySceneCompositionPresetInput = ApplySceneCompositionPresetInput_Serialize | ApplySceneCompositionPresetInput_Deserialize;
+
+export type ApplySceneCompositionPresetInput_Deserialize = {
+	projectId: string,
+	presetId: string,
+	mediaAssetIds: string[],
+	insertAtMs: number,
+	durationMs?: number | null,
+	applySubtitleDefault?: boolean | null,
+};
+
+export type ApplySceneCompositionPresetInput_Serialize = {
+	projectId: string,
+	presetId: string,
+	mediaAssetIds: string[],
+	insertAtMs: number,
+	durationMs?: number,
+	applySubtitleDefault?: boolean,
+};
+
+export type ApplySceneCompositionPresetResultDto = ApplySceneCompositionPresetResultDto_Serialize | ApplySceneCompositionPresetResultDto_Deserialize;
+
+export type ApplySceneCompositionPresetResultDto_Deserialize = {
+	timeline: TimelineSnapshotDto_Deserialize,
+	presetId: string,
+	presetName: string,
+	insertAtMs: number,
+	durationMs: number,
+	createdClipIds: string[],
+	createdTrackIds: string[],
+	overlayAssetPath?: string | null,
+	adjustmentClipId?: string | null,
+	subtitleDefaultApplied: boolean,
+};
+
+export type ApplySceneCompositionPresetResultDto_Serialize = {
+	timeline: TimelineSnapshotDto_Serialize,
+	presetId: string,
+	presetName: string,
+	insertAtMs: number,
+	durationMs: number,
+	createdClipIds: string[],
+	createdTrackIds: string[],
+	overlayAssetPath?: string,
+	adjustmentClipId?: string,
+	subtitleDefaultApplied: boolean,
+};
+
+export type ApplySubtitleDefaultPresetInput = ApplySubtitleDefaultPresetInput_Serialize | ApplySubtitleDefaultPresetInput_Deserialize;
+
+export type ApplySubtitleDefaultPresetInput_Deserialize = {
+	projectId: string,
+	presetId: string,
+	trackId?: string | null,
+	applyToExistingCues?: boolean | null,
+};
+
+export type ApplySubtitleDefaultPresetInput_Serialize = {
+	projectId: string,
+	presetId: string,
+	trackId?: string,
+	applyToExistingCues?: boolean,
+};
+
+export type ApplySubtitleDefaultPresetResultDto = ApplySubtitleDefaultPresetResultDto_Serialize | ApplySubtitleDefaultPresetResultDto_Deserialize;
+
+export type ApplySubtitleDefaultPresetResultDto_Deserialize = {
+	timeline: TimelineSnapshotDto_Deserialize,
+	presetId: string,
+	presetName: string,
+	trackId: string,
+	updatedCueCount: number,
+	style: SubtitleStyleDto,
+};
+
+export type ApplySubtitleDefaultPresetResultDto_Serialize = {
+	timeline: TimelineSnapshotDto_Serialize,
+	presetId: string,
+	presetName: string,
+	trackId: string,
+	updatedCueCount: number,
+	style: SubtitleStyleDto,
 };
 
 export type AssetCreationRecipeDto = AssetCreationRecipeDto_Serialize | AssetCreationRecipeDto_Deserialize;
@@ -657,6 +747,28 @@ export type CanvasSpecDto = {
 	backgroundHex: string,
 };
 
+export type CaptureTimelineRangeAsScenePresetInput = CaptureTimelineRangeAsScenePresetInput_Serialize | CaptureTimelineRangeAsScenePresetInput_Deserialize;
+
+export type CaptureTimelineRangeAsScenePresetInput_Deserialize = {
+	projectId: string,
+	startMs: number,
+	endMs: number,
+	id: string,
+	name: string,
+	description?: string,
+	tags?: string[],
+};
+
+export type CaptureTimelineRangeAsScenePresetInput_Serialize = {
+	projectId: string,
+	startMs: number,
+	endMs: number,
+	id: string,
+	name: string,
+	description: string,
+	tags: string[],
+};
+
 export type CheckFontResolutionInput = CheckFontResolutionInput_Serialize | CheckFontResolutionInput_Deserialize;
 
 export type CheckFontResolutionInput_Deserialize = {
@@ -873,6 +985,10 @@ export type CustomMacroInputDto_Serialize = {
 };
 
 export type DeletePresetInput = {
+	id: string,
+};
+
+export type DeleteSceneCompositionPresetInput = {
 	id: string,
 };
 
@@ -1157,6 +1273,8 @@ export type ExportVideoResultDto = {
 	audibleTrackIds: string[],
 	ffmpegFilterSummary: string,
 };
+
+export type FilmStripEdgeDto = "top_bottom" | "left_right";
 
 export type FontResolutionDiagnosticDto = {
 	requestedFamily: string,
@@ -1881,6 +1999,16 @@ export type SaveProjectInput = {
 	path: string,
 };
 
+export type SaveSceneCompositionPresetInput = SaveSceneCompositionPresetInput_Serialize | SaveSceneCompositionPresetInput_Deserialize;
+
+export type SaveSceneCompositionPresetInput_Deserialize = {
+	preset: SceneCompositionPresetDto_Deserialize,
+};
+
+export type SaveSceneCompositionPresetInput_Serialize = {
+	preset: SceneCompositionPresetDto_Serialize,
+};
+
 export type Scene3DBoundingBoxDto = {
 	min: Vec3Dto,
 	max: Vec3Dto,
@@ -1907,6 +2035,82 @@ export type Scene3DMeshInfoDto_Serialize = {
 };
 
 export type Scene3DVideoFormatDto = "mp4_h264" | "webm_vp9_alpha";
+
+export type SceneCompositionPresetDto = SceneCompositionPresetDto_Serialize | SceneCompositionPresetDto_Deserialize;
+
+export type SceneCompositionPresetDto_Deserialize = {
+	id: string,
+	name: string,
+	description?: string,
+	isBuiltin?: boolean,
+	tags?: string[],
+	defaultDurationMs: number,
+	slots: SceneSlotSpecDto_Deserialize[],
+	overlays?: SceneOverlaySpecDto[],
+	sceneColorGrade?: PresetColorTemplateDto | null,
+	subtitleDefault?: PresetSubtitleTemplateDto | null,
+};
+
+export type SceneCompositionPresetDto_Serialize = {
+	id: string,
+	name: string,
+	description: string,
+	isBuiltin: boolean,
+	tags: string[],
+	defaultDurationMs: number,
+	slots: SceneSlotSpecDto_Serialize[],
+	overlays: SceneOverlaySpecDto[],
+	sceneColorGrade?: PresetColorTemplateDto,
+	subtitleDefault?: PresetSubtitleTemplateDto,
+};
+
+export type SceneOverlaySpecDto = { kind: "cinema_letterbox"; aspectRatio: number | null; colorHex: string; opacity: number | null } | { kind: "film_strip_frame"; edge: FilmStripEdgeDto; barRatio: number | null; frameColorHex: string; holeColorHex: string; holeCount: number; borderPx: number } | { kind: "split_divider"; orientation: SplitDividerOrientationDto; positions: (number | null)[]; thicknessPx: number; colorHex: string };
+
+export type SceneSlotSpecDto = SceneSlotSpecDto_Serialize | SceneSlotSpecDto_Deserialize;
+
+export type SceneSlotSpecDto_Deserialize = {
+	slotKey: string,
+	label: string,
+	acceptedKinds?: string[],
+	zOrder: number,
+	startOffsetMs: number,
+	durationMs?: number | null,
+	fitMode?: string | null,
+	crop?: PresetMaskTemplateDto_Deserialize | null,
+	blendMode?: string | null,
+	posX: number | null,
+	posY: number | null,
+	scale: number | null,
+	rotation: number | null,
+	opacity: number | null,
+	keyframes?: PresetKeyframeTemplateDto_Deserialize[],
+	colorGrade?: PresetColorTemplateDto | null,
+	effects?: PresetEffectTemplateDto_Deserialize[],
+	transitionIn?: string | null,
+	transitionDurationMs?: number | null,
+};
+
+export type SceneSlotSpecDto_Serialize = {
+	slotKey: string,
+	label: string,
+	acceptedKinds: string[],
+	zOrder: number,
+	startOffsetMs: number,
+	durationMs?: number,
+	fitMode?: string,
+	crop?: PresetMaskTemplateDto_Serialize,
+	blendMode?: string,
+	posX: number | null,
+	posY: number | null,
+	scale: number | null,
+	rotation: number | null,
+	opacity: number | null,
+	keyframes: PresetKeyframeTemplateDto_Serialize[],
+	colorGrade?: PresetColorTemplateDto,
+	effects: PresetEffectTemplateDto_Serialize[],
+	transitionIn?: string,
+	transitionDurationMs?: number,
+};
 
 export type SearchPresetsInput = SearchPresetsInput_Serialize | SearchPresetsInput_Deserialize;
 
@@ -2139,6 +2343,8 @@ export type SpeedRampSpecDto = {
 	clipId: string,
 	segments: SpeedRampSegmentDto[],
 };
+
+export type SplitDividerOrientationDto = "horizontal" | "vertical";
 
 export type SplitTimelineClipInput = SplitTimelineClipInput_Serialize | SplitTimelineClipInput_Deserialize;
 
@@ -2376,6 +2582,7 @@ export type TimelineTrackDto_Deserialize = {
 	pan?: number | null,
 	clips: TimelineClipDto_Deserialize[],
 	subtitleCues: SubtitleCueDto[],
+	defaultSubtitleStyle?: SubtitleStyleDto | null,
 };
 
 export type TimelineTrackDto_Serialize = {
@@ -2390,6 +2597,7 @@ export type TimelineTrackDto_Serialize = {
 	pan?: number | null,
 	clips: TimelineClipDto_Serialize[],
 	subtitleCues: SubtitleCueDto[],
+	defaultSubtitleStyle?: SubtitleStyleDto,
 };
 
 export type TrackKindDto = "video" | "audio_bgm" | "audio_ambient" | "audio_sfx" | "subtitle";

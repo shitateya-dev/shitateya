@@ -13,6 +13,7 @@ mod photo;
 mod presets;
 mod project;
 mod scene3d;
+mod scene_presets;
 mod subtitles;
 mod timeline;
 
@@ -342,6 +343,9 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
         if let Some(result) = library::try_execute_stateless(self, tool_name, args) {
             return result;
         }
+        if let Some(result) = scene_presets::try_execute_stateless(self, tool_name, args) {
+            return result;
+        }
 
         let project_path = args::required_str(args, "project_path")?;
 
@@ -367,6 +371,9 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
             return result;
         }
         if let Some(result) = library::try_execute(self, tool_name, project_path, args) {
+            return result;
+        }
+        if let Some(result) = scene_presets::try_execute(self, tool_name, project_path, args) {
             return result;
         }
 

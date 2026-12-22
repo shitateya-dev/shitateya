@@ -10,8 +10,10 @@ mod preflight;
 mod preset_application;
 mod project_assets;
 mod scene3d_bridge;
+mod scene_presets_bridge;
 
 pub use preset_application::{AppliedPresetItem, ClipPresetApplicationOutcome, SkippedPresetItem};
+pub use scene_presets_bridge::{ScenePresetApplicationOutcome, SubtitleDefaultPresetOutcome};
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -35,9 +37,13 @@ use crate::features::asset_library::domain::{
     AssetLibraryEntry, AssetLibraryError, AssetLibraryPort, AssetLibraryQuery,
     ImportedLibraryAsset, SaveAssetToLibraryRequest, UpdateAssetLibraryEntryRequest,
 };
-use crate::features::presets::adapters::{InMemoryPresetStore, JsonFilePresetStore};
-use crate::features::presets::application::flows::{PresetLibraryFlows, PresetSearchQuery};
-use crate::features::presets::application::ports::PresetStorePort;
+use crate::features::presets::adapters::{
+    InMemoryPresetStore, InMemoryScenePresetStore, JsonFilePresetStore, JsonFileScenePresetStore,
+};
+use crate::features::presets::application::flows::{
+    PresetLibraryFlows, PresetSearchQuery, ScenePresetFlows,
+};
+use crate::features::presets::application::ports::{PresetStorePort, ScenePresetStorePort};
 use crate::features::presets::domain::{
     CreativePreset, CustomMacroInput, PresetError, PresetTuningOverrides,
 };
@@ -197,6 +203,7 @@ pub struct ShitateyaApp {
     audio_decoder: Arc<FfmpegAudioClipDecoder>,
     beat_detector: BeatDetectionAdapter,
     preset_store: Box<dyn PresetStorePort>,
+    scene_preset_store: Box<dyn ScenePresetStorePort>,
     asset_library_store: Box<dyn AssetLibraryPort>,
     asset_library_clock: SystemLibraryClock,
     asset_library_inspector: Scene3dLibraryInspector,
@@ -216,11 +223,19 @@ impl ShitateyaApp {
     }
 
     pub fn with_in_memory_presets() -> Self {
-        Self::with_preset_store(Box::new(InMemoryPresetStore::default()))
+        Self::with_preset_stores(
+            Box::new(InMemoryPresetStore::default()),
+            Box::new(InMemoryScenePresetStore::default()),
+        )
     }
 
     pub fn with_preset_dir(root_dir: impl Into<PathBuf>) -> Self {
-        Self::with_preset_store(Box::new(JsonFilePresetStore::new(root_dir)))
+        let dir = root_dir.into();
+        let scenes_dir = dir.join("scenes");
+        Self::with_preset_stores(
+            Box::new(JsonFilePresetStore::new(dir)),
+            Box::new(JsonFileScenePresetStore::new(scenes_dir)),
+        )
     }
 
     pub fn with_asset_library_dir(mut self, root_dir: impl Into<PathBuf>) -> Self {
@@ -229,6 +244,13 @@ impl ShitateyaApp {
     }
 
     pub fn with_preset_store(preset_store: Box<dyn PresetStorePort>) -> Self {
+        Self::with_preset_stores(preset_store, Box::new(InMemoryScenePresetStore::default()))
+    }
+
+    pub fn with_preset_stores(
+        preset_store: Box<dyn PresetStorePort>,
+        scene_preset_store: Box<dyn ScenePresetStorePort>,
+    ) -> Self {
         let audio_decoder = Arc::new(FfmpegAudioClipDecoder::new());
         let scene3d_bridge = Arc::new(Scene3dRenderBridge::default());
         let asset_library_inspector = Scene3dLibraryInspector::new(Arc::clone(&scene3d_bridge));
@@ -256,6 +278,7 @@ impl ShitateyaApp {
             audio_decoder,
             beat_detector: BeatDetectionAdapter,
             preset_store,
+            scene_preset_store,
             asset_library_store: Box::new(FsAssetLibraryStore::from_env_or_default()),
             asset_library_clock: SystemLibraryClock::default(),
             asset_library_inspector,
@@ -292,6 +315,10 @@ impl ShitateyaApp {
 
     pub fn preset_flows(&self) -> PresetLibraryFlows<'_> {
         PresetLibraryFlows::new(self.preset_store.as_ref())
+    }
+
+    pub fn scene_preset_flows(&self) -> ScenePresetFlows<'_> {
+        ScenePresetFlows::new(self.scene_preset_store.as_ref())
     }
 
     pub fn agent_bridge_flows(&self) -> AgentBridgeFlows<'_> {

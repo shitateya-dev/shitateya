@@ -211,7 +211,7 @@ fn to_params_map_dto(
         .collect()
 }
 
-fn from_keyframe_template_dto(dto: PresetKeyframeTemplateDto) -> PresetKeyframeTemplate {
+pub(crate) fn from_keyframe_template_dto(dto: PresetKeyframeTemplateDto) -> PresetKeyframeTemplate {
     PresetKeyframeTemplate {
         property: dto.property,
         normalized_time: dto.normalized_time,
@@ -220,7 +220,7 @@ fn from_keyframe_template_dto(dto: PresetKeyframeTemplateDto) -> PresetKeyframeT
     }
 }
 
-fn to_keyframe_template_dto(kf: PresetKeyframeTemplate) -> PresetKeyframeTemplateDto {
+pub(crate) fn to_keyframe_template_dto(kf: PresetKeyframeTemplate) -> PresetKeyframeTemplateDto {
     PresetKeyframeTemplateDto {
         property: kf.property,
         normalized_time: kf.normalized_time,
@@ -229,7 +229,7 @@ fn to_keyframe_template_dto(kf: PresetKeyframeTemplate) -> PresetKeyframeTemplat
     }
 }
 
-fn from_effect_template_dto(dto: PresetEffectTemplateDto) -> PresetEffectTemplate {
+pub(crate) fn from_effect_template_dto(dto: PresetEffectTemplateDto) -> PresetEffectTemplate {
     PresetEffectTemplate {
         kind: dto.kind,
         enabled: dto.enabled,
@@ -240,7 +240,7 @@ fn from_effect_template_dto(dto: PresetEffectTemplateDto) -> PresetEffectTemplat
     }
 }
 
-fn to_effect_template_dto(eff: PresetEffectTemplate) -> PresetEffectTemplateDto {
+pub(crate) fn to_effect_template_dto(eff: PresetEffectTemplate) -> PresetEffectTemplateDto {
     PresetEffectTemplateDto {
         kind: eff.kind,
         enabled: eff.enabled,
@@ -251,7 +251,7 @@ fn to_effect_template_dto(eff: PresetEffectTemplate) -> PresetEffectTemplateDto 
     }
 }
 
-fn from_color_template_dto(dto: PresetColorTemplateDto) -> PresetColorTemplate {
+pub(crate) fn from_color_template_dto(dto: PresetColorTemplateDto) -> PresetColorTemplate {
     PresetColorTemplate {
         exposure: dto.exposure,
         contrast: dto.contrast,
@@ -263,7 +263,7 @@ fn from_color_template_dto(dto: PresetColorTemplateDto) -> PresetColorTemplate {
     }
 }
 
-fn to_color_template_dto(grade: PresetColorTemplate) -> PresetColorTemplateDto {
+pub(crate) fn to_color_template_dto(grade: PresetColorTemplate) -> PresetColorTemplateDto {
     PresetColorTemplateDto {
         exposure: grade.exposure,
         contrast: grade.contrast,
@@ -295,7 +295,7 @@ fn to_mask_shape_dto(shape: PresetMaskShape) -> PresetMaskShapeDto {
     }
 }
 
-fn from_mask_template_dto(dto: PresetMaskTemplateDto) -> PresetMaskTemplate {
+pub(crate) fn from_mask_template_dto(dto: PresetMaskTemplateDto) -> PresetMaskTemplate {
     PresetMaskTemplate {
         shape: from_mask_shape_dto(dto.shape),
         aspect_ratio: dto.aspect_ratio,
@@ -311,7 +311,7 @@ fn from_mask_template_dto(dto: PresetMaskTemplateDto) -> PresetMaskTemplate {
     }
 }
 
-fn to_mask_template_dto(mask: PresetMaskTemplate) -> PresetMaskTemplateDto {
+pub(crate) fn to_mask_template_dto(mask: PresetMaskTemplate) -> PresetMaskTemplateDto {
     PresetMaskTemplateDto {
         shape: to_mask_shape_dto(mask.shape),
         aspect_ratio: mask.aspect_ratio,
@@ -327,7 +327,7 @@ fn to_mask_template_dto(mask: PresetMaskTemplate) -> PresetMaskTemplateDto {
     }
 }
 
-fn from_subtitle_template_dto(dto: PresetSubtitleTemplateDto) -> PresetSubtitleTemplate {
+pub(crate) fn from_subtitle_template_dto(dto: PresetSubtitleTemplateDto) -> PresetSubtitleTemplate {
     PresetSubtitleTemplate {
         font_family: dto.font_family,
         font_size: dto.font_size,
@@ -345,7 +345,7 @@ fn from_subtitle_template_dto(dto: PresetSubtitleTemplateDto) -> PresetSubtitleT
     }
 }
 
-fn to_subtitle_template_dto(sub: PresetSubtitleTemplate) -> PresetSubtitleTemplateDto {
+pub(crate) fn to_subtitle_template_dto(sub: PresetSubtitleTemplate) -> PresetSubtitleTemplateDto {
     PresetSubtitleTemplateDto {
         font_family: sub.font_family,
         font_size: sub.font_size,

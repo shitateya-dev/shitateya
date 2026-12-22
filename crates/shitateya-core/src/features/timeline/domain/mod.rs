@@ -966,6 +966,8 @@ pub struct TimelineTrack {
     pub subtitle_cues: Vec<SubtitleCue>,
     #[serde(default)]
     pub default_fit_mode: Option<ClipFitMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_subtitle_style: Option<SubtitleStyle>,
 }
 
 impl TimelineTrack {
@@ -982,6 +984,9 @@ impl TimelineTrack {
         }
         for cue in &self.subtitle_cues {
             cue.validate()?;
+        }
+        if let Some(ref style) = self.default_subtitle_style {
+            style.validate()?;
         }
         Ok(())
     }
@@ -2426,6 +2431,87 @@ impl TimelineSequence {
         }
     }
 
+    /// Ensures at least `required_count` `TrackKind::Video` tracks exist (appending new
+    /// overlay tracks in compositor order) and returns the IDs of newly created tracks.
+    pub fn ensure_video_track_count(&mut self, required_count: usize) -> Vec<String> {
+        let mut created = Vec::new();
+        while self
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Video)
+            .count()
+            < required_count
+        {
+            created.push(self.allocate_next_track(TrackKind::Video));
+        }
+        created
+    }
+
+    /// Allocates one additional `TrackKind::Video` track strictly above all existing
+    /// video tracks and returns its track ID.
+    pub fn allocate_video_track(&mut self) -> String {
+        self.allocate_next_track(TrackKind::Video)
+    }
+
+    /// Sets the default subtitle style on a subtitle track (defaults to the first subtitle
+    /// track when `track_id` is `None`), optionally batch-updating all existing cues on
+    /// that track. Returns `(resolved_track_id, updated_cue_count)`.
+    pub fn set_subtitle_track_default_style(
+        &mut self,
+        track_id: Option<&str>,
+        style: SubtitleStyle,
+        apply_to_existing_cues: bool,
+    ) -> Result<(String, usize), TimelineError> {
+        style.validate()?;
+        let target_idx = match track_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(tid) => {
+                let idx = self
+                    .tracks
+                    .iter()
+                    .position(|t| t.id == tid)
+                    .ok_or_else(|| TimelineError::TrackNotFound(tid.to_string()))?;
+                if self.tracks[idx].kind != TrackKind::Subtitle {
+                    return Err(TimelineError::InvalidSpec(format!(
+                        "Track '{tid}' is not a subtitle track"
+                    )));
+                }
+                idx
+            }
+            None => match self
+                .tracks
+                .iter()
+                .position(|t| t.kind == TrackKind::Subtitle)
+            {
+                Some(idx) => idx,
+                None => {
+                    let created_id = self.allocate_next_track(TrackKind::Subtitle);
+                    self.tracks
+                        .iter()
+                        .position(|t| t.id == created_id)
+                        .expect("newly allocated subtitle track exists")
+                }
+            },
+        };
+
+        let track = &mut self.tracks[target_idx];
+        track.default_subtitle_style = Some(style.clone());
+        let mut updated_cues = 0usize;
+        if apply_to_existing_cues {
+            for cue in &mut track.subtitle_cues {
+                cue.style = style.clone();
+                updated_cues += 1;
+            }
+        }
+        Ok((track.id.clone(), updated_cues))
+    }
+
+    pub fn default_subtitle_style_for_track(&self, track_id: &str) -> Option<SubtitleStyle> {
+        self.tracks
+            .iter()
+            .find(|t| t.id == track_id && t.kind == TrackKind::Subtitle)
+            .and_then(|t| t.default_subtitle_style.clone())
+    }
+
     fn allocate_next_track(&mut self, kind: TrackKind) -> String {
         let (prefix, label) = match kind {
             TrackKind::Video => ("v", "Video"),
@@ -2476,6 +2562,7 @@ fn new_track(id: &str, name: &str, kind: TrackKind) -> TimelineTrack {
         clips: Vec::new(),
         subtitle_cues: Vec::new(),
         default_fit_mode: None,
+        default_subtitle_style: None,
     }
 }
 
