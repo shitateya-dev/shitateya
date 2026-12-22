@@ -49,11 +49,13 @@ use crate::features::presets::domain::{
     CreativePreset, CustomMacroInput, PresetError, PresetTuningOverrides,
 };
 use crate::features::project::adapters::{
-    InMemoryProjectRepository, LocalAssetFileStore, SequentialIdGenerator, SystemClock,
-    WalkingSkeletonPsdImporter,
+    FsProjectHubStore, InMemoryProjectRepository, LocalAssetFileStore, SequentialIdGenerator,
+    SystemClock, WalkingSkeletonPsdImporter,
 };
+use crate::features::project::application::flows::hub::ProjectHubFlows;
 use crate::features::project::application::flows::{LayerPatch, ProjectFlows, ProjectSnapshot};
 use crate::features::project::application::ports::{ClockPort, IdGeneratorPort};
+use crate::features::project::domain::hub::{DialogDirs, DialogKind, ProjectHubSnapshot};
 use crate::features::project::domain::{
     BlendMode, BrushStrokeMode, CanvasSelection, CanvasSpec, ColorAdjustment, ColorWheelsSpec,
     CropRect, HslAdjustment, HslBandAdjustment, LayerBrushStroke, LayerEffectEntry,
@@ -189,6 +191,7 @@ fn default_preset_store_dir() -> PathBuf {
 
 pub struct ShitateyaApp {
     project_repo: InMemoryProjectRepository,
+    project_hub_store: FsProjectHubStore,
     psd_importer: WalkingSkeletonPsdImporter,
     media_probe: Scene3dAwareMediaProbe,
     asset_files: LocalAssetFileStore,
@@ -246,6 +249,16 @@ impl ShitateyaApp {
         self
     }
 
+    pub fn with_project_hub_paths(
+        mut self,
+        config_path: Option<PathBuf>,
+        default_projects_dir: Option<PathBuf>,
+    ) -> Self {
+        self.project_hub_store =
+            FsProjectHubStore::with_overrides(config_path, default_projects_dir);
+        self
+    }
+
     pub fn with_preview_cache_dir(mut self, root_dir: impl Into<PathBuf>) -> Self {
         self.preview_cache = PreviewCacheManager::new(root_dir)
             .with_model3d_renderer(Arc::clone(&self.scene3d_bridge) as _);
@@ -272,6 +285,7 @@ impl ShitateyaApp {
         let asset_library_inspector = Scene3dLibraryInspector::new(Arc::clone(&scene3d_bridge));
         Self {
             project_repo: InMemoryProjectRepository::default(),
+            project_hub_store: FsProjectHubStore::new(),
             psd_importer: WalkingSkeletonPsdImporter::default(),
             media_probe: Scene3dAwareMediaProbe::new(Arc::clone(&scene3d_bridge)),
             asset_files: LocalAssetFileStore::default(),
@@ -313,6 +327,70 @@ impl ShitateyaApp {
             &self.clock,
             &self.id_gen,
         )
+    }
+
+    pub fn project_hub_flows(&self) -> ProjectHubFlows<'_> {
+        ProjectHubFlows::new(&self.project_hub_store, &self.clock, &self.id_gen)
+    }
+
+    pub fn get_project_hub(&self) -> Result<ProjectHubSnapshot, CoreError> {
+        Ok(self.project_hub_flows().get_snapshot()?)
+    }
+
+    pub fn default_projects_dir(&self) -> Result<String, CoreError> {
+        let (dir, _) = self.project_hub_flows().default_projects_dir()?;
+        Ok(dir)
+    }
+
+    pub fn set_default_projects_dir(&self, dir: &str) -> Result<ProjectHubSnapshot, CoreError> {
+        Ok(self.project_hub_flows().set_default_projects_dir(dir)?)
+    }
+
+    pub fn add_registered_project_folder(
+        &self,
+        path: &str,
+        label: Option<&str>,
+    ) -> Result<ProjectHubSnapshot, CoreError> {
+        Ok(self
+            .project_hub_flows()
+            .add_registered_folder(path, label)?)
+    }
+
+    pub fn remove_registered_project_folder(
+        &self,
+        folder_id_or_path: &str,
+    ) -> Result<ProjectHubSnapshot, CoreError> {
+        Ok(self
+            .project_hub_flows()
+            .remove_registered_folder(folder_id_or_path)?)
+    }
+
+    pub fn record_recent_project(
+        &self,
+        path: &str,
+        title: &str,
+    ) -> Result<ProjectHubSnapshot, CoreError> {
+        Ok(self
+            .project_hub_flows()
+            .record_recent_project(path, title)?)
+    }
+
+    pub fn get_dialog_dir(&self, kind: DialogKind) -> Result<Option<String>, CoreError> {
+        Ok(self.project_hub_flows().get_dialog_dir(kind)?)
+    }
+
+    pub fn set_dialog_dir(&self, kind: DialogKind, dir: &str) -> Result<DialogDirs, CoreError> {
+        Ok(self.project_hub_flows().set_dialog_dir(kind, dir)?)
+    }
+
+    pub fn resolve_new_project_save_path(
+        &self,
+        requested_path: Option<&str>,
+        project_name: &str,
+    ) -> Result<String, CoreError> {
+        Ok(self
+            .project_hub_flows()
+            .resolve_new_project_save_path(requested_path, project_name)?)
     }
 
     pub fn render_flows(&self) -> RenderFlows<'_> {

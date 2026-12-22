@@ -17,6 +17,7 @@ import type {
   ClipTransformDto,
   ColorAdjustmentDto,
   CreateProjectInput,
+  DialogKindDto,
   EasingKindDto,
   EffectKindDto,
   ExportImageInput_Deserialize,
@@ -428,10 +429,12 @@ export interface StudioClient {
     filters?: { name: string; extensions: string[] }[];
     defaultName?: string;
     save?: boolean;
+    dialogKind?: DialogKindDto;
   }): Promise<string | null>;
   pickMultipleFilePaths(options: {
     title: string;
     filters?: { name: string; extensions: string[] }[];
+    dialogKind?: DialogKindDto;
   }): Promise<string[]>;
 }
 

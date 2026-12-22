@@ -56,7 +56,8 @@ Usage:\n\
 CLI subcommands:\n\
   shitateya cli info                               Print engine capabilities as JSON\n\
   shitateya cli tools                              List available MCP tool descriptors as JSON\n\
-  shitateya cli init <project.sht> [options]       Create a non-destructive .sht project file\n\
+  shitateya cli create [name_or_file] [options]    Create a .sht project in the default projects folder
+  shitateya cli init <project.sht> [options]       Create a non-destructive .sht project file at a path\n\
   shitateya cli inspect <project.sht>              Inspect canvas, media pool, layers, and timeline\n\
   shitateya cli apply <project.sht> <op> [json]    Execute an edit operation and persist .sht\n\
   shitateya cli render-frame <project.sht> <ms> <out.png>  Render timeline preview frame PNG\n\

@@ -136,7 +136,7 @@ fn scenario_batch_plan_validation_success_and_error_cases() {
     assert!(matches!(nested_err, AgentBridgeError::InvalidRequest(_)));
     assert!(nested_err.to_string().contains("nested 'batch_edit'"));
 
-    // 6. Error: missing required arguments (both name and project_path absent)
+    // 6. Error: missing required arguments (name absent on create_project, project_path absent on inspect_project, duration_ms absent on add_timeline_clip)
     let missing_args_plan = BatchOperationPlan {
         project_path: None,
         dry_run: false,
@@ -146,6 +146,11 @@ fn scenario_batch_plan_validation_success_and_error_cases() {
                 label: None,
                 tool: "create_project".to_string(),
                 arguments: json!({ "width": 1080 }),
+            },
+            BatchStepSpec {
+                label: None,
+                tool: "inspect_project".to_string(),
+                arguments: json!({}),
             },
             BatchStepSpec {
                 label: None,

@@ -516,7 +516,13 @@ fn validate_single_step(
     };
 
     let required_fields = extract_required_fields(&descriptor.input_schema);
-    if required_fields.iter().any(|field| field == "project_path") {
+    let properties = descriptor
+        .input_schema
+        .get("properties")
+        .and_then(Value::as_object);
+    let accepts_project_path = required_fields.iter().any(|field| field == "project_path")
+        || properties.is_some_and(|props| props.contains_key("project_path"));
+    if accepts_project_path {
         let missing_project_path = resolved_args
             .get("project_path")
             .and_then(Value::as_str)
@@ -531,10 +537,6 @@ fn validate_single_step(
         }
     }
 
-    let properties = descriptor
-        .input_schema
-        .get("properties")
-        .and_then(Value::as_object);
     let mut step_issues = Vec::new();
 
     if let Err(AgentBridgeError::InvalidRequest(msg)) =

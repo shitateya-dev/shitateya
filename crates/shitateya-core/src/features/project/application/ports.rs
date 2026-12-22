@@ -1,3 +1,6 @@
+use crate::features::project::domain::hub::{
+    DiscoveredProjectFile, ProjectHubConfig, ProjectSourceKind,
+};
 use crate::features::project::domain::{
     Layer, ProbedMediaMetadata, ProjectDocument, ProjectError, ProjectHistory,
 };
@@ -51,4 +54,31 @@ pub trait AssetFileStorePort: Send + Sync {
     fn read_bytes(&self, path: &str) -> Result<Vec<u8>, ProjectError>;
     /// フォルダの下（下位のフォルダを含む）のファイルとその大きさ。
     fn list_files(&self, dir: &str, limit: usize) -> Result<Vec<(String, u64)>, ProjectError>;
+}
+
+/// 作品の既定の保存先・登録済み案件フォルダ・最近開いた作品・用途別ダイアログ記憶の永続化と探索。
+pub trait ProjectHubStorePort: Send + Sync {
+    fn load_config(&self) -> Result<ProjectHubConfig, ProjectError>;
+    fn save_config(&self, config: &ProjectHubConfig) -> Result<(), ProjectError>;
+    fn system_default_projects_dir(&self) -> String;
+    fn ensure_directory(&self, dir: &str) -> Result<(), ProjectError>;
+    fn canonicalize_path(&self, path: &str) -> String;
+    fn path_exists_file(&self, path: &str) -> bool;
+    fn scan_project_folder(
+        &self,
+        root_dir: &str,
+        source_kind: ProjectSourceKind,
+        source_folder_id: Option<&str>,
+        source_folder_label: &str,
+        max_depth: usize,
+        max_entries: usize,
+    ) -> Result<Vec<DiscoveredProjectFile>, ProjectError>;
+    fn peek_project_file(
+        &self,
+        path: &str,
+        source_kind: ProjectSourceKind,
+        source_folder_id: Option<&str>,
+        source_folder_label: &str,
+        source_folder_path: &str,
+    ) -> Option<DiscoveredProjectFile>;
 }

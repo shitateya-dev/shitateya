@@ -70,6 +70,8 @@ pub async fn open_project(
     let core = Arc::clone(&state.core);
     run_blocking(move || {
         let snapshot = core.open_project_from_path(&input.path, "gui")?;
+        let recorded_path = snapshot.file_path.as_deref().unwrap_or(input.path.as_str());
+        let _ = core.record_recent_project(recorded_path, &snapshot.document.name);
         Ok(to_project_snapshot_dto(snapshot))
     })
     .await
@@ -84,6 +86,8 @@ pub async fn save_project(
     let core = Arc::clone(&state.core);
     run_blocking(move || {
         let snapshot = core.save_project_to_path(&input.project_id, &input.path)?;
+        let recorded_path = snapshot.file_path.as_deref().unwrap_or(input.path.as_str());
+        let _ = core.record_recent_project(recorded_path, &snapshot.document.name);
         Ok(to_project_snapshot_dto(snapshot))
     })
     .await

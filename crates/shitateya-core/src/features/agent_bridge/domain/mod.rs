@@ -76,12 +76,12 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
     vec![
         tool(
             "create_project",
-            "Create a new non-destructive Shitateya project (.sht) with default Photo canvas, empty MediaPool, and universal Timeline tracks",
+            "Create a new non-destructive Shitateya project (.sht) with default Photo canvas, empty MediaPool, and universal Timeline tracks. When project_path is omitted or a bare filename, automatically saves into the configured Default Project Save Folder.",
             json!({
                 "type": "object",
-                "required": ["project_path", "name"],
+                "required": ["name"],
                 "properties": {
-                    "project_path": { "type": "string", "description": "Destination path for the .sht project file" },
+                    "project_path": { "type": "string", "description": "Optional destination path for the .sht project file; when omitted or a bare filename (e.g. 'ad-plan-1.sht'), resolves into the Default Project Save Folder" },
                     "name": { "type": "string", "description": "Human-readable project name" },
                     "width": { "type": "integer", "default": 1920 },
                     "height": { "type": "integer", "default": 1080 },

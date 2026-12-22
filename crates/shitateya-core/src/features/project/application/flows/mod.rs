@@ -1,4 +1,5 @@
 pub mod asset_links;
+pub mod hub;
 
 use crate::features::project::application::ports::{
     ClockPort, IdGeneratorPort, MediaProbePort, ProjectRepositoryPort, PsdImporterPort,
