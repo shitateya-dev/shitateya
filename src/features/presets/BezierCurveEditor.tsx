@@ -205,7 +205,7 @@ export function BezierCurveEditor({
             disabled={disabled}
             aria-label="ベジェ曲線を初期化"
             onClick={() => onChange(clampCubicBezier(defaultCurve, 2))}
-            className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <RotateCcw className="h-2.5 w-2.5" />
           </button>
@@ -449,7 +449,7 @@ export function BezierCurveEditor({
               step={0.05}
               value={Number(curve[item.key].toFixed(2))}
               onChange={(e) => handleNumericFieldChange(item.key, e.target.value)}
-              className="min-w-[68px] flex-1 bg-transparent text-right text-[11px] font-medium text-[var(--text-primary)] tabular-nums outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none disabled:opacity-45"
+              className="min-w-[68px] flex-1 bg-transparent text-right text-[11px] font-medium text-[var(--text-primary)] tabular-nums outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
           </label>
         ))}
@@ -468,7 +468,7 @@ export function BezierCurveEditor({
               aria-pressed={active}
               title={option.description}
               onClick={() => handlePresetSelect(option.id)}
-              className={`h-[22px] truncate rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+              className={`h-[22px] truncate rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 active
                   ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                   : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"

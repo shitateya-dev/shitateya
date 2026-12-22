@@ -410,7 +410,7 @@ export function SaveProjectModal({
           {errorText && (
             <div
               role="alert"
-              className="rounded-[3px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 px-2.5 py-1.5 text-[11px] text-[var(--status-danger)]"
+              className="rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2.5 py-1.5 text-[11px] text-[var(--btn-danger-fg)]"
             >
               {errorText}
             </div>

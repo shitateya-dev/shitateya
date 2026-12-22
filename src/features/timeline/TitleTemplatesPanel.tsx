@@ -530,7 +530,7 @@ function LiveTitleAspectPreview({ payload, aspect }: LiveMonitorPreviewProps) {
         </div>
 
         {/* Bottom HUD */}
-        <div className="pointer-events-none absolute inset-x-1 bottom-1 flex items-center justify-between text-[8px] font-mono text-[var(--text-secondary)]">
+        <div className="pointer-events-none absolute inset-x-1 bottom-1 flex items-center justify-between text-[10px] font-mono text-[var(--text-secondary)]">
           <span className="rounded-[2px] bg-black/65 px-1 py-0.5 tabular-nums">
             {coordinates.canvasWidth}×{coordinates.canvasHeight}
           </span>
@@ -703,7 +703,7 @@ export function TitleTemplatesPanel({
       data-testid="title-templates-panel"
       aria-label="モーションタイトル・テロップテンプレートスタジオパネル"
       className={`space-y-2.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 text-[11px] text-[var(--text-primary)] ${
-        disabled ? "pointer-events-none opacity-60" : ""
+        disabled ? "pointer-events-none" : ""
       }`}
     >
       {/* Top Studio Header (compact non-wrapping badges so 284px never causes 2-line breaks) */}
@@ -718,14 +718,14 @@ export function TitleTemplatesPanel({
           </span>
           <span
             data-testid="title-templates-count-badge"
-            className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[9px] tabular-nums text-[var(--text-secondary)]"
+            className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-[var(--text-secondary)]"
           >
             全 {allTemplates.length} 件
           </span>
           {customTemplates.length > 0 && (
             <span
               data-testid="title-custom-count-badge"
-              className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)]/50 bg-[var(--accent-tint)] px-1.5 py-0.5 font-mono text-[9px] tabular-nums text-[var(--text-primary)]"
+              className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)]/50 bg-[var(--accent-tint)] px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-[var(--text-primary)]"
             >
               マイ {customTemplates.length}
             </span>
@@ -857,12 +857,12 @@ export function TitleTemplatesPanel({
                         {template.name}
                       </span>
                       {template.isCustom && (
-                        <span className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--accent-focus)]/20 px-1 py-0.2 text-[8px] font-medium text-[var(--accent-focus)]">
+                        <span className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--accent-focus)]/20 px-1 py-0.2 text-[10px] font-medium text-[var(--accent-focus)]">
                           カスタム
                         </span>
                       )}
                     </div>
-                    <div className="flex items-center justify-between gap-1 text-[9px] text-[var(--text-muted)]">
+                    <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
                       <span className="whitespace-nowrap">
                         {getTitleCategoryLabel(template.category)}
                       </span>
@@ -907,7 +907,7 @@ export function TitleTemplatesPanel({
                 {selectedTemplate.name}
               </span>
             </div>
-            <p className="truncate text-[9px] text-[var(--text-muted)]">
+            <p className="truncate text-[10px] text-[var(--text-muted)]">
               {selectedTemplate.description}
             </p>
           </div>
@@ -922,7 +922,7 @@ export function TitleTemplatesPanel({
               data-preview-aspect-btn="16:9"
               aria-pressed={previewAspect === "16:9"}
               onClick={() => setPreviewAspect("16:9")}
-              className={`flex h-[20px] items-center gap-1 rounded-[2px] px-1.5 text-[9px] font-medium ${
+              className={`flex h-[20px] items-center gap-1 rounded-[2px] px-1.5 text-[10px] font-medium ${
                 previewAspect === "16:9"
                   ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -936,7 +936,7 @@ export function TitleTemplatesPanel({
               data-preview-aspect-btn="9:16"
               aria-pressed={previewAspect === "9:16"}
               onClick={() => setPreviewAspect("9:16")}
-              className={`flex h-[20px] items-center gap-1 rounded-[2px] px-1.5 text-[9px] font-medium ${
+              className={`flex h-[20px] items-center gap-1 rounded-[2px] px-1.5 text-[10px] font-medium ${
                 previewAspect === "9:16"
                   ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -954,7 +954,7 @@ export function TitleTemplatesPanel({
         {/* Text Fields */}
         <div className="grid grid-cols-1 gap-1.5">
           <label className="space-y-0.5">
-            <span className="block text-[9px] font-medium text-[var(--text-secondary)]">
+            <span className="block text-[10px] font-medium text-[var(--text-secondary)]">
               主見出し（Primary Text）
             </span>
             <input
@@ -967,7 +967,7 @@ export function TitleTemplatesPanel({
           </label>
 
           <label className="space-y-0.5">
-            <span className="block text-[9px] font-medium text-[var(--text-secondary)]">
+            <span className="block text-[10px] font-medium text-[var(--text-secondary)]">
               副見出し（Secondary Text）
             </span>
             <input
@@ -983,7 +983,7 @@ export function TitleTemplatesPanel({
         {/* Color Controls */}
         <div className="grid grid-cols-2 gap-1.5">
           <label className="space-y-0.5">
-            <span className="block text-[9px] font-medium text-[var(--text-secondary)]">
+            <span className="block text-[10px] font-medium text-[var(--text-secondary)]">
               アクセント色
             </span>
             <div className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5">
@@ -1001,7 +1001,7 @@ export function TitleTemplatesPanel({
           </label>
 
           <label className="space-y-0.5">
-            <span className="block text-[9px] font-medium text-[var(--text-secondary)]">
+            <span className="block text-[10px] font-medium text-[var(--text-secondary)]">
               文字色
             </span>
             <div className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5">
@@ -1022,7 +1022,7 @@ export function TitleTemplatesPanel({
         {/* Sliders: Background Opacity, Font Size, Duration */}
         <div className="space-y-1.5">
           <label className="block space-y-0.5">
-            <div className="flex items-center justify-between text-[9px] text-[var(--text-secondary)]">
+            <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
               <span>背景不透明度</span>
               <span className="font-mono tabular-nums text-[var(--text-primary)]">
                 {Math.round(activeSettings.backgroundOpacity * 100)}%
@@ -1044,7 +1044,7 @@ export function TitleTemplatesPanel({
 
           <div className="grid grid-cols-2 gap-2">
             <label className="block space-y-0.5">
-              <div className="flex items-center justify-between text-[9px] text-[var(--text-secondary)]">
+              <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
                 <span>フォントサイズ</span>
                 <span className="font-mono tabular-nums text-[var(--text-primary)]">
                   {activeSettings.fontSizePx}px
@@ -1065,7 +1065,7 @@ export function TitleTemplatesPanel({
             </label>
 
             <label className="block space-y-0.5">
-              <div className="flex items-center justify-between text-[9px] text-[var(--text-secondary)]">
+              <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
                 <span>表示時間</span>
                 <span className="font-mono tabular-nums text-[var(--text-primary)]">
                   {formatDurationSeconds(activeSettings.durationMs)} ({activeSettings.durationMs}ms)
@@ -1090,7 +1090,7 @@ export function TitleTemplatesPanel({
         {/* Font Family & Alignment */}
         <div className="grid grid-cols-2 gap-1.5">
           <label className="space-y-0.5">
-            <span className="block text-[9px] font-medium text-[var(--text-secondary)]">
+            <span className="block text-[10px] font-medium text-[var(--text-secondary)]">
               書体（Font）
             </span>
             <select
@@ -1108,7 +1108,7 @@ export function TitleTemplatesPanel({
           </label>
 
           <div className="space-y-0.5">
-            <span className="block text-[9px] font-medium text-[var(--text-secondary)]">配置</span>
+            <span className="block text-[10px] font-medium text-[var(--text-secondary)]">配置</span>
             <div className="grid grid-cols-3 gap-1">
               {TITLE_ALIGNMENT_OPTIONS.map((alignOpt) => {
                 const active = activeSettings.alignment === alignOpt.id;
@@ -1143,7 +1143,7 @@ export function TitleTemplatesPanel({
         {/* Entrance & Exit Animations */}
         <div className="grid grid-cols-2 gap-1.5">
           <label className="space-y-0.5">
-            <span className="block text-[9px] font-medium text-[var(--text-secondary)]">
+            <span className="block text-[10px] font-medium text-[var(--text-secondary)]">
               出現アニメーション
             </span>
             <select
@@ -1163,7 +1163,7 @@ export function TitleTemplatesPanel({
           </label>
 
           <label className="space-y-0.5">
-            <span className="block text-[9px] font-medium text-[var(--text-secondary)]">
+            <span className="block text-[10px] font-medium text-[var(--text-secondary)]">
               終了アニメーション
             </span>
             <select
@@ -1186,7 +1186,7 @@ export function TitleTemplatesPanel({
         {/* Typewriter Reveal Duration Override */}
         {activeSettings.animationIn === "typewriter" && (
           <label className="block space-y-0.5">
-            <div className="flex items-center justify-between text-[9px] text-[var(--text-secondary)]">
+            <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
               <span>文字送り完了時間 (ms)</span>
               <span className="font-mono tabular-nums text-[var(--text-muted)]">
                 空欄 = 自動（表示時間の60%）
@@ -1216,10 +1216,10 @@ export function TitleTemplatesPanel({
             role={animationCompatibility.level === "error" ? "alert" : "status"}
             data-testid="title-animation-compatibility-notice"
             data-compatibility-level={animationCompatibility.level}
-            className={`rounded-[2px] border px-2 py-1 text-[9px] leading-snug ${
+            className={`rounded-[2px] border px-2 py-1 text-[10px] leading-snug ${
               animationCompatibility.level === "error"
-                ? "border-[var(--status-danger)]/60 bg-[var(--status-danger)]/10 text-[var(--status-danger)]"
-                : "border-amber-500/50 bg-amber-500/10 text-amber-300"
+                ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                : "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
             }`}
           >
             {animationCompatibility.message}
@@ -1233,7 +1233,7 @@ export function TitleTemplatesPanel({
             disabled={disabled || !animationCompatibility.canInsert}
             data-testid="title-insert-button"
             onClick={handleInsertTitle}
-            className="flex h-[26px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--accent-focus)]/25 disabled:opacity-40"
+            className="flex h-[26px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--accent-focus)]/25 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Plus className="h-3.5 w-3.5 shrink-0" />
             <span>タイムラインへ挿入</span>
@@ -1245,7 +1245,7 @@ export function TitleTemplatesPanel({
             data-testid="title-reset-defaults-button"
             title="初期値に戻す"
             onClick={handleResetDefaults}
-            className="flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] disabled:opacity-40"
+            className="flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <RotateCcw className="h-3 w-3 shrink-0" />
             <span>初期値に戻す</span>
@@ -1282,7 +1282,7 @@ export function TitleTemplatesPanel({
               disabled={disabled}
               data-testid="title-delete-custom-button"
               onClick={() => handleDeleteCustomTemplate(selectedTemplate.id)}
-              className="flex h-[22px] w-full items-center justify-center gap-1 rounded-[2px] border border-[var(--status-danger)]/50 bg-[var(--status-danger)]/10 text-[10px] font-medium text-[var(--status-danger)] hover:bg-[var(--status-danger)]/20"
+              className="flex h-[22px] w-full items-center justify-center gap-1 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[10px] font-medium text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Trash2 className="h-3 w-3" />
               <span>選択中のマイテンプレートを削除</span>
@@ -1294,7 +1294,7 @@ export function TitleTemplatesPanel({
         {(statusNotice || livePayload.sanitizedWarnings.length > 0) && (
           <div
             data-testid="title-status-notice"
-            className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[9px] text-[var(--text-secondary)]"
+            className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[10px] text-[var(--text-secondary)]"
           >
             {statusNotice ?? livePayload.sanitizedWarnings[0]}
           </div>

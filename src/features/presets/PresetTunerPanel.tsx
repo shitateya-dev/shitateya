@@ -98,7 +98,9 @@ function CompactRangeField({
             }}
             className="w-16 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0 text-right text-[10px] text-[var(--text-primary)] tabular-nums focus:border-[var(--accent-focus)] focus:outline-none"
           />
-          {unit && <span className="min-w-[20px] text-[9px] text-[var(--text-muted)]">{unit}</span>}
+          {unit && (
+            <span className="min-w-[20px] text-[10px] text-[var(--text-muted)]">{unit}</span>
+          )}
         </div>
       </div>
       <input
@@ -239,7 +241,7 @@ export function PresetTunerPanel({
               {draft.name}
             </h3>
             <span
-              className={`shrink-0 rounded-[2px] border px-1 text-[9px] font-semibold ${
+              className={`shrink-0 rounded-[2px] border px-1 text-[10px] font-semibold ${
                 isBuiltinSelected
                   ? "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
                   : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
@@ -248,15 +250,15 @@ export function PresetTunerPanel({
               {isBuiltinSelected ? "標準" : "独自"}
             </span>
             {storeState.isDraftDirty && (
-              <span className="shrink-0 rounded-[2px] bg-[var(--status-warn)]/20 px-1 text-[9px] text-[var(--status-warn)]">
+              <span className="shrink-0 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 text-[10px] text-[var(--tone-amber-fg)]">
                 調整中
               </span>
             )}
           </div>
-          <div className="mt-0.5 flex items-center gap-1.5 text-[9px] text-[var(--text-muted)]">
+          <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
             <span
               data-testid="preset-tuner-category-badge"
-              className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 text-[9px] font-medium text-[var(--text-secondary)]"
+              className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 text-[10px] font-medium text-[var(--text-secondary)]"
             >
               {formatCategoryLabel(draft.category)}
             </span>
@@ -309,7 +311,7 @@ export function PresetTunerPanel({
           role={storeState.lastError ? "alert" : "status"}
           className={`border-b px-2.5 py-1 text-[10px] ${
             storeState.lastError
-              ? "border-[var(--status-danger)]/40 bg-[var(--status-danger)]/15 text-[var(--status-danger)]"
+              ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
               : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--status-ok)]"
           }`}
         >
@@ -327,7 +329,7 @@ export function PresetTunerPanel({
               <button
                 type="button"
                 onClick={() => presetStoreActions.updateDraftDuration(500)}
-                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
                 時間指定を追加
               </button>
@@ -580,7 +582,7 @@ export function PresetTunerPanel({
             </div>
             <div className="grid grid-cols-2 gap-1.5 text-[10px]">
               <label className="space-y-0.5">
-                <span className="block text-[9px] text-[var(--text-muted)]">配置</span>
+                <span className="block text-[10px] text-[var(--text-muted)]">配置</span>
                 <select
                   aria-label="字幕配置"
                   value={draft.subtitle_style.position}
@@ -599,7 +601,7 @@ export function PresetTunerPanel({
                 </select>
               </label>
               <label className="space-y-0.5">
-                <span className="block text-[9px] text-[var(--text-muted)]">登場アニメ</span>
+                <span className="block text-[10px] text-[var(--text-muted)]">登場アニメ</span>
                 <select
                   aria-label="字幕アニメーション"
                   value={draft.subtitle_style.animation}
@@ -703,7 +705,7 @@ export function PresetTunerPanel({
                     <div className="flex items-center justify-between text-[10px]">
                       <span className="text-[var(--text-muted)]">色指定</span>
                       <div className="flex items-center gap-1.5">
-                        <span className="font-timecode text-[9px] text-[var(--text-secondary)]">
+                        <span className="font-timecode text-[10px] text-[var(--text-secondary)]">
                           {effect.color_hex.toUpperCase()}
                         </span>
                         <input
@@ -761,7 +763,7 @@ export function PresetTunerPanel({
             <div className="text-[10px] font-semibold text-[var(--text-secondary)]">
               キーフレーム構成 ({draft.keyframes.length})
             </div>
-            <div className="grid grid-cols-3 gap-1 border-b border-[var(--border-subtle)] pb-1 text-[9px] text-[var(--text-muted)]">
+            <div className="grid grid-cols-3 gap-1 border-b border-[var(--border-subtle)] pb-1 text-[10px] text-[var(--text-muted)]">
               <span>対象プロパティ</span>
               <span className="text-right">正規化時刻</span>
               <span className="text-right">値</span>
@@ -875,7 +877,7 @@ export function PresetTunerPanel({
                 <FileJson className="h-3 w-3" />
                 プリセット JSON 共有 / インポート
               </span>
-              <label className="flex items-center gap-1 text-[9px] text-[var(--text-muted)]">
+              <label className="flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
                 <input
                   type="checkbox"
                   checked={importOverwrite}

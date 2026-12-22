@@ -280,7 +280,7 @@ export function StoryboardCutEditor({
             <BookOpen className="h-3 w-3" />
             <span>脚本・設定参照</span>
             {cut.storyContext?.isFlashback && (
-              <span className="rounded-[2px] bg-[var(--tone-amber-bg-strong)] px-1 text-[9px] font-semibold text-[var(--tone-amber-fg)]">
+              <span className="rounded-[2px] bg-[var(--tone-amber-bg-strong)] px-1 text-[10px] font-semibold text-[var(--tone-amber-fg)]">
                 回想
               </span>
             )}
@@ -335,7 +335,7 @@ export function StoryboardCutEditor({
                 </span>
                 <span
                   data-testid="cut-editor-duration-readout"
-                  className="font-timecode text-[var(--accent-focus)]"
+                  className="font-timecode text-[var(--tone-blue-fg)]"
                 >
                   {formatDurationSecondsAndFrames(cut.durationMs, fps)}
                 </span>
@@ -489,7 +489,7 @@ export function StoryboardCutEditor({
                 </span>
                 <span
                   data-testid="cut-editor-media-status"
-                  className={`rounded-[2px] px-1.5 py-0 text-[9px] font-semibold ${
+                  className={`rounded-[2px] px-1.5 py-0 text-[10px] font-semibold ${
                     cut.useFinalMedia
                       ? "bg-[var(--tone-emerald-bg-strong)] text-[var(--tone-emerald-fg)]"
                       : "border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
@@ -678,7 +678,7 @@ export function StoryboardCutEditor({
                         type="button"
                         data-testid="cut-editor-jump-script-source-btn"
                         onClick={() => onJumpToScriptSource(cut.cutId)}
-                        className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)]/60 bg-[var(--accent-tint)] px-1.5 text-[9px] font-semibold text-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+                        className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-semibold text-[var(--tone-blue-fg)] hover:bg-[var(--bg-hover)]"
                       >
                         <BookOpen className="h-2.5 w-2.5" />
                         <span>脚本の出典へ戻る</span>
@@ -803,7 +803,7 @@ export function StoryboardCutEditor({
 
                 {/* Continuity Exception */}
                 <label className="flex flex-col gap-1">
-                  <span className="flex items-center gap-1 text-[10px] font-semibold text-[#f0c975]">
+                  <span className="flex items-center gap-1 text-[10px] font-semibold text-[var(--tone-amber-fg)]">
                     <AlertTriangle className="h-3 w-3" />
                     この時点の例外・特記（並べ替えても保持）
                   </span>

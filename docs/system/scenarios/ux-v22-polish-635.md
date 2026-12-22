@@ -14,14 +14,15 @@
 - オープン PR `#628`（Rust 側写真描画・書き出し）・`#631`（`packaging/macos/`）・`#634`（Rust 側シナリオ）とも重複させない。
 - Rust 側ファイル（`crates/`, `src-tauri/`）および `packaging/` は編集しない。
 
-## 対象ファイル（生産コード 17 ファイル）
+## 対象ファイル（生産コード 18 ファイル）
 
-1. **エラー・警告帯と状態バッジの配色統一（明暗両テーマで 4.5:1 以上）**（8 ファイル）
+1. **エラー・警告帯と状態バッジの配色統一（明暗両テーマで 4.5:1 以上）**（9 ファイル）
    - `src/features/topbar/SaveProjectModal.tsx`（L413 エラー帯。既存の `enabled:border-transparent` L392/L426 は `hover:border-*` 併存なしのため維持可）
    - `src/features/topbar/OpenProjectModal.tsx`（L910 エラー帯、L1536 `bg-[var(--accent-tint)] text-[var(--accent-focus)]`。既存の `enabled:border-transparent` L847/L893/L1063/L1304 は `hover:border-*` 併存なしのため維持可）
    - `src/features/topbar/ExportModal.tsx`（L268, L1870 素の `text-[var(--status-danger)]`, L1880, L1991, L2109 危険・エラー表示とボタン。L1251 `opacity-80` の実効コントラストも確認）
    - `src/features/topbar/RenderQueuePanel.tsx`（必須: L183「書き出し中」Dark **3.74:1** → `--tone-blue-*`、L194「失敗」Dark **3.76:1** & L716「中止」→ `--btn-danger-*`。一貫性統一: L188「完了」は Dark 5.08:1 / Light 6.04:1、L200「中止」は Dark 5.50:1 / Light 5.60:1 で既に 4.5:1 以上だが同一規約で `--tone-emerald-*` / `--tone-amber-*` へ統一）
    - `src/features/presets/PresetTunerPanel.tsx`（L312 エラー帯＋L251 警告バッジ＋非幾何 `< 10px` 解消）
+   - `src/features/presets/BezierCurveEditor.tsx`（`PresetTunerPanel` 内で描画される子部品の `disabled:opacity-40`/`45` 3 箇所を無効トークン化）
    - `src/features/timeline/PreviewCacheDiagnosticsPanel.tsx`（L356, L562 危険バッジ＋L450 素の `text-[var(--status-danger)]`＋L619 非幾何 `複合クリップ` `text-[9px]` 解消）
    - `src/features/timeline/ImageSequencePanel.tsx`（L292 エラー帯＋非幾何 `< 10px` 解消。L544 `opacity-90` の実効コントラスト確認）
    - `src/features/timeline/TitleTemplatesPanel.tsx`（L706 親ラッパー `opacity-60` 除去＋L1221 error 分岐 **および L1222 warning 分岐 `text-amber-300`（Light 1.34:1）**＋L1285 削除/危険ボタン＋`disabled:opacity-*`＋非幾何 `< 10px` 解消。L517 `opacity-85` の実効コントラスト確認）

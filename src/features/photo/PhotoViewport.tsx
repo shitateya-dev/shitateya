@@ -4121,15 +4121,15 @@ export function PhotoViewport({
               data-viewport-control="true"
               className="absolute inset-0 z-30 flex items-center justify-center bg-[#141518]/92 p-4 backdrop-blur-[2px]"
             >
-              <div className="w-full max-w-[460px] rounded-[4px] border border-[var(--status-danger)]/80 bg-[#23191b] p-4 text-left text-[12px] text-[var(--text-primary)] shadow-2xl">
+              <div className="w-full max-w-[460px] rounded-[4px] border border-[var(--btn-danger-border)] bg-[var(--bg-surface)] p-4 text-left text-[12px] text-[var(--text-primary)] shadow-2xl">
                 <div className="flex items-start gap-2.5">
                   <AlertTriangle
-                    className="mt-0.5 h-5 w-5 shrink-0 text-[var(--status-danger)]"
+                    className="mt-0.5 h-5 w-5 shrink-0 text-[var(--btn-danger-fg)]"
                     strokeWidth={1.8}
                   />
                   <div className="min-w-0 flex-1 space-y-2">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="rounded-[2px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[#fecaca]">
+                      <span className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--btn-danger-fg)]">
                         {photoErrorCategoryLabel(activePreviewDiagnostic.category)}
                       </span>
                       <h3 className="m-0 text-[13px] font-semibold leading-snug text-[var(--text-primary)]">
@@ -4137,16 +4137,16 @@ export function PhotoViewport({
                       </h3>
                     </div>
 
-                    <div className="space-y-1 rounded-[3px] border border-white/10 bg-black/25 px-2.5 py-2 text-[11px] leading-relaxed">
-                      <div className="font-semibold text-[#fecaca]">原因</div>
-                      <p className="m-0 whitespace-pre-wrap break-words text-[var(--text-primary)]/95">
+                    <div className="space-y-1 rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2.5 py-2 text-[11px] leading-relaxed">
+                      <div className="font-semibold text-[var(--btn-danger-fg)]">原因</div>
+                      <p className="m-0 whitespace-pre-wrap break-words text-[var(--text-primary)]">
                         {activePreviewDiagnostic.reason}
                       </p>
                     </div>
 
-                    <div className="space-y-1 rounded-[3px] border border-[var(--accent-focus)]/35 bg-[#172130]/80 px-2.5 py-2 text-[11px] leading-relaxed">
-                      <div className="font-semibold text-[var(--accent-focus)]">直し方</div>
-                      <p className="m-0 whitespace-pre-wrap break-words text-[var(--text-primary)]/95">
+                    <div className="space-y-1 rounded-[3px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2.5 py-2 text-[11px] leading-relaxed">
+                      <div className="font-semibold text-[var(--tone-blue-fg)]">直し方</div>
+                      <p className="m-0 whitespace-pre-wrap break-words text-[var(--text-primary)]">
                         {activePreviewDiagnostic.remediation}
                       </p>
                     </div>
@@ -4183,14 +4183,14 @@ export function PhotoViewport({
                 data-testid="photo-eyedropper-error-diagnostic"
                 data-diagnostic-category={proState.eyedropperDiagnostic.category}
                 data-viewport-control="true"
-                className="absolute bottom-2 left-2 right-2 z-30 flex items-start gap-2 rounded-[4px] border border-[var(--status-danger)]/80 bg-[#23191b]/95 px-3 py-2 text-[11px] text-[var(--text-primary)] shadow-xl"
+                className="absolute bottom-2 left-2 right-2 z-30 flex items-start gap-2 rounded-[4px] border border-[var(--btn-danger-border)] bg-[var(--bg-surface)] px-3 py-2 text-[11px] text-[var(--text-primary)] shadow-xl"
               >
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-danger)]" />
                 <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="font-semibold text-[#fecaca]">
+                  <div className="font-semibold text-[var(--btn-danger-fg)]">
                     {proState.eyedropperDiagnostic.title}
                   </div>
-                  <p className="m-0 break-words text-[10px] leading-relaxed text-[var(--text-primary)]/90">
+                  <p className="m-0 break-words text-[10px] leading-relaxed text-[var(--text-primary)]">
                     {proState.eyedropperDiagnostic.reason}{" "}
                     {proState.eyedropperDiagnostic.remediation}
                   </p>
@@ -5360,7 +5360,7 @@ export function PhotoViewport({
                   type="button"
                   data-testid="onion-skin-hud-exit-pen-btn"
                   onClick={() => onionSkinActions.setPenDrawActive(false)}
-                  className="rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[10px] text-white"
+                  className="rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[10px] text-[var(--accent-on-solid)]"
                 >
                   ペン終了
                 </button>
@@ -5585,9 +5585,9 @@ export function PhotoViewport({
             <div
               data-testid="tone-eyedropper-armed-hud"
               data-viewport-control="true"
-              className="absolute left-1/2 top-2 z-30 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-cyan-400/70 bg-[var(--bg-canvas)]/92 px-2.5 py-1 text-[10px] font-medium text-cyan-100 shadow-md"
+              className="absolute left-1/2 top-2 z-30 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-[var(--tone-cyan-border)] bg-[var(--bg-canvas)]/95 px-2.5 py-1 text-[10px] font-medium text-[var(--tone-cyan-fg)] shadow-md"
             >
-              <Pipette className="h-3 w-3 shrink-0 text-cyan-300" />
+              <Pipette className="h-3 w-3 shrink-0 text-[var(--tone-cyan-fg)]" />
               <span>{getToneEyedropperOption(activeToneEyedropper).hint}</span>
               <button
                 type="button"
@@ -5606,9 +5606,9 @@ export function PhotoViewport({
               role="status"
               data-testid="tone-eyedropper-toast"
               data-viewport-control="true"
-              className="absolute bottom-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-[3px] border border-cyan-400/50 bg-[var(--bg-panel)]/95 px-2.5 py-1 text-[10px] font-medium text-[var(--text-primary)] shadow-lg"
+              className="absolute bottom-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-[3px] border border-[var(--tone-cyan-border)] bg-[var(--bg-panel)]/95 px-2.5 py-1 text-[10px] font-medium text-[var(--text-primary)] shadow-lg"
             >
-              <Pipette className="h-3 w-3 shrink-0 text-cyan-300" />
+              <Pipette className="h-3 w-3 shrink-0 text-[var(--tone-cyan-fg)]" />
               <span>{compareEyedropperState.statusToast}</span>
               {compareEyedropperState.lastSample && (
                 <button
@@ -5823,7 +5823,7 @@ export function PhotoViewport({
               {hasActiveSafeGuides && (
                 <span
                   data-testid="photo-safe-zone-count"
-                  className="rounded-[2px] bg-[var(--accent-tint)] px-1 font-timecode text-[10px] font-semibold text-[var(--accent-focus)]"
+                  className="rounded-[2px] bg-[var(--accent-tint)] px-1 font-timecode text-[10px] font-semibold text-[var(--tone-blue-fg)]"
                 >
                   {effectiveActiveSafeGuides.length}
                 </span>

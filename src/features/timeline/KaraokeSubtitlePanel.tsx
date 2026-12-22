@@ -64,7 +64,7 @@ function PresetMiniSwatch({ preset }: { readonly preset: SubtitleBroadcastStyleP
       className="flex h-[28px] w-full items-center justify-center overflow-hidden rounded-[2px] bg-[#0b0d12] px-1"
     >
       <span
-        className="inline-flex max-w-full items-center gap-0.5 truncate px-1.5 py-0.5 text-[9.5px] leading-tight"
+        className="inline-flex max-w-full items-center gap-0.5 truncate px-1.5 py-0.5 text-[10px] leading-tight"
         style={{
           fontFamily: resolveFontFamilyCss(preset.fontFamily),
           fontWeight: preset.fontWeight,
@@ -310,7 +310,7 @@ export function KaraokeSubtitlePanel({
           {activePreset && (
             <span
               data-testid="karaoke-active-preset-label"
-              className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--accent-tint)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--accent-focus)]"
+              className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--accent-tint)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-blue-fg)]"
             >
               {activePreset.shortLabel}
             </span>
@@ -332,7 +332,7 @@ export function KaraokeSubtitlePanel({
                   setManualPreviewPct(null);
                   onSelectPreset(preset.id);
                 }}
-                className={`flex flex-col gap-1 rounded-[3px] border p-1 text-left transition-colors disabled:opacity-40 ${
+                className={`flex flex-col gap-1 rounded-[3px] border p-1 text-left transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   selected
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] shadow-[inset_0_0_0_1px_var(--accent-focus)]"
                     : "border-[var(--border-default)] bg-[var(--bg-canvas)] hover:border-[var(--accent-focus)]/70 hover:bg-[var(--bg-hover)]"
@@ -340,10 +340,10 @@ export function KaraokeSubtitlePanel({
               >
                 <PresetMiniSwatch preset={preset} />
                 <div className="flex items-center justify-between gap-0.5 px-0.5">
-                  <span className="min-w-0 truncate whitespace-nowrap text-[9px] font-semibold text-[var(--text-primary)]">
+                  <span className="min-w-0 truncate whitespace-nowrap text-[10px] font-semibold text-[var(--text-primary)]">
                     {preset.name}
                   </span>
-                  <span className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 text-[8px] text-[var(--text-muted)]">
+                  <span className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-muted)]">
                     {preset.category}
                   </span>
                 </div>
@@ -374,7 +374,7 @@ export function KaraokeSubtitlePanel({
                 aria-pressed={selected}
                 title={option.description}
                 onClick={() => onPatchConfig({ karaokeMode: option.id as KaraokeMode })}
-                className={`flex h-[24px] items-center justify-center whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-40 ${
+                className={`flex h-[24px] items-center justify-center whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   selected
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)]/60 hover:text-[var(--text-primary)]"
@@ -389,7 +389,7 @@ export function KaraokeSubtitlePanel({
 
       {/* Live Inline Mini-Preview Bar + Interactive Scrub Slider */}
       <div className="space-y-1 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-1.5">
-        <div className="flex items-center justify-between gap-1 text-[9px] text-[var(--text-secondary)]">
+        <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-secondary)]">
           <span className="whitespace-nowrap font-medium">ライブ進行プレビュー</span>
           <span className="shrink-0 whitespace-nowrap font-mono text-[var(--text-muted)] tabular-nums">
             {effectivePreviewPct}%
@@ -401,7 +401,7 @@ export function KaraokeSubtitlePanel({
           previewPlayheadMs={previewPlayheadMs}
           baseStyle={baseStyle}
         />
-        <label className="flex items-center gap-1.5 text-[9px] text-[var(--text-muted)]">
+        <label className="flex items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
           <span className="shrink-0 whitespace-nowrap">再生位置</span>
           <input
             type="range"
@@ -421,7 +421,7 @@ export function KaraokeSubtitlePanel({
       <div className="space-y-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50 p-1.5">
         <div className="grid grid-cols-3 gap-1.5 text-[10px]">
           <label className="flex flex-col gap-0.5">
-            <span className="whitespace-nowrap text-[9px] text-[var(--text-secondary)]">
+            <span className="whitespace-nowrap text-[10px] text-[var(--text-secondary)]">
               強調文字色
             </span>
             <input
@@ -434,7 +434,7 @@ export function KaraokeSubtitlePanel({
             />
           </label>
           <label className="flex flex-col gap-0.5">
-            <span className="whitespace-nowrap text-[9px] text-[var(--text-secondary)]">
+            <span className="whitespace-nowrap text-[10px] text-[var(--text-secondary)]">
               強調背景帯
             </span>
             <input
@@ -447,7 +447,7 @@ export function KaraokeSubtitlePanel({
             />
           </label>
           <label className="flex flex-col gap-0.5">
-            <span className="whitespace-nowrap text-[9px] text-[var(--text-secondary)]">
+            <span className="whitespace-nowrap text-[10px] text-[var(--text-secondary)]">
               進行済み色
             </span>
             <input
@@ -501,7 +501,7 @@ export function KaraokeSubtitlePanel({
       {/* Custom `|` Split Hint & Token Preview */}
       <div
         data-testid="karaoke-split-hint"
-        className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-1.5 text-[9px]"
+        className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-1.5 text-[10px]"
       >
         <div className="flex items-center justify-between gap-1 text-[var(--text-secondary)]">
           <span className="whitespace-nowrap font-medium">文節区切りプレビュー</span>
@@ -517,7 +517,7 @@ export function KaraokeSubtitlePanel({
             {tokenPreview.slice(0, 12).map((item) => (
               <span
                 key={item.token.index}
-                className={`rounded-[2px] border px-1 py-0.5 text-[9px] leading-none ${
+                className={`rounded-[2px] border px-1 py-0.5 text-[10px] leading-none ${
                   item.phase === "active"
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] font-semibold text-[var(--text-primary)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
@@ -527,7 +527,7 @@ export function KaraokeSubtitlePanel({
               </span>
             ))}
             {tokenPreview.length > 12 && (
-              <span className="px-1 py-0.5 text-[9px] text-[var(--text-muted)]">
+              <span className="px-1 py-0.5 text-[10px] text-[var(--text-muted)]">
                 +{tokenPreview.length - 12}
               </span>
             )}
@@ -539,7 +539,7 @@ export function KaraokeSubtitlePanel({
         <div
           role="status"
           data-testid="karaoke-status-message"
-          className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[9px] text-[var(--accent-focus)]"
+          className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[10px] text-[var(--accent-focus)]"
         >
           {statusMessage}
         </div>
@@ -553,7 +553,7 @@ export function KaraokeSubtitlePanel({
             disabled={busy || !selectedCue}
             data-testid="karaoke-apply-selected-btn"
             onClick={onApplyToSelected}
-            className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:opacity-40"
+            className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Check className="h-3 w-3 shrink-0 text-[#34d399]" />
             <span>選択中の字幕へ適用</span>
@@ -563,7 +563,7 @@ export function KaraokeSubtitlePanel({
             disabled={busy || cueCount === 0}
             data-testid="karaoke-apply-all-btn"
             onClick={onApplyToAll}
-            className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] bg-[var(--accent-focus)] px-1.5 text-[10px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-40"
+            className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-transparent bg-[var(--accent-focus)] px-1.5 text-[10px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Layers className="h-3 w-3 shrink-0" />
             <span>全字幕へ一括適用</span>
@@ -575,7 +575,7 @@ export function KaraokeSubtitlePanel({
           disabled={busy || !isActive}
           data-testid="karaoke-reset-btn"
           onClick={onReset}
-          className="flex h-[22px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[9px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:opacity-40"
+          className="flex h-[22px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           <RotateCcw className="h-2.5 w-2.5 shrink-0" />
           <span>標準字幕へ戻す</span>

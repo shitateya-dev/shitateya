@@ -907,7 +907,7 @@ export function OpenProjectModal({
           {actionError && (
             <div
               role="alert"
-              className="mt-2 rounded-[3px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 px-2.5 py-1 text-[11px] text-[var(--status-danger)]"
+              className="mt-2 rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2.5 py-1 text-[11px] text-[var(--btn-danger-fg)]"
             >
               {actionError}
             </div>
@@ -1533,7 +1533,7 @@ export function OpenProjectModal({
                             onClick={() => handleTogglePin(item)}
                             className={`flex h-[28px] w-[28px] items-center justify-center rounded-[3px] border transition-colors ${
                               isPinned
-                                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
                                 : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
                             }`}
                           >

@@ -132,7 +132,7 @@ export function ParentAnchorSection({
         <span
           data-testid="parent-anchor-status-badge"
           data-parented={currentParentId ? "true" : "false"}
-          className={`max-w-[138px] truncate rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium ${
+          className={`max-w-[138px] truncate rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium ${
             currentParentId
               ? "border-[var(--accent-focus)]/65 bg-[var(--accent-tint)] text-[var(--text-primary)]"
               : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
@@ -145,7 +145,7 @@ export function ParentAnchorSection({
       {/* Anchor Point Presets */}
       <div className="space-y-1">
         <div className="flex items-center justify-between gap-1">
-          <span className="text-[9.5px] font-medium text-[var(--text-secondary)]">
+          <span className="text-[10px] font-medium text-[var(--text-secondary)]">
             支点（アンカーポイント）
           </span>
           <button
@@ -154,7 +154,7 @@ export function ParentAnchorSection({
             disabled={isDisabled || !isCustomAnchor}
             onClick={() => void applyAnchor(0, 0)}
             title="支点を中央 (0.00, 0.00) へ戻す"
-            className="inline-flex h-[18px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            className="inline-flex h-[18px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <RotateCcw className="h-2.5 w-2.5" />
             <span>中央へ</span>
@@ -175,7 +175,7 @@ export function ParentAnchorSection({
                 aria-pressed={active}
                 disabled={isDisabled}
                 onClick={() => void applyAnchor(preset.anchorX, preset.anchorY)}
-                className={`h-[21px] rounded-[2px] border px-1 text-[9px] font-medium transition-colors disabled:opacity-45 ${
+                className={`h-[21px] rounded-[2px] border px-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   active
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
@@ -212,7 +212,7 @@ export function ParentAnchorSection({
           />
         </div>
 
-        <label className="flex cursor-pointer items-center gap-1.5 pt-0.5 text-[9.5px] text-[var(--text-secondary)] select-none">
+        <label className="flex cursor-pointer items-center gap-1.5 pt-0.5 text-[10px] text-[var(--text-secondary)] select-none">
           <input
             type="checkbox"
             data-testid="parent-anchor-preserve-visual-checkbox"
@@ -242,7 +242,7 @@ export function ParentAnchorSection({
             disabled={isDisabled}
             value={currentParentId}
             onChange={(e) => void handleParentChange(e.target.value)}
-            className="h-[24px] min-w-0 flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-45"
+            className="h-[24px] min-w-0 flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <option value="">なし（独立）</option>
             {videoClipOptions.map((opt) => (
@@ -257,7 +257,7 @@ export function ParentAnchorSection({
           <div className="space-y-1">
             <div
               data-testid="parent-anchor-active-link-info"
-              className="rounded-[2px] border border-[var(--accent-focus)]/45 bg-[var(--accent-tint)] px-2 py-1 text-[9px] leading-snug text-[var(--text-primary)]"
+              className="rounded-[2px] border border-[var(--accent-focus)]/45 bg-[var(--accent-tint)] px-2 py-1 text-[10px] leading-snug text-[var(--text-primary)]"
             >
               「{currentParentClip.name}」の移動・拡大・回転へ支点 ({anchorX.toFixed(2)},{" "}
               {anchorY.toFixed(2)}) 基準で連動中
@@ -267,7 +267,7 @@ export function ParentAnchorSection({
               data-testid="parent-anchor-unparent-btn"
               disabled={isDisabled}
               onClick={() => void handleUnparentPreservingPose()}
-              className="flex h-[24px] w-full items-center justify-center gap-1 rounded-[2px] border border-[var(--accent-focus)]/65 bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+              className="flex h-[24px] w-full items-center justify-center gap-1 rounded-[2px] border border-[var(--accent-focus)]/65 bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Unlink className="h-3 w-3 text-[var(--accent-focus)]" />
               <span>連動解除（姿勢を保持）</span>
@@ -280,7 +280,7 @@ export function ParentAnchorSection({
             type="button"
             data-testid="parent-anchor-undo-btn"
             onClick={() => void studio.undo()}
-            className="flex h-[22px] w-full items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[9.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+            className="flex h-[22px] w-full items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
           >
             <Undo2 className="h-3 w-3" />
             <span>直前の操作を元に戻す (Undo)</span>
@@ -291,7 +291,7 @@ export function ParentAnchorSection({
           <div
             role="alert"
             data-testid="parent-anchor-error"
-            className="flex items-start gap-1.5 rounded-[2px] border border-[var(--status-danger)]/65 bg-[var(--status-danger)]/12 px-2 py-1.5 text-[9.5px] leading-snug text-[var(--text-primary)]"
+            className="flex items-start gap-1.5 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1.5 text-[10px] leading-snug text-[var(--btn-danger-fg)]"
           >
             <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-[var(--status-danger)]" />
             <span>{errorMessage}</span>

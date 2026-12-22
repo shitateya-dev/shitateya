@@ -618,10 +618,10 @@ export function TimelineInspector({
       {(inOutMetrics.hasIn || inOutMetrics.hasOut) && (
         <div
           data-testid="inspector-inout-range"
-          className="flex shrink-0 items-center justify-between gap-1.5 border-b border-[var(--border-default)] bg-[#102433] px-2.5 py-1.5 text-[10px]"
+          className="flex shrink-0 items-center justify-between gap-1.5 border-b border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-2.5 py-1.5 text-[10px]"
         >
           <div className="flex min-w-0 items-center gap-1.5 tabular-nums">
-            <span className="rounded-[2px] bg-[#38bdf8]/20 px-1 py-0.5 text-[9px] font-semibold text-[#7dd3fc]">
+            <span className="rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] font-semibold text-[var(--tone-cyan-fg)]">
               I/O レンジ
             </span>
             <button
@@ -632,14 +632,14 @@ export function TimelineInspector({
                   studio.setPlayheadMs(editingSession.inOutRange.inMs);
                 }
               }}
-              className="text-[#e0f2fe] hover:underline disabled:opacity-45"
+              className="text-[var(--text-primary)] hover:underline disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               IN{" "}
               {editingSession.inOutRange.inMs !== null
                 ? formatRulerLabel(editingSession.inOutRange.inMs)
                 : "--:--"}
             </button>
-            <span className="text-[#7dd3fc]/60">–</span>
+            <span className="text-[var(--tone-cyan-fg)]">–</span>
             <button
               type="button"
               disabled={editingSession.inOutRange.outMs === null}
@@ -648,7 +648,7 @@ export function TimelineInspector({
                   studio.setPlayheadMs(editingSession.inOutRange.outMs);
                 }
               }}
-              className="text-[#e0f2fe] hover:underline disabled:opacity-45"
+              className="text-[var(--text-primary)] hover:underline disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               OUT{" "}
               {editingSession.inOutRange.outMs !== null
@@ -656,7 +656,7 @@ export function TimelineInspector({
                 : "--:--"}
             </button>
             {inOutMetrics.isComplete && (
-              <span className="text-[9px] font-semibold text-[#7dd3fc]">
+              <span className="text-[10px] font-semibold text-[var(--tone-cyan-fg)]">
                 ({(inOutMetrics.durationMs / 1000).toFixed(1)}s)
               </span>
             )}
@@ -666,7 +666,7 @@ export function TimelineInspector({
             aria-label="イン/アウトレンジを解除"
             title="解除 (Alt+X)"
             onClick={() => timelineEditingStoreActions.clearInOutRange()}
-            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[#7dd3fc] hover:bg-white/10 hover:text-white"
+            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--tone-cyan-fg)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <X className="h-3 w-3" />
           </button>
@@ -836,10 +836,10 @@ export function TimelineInspector({
             {multiSelectedEntries.length > 1 && (
               <div
                 data-testid="inspector-multi-select-panel"
-                className="space-y-2 border-b border-[var(--border-default)] bg-[#13222e] px-2.5 py-2 text-[10px]"
+                className="space-y-2 border-b border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-2.5 py-2 text-[10px]"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-[#bae6fd] tabular-nums">
+                  <span className="font-semibold text-[var(--tone-cyan-fg)] tabular-nums">
                     複数選択中: {multiSelectedEntries.length} クリップ
                   </span>
                   <button
@@ -848,7 +848,7 @@ export function TimelineInspector({
                       timelineEditingStoreActions.clearClipSelection();
                       studio.clearClipSelection();
                     }}
-                    className="text-[9px] text-[#7dd3fc] hover:underline"
+                    className="text-[10px] text-[var(--tone-cyan-fg)] hover:underline"
                   >
                     選択解除
                   </button>
@@ -862,16 +862,16 @@ export function TimelineInspector({
                         key={`${ref.trackId}-${ref.clipId}`}
                         type="button"
                         onClick={() => studio.selectClip(ref.trackId, ref.clipId)}
-                        className={`flex max-w-[132px] items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[9px] ${
+                        className={`flex max-w-[132px] items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] ${
                           isPrimary
-                            ? "border-[#38bdf8] bg-[#38bdf8]/25 text-white"
-                            : "border-white/15 bg-black/25 text-[#cbd5e1] hover:border-[#38bdf8]/60"
+                            ? "border-[var(--tone-cyan-border)] bg-[var(--bg-surface)] font-semibold text-[var(--tone-cyan-fg)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--tone-cyan-border)]"
                         }`}
                       >
                         {clip.muted && (
                           <VolumeX
                             aria-label="消音中"
-                            className="h-2.5 w-2.5 shrink-0 text-[#f87171]"
+                            className="h-2.5 w-2.5 shrink-0 text-[var(--btn-danger-fg)]"
                           />
                         )}
                         <span className="truncate">{clip.name}</span>
@@ -885,7 +885,7 @@ export function TimelineInspector({
                     type="button"
                     data-testid="inspector-batch-delete-btn"
                     onClick={() => void handleBatchDeleteSelected()}
-                    className="flex h-6 items-center justify-center gap-1 rounded-[2px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 px-1.5 text-[10px] font-medium text-[#fecaca] hover:bg-[var(--status-danger)]/25"
+                    className="flex h-6 items-center justify-center gap-1 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 text-[10px] font-medium text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)]"
                   >
                     <Trash2 className="h-3 w-3" />
                     <span>一括削除 ({multiSelectedEntries.length})</span>
@@ -894,7 +894,7 @@ export function TimelineInspector({
                     type="button"
                     data-testid="inspector-batch-ripple-delete-btn"
                     onClick={() => void handleBatchRippleDeleteSelected()}
-                    className="flex h-6 items-center justify-center gap-1 rounded-[2px] border border-[#f59e0b]/60 bg-[#f59e0b]/15 px-1.5 text-[10px] font-medium text-[#fde68a] hover:bg-[#f59e0b]/25"
+                    className="flex h-6 items-center justify-center gap-1 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 text-[10px] font-medium text-[var(--tone-amber-fg)] hover:bg-[var(--tone-amber-bg-hover)]"
                   >
                     <ArrowLeftToLine className="h-3 w-3" />
                     <span>一括リップル削除</span>
@@ -903,11 +903,11 @@ export function TimelineInspector({
 
                 <div
                   data-testid="inspector-batch-color-guide"
-                  className="rounded-[3px] border border-[#38bdf8]/30 bg-black/20 p-1.5 text-[9px] leading-relaxed text-[#cbd5e1]"
+                  className="rounded-[3px] border border-[var(--tone-cyan-border)] bg-[var(--bg-surface)] p-1.5 text-[10px] leading-relaxed text-[var(--text-secondary)]"
                 >
                   {colorClipboard ? (
                     <div className="space-y-1">
-                      <div className="font-medium text-[#e0f2fe]">
+                      <div className="font-medium text-[var(--text-primary)]">
                         色調ペースト待機中: {colorClipboard.sourceClipName}
                       </div>
                       <p className="text-[var(--text-muted)]">
@@ -921,7 +921,7 @@ export function TimelineInspector({
                             applyColorGradeClipboard(colorClipboard),
                           )
                         }
-                        className="flex h-5 items-center gap-1 rounded-[2px] border border-[#38bdf8]/70 bg-[#38bdf8]/20 px-1.5 text-[9px] font-medium text-[#e0f2fe] hover:bg-[#38bdf8]/30 disabled:opacity-40"
+                        className="flex h-5 items-center gap-1 rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1.5 text-[10px] font-medium text-[var(--tone-cyan-fg)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
                         <ClipboardPaste className="h-2.5 w-2.5" />
                         <span>現在の選択クリップへ色調ペースト</span>
@@ -935,7 +935,7 @@ export function TimelineInspector({
                       <button
                         type="button"
                         onClick={() => setActiveTab("color")}
-                        className="shrink-0 rounded-[2px] border border-[#38bdf8]/60 bg-[#38bdf8]/15 px-1.5 py-0.5 text-[9px] font-medium text-[#bae6fd] hover:bg-[#38bdf8]/25"
+                        className="shrink-0 rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-cyan-fg)] hover:bg-[var(--bg-hover)]"
                       >
                         色調へ
                       </button>
@@ -953,7 +953,7 @@ export function TimelineInspector({
                     {currentCompound ? `複合内 (${currentCompound.name})` : "選択クリップ"}
                   </span>
                   {selectedTrack && (
-                    <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] text-[var(--text-secondary)]">
+                    <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-secondary)]">
                       {selectedTrack.id.toUpperCase()}
                     </span>
                   )}
@@ -965,7 +965,7 @@ export function TimelineInspector({
                   {selectedClip ? selectedClip.name : "クリップ未選択"}
                 </div>
                 {selectedClip && (
-                  <div className="text-[9px] text-[var(--text-muted)] tabular-nums">
+                  <div className="text-[10px] text-[var(--text-muted)] tabular-nums">
                     {isSelectedVideoClip && isSelectedFrameBased ? (
                       <>
                         開始 {selectedClipStartFrame}コマ ({selectedClip.startMs}ms) ·{" "}
@@ -1025,7 +1025,7 @@ export function TimelineInspector({
                     }}
                     className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[#8b5cf6] bg-[#8b5cf6]/20 px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#8b5cf6]/30"
                   >
-                    <FolderOpen className="h-3 w-3 text-[#8b5cf6]" />
+                    <FolderOpen className="h-3 w-3 text-[var(--tone-purple-fg)]" />
                     <span>中身を開く</span>
                   </button>
                 </div>
@@ -1038,7 +1038,7 @@ export function TimelineInspector({
                         data-compound-shared={
                           activeCompoundUsageSummary.isShared ? "true" : "false"
                         }
-                        className={`inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[9px] font-semibold tabular-nums ${
+                        className={`inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
                           activeCompoundUsageSummary.isShared
                             ? "border-[#0284c7]/55 bg-[#0284c7]/15 text-[var(--text-primary)]"
                             : "border-[#059669]/55 bg-[#059669]/15 text-[var(--text-primary)]"
@@ -1054,7 +1054,7 @@ export function TimelineInspector({
                       {activeCompoundUsageSummary.affectedEpisodes.length > 0 && (
                         <span
                           data-testid="inspector-compound-affected-episodes"
-                          className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)]"
+                          className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
                         >
                           影響先: {activeCompoundUsageSummary.affectedEpisodes.join("・")}
                         </span>
@@ -1063,7 +1063,7 @@ export function TimelineInspector({
 
                     <div
                       data-testid="inspector-compound-impact-list"
-                      className="space-y-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[9px] text-[var(--text-secondary)]"
+                      className="space-y-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] text-[var(--text-secondary)]"
                     >
                       <div className="font-semibold text-[var(--text-primary)]">
                         {activeCompoundUsageSummary.isShared
@@ -1121,7 +1121,7 @@ export function TimelineInspector({
                   )}
                 </div>
 
-                <p className="text-[9px] leading-relaxed text-[var(--text-secondary)]">
+                <p className="text-[10px] leading-relaxed text-[var(--text-secondary)]">
                   共有配置は元の編集が全箇所へ同時反映されます。予告用など個別に変える場合は「独立した写し」を使います。
                 </p>
               </div>
@@ -1137,14 +1137,14 @@ export function TimelineInspector({
                   <span className="font-semibold text-[var(--text-primary)]">
                     複合内クリップの素材差し替え
                   </span>
-                  <span className="rounded-[2px] border border-[#8b5cf6]/50 bg-[#8b5cf6]/15 px-1 py-0.5 text-[9px] font-medium text-[#8b5cf6]">
+                  <span className="rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-1 py-0.5 text-[10px] font-medium text-[var(--tone-purple-fg)]">
                     1段ネスト
                   </span>
                 </div>
                 {activeCompoundUsageSummary && (
                   <div
                     data-testid="inspector-nested-impact-notice"
-                    className={`rounded-[2px] border px-2 py-1 text-[9px] ${
+                    className={`rounded-[2px] border px-2 py-1 text-[10px] ${
                       activeCompoundUsageSummary.isShared
                         ? "border-[#0284c7]/45 bg-[#0284c7]/10 text-[var(--text-primary)]"
                         : "border-[#059669]/45 bg-[#059669]/10 text-[var(--text-primary)]"
@@ -1163,16 +1163,16 @@ export function TimelineInspector({
                   <div
                     role="alert"
                     data-testid="inspector-compound-cycle-error"
-                    className="flex items-start gap-1.5 rounded-[2px] border border-[#e11d48]/60 bg-[#e11d48]/12 px-2 py-1.5 text-[9px] text-[var(--text-primary)]"
+                    className="flex items-start gap-1.5 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1.5 text-[10px] text-[var(--btn-danger-fg)]"
                   >
-                    <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-[#e11d48]" />
+                    <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-[var(--btn-danger-fg)]" />
                     <span className="leading-relaxed">{compoundCycleError}</span>
                   </div>
                 )}
                 <div className="space-y-1">
                   <label
                     htmlFor="nested-clip-source-path-input"
-                    className="block text-[9px] text-[var(--text-muted)]"
+                    className="block text-[10px] text-[var(--text-muted)]"
                   >
                     素材パス
                   </label>
@@ -1191,14 +1191,14 @@ export function TimelineInspector({
                       onClick={() => void handleApplyNestedSourceSwap()}
                       className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[#8b5cf6] bg-[#8b5cf6]/20 px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#8b5cf6]/30"
                     >
-                      <RefreshCw className="h-2.5 w-2.5 text-[#8b5cf6]" />
+                      <RefreshCw className="h-2.5 w-2.5 text-[var(--tone-purple-fg)]" />
                       <span>差し替え</span>
                     </button>
                   </div>
                 </div>
                 {(studio.project?.mediaPool.length ?? 0) > 0 && (
                   <div className="space-y-1 pt-0.5">
-                    <div className="text-[9px] text-[var(--text-muted)]">
+                    <div className="text-[10px] text-[var(--text-muted)]">
                       素材プールから差し替え
                     </div>
                     <div className="flex flex-wrap gap-1">
@@ -1211,7 +1211,7 @@ export function TimelineInspector({
                             data-testid={`nested-clip-swap-asset-${asset.id}`}
                             disabled={active}
                             onClick={() => void handleApplyNestedSourceSwap(asset.path, asset.name)}
-                            className={`max-w-[130px] truncate rounded-[2px] border px-1.5 py-0.5 text-[9px] ${
+                            className={`max-w-[130px] truncate rounded-[2px] border px-1.5 py-0.5 text-[10px] ${
                               active
                                 ? "border-[#8b5cf6] bg-[#8b5cf6]/20 font-medium text-[var(--text-primary)]"
                                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[#8b5cf6] hover:text-[var(--text-primary)]"
@@ -1238,10 +1238,10 @@ export function TimelineInspector({
                   data-testid="inspector-clip-scene-settings"
                   className="space-y-1 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[10px]"
                 >
-                  <div className="text-[9px] font-semibold text-[var(--text-secondary)]">
+                  <div className="text-[10px] font-semibold text-[var(--text-secondary)]">
                     カット設定参照（保持）
                   </div>
-                  <div className="flex flex-wrap gap-1 text-[9px]">
+                  <div className="flex flex-wrap gap-1 text-[10px]">
                     {selectedClip.sceneSettingRefs.characterIds.map((cid) => (
                       <span
                         key={cid}
@@ -1293,7 +1293,7 @@ export function TimelineInspector({
                   <div className="flex items-center gap-1 tabular-nums">
                     <span
                       data-testid="inspector-clip-timing-mode-badge"
-                      className={`rounded-[2px] border px-1 py-0.5 text-[9px] font-medium ${
+                      className={`rounded-[2px] border px-1 py-0.5 text-[10px] font-medium ${
                         isSelectedFrameBased
                           ? "border-[var(--accent-focus)]/60 bg-[var(--accent-tint)] text-[var(--text-primary)]"
                           : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
@@ -1301,7 +1301,7 @@ export function TimelineInspector({
                     >
                       {isSelectedFrameBased ? "コマ指定" : "時刻指定"}
                     </span>
-                    <span className="text-[9px] text-[var(--text-muted)]">{timelineFps}fps</span>
+                    <span className="text-[10px] text-[var(--text-muted)]">{timelineFps}fps</span>
                   </div>
                 </div>
 
@@ -1320,7 +1320,7 @@ export function TimelineInspector({
                       aria-label="開始コマを1コマ前へ移動"
                       disabled={selectedClipStartFrame <= 0}
                       onClick={() => handleSetVideoClipStartFrame(selectedClipStartFrame - 1)}
-                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       -1
                     </button>
@@ -1345,7 +1345,7 @@ export function TimelineInspector({
                       data-testid="inspector-clip-move-next-frame"
                       aria-label="開始コマを1コマ後ろへ移動"
                       onClick={() => handleSetVideoClipStartFrame(selectedClipStartFrame + 1)}
-                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
                     >
                       +1
                     </button>
@@ -1354,7 +1354,7 @@ export function TimelineInspector({
                       data-testid="inspector-clip-snap-playhead-frame"
                       title={`現在位置（${playheadFrame}コマ）へ開始コマを合わせる`}
                       onClick={() => handleSetVideoClipStartFrame(playheadFrame)}
-                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
                     >
                       現在({playheadFrame})
                     </button>
@@ -1378,7 +1378,7 @@ export function TimelineInspector({
                       onClick={() =>
                         handleSetVideoClipDurationFrames(selectedClipDurationFrames - 1)
                       }
-                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       -1
                     </button>
@@ -1405,7 +1405,7 @@ export function TimelineInspector({
                       onClick={() =>
                         handleSetVideoClipDurationFrames(selectedClipDurationFrames + 1)
                       }
-                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
                     >
                       +1
                     </button>
@@ -1414,7 +1414,7 @@ export function TimelineInspector({
 
                 {/* Quick 1 / 2 / 3 Frame Presets */}
                 <div className="flex items-center justify-between gap-1">
-                  <span className="text-[9px] text-[var(--text-muted)]">クイック尺</span>
+                  <span className="text-[10px] text-[var(--text-muted)]">クイック尺</span>
                   <div className="flex items-center gap-1">
                     {([1, 2, 3] as const).map((presetFrames) => {
                       const active =
@@ -1426,7 +1426,7 @@ export function TimelineInspector({
                           data-testid={`inspector-clip-duration-${presetFrames}f`}
                           aria-pressed={active}
                           onClick={() => handleSetVideoClipDurationFrames(presetFrames)}
-                          className={`h-[20px] rounded-[2px] border px-2 text-[9px] font-medium tabular-nums transition-colors ${
+                          className={`h-[20px] rounded-[2px] border px-2 text-[10px] font-medium tabular-nums transition-colors ${
                             active
                               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                               : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
@@ -1442,7 +1442,7 @@ export function TimelineInspector({
                 {/* Exact Half-Open Frame Range Summary */}
                 <div
                   data-testid="inspector-clip-frame-range-summary"
-                  className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 font-timecode text-[9px] text-[var(--text-secondary)] tabular-nums"
+                  className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 font-timecode text-[10px] text-[var(--text-secondary)] tabular-nums"
                 >
                   表示: {selectedClipStartFrame}
                   {selectedClipDurationFrames > 1
@@ -1458,7 +1458,7 @@ export function TimelineInspector({
               <div
                 data-testid="inspector-clip-audio-mute-section"
                 className={`space-y-1.5 border-b border-[var(--border-subtle)] px-2.5 py-2 text-[10px] ${
-                  selectedClip.muted ? "bg-[#2a1619]/75" : "bg-[var(--bg-panel)]"
+                  selectedClip.muted ? "bg-[var(--btn-danger-bg)]" : "bg-[var(--bg-panel)]"
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
@@ -1466,9 +1466,9 @@ export function TimelineInspector({
                   <span
                     data-testid="inspector-clip-mute-status"
                     data-clip-muted={selectedClip.muted ? "true" : "false"}
-                    className={`inline-flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[9px] font-semibold ${
+                    className={`inline-flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[10px] font-semibold ${
                       selectedClip.muted
-                        ? "border border-[#f87171]/70 bg-[#7f1d1d]/80 text-[#fee2e2]"
+                        ? "border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
                         : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
                     }`}
                   >
@@ -1479,7 +1479,7 @@ export function TimelineInspector({
                       </>
                     ) : (
                       <>
-                        <Volume2 className="h-2.5 w-2.5 text-[#34d399]" />
+                        <Volume2 className="h-2.5 w-2.5 text-[var(--status-ok)]" />
                         <span>音声あり</span>
                       </>
                     )}
@@ -1504,7 +1504,7 @@ export function TimelineInspector({
                   }
                   className={`flex h-[26px] w-full items-center justify-center gap-1.5 rounded-[3px] border px-2 text-[10px] font-semibold transition-colors ${
                     selectedClip.muted
-                      ? "border-[#f87171]/80 bg-[#991b1b]/85 text-[#fff1f2] hover:bg-[#b91c1c]"
+                      ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)]"
                       : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
                   }`}
                 >
@@ -1515,13 +1515,13 @@ export function TimelineInspector({
                     </>
                   ) : (
                     <>
-                      <VolumeX className="h-3.5 w-3.5 text-[#f87171]" />
+                      <VolumeX className="h-3.5 w-3.5 text-[var(--status-danger)]" />
                       <span>クリップの音を消す（映像は維持）</span>
                     </>
                   )}
                 </button>
 
-                <p className="text-[9px] leading-snug text-[var(--text-muted)]">
+                <p className="text-[10px] leading-snug text-[var(--text-muted)]">
                   {selectedClip.muted
                     ? "映像はそのまま映り、このクリップの音だけが無音になっています。"
                     : "映像を残したまま、このクリップの音だけを消音できます。"}
@@ -1565,7 +1565,7 @@ export function TimelineInspector({
                       />
                     )}
                   {projectClipAttrsTags.copiedAttributes && (
-                    <span className="rounded-[2px] bg-[var(--accent-tint)] px-1 text-[8.5px] font-medium text-[var(--accent-focus)]">
+                    <span className="rounded-[2px] bg-[var(--accent-tint)] px-1 text-[10px] font-medium text-[var(--tone-blue-fg)]">
                       コピー済
                     </span>
                   )}
@@ -1677,7 +1677,7 @@ export function TimelineInspector({
                           e.target.value as TimelineBlendModeDto,
                         );
                       }}
-                      className="h-[24px] min-w-0 flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none disabled:opacity-45"
+                      className="h-[24px] min-w-0 flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       {TIMELINE_BLEND_MODE_OPTIONS.map((opt) => (
                         <option key={opt.id} value={opt.id}>
@@ -1792,7 +1792,7 @@ export function TimelineInspector({
                 </span>
                 <span
                   data-testid="clip-speed-ramp-status-badge"
-                  className="shrink-0 font-timecode text-[9px] font-normal text-[var(--text-muted)] tabular-nums"
+                  className="shrink-0 font-timecode text-[10px] font-normal text-[var(--text-muted)] tabular-nums"
                 >
                   {speedRampStatusBadge}
                 </span>
@@ -1812,7 +1812,7 @@ export function TimelineInspector({
                       <span className="truncate">対象クリップ: {selectedClip.name}</span>
                       <span
                         data-testid="clip-speed-ramp-clip-status"
-                        className="shrink-0 text-[9px] text-[var(--text-secondary)]"
+                        className="shrink-0 text-[10px] text-[var(--text-secondary)]"
                       >
                         {activeSpeedRamp.applied
                           ? `リタイム適用済 (${formatSpeedMultiplier(activeSpeedRamp.lastEffectiveSpeed)})`

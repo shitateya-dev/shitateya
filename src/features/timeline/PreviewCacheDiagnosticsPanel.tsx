@@ -352,8 +352,8 @@ export function PreviewCacheDiagnosticsPanel({
                 !hasStaleObservation
                   ? "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
                   : staleCount === 0
-                    ? "border-[var(--status-ok)]/50 bg-[var(--status-ok)]/15 text-[var(--status-ok)]"
-                    : "border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 text-[var(--status-danger)]"
+                    ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                    : "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
               }`}
             >
               {!hasStaleObservation ? (
@@ -447,7 +447,7 @@ export function PreviewCacheDiagnosticsPanel({
                   overallState === "pass"
                     ? "text-[var(--status-ok)]"
                     : overallState === "fail"
-                      ? "text-[var(--status-danger)]"
+                      ? "text-[var(--btn-danger-fg)]"
                       : "text-[var(--tone-cyan-fg)]"
                 }`}
               >
@@ -557,9 +557,9 @@ export function PreviewCacheDiagnosticsPanel({
                           <span
                             className={`inline-flex rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold ${
                               row.status === "pass"
-                                ? "border-[var(--status-ok)]/50 bg-[var(--status-ok)]/15 text-[var(--status-ok)]"
+                                ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
                                 : row.status === "fail"
-                                  ? "border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 text-[var(--status-danger)]"
+                                  ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
                                   : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
                             }`}
                           >
@@ -616,7 +616,7 @@ export function PreviewCacheDiagnosticsPanel({
                           {formatSegmentTimeRange(seg.startMs, seg.endMs)}
                         </span>
                         {dep?.includesCompoundClip && (
-                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--tone-purple-fg)]">
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-purple-fg)]">
                             <Layers className="h-2.5 w-2.5 shrink-0" />
                             <span>複合クリップ</span>
                           </span>
