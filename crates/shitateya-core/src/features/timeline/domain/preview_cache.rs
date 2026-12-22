@@ -1314,6 +1314,7 @@ pub fn slice_sequence_for_preview_segment(
         clip_transform_hierarchy: sliced_transform_hierarchy,
         clip_scene_settings: BTreeMap::new(),
         clip_image_sequences: sliced_image_sequences,
+        cel_timesheet: sequence.cel_timesheet.clone(),
         custom_luts: sequence.custom_luts.clone(),
         default_karaoke_subtitle: sequence.default_karaoke_subtitle.clone(),
         track_voice_cleanup: BTreeMap::new(),
