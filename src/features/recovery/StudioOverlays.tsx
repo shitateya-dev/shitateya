@@ -43,13 +43,13 @@ function ToastIcon({ severity }: { severity: StudioToast["severity"] }) {
 function toastBorderClass(severity: StudioToast["severity"]): string {
   switch (severity) {
     case "error":
-      return "border-[var(--status-danger)]/80 bg-[#27191b]";
+      return "border-[var(--status-danger)]/80 bg-[var(--toast-error-bg)]";
     case "warning":
-      return "border-[var(--status-warn)]/80 bg-[#272117]";
+      return "border-[var(--status-warn)]/80 bg-[var(--toast-warn-bg)]";
     case "success":
-      return "border-[var(--status-ok)]/75 bg-[#17261f]";
+      return "border-[var(--status-ok)]/75 bg-[var(--toast-success-bg)]";
     default:
-      return "border-[var(--accent-focus)]/70 bg-[#1a2230]";
+      return "border-[var(--accent-focus)]/70 bg-[var(--toast-info-bg)]";
   }
 }
 
@@ -106,7 +106,7 @@ export function StudioOverlays({ studio }: StudioOverlaysProps) {
         <section
           data-testid="recovery-draft-banner"
           aria-label="自動保存ドラフトの復旧案内"
-          className="fixed left-1/2 top-[46px] z-40 flex w-[min(680px,calc(100vw-24px))] -translate-x-1/2 flex-wrap items-center justify-between gap-2.5 rounded-[4px] border border-[var(--status-warn)]/80 bg-[#262016] px-3.5 py-2.5 text-[12px] text-[var(--text-primary)] shadow-2xl"
+          className="fixed left-1/2 top-[46px] z-40 flex w-[min(680px,calc(100vw-24px))] -translate-x-1/2 flex-wrap items-center justify-between gap-2.5 rounded-[4px] border border-[var(--status-warn)]/80 bg-[var(--toast-banner-warn-bg)] px-3.5 py-2.5 text-[12px] text-[var(--text-primary)] shadow-2xl"
         >
           <div className="flex min-w-0 flex-1 items-start gap-2.5">
             <History
@@ -134,7 +134,7 @@ export function StudioOverlays({ studio }: StudioOverlaysProps) {
                 if (!recovery.pendingRecoveryDraft) return;
                 void restoreDraftIntoStudio(recovery.pendingRecoveryDraft, studio).catch(() => {});
               }}
-              className="flex h-[28px] items-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[#111318] hover:brightness-110 disabled:opacity-50"
+              className="flex h-[28px] items-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-50"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               <span>{recovery.restoringDraft ? "復元中..." : "前回の作業を復元"}</span>
@@ -176,7 +176,7 @@ export function StudioOverlays({ studio }: StudioOverlaysProps) {
                 <div className="font-semibold leading-snug text-[var(--text-primary)]">
                   {toast.title}
                 </div>
-                <p className="mt-1 whitespace-pre-wrap break-words text-[11px] leading-relaxed text-[var(--text-primary)]/90">
+                <p className="mt-1 whitespace-pre-wrap break-words text-[11px] leading-relaxed text-[var(--text-primary)]">
                   {toast.message}
                 </p>
               </div>
@@ -185,7 +185,7 @@ export function StudioOverlays({ studio }: StudioOverlaysProps) {
                 data-testid="studio-toast-close"
                 aria-label="通知を閉じる"
                 onClick={() => recoveryStoreActions.dismissToast(toast.id)}
-                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-white/10 hover:text-[var(--text-primary)]"
+                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -247,7 +247,7 @@ export function StudioOverlays({ studio }: StudioOverlaysProps) {
                 data-testid="unsaved-guard-discard-btn"
                 disabled={recovery.guardBusy}
                 onClick={() => void recoveryStoreActions.confirmDiscardAndContinue()}
-                className="flex h-[28px] items-center gap-1.5 rounded-[3px] border border-[var(--status-danger)]/70 bg-[var(--status-danger)]/15 px-3 text-[11px] font-medium text-[#fecaca] hover:bg-[var(--status-danger)]/25 disabled:opacity-40"
+                className="flex h-[28px] items-center gap-1.5 rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-3 text-[11px] font-medium text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)] disabled:opacity-40"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 <span>破棄して続行</span>
@@ -257,7 +257,7 @@ export function StudioOverlays({ studio }: StudioOverlaysProps) {
                 data-testid="unsaved-guard-save-btn"
                 disabled={recovery.guardBusy}
                 onClick={() => void recoveryStoreActions.confirmSaveAndContinue()}
-                className="flex h-[28px] items-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[#111318] hover:brightness-110 disabled:opacity-40"
+                className="flex h-[28px] items-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-40"
               >
                 <Save className="h-3.5 w-3.5" />
                 <span>{recovery.guardBusy ? "保存中..." : "保存して続行"}</span>

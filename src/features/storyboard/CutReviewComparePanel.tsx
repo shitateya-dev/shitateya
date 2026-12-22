@@ -643,7 +643,7 @@ export function CutReviewComparePanel({
                           </span>
                         )}
                         {isActive && (
-                          <span className="rounded-[2px] bg-[var(--accent-focus)] px-1 py-0 text-[9px] font-semibold text-white">
+                          <span className="rounded-[2px] bg-[var(--accent-focus)] px-1 py-0 text-[9px] font-semibold text-[var(--accent-on-solid)]">
                             採用中
                           </span>
                         )}

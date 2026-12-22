@@ -2512,7 +2512,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           <div
             data-testid="monitor-frame-error"
             role="status"
-            className="absolute left-2 top-2 z-10 flex items-center gap-1.5 rounded-[2px] border border-[var(--status-danger)]/50 bg-[#141518]/90 px-2 py-1 text-[10px] text-[var(--text-primary)] shadow"
+            className="absolute left-2 top-2 z-10 flex items-center gap-1.5 rounded-[2px] border border-[var(--status-danger)]/50 bg-[#141518]/90 px-2 py-1 text-[10px] text-[#f3f5f8] shadow"
           >
             <AlertTriangle className="h-3 w-3 shrink-0 text-[var(--status-danger)]" />
             <span>フレーム読込エラー（代替プレビュー表示中）</span>
@@ -2916,7 +2916,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             <span
               data-testid="monitor-ducking-badge"
               title="音声ダッキング減衰中"
-              className="whitespace-nowrap rounded-[2px] border border-[var(--status-warn)]/40 bg-[#d9a441]/15 px-1.5 py-0.5 font-timecode text-[9px] font-semibold text-[var(--status-warn)]"
+              className="whitespace-nowrap rounded-[2px] border border-[var(--status-warn)]/40 bg-[var(--status-warn)]/15 px-1.5 py-0.5 font-timecode text-[9px] font-semibold text-[var(--status-warn)]"
             >
               DUCK {formatMixerDb(maxDuckingAttenuationDb)}
             </span>
@@ -2972,7 +2972,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
               title="ソースモニター単体表示へ切替（素材の IN/OUT 指定・3点編集）"
               className={`inline-flex h-full shrink-0 items-center gap-1 whitespace-nowrap border-l border-[var(--border-default)] px-1.5 text-[10px] transition-colors ${
                 effectiveMonitorViewMode === "source"
-                  ? "bg-cyan-500/25 font-semibold text-cyan-100"
+                  ? "bg-[var(--tone-cyan-bg)] font-semibold text-[var(--tone-cyan-fg)]"
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -2986,7 +2986,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
               title="ソースモニター＋プログラムモニターの 2画面並列表示へ切替"
               className={`inline-flex h-full shrink-0 items-center gap-1 whitespace-nowrap border-l border-[var(--border-default)] px-1.5 text-[10px] transition-colors ${
                 effectiveMonitorViewMode === "dual"
-                  ? "bg-cyan-500/25 font-semibold text-cyan-100"
+                  ? "bg-[var(--tone-cyan-bg)] font-semibold text-[var(--tone-cyan-fg)]"
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -3039,7 +3039,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
               title="画面上で直接変形（クリップの移動・四隅拡大縮小・回転・字幕の上下ドラッグ）"
               className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] transition-colors ${
                 directTransformEnabled
-                  ? "border-[#38bdf8]/60 bg-[#38bdf8]/15 font-medium text-[#7dd3fc]"
+                  ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] font-medium text-[var(--tone-cyan-fg)]"
                   : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -3159,7 +3159,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
                 : ""
             }`}
           >
-            <div className="flex h-[24px] shrink-0 items-center justify-between gap-1.5 overflow-hidden border-b border-[var(--border-subtle)] bg-[#14171d] px-2 text-[10px]">
+            <div className="flex h-[24px] shrink-0 items-center justify-between gap-1.5 overflow-hidden border-b border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 text-[10px]">
               <div className="flex min-w-0 items-center gap-1.5">
                 <span
                   aria-hidden="true"

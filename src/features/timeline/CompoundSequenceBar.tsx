@@ -66,13 +66,13 @@ export interface CompoundSequenceBarProps {
 function getAspectBadgeTone(presetId: SequencePresetId): string {
   switch (presetId) {
     case "vertical_9_16":
-      return "border-[#a855f7]/50 bg-[#a855f7]/15 text-[#d8b4fe]";
+      return "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] text-[var(--tone-purple-fg)]";
     case "square_1_1":
-      return "border-[#10b981]/50 bg-[#10b981]/15 text-[#6ee7b7]";
+      return "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]";
     case "uhd_4k_16_9":
-      return "border-[#f59e0b]/50 bg-[#f59e0b]/15 text-[#fde68a]";
+      return "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]";
     case "landscape_16_9":
-      return "border-[#4b8df8]/50 bg-[#4b8df8]/15 text-[#93c5fd]";
+      return "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]";
   }
 }
 
@@ -277,7 +277,7 @@ export function CompoundSequenceBar({
     <section
       data-testid="compound-sequence-bar"
       aria-label="シーケンスと複合クリップナビゲーション"
-      className="relative flex flex-col border-b border-[var(--border-default)] bg-[#191b1f] text-[11px] text-[var(--text-primary)] select-none"
+      className="relative flex flex-col border-b border-[var(--border-default)] bg-[var(--bg-subbar)] text-[11px] text-[var(--text-primary)] select-none"
     >
       {/* Top Row: DaVinci Resolve style Sequence Tabs + Quick Preset & 9:16 Reframe + Compound Actions */}
       <div className="flex min-h-[30px] items-center justify-between gap-2 px-2 py-0.5">
@@ -406,9 +406,9 @@ export function CompoundSequenceBar({
             data-testid="reframe-vertical-short-btn"
             onClick={handleReframeToShort}
             title="現在のシーケンスを 9:16 縦型ショート (1080×1920) へ自動リフレーム複製"
-            className="flex h-[24px] shrink-0 items-center gap-1 rounded-[2px] border border-[#a855f7]/50 bg-[#a855f7]/12 px-2 text-[10px] font-medium text-[#e9d5ff] hover:border-[#c084fc] hover:bg-[#a855f7]/22"
+            className="flex h-[24px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-2 text-[10px] font-medium text-[var(--tone-purple-fg)] hover:bg-[var(--tone-purple-bg-hover)]"
           >
-            <Smartphone className="h-3 w-3 text-[#c084fc]" />
+            <Smartphone className="h-3 w-3 text-[var(--tone-purple-icon)]" />
             <span>9:16 ショート複製</span>
           </button>
         </div>
@@ -425,13 +425,19 @@ export function CompoundSequenceBar({
                 ? `選択中の ${selectedClips.length} クリップを 1 本の複合クリップへネスト化`
                 : "2 つ以上のクリップを選択すると複合クリップ化（ネスト）できます"
             }
-            className={`flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+            className={`flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium transition-colors disabled:cursor-not-allowed ${
               canNestSelection
-                ? "border-[#8b5cf6] bg-[#8b5cf6]/20 text-[#ede9fe] hover:bg-[#8b5cf6]/30"
-                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+                ? "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg-strong)] text-[var(--tone-purple-fg)] hover:bg-[var(--tone-purple-bg-hover)]"
+                : "border-[var(--select-border-disabled)] bg-[var(--select-bg-disabled)] text-[var(--select-fg-disabled)]"
             }`}
           >
-            <Layers className="h-3 w-3 text-[#a78bfa]" />
+            <Layers
+              className={`h-3 w-3 ${
+                canNestSelection
+                  ? "text-[var(--tone-purple-icon)]"
+                  : "text-[var(--select-fg-disabled)]"
+              }`}
+            />
             <span>
               {canNestSelection
                 ? `複合クリップ化 (${selectedClips.length})`
@@ -450,8 +456,8 @@ export function CompoundSequenceBar({
               }
               className={`flex h-[24px] items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium tabular-nums ${
                 effectiveUsageSummary.isShared
-                  ? "border-[#38bdf8]/55 bg-[#0c4a6e]/40 text-[#bae6fd]"
-                  : "border-[#10b981]/50 bg-[#064e3b]/35 text-[#a7f3d0]"
+                  ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg-strong)] text-[var(--tone-cyan-fg)]"
+                  : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg-strong)] text-[var(--tone-emerald-fg)]"
               }`}
             >
               <Link2 className="h-3 w-3 shrink-0" />
@@ -469,9 +475,9 @@ export function CompoundSequenceBar({
               data-testid="open-compound-clip-btn"
               onClick={handleOpenCompound}
               title="選択中の複合クリップの中を開いて個別クリップを編集"
-              className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[#1e3a5f]/70 px-2 text-[10px] font-medium text-[#e0f2fe] hover:bg-[#4b8df8]/35"
+              className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--tone-blue-bg-strong)] px-2 text-[10px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)]"
             >
-              <FolderOpen className="h-3 w-3 text-[#7dd3fc]" />
+              <FolderOpen className="h-3 w-3 text-[var(--tone-blue-fg)]" />
               <span>中身を開く</span>
             </button>
           )}
@@ -483,9 +489,9 @@ export function CompoundSequenceBar({
                 data-testid="place-linked-compound-btn"
                 onClick={handlePlaceLinked}
                 title="同じ場面を共有参照（連動）としてタイムラインへもう 1 か所配置"
-                className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[#38bdf8]/60 bg-[#0c4a6e]/35 px-2 text-[10px] font-medium text-[#e0f2fe] hover:border-[#7dd3fc] hover:bg-[#0c4a6e]/55"
+                className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg-strong)] px-2 text-[10px] font-medium text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)]"
               >
-                <Link2 className="h-3 w-3 text-[#7dd3fc]" />
+                <Link2 className="h-3 w-3 text-[var(--tone-cyan-fg)]" />
                 <span>共有配置（連動）</span>
               </button>
 
@@ -494,9 +500,9 @@ export function CompoundSequenceBar({
                 data-testid="duplicate-independent-compound-btn"
                 onClick={handleDuplicateIndependent}
                 title="予告用など個別に直せる独立した写し（別定義）を作成して配置"
-                className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[#10b981]/60 bg-[#064e3b]/35 px-2 text-[10px] font-medium text-[#d1fae5] hover:border-[#34d399] hover:bg-[#064e3b]/55"
+                className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg-strong)] px-2 text-[10px] font-medium text-[var(--tone-emerald-fg)] hover:bg-[var(--tone-emerald-bg-hover)]"
               >
-                <CopyPlus className="h-3 w-3 text-[#6ee7b7]" />
+                <CopyPlus className="h-3 w-3 text-[var(--tone-emerald-fg)]" />
                 <span>独立した写し</span>
               </button>
 
@@ -506,9 +512,9 @@ export function CompoundSequenceBar({
                   data-testid="unlink-compound-instance-btn"
                   onClick={handleUnlinkInstance}
                   title="この配置箇所だけ共有連動を解除して独立化"
-                  className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[#f59e0b]/55 bg-[#78350f]/35 px-2 text-[10px] font-medium text-[#fef3c7] hover:border-[#fbbf24] hover:bg-[#78350f]/55"
+                  className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg-strong)] px-2 text-[10px] font-medium text-[var(--tone-amber-fg)] hover:bg-[var(--tone-amber-bg-hover)]"
                 >
-                  <Unlink className="h-3 w-3 text-[#fbbf24]" />
+                  <Unlink className="h-3 w-3 text-[var(--tone-amber-fg)]" />
                   <span>連動解除</span>
                 </button>
               )}
@@ -525,7 +531,11 @@ export function CompoundSequenceBar({
                 ? "選択中または編集中の複合クリップを元の個別クリップ群へ展開（分解）"
                 : "複合クリップを選択すると展開（分解）できます"
             }
-            className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-secondary)] hover:border-[var(--status-warn)] hover:text-[#fde68a] disabled:cursor-not-allowed disabled:opacity-40"
+            className={`flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium transition-colors disabled:cursor-not-allowed ${
+              canDecompose
+                ? "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--status-warn)] hover:text-[var(--status-warn)]"
+                : "border-[var(--select-border-disabled)] bg-[var(--select-bg-disabled)] text-[var(--select-fg-disabled)]"
+            }`}
           >
             <Ungroup className="h-3 w-3" />
             <span>展開（分解）</span>
@@ -539,7 +549,7 @@ export function CompoundSequenceBar({
           role="menu"
           data-testid="sequence-preset-dropdown"
           aria-label="新規シーケンスプリセット"
-          className="absolute top-[30px] left-2 z-30 w-[290px] rounded-[3px] border border-[var(--border-default)] bg-[#1c1f24] p-1 shadow-xl"
+          className="absolute top-[30px] left-2 z-30 w-[290px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-popover)] p-1 shadow-xl"
         >
           <div className="px-2 py-1 text-[9px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
             クイックシーケンスプリセット
@@ -576,10 +586,10 @@ export function CompoundSequenceBar({
         <nav
           data-testid="compound-breadcrumb-nav"
           aria-label="複合クリップ階層パンくず"
-          className="flex h-[26px] items-center justify-between gap-2 border-t border-[#8b5cf6]/35 bg-[#221d33] px-2.5 text-[10px]"
+          className="flex h-[26px] items-center justify-between gap-2 border-t border-[var(--compound-nav-border)] bg-[var(--compound-nav-bg)] px-2.5 text-[10px]"
         >
           <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
-            <span className="shrink-0 rounded-[2px] border border-[#8b5cf6]/60 bg-[#8b5cf6]/20 px-1.5 py-px text-[9px] font-semibold text-[#ddd6fe]">
+            <span className="shrink-0 rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg-strong)] px-1.5 py-px text-[9px] font-semibold text-[var(--tone-purple-fg)]">
               ネスト編集中
             </span>
 
@@ -587,7 +597,7 @@ export function CompoundSequenceBar({
               type="button"
               data-testid="breadcrumb-root-btn"
               onClick={() => handleExitToDepth(0)}
-              className="shrink-0 rounded-[2px] px-1 py-0.5 font-medium text-[#cbd5e1] hover:bg-white/10 hover:text-white"
+              className="shrink-0 rounded-[2px] px-1 py-0.5 font-medium text-[var(--compound-nav-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--compound-nav-fg)]"
             >
               {`${activeSequence.name} ${activeSequence.aspectLabel}`}
             </button>
@@ -596,14 +606,17 @@ export function CompoundSequenceBar({
               const isCurrent = index === state.breadcrumbStack.length - 1;
               return (
                 <div key={entry.compoundId} className="flex shrink-0 items-center gap-1">
-                  <ChevronRight className="h-3 w-3 text-[#a78bfa]" aria-hidden="true" />
+                  <ChevronRight
+                    className="h-3 w-3 text-[var(--tone-purple-icon)]"
+                    aria-hidden="true"
+                  />
                   <span aria-hidden="true" className="sr-only">
                     ›
                   </span>
                   {isCurrent ? (
                     <span
                       data-testid={`breadcrumb-current-${entry.compoundId}`}
-                      className="font-semibold text-[#f5f3ff]"
+                      className="font-semibold text-[var(--compound-nav-fg)]"
                     >
                       {`複合クリップ: ${entry.name}`}
                     </span>
@@ -612,7 +625,7 @@ export function CompoundSequenceBar({
                       type="button"
                       data-testid={`breadcrumb-depth-${index + 1}`}
                       onClick={() => handleExitToDepth(index + 1)}
-                      className="rounded-[2px] px-1 py-0.5 font-medium text-[#ddd6fe] hover:bg-white/10 hover:text-white"
+                      className="rounded-[2px] px-1 py-0.5 font-medium text-[var(--compound-nav-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--compound-nav-fg)]"
                     >
                       {`複合クリップ: ${entry.name}`}
                     </button>
@@ -628,8 +641,8 @@ export function CompoundSequenceBar({
                 data-testid="compound-breadcrumb-impact-badge"
                 className={`rounded-[2px] border px-1.5 py-px text-[9px] font-medium tabular-nums ${
                   effectiveUsageSummary.isShared
-                    ? "border-[#38bdf8]/60 bg-[#0c4a6e]/45 text-[#bae6fd]"
-                    : "border-[#10b981]/50 bg-[#064e3b]/40 text-[#a7f3d0]"
+                    ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg-strong)] text-[var(--tone-cyan-fg)]"
+                    : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg-strong)] text-[var(--tone-emerald-fg)]"
                 }`}
               >
                 {effectiveUsageSummary.isShared
@@ -646,7 +659,7 @@ export function CompoundSequenceBar({
               type="button"
               data-testid="exit-compound-clip-btn"
               onClick={handleExitCompound}
-              className="flex h-[20px] shrink-0 items-center gap-1 rounded-[2px] border border-[#a78bfa]/60 bg-[#312650] px-2 text-[10px] font-medium text-[#f5f3ff] hover:border-[#c4b5fd] hover:bg-[#3f3168]"
+              className="flex h-[20px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--compound-nav-btn-bg)] px-2 text-[10px] font-medium text-[var(--compound-nav-fg)] hover:bg-[var(--compound-nav-btn-bg-hover)]"
             >
               <ArrowLeft className="h-3 w-3" />
               <span>親タイムラインへ戻る</span>
@@ -659,10 +672,10 @@ export function CompoundSequenceBar({
         <div
           role="alert"
           data-testid="compound-cycle-error-banner"
-          className="flex items-center justify-between gap-2 border-t border-[#f43f5e]/55 bg-[#4c0519]/90 px-2.5 py-1 text-[10px] text-[#ffe4e6]"
+          className="flex items-center justify-between gap-2 border-t border-[var(--compound-error-border)] bg-[var(--compound-error-bg)] px-2.5 py-1 text-[10px] text-[var(--compound-error-fg)]"
         >
           <div className="flex min-w-0 items-center gap-1.5">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#fb7185]" />
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--status-danger)]" />
             <span className="truncate font-medium">{compoundErrorMessage}</span>
           </div>
           {onDismissCompoundError && (
@@ -670,7 +683,7 @@ export function CompoundSequenceBar({
               type="button"
               aria-label="エラー通知を閉じる"
               onClick={onDismissCompoundError}
-              className="rounded-[2px] p-0.5 text-[#fecdd3] hover:bg-white/10"
+              className="rounded-[2px] p-0.5 text-[var(--compound-error-fg)] hover:bg-[var(--bg-hover)]"
             >
               <X className="h-3 w-3" />
             </button>

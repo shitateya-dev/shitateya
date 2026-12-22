@@ -280,7 +280,7 @@ export function StoryboardCutEditor({
             <BookOpen className="h-3 w-3" />
             <span>脚本・設定参照</span>
             {cut.storyContext?.isFlashback && (
-              <span className="rounded-[2px] bg-[#4b3818] px-1 text-[9px] text-[#f3c669]">
+              <span className="rounded-[2px] bg-[var(--tone-amber-bg-strong)] px-1 text-[9px] font-semibold text-[var(--tone-amber-fg)]">
                 回想
               </span>
             )}
@@ -424,7 +424,7 @@ export function StoryboardCutEditor({
             <div className="space-y-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
               <div className="flex items-center justify-between">
                 <span className="flex items-center gap-1 text-[10px] font-semibold text-[var(--text-primary)]">
-                  <Volume2 className="h-3 w-3 text-[#59bf8f]" />
+                  <Volume2 className="h-3 w-3 text-[var(--status-ok)]" />
                   仮音声 / BGM・SE 紐づけ
                 </span>
                 {cut.audioAttachment && (
@@ -491,8 +491,8 @@ export function StoryboardCutEditor({
                   data-testid="cut-editor-media-status"
                   className={`rounded-[2px] px-1.5 py-0 text-[9px] font-semibold ${
                     cut.useFinalMedia
-                      ? "bg-[#173626] text-[#6ce0a8]"
-                      : "bg-[#222733] text-[#c7d0e0]"
+                      ? "bg-[var(--tone-emerald-bg-strong)] text-[var(--tone-emerald-fg)]"
+                      : "border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
                   }`}
                 >
                   {cut.useFinalMedia ? "本番素材を採用中" : "仮絵を表示中"}
@@ -545,7 +545,7 @@ export function StoryboardCutEditor({
                       type="button"
                       data-testid="cut-editor-toggle-rough-final-btn"
                       onClick={() => onToggleFinalMedia(cut.cutId)}
-                      className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[#2e7d57] bg-[#173626] px-2 text-[10px] font-medium text-[#7fe6b3] hover:bg-[#1f4833]"
+                      className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg-strong)] px-2 text-[10px] font-medium text-[var(--tone-emerald-fg)] hover:bg-[var(--tone-emerald-bg-hover)]"
                     >
                       <ArrowLeftRight className="h-3 w-3" />
                       <span>{cut.useFinalMedia ? "仮絵と比較" : "本番へ切替"}</span>
@@ -563,7 +563,7 @@ export function StoryboardCutEditor({
 
               {cut.finalMediaName && (
                 <div className="flex items-center gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] text-[var(--text-secondary)]">
-                  <CheckCircle2 className="h-3 w-3 shrink-0 text-[#59bf8f]" />
+                  <CheckCircle2 className="h-3 w-3 shrink-0 text-[var(--status-ok)]" />
                   <span className="truncate">
                     本番:{" "}
                     <strong className="text-[var(--text-primary)]">{cut.finalMediaName}</strong> ／
@@ -643,7 +643,7 @@ export function StoryboardCutEditor({
                 <div className="space-y-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="flex items-center gap-1 text-[10px] font-semibold text-[var(--text-primary)]">
-                      <Clock className="h-3 w-3 text-[#f0c975]" />
+                      <Clock className="h-3 w-3 text-[var(--status-warn)]" />
                       物語上の時点
                     </span>
                     <label className="flex cursor-pointer items-center gap-1 text-[10px] text-[var(--text-primary)]">
@@ -709,7 +709,7 @@ export function StoryboardCutEditor({
                     className="w-full resize-none rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 py-1 text-[10px] leading-relaxed text-[var(--text-primary)]"
                   />
                   {cut.storyContext.scriptRevisionNote && (
-                    <div className="rounded-[2px] border border-[#6e5628] bg-[#2e2414] px-2 py-1 text-[10px] text-[#f2c96c]">
+                    <div className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg-strong)] px-2 py-1 text-[10px] text-[var(--tone-amber-fg)]">
                       {cut.storyContext.scriptRevisionNote}
                     </div>
                   )}
@@ -735,7 +735,7 @@ export function StoryboardCutEditor({
                 <div className="space-y-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
                   <div className="flex items-center justify-between">
                     <span className="flex items-center gap-1 text-[10px] font-semibold text-[var(--text-primary)]">
-                      <Users className="h-3 w-3 text-[#7fb2ff]" />
+                      <Users className="h-3 w-3 text-[var(--accent-focus)]" />
                       採用した人物・衣装
                     </span>
                     <button

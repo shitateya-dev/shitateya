@@ -725,7 +725,7 @@ function getTrackPalette(
 ): TrackPalette {
   if (clip && isCompoundProxyClip(clip)) {
     return {
-      bg: "rgba(139, 92, 246, 0.24)",
+      bg: "var(--track-compound-bg)",
       bar: "#a78bfa",
       selected: "#ddd6fe",
     };
@@ -3829,11 +3829,11 @@ export function MultiTrackTimeline({
             data-testid="add-adjustment-clip-btn"
             onClick={() => proEditsStoreActions.addAdjustmentClip(studio.playheadMs, 2000)}
             title="現在位置に調整クリップ帯を追加"
-            className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[#8a63c6]/80 bg-[#342847]/80 text-[var(--text-primary)] hover:border-[#a882ff] hover:bg-[#3f3157] ${
+            className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg-strong)] text-[var(--tone-purple-fg)] hover:bg-[var(--tone-purple-bg-hover)] ${
               isCompactToolbar ? "gap-0.5 px-1 text-[9.5px]" : "gap-1 px-1.5 text-[10px]"
             }`}
           >
-            <Layers className="h-3 w-3 shrink-0 text-[#c4a7ff]" />
+            <Layers className="h-3 w-3 shrink-0 text-[var(--tone-purple-icon)]" />
             <span>+ 調整クリップ</span>
           </button>
         </div>
@@ -3961,22 +3961,22 @@ export function MultiTrackTimeline({
         <div
           data-testid="pro-trim-control-strip"
           data-active-trim-mode={trimMode}
-          className="flex h-[22px] min-h-[22px] shrink-0 items-center justify-between gap-x-2 border-b border-[#f59e0b]/35 bg-[#1b1916] px-2 text-[10px]"
+          className="flex h-[22px] min-h-[22px] shrink-0 items-center justify-between gap-x-2 border-b border-[var(--tone-amber-border)] bg-[var(--toast-warn-bg)] px-2 text-[10px]"
         >
           <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
-            <span className="shrink-0 whitespace-nowrap rounded-[2px] border border-[#f59e0b]/60 bg-[#f59e0b]/18 px-1.5 text-[9.5px] font-semibold text-[#fde68a]">
+            <span className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 text-[9.5px] font-semibold text-[var(--tone-amber-fg)]">
               {activeTrimModeMeta.fullLabel}
             </span>
             <span
               data-testid="trim-delta-hud"
               role="status"
               aria-live="polite"
-              className="shrink-0 whitespace-nowrap rounded-[2px] border border-white/15 bg-[#111318] px-1.5 font-mono text-[10px] font-semibold text-[#fef3c7] tabular-nums"
+              className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 font-mono text-[10px] font-semibold text-[var(--text-primary)] tabular-nums"
             >
               {liveTrimHudText}
             </span>
             {liveTrimHudClamped && (
-              <span className="shrink-0 whitespace-nowrap rounded-[2px] bg-[#f59e0b]/25 px-1 text-[9px] text-[#fcd34d]">
+              <span className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--tone-amber-bg)] px-1 text-[9px] font-semibold text-[var(--tone-amber-fg)]">
                 範囲上限
               </span>
             )}
@@ -4042,7 +4042,9 @@ export function MultiTrackTimeline({
                       data-cache-complete={isPreviewCacheComplete ? "true" : "false"}
                       title={previewCacheSummaryLabel}
                       className={`tabular-nums text-[9px] font-medium ${
-                        isPreviewCacheComplete ? "text-[#38bdf8]" : "text-[#f59e0b]"
+                        isPreviewCacheComplete
+                          ? "text-[var(--tone-cyan-fg)]"
+                          : "text-[var(--status-warn)]"
                       }`}
                     >
                       {previewCachePlan.readyCount}/{previewCachePlan.totalCount}
@@ -5051,7 +5053,10 @@ export function MultiTrackTimeline({
                                 isAudio ? "px-3.5" : "px-2"
                               }`}
                             >
-                              <span className="flex min-w-0 items-center gap-1 truncate text-[10px] font-medium text-[var(--text-primary)]">
+                              <span
+                                data-testid={`timeline-clip-label-${clip.id}`}
+                                className="flex min-w-0 items-center gap-1 truncate text-[10px] font-medium text-[var(--track-clip-fg)]"
+                              >
                                 {compoundSpec && (
                                   <>
                                     <span
@@ -5113,7 +5118,7 @@ export function MultiTrackTimeline({
                                   className={`pointer-events-auto relative z-30 flex h-[14px] items-center gap-0.5 rounded-[2px] px-1 text-[8px] font-semibold transition-opacity ${
                                     isClipMuted
                                       ? "border border-[#f87171]/85 bg-[#7f1d1d]/95 text-[#fee2e2] opacity-100 hover:bg-[#991b1b]"
-                                      : "border border-white/15 bg-[#141518]/75 text-[var(--text-secondary)] opacity-0 hover:border-white/40 hover:text-white group-hover:opacity-100 focus-visible:opacity-100"
+                                      : "border border-white/15 bg-[#141518]/75 text-[var(--track-clip-fg-muted)] opacity-0 hover:border-white/40 hover:text-white group-hover:opacity-100 focus-visible:opacity-100"
                                   }`}
                                 >
                                   {isClipMuted ? (
