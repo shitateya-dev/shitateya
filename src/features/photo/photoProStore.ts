@@ -126,6 +126,22 @@ import {
   resetMagicWandConfig,
   sanitizeMagicWandConfig,
 } from "./magicWandRefineEngine";
+import {
+  applyPerspectiveWarpPreset as applyPerspectiveWarpPresetToConfig,
+  clonePerspectiveWarpConfig,
+  createDefaultPerspectiveWarpConfig,
+  hasActivePerspectiveWarp,
+  normalizePerspectiveWarpConfig,
+  type PerspectiveCornerIndex,
+  type PerspectivePoint2D,
+  type PerspectiveWarpConfig,
+  type PerspectiveWarpPresetId,
+  resetPerspectiveWarpConfig,
+  togglePerspectiveWarpBypass as togglePerspectiveWarpBypassInConfig,
+  togglePerspectiveWarpEnabled as togglePerspectiveWarpEnabledInConfig,
+  updatePerspectiveWarpCorner as updatePerspectiveWarpCornerInConfig,
+  updatePerspectiveWarpKeystone as updatePerspectiveWarpKeystoneInConfig,
+} from "./perspectiveWarpEngine";
 import type { PhotoErrorDiagnostic } from "./photoErrorDiagnostics";
 import {
   type BrushStrokeRecord,
@@ -333,6 +349,9 @@ export interface PhotoProState {
   copiedLayerStyle: LayerStyleConfig | null;
   layerLiquify: Record<string, LiquifyConfig>;
   layerLiquifyByProject: Record<string, Record<string, LiquifyConfig>>;
+  layerPerspectiveWarp: Record<string, PerspectiveWarpConfig>;
+  layerPerspectiveWarpByProject: Record<string, Record<string, PerspectiveWarpConfig>>;
+  perspectiveWarpEditActive: boolean;
   layerBlendIf: Record<string, BlendIfConfig>;
   layerBlendIfByProject: Record<string, Record<string, BlendIfConfig>>;
   layerTextSpecs: Record<string, TextLayerSpecDto_Serialize>;
@@ -355,6 +374,7 @@ const PHOTO_MAGIC_WAND_STORAGE_KEY = "shitateya.photo.magicWand.v1";
 const PHOTO_COLOR_MATCH_WIPE_STORAGE_KEY = "shitateya.photo.colorMatchWipe.v1";
 const PHOTO_LEVELS_HSL_STORAGE_KEY = "shitateya.photo.levelsHsl.v1";
 const PHOTO_LIQUIFY_STORAGE_KEY = "shitateya.photo.liquify.v1";
+export const PHOTO_PERSPECTIVE_WARP_STORAGE_KEY = "shitateya.photo.perspectiveWarp.v1";
 const PHOTO_BLEND_IF_STORAGE_KEY = "shitateya.photo.blendIf.v1";
 
 const VALID_CROP_ASPECT_PRESETS = new Set<CropAspectPresetId>(
@@ -604,6 +624,79 @@ function clearPersistedPhotoLiquifyState(): void {
   if (!storage) return;
   try {
     storage.removeItem(PHOTO_LIQUIFY_STORAGE_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
+interface PersistedPhotoPerspectiveWarpPayload {
+  layerPerspectiveWarp?: Record<string, unknown>;
+  layerPerspectiveWarpByProject?: Record<string, Record<string, unknown>>;
+}
+
+function readPersistedPhotoPerspectiveWarpState(): {
+  layerPerspectiveWarp: Record<string, PerspectiveWarpConfig>;
+  layerPerspectiveWarpByProject: Record<string, Record<string, PerspectiveWarpConfig>>;
+} {
+  const storage = resolveLutStorage();
+  if (!storage) {
+    return { layerPerspectiveWarp: {}, layerPerspectiveWarpByProject: {} };
+  }
+  try {
+    const raw = storage.getItem(PHOTO_PERSPECTIVE_WARP_STORAGE_KEY);
+    if (!raw) {
+      return { layerPerspectiveWarp: {}, layerPerspectiveWarpByProject: {} };
+    }
+    const parsed = JSON.parse(raw) as PersistedPhotoPerspectiveWarpPayload;
+    const layerPerspectiveWarp: Record<string, PerspectiveWarpConfig> = {};
+    if (parsed?.layerPerspectiveWarp && typeof parsed.layerPerspectiveWarp === "object") {
+      for (const [layerId, entry] of Object.entries(parsed.layerPerspectiveWarp)) {
+        if (layerId) {
+          layerPerspectiveWarp[layerId] = normalizePerspectiveWarpConfig(entry);
+        }
+      }
+    }
+    const layerPerspectiveWarpByProject: Record<string, Record<string, PerspectiveWarpConfig>> = {};
+    if (
+      parsed?.layerPerspectiveWarpByProject &&
+      typeof parsed.layerPerspectiveWarpByProject === "object"
+    ) {
+      for (const [projectId, layerMap] of Object.entries(parsed.layerPerspectiveWarpByProject)) {
+        if (!projectId || !layerMap || typeof layerMap !== "object") continue;
+        const normalizedMap: Record<string, PerspectiveWarpConfig> = {};
+        for (const [layerId, entry] of Object.entries(layerMap)) {
+          if (layerId) {
+            normalizedMap[layerId] = normalizePerspectiveWarpConfig(entry);
+          }
+        }
+        layerPerspectiveWarpByProject[projectId] = normalizedMap;
+      }
+    }
+    return { layerPerspectiveWarp, layerPerspectiveWarpByProject };
+  } catch {
+    return { layerPerspectiveWarp: {}, layerPerspectiveWarpByProject: {} };
+  }
+}
+
+function writePersistedPhotoPerspectiveWarpState(current: PhotoProState): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    const payload = {
+      layerPerspectiveWarp: current.layerPerspectiveWarp,
+      layerPerspectiveWarpByProject: current.layerPerspectiveWarpByProject,
+    };
+    storage.setItem(PHOTO_PERSPECTIVE_WARP_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota / private mode failures
+  }
+}
+
+function clearPersistedPhotoPerspectiveWarpState(): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(PHOTO_PERSPECTIVE_WARP_STORAGE_KEY);
   } catch {
     // Ignore storage removal errors
   }
@@ -1268,6 +1361,12 @@ function createInitialState(hydrateStorage = true): PhotoProState {
         layerLiquify: {},
         layerLiquifyByProject: {},
       };
+  const persistedPerspectiveWarp = hydrateStorage
+    ? readPersistedPhotoPerspectiveWarpState()
+    : {
+        layerPerspectiveWarp: {},
+        layerPerspectiveWarpByProject: {},
+      };
   const persistedBlendIf = hydrateStorage
     ? readPersistedPhotoBlendIfState()
     : {
@@ -1352,6 +1451,9 @@ function createInitialState(hydrateStorage = true): PhotoProState {
     copiedLayerStyle: persistedLayerStyles.copiedLayerStyle,
     layerLiquify: persistedLiquify.layerLiquify,
     layerLiquifyByProject: persistedLiquify.layerLiquifyByProject,
+    layerPerspectiveWarp: persistedPerspectiveWarp.layerPerspectiveWarp,
+    layerPerspectiveWarpByProject: persistedPerspectiveWarp.layerPerspectiveWarpByProject,
+    perspectiveWarpEditActive: false,
     layerBlendIf: persistedBlendIf.layerBlendIf,
     layerBlendIfByProject: persistedBlendIf.layerBlendIfByProject,
     layerTextSpecs: {},
@@ -2248,6 +2350,93 @@ function updateLayerLiquifyConfig(
   });
   writePersistedPhotoLiquifyState(state);
   return cloneLiquifyConfig(nextConfig);
+}
+
+export function resolveLayerPerspectiveWarp(
+  proState: PhotoProState,
+  layerId?: string | null,
+  projectId?: string | null,
+): PerspectiveWarpConfig {
+  if (projectId && layerId && proState.layerPerspectiveWarpByProject[projectId]?.[layerId]) {
+    return proState.layerPerspectiveWarpByProject[projectId][layerId];
+  }
+  if (layerId && proState.layerPerspectiveWarp[layerId]) {
+    return proState.layerPerspectiveWarp[layerId];
+  }
+  return createDefaultPerspectiveWarpConfig();
+}
+
+export function resolveProjectPerspectiveWarpMap(
+  proState: PhotoProState,
+  projectId?: string | null,
+): Readonly<Record<string, PerspectiveWarpConfig>> {
+  if (projectId && proState.layerPerspectiveWarpByProject[projectId]) {
+    return {
+      ...proState.layerPerspectiveWarp,
+      ...proState.layerPerspectiveWarpByProject[projectId],
+    };
+  }
+  return proState.layerPerspectiveWarp;
+}
+
+export function hasActivePerspectiveWarpForLayer(
+  proState: PhotoProState,
+  layerId?: string | null,
+  projectId?: string | null,
+): boolean {
+  if (!layerId) return false;
+  return hasActivePerspectiveWarp(resolveLayerPerspectiveWarp(proState, layerId, projectId));
+}
+
+function updateLayerPerspectiveWarpConfig(
+  layerId: string,
+  projectId: string | null | undefined,
+  updater: (current: PerspectiveWarpConfig) => PerspectiveWarpConfig,
+): PerspectiveWarpConfig {
+  let nextConfig: PerspectiveWarpConfig = createDefaultPerspectiveWarpConfig();
+  setState((prev) => {
+    if (projectId) {
+      const projectMap = prev.layerPerspectiveWarpByProject[projectId] ?? {};
+      const current = projectMap[layerId] ?? createDefaultPerspectiveWarpConfig();
+      nextConfig = normalizePerspectiveWarpConfig(updater(current));
+      return {
+        ...prev,
+        layerPerspectiveWarpByProject: {
+          ...prev.layerPerspectiveWarpByProject,
+          [projectId]: {
+            ...projectMap,
+            [layerId]: nextConfig,
+          },
+        },
+      };
+    }
+    const syncedProjectId = retouchSyncContext.projectId;
+    const current =
+      (syncedProjectId && prev.layerPerspectiveWarpByProject[syncedProjectId]?.[layerId]) ||
+      prev.layerPerspectiveWarp[layerId] ||
+      createDefaultPerspectiveWarpConfig();
+    nextConfig = normalizePerspectiveWarpConfig(updater(current));
+    return {
+      ...prev,
+      layerPerspectiveWarp: {
+        ...prev.layerPerspectiveWarp,
+        [layerId]: nextConfig,
+      },
+      ...(syncedProjectId
+        ? {
+            layerPerspectiveWarpByProject: {
+              ...prev.layerPerspectiveWarpByProject,
+              [syncedProjectId]: {
+                ...(prev.layerPerspectiveWarpByProject[syncedProjectId] ?? {}),
+                [layerId]: nextConfig,
+              },
+            },
+          }
+        : {}),
+    };
+  });
+  writePersistedPhotoPerspectiveWarpState(state);
+  return clonePerspectiveWarpConfig(nextConfig);
 }
 
 export function resolveLayerBlendIf(
@@ -3763,6 +3952,123 @@ export const photoProActions = {
       layerLiquifyByProject: persisted.layerLiquifyByProject,
     }));
   },
+  getLayerPerspectiveWarp(layerId: string, projectId?: string | null): PerspectiveWarpConfig {
+    return clonePerspectiveWarpConfig(resolveLayerPerspectiveWarp(state, layerId, projectId));
+  },
+  setLayerPerspectiveWarp(
+    layerId: string,
+    config: PerspectiveWarpConfig,
+    projectId?: string | null,
+  ): PerspectiveWarpConfig {
+    return updateLayerPerspectiveWarpConfig(layerId, projectId, () =>
+      clonePerspectiveWarpConfig(config),
+    );
+  },
+  setLayerPerspectiveCorner(
+    layerId: string,
+    cornerIndex: PerspectiveCornerIndex,
+    point: Partial<PerspectivePoint2D>,
+    projectId?: string | null,
+  ): PerspectiveWarpConfig {
+    return updateLayerPerspectiveWarpConfig(layerId, projectId, (current) =>
+      updatePerspectiveWarpCornerInConfig(current, cornerIndex, point),
+    );
+  },
+  setLayerPerspectiveKeystone(
+    layerId: string,
+    patch: { verticalKeystone?: number; horizontalKeystone?: number },
+    projectId?: string | null,
+  ): PerspectiveWarpConfig {
+    return updateLayerPerspectiveWarpConfig(layerId, projectId, (current) =>
+      updatePerspectiveWarpKeystoneInConfig(current, patch),
+    );
+  },
+  applyLayerPerspectiveWarpPreset(
+    layerId: string,
+    presetId: PerspectiveWarpPresetId,
+    projectId?: string | null,
+  ): PerspectiveWarpConfig {
+    return updateLayerPerspectiveWarpConfig(layerId, projectId, (current) =>
+      applyPerspectiveWarpPresetToConfig(presetId, current),
+    );
+  },
+  toggleLayerPerspectiveWarpBypass(
+    layerId: string,
+    projectId?: string | null,
+  ): PerspectiveWarpConfig {
+    return updateLayerPerspectiveWarpConfig(layerId, projectId, (current) =>
+      togglePerspectiveWarpBypassInConfig(current),
+    );
+  },
+  toggleLayerPerspectiveWarpEnabled(
+    layerId: string,
+    projectId?: string | null,
+  ): PerspectiveWarpConfig {
+    return updateLayerPerspectiveWarpConfig(layerId, projectId, (current) =>
+      togglePerspectiveWarpEnabledInConfig(current),
+    );
+  },
+  resetLayerPerspectiveWarp(layerId: string, projectId?: string | null): PerspectiveWarpConfig {
+    const currentGrid = resolveLayerPerspectiveWarp(state, layerId, projectId).showGridOverlay;
+    setState((prev) => {
+      if (projectId) {
+        const projectMap = prev.layerPerspectiveWarpByProject[projectId];
+        if (!projectMap || !(layerId in projectMap)) return prev;
+        const nextProjectMap = { ...projectMap };
+        delete nextProjectMap[layerId];
+        return {
+          ...prev,
+          layerPerspectiveWarpByProject: {
+            ...prev.layerPerspectiveWarpByProject,
+            [projectId]: nextProjectMap,
+          },
+        };
+      }
+      const nextUnscoped = { ...prev.layerPerspectiveWarp };
+      delete nextUnscoped[layerId];
+      const syncedProjectId = retouchSyncContext.projectId;
+      let nextByProject = prev.layerPerspectiveWarpByProject;
+      if (syncedProjectId && prev.layerPerspectiveWarpByProject[syncedProjectId]?.[layerId]) {
+        const nextProjectMap = { ...prev.layerPerspectiveWarpByProject[syncedProjectId] };
+        delete nextProjectMap[layerId];
+        nextByProject = {
+          ...prev.layerPerspectiveWarpByProject,
+          [syncedProjectId]: nextProjectMap,
+        };
+      }
+      return {
+        ...prev,
+        layerPerspectiveWarp: nextUnscoped,
+        layerPerspectiveWarpByProject: nextByProject,
+      };
+    });
+    writePersistedPhotoPerspectiveWarpState(state);
+    return resetPerspectiveWarpConfig(currentGrid);
+  },
+  setPerspectiveWarpEditActive(active: boolean): void {
+    setState((prev) => ({
+      ...prev,
+      perspectiveWarpEditActive: Boolean(active),
+      ...(active ? { magicWandSeedPickActive: false } : {}),
+    }));
+  },
+  togglePerspectiveWarpEditActive(): boolean {
+    const next = !state.perspectiveWarpEditActive;
+    setState((prev) => ({
+      ...prev,
+      perspectiveWarpEditActive: next,
+      ...(next ? { magicWandSeedPickActive: false } : {}),
+    }));
+    return next;
+  },
+  hydratePerspectiveWarpFromStorage(): void {
+    const persisted = readPersistedPhotoPerspectiveWarpState();
+    setState((prev) => ({
+      ...prev,
+      layerPerspectiveWarp: persisted.layerPerspectiveWarp,
+      layerPerspectiveWarpByProject: persisted.layerPerspectiveWarpByProject,
+    }));
+  },
   getLayerBlendIf(layerId: string, projectId?: string | null): BlendIfConfig {
     return cloneBlendIfConfig(resolveLayerBlendIf(state, layerId, projectId));
   },
@@ -3975,6 +4281,7 @@ export const photoProActions = {
       clearPersistedPhotoColorMatchWipeState();
       clearPersistedPhotoLevelsHslState();
       clearPersistedPhotoLiquifyState();
+      clearPersistedPhotoPerspectiveWarpState();
       clearPersistedPhotoBlendIfState();
     }
     retouchSyncContext = { ...DEFAULT_RETOUCH_SYNC_CONTEXT };

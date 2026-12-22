@@ -77,6 +77,11 @@ import {
 } from "./guidesAlignmentEngine";
 import { samplePixelHexAtNormalizedCoords } from "./magicWandRefineEngine";
 import {
+  computePerspectiveGridLines,
+  PERSPECTIVE_CORNER_META,
+  type PerspectiveCornerIndex,
+} from "./perspectiveWarpEngine";
+import {
   applyToneEyedropperSample,
   getPhotoCompareEyedropperState,
   photoCompareEyedropperActions,
@@ -107,6 +112,7 @@ import {
   photoProActions,
   type RulerGuideAxis,
   resolveEffectiveLayerTransform,
+  resolveLayerPerspectiveWarp,
   resolveProjectCanvasExtensionFill,
   resolveProjectMagicWandPreviewSample,
   type SpotHealingPatchRecord,
@@ -696,6 +702,16 @@ export function PhotoViewport({
         : proState.layerLiquify,
     [proState.layerLiquify, proState.layerLiquifyByProject, projectId],
   );
+  const activeLayerPerspectiveWarp = useMemo(
+    () =>
+      projectId && proState.layerPerspectiveWarpByProject[projectId]
+        ? {
+            ...proState.layerPerspectiveWarp,
+            ...proState.layerPerspectiveWarpByProject[projectId],
+          }
+        : proState.layerPerspectiveWarp,
+    [proState.layerPerspectiveWarp, proState.layerPerspectiveWarpByProject, projectId],
+  );
   const gradientPatternState = useGradientPatternState();
   const activeLayerGradientPattern = useMemo(
     () => resolveProjectGradientPatternMap(gradientPatternState, projectId),
@@ -732,6 +748,26 @@ export function PhotoViewport({
   const isDodgeBurnPaintInteractive = Boolean(
     hasLayers && retouchTargetLayerId && dodgeBurnState.paintActive,
   );
+  const isPerspectiveWarpEditInteractive = Boolean(
+    hasLayers && retouchTargetLayerId && proState.perspectiveWarpEditActive,
+  );
+  const activeTargetPerspectiveWarp = useMemo(
+    () => resolveLayerPerspectiveWarp(proState, retouchTargetLayerId, projectId),
+    [proState, retouchTargetLayerId, projectId],
+  );
+  const perspectiveWarpGridLines = useMemo(
+    () =>
+      isPerspectiveWarpEditInteractive && activeTargetPerspectiveWarp.showGridOverlay
+        ? computePerspectiveGridLines(activeTargetPerspectiveWarp.corners, 3)
+        : [],
+    [
+      isPerspectiveWarpEditInteractive,
+      activeTargetPerspectiveWarp.showGridOverlay,
+      activeTargetPerspectiveWarp.corners,
+    ],
+  );
+  const [draggingPerspectiveCorner, setDraggingPerspectiveCorner] =
+    useState<PerspectiveCornerIndex | null>(null);
   const detailDehazeState = usePhotoDetailDehazeState();
   const activeLayerDetailDehazeMap = useMemo(
     () => resolveProjectPhotoDetailDehazeMap(detailDehazeState, projectId),
@@ -986,6 +1022,58 @@ export function PhotoViewport({
 
   // Enter / Escape / Backspace shortcuts for Pen & Lasso interactive drawing
   useEffect(() => {
+    if (!isPerspectiveWarpEditInteractive || typeof window === "undefined") return;
+    const onEscapePerspective = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        photoProActions.setPerspectiveWarpEditActive(false);
+        setDraggingPerspectiveCorner(null);
+      }
+    };
+    window.addEventListener("keydown", onEscapePerspective);
+    return () => window.removeEventListener("keydown", onEscapePerspective);
+  }, [isPerspectiveWarpEditInteractive]);
+
+  const beginPerspectiveCornerDrag = useCallback(
+    (cornerIndex: PerspectiveCornerIndex, e: React.PointerEvent<HTMLButtonElement>) => {
+      if (!retouchTargetLayerId || !stageRef.current) return;
+      e.stopPropagation();
+      e.preventDefault();
+      setDraggingPerspectiveCorner(cornerIndex);
+
+      const updateFromClient = (clientX: number, clientY: number) => {
+        const stageEl = stageRef.current;
+        if (!stageEl) return;
+        const rect = stageEl.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const nx = (clientX - rect.left) / rect.width;
+        const ny = (clientY - rect.top) / rect.height;
+        photoProActions.setLayerPerspectiveCorner(
+          retouchTargetLayerId,
+          cornerIndex,
+          { x: nx, y: ny },
+          projectId,
+        );
+      };
+
+      const onPointerMove = (moveEvt: PointerEvent) => {
+        updateFromClient(moveEvt.clientX, moveEvt.clientY);
+      };
+      const onPointerUp = () => {
+        setDraggingPerspectiveCorner(null);
+        window.removeEventListener("pointermove", onPointerMove);
+        window.removeEventListener("pointerup", onPointerUp);
+        window.removeEventListener("pointercancel", onPointerUp);
+      };
+
+      window.addEventListener("pointermove", onPointerMove);
+      window.addEventListener("pointerup", onPointerUp);
+      window.addEventListener("pointercancel", onPointerUp);
+    },
+    [retouchTargetLayerId, projectId],
+  );
+
+  // Enter / Escape / Backspace shortcuts for Pen & Lasso interactive drawing (existing)
+  useEffect(() => {
     if (typeof window === "undefined") return;
     const isVectorOrLassoTool =
       activeTool === "pen" || activeTool === "lasso" || activeTool === "polygonal_lasso";
@@ -1159,6 +1247,7 @@ export function PhotoViewport({
       magicWand: activeMagicWand,
       layerStyles: proState.layerStyles,
       layerLiquify: activeLayerLiquify,
+      layerPerspectiveWarp: activeLayerPerspectiveWarp,
       layerBlendIf: activeLayerBlendIf,
       layerGradientPattern: activeLayerGradientPattern,
       layerTextWarpTelop: activeLayerTextWarpTelop,
@@ -1199,6 +1288,7 @@ export function PhotoViewport({
         magicWand: null,
         layerStyles: null,
         layerLiquify: null,
+        layerPerspectiveWarp: null,
         layerBlendIf: null,
         layerGradientPattern: null,
         layerTextWarpTelop: null,
@@ -1229,6 +1319,7 @@ export function PhotoViewport({
     activeMagicWand,
     proState.layerStyles,
     activeLayerLiquify,
+    activeLayerPerspectiveWarp,
     activeLayerBlendIf,
     activeLayerGradientPattern,
     activeLayerTextWarpTelop,
@@ -2644,7 +2735,11 @@ export function PhotoViewport({
       return;
     }
 
-    if (isRetouchPaintInteractive || isDodgeBurnPaintInteractive) {
+    if (
+      isRetouchPaintInteractive ||
+      isDodgeBurnPaintInteractive ||
+      isPerspectiveWarpEditInteractive
+    ) {
       return;
     }
     if (proState.magicWandSeedPickActive || activeTool === "magic_wand") {
@@ -2766,7 +2861,11 @@ export function PhotoViewport({
       }
       return;
     }
-    if (isRetouchPaintInteractive || isDodgeBurnPaintInteractive) {
+    if (
+      isRetouchPaintInteractive ||
+      isDodgeBurnPaintInteractive ||
+      isPerspectiveWarpEditInteractive
+    ) {
       return;
     }
     if (proState.magicWandSeedPickActive || activeTool === "magic_wand") {
@@ -4059,7 +4158,7 @@ export function PhotoViewport({
           )}
 
           {/* Direct Layer Free Transform Bounding Box, 8-Way Resize Handles & Rotation Handle */}
-          {selectedLayerBox && selectedLayer && (
+          {selectedLayerBox && selectedLayer && !isPerspectiveWarpEditInteractive && (
             <div
               data-testid="layer-transform-overlay"
               className="pointer-events-none absolute inset-0 z-20"
@@ -4328,6 +4427,130 @@ export function PhotoViewport({
                 <span className="absolute top-1/2 left-0 right-0 h-[1.5px] -translate-y-1/2 bg-[#38bdf8] shadow-[0_0_2px_rgba(0,0,0,0.95)]" />
               </div>
             )}
+
+          {/* Interactive 4-Corner Perspective Warp Quad, 3×3 Projective Grid & Corner Handles */}
+          {isPerspectiveWarpEditInteractive && (
+            <div
+              data-testid="perspective-warp-viewport-overlay"
+              data-viewport-control="true"
+              className="pointer-events-none absolute inset-0 z-30 overflow-visible"
+            >
+              <svg
+                data-testid="perspective-warp-svg-wireframe"
+                viewBox="0 0 100 100"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
+              >
+                {/* Reference original document boundary */}
+                <rect
+                  x="0"
+                  y="0"
+                  width="100"
+                  height="100"
+                  fill="none"
+                  stroke="rgba(255, 255, 255, 0.32)"
+                  strokeDasharray="2 1.5"
+                  strokeWidth="0.4"
+                  vectorEffect="non-scaling-stroke"
+                />
+                {/* Warped 4-corner quad polygon */}
+                <polygon
+                  data-testid="perspective-warp-quad-polygon"
+                  points={activeTargetPerspectiveWarp.corners
+                    .map((pt) => `${(pt.x * 100).toFixed(2)},${(pt.y * 100).toFixed(2)}`)
+                    .join(" ")}
+                  fill="rgba(56, 189, 248, 0.08)"
+                  stroke="#38bdf8"
+                  strokeWidth="1.6"
+                  vectorEffect="non-scaling-stroke"
+                />
+                {/* 3×3 projective perspective wireframe grid (viewport-only, never exported) */}
+                {activeTargetPerspectiveWarp.showGridOverlay &&
+                  perspectiveWarpGridLines.map((line) => (
+                    <line
+                      key={`pgrid-${line.x1.toFixed(4)}-${line.y1.toFixed(4)}-${line.x2.toFixed(4)}-${line.y2.toFixed(4)}`}
+                      data-testid="perspective-warp-grid-line"
+                      x1={(line.x1 * 100).toFixed(2)}
+                      y1={(line.y1 * 100).toFixed(2)}
+                      x2={(line.x2 * 100).toFixed(2)}
+                      y2={(line.y2 * 100).toFixed(2)}
+                      stroke="rgba(56, 189, 248, 0.72)"
+                      strokeWidth="1"
+                      strokeDasharray="3 2"
+                      vectorEffect="non-scaling-stroke"
+                    />
+                  ))}
+              </svg>
+
+              {/* 4 Draggable Corner Handles (左上 / 右上 / 右下 / 左下) */}
+              {PERSPECTIVE_CORNER_META.map((corner) => {
+                const pt = activeTargetPerspectiveWarp.corners[corner.index];
+                const isDraggingThis = draggingPerspectiveCorner === corner.index;
+                const labelPosClass =
+                  corner.key === "topLeft"
+                    ? "-top-5 -left-1"
+                    : corner.key === "topRight"
+                      ? "-top-5 -right-1"
+                      : corner.key === "bottomRight"
+                        ? "top-4 -right-1"
+                        : "top-4 -left-1";
+                return (
+                  <button
+                    key={corner.key}
+                    type="button"
+                    data-testid={`perspective-warp-handle-${corner.key}`}
+                    data-perspective-corner={corner.key}
+                    data-corner-index={corner.index}
+                    data-viewport-control="true"
+                    aria-label={`${corner.label}ハンドルをドラッグして透視変形`}
+                    title={`${corner.label} (${Math.round(pt.x * 100)}%, ${Math.round(pt.y * 100)}%)`}
+                    onPointerDown={(e) => beginPerspectiveCornerDrag(corner.index, e)}
+                    style={{
+                      left: `${pt.x * 100}%`,
+                      top: `${pt.y * 100}%`,
+                    }}
+                    className={`pointer-events-auto absolute flex h-4 w-4 -translate-x-1/2 -translate-y-1/2 cursor-grab items-center justify-center rounded-full border-2 border-white shadow-[0_0_0_1.5px_rgba(0,0,0,0.75)] transition-transform active:cursor-grabbing ${
+                      isDraggingThis
+                        ? "scale-125 bg-[#f59e0b]"
+                        : "bg-[#0ea5e9] hover:scale-110 hover:bg-[#38bdf8]"
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute whitespace-nowrap rounded-[2px] border border-[#38bdf8]/70 bg-[#11141a]/90 px-1 py-0 text-[9px] font-semibold leading-tight text-white shadow ${labelPosClass}`}
+                    >
+                      {corner.label}
+                    </span>
+                  </button>
+                );
+              })}
+
+              {/* Interactive Perspective Warp Live HUD Banner */}
+              <div
+                data-testid="perspective-warp-active-hud"
+                data-viewport-control="true"
+                className="pointer-events-auto absolute top-2 left-2 z-30 flex items-center gap-2 rounded-[2px] border border-[#38bdf8]/80 bg-[var(--bg-canvas)]/92 px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] shadow"
+              >
+                <span>
+                  {draggingPerspectiveCorner !== null
+                    ? `${PERSPECTIVE_CORNER_META[draggingPerspectiveCorner].label}を移動中 (${Math.round(activeTargetPerspectiveWarp.corners[draggingPerspectiveCorner].x * 100)}%, ${Math.round(activeTargetPerspectiveWarp.corners[draggingPerspectiveCorner].y * 100)}%)`
+                    : "四隅ドラッグ編集（左上・右上・右下・左下をドラッグ · Esc で終了）"}
+                </span>
+                <button
+                  type="button"
+                  data-testid="perspective-warp-hud-exit-btn"
+                  onClick={() => {
+                    photoProActions.setPerspectiveWarpEditActive(false);
+                    setDraggingPerspectiveCorner(null);
+                  }}
+                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  完了
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Interactive Retouch Studio Live HUD Banner */}
           {isRetouchPaintInteractive && (

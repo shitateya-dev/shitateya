@@ -89,7 +89,15 @@ import {
   type MagicWandPreviewSample,
   resetMagicWandConfig,
 } from "../photo/magicWandRefineEngine";
+import { PerspectiveWarpPanel } from "../photo/PerspectiveWarpPanel";
 import { PhotoDetailDehazePanel } from "../photo/PhotoDetailDehazePanel";
+import {
+  createDefaultPerspectiveWarpConfig,
+  hasActivePerspectiveWarp,
+  isIdentityPerspectiveWarpConfig,
+  type PerspectiveWarpConfig,
+  resetPerspectiveWarpConfig,
+} from "../photo/perspectiveWarpEngine";
 import {
   photoCompareEyedropperActions,
   undoLastToneEyedropperSample,
@@ -111,6 +119,7 @@ import {
   photoProActions,
   resolveLayerBlendIf,
   resolveLayerLiquify,
+  resolveLayerPerspectiveWarp,
   resolveLayerStyle,
   resolveProjectColorMatchWipe,
   resolveProjectCropStraighten,
@@ -285,6 +294,7 @@ export interface PhotoInspectorProps {
   magicWand?: MagicWandConfig;
   magicWandSample?: MagicWandPreviewSample | null;
   liquify?: LiquifyConfig;
+  perspectiveWarp?: PerspectiveWarpConfig;
   cropStraighten?: CropStraightenConfig;
   lensPerspective?: LensPerspectiveConfig;
   initialOpenSection?: PhotoInspectorExtendedSectionId | "crop" | "all";
@@ -300,6 +310,7 @@ export interface PhotoInspectorProps {
   initialDetailDehazeOpen?: boolean;
   initialMagicWandOpen?: boolean;
   initialLiquifyOpen?: boolean;
+  initialPerspectiveWarpOpen?: boolean;
   initialCropStraightenOpen?: boolean;
   initialLensPerspectiveOpen?: boolean;
   initialLevelsHslOpen?: boolean;
@@ -317,6 +328,7 @@ export interface PhotoInspectorProps {
   onTextWarpTelopChange?: (layerId: string, next: TextWarpTelopConfig) => void;
   onMagicWandChange?: (next: MagicWandConfig) => void;
   onLiquifyChange?: (layerId: string, next: LiquifyConfig) => void;
+  onPerspectiveWarpChange?: (layerId: string, next: PerspectiveWarpConfig) => void;
   onCropStraightenChange?: (next: CropStraightenConfig) => void;
   onApplyCropStraighten?: (config: CropStraightenConfig) => void;
   onLensPerspectiveChange?: (next: LensPerspectiveConfig) => void;
@@ -367,6 +379,7 @@ export function PhotoInspector({
   magicWand: controlledMagicWand,
   magicWandSample: controlledMagicWandSample,
   liquify: controlledLiquify,
+  perspectiveWarp: controlledPerspectiveWarp,
   cropStraighten: controlledCropStraighten,
   lensPerspective: controlledLensPerspective,
   initialOpenSection = "grade",
@@ -382,6 +395,7 @@ export function PhotoInspector({
   initialDetailDehazeOpen,
   initialMagicWandOpen,
   initialLiquifyOpen,
+  initialPerspectiveWarpOpen,
   initialCropStraightenOpen,
   initialLensPerspectiveOpen,
   initialLevelsHslOpen,
@@ -399,6 +413,7 @@ export function PhotoInspector({
   onTextWarpTelopChange,
   onMagicWandChange,
   onLiquifyChange,
+  onPerspectiveWarpChange,
   onCropStraightenChange,
   onApplyCropStraighten,
   onLensPerspectiveChange,
@@ -459,6 +474,9 @@ export function PhotoInspector({
   );
   const [liquifyOpen, setLiquifyOpen] = useState(
     initialLiquifyOpen ?? (isAllOpenInitial || normalizedInitialSection === "liquify"),
+  );
+  const [perspectiveWarpOpen, setPerspectiveWarpOpen] = useState(
+    initialPerspectiveWarpOpen ?? false,
   );
   const [cropStraightenOpen, setCropStraightenOpen] = useState(
     initialCropStraightenOpen ??
@@ -1196,6 +1214,46 @@ export function PhotoInspector({
     onLiquifyChange?.(targetLayerId, resetConfig ?? createDefaultLiquifyConfig());
   };
 
+  const activePerspectiveWarpLayerId =
+    selectedLayer?.id ?? project?.layers[project.layers.length - 1]?.id ?? null;
+  const activePerspectiveWarp = useMemo(
+    () =>
+      controlledPerspectiveWarp ??
+      resolveLayerPerspectiveWarp(proState, activePerspectiveWarpLayerId, project?.id ?? null),
+    [controlledPerspectiveWarp, proState, activePerspectiveWarpLayerId, project?.id],
+  );
+  const perspectiveWarpModified = hasActivePerspectiveWarp(activePerspectiveWarp);
+  const perspectiveWarpHasNonDefault = !isIdentityPerspectiveWarpConfig(activePerspectiveWarp);
+  const perspectiveWarpVisible =
+    activeCategory === "effects" || allSectionsMode || perspectiveWarpOpen;
+
+  const handlePerspectiveWarpChange = (next: PerspectiveWarpConfig) => {
+    const targetLayerId = activePerspectiveWarpLayerId;
+    if (!targetLayerId) return;
+    if (!controlledPerspectiveWarp) {
+      photoProActions.setLayerPerspectiveWarp(targetLayerId, next, project?.id ?? null);
+    }
+    onPerspectiveWarpChange?.(targetLayerId, next);
+  };
+
+  const handleResetPerspectiveWarp = () => {
+    const targetLayerId = activePerspectiveWarpLayerId;
+    if (!targetLayerId) return;
+    const resetConfig = controlledPerspectiveWarp
+      ? resetPerspectiveWarpConfig(activePerspectiveWarp.showGridOverlay)
+      : photoProActions.resetLayerPerspectiveWarp(targetLayerId, project?.id ?? null);
+    onPerspectiveWarpChange?.(targetLayerId, resetConfig ?? createDefaultPerspectiveWarpConfig());
+  };
+
+  const handleTogglePerspectiveWarpEdit = () => {
+    if (!project || !activePerspectiveWarpLayerId) return;
+    if (!proState.perspectiveWarpEditActive) {
+      retouchHealActions.setPaintActive(false);
+      dodgeBurnActions.setPaintActive(false);
+    }
+    photoProActions.togglePerspectiveWarpEditActive();
+  };
+
   const activeRetouchLayerId =
     selectedLayer?.id ?? project?.layers[project.layers.length - 1]?.id ?? null;
   const activeRetouchHeal = useMemo(
@@ -1385,7 +1443,9 @@ export function PhotoInspector({
         >
           {PHOTO_INSPECTOR_CATEGORIES.map((category) => {
             const isSelected = !allSectionsMode && activeCategory === category.id;
-            const hasModified = category.sections.some((secId) => modifiedIndicators[secId]);
+            const hasModified =
+              category.sections.some((secId) => modifiedIndicators[secId]) ||
+              (category.id === "effects" && perspectiveWarpModified);
             return (
               <button
                 key={category.id}
@@ -2090,6 +2150,62 @@ export function PhotoInspector({
             </div>
           )}
         </div>
+
+        {/* 透視変形・台形補正（効果・変形カテゴリ内、初期折りたたみ <details>） */}
+        <details
+          data-testid="photo-inspector-perspective-warp-section"
+          hidden={!perspectiveWarpVisible}
+          open={perspectiveWarpOpen}
+          onToggle={(e) => setPerspectiveWarpOpen(e.currentTarget.open)}
+          className={perspectiveWarpVisible ? "border-b border-[var(--border-subtle)]" : "hidden"}
+        >
+          <summary
+            data-testid="photo-perspective-warp-summary"
+            className="flex h-[28px] cursor-pointer list-none items-center justify-between gap-1 bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] select-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] [&::-webkit-details-marker]:hidden"
+          >
+            <span className="flex min-w-0 items-center gap-1">
+              {perspectiveWarpOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate whitespace-nowrap">透視変形・台形補正</span>
+              {(proState.perspectiveWarpEditActive ||
+                !activePerspectiveWarp.enabled ||
+                activePerspectiveWarp.bypassed ||
+                perspectiveWarpHasNonDefault) && (
+                <span
+                  data-testid="photo-perspective-warp-badge"
+                  className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                >
+                  {activePerspectiveWarp.bypassed
+                    ? "比較中"
+                    : !activePerspectiveWarp.enabled
+                      ? "一時無効"
+                      : proState.perspectiveWarpEditActive
+                        ? "編集中"
+                        : "適用中"}
+                </span>
+              )}
+            </span>
+            {perspectiveWarpModified && (
+              <span
+                aria-hidden="true"
+                data-testid="photo-perspective-warp-modified-dot"
+                className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
+          </summary>
+          <PerspectiveWarpPanel
+            config={activePerspectiveWarp}
+            layerName={selectedLayer?.name}
+            editActive={proState.perspectiveWarpEditActive}
+            disabled={!project || !activePerspectiveWarpLayerId}
+            onChange={handlePerspectiveWarpChange}
+            onToggleEditActive={handleTogglePerspectiveWarpEdit}
+            onReset={handleResetPerspectiveWarp}
+          />
+        </details>
 
         {/* Per-Layer Non-Destructive Layer Styles (fx) Section */}
         <div
