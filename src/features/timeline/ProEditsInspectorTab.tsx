@@ -17,6 +17,7 @@ import { PrecisionSlider } from "../../app/PrecisionSlider";
 import { formatRulerLabel } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { TimelineClipDto_Serialize } from "../../generated/bindings";
+import { AutoCutScenePanel } from "./AutoCutScenePanel";
 import {
   type AdjustmentClipSpec,
   type AudioSplitEditSpec,
@@ -1058,6 +1059,9 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
           </div>
         )}
       </section>
+
+      {/* 6. Auto Silence Jump-Cut & Scene Cut Detection (default-collapsed) */}
+      <AutoCutScenePanel studio={studio} selectedClip={selectedClip} />
     </div>
   );
 }

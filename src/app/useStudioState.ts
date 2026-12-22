@@ -14,6 +14,13 @@ import {
   type PresetKeyframeTemplate,
 } from "../features/presets/presetCatalog";
 import { getRecoveryState } from "../features/recovery/recoveryStore";
+import {
+  type DetectedSceneCut,
+  planBatchSceneSplits,
+  planSilenceRippleCutEdits,
+  registerBrowserMediaBlobUrl,
+  type SpeechSegment,
+} from "../features/timeline/autoCutSceneEngine";
 import type { CompiledMulticamTimelineClip } from "../features/timeline/multicamEngine";
 import { clearProjectMixerOverrides } from "../features/timeline/playbackEngine";
 import {
@@ -1071,6 +1078,189 @@ export async function executeThreePointEditOnClient(params: {
   };
 }
 
+export interface ApplySilenceRippleCutResult {
+  readonly timeline: TimelineSnapshotDto_Serialize;
+  readonly trackId: string;
+  readonly replacementClipIds: readonly string[];
+  readonly totalSavedMs: number;
+  readonly savedPercent: number;
+  readonly shiftedDownstreamCount: number;
+}
+
+/**
+ * 選択クリップの検出発話区間だけを隙間なく詰め、同一トラック上の後続クリップを
+ * 短縮時間ぶん左へリップル移動して反映する。
+ */
+export async function executeSilenceRippleCutOnClient(params: {
+  readonly client: StudioClient;
+  readonly project: ProjectSnapshotDto_Serialize;
+  readonly timeline: TimelineSnapshotDto_Serialize;
+  readonly trackId: string;
+  readonly clipId: string;
+  readonly speechSegments: readonly SpeechSegment[];
+}): Promise<ApplySilenceRippleCutResult | null> {
+  const { client, project, timeline, trackId, clipId, speechSegments } = params;
+  const targetTrack = timeline.tracks.find((track) => track.id === trackId);
+  const targetClip = targetTrack?.clips.find((clip) => clip.id === clipId);
+  if (!targetTrack || !targetClip) return null;
+
+  const targetEndMs = targetClip.startMs + targetClip.durationMs;
+  const downstreamClips = targetTrack.clips.filter(
+    (other) => other.id !== targetClip.id && other.startMs >= targetEndMs,
+  );
+
+  const plan = planSilenceRippleCutEdits(targetClip, speechSegments, downstreamClips);
+  if (!plan.hasChanges || plan.replacementClips.length === 0) {
+    return null;
+  }
+
+  const usedIds = new Set<string>();
+  for (const track of timeline.tracks) {
+    for (const existing of track.clips) {
+      if (existing.id !== targetClip.id) {
+        usedIds.add(existing.id);
+      }
+    }
+  }
+  const allocateClipId = (baseId: string): string => {
+    const clean = baseId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 40) || "clip_cut";
+    let candidate = clean;
+    let suffix = 2;
+    while (usedIds.has(candidate)) {
+      candidate = `${clean}_${suffix}`;
+      suffix += 1;
+    }
+    usedIds.add(candidate);
+    return candidate;
+  };
+
+  let latestTimeline = await client.removeTimelineClip({
+    projectId: project.id,
+    trackId: targetTrack.id,
+    clipId: targetClip.id,
+  });
+
+  const replacementClipIds: string[] = [];
+  for (let idx = 0; idx < plan.replacementClips.length; idx += 1) {
+    const segClip = plan.replacementClips[idx];
+    const nextId = allocateClipId(segClip.id);
+    const remappedKeyframes = targetClip.keyframes
+      .filter(
+        (kf) => kf.timeMs >= segClip.sourceOffsetStartMs && kf.timeMs <= segClip.sourceOffsetEndMs,
+      )
+      .map((kf, kfIdx) => ({
+        ...kf,
+        id: `${kf.id}_${idx + 1}_${kfIdx + 1}`,
+        timeMs: Math.max(0, Math.round(kf.timeMs - segClip.sourceOffsetStartMs)),
+      }));
+
+    latestTimeline = await client.addTimelineClip({
+      projectId: project.id,
+      trackId: targetTrack.id,
+      placementMode: "exact",
+      clip: {
+        id: nextId,
+        name: segClip.name,
+        sourcePath: segClip.sourcePath,
+        startMs: segClip.startMs,
+        durationMs: segClip.durationMs,
+        sourceInMs: segClip.sourceInMs,
+        transform: { ...targetClip.transform },
+        adjustment: { ...targetClip.adjustment },
+        transitionIn: idx === 0 ? targetClip.transitionIn : null,
+        keyframes: remappedKeyframes,
+        effects: targetClip.effects.map((fx) => ({
+          id: fx.id,
+          kind: fx.kind,
+          enabled: fx.enabled,
+          intensity: fx.intensity,
+          colorHex: fx.colorHex,
+          secondary: fx.secondary,
+        })),
+        volumeDb: targetClip.volumeDb,
+        audioGainDb: targetClip.audioGainDb ?? null,
+        fadeInMs: idx === 0 ? (targetClip.fadeInMs ?? null) : null,
+        fadeOutMs: idx === plan.replacementClips.length - 1 ? (targetClip.fadeOutMs ?? null) : null,
+        muted: targetClip.muted,
+        ...(targetClip.blendMode ? { blendMode: targetClip.blendMode } : {}),
+        ...(targetClip.audioDsp ? { audioDsp: targetClip.audioDsp } : {}),
+      },
+    });
+    replacementClipIds.push(nextId);
+  }
+
+  for (const shift of plan.downstreamShifts) {
+    latestTimeline = await client.moveTimelineClip({
+      projectId: project.id,
+      fromTrackId: targetTrack.id,
+      clipId: shift.clipId,
+      toTrackId: targetTrack.id,
+      targetStartMs: shift.toStartMs,
+    });
+  }
+
+  return {
+    timeline: latestTimeline,
+    trackId: targetTrack.id,
+    replacementClipIds,
+    totalSavedMs: plan.totalSavedMs,
+    savedPercent: plan.savedPercent,
+    shiftedDownstreamCount: plan.downstreamShifts.length,
+  };
+}
+
+export interface ApplyBatchSceneSplitsResult {
+  readonly timeline: TimelineSnapshotDto_Serialize;
+  readonly trackId: string;
+  readonly splitCount: number;
+  readonly createdClipIds: readonly string[];
+  readonly resultingClipCount: number;
+}
+
+/**
+ * 検出されたシーン切り替わり点で選択クリップを降順に一括分割する。
+ */
+export async function executeBatchSceneSplitsOnClient(params: {
+  readonly client: StudioClient;
+  readonly project: ProjectSnapshotDto_Serialize;
+  readonly timeline: TimelineSnapshotDto_Serialize;
+  readonly trackId: string;
+  readonly clipId: string;
+  readonly cuts: readonly Pick<DetectedSceneCut, "offsetMs" | "enabled">[];
+}): Promise<ApplyBatchSceneSplitsResult | null> {
+  const { client, project, timeline, trackId, clipId, cuts } = params;
+  const targetTrack = timeline.tracks.find((track) => track.id === trackId);
+  const targetClip = targetTrack?.clips.find((clip) => clip.id === clipId);
+  if (!targetTrack || !targetClip) return null;
+
+  const plan = planBatchSceneSplits(targetClip, cuts);
+  if (plan.splitTimestampsDescMs.length === 0) {
+    return null;
+  }
+
+  let latestTimeline = timeline;
+  const createdClipIds: string[] = [];
+
+  for (const splitAtMs of plan.splitTimestampsDescMs) {
+    const splitResult = await client.splitTimelineClip({
+      projectId: project.id,
+      trackId: targetTrack.id,
+      clipId: targetClip.id,
+      splitAtMs,
+    });
+    latestTimeline = splitResult.timeline;
+    createdClipIds.push(splitResult.rightClipId);
+  }
+
+  return {
+    timeline: latestTimeline,
+    trackId: targetTrack.id,
+    splitCount: plan.splitTimestampsDescMs.length,
+    createdClipIds: createdClipIds.reverse(),
+    resultingClipCount: plan.resultingClipCount,
+  };
+}
+
 export async function executePhotoPsdExport(
   client: StudioClient,
   projectId: string,
@@ -1472,6 +1662,16 @@ export interface StudioStateController {
     source: ThreePointEditSource,
     options?: { readonly trackId?: string | null; readonly playheadMs?: number },
   ) => Promise<ApplyThreePointEditResult | null>;
+  applySilenceRippleCut?: (
+    trackId: string,
+    clipId: string,
+    speechSegments: readonly SpeechSegment[],
+  ) => Promise<ApplySilenceRippleCutResult | null>;
+  applyBatchSceneSplits?: (
+    trackId: string,
+    clipId: string,
+    cuts: readonly Pick<DetectedSceneCut, "offsetMs" | "enabled">[],
+  ) => Promise<ApplyBatchSceneSplitsResult | null>;
   addTrack: (kind: TrackKindDto) => Promise<void>;
   toggleTrackMute: (trackId: string) => void;
   toggleTrackSolo: (trackId: string) => void;
@@ -2067,6 +2267,12 @@ export function useStudioState(
             }
           };
           reader.readAsDataURL(file);
+        } else if (
+          (file.type.startsWith("audio/") || file.type.startsWith("video/")) &&
+          typeof URL !== "undefined" &&
+          typeof URL.createObjectURL === "function"
+        ) {
+          registerBrowserMediaBlobUrl(virtualPath, URL.createObjectURL(file));
         }
       }
       await addMediaAssetsFromPaths(paths);
@@ -2923,6 +3129,71 @@ export function useStudioState(
       return result;
     },
     [client, playheadMs, project, runAction, selectedTrackId, timeline],
+  );
+
+  const applySilenceRippleCut = useCallback(
+    async (
+      trackId: string,
+      clipId: string,
+      speechSegments: readonly SpeechSegment[],
+    ): Promise<ApplySilenceRippleCutResult | null> => {
+      if (!project || !timeline) return null;
+      const result = await runAction(
+        () =>
+          executeSilenceRippleCutOnClient({
+            client,
+            project,
+            timeline,
+            trackId,
+            clipId,
+            speechSegments,
+          }),
+        "無音区間を一括カットしました",
+      );
+      if (!result) return null;
+      setTimeline(result.timeline);
+      setIsDirty(true);
+      setSelectedTrackId(result.trackId);
+      setSelectedClipId(result.replacementClipIds[0] ?? null);
+      const savedSec = (result.totalSavedMs / 1000).toFixed(1);
+      setStatusMessage(
+        `無音区間を一括カットしました（-${savedSec}秒・${result.replacementClipIds.length}クリップ）`,
+      );
+      return result;
+    },
+    [client, project, runAction, timeline],
+  );
+
+  const applyBatchSceneSplits = useCallback(
+    async (
+      trackId: string,
+      clipId: string,
+      cuts: readonly Pick<DetectedSceneCut, "offsetMs" | "enabled">[],
+    ): Promise<ApplyBatchSceneSplitsResult | null> => {
+      if (!project || !timeline) return null;
+      const result = await runAction(
+        () =>
+          executeBatchSceneSplitsOnClient({
+            client,
+            project,
+            timeline,
+            trackId,
+            clipId,
+            cuts,
+          }),
+        "シーン切替で一括分割しました",
+      );
+      if (!result) return null;
+      setTimeline(result.timeline);
+      setIsDirty(true);
+      setSelectedTrackId(result.trackId);
+      setSelectedClipId(clipId);
+      setStatusMessage(
+        `シーン切替を ${result.splitCount} か所で一括分割しました（全 ${result.resultingClipCount} クリップ）`,
+      );
+      return result;
+    },
+    [client, project, runAction, timeline],
   );
 
   const addTrack = useCallback(
@@ -3991,6 +4262,8 @@ export function useStudioState(
     appendMediaClipsToTimeline,
     commitMulticamClips,
     applyThreePointEdit,
+    applySilenceRippleCut,
+    applyBatchSceneSplits,
     addTrack,
     toggleTrackMute,
     toggleTrackSolo,
