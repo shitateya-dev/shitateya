@@ -702,6 +702,19 @@ export function ChromaKeyPanel({
           onCommit={(next) => updateConfig({ matteChoke: next }, true)}
         />
 
+        <PrecisionSlider
+          label="境界ぼかし (Edge Feather)"
+          value={config.edgeFeather ?? 0}
+          min={0}
+          max={1}
+          step={0.05}
+          defaultValue={0}
+          precision={2}
+          disabled={disabled}
+          onChange={(next) => updateConfig({ edgeFeather: next })}
+          onCommit={(next) => updateConfig({ edgeFeather: next }, true)}
+        />
+
         <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-1.5">
           <span className="flex items-center gap-1 text-[11px] text-[var(--text-secondary)]">
             <FlipHorizontal2 className="h-3 w-3" strokeWidth={1.75} />

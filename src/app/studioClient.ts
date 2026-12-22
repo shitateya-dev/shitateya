@@ -32,6 +32,7 @@ import {
   type AudioMixPresetDto,
   type CancelPreviewCacheInput,
   type ClipAdvancedColorSpecDto_Serialize,
+  type ClipKeyerSpecDto,
   type ClipPlacementModeDto,
   type CreateProjectInput,
   commands,
@@ -76,6 +77,7 @@ import {
   type SetClipAdvancedColorInput_Deserialize,
   type SetClipAudioMixInput,
   type SetClipBlendModeInput,
+  type SetClipKeyerInput_Deserialize,
   type SetDefaultKaraokeSubtitleInput_Deserialize,
   type SetDefaultProjectsDirInput,
   type SetDialogDirInput,
@@ -147,6 +149,7 @@ export interface ExtendedStudioClient extends StudioClient {
   setClipAdvancedColor?: (
     input: SetClipAdvancedColorInput_Deserialize,
   ) => Promise<TimelineSnapshotDto_Serialize>;
+  setClipKeyer?: (input: SetClipKeyerInput_Deserialize) => Promise<TimelineSnapshotDto_Serialize>;
   upsertCustomLut?: (input: UpsertCustomLutInput) => Promise<TimelineSnapshotDto_Serialize>;
   deleteCustomLut?: (input: DeleteCustomLutInput) => Promise<TimelineSnapshotDto_Serialize>;
   setSubtitleKaraoke?: (
@@ -1860,6 +1863,7 @@ export function createBrowserStudioClient(options?: {
         advancedColor: input.clip.advancedColor
           ? (deepClone(input.clip.advancedColor) as unknown as ClipAdvancedColorSpecDto_Serialize)
           : undefined,
+        keyer: input.clip.keyer ? (deepClone(input.clip.keyer) as ClipKeyerSpecDto) : undefined,
         audioDsp: input.clip.audioDsp
           ? {
               ...input.clip.audioDsp,
@@ -2183,6 +2187,31 @@ export function createBrowserStudioClient(options?: {
         ) as unknown as ClipAdvancedColorSpecDto_Serialize;
       } else {
         delete targetClip.advancedColor;
+      }
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
+    async setClipKeyer(
+      input: SetClipKeyerInput_Deserialize,
+    ): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      let targetClip: TimelineClipDto_Serialize | undefined;
+      for (const track of tl.tracks) {
+        const found = track.clips.find((clip) => clip.id === input.clipId);
+        if (found) {
+          targetClip = found;
+          break;
+        }
+      }
+      if (!targetClip) {
+        throw new Error(`Clip not found: ${input.clipId}`);
+      }
+      if (input.keyer) {
+        targetClip.keyer = deepClone(input.keyer);
+      } else {
+        delete targetClip.keyer;
       }
       tl.revision += 1;
       return deepClone(tl);
@@ -2907,6 +2936,13 @@ export function createTauriStudioClient(
           advancedColor: existingClip.advancedColor,
         });
       }
+      if (existingClip.keyer) {
+        nextTimeline = await tauriCommands.setClipKeyer({
+          projectId: input.projectId,
+          clipId: existingClip.id,
+          keyer: existingClip.keyer,
+        });
+      }
       return nextTimeline;
     },
     addTimelineClip: (input) => tauriCommands.addTimelineClip(input),
@@ -2920,6 +2956,7 @@ export function createTauriStudioClient(
     setClipTransition: (input) => tauriCommands.setClipTransition(input),
     setClipBlendMode: (input) => tauriCommands.setClipBlendMode(input),
     setClipAdvancedColor: (input) => tauriCommands.setClipAdvancedColor(input),
+    setClipKeyer: (input) => tauriCommands.setClipKeyer(input),
     upsertCustomLut: (input) => tauriCommands.upsertCustomLut(input),
     deleteCustomLut: (input) => tauriCommands.deleteCustomLut(input),
     setSubtitleKaraoke: (input) => tauriCommands.setSubtitleKaraoke(input),

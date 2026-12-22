@@ -5,6 +5,7 @@ import {
   voiceCleanupSpecToDto,
 } from "../features/audio/voiceCleanupSync";
 import type { ParsedLut } from "../features/color/lutCubeEngine";
+import type { KeyerConfig } from "../features/keying/keyerMath";
 import {
   classifyPhotoError,
   extractBackendErrorMessage,
@@ -23,6 +24,7 @@ import { getRecoveryState, recoveryStoreActions } from "../features/recovery/rec
 import {
   buildClipAdvancedColorDtoFromStores,
   buildCustomLutEntryDto,
+  clipKeyerSpecToDto,
   hydrateAdvancedEffectsFromTimeline,
   karaokeSubtitleSpecToDto,
 } from "../features/timeline/advancedEffectsSync";
@@ -2008,6 +2010,7 @@ export interface StudioStateController {
   setSelectedClipTransition: (transition: TransitionSpecDto | null) => Promise<void>;
   setClipBlendMode?: (clipId: string, blendMode: TimelineBlendModeDto) => Promise<void>;
   syncClipAdvancedColor?: (clipId: string) => Promise<void>;
+  setClipKeyer?: (clipId: string, config: KeyerConfig | null, bypassed?: boolean) => Promise<void>;
   upsertCustomLut?: (lut: ParsedLut) => Promise<void>;
   deleteCustomLut?: (lutId: string) => Promise<void>;
   syncSubtitleKaraoke?: (
@@ -4260,6 +4263,29 @@ export function useStudioState(
     [client, project, runAction],
   );
 
+  const setClipKeyer = useCallback(
+    async (clipId: string, config: KeyerConfig | null, bypassed = false) => {
+      if (!project) return;
+      const setKeyerFn = (client as ExtendedStudioClient).setClipKeyer;
+      if (!setKeyerFn) return;
+      const keyer = config ? clipKeyerSpecToDto(config, bypassed) : null;
+      const updated = await runAction(
+        () =>
+          setKeyerFn({
+            projectId: project.id,
+            clipId,
+            keyer,
+          }),
+        config ? `キーヤー更新 (${config.mode === "chroma" ? "Chroma" : "Luma"})` : "キーヤー解除",
+      );
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction],
+  );
+
   const upsertCustomLut = useCallback(
     async (lut: ParsedLut) => {
       if (!project) return;
@@ -5147,6 +5173,7 @@ export function useStudioState(
     setSelectedClipTransition,
     setClipBlendMode,
     syncClipAdvancedColor,
+    setClipKeyer,
     upsertCustomLut,
     deleteCustomLut,
     syncSubtitleKaraoke,

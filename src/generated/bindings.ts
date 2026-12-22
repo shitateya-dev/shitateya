@@ -81,6 +81,7 @@ export const commands = {
 	setClipTransition: (input: SetTransitionInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_transition", { input }, options),
 	setClipBlendMode: (input: SetClipBlendModeInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_blend_mode", { input }, options),
 	setClipAdvancedColor: (input: SetClipAdvancedColorInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_advanced_color", { input }, options),
+	setClipKeyer: (input: SetClipKeyerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_keyer", { input }, options),
 	upsertCustomLut: (input: UpsertCustomLutInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("upsert_custom_lut", { input }, options),
 	deleteCustomLut: (input: DeleteCustomLutInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("delete_custom_lut", { input }, options),
 	setSubtitleKaraoke: (input: SetSubtitleKaraokeInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_subtitle_karaoke", { input }, options),
@@ -885,6 +886,23 @@ export type ClipColorAdjustmentDto = {
 	saturation: number | null,
 	temperature: number | null,
 	tint: number | null,
+};
+
+export type ClipKeyerSpecDto = {
+	enabled: boolean,
+	mode: KeyerModeDto,
+	keyColor: [number, number, number],
+	similarity: number | null,
+	smoothness: number | null,
+	spillSuppression: number | null,
+	lumaMode: LumaKeyModeDto,
+	lumaMin: number | null,
+	lumaMax: number | null,
+	lumaSoftness: number | null,
+	invert: boolean,
+	edgeChoke: number | null,
+	edgeFeather: number | null,
+	bypassed: boolean,
 };
 
 export type ClipLutSpecDto = ClipLutSpecDto_Serialize | ClipLutSpecDto_Deserialize;
@@ -1699,6 +1717,8 @@ export type KaraokeSubtitleSpecDto_Serialize = {
 	customTokenWeights?: (number | null)[] | null,
 };
 
+export type KeyerModeDto = "chroma" | "luma";
+
 export type KeyframePropertyDto = "pan_x" | "pan_y" | "zoom" | "rotation" | "opacity" | "crop_x" | "crop_y" | "crop_width" | "crop_height";
 
 export type KeyframeSpecDto = {
@@ -1793,6 +1813,8 @@ export type LevelsChannelDto = {
 	outBlack: number | null,
 	outWhite: number | null,
 };
+
+export type LumaKeyModeDto = "black" | "white" | "band";
 
 export type McpToolDescriptorDto = {
 	name: string,
@@ -2700,6 +2722,20 @@ export type SetClipBlendModeInput = {
 	blendMode: TimelineBlendModeDto,
 };
 
+export type SetClipKeyerInput = SetClipKeyerInput_Serialize | SetClipKeyerInput_Deserialize;
+
+export type SetClipKeyerInput_Deserialize = {
+	projectId: string,
+	clipId: string,
+	keyer?: ClipKeyerSpecDto | null,
+};
+
+export type SetClipKeyerInput_Serialize = {
+	projectId: string,
+	clipId: string,
+	keyer?: ClipKeyerSpecDto,
+};
+
 export type SetClipSpeedRampInput = {
 	projectId: string,
 	ramp: SpeedRampSpecDto,
@@ -3047,6 +3083,7 @@ export type TimelineClipDto_Deserialize = {
 	audioDsp?: ClipAudioDspSpecDto_Deserialize | null,
 	model3d?: Model3dClipSpecDto | null,
 	advancedColor?: ClipAdvancedColorSpecDto_Deserialize | null,
+	keyer?: ClipKeyerSpecDto | null,
 };
 
 export type TimelineClipDto_Serialize = {
@@ -3070,6 +3107,7 @@ export type TimelineClipDto_Serialize = {
 	audioDsp?: ClipAudioDspSpecDto_Serialize,
 	model3d?: Model3dClipSpecDto,
 	advancedColor?: ClipAdvancedColorSpecDto_Serialize,
+	keyer?: ClipKeyerSpecDto,
 };
 
 export type TimelineFrameMetaDto = {
