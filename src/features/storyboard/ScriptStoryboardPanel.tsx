@@ -333,7 +333,7 @@ export function ScriptStoryboardPanel({
             {scriptDocument && (
               <span
                 data-testid="script-revision-badge"
-                className="shrink-0 rounded-[2px] border border-[var(--accent-focus)]/50 bg-[var(--accent-tint)] px-1.5 py-0 text-[9px] font-bold tabular-nums text-[var(--accent-focus)]"
+                className="shrink-0 rounded-[2px] border border-[var(--accent-focus)]/50 bg-[var(--accent-tint)] px-1.5 py-0 text-[10px] font-bold tabular-nums text-[var(--tone-blue-fg)]"
               >
                 rev.{scriptDocument.revisionNumber}
               </span>
@@ -345,7 +345,7 @@ export function ScriptStoryboardPanel({
                 onClick={() => setSubMode("structured")}
                 className={`h-[18px] rounded-[2px] px-1.5 text-[10px] font-semibold transition-colors ${
                   subMode === "structured"
-                    ? "bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                    ? "bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 }`}
               >
@@ -357,7 +357,7 @@ export function ScriptStoryboardPanel({
                 onClick={() => setSubMode("raw")}
                 className={`h-[18px] rounded-[2px] px-1.5 text-[10px] font-semibold transition-colors ${
                   subMode === "raw"
-                    ? "bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                    ? "bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 }`}
               >
@@ -416,7 +416,7 @@ export function ScriptStoryboardPanel({
             <button
               type="button"
               onClick={onClearHighlight}
-              className="flex h-[18px] items-center gap-0.5 rounded-[2px] px-1.5 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="flex h-[18px] items-center gap-0.5 rounded-[2px] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               <X className="h-2.5 w-2.5" />
               解除
@@ -479,7 +479,7 @@ export function ScriptStoryboardPanel({
                   data-testid="script-save-revision-btn"
                   disabled={!draftText.trim()}
                   onClick={scriptDocument ? handleSaveRevision : handleImportAsNew}
-                  className="flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                  className="flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
                 >
                   <RefreshCw className="h-3 w-3 text-[var(--accent-focus)]" />
                   <span>
@@ -556,7 +556,7 @@ export function ScriptStoryboardPanel({
                   <div className="space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-1.5">
-                        <span className="shrink-0 rounded-[2px] bg-[var(--accent-tint)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--accent-focus)]">
+                        <span className="shrink-0 rounded-[2px] bg-[var(--accent-tint)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--tone-blue-fg)]">
                           {scene.sceneCode}
                         </span>
                         <span className="truncate text-[11px] font-semibold text-[var(--text-primary)]">
@@ -609,7 +609,7 @@ export function ScriptStoryboardPanel({
                           ))}
                         </select>
                         {boundLocation && (
-                          <span className="rounded-[2px] border border-[var(--status-ok)]/40 bg-[var(--status-ok)]/15 px-1 py-0 text-[9px] font-semibold text-[var(--status-ok)]">
+                          <span className="rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1 py-0 text-[10px] font-semibold text-[var(--tone-emerald-fg)]">
                             設定連携済
                           </span>
                         )}
@@ -637,7 +637,7 @@ export function ScriptStoryboardPanel({
                                     e.target.value || undefined,
                                   )
                                 }
-                                className="h-[19px] max-w-[130px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 text-[9px] text-[var(--text-primary)]"
+                                className="h-[19px] max-w-[130px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 text-[10px] text-[var(--text-primary)]"
                               >
                                 <option value="">（設定未紐づけ）</option>
                                 {characterBibleOptions.map((entry) => (
@@ -691,9 +691,9 @@ export function ScriptStoryboardPanel({
                               <div className="min-w-0 flex-1 space-y-0.5">
                                 <div className="flex flex-wrap items-center gap-1">
                                   <span
-                                    className={`shrink-0 rounded-[2px] px-1 py-0 text-[9px] font-semibold ${
+                                    className={`shrink-0 rounded-[2px] px-1 py-0 text-[10px] font-semibold ${
                                       beat.kind === "dialogue"
-                                        ? "border border-[var(--accent-focus)]/40 bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                                        ? "border border-[var(--accent-focus)]/40 bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
                                         : "border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
                                     }`}
                                   >
@@ -702,14 +702,14 @@ export function ScriptStoryboardPanel({
                                       : "ト書き"}
                                   </span>
                                   {speakerBible && (
-                                    <span className="rounded-[2px] border border-[var(--status-ok)]/40 bg-[var(--status-ok)]/15 px-1 py-0 text-[9px] font-medium text-[var(--status-ok)]">
+                                    <span className="rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1 py-0 text-[10px] font-medium text-[var(--tone-emerald-fg)]">
                                       {speakerBible.title}
                                     </span>
                                   )}
                                   {isHighlighted && (
                                     <span
                                       data-testid="script-beat-highlighted-badge"
-                                      className="rounded-[2px] bg-[var(--accent-focus)] px-1 py-0 text-[9px] font-bold text-white"
+                                      className="rounded-[2px] bg-[var(--accent-focus)] px-1 py-0 text-[10px] font-bold text-[var(--accent-on-solid)]"
                                     >
                                       出典箇所
                                     </span>
@@ -717,7 +717,7 @@ export function ScriptStoryboardPanel({
                                   {isUnused ? (
                                     <span
                                       data-testid={`script-beat-unused-badge-${beat.beatId}`}
-                                      className="rounded-[2px] border border-[var(--status-warn)]/50 bg-[var(--status-warn)]/15 px-1 py-0 text-[9px] font-semibold text-[var(--status-warn)]"
+                                      className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 py-0 text-[10px] font-semibold text-[var(--tone-amber-fg)]"
                                     >
                                       未使用
                                     </span>
@@ -725,7 +725,7 @@ export function ScriptStoryboardPanel({
                                     assignedCuts.map((ref) => (
                                       <span
                                         key={ref.cutId}
-                                        className="inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-0 text-[9px] font-semibold text-[var(--text-primary)]"
+                                        className="inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-0 text-[10px] font-semibold text-[var(--text-primary)]"
                                       >
                                         <button
                                           type="button"
@@ -756,7 +756,7 @@ export function ScriptStoryboardPanel({
                                     ))
                                   )}
                                   {beat.revisionNumber > 1 && (
-                                    <span className="text-[9px] tabular-nums text-[var(--text-muted)]">
+                                    <span className="text-[10px] tabular-nums text-[var(--text-muted)]">
                                       rev.{beat.revisionNumber}
                                     </span>
                                   )}
@@ -796,7 +796,7 @@ export function ScriptStoryboardPanel({
                                         }
                                         setEditingBeatKey(null);
                                       }}
-                                      className="flex h-[22px] items-center gap-0.5 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[9px] font-semibold text-[var(--text-primary)]"
+                                      className="flex h-[22px] items-center gap-0.5 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-semibold text-[var(--text-primary)]"
                                     >
                                       <Check className="h-2.5 w-2.5" />
                                       改訂保存
@@ -804,7 +804,7 @@ export function ScriptStoryboardPanel({
                                     <button
                                       type="button"
                                       onClick={() => setEditingBeatKey(null)}
-                                      className="h-[22px] rounded-[2px] px-1 text-[9px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                      className="h-[22px] rounded-[2px] px-1 text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                                     >
                                       取消
                                     </button>
@@ -830,7 +830,7 @@ export function ScriptStoryboardPanel({
                                     setEditingBeatKey(beat.beatId);
                                     setEditingBeatText(beat.text);
                                   }}
-                                  className="h-[20px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                  className="h-[20px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                                 >
                                   改訂
                                 </button>
@@ -845,7 +845,7 @@ export function ScriptStoryboardPanel({
                                       bibleEntries,
                                     )
                                   }
-                                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                                 >
                                   <Plus className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
                                   <span>新規カット</span>
@@ -862,7 +862,7 @@ export function ScriptStoryboardPanel({
                                           disabled
                                           data-testid={`script-beat-assign-selected-${beat.beatId}`}
                                           title={`すでに選択中カット ${selectedCut.cutCode} へ割り当て済みです（二重割当防止）`}
-                                          className="flex h-[20px] cursor-not-allowed items-center gap-0.5 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 text-[9px] font-semibold text-[var(--tone-emerald-fg)] opacity-90"
+                                          className="flex h-[20px] cursor-not-allowed items-center gap-0.5 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-emerald-fg)] opacity-90"
                                         >
                                           <Check className="h-2.5 w-2.5" />
                                           <span>{selectedCut.cutCode} 割当済</span>
@@ -886,7 +886,7 @@ export function ScriptStoryboardPanel({
                                             bibleEntries,
                                           )
                                         }
-                                        className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--accent-focus)]/60 bg-[var(--tone-blue-bg)] px-1.5 text-[9px] font-semibold text-[var(--tone-blue-fg)] hover:brightness-110"
+                                        className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--accent-focus)]/60 bg-[var(--tone-blue-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-blue-fg)] hover:brightness-110"
                                       >
                                         <Plus className="h-2.5 w-2.5" />
                                         <span>{actionLabel}</span>
@@ -959,9 +959,9 @@ export function ScriptStoryboardPanel({
           <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
             <span
               data-testid="script-impact-count-pill"
-              className={`rounded-[2px] border px-1.5 py-0 text-[9px] font-bold ${
+              className={`rounded-[2px] border px-1.5 py-0 text-[10px] font-bold ${
                 impactedCuts.length > 0
-                  ? "border-[var(--status-danger)]/50 bg-[var(--status-danger)]/15 text-[var(--status-danger)]"
+                  ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
                   : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
               }`}
             >
@@ -969,10 +969,10 @@ export function ScriptStoryboardPanel({
             </span>
             <span
               data-testid="script-unused-count-pill"
-              className={`rounded-[2px] border px-1.5 py-0 text-[9px] font-bold ${
+              className={`rounded-[2px] border px-1.5 py-0 text-[10px] font-bold ${
                 unusedBeats.length > 0
-                  ? "border-[var(--status-warn)]/50 bg-[var(--status-warn)]/15 text-[var(--status-warn)]"
-                  : "border-[var(--status-ok)]/50 bg-[var(--status-ok)]/15 text-[var(--status-ok)]"
+                  ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                  : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
               }`}
             >
               未使用 {unusedBeats.length}件
@@ -988,7 +988,7 @@ export function ScriptStoryboardPanel({
                 1. 脚本改訂の影響を受けるカット（カット単位で採否選択）
               </h3>
               {impactedCuts.length > 0 && (
-                <span className="text-[9px] text-[var(--text-muted)]">独自演出指示は自動保護</span>
+                <span className="text-[10px] text-[var(--text-muted)]">独自演出指示は自動保護</span>
               )}
             </div>
 
@@ -1052,7 +1052,7 @@ export function ScriptStoryboardPanel({
                             <span className="truncate font-semibold text-[var(--text-primary)]">
                               {impact.cutTitle}
                             </span>
-                            <span className="shrink-0 text-[9px] tabular-nums text-[var(--text-muted)]">
+                            <span className="shrink-0 text-[10px] tabular-nums text-[var(--text-muted)]">
                               {impact.sceneCode} · rev.{impact.syncedRevision} → rev.
                               {impact.latestRevision}
                             </span>
@@ -1061,7 +1061,7 @@ export function ScriptStoryboardPanel({
                             type="button"
                             data-testid={`script-impact-jump-source-${impact.cutCode}`}
                             onClick={() => onJumpToCutSource(impact.cutId)}
-                            className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+                            className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
                           >
                             出典へ戻る
                           </button>
@@ -1073,7 +1073,7 @@ export function ScriptStoryboardPanel({
                             {impact.isApprovedProtected && (
                               <span
                                 data-testid={`script-impact-protected-badge-${impact.cutCode}`}
-                                className="inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--status-warn)]/50 bg-[var(--status-warn)]/15 px-1.5 py-0.5 text-[9px] font-bold text-[var(--status-warn)]"
+                                className="inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--tone-amber-fg)]"
                               >
                                 <Lock className="h-2.5 w-2.5" />
                                 承認済み保護（初期見送り）
@@ -1082,7 +1082,7 @@ export function ScriptStoryboardPanel({
                             {impact.hasCustomDirectionNotes && (
                               <span
                                 data-testid={`script-impact-direction-protected-badge-${impact.cutCode}`}
-                                className="inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--status-ok)]/50 bg-[var(--status-ok)]/15 px-1.5 py-0.5 text-[9px] font-semibold text-[var(--status-ok)]"
+                                className="inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--tone-emerald-fg)]"
                               >
                                 <ShieldCheck className="h-2.5 w-2.5" />
                                 独自演出指示あり（上書き保護）
@@ -1098,7 +1098,7 @@ export function ScriptStoryboardPanel({
                               key={diff.field}
                               className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 text-[10px]"
                             >
-                              <div className="mb-0.5 text-[9px] font-bold text-[var(--text-secondary)]">
+                              <div className="mb-0.5 text-[10px] font-bold text-[var(--text-secondary)]">
                                 {diff.labelJa}の変更
                               </div>
                               <div className="grid grid-cols-1 gap-1 sm:grid-cols-[1fr_auto_1fr] sm:items-center">
@@ -1116,7 +1116,7 @@ export function ScriptStoryboardPanel({
 
                         {/* Preserved Direction Notes Preview */}
                         {impact.hasCustomDirectionNotes && (
-                          <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1 text-[9px] text-[var(--text-secondary)]">
+                          <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] text-[var(--text-secondary)]">
                             <span className="font-semibold text-[var(--status-ok)]">
                               保持される演出指示:
                             </span>{" "}
@@ -1131,9 +1131,9 @@ export function ScriptStoryboardPanel({
                               type="button"
                               data-testid={`script-decision-apply-${impact.cutCode}`}
                               onClick={() => setCutDecision(impact.cutId, { decision: "apply" })}
-                              className={`h-[20px] rounded-[2px] px-2 text-[9px] font-semibold transition-colors ${
+                              className={`h-[20px] rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
                                 isApply
-                                  ? "bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                                  ? "bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
                                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                               }`}
                             >
@@ -1148,7 +1148,7 @@ export function ScriptStoryboardPanel({
                                   allowOverwriteApproved: false,
                                 })
                               }
-                              className={`h-[20px] rounded-[2px] px-2 text-[9px] font-semibold transition-colors ${
+                              className={`h-[20px] rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
                                 !isApply
                                   ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
                                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -1159,7 +1159,7 @@ export function ScriptStoryboardPanel({
                           </div>
 
                           {impact.isApprovedProtected && isApply && (
-                            <label className="flex cursor-pointer items-center gap-1 text-[9px] font-semibold text-[var(--status-warn)]">
+                            <label className="flex cursor-pointer items-center gap-1 text-[10px] font-semibold text-[var(--status-warn)]">
                               <input
                                 type="checkbox"
                                 data-testid={`script-allow-overwrite-approved-${impact.cutCode}`}
@@ -1202,16 +1202,16 @@ export function ScriptStoryboardPanel({
                   >
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex flex-wrap items-center gap-1">
-                        <span className="rounded-[2px] bg-[var(--bg-canvas)] px-1 py-0 text-[9px] font-bold text-[var(--text-secondary)]">
+                        <span className="rounded-[2px] bg-[var(--bg-canvas)] px-1 py-0 text-[10px] font-bold text-[var(--text-secondary)]">
                           {entry.sceneCode}
                         </span>
-                        <span className="text-[9px] font-semibold text-[var(--accent-focus)]">
+                        <span className="text-[10px] font-semibold text-[var(--accent-focus)]">
                           {entry.beat.kind === "dialogue"
                             ? entry.beat.speakerName || "セリフ"
                             : "ト書き"}
                         </span>
                         {entry.isNewInLatestRevision && (
-                          <span className="rounded-[2px] border border-[var(--status-danger)]/50 bg-[var(--status-danger)]/15 px-1 py-0 text-[9px] font-bold text-[var(--status-danger)]">
+                          <span className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1 py-0 text-[10px] font-bold text-[var(--btn-danger-fg)]">
                             新規追加
                           </span>
                         )}
@@ -1227,7 +1227,7 @@ export function ScriptStoryboardPanel({
                       onClick={() =>
                         onAssignBeatsToNewCut(entry.sceneId, [entry.beat.beatId], bibleEntries)
                       }
-                      className="flex h-[20px] shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      className="flex h-[20px] shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                     >
                       <Plus className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
                       <span>カット作成</span>
@@ -1271,7 +1271,7 @@ export function ScriptStoryboardPanel({
                             {link.syncedRevision}
                           </span>
                         </div>
-                        <p className="truncate text-[9px] text-[var(--text-muted)]">
+                        <p className="truncate text-[10px] text-[var(--text-muted)]">
                           {cut.dialogue || "（セリフなし）"}
                         </p>
                       </div>
@@ -1287,9 +1287,9 @@ export function ScriptStoryboardPanel({
                               ? "承認済みセリフ保護中（クリックでセリフ保護を切替）"
                               : "セリフを承認済み保護にする"
                           }
-                          className={`flex h-[20px] items-center gap-0.5 rounded-[2px] border px-1.5 text-[9px] font-semibold ${
+                          className={`flex h-[20px] items-center gap-0.5 rounded-[2px] border px-1.5 text-[10px] font-semibold ${
                             isApproved
-                              ? "border-[var(--status-warn)]/50 bg-[var(--status-warn)]/15 text-[var(--status-warn)]"
+                              ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                               : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                           }`}
                         >
@@ -1304,7 +1304,7 @@ export function ScriptStoryboardPanel({
                           type="button"
                           data-testid={`script-jump-source-${cut.cutCode}`}
                           onClick={() => onJumpToCutSource(cut.cutId)}
-                          className="h-[20px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9px] font-medium text-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+                          className="h-[20px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
                         >
                           出典へ戻る
                         </button>

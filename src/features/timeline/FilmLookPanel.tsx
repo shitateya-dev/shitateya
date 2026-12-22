@@ -76,11 +76,13 @@ export function FilmLookPanel({
   return (
     <div
       data-testid="film-look-panel"
-      className={`space-y-2 text-[10px] text-[var(--text-primary)] ${disabled ? "opacity-55" : ""}`}
+      className={`space-y-2 text-[10px] text-[var(--text-primary)]`}
     >
       {/* Top Bar: Enable Toggle + Reset Button */}
       <div className="flex items-center justify-between gap-1.5">
-        <label className="flex cursor-pointer items-center gap-1.5 select-none">
+        <label
+          className={`flex items-center gap-1.5 select-none ${disabled ? "cursor-not-allowed" : "cursor-pointer"}`}
+        >
           <input
             type="checkbox"
             data-testid="film-look-enabled-toggle"
@@ -100,7 +102,7 @@ export function FilmLookPanel({
           disabled={disabled || isDefault}
           onClick={onReset}
           title="フィルムルック・ハレーションの設定を初期状態へ戻す"
-          className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+          className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
         >
           <RotateCcw className="h-2.5 w-2.5 shrink-0" />
           <span>リセット</span>
@@ -110,7 +112,7 @@ export function FilmLookPanel({
       {nodeBypassed && spec.enabled && (
         <div
           data-testid="film-look-node-bypass-notice"
-          className="rounded-[2px] border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[9px] text-amber-200"
+          className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-1 text-[10px] text-[var(--tone-amber-fg)]"
         >
           カラーノード「LUT・フィルム表現」がバイパス中のため出力が停止しています
         </div>
@@ -118,7 +120,7 @@ export function FilmLookPanel({
 
       {/* 6 Curated Cinema Film Presets */}
       <div className="space-y-1">
-        <div className="flex items-center gap-1 text-[9px] text-[var(--text-muted)]">
+        <div className="flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
           <Sparkles className="h-2.5 w-2.5 shrink-0 text-[var(--accent-focus)]" />
           <span>シネマプリセット</span>
         </div>
@@ -134,7 +136,7 @@ export function FilmLookPanel({
                 disabled={disabled}
                 onClick={() => handlePresetClick(preset.id)}
                 title={preset.description}
-                className={`flex min-h-[30px] flex-col items-stretch justify-center gap-1 rounded-[2px] border px-1.5 py-1 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                className={`flex min-h-[30px] flex-col items-stretch justify-center gap-1 rounded-[2px] border px-1.5 py-1 text-left transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] ${
                   active
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
@@ -147,7 +149,7 @@ export function FilmLookPanel({
                     background: `linear-gradient(to right, ${preset.swatchColors[0]} 0%, ${preset.swatchColors[1]} 52%, ${preset.swatchColors[2]} 100%)`,
                   }}
                 />
-                <span className="block whitespace-nowrap text-center text-[9px] font-medium leading-tight">
+                <span className="block whitespace-nowrap text-center text-[10px] font-medium leading-tight">
                   {preset.label}
                 </span>
               </button>
@@ -158,7 +160,7 @@ export function FilmLookPanel({
 
       {/* Halation Sliders */}
       <div className="space-y-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 py-1.5">
-        <div className="mb-0.5 text-[9px] text-[var(--text-muted)]">ハレーション</div>
+        <div className="mb-0.5 text-[10px] text-[var(--text-muted)]">ハレーション</div>
         <PrecisionSlider
           label="強さ"
           value={Math.round(spec.halationStrength * 100)}
@@ -211,7 +213,7 @@ export function FilmLookPanel({
 
       {/* Optical Bloom / Mist Sliders */}
       <div className="space-y-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 py-1.5">
-        <div className="mb-0.5 text-[9px] text-[var(--text-muted)]">ブルーム拡散</div>
+        <div className="mb-0.5 text-[10px] text-[var(--text-muted)]">ブルーム拡散</div>
         <PrecisionSlider
           label="強さ"
           value={Math.round(spec.bloomStrength * 100)}
@@ -240,7 +242,7 @@ export function FilmLookPanel({
 
       {/* Film Grain Size & Amount */}
       <div className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 py-1.5">
-        <div className="flex items-center gap-1 text-[9px] text-[var(--text-muted)]">
+        <div className="flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
           <Film className="h-2.5 w-2.5 shrink-0" />
           <span>フィルム粒子</span>
         </div>
@@ -255,7 +257,7 @@ export function FilmLookPanel({
                 aria-pressed={active}
                 disabled={disabled}
                 onClick={() => handleGrainSizeSelect(option.id)}
-                className={`h-[22px] whitespace-nowrap rounded-[2px] border px-1 text-[9px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                className={`h-[22px] whitespace-nowrap rounded-[2px] border px-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] ${
                   active
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -282,7 +284,7 @@ export function FilmLookPanel({
 
       {/* Print Finish: Warmth, Shadow Fade, Vignette */}
       <div className="space-y-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 py-1.5">
-        <div className="mb-0.5 text-[9px] text-[var(--text-muted)]">プリント仕上げ</div>
+        <div className="mb-0.5 text-[10px] text-[var(--text-muted)]">プリント仕上げ</div>
         <PrecisionSlider
           label="暖かみ"
           value={Math.round(spec.warmth * 100)}

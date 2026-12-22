@@ -550,7 +550,7 @@ export function CutReviewComparePanel({
         {actionKind === "active" ? (
           <span
             data-testid={`${testIdPrefix}-active-badge`}
-            className="inline-flex items-center gap-0.5 text-[9.5px] font-semibold text-[var(--status-ok)]"
+            className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[var(--status-ok)]"
           >
             <CheckCircle2 className="h-3 w-3" />
             <span>{isApproved ? "承認・採用中" : "表示採用中"}</span>
@@ -595,7 +595,7 @@ export function CutReviewComparePanel({
               e.target.value as CutVersionStatus,
             )
           }
-          className="h-[21px] rounded-[2px] border px-1 text-[9.5px]"
+          className="h-[21px] rounded-[2px] border px-1 text-[10px]"
         >
           {(Object.keys(CUT_VERSION_STATUS_LABELS) as CutVersionStatus[]).map((st) => (
             <option key={st} value={st}>
@@ -792,7 +792,7 @@ export function CutReviewComparePanel({
               left: `${draftPin.x * 100}%`,
               top: `${draftPin.y * 100}%`,
             }}
-            className="pointer-events-none absolute z-10 flex h-[20px] w-[20px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-dashed border-[#facc15] bg-[#facc15]/25 text-[9px] font-bold text-[#facc15]"
+            className="pointer-events-none absolute z-10 flex h-[20px] w-[20px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-dashed border-[#facc15] bg-[#facc15]/25 text-[10px] font-bold text-[#facc15]"
           >
             +
           </div>
@@ -838,7 +838,7 @@ export function CutReviewComparePanel({
             <span className="truncate font-semibold text-[var(--text-primary)]">
               上映 #{(selectedEntry?.index ?? 0) + 1} · {selectedCut.cutCode} {selectedCut.title}
             </span>
-            <span className="hidden shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0 text-[9px] tabular-nums text-[var(--text-secondary)] xl:inline">
+            <span className="hidden shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0 text-[10px] tabular-nums text-[var(--text-secondary)] xl:inline">
               全 {versions.length} 版 · 尺 {selectedCutFrameCount}f
             </span>
           </div>
@@ -1045,13 +1045,13 @@ export function CutReviewComparePanel({
                       <div className="flex shrink-0 items-center gap-1">
                         {ver && (
                           <span
-                            className={`rounded-[2px] border px-1 py-0 text-[9px] font-semibold ${versionStatusBadgeClass(ver.status)}`}
+                            className={`rounded-[2px] border px-1 py-0 text-[10px] font-semibold ${versionStatusBadgeClass(ver.status)}`}
                           >
                             {CUT_VERSION_STATUS_LABELS[ver.status]}
                           </span>
                         )}
                         {isActive && (
-                          <span className="rounded-[2px] bg-[var(--accent-focus)] px-1 py-0 text-[9px] font-semibold text-[var(--accent-on-solid)]">
+                          <span className="rounded-[2px] bg-[var(--accent-focus)] px-1 py-0 text-[10px] font-semibold text-[var(--accent-on-solid)]">
                             採用中
                           </span>
                         )}
@@ -1077,7 +1077,7 @@ export function CutReviewComparePanel({
                             className="absolute inset-0 z-0 cursor-crosshair bg-transparent"
                           />
                           {renderVersionAnnotationsOverlay(ver)}
-                          <span className="pointer-events-none absolute bottom-1 left-1 z-10 rounded-[2px] bg-black/75 px-1.5 py-0.5 text-[9px] text-white/90">
+                          <span className="pointer-events-none absolute bottom-1 left-1 z-10 rounded-[2px] bg-black/75 px-1.5 py-0.5 text-[10px] text-white/90">
                             {ver.versionLabel} ·{" "}
                             {draftMarkupKind === "box"
                               ? "ドラッグで囲み枠指定"
@@ -1210,10 +1210,10 @@ export function CutReviewComparePanel({
                       style={{ left: `${splitPercent}%` }}
                       className="pointer-events-none absolute inset-y-0 z-20 w-[2px] bg-[var(--accent-focus)] shadow"
                     />
-                    <span className="pointer-events-none absolute left-2 top-2 z-20 rounded-[2px] bg-black/75 px-1.5 py-0.5 text-[9px] font-semibold text-white">
+                    <span className="pointer-events-none absolute left-2 top-2 z-20 rounded-[2px] bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold text-white">
                       左: {leftVersion.versionLabel}
                     </span>
-                    <span className="pointer-events-none absolute right-2 top-2 z-20 rounded-[2px] bg-black/75 px-1.5 py-0.5 text-[9px] font-semibold text-white">
+                    <span className="pointer-events-none absolute right-2 top-2 z-20 rounded-[2px] bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold text-white">
                       右: {rightVersion.versionLabel}
                     </span>
                   </div>
@@ -1308,7 +1308,7 @@ export function CutReviewComparePanel({
                       className="absolute inset-0 z-0 cursor-crosshair bg-transparent"
                     />
                     {renderVersionAnnotationsOverlay(flipVersion, true)}
-                    <span className="pointer-events-none absolute left-2 top-2 z-10 rounded-[2px] bg-black/75 px-1.5 py-0.5 text-[9.5px] font-semibold text-white">
+                    <span className="pointer-events-none absolute left-2 top-2 z-10 rounded-[2px] bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold text-white">
                       {flipShowingSide === "left" ? "比較A" : "比較B"} · {flipVersion.versionLabel}{" "}
                       ({flipVersion.title})
                     </span>
@@ -1328,7 +1328,7 @@ export function CutReviewComparePanel({
                   data-testid="cut-review-step-prev-frame-btn"
                   aria-label="1コマ戻す"
                   onClick={() => handleSeekLocalFrame(currentLocalFrame - 1)}
-                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                 >
                   <ChevronLeft className="h-3 w-3" />
                   <span>-1f</span>
@@ -1344,7 +1344,7 @@ export function CutReviewComparePanel({
                   data-testid="cut-review-step-next-frame-btn"
                   aria-label="1コマ進める"
                   onClick={() => handleSeekLocalFrame(currentLocalFrame + 1)}
-                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                 >
                   <span>+1f</span>
                   <ChevronRight className="h-3 w-3" />
@@ -1362,7 +1362,7 @@ export function CutReviewComparePanel({
                   全体 {formatTimecode(playheadMs, fps)}
                 </span>
               </div>
-              <span className="text-[9px] text-[var(--text-secondary)]">
+              <span className="text-[10px] text-[var(--text-secondary)]">
                 個別差し戻し対象: <strong>{selectedCut.cutCode}</strong> のみ（他 {otherCutCount}{" "}
                 カット・共通最新版は不変）
               </span>
@@ -1383,16 +1383,16 @@ export function CutReviewComparePanel({
                     {referenceDiff.hasAnyDiff ? (
                       <span
                         data-testid="cut-review-reference-diff-badge"
-                        className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0 text-[9px] font-semibold text-[var(--tone-amber-fg)]"
+                        className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0 text-[10px] font-semibold text-[var(--tone-amber-fg)]"
                       >
                         差分あり: {referenceDiff.changedFields.join("・")}
                       </span>
                     ) : (
-                      <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0 text-[9px] text-[var(--text-secondary)]">
+                      <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0 text-[10px] text-[var(--text-secondary)]">
                         設定・脚本の版は同一
                       </span>
                     )}
-                    <span className="hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0 text-[9px] text-[var(--text-muted)] xl:inline">
+                    <span className="hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0 text-[10px] text-[var(--text-muted)] xl:inline">
                       共通最新: {sharedReferenceMaster.latestSettingVersionLabel} /{" "}
                       {sharedReferenceMaster.latestScriptVersionLabel}
                     </span>
@@ -1418,15 +1418,15 @@ export function CutReviewComparePanel({
                           <span className="truncate font-semibold text-[var(--text-primary)]">
                             {title}: {snap.settingVersionLabel}
                           </span>
-                          <span className="shrink-0 rounded-[2px] bg-[var(--bg-surface)] px-1 text-[9px] text-[var(--accent-focus)]">
+                          <span className="shrink-0 rounded-[2px] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--accent-focus)]">
                             {snap.scriptVersionLabel}
                           </span>
                         </div>
-                        <p className="mt-0.5 truncate text-[9px] text-[var(--text-secondary)]">
+                        <p className="mt-0.5 truncate text-[10px] text-[var(--text-secondary)]">
                           衣装: {costumeSummary}
                         </p>
                         {ctx?.scriptExcerpt && (
-                          <p className="truncate text-[9px] text-[var(--text-muted)]">
+                          <p className="truncate text-[10px] text-[var(--text-muted)]">
                             脚本: {ctx.scriptExcerpt}
                           </p>
                         )}
@@ -1464,7 +1464,7 @@ export function CutReviewComparePanel({
                   data-testid={`review-filter-${tab.id}`}
                   aria-pressed={filterMode === tab.id}
                   onClick={() => setFilterMode(tab.id)}
-                  className={`h-[21px] rounded-[2px] border px-1.5 text-[9.5px] font-semibold transition-colors ${
+                  className={`h-[21px] rounded-[2px] border px-1.5 text-[10px] font-semibold transition-colors ${
                     filterMode === tab.id
                       ? tab.id === "out_of_range" && outOfRangeCount > 0
                         ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
@@ -1485,7 +1485,7 @@ export function CutReviewComparePanel({
               data-testid="review-assignee-filter"
               value={assigneeFilter}
               onChange={(e) => setAssigneeFilter(e.target.value)}
-              className="h-[21px] max-w-[130px] rounded-[2px] border px-1 text-[9.5px]"
+              className="h-[21px] max-w-[130px] rounded-[2px] border px-1 text-[10px]"
             >
               <option value="all">全担当者</option>
               {uniqueAssignees.map((name) => (
@@ -1502,7 +1502,7 @@ export function CutReviewComparePanel({
                 disabled={openAnnotationCount === 0}
                 onClick={() => handleCycleOpenAnnotation(-1)}
                 title="前の未完了指示へ移動"
-                className="flex h-[21px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                className="flex h-[21px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
               >
                 <ChevronLeft className="h-3 w-3" />
                 <span>前未完</span>
@@ -1513,7 +1513,7 @@ export function CutReviewComparePanel({
                 disabled={openAnnotationCount === 0}
                 onClick={() => handleCycleOpenAnnotation(1)}
                 title="次の未完了指示へ移動"
-                className="flex h-[21px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                className="flex h-[21px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
               >
                 <span>次未完</span>
                 <ChevronRight className="h-3 w-3" />
@@ -1523,7 +1523,7 @@ export function CutReviewComparePanel({
                 data-testid="review-copy-summary-btn"
                 onClick={handleCopySummary}
                 title="修正指示サマリーをコピー"
-                className="flex h-[21px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="flex h-[21px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 <Copy className="h-2.5 w-2.5" />
                 <span>{copiedSummary ? "済" : "要約"}</span>
@@ -1566,7 +1566,7 @@ export function CutReviewComparePanel({
                   <div className="flex items-center justify-between gap-1">
                     <div className="flex min-w-0 items-center gap-1">
                       <span
-                        className={`flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-full text-[9px] font-bold text-white ${
+                        className={`flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white ${
                           isOut ? "bg-[#d94646]" : "bg-[#2563eb]"
                         }`}
                       >
@@ -1576,18 +1576,18 @@ export function CutReviewComparePanel({
                         {cut?.cutCode ?? "削除済"}
                       </span>
                       {vis.screeningOrder !== null && (
-                        <span className="shrink-0 rounded-[2px] bg-[var(--bg-panel)] px-1 text-[9px] text-[var(--text-secondary)]">
+                        <span className="shrink-0 rounded-[2px] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-secondary)]">
                           上映 #{vis.screeningOrder}
                         </span>
                       )}
-                      <span className="font-timecode shrink-0 rounded-[2px] bg-[var(--bg-panel)] px-1 text-[9px] text-[var(--accent-focus)]">
+                      <span className="font-timecode shrink-0 rounded-[2px] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--accent-focus)]">
                         {ann.localFrameIndex}f
                       </span>
-                      <span className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 text-[9px] text-[var(--text-secondary)]">
+                      <span className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-secondary)]">
                         {vis.targetVersionLabel ?? "版不明"}
                       </span>
                       {ann.markup && (
-                        <span className="shrink-0 rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-1 text-[8.5px] font-semibold text-[var(--tone-purple-fg)]">
+                        <span className="shrink-0 rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-1 text-[10px] font-semibold text-[var(--tone-purple-fg)]">
                           {ann.markup.kind === "box" ? "囲み枠" : "矢印"}
                         </span>
                       )}
@@ -1603,7 +1603,7 @@ export function CutReviewComparePanel({
                             e.target.value as CutReviewAnnotationStatus,
                           )
                         }
-                        className={`h-[19px] rounded-[2px] border px-1 text-[9px] font-semibold ${annotationStatusBadgeClass(ann.status)}`}
+                        className={`h-[19px] rounded-[2px] border px-1 text-[10px] font-semibold ${annotationStatusBadgeClass(ann.status)}`}
                       >
                         {(
                           Object.keys(CUT_ANNOTATION_STATUS_LABELS) as CutReviewAnnotationStatus[]
@@ -1643,7 +1643,7 @@ export function CutReviewComparePanel({
                   {isOut && (
                     <div
                       data-testid={`annotation-out-of-range-${ann.annotationId}`}
-                      className="flex items-start gap-1 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--bg-surface)] px-1.5 py-1 text-[9px] font-semibold text-[var(--btn-danger-fg)]"
+                      className="flex items-start gap-1 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-semibold text-[var(--btn-danger-fg)]"
                     >
                       <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
                       <span>{vis.reason}</span>
@@ -1682,7 +1682,7 @@ export function CutReviewComparePanel({
                             setEditingAnnotationId(null);
                           }
                         }}
-                        className="flex h-[22px] items-center gap-0.5 rounded-[2px] bg-[var(--accent-focus)] px-1.5 text-[9.5px] font-semibold text-[var(--accent-on-solid)] disabled:opacity-40"
+                        className="flex h-[22px] items-center gap-0.5 rounded-[2px] bg-[var(--accent-focus)] px-1.5 text-[10px] font-semibold text-[var(--accent-on-solid)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
                       >
                         <Check className="h-3 w-3" />
                         <span>保存</span>
@@ -1707,7 +1707,7 @@ export function CutReviewComparePanel({
                       className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1"
                     >
                       {replies.map((rep) => (
-                        <div key={rep.replyId} className="text-[9.5px] leading-snug">
+                        <div key={rep.replyId} className="text-[10px] leading-snug">
                           <span className="font-semibold text-[var(--accent-focus)]">
                             {rep.author}:{" "}
                           </span>
@@ -1728,7 +1728,7 @@ export function CutReviewComparePanel({
                         aria-label="返信者名"
                         value={replyAuthorDraft}
                         onChange={(e) => setReplyAuthorDraft(e.target.value)}
-                        className="h-[21px] w-[72px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9.5px] text-[var(--text-primary)]"
+                        className="h-[21px] w-[72px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-primary)]"
                       />
                       <input
                         type="text"
@@ -1746,7 +1746,7 @@ export function CutReviewComparePanel({
                           }
                         }}
                         placeholder="対応報告や確認メモを返信..."
-                        className="h-[21px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9.5px] text-[var(--text-primary)]"
+                        className="h-[21px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)]"
                       />
                       <button
                         type="button"
@@ -1759,7 +1759,7 @@ export function CutReviewComparePanel({
                             setReplyBodyDraft("");
                           }
                         }}
-                        className="flex h-[21px] shrink-0 items-center gap-0.5 rounded-[2px] bg-[var(--accent-focus)] px-1.5 text-[9.5px] font-semibold text-[var(--accent-on-solid)] disabled:opacity-40"
+                        className="flex h-[21px] shrink-0 items-center gap-0.5 rounded-[2px] bg-[var(--accent-focus)] px-1.5 text-[10px] font-semibold text-[var(--accent-on-solid)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
                       >
                         <Send className="h-2.5 w-2.5" />
                         <span>返信</span>
@@ -1768,7 +1768,7 @@ export function CutReviewComparePanel({
                   )}
 
                   {/* Assignee, Pin, Reply Toggle & Jump Action */}
-                  <div className="flex items-center justify-between gap-1 pt-0.5 text-[9px] text-[var(--text-secondary)]">
+                  <div className="flex items-center justify-between gap-1 pt-0.5 text-[10px] text-[var(--text-secondary)]">
                     <div className="flex min-w-0 items-center gap-1.5">
                       <span className="inline-flex items-center gap-0.5 truncate">
                         <User className="h-2.5 w-2.5 shrink-0" />
@@ -1788,7 +1788,7 @@ export function CutReviewComparePanel({
                             setReplyAuthorDraft(ann.assignee);
                             setReplyOpenAnnotationId(isReplyOpen ? null : ann.annotationId);
                           }}
-                          className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                         >
                           <MessageSquare className="h-2.5 w-2.5" />
                           <span>返信{replies.length > 0 ? `(${replies.length})` : ""}</span>
@@ -1801,7 +1801,7 @@ export function CutReviewComparePanel({
                           if (cut) onSelectCut(cut.cutId);
                           handleJumpClick(ann.annotationId);
                         }}
-                        className="flex h-[20px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--accent-focus)]/60 bg-[var(--tone-blue-bg)] px-1.5 text-[9px] font-semibold text-[var(--tone-blue-fg)] hover:brightness-105"
+                        className="flex h-[20px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--accent-focus)]/60 bg-[var(--tone-blue-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-blue-fg)] hover:brightness-105"
                       >
                         <Crosshair className="h-2.5 w-2.5" />
                         <span>この場面・コマへ戻る</span>
@@ -1866,7 +1866,7 @@ export function CutReviewComparePanel({
                         );
                       }
                     }}
-                    className={`flex h-[20px] items-center gap-0.5 rounded-[2px] border px-1.5 text-[9.5px] font-medium ${
+                    className={`flex h-[20px] items-center gap-0.5 rounded-[2px] border px-1.5 text-[10px] font-medium ${
                       active
                         ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                         : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -1941,7 +1941,7 @@ export function CutReviewComparePanel({
               data-testid="annotation-form-submit-btn"
               disabled={!draftInstruction.trim()}
               onClick={handleSubmitAnnotation}
-              className="h-[25px] shrink-0 rounded-[2px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-40"
+              className="h-[25px] shrink-0 rounded-[2px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
             >
               登録
             </button>

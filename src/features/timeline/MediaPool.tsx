@@ -187,7 +187,7 @@ function AssetThumbnail({
           />
         ))}
         {isMissing && (
-          <span className="absolute right-0.5 top-0.5 rounded-[2px] bg-[#141518]/90 p-[1px] text-[var(--status-danger)]">
+          <span className="absolute right-0.5 top-0.5 rounded-[2px] bg-[#141518]/90 p-[1px] text-[#fca5a5]">
             <AlertTriangle className="h-2.5 w-2.5" />
           </span>
         )}
@@ -206,7 +206,7 @@ function AssetThumbnail({
           className="h-full w-full object-cover"
         />
         {isMissing && (
-          <span className="absolute right-0.5 top-0.5 rounded-[2px] bg-[#141518]/90 p-[1px] text-[var(--status-danger)]">
+          <span className="absolute right-0.5 top-0.5 rounded-[2px] bg-[#141518]/90 p-[1px] text-[#fca5a5]">
             <AlertTriangle className="h-2.5 w-2.5" />
           </span>
         )}
@@ -222,7 +222,7 @@ function AssetThumbnail({
     >
       <AssetIcon kind={displayKind} />
       {isMissing && (
-        <span className="absolute right-0.5 top-0.5 rounded-[2px] bg-[#141518]/90 p-[1px] text-[var(--status-danger)]">
+        <span className="absolute right-0.5 top-0.5 rounded-[2px] bg-[#141518]/90 p-[1px] text-[#fca5a5]">
           <AlertTriangle className="h-2.5 w-2.5" />
         </span>
       )}
@@ -508,7 +508,7 @@ export function MediaPool({
       {/* DaVinci Resolve Smart Bins Bar + Transitions Tab (flex-wrap pills: zero ellipsis clipping) */}
       <div
         data-testid="media-smart-bins"
-        className="flex shrink-0 flex-wrap items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1 text-[9.5px]"
+        className="flex shrink-0 flex-wrap items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px]"
       >
         {SMART_BIN_DEFINITIONS.map((bin) => {
           const active = activeBin === bin.id;
@@ -526,18 +526,18 @@ export function MediaPool({
                 active
                   ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]/60"
                   : isMissingAlert
-                    ? "text-[var(--status-danger)] hover:bg-[var(--bg-hover)]"
+                    ? "text-[var(--btn-danger-fg)] hover:bg-[var(--bg-hover)]"
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               }`}
             >
               <span className="whitespace-nowrap">{bin.label}</span>
               <span
                 data-testid={`media-smart-bin-count-${bin.id}`}
-                className={`shrink-0 rounded-[2px] px-1 text-[8.5px] tabular-nums ${
+                className={`shrink-0 rounded-[2px] px-1 text-[10px] tabular-nums ${
                   active
                     ? "bg-[var(--bg-canvas)]/70 text-[var(--text-primary)]"
                     : isMissingAlert
-                      ? "bg-[var(--status-danger)]/20 text-[var(--status-danger)]"
+                      ? "bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
                       : "bg-[var(--bg-surface)] text-[var(--text-muted)]"
                 }`}
               >
@@ -559,7 +559,7 @@ export function MediaPool({
           }`}
         >
           <span className="whitespace-nowrap">切替効果</span>
-          <span className="shrink-0 rounded-[2px] bg-[var(--bg-surface)] px-1 text-[8.5px] text-[var(--text-muted)] tabular-nums">
+          <span className="shrink-0 rounded-[2px] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-muted)] tabular-nums">
             {BUILTIN_TRANSITION_PRESETS.length}
           </span>
         </button>
@@ -567,7 +567,7 @@ export function MediaPool({
 
       {/* Compact Search + Sort Row & Slim Color Label Filter */}
       <div className="shrink-0 space-y-1 border-b border-[var(--border-subtle)] px-1.5 py-1">
-        <div data-testid="media-pool-sort-bar" className="flex items-center gap-1 text-[9.5px]">
+        <div data-testid="media-pool-sort-bar" className="flex items-center gap-1 text-[10px]">
           <div className="flex h-[22px] min-w-0 flex-1 items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5">
             <Search className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
             <input
@@ -597,7 +597,7 @@ export function MediaPool({
             title="並び替え基準"
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as MediaPoolSortKey)}
-            className="h-[22px] w-[62px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-[9.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+            className="h-[22px] w-[62px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
           >
             {SORT_OPTIONS.map((opt) => (
               <option key={opt.id} value={opt.id} data-testid={`media-sort-${opt.id}`}>
@@ -612,7 +612,7 @@ export function MediaPool({
             onClick={() => setSortDir((prev) => (prev === "asc" ? "desc" : "asc"))}
             title={sortDir === "asc" ? "昇順（クリックで降順）" : "降順（クリックで昇順）"}
             aria-label={sortDir === "asc" ? "昇順" : "降順"}
-            className="flex h-[22px] shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            className="flex h-[22px] shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
             <ArrowDownUp className="h-2.5 w-2.5" />
             <span>{sortDir === "asc" ? "昇" : "降"}</span>
@@ -625,7 +625,7 @@ export function MediaPool({
             data-testid="media-color-filter-bar"
             className="flex items-center justify-between gap-1 px-0.5"
           >
-            <span className="shrink-0 text-[9px] text-[var(--text-muted)]">色</span>
+            <span className="shrink-0 text-[10px] text-[var(--text-muted)]">色</span>
             <div className="flex items-center gap-1">
               <button
                 type="button"
@@ -633,7 +633,7 @@ export function MediaPool({
                 aria-pressed={colorFilter === "all"}
                 title="すべての色ラベルを表示"
                 onClick={() => setColorFilter("all")}
-                className={`rounded-[2px] border px-1 py-[1px] text-[8.5px] leading-none transition-colors ${
+                className={`rounded-[2px] border px-1 py-[1px] text-[10px] leading-none transition-colors ${
                   colorFilter === "all"
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -760,7 +760,7 @@ export function MediaPool({
                         ? "クリップへドラッグ＆ドロップで適用"
                         : "タイムラインのトラックへドラッグ＆ドロップで配置"
                     }
-                    className="flex shrink-0 items-center text-[var(--text-muted)]/55 transition-colors group-hover:text-cyan-300"
+                    className="flex shrink-0 items-center text-[var(--text-muted)]/55 transition-colors group-hover:text-[var(--tone-cyan-fg)]"
                   >
                     <GripVertical className="h-3 w-3" />
                   </span>
@@ -805,7 +805,7 @@ export function MediaPool({
                       <div className="flex items-center gap-1">
                         <span
                           data-testid={`media-kind-badge-${item.id}`}
-                          className={`shrink-0 rounded-[2px] border px-1 py-[0.5px] text-[8px] font-semibold leading-tight ${MEDIA_KIND_BADGE_META[displayKind].className}`}
+                          className={`shrink-0 rounded-[2px] border px-1 py-[0.5px] text-[10px] font-semibold leading-tight ${MEDIA_KIND_BADGE_META[displayKind].className}`}
                         >
                           {MEDIA_KIND_BADGE_META[displayKind].label}
                         </span>
@@ -813,7 +813,7 @@ export function MediaPool({
                           {item.name}
                         </span>
                       </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[9.5px] text-[var(--text-muted)] tabular-nums">
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px] text-[var(--text-muted)] tabular-nums">
                         <span>{formatRulerLabel(item.durationMs)}</span>
                         {item.resolution && (
                           <>
@@ -824,7 +824,7 @@ export function MediaPool({
                         {!isTransitionTab && (
                           <span
                             data-testid={`media-usage-badge-${item.id}`}
-                            className={`rounded-[2px] border px-1 py-[0.5px] text-[8px] font-medium leading-tight ${
+                            className={`rounded-[2px] border px-1 py-[0.5px] text-[10px] font-medium leading-tight ${
                               usageCount > 0
                                 ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
                                 : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
@@ -836,7 +836,7 @@ export function MediaPool({
                         {isMissing && (
                           <span
                             data-testid={`media-missing-badge-${item.id}`}
-                            className="rounded-[2px] border border-[var(--status-danger)]/55 bg-[var(--status-danger)]/15 px-1 py-[0.5px] text-[8px] font-semibold leading-tight text-[var(--status-danger)]"
+                            className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1 py-[0.5px] text-[10px] font-semibold leading-tight text-[var(--btn-danger-fg)]"
                           >
                             リンク切れ
                           </span>
@@ -846,18 +846,18 @@ export function MediaPool({
                       {!isTransitionTab && (meta.tags.length > 0 || meta.note.length > 0) && (
                         <div
                           data-testid={`media-meta-preview-${item.id}`}
-                          className="mt-0.5 flex items-center gap-1 overflow-hidden text-[9px] text-[var(--text-secondary)]"
+                          className="mt-0.5 flex items-center gap-1 overflow-hidden text-[10px] text-[var(--text-secondary)]"
                         >
                           {meta.tags.slice(0, 2).map((tag) => (
                             <span
                               key={tag}
-                              className="shrink-0 rounded-[2px] bg-[var(--bg-surface)] px-1 text-[8px] text-[var(--text-secondary)]"
+                              className="shrink-0 rounded-[2px] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-secondary)]"
                             >
                               #{tag}
                             </span>
                           ))}
                           {meta.note && (
-                            <span className="truncate text-[9px] text-[var(--text-muted)]">
+                            <span className="truncate text-[10px] text-[var(--text-muted)]">
                               {meta.note}
                             </span>
                           )}
@@ -877,8 +877,8 @@ export function MediaPool({
                         onClick={() => openInSourceMonitor(item)}
                         className={`flex h-6 w-5 items-center justify-center rounded-[2px] border transition-colors ${
                           isLoadedInSource
-                            ? "border-cyan-400/75 bg-cyan-500/20 text-cyan-200"
-                            : "border-transparent text-[var(--text-secondary)] hover:border-cyan-400/50 hover:bg-[var(--bg-surface)] hover:text-cyan-200"
+                            ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
+                            : "border-transparent text-[var(--text-secondary)] hover:border-[var(--tone-cyan-border)] hover:bg-[var(--bg-surface)] hover:text-[var(--tone-cyan-fg)]"
                         }`}
                       >
                         <Eye className="h-3 w-3" />
@@ -950,10 +950,10 @@ export function MediaPool({
                 {isMetaExpanded && (
                   <div
                     data-testid={`media-meta-editor-${item.id}`}
-                    className="space-y-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 px-2.5 py-2 text-[9.5px]"
+                    className="space-y-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 px-2.5 py-2 text-[10px]"
                   >
                     <div className="flex items-center justify-between gap-1">
-                      <span className="text-[9px] text-[var(--text-muted)]">色ラベル</span>
+                      <span className="text-[10px] text-[var(--text-muted)]">色ラベル</span>
                       <div className="flex items-center gap-1">
                         {ASSET_COLOR_LABELS.map((choice) => {
                           const selected = meta.colorLabel === choice.id;
@@ -988,7 +988,9 @@ export function MediaPool({
                     </div>
 
                     <div className="flex items-center gap-1.5">
-                      <span className="w-8 shrink-0 text-[9px] text-[var(--text-muted)]">タグ</span>
+                      <span className="w-8 shrink-0 text-[10px] text-[var(--text-muted)]">
+                        タグ
+                      </span>
                       <input
                         type="text"
                         data-testid={`media-tags-input-${item.id}`}
@@ -1009,12 +1011,14 @@ export function MediaPool({
                             );
                           }
                         }}
-                        className="h-[20px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9.5px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)]"
+                        className="h-[20px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)]"
                       />
                     </div>
 
                     <div className="flex items-center gap-1.5">
-                      <span className="w-8 shrink-0 text-[9px] text-[var(--text-muted)]">メモ</span>
+                      <span className="w-8 shrink-0 text-[10px] text-[var(--text-muted)]">
+                        メモ
+                      </span>
                       <input
                         type="text"
                         data-testid={`media-note-input-${item.id}`}
@@ -1024,7 +1028,7 @@ export function MediaPool({
                         onChange={(e) =>
                           mediaAssetMetaActions.setAssetNote(item.id, e.target.value)
                         }
-                        className="h-[20px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9.5px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)]"
+                        className="h-[20px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)]"
                       />
                     </div>
                   </div>
@@ -1038,7 +1042,7 @@ export function MediaPool({
       {/* Compact Batch Timeline Placement Bar (preserves vertical height for asset list) */}
       {!isTransitionTab && studio.mediaPool.length > 0 && (
         <div className="shrink-0 space-y-1 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1.5">
-          <div className="flex items-center justify-between text-[9.5px] text-[var(--text-secondary)]">
+          <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
             <span className="truncate tabular-nums">
               {activeSelectionIds.length > 0
                 ? `${activeSelectionIds.length} 件選択中`
@@ -1060,7 +1064,7 @@ export function MediaPool({
               disabled={batchTargetIds.length === 0}
               onClick={() => void studio.appendMediaClipsToTimeline(batchTargetIds, "append")}
               title="タイムラインへ順番に追加（直列・重なりなし）"
-              className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 py-1 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25 disabled:opacity-40"
+              className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
             >
               <ListPlus className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
               <span>順番に追加</span>
@@ -1070,7 +1074,7 @@ export function MediaPool({
               disabled={batchTargetIds.length === 0}
               onClick={() => void studio.appendMediaClipsToTimeline(batchTargetIds, "overlay")}
               title="上位トラックへ重ねて追加（PiP/コラージュ）"
-              className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[9.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
             >
               <Layers className="h-3 w-3 shrink-0 text-[#ab87e3]" />
               <span>重ねて追加</span>

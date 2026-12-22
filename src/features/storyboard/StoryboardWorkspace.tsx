@@ -206,12 +206,12 @@ export function StoryboardWorkspace({
               {(scriptImpactSummary?.impactedCuts.length ?? 0) > 0 ? (
                 <span
                   data-testid="storyboard-script-impact-tab-pill"
-                  className="inline-flex items-center gap-0.5 rounded-[2px] bg-[var(--status-danger)] px-1 py-0 text-[9px] font-bold text-[var(--status-danger-on-solid)]"
+                  className="inline-flex items-center gap-0.5 rounded-[2px] bg-[var(--status-danger)] px-1 py-0 text-[10px] font-bold text-[var(--status-danger-on-solid)]"
                 >
                   改訂 {scriptImpactSummary?.impactedCuts.length}
                 </span>
               ) : (scriptImpactSummary?.unusedBeats.length ?? 0) > 0 ? (
-                <span className="rounded-[2px] bg-[var(--tone-amber-bg)] px-1 py-0 text-[9px] tabular-nums text-[var(--tone-amber-fg)]">
+                <span className="rounded-[2px] bg-[var(--tone-amber-bg)] px-1 py-0 text-[10px] tabular-nums text-[var(--tone-amber-fg)]">
                   未使用 {scriptImpactSummary?.unusedBeats.length}
                 </span>
               ) : null}
@@ -233,13 +233,13 @@ export function StoryboardWorkspace({
               {outOfRangeAnnotationCount > 0 ? (
                 <span
                   data-testid="storyboard-review-out-of-range-pill"
-                  className="inline-flex items-center gap-0.5 rounded-[2px] bg-[var(--status-danger)] px-1 py-0 text-[9px] font-bold text-[var(--status-danger-on-solid)]"
+                  className="inline-flex items-center gap-0.5 rounded-[2px] bg-[var(--status-danger)] px-1 py-0 text-[10px] font-bold text-[var(--status-danger-on-solid)]"
                 >
                   <AlertTriangle className="h-2.5 w-2.5" />
                   要確認 {outOfRangeAnnotationCount}
                 </span>
               ) : openAnnotationCount > 0 ? (
-                <span className="rounded-[2px] bg-[var(--tone-blue-bg)] px-1 py-0 text-[9px] tabular-nums text-[var(--tone-blue-fg)]">
+                <span className="rounded-[2px] bg-[var(--tone-blue-bg)] px-1 py-0 text-[10px] tabular-nums text-[var(--tone-blue-fg)]">
                   {openAnnotationCount}
                 </span>
               ) : null}
@@ -290,7 +290,7 @@ export function StoryboardWorkspace({
               onClick={() => storyboardActions.undo()}
               title="絵コンテの変更を元に戻す"
               aria-label="絵コンテを元に戻す"
-              className="flex h-[24px] w-[24px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
+              className="flex h-[24px] w-[24px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
             >
               <Undo2 className="h-3.5 w-3.5" />
             </button>
@@ -301,7 +301,7 @@ export function StoryboardWorkspace({
               onClick={() => storyboardActions.redo()}
               title="絵コンテの変更をやり直す"
               aria-label="絵コンテをやり直す"
-              className="flex h-[24px] w-[24px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
+              className="flex h-[24px] w-[24px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
             >
               <Redo2 className="h-3.5 w-3.5" />
             </button>
@@ -322,7 +322,7 @@ export function StoryboardWorkspace({
             data-testid="storyboard-sync-timeline-btn"
             disabled={syncing || session.cuts.length === 0}
             onClick={() => void handleSyncClick()}
-            className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+            className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
           >
             {syncing ? (
               <Loader2 className="h-3 w-3 animate-spin" />

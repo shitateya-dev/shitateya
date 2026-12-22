@@ -582,7 +582,7 @@ export function LipsyncEvalPanel({
                   onClick={() => lipsyncEvalActions.setActiveSection(tab.id)}
                   className={`h-[20px] whitespace-nowrap rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
                     active
-                      ? "bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                      ? "bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
                       : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -686,7 +686,7 @@ export function LipsyncEvalPanel({
               className={`font-timecode text-[13px] font-bold ${
                 metrics.candidateSilenceFalseOpenCount === 0
                   ? "text-[var(--status-ok)]"
-                  : "text-[var(--status-danger)]"
+                  : "text-[var(--btn-danger-fg)]"
               }`}
             >
               {metrics.candidateSilenceFalseOpenCount} コマ
@@ -709,7 +709,7 @@ export function LipsyncEvalPanel({
               className={`font-timecode text-[13px] font-bold ${
                 isolation.foreignCharacterMixCount === 0
                   ? "text-[var(--status-ok)]"
-                  : "text-[var(--status-danger)]"
+                  : "text-[var(--btn-danger-fg)]"
               }`}
             >
               別人物混入 {isolation.foreignCharacterMixCount} 件
@@ -757,7 +757,7 @@ export function LipsyncEvalPanel({
                       type="button"
                       data-testid="lipsync-play-toggle-btn"
                       onClick={() => lipsyncEvalActions.togglePlaying()}
-                      className="flex h-[26px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[11px] font-semibold text-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+                      className="flex h-[26px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[11px] font-semibold text-[var(--tone-blue-fg)] hover:bg-[var(--bg-hover)]"
                     >
                       {store.isPlaying ? (
                         <>
@@ -788,7 +788,7 @@ export function LipsyncEvalPanel({
                       data-testid="lipsync-jump-error-btn"
                       disabled={metrics.candidateSilenceFalseOpenFrames.length === 0}
                       onClick={jumpToNextSilenceError}
-                      className="h-[24px] rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 text-[10px] font-semibold text-[var(--btn-danger-fg)] disabled:opacity-40"
+                      className="h-[24px] rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 text-[10px] font-semibold text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
                     >
                       誤開閉へ
                     </button>
@@ -873,10 +873,10 @@ export function LipsyncEvalPanel({
                           onClick={() => lipsyncEvalActions.manualEditMouth(currentIdx, viseme)}
                           className={`h-[26px] rounded-[2px] border text-[11px] font-semibold transition-colors ${
                             selected
-                              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
                               : allowed
                                 ? "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                                : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-muted)] line-through opacity-50"
+                                : "border-[var(--select-border-disabled)] bg-[var(--select-bg-disabled)] text-[var(--select-fg-disabled)] line-through cursor-not-allowed"
                           }`}
                         >
                           {MOUTH_VISEME_META[viseme].shortLabelJa}
@@ -1470,7 +1470,7 @@ export function LipsyncEvalPanel({
                         className={`h-[24px] rounded-[2px] border px-2 text-[10px] font-medium ${
                           activeCharacter.characterId === ch.characterId &&
                           activeExpression.expressionId === exp.expressionId
-                            ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                            ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
                             : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                         }`}
                       >
@@ -1514,7 +1514,7 @@ export function LipsyncEvalPanel({
                         <td className="font-timecode px-2 py-1.5 text-right font-semibold text-[var(--status-ok)]">
                           {settingsComp.withSettings.foreignCharacterMixCount} コマ
                         </td>
-                        <td className="font-timecode px-2 py-1.5 text-right font-semibold text-[var(--status-danger)]">
+                        <td className="font-timecode px-2 py-1.5 text-right font-semibold text-[var(--btn-danger-fg)]">
                           {settingsComp.withoutSettings.foreignCharacterMixCount} コマ
                         </td>
                       </tr>
@@ -1619,7 +1619,7 @@ export function LipsyncEvalPanel({
                         className={`font-timecode px-2 py-1.5 text-right font-semibold ${
                           metrics.candidateSilenceFalseOpenCount === 0
                             ? "text-[var(--status-ok)]"
-                            : "text-[var(--status-danger)]"
+                            : "text-[var(--btn-danger-fg)]"
                         }`}
                       >
                         {metrics.candidateSilenceFalseOpenCount} コマ

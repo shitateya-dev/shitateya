@@ -111,7 +111,7 @@ export function PrecisionSlider({
   const fillWidthPct = bipolar ? Math.abs(ratio - zeroRatio) * 100 : ratio * 100;
 
   return (
-    <div className={`group flex flex-col gap-1 py-0.5 ${disabled ? "opacity-50" : ""}`}>
+    <div className="group flex flex-col gap-1 py-0.5">
       <div className="flex items-center justify-between gap-2 text-[11px]">
         <button
           type="button"
@@ -121,7 +121,7 @@ export function PrecisionSlider({
           onPointerUp={handleLabelPointerUp}
           onDoubleClick={handleReset}
           title={`${label}（左右ドラッグで微調整・ダブルクリックでリセット）`}
-          className="cursor-ew-resize truncate border-0 bg-transparent p-0 text-left text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          className="cursor-ew-resize truncate border-0 bg-transparent p-0 text-left text-[11px] text-[var(--text-secondary)] enabled:hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)]"
         >
           {label}
         </button>
@@ -152,7 +152,7 @@ export function PrecisionSlider({
               }}
               onDoubleClick={handleReset}
               title="クリックで直接入力 / ダブルクリックでリセット"
-              className="min-w-[46px] rounded-[2px] px-1 py-0 text-right text-[11px] tabular-nums text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              className="min-w-[46px] rounded-[2px] px-1 py-0 text-right text-[11px] tabular-nums text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)]"
             >
               {formatNumber(value)}
               {unit}

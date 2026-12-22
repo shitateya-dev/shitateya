@@ -316,11 +316,13 @@ export function ColorCurvesPanel({
   return (
     <div
       data-testid="color-curves-panel"
-      className={`space-y-2 text-[10px] text-[var(--text-primary)] ${disabled ? "opacity-55" : ""}`}
+      className={`space-y-2 text-[10px] text-[var(--text-primary)]`}
     >
       {/* Top Bar: Enable Toggle + Reset Active Curve / Reset All */}
       <div className="flex items-center justify-between gap-1">
-        <label className="flex shrink-0 cursor-pointer items-center gap-1 select-none">
+        <label
+          className={`flex shrink-0 items-center gap-1 select-none ${disabled ? "cursor-not-allowed" : "cursor-pointer"}`}
+        >
           <input
             type="checkbox"
             data-testid="color-curves-enabled-toggle"
@@ -343,7 +345,7 @@ export function ColorCurvesPanel({
               disabled={disabled || !canUndo}
               onClick={onUndo}
               title="トーンカーブ操作を元に戻す"
-              className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+              className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
             >
               <Undo2 className="h-2.5 w-2.5" />
             </button>
@@ -356,7 +358,7 @@ export function ColorCurvesPanel({
               disabled={disabled || !canRedo}
               onClick={onRedo}
               title="トーンカーブ操作をやり直す"
-              className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+              className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
             >
               <Redo2 className="h-2.5 w-2.5" />
             </button>
@@ -367,7 +369,7 @@ export function ColorCurvesPanel({
             disabled={disabled || (activeCurveFlat && activePoints.length === 0)}
             onClick={handleResetActiveCurve}
             title={`「${activeChannel.label}」カーブをフラットに戻す`}
-            className="h-[20px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="h-[20px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
           >
             このカーブを戻す
           </button>
@@ -377,7 +379,7 @@ export function ColorCurvesPanel({
             disabled={disabled || isDefault}
             onClick={handleResetAllClick}
             title="4つの色相・彩度・輝度カーブをすべて初期状態に戻す"
-            className="flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
           >
             <RotateCcw className="h-2.5 w-2.5 shrink-0" />
             <span>すべて戻す</span>
@@ -388,7 +390,7 @@ export function ColorCurvesPanel({
       {nodeBypassed && spec.enabled && (
         <div
           data-testid="color-curves-node-bypass-notice"
-          className="rounded-[2px] border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[9px] text-amber-200"
+          className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-1 text-[10px] text-[var(--tone-amber-fg)]"
         >
           カラーノード「特定色キー」がバイパス中のため出力が停止しています
         </div>
@@ -417,7 +419,7 @@ export function ColorCurvesPanel({
                 setSelectedPointIndex(null);
               }}
               title={channel.description}
-              className={`flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[9.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+              className={`flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] ${
                 isSelected
                   ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                   : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -599,7 +601,7 @@ export function ColorCurvesPanel({
 
         <div
           data-testid="color-curves-readout"
-          className="truncate px-1 text-center font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+          className="truncate px-1 text-center font-mono text-[10px] text-[var(--text-muted)] tabular-nums"
         >
           {formatCurveReadout(activeKind, selectedPoint)}
         </div>
@@ -607,9 +609,9 @@ export function ColorCurvesPanel({
 
       {/* 6 DaVinci Quick Color Anchor Dots */}
       <div className="space-y-1">
-        <div className="flex items-center justify-between text-[9px] text-[var(--text-muted)]">
+        <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
           <span>クイック色相アンカー（3点固定）</span>
-          <span className="font-mono text-[8.5px]">±25°</span>
+          <span className="font-mono text-[10px]">±25°</span>
         </div>
         <div data-testid="color-curves-quick-anchors" className="grid grid-cols-3 gap-1">
           {COLOR_CURVE_QUICK_ANCHORS.map((anchor) => (
@@ -620,7 +622,7 @@ export function ColorCurvesPanel({
               disabled={disabled}
               onClick={() => handleQuickHueAnchorClick(anchor.hueDeg)}
               title={`${anchor.label} (${anchor.hueDeg}°) の前後 ±25° を固定する3点アンカーを追加`}
-              className="flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 text-[9px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+              className="flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
             >
               <span
                 aria-hidden="true"
@@ -635,7 +637,7 @@ export function ColorCurvesPanel({
 
       {/* 5 Curated Cinema Presets */}
       <div className="space-y-1">
-        <div className="flex items-center gap-1 text-[9px] text-[var(--text-muted)]">
+        <div className="flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
           <Sparkles className="h-2.5 w-2.5 shrink-0 text-[var(--accent-focus)]" />
           <span>シネマカーブプリセット</span>
         </div>
@@ -653,7 +655,7 @@ export function ColorCurvesPanel({
                 disabled={disabled}
                 onClick={() => handlePresetClick(preset.id)}
                 title={preset.description}
-                className={`flex min-h-[28px] flex-col items-stretch justify-center gap-1 rounded-[2px] border px-1.5 py-1 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                className={`flex min-h-[28px] flex-col items-stretch justify-center gap-1 rounded-[2px] border px-1.5 py-1 text-left transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] ${
                   spanFull ? "col-span-2" : ""
                 } ${
                   active
@@ -668,7 +670,7 @@ export function ColorCurvesPanel({
                     background: `linear-gradient(to right, ${preset.swatchColors[0]} 0%, ${preset.swatchColors[1]} 52%, ${preset.swatchColors[2]} 100%)`,
                   }}
                 />
-                <span className="block whitespace-nowrap text-center text-[9px] font-medium leading-tight">
+                <span className="block whitespace-nowrap text-center text-[10px] font-medium leading-tight">
                   {preset.label}
                 </span>
               </button>

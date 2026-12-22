@@ -91,7 +91,7 @@ export function InbetweenEvalPanel({ projectId, disabled = false }: InbetweenEva
           data-testid="inbetween-open-studio-btn"
           disabled={disabled}
           onClick={() => inbetweenEvalActions.setStudioModalOpen(true)}
-          className="flex w-full items-center justify-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-2 py-1.5 text-[10.5px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-50"
+          className="flex w-full items-center justify-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-2 py-1.5 text-[10.5px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
         >
           <Maximize2 className="h-3.5 w-3.5 shrink-0" />
           <span>広画面で同速比較スタジオを開く</span>
@@ -114,7 +114,7 @@ export function InbetweenEvalPanel({ projectId, disabled = false }: InbetweenEva
                 data-testid={`inbetween-motion-btn-${kind}`}
                 disabled={disabled}
                 onClick={() => inbetweenEvalActions.selectMotionKind(kind, projectId)}
-                className={`flex items-center justify-between gap-1 rounded-[3px] border px-2 py-1 text-left text-[10px] font-medium transition-colors ${
+                className={`flex items-center justify-between gap-1 rounded-[3px] border px-2 py-1 text-left text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] ${
                   active
                     ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -122,7 +122,7 @@ export function InbetweenEvalPanel({ projectId, disabled = false }: InbetweenEva
               >
                 <span className="truncate">{INBETWEEN_MOTION_LABELS[kind]}</span>
                 {m && (
-                  <span className="shrink-0 font-mono text-[9px] tabular-nums">
+                  <span className="shrink-0 font-mono text-[10px] tabular-nums">
                     {m.verdictLabelJa}
                   </span>
                 )}
@@ -140,7 +140,7 @@ export function InbetweenEvalPanel({ projectId, disabled = false }: InbetweenEva
               type="button"
               data-testid="inbetween-inline-side-btn"
               onClick={() => inbetweenEvalActions.setCompareMode("side_by_side", projectId)}
-              className={`flex items-center gap-0.5 rounded-[2px] border px-1.5 py-0.5 text-[9.5px] ${
+              className={`flex items-center gap-0.5 rounded-[2px] border px-1.5 py-0.5 text-[10px] ${
                 projectState.compareMode === "side_by_side"
                   ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                   : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
@@ -153,7 +153,7 @@ export function InbetweenEvalPanel({ projectId, disabled = false }: InbetweenEva
               type="button"
               data-testid="inbetween-inline-split-btn"
               onClick={() => inbetweenEvalActions.setCompareMode("split", projectId)}
-              className={`flex items-center gap-0.5 rounded-[2px] border px-1.5 py-0.5 text-[9.5px] ${
+              className={`flex items-center gap-0.5 rounded-[2px] border px-1.5 py-0.5 text-[10px] ${
                 projectState.compareMode === "split"
                   ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                   : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
@@ -169,7 +169,7 @@ export function InbetweenEvalPanel({ projectId, disabled = false }: InbetweenEva
                 key={fpsOpt}
                 type="button"
                 onClick={() => inbetweenEvalActions.setFps(fpsOpt, projectId)}
-                className={`rounded-[2px] border px-1 py-0.5 font-mono text-[9.5px] tabular-nums ${
+                className={`rounded-[2px] border px-1 py-0.5 font-mono text-[10px] tabular-nums ${
                   projectState.fps === fpsOpt
                     ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
@@ -215,7 +215,7 @@ export function InbetweenEvalPanel({ projectId, disabled = false }: InbetweenEva
             type="button"
             disabled={disabled}
             onClick={() => inbetweenEvalActions.stepFrame(-1, projectId)}
-            className="flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-1 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            className="flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-1 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
           >
             <ChevronLeft className="h-3 w-3" />
             <span>前</span>
@@ -224,7 +224,7 @@ export function InbetweenEvalPanel({ projectId, disabled = false }: InbetweenEva
             type="button"
             disabled={disabled}
             onClick={() => inbetweenEvalActions.togglePlaying()}
-            className="flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] px-1 py-1 text-[10px] font-semibold text-[var(--tone-blue-fg)]"
+            className="flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] px-1 py-1 text-[10px] font-semibold text-[var(--tone-blue-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
           >
             {storeState.playing ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
             <span>{storeState.playing ? "停止" : "再生"}</span>
@@ -233,19 +233,19 @@ export function InbetweenEvalPanel({ projectId, disabled = false }: InbetweenEva
             type="button"
             disabled={disabled}
             onClick={() => inbetweenEvalActions.stepFrame(1, projectId)}
-            className="flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-1 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            className="flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-1 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
           >
             <span>次</span>
             <ChevronRight className="h-3 w-3" />
           </button>
         </div>
 
-        <div className="flex items-center justify-between text-[9.5px] text-[var(--text-secondary)]">
+        <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
           <span className="truncate">
             コマ {currentFrame.frameNumber}/12 ・ {currentFrame.displayLabelJa}
           </span>
           {comparison.activeAnomalies.length > 0 && (
-            <span className="inline-flex shrink-0 items-center gap-0.5 font-semibold text-[var(--status-danger)]">
+            <span className="inline-flex shrink-0 items-center gap-0.5 font-semibold text-[var(--btn-danger-fg)]">
               <AlertTriangle className="h-3 w-3" />
               <span>不整合 {comparison.activeAnomalies.length}</span>
             </span>
@@ -254,7 +254,7 @@ export function InbetweenEvalPanel({ projectId, disabled = false }: InbetweenEva
 
         {/* コマ別クイック操作（原画・止めは保護表示） */}
         {isProtectedFrame ? (
-          <div className="rounded-[3px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-2 py-1 text-[9.5px] text-[var(--tone-purple-fg)]">
+          <div className="rounded-[3px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-2 py-1 text-[10px] text-[var(--tone-purple-fg)]">
             {currentFrame.role === "key"
               ? "決定済みの原画コマは不変保護されています"
               : "意図した止め区間は補間から自動除外されています"}
@@ -272,7 +272,7 @@ export function InbetweenEvalPanel({ projectId, disabled = false }: InbetweenEva
                     projectId,
                   )
                 }
-                className={`flex items-center justify-center gap-1 rounded-[3px] border px-1.5 py-1 text-[10px] font-medium ${
+                className={`flex items-center justify-center gap-1 rounded-[3px] border px-1.5 py-1 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] ${
                   candidate.decision === "adopted"
                     ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
@@ -291,7 +291,7 @@ export function InbetweenEvalPanel({ projectId, disabled = false }: InbetweenEva
                     projectId,
                   )
                 }
-                className={`flex items-center justify-center gap-1 rounded-[3px] border px-1.5 py-1 text-[10px] font-medium ${
+                className={`flex items-center justify-center gap-1 rounded-[3px] border px-1.5 py-1 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] ${
                   candidate.decision === "rejected"
                     ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -322,7 +322,7 @@ export function InbetweenEvalPanel({ projectId, disabled = false }: InbetweenEva
                 type="button"
                 disabled={disabled}
                 onClick={() => inbetweenEvalActions.switchSceneCostume(variant, projectId)}
-                className={`rounded-[3px] border px-1.5 py-1 text-[10px] font-medium ${
+                className={`disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] rounded-[3px] border px-1.5 py-1 text-[10px] font-medium ${
                   active
                     ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -333,7 +333,7 @@ export function InbetweenEvalPanel({ projectId, disabled = false }: InbetweenEva
             );
           })}
         </div>
-        <div className="text-[9.5px] leading-snug text-[var(--text-secondary)]">
+        <div className="text-[10px] leading-snug text-[var(--text-secondary)]">
           固定原画 {invariants.keyDrawingMatchPercent}% 維持 ／ 版:{" "}
           {invariants.adoptedBibleVersionLabel}
         </div>
@@ -345,7 +345,7 @@ export function InbetweenEvalPanel({ projectId, disabled = false }: InbetweenEva
           <span className="text-[var(--text-secondary)]">現在の動き評価</span>
           <span className="text-[var(--text-primary)]">{metrics.verdictLabelJa}</span>
         </div>
-        <div className="grid grid-cols-2 gap-1 text-[9.5px] text-[var(--text-secondary)]">
+        <div className="grid grid-cols-2 gap-1 text-[10px] text-[var(--text-secondary)]">
           <span>輪郭崩れ: {metrics.initialContourBreakCount}件</span>
           <span>隠れ誤り: {metrics.initialOcclusionErrorCount}件</span>
           <span>修正枚数: {metrics.editedFrameCount}枚</span>

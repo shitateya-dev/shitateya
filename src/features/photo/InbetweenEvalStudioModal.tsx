@@ -18,7 +18,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import {
   buildInbetweenEvaluationReport,
@@ -102,7 +102,7 @@ export function InbetweenFrameCanvasSvg({
         <div className="flex items-center justify-between gap-1.5 border-b border-slate-200 bg-slate-100/95 px-2 py-1 text-[10px] font-semibold text-slate-800">
           <span className="truncate">{labelJa}</span>
           {subLabelJa && (
-            <span className="shrink-0 truncate font-mono text-[9.5px] font-normal text-slate-600">
+            <span className="shrink-0 truncate font-mono text-[10px] font-normal text-slate-600">
               {subLabelJa}
             </span>
           )}
@@ -248,7 +248,7 @@ export function InbetweenSplitCompareStage({
     >
       <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-100/95 px-2 py-1 text-[10px] font-semibold text-slate-800">
         <span>左: 手描き版 ({splitPercent}%)</span>
-        <span className="truncate font-mono text-[9.5px] font-normal text-slate-600">
+        <span className="truncate font-mono text-[10px] font-normal text-slate-600">
           {frameSummaryJa}
         </span>
         <span>右: 中割り候補版 ({100 - splitPercent}%)</span>
@@ -337,13 +337,19 @@ export function InbetweenEvalStudioModal({
   const invariants = useMemo(() => verifySceneInvariants(activeScene), [activeScene]);
   const fullReport = useMemo(() => buildInbetweenEvaluationReport(projectState), [projectState]);
 
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+  const backdropMouseDownRef = useRef(false);
+
   useEffect(() => {
     if (!open) return;
     return registerModalEscapeHandler(() => {
       inbetweenEvalActions.setPlaying(false);
-      onClose();
+      onCloseRef.current();
     });
-  }, [open, onClose]);
+  }, [open]);
 
   useEffect(() => {
     if (!open || !storeState.playing) return;
@@ -376,6 +382,18 @@ export function InbetweenEvalStudioModal({
       role="dialog"
       aria-modal="true"
       aria-label="中割り補間・輪郭/隠れ不整合 評価スタジオ"
+      onMouseDown={(e) => {
+        backdropMouseDownRef.current = e.button === 0 && e.target === e.currentTarget;
+      }}
+      onMouseUp={(e) => {
+        const shouldClose =
+          backdropMouseDownRef.current && e.button === 0 && e.target === e.currentTarget;
+        backdropMouseDownRef.current = false;
+        if (shouldClose) {
+          inbetweenEvalActions.setPlaying(false);
+          onCloseRef.current();
+        }
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 backdrop-blur-[1px]"
     >
       <div className="flex max-h-[90vh] w-[95vw] max-w-[1180px] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl">
@@ -438,7 +456,7 @@ export function InbetweenEvalStudioModal({
                   <span>{INBETWEEN_MOTION_LABELS[kind]}</span>
                   {m && (
                     <span
-                      className={`rounded-[2px] border px-1 py-0 text-[9.5px] ${verdictBadgeClass(m.verdict)}`}
+                      className={`rounded-[2px] border px-1 py-0 text-[10px] ${verdictBadgeClass(m.verdict)}`}
                     >
                       {m.verdictLabelJa}
                     </span>
@@ -714,7 +732,7 @@ export function InbetweenEvalStudioModal({
                       <span className="font-mono text-[10px] font-semibold tabular-nums">
                         F{slot.frameNumber}
                       </span>
-                      <span className="text-[8.5px] leading-tight">
+                      <span className="text-[10px] leading-tight">
                         {slot.role === "key"
                           ? "原画"
                           : slot.role === "hold"
@@ -780,7 +798,7 @@ export function InbetweenEvalStudioModal({
                     </div>
                   </div>
                   {isProtectedFrame && (
-                    <span className="inline-flex shrink-0 items-center gap-1 rounded-[3px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--tone-purple-fg)]">
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-[3px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--tone-purple-fg)]">
                       <Lock className="h-3 w-3" />
                       <span>不変保護</span>
                     </span>
@@ -859,7 +877,7 @@ export function InbetweenEvalStudioModal({
                                 projectId,
                               )
                             }
-                            className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                            className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
                           >
                             <RotateCcw className="h-3 w-3" />
                             <span>補間直後へ戻す</span>
@@ -1002,9 +1020,7 @@ export function InbetweenEvalStudioModal({
                               />
                               <span>{preset.shortLabelJa}</span>
                             </span>
-                            <span className="text-[9.5px] leading-snug opacity-90">
-                              {preset.labelJa}
-                            </span>
+                            <span className="text-[10px] leading-snug">{preset.labelJa}</span>
                           </button>
                         );
                       },
@@ -1119,7 +1135,7 @@ export function InbetweenEvalStudioModal({
                           {m.titleJa}
                         </span>
                         <span
-                          className={`rounded-[2px] border px-1.5 py-0.5 text-[9.5px] font-semibold ${verdictBadgeClass(m.verdict)}`}
+                          className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold ${verdictBadgeClass(m.verdict)}`}
                         >
                           {m.verdictLabelJa}
                         </span>
@@ -1165,7 +1181,7 @@ export function InbetweenEvalStudioModal({
                   </div>
                   <pre
                     data-testid="inbetween-report-markdown"
-                    className="m-0 max-h-[140px] overflow-auto rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[9.5px] leading-relaxed whitespace-pre-wrap text-[var(--text-primary)] select-text"
+                    className="m-0 max-h-[140px] overflow-auto rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[10px] leading-relaxed whitespace-pre-wrap text-[var(--text-primary)] select-text"
                   >
                     {fullReport.formattedMarkdownJa}
                   </pre>
