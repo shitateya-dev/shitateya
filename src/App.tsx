@@ -159,6 +159,7 @@ import {
 } from "./features/timeline/proEditsStore";
 import { TimelineInspector } from "./features/timeline/TimelineInspector";
 import { useTimelineEditingSession } from "./features/timeline/timelineEditingMath";
+import { trimPathSpecToDto, trimPathStoreActions } from "./features/timeline/trimPathStore";
 import { ExportModal } from "./features/topbar/ExportModal";
 import { OpenProjectModal } from "./features/topbar/OpenProjectModal";
 import {
@@ -1337,6 +1338,12 @@ export function App({
     );
   }, [activeProjectId, playbackMixerState, studio.mediaAssets, studio.timeline]);
 
+  useEffect(() => {
+    if (studio.timeline?.trimPaths) {
+      trimPathStoreActions.hydrateFromTimeline(studio.timeline.trimPaths);
+    }
+  }, [studio.timeline?.trimPaths]);
+
   const effectiveFairlightMixerState = useMemo(() => {
     if (!studio.timeline) {
       return fairlightSession.mixerState;
@@ -2313,14 +2320,51 @@ export function App({
           },
         ),
       );
+      trimPathStoreActions.setIpcBridge({
+        async upsertTrimPath(overlay) {
+          const projectId = latestProjectIdRef.current;
+          if (!projectId) return;
+          try {
+            const updated = await commands.upsertTrimPath({
+              projectId,
+              trimPath: trimPathSpecToDto(overlay),
+            });
+            syncTimelineSnapshotRef.current?.(updated);
+          } catch (err) {
+            recoveryStoreActions.pushToast({
+              severity: "warning",
+              title: "パスのトリミングの同期に失敗しました",
+              message: err instanceof Error ? err.message : "バックエンドへの保存に失敗しました",
+              autoDismissMs: 5000,
+            });
+          }
+        },
+        async removeTrimPath(trimPathId) {
+          const projectId = latestProjectIdRef.current;
+          if (!projectId) return;
+          try {
+            const updated = await commands.removeTrimPath({ projectId, trimPathId });
+            syncTimelineSnapshotRef.current?.(updated);
+          } catch (err) {
+            recoveryStoreActions.pushToast({
+              severity: "warning",
+              title: "パスのトリミングの削除同期に失敗しました",
+              message: err instanceof Error ? err.message : "バックエンドへの保存に失敗しました",
+              autoDismissMs: 5000,
+            });
+          }
+        },
+      });
       return () => {
         presetStoreActions.setIpcBridge(null);
         photoProActions.setRetouchIpcBridge(null);
         proEditsStoreActions.setIpcBridge(null);
+        trimPathStoreActions.setIpcBridge(null);
       };
     }
     presetStoreActions.setIpcBridge(null);
     photoProActions.setRetouchIpcBridge(null);
+    trimPathStoreActions.setIpcBridge(null);
     proEditsStoreActions.setIpcBridge({
       async upsertAdjustmentClip() {
         syncAdjustmentClipsToTimelineRef.current?.(

@@ -160,6 +160,8 @@ import type { SafeZoneGuideModeId } from "./safeZoneGuides";
 import type { SourceMonitorDisplayMode } from "./sourceMonitorEngine";
 import { sourceMonitorStoreActions, useSourceMonitorStore } from "./sourceMonitorStore";
 import { computeSubtitleOverlayLayout } from "./subtitleLayoutParity";
+import { TrimPathMonitorOverlay } from "./TrimPathMonitorOverlay";
+import { useTrimPathState } from "./trimPathStore";
 
 interface PreloadedFrameEntry {
   key: string;
@@ -750,6 +752,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const filmLookState = useFilmLookStore();
   const colorCurvesState = useColorCurvesStore();
   const karaokeSnapshot = useKaraokeSubtitleStore();
+  const trimPathState = useTrimPathState();
   const clipKeyerState = useClipKeyerStore();
   const clipMotionTrackingState = useClipMotionTrackingStore();
   const project = studio.project;
@@ -2545,6 +2548,17 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
                 : "メディアを追加してタイムラインへ配置するとここに表示されます"}
             </span>
           </div>
+        )}
+
+        {/* Browser-only Trim Path live SVG preview; desktop app bakes identical Rust output */}
+        {studio.clientMode !== "tauri" && (
+          <TrimPathMonitorOverlay
+            trimPaths={trimPathState.trimPaths}
+            playheadMs={studio.playheadMs}
+            fps={timeline.fps}
+            width={activePreset.width}
+            height={activePreset.height}
+          />
         )}
 
         {/* Browser-only subtitle approximation; the desktop app shows the core frame, which already has them */}
