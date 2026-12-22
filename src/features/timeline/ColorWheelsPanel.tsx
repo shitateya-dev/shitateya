@@ -26,6 +26,21 @@ import {
 import { type ParsedLut, resolveActiveLut } from "../color/lutCubeEngine";
 import type { ScopeColorGradeParams } from "../scopes/scopeMath";
 import { type VideoScopeMode, VideoScopesPanel } from "../scopes/VideoScopesPanel";
+import { ColorNodeGraphPanel, type ColorNodeLiveStatus } from "./ColorNodeGraphPanel";
+import {
+  type ColorNodeTemplateId,
+  type ColorNodeTopology,
+  evaluateEffectiveGradeWithNodeGraph,
+  getColorNodeTemplateById,
+  isColorNodeGraphDefault,
+  type SerialCustomGradeDelta,
+  summarizeColorNodePipeline,
+} from "./colorNodeGraphEngine";
+import {
+  colorNodeGraphActions,
+  resolveClipColorNodeGraph,
+  useColorNodeGraphStore,
+} from "./colorNodeGraphStore";
 import {
   type ColorGradeClipboard,
   type ColorWheelId,
@@ -100,6 +115,7 @@ export interface ColorWheelsPanelProps {
   initialPowerGradesOpen?: boolean;
   initialPowerWindowOpen?: boolean;
   initialHslQualifierOpen?: boolean;
+  initialNodeGraphOpen?: boolean;
   clipLutGrading?: LutGradingState;
   customLuts?: readonly ParsedLut[];
   clipColorMatch?: ColorMatchWipeState;
@@ -374,6 +390,7 @@ export function ColorWheelsPanel({
   initialPowerGradesOpen,
   initialPowerWindowOpen,
   initialHslQualifierOpen,
+  initialNodeGraphOpen,
   clipLutGrading: controlledClipLutGrading,
   customLuts: controlledCustomLuts,
   clipColorMatch: controlledClipColorMatch,
@@ -395,18 +412,39 @@ export function ColorWheelsPanel({
   );
   const [powerWindowOpen, setPowerWindowOpen] = useState(initialPowerWindowOpen ?? false);
   const [hslQualifierOpen, setHslQualifierOpen] = useState(initialHslQualifierOpen ?? false);
+  const [nodeGraphOpen, setNodeGraphOpen] = useState(initialNodeGraphOpen ?? false);
   const [powerGradesFeedback, setPowerGradesFeedback] = useState<string | null>(null);
   const [powerGradesImportError, setPowerGradesImportError] = useState<string | null>(null);
   const clipLutStore = useClipLutStore();
   const clipColorMatchStore = useClipColorMatchStore();
   const powerGradesStore = usePowerGradesStore();
   const proEditsState = useProEditsState();
+  const colorNodeGraphStore = useColorNodeGraphStore();
+  const projectScopeId = studio.project?.id ?? "default";
   const pasteMaskHasAny = hasAnyGradePasteMaskSelected(powerGradesStore.pasteMask);
   const pasteMaskSummary = formatUnifiedMaskSummary(powerGradesStore.pasteMask);
 
   const activeClipboard = clipboard !== undefined ? clipboard : internalClipboard;
   const clipAdj: ClipColorAdjustmentDto = selectedClip?.adjustment ?? ZERO_CLIP_ADJUSTMENT;
-  const scopeColorGrade = useMemo(() => buildClipScopeColorGrade(clipAdj), [clipAdj]);
+  const activeClipNodeGraph = useMemo(
+    () => resolveClipColorNodeGraph(colorNodeGraphStore, projectScopeId, selectedClip?.id),
+    [colorNodeGraphStore, projectScopeId, selectedClip?.id],
+  );
+  const activeClipNodeSummary = useMemo(
+    () => summarizeColorNodePipeline(activeClipNodeGraph),
+    [activeClipNodeGraph],
+  );
+  const clipNodeGraphModified = Boolean(
+    selectedClip && !isColorNodeGraphDefault(activeClipNodeGraph),
+  );
+  const effectiveClipAdj = useMemo(
+    () => evaluateEffectiveGradeWithNodeGraph(clipAdj, activeClipNodeGraph),
+    [clipAdj, activeClipNodeGraph],
+  );
+  const scopeColorGrade = useMemo(
+    () => buildClipScopeColorGrade(effectiveClipAdj),
+    [effectiveClipAdj],
+  );
   const activeClipLutGrading: LutGradingState = useMemo(
     () =>
       selectedClip
@@ -515,6 +553,14 @@ export function ColorWheelsPanel({
     if (!controlledClipLutGrading) {
       clipLutActions.setClipLutGrading(selectedClip.id, next);
     }
+    if (next.bypassed !== activeClipNodeSummary.lutBypassed) {
+      colorNodeGraphActions.setNodeBypassByKind(
+        projectScopeId,
+        selectedClip.id,
+        "lut_film",
+        next.bypassed,
+      );
+    }
     onClipLutChange?.(selectedClip.id, next);
   };
 
@@ -564,11 +610,25 @@ export function ColorWheelsPanel({
   const handlePowerWindowChange = (nextConfig: PowerWindowConfig) => {
     if (!selectedClip) return;
     proEditsStoreActions.setPowerWindow(selectedClip.id, nextConfig);
+    if (nextConfig.enabled && activeClipNodeSummary.powerWindowBypassed) {
+      colorNodeGraphActions.setNodeBypassByKind(
+        projectScopeId,
+        selectedClip.id,
+        "power_window",
+        false,
+      );
+    }
   };
 
   const handleApplyPowerWindowPreset = (presetId: PowerWindowPresetId) => {
     if (!selectedClip) return;
     proEditsStoreActions.applyPowerWindowPreset(selectedClip.id, presetId);
+    colorNodeGraphActions.setNodeBypassByKind(
+      projectScopeId,
+      selectedClip.id,
+      "power_window",
+      false,
+    );
   };
 
   const handleResetPowerWindow = () => {
@@ -579,16 +639,162 @@ export function ColorWheelsPanel({
   const handleHslQualifierChange = (nextConfig: HslQualifierConfig) => {
     if (!selectedClip) return;
     proEditsStoreActions.setHslQualifier(selectedClip.id, nextConfig);
+    if (nextConfig.enabled && activeClipNodeSummary.hslBypassed) {
+      colorNodeGraphActions.setNodeBypassByKind(
+        projectScopeId,
+        selectedClip.id,
+        "hsl_qualifier",
+        false,
+      );
+    }
   };
 
   const handleApplyHslQualifierPreset = (presetId: HslQualifierPresetId) => {
     if (!selectedClip) return;
     proEditsStoreActions.applyHslQualifierPreset(selectedClip.id, presetId);
+    colorNodeGraphActions.setNodeBypassByKind(
+      projectScopeId,
+      selectedClip.id,
+      "hsl_qualifier",
+      false,
+    );
   };
 
   const handleResetHslQualifier = () => {
     if (!selectedClip) return;
     proEditsStoreActions.resetHslQualifier(selectedClip.id);
+  };
+
+  const handleSelectColorNode = (nodeId: string) => {
+    if (!selectedClip) return;
+    colorNodeGraphActions.selectNode(projectScopeId, selectedClip.id, nodeId);
+  };
+
+  const handleToggleColorNodeBypass = (nodeId: string) => {
+    if (!selectedClip) return;
+    const nextGraph = colorNodeGraphActions.toggleNodeBypass(
+      projectScopeId,
+      selectedClip.id,
+      nodeId,
+    );
+    const updatedNode = nextGraph.nodes.find((n) => n.id === nodeId);
+    if (!updatedNode) return;
+
+    if (updatedNode.kind === "hsl_qualifier") {
+      proEditsStoreActions.setHslQualifier(selectedClip.id, {
+        ...activeClipHslQualifier,
+        enabled: !updatedNode.bypassed,
+      });
+    } else if (updatedNode.kind === "power_window") {
+      proEditsStoreActions.setPowerWindow(selectedClip.id, {
+        ...activeClipPowerWindow,
+        enabled: !updatedNode.bypassed,
+      });
+    } else if (updatedNode.kind === "lut_film") {
+      const nextLut: LutGradingState = {
+        ...activeClipLutGrading,
+        bypassed: updatedNode.bypassed,
+      };
+      if (!controlledClipLutGrading) {
+        clipLutActions.setClipLutGrading(selectedClip.id, nextLut);
+      }
+      onClipLutChange?.(selectedClip.id, nextLut);
+    }
+  };
+
+  const handleResetColorNode = (nodeId: string) => {
+    if (!selectedClip) return;
+    const targetNode = activeClipNodeGraph.nodes.find((n) => n.id === nodeId);
+    colorNodeGraphActions.resetNode(projectScopeId, selectedClip.id, nodeId);
+    if (!targetNode) return;
+    if (targetNode.kind === "primary") {
+      setWheelsByClip((prev) => ({
+        ...prev,
+        [selectedClip.id]: ZERO_THREE_WAY_WHEELS,
+      }));
+      void studio.updateSelectedClipAdjustment({ ...ZERO_CLIP_ADJUSTMENT });
+    } else if (targetNode.kind === "hsl_qualifier") {
+      handleResetHslQualifier();
+    } else if (targetNode.kind === "power_window") {
+      handleResetPowerWindow();
+    } else if (targetNode.kind === "lut_film") {
+      handleResetClipLut();
+    }
+  };
+
+  const handleAddSerialColorNode = () => {
+    if (!selectedClip) return;
+    colorNodeGraphActions.addSerialNode(projectScopeId, selectedClip.id);
+  };
+
+  const handleRemoveColorNode = (nodeId: string) => {
+    if (!selectedClip) return;
+    colorNodeGraphActions.removeNode(projectScopeId, selectedClip.id, nodeId);
+  };
+
+  const handleSetColorNodeTopology = (topology: ColorNodeTopology) => {
+    if (!selectedClip) return;
+    colorNodeGraphActions.setTopology(projectScopeId, selectedClip.id, topology);
+  };
+
+  const handleUpdateSerialNodeGrade = (nodeId: string, patch: Partial<SerialCustomGradeDelta>) => {
+    if (!selectedClip) return;
+    colorNodeGraphActions.updateSerialNodeGrade(projectScopeId, selectedClip.id, nodeId, patch);
+  };
+
+  const handleApplyColorNodeTemplate = (templateId: ColorNodeTemplateId) => {
+    if (!selectedClip) return;
+    const preset = getColorNodeTemplateById(templateId);
+    colorNodeGraphActions.applyTemplate(projectScopeId, selectedClip.id, templateId);
+
+    if (preset.suggestedHslPresetId) {
+      if (isHslQualifierDefault(activeClipHslQualifier)) {
+        proEditsStoreActions.applyHslQualifierPreset(selectedClip.id, preset.suggestedHslPresetId);
+      } else if (!activeClipHslQualifier.enabled) {
+        proEditsStoreActions.setHslQualifier(selectedClip.id, {
+          ...activeClipHslQualifier,
+          enabled: true,
+        });
+      }
+    } else if (templateId === "minimal_clean" && activeClipHslQualifier.enabled) {
+      proEditsStoreActions.setHslQualifier(selectedClip.id, {
+        ...activeClipHslQualifier,
+        enabled: false,
+      });
+    }
+
+    if (preset.suggestedPowerWindowPresetId) {
+      if (isPowerWindowDefault(activeClipPowerWindow)) {
+        proEditsStoreActions.applyPowerWindowPreset(
+          selectedClip.id,
+          preset.suggestedPowerWindowPresetId,
+        );
+      } else if (!activeClipPowerWindow.enabled) {
+        proEditsStoreActions.setPowerWindow(selectedClip.id, {
+          ...activeClipPowerWindow,
+          enabled: true,
+        });
+      }
+    } else if (templateId === "minimal_clean" && activeClipPowerWindow.enabled) {
+      proEditsStoreActions.setPowerWindow(selectedClip.id, {
+        ...activeClipPowerWindow,
+        enabled: false,
+      });
+    }
+
+    if (preset.suggestedLutId && !activeClipLutGrading.selectedLutId) {
+      const nextLut: LutGradingState = {
+        selectedLutId: preset.suggestedLutId,
+        intensity: 0.65,
+        bypassed: false,
+      };
+      if (!controlledClipLutGrading) {
+        clipLutActions.setClipLutGrading(selectedClip.id, nextLut);
+      }
+      onClipLutChange?.(selectedClip.id, nextLut);
+    }
+
+    setStatusNote({ clipId: selectedClip.id, text: `ノード構成「${preset.label}」を適用しました` });
   };
 
   const handleResetAll = () => {
@@ -601,6 +807,7 @@ export function ColorWheelsPanel({
     handleResetClipColorMatch();
     handleResetPowerWindow();
     handleResetHslQualifier();
+    colorNodeGraphActions.resetClipGraph(projectScopeId, selectedClip.id);
     void studio.updateSelectedClipAdjustment({ ...ZERO_CLIP_ADJUSTMENT });
     setStatusNote({ clipId: selectedClip.id, text: "色調をリセットしました" });
   };
@@ -828,6 +1035,19 @@ export function ColorWheelsPanel({
   const customPowerGradeCount = powerGradesStore.stills.filter((s) => !s.builtIn).length;
 
   const isModified = isClipColorAdjustmentModified(clipAdj);
+  const colorNodeLiveStatus: ColorNodeLiveStatus = {
+    primaryModified: isModified,
+    hslEnabled: clipHslQualifierActive,
+    powerWindowEnabled: clipPowerWindowActive,
+    lutActive: clipLutModified,
+    lutTitle: activeClipLut?.title ?? null,
+  };
+  const nodeGraphBadgeLabel =
+    activeClipNodeGraph.topology === "parallel"
+      ? `並列・${activeClipNodeSummary.totalCount}`
+      : activeClipNodeSummary.bypassedCount > 0
+        ? `バイパス${activeClipNodeSummary.bypassedCount}`
+        : `直列・${activeClipNodeSummary.totalCount}`;
 
   return (
     <div
@@ -853,7 +1073,8 @@ export function ColorWheelsPanel({
                 !clipLutModified &&
                 !clipColorMatchModified &&
                 !clipPowerWindowModified &&
-                !clipHslQualifierModified)
+                !clipHslQualifierModified &&
+                !clipNodeGraphModified)
             }
             onClick={handleResetAll}
             title="全ホイールと色調をリセット"
@@ -1029,6 +1250,60 @@ export function ColorWheelsPanel({
           }
         />
       </div>
+
+      {/* Collapsible DaVinci Color Node Pipeline Graph Section (Default-Collapsed <details> Accordion) */}
+      <details
+        data-testid="timeline-color-node-graph-section"
+        open={nodeGraphOpen}
+        onToggle={(e) => setNodeGraphOpen(e.currentTarget.open)}
+        className="overflow-hidden rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50"
+      >
+        <summary
+          data-testid="timeline-color-node-graph-summary"
+          className="flex h-[28px] cursor-pointer list-none items-center justify-between gap-1 bg-[var(--bg-surface)] px-2 select-none [&::-webkit-details-marker]:hidden"
+        >
+          <span className="flex min-w-0 items-center gap-1 text-[10px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+            {nodeGraphOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="whitespace-nowrap">カラーノードグラフ</span>
+            <span
+              data-testid="timeline-color-node-graph-badge"
+              className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+            >
+              {nodeGraphBadgeLabel}
+            </span>
+            {clipNodeGraphModified && (
+              <span
+                aria-hidden="true"
+                data-testid="timeline-color-node-graph-active-dot"
+                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
+          </span>
+          <span className="shrink-0 whitespace-nowrap text-[9px] text-[var(--text-muted)]">
+            {activeClipNodeSummary.bypassedCount > 0 ? "一部停止" : "接続中"}
+          </span>
+        </summary>
+
+        <div className="border-t border-[var(--border-subtle)] p-1.5">
+          <ColorNodeGraphPanel
+            graph={activeClipNodeGraph}
+            liveStatus={colorNodeLiveStatus}
+            disabled={!selectedClip}
+            onSelectNode={handleSelectColorNode}
+            onToggleNodeBypass={handleToggleColorNodeBypass}
+            onResetNode={handleResetColorNode}
+            onAddSerialNode={handleAddSerialColorNode}
+            onRemoveNode={handleRemoveColorNode}
+            onSetTopology={handleSetColorNodeTopology}
+            onApplyTemplate={handleApplyColorNodeTemplate}
+            onUpdateSerialGrade={handleUpdateSerialNodeGrade}
+          />
+        </div>
+      </details>
 
       {/* Collapsible Per-Clip Selective Power Window Section (Default-Collapsed <details> Accordion) */}
       <details
