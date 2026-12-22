@@ -72,6 +72,26 @@ export interface MotionTrackingPanelProps {
   defaultStabilization?: Partial<StabilizationConfig>;
   onStabilizationChange?: (config: StabilizationConfig, result: StabilizationResult) => void;
   onStabilizationCommit?: (config: StabilizationConfig, result: StabilizationResult) => void;
+  /** Optional external track result (e.g. from Rust real-video analysis or hydrated `.sht`) */
+  externalTrackResult?: TrackRegionResult | null;
+  /** Optional external stabilization result (e.g. from Rust real-video analysis or hydrated `.sht`) */
+  externalStabilizationResult?: StabilizationResult | null;
+  /** Optional list of other video clips eligible as pinned overlay targets */
+  availableTargetClips?: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly trackId: string;
+  }[];
+  /** Analyze real decoded video frames for 2D subject tracking via backend IPC */
+  onAnalyzeRealMotionTrack?: (options: {
+    readonly region: TrackingRegion;
+    readonly searchRadius: number;
+    readonly attachment: TrackingFollowAttachment;
+  }) => Promise<void> | void;
+  /** Analyze real decoded video frames for handheld camera stabilization via backend IPC */
+  onAnalyzeRealStabilization?: (config: StabilizationConfig) => Promise<void> | void;
+  /** True while backend real-video analysis is running */
+  analyzing?: boolean;
   disabled?: boolean;
   className?: string;
 }
@@ -246,6 +266,12 @@ export function MotionTrackingPanel({
   defaultStabilization,
   onStabilizationChange,
   onStabilizationCommit,
+  externalTrackResult,
+  externalStabilizationResult,
+  availableTargetClips,
+  onAnalyzeRealMotionTrack,
+  onAnalyzeRealStabilization,
+  analyzing = false,
   disabled = false,
   className = "",
 }: MotionTrackingPanelProps) {
@@ -292,12 +318,13 @@ export function MotionTrackingPanel({
     [activeFrames, activeRegion, lastDirection, searchRadius, matchMetric, subpixelRefinement],
   );
 
-  const trackResult = internalTrackResult ?? defaultTrackResult;
+  const trackResult = internalTrackResult ?? externalTrackResult ?? defaultTrackResult;
 
-  const stabilizationResult = useMemo(
+  const computedStabilizationResult = useMemo(
     () => computeStabilizationPath(activeCameraSamples, activeStabConfig),
     [activeCameraSamples, activeStabConfig],
   );
+  const stabilizationResult = externalStabilizationResult ?? computedStabilizationResult;
 
   const confidenceGraph = useMemo(
     () => buildConfidenceGraphPaths(trackResult, 240, 74, 10, 8),
@@ -660,6 +687,26 @@ export function MotionTrackingPanel({
             </div>
           </div>
 
+          {/* Real-Video Backend Motion Track Analysis CTA */}
+          {onAnalyzeRealMotionTrack ? (
+            <button
+              type="button"
+              disabled={disabled || analyzing}
+              data-testid="tracking-analyze-real-button"
+              onClick={() => {
+                void onAnalyzeRealMotionTrack({
+                  region: activeRegion,
+                  searchRadius,
+                  attachment: activeAttachment,
+                });
+              }}
+              className="flex w-full items-center justify-center gap-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[rgba(75,141,248,0.24)] disabled:opacity-50"
+            >
+              <Crosshair className="h-3 w-3 text-[var(--accent-focus)]" strokeWidth={2} />
+              <span>{analyzing ? "実映像を解析中..." : "実映像から被写体追従を解析"}</span>
+            </button>
+          ) : null}
+
           {/* Track Transport Buttons (Backward / Bidirectional / Forward) */}
           <div className="grid grid-cols-3 gap-1">
             <button
@@ -729,6 +776,33 @@ export function MotionTrackingPanel({
                 );
               })}
             </div>
+
+            {activeAttachment.targetKind !== "mosaic_blur" &&
+            availableTargetClips &&
+            availableTargetClips.length > 0 ? (
+              <label className="flex flex-col gap-1 text-[10px] text-[var(--text-secondary)]">
+                <span>追従させるオーバーレイクリップ</span>
+                <select
+                  data-testid="tracking-target-clip-select"
+                  aria-label="追従させるオーバーレイクリップ"
+                  disabled={disabled}
+                  value={activeAttachment.targetClipId ?? ""}
+                  onChange={(e) =>
+                    updateAttachment({
+                      targetClipId: e.target.value ? e.target.value : null,
+                    })
+                  }
+                  className="h-[26px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none"
+                >
+                  <option value="">（なし / キーフレーム焼き付けのみ）</option>
+                  {availableTargetClips.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      [{item.trackId.toUpperCase()}] {item.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
 
             <div className="grid grid-cols-2 gap-x-2">
               <PrecisionSlider
@@ -880,6 +954,21 @@ export function MotionTrackingPanel({
         </div>
       ) : (
         <div data-testid="stabilization-tab-content" className="flex flex-col gap-2.5">
+          {/* Real-Video Backend Stabilization Analysis CTA */}
+          {onAnalyzeRealStabilization ? (
+            <button
+              type="button"
+              disabled={disabled || analyzing}
+              data-testid="stab-analyze-real-button"
+              onClick={() => {
+                void onAnalyzeRealStabilization(activeStabConfig);
+              }}
+              className="flex w-full items-center justify-center gap-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 py-1.5 text-[11px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+            >
+              <Activity className="h-3.5 w-3.5" strokeWidth={2} />
+              <span>{analyzing ? "実映像を解析中..." : "実映像を解析して手ブレ補正"}</span>
+            </button>
+          ) : null}
           {/* Stabilization Mode Selector (Perspective / Translation / Camera Lock) */}
           <div className="flex flex-col gap-1">
             <span className="text-[10px] font-medium text-[var(--text-secondary)]">補正モード</span>
@@ -915,7 +1004,6 @@ export function MotionTrackingPanel({
               })}
             </div>
           </div>
-
           {/* Smoothing Controls & Auto-Crop Toggles */}
           <div className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
             <div className="flex items-center justify-between gap-1">
@@ -1017,7 +1105,6 @@ export function MotionTrackingPanel({
               </button>
             </div>
           </div>
-
           {/* Stabilization Reduction Preview Graph SVG */}
           <div className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
             <div className="flex items-center justify-between text-[10px]">
@@ -1099,7 +1186,6 @@ export function MotionTrackingPanel({
               </div>
             </div>
           </div>
-
           {/* FFmpeg vidstab Filter Preview */}
           <div className="flex flex-col gap-1 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
             <span className="text-[9px] font-medium uppercase tracking-wider text-[var(--text-muted)]">

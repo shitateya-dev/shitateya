@@ -33,6 +33,7 @@ import {
   applyClipStabilizationToTimeline,
   type ClipCanvasDimensions,
   clipMotionTrackingActions,
+  clipMotionTrackingStateToDto,
   useClipMotionTrackingState,
   useClipMotionTrackingStore,
 } from "../tracking/clipMotionTrackingStore";
@@ -119,6 +120,7 @@ export function EffectsInspectorTab({
   const [nextKind, setNextKind] = useState<EffectKindDto>("gaussian_blur");
   const [keyerOpen, setKeyerOpen] = useState(initialKeyerOpen);
   const [motionTrackingOpen, setMotionTrackingOpen] = useState(initialMotionTrackingOpen);
+  const [analyzingMotion, setAnalyzingMotion] = useState(false);
   const [keyerByClip, setKeyerByClip] = useState<Record<string, KeyerConfig>>({});
 
   const canvasSize = useMemo<ClipCanvasDimensions | undefined>(() => {
@@ -126,6 +128,20 @@ export function EffectsInspectorTab({
     if (!canvas) return undefined;
     return { width: canvas.width, height: canvas.height };
   }, [studio.project?.canvas]);
+
+  const availableTargetClips = useMemo(() => {
+    if (!studio.timeline || !selectedClip) return [];
+    const items: { id: string; name: string; trackId: string }[] = [];
+    for (const track of studio.timeline.tracks) {
+      if (track.kind !== "video") continue;
+      for (const clip of track.clips) {
+        if (clip.id !== selectedClip.id) {
+          items.push({ id: clip.id, name: clip.name, trackId: track.id });
+        }
+      }
+    }
+    return items;
+  }, [studio.timeline, selectedClip]);
 
   const motionStoreSnapshot = useClipMotionTrackingStore();
   const activeMotionState = useClipMotionTrackingState(selectedClip, canvasSize);
@@ -175,8 +191,39 @@ export function EffectsInspectorTab({
               : "OFF"
             : "追従";
 
+  const persistClipMotionTracking = async (
+    nextState: ReturnType<typeof clipMotionTrackingActions.getClipState>,
+  ) => {
+    if (!studio.setClipMotionTracking) return;
+    const dto = clipMotionTrackingStateToDto(nextState, canvasSize);
+    await studio.setClipMotionTracking(selectedClip.id, dto);
+    const targetClipId =
+      nextState.attachment.targetKind !== "mosaic_blur"
+        ? (nextState.attachment.targetClipId ?? null)
+        : null;
+    if (targetClipId && targetClipId !== selectedClip.id) {
+      const targetState = clipMotionTrackingActions.getClipState(targetClipId, canvasSize);
+      const targetDto = clipMotionTrackingStateToDto(
+        {
+          ...targetState,
+          pin: {
+            sourceClipId: selectedClip.id,
+            offsetX: nextState.attachment.offsetX,
+            offsetY: nextState.attachment.offsetY,
+            lockX: nextState.attachment.lockX,
+            lockY: nextState.attachment.lockY,
+          },
+        },
+        canvasSize,
+      );
+      await studio.setClipMotionTracking(targetClipId, targetDto);
+    }
+  };
+
   const handleBakeTrackingKeyframes = async (baked: BakedTrackingKeyframes) => {
     await applyBakedTrackingKeyframesToClip(studio, selectedClip, baked, canvasSize);
+    const updatedState = clipMotionTrackingActions.getClipState(selectedClip.id, canvasSize);
+    await persistClipMotionTracking(updatedState);
     onMotionTrackingBake?.(selectedClip.id, baked);
   };
 
@@ -191,7 +238,93 @@ export function EffectsInspectorTab({
       result,
       canvasSize,
     );
+    const updatedState = clipMotionTrackingActions.getClipState(selectedClip.id, canvasSize);
+    await persistClipMotionTracking(updatedState);
     onMotionTrackingStabilizationApply?.(selectedClip.id, applied.config, applied.result);
+  };
+
+  const handleAnalyzeRealStabilization = async (config: StabilizationConfig) => {
+    if (!studio.analyzeClipStabilization) {
+      await handleApplyStabilization(config);
+      return;
+    }
+    setAnalyzingMotion(true);
+    try {
+      await studio.analyzeClipStabilization(selectedClip.id, {
+        mode: config.mode,
+        smoothingKernel: config.smoothingKernel,
+        strength: config.strength,
+        cameraLock: config.cameraLock,
+        autoCrop: config.autoCrop,
+        maxZoom: config.maxZoom,
+      });
+    } finally {
+      setAnalyzingMotion(false);
+    }
+  };
+
+  const handleAnalyzeRealMotionTrack = async (opts: {
+    readonly region: {
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+    };
+    readonly searchRadius: number;
+    readonly attachment: {
+      readonly targetKind: "caption" | "mosaic_blur" | "sticker_image";
+      readonly targetClipId?: string | null;
+      readonly offsetX: number;
+      readonly offsetY: number;
+      readonly scaleMultiplier: number;
+      readonly blurRadiusPx: number;
+      readonly mosaicBlockPx: number;
+      readonly lockX: boolean;
+      readonly lockY: boolean;
+    };
+  }) => {
+    if (!studio.analyzeClipMotionTrack) return;
+    setAnalyzingMotion(true);
+    try {
+      const refW = canvasSize?.width ?? studio.timeline?.width ?? 1920;
+      const refH = canvasSize?.height ?? studio.timeline?.height ?? 1080;
+      await studio.analyzeClipMotionTrack(selectedClip.id, {
+        region: opts.region,
+        refWidth: refW,
+        refHeight: refH,
+        searchRadius: opts.searchRadius,
+        attachment: {
+          targetKind: opts.attachment.targetKind,
+          targetClipId: opts.attachment.targetClipId ?? null,
+          offsetX: opts.attachment.offsetX,
+          offsetY: opts.attachment.offsetY,
+          scaleMultiplier: opts.attachment.scaleMultiplier,
+          blurRadiusPx: opts.attachment.blurRadiusPx,
+          mosaicBlockPx: opts.attachment.mosaicBlockPx,
+          lockX: opts.attachment.lockX,
+          lockY: opts.attachment.lockY,
+        },
+      });
+      if (
+        opts.attachment.targetKind !== "mosaic_blur" &&
+        opts.attachment.targetClipId &&
+        studio.setClipMotionTracking
+      ) {
+        await studio.setClipMotionTracking(opts.attachment.targetClipId, {
+          stabilization: null,
+          motionTrack: null,
+          pin: {
+            sourceClipId: selectedClip.id,
+            offsetX: opts.attachment.offsetX,
+            offsetY: opts.attachment.offsetY,
+            lockX: opts.attachment.lockX,
+            lockY: opts.attachment.lockY,
+          },
+        });
+      }
+    } finally {
+      setAnalyzingMotion(false);
+    }
   };
 
   const hasAppliedChromaEffect =
@@ -393,23 +526,42 @@ export function EffectsInspectorTab({
                 clipMotionTrackingActions.setClipRegion(selectedClip.id, nextRegion, canvasSize)
               }
               attachment={activeMotionState.attachment}
-              onAttachmentChange={(nextAttachment) =>
-                clipMotionTrackingActions.setClipAttachment(
+              onAttachmentChange={(nextAttachment) => {
+                const updated = clipMotionTrackingActions.setClipAttachment(
                   selectedClip.id,
                   nextAttachment,
                   canvasSize,
-                )
-              }
-              onTrackingComplete={(result) =>
-                clipMotionTrackingActions.recordClipTrackingResult(
+                );
+                if (updated.lastTrackResult && updated.lastTrackResult.points.length > 0) {
+                  void persistClipMotionTracking(updated);
+                }
+              }}
+              onTrackingComplete={(result) => {
+                const updated = clipMotionTrackingActions.recordClipTrackingResult(
                   selectedClip.id,
                   result,
                   canvasSize,
-                )
-              }
+                );
+                void persistClipMotionTracking(updated);
+              }}
               onBakeKeyframes={(baked) => {
                 void handleBakeTrackingKeyframes(baked);
               }}
+              cameraSamples={
+                activeMotionState.cameraSamples.length > 0
+                  ? activeMotionState.cameraSamples
+                  : undefined
+              }
+              externalTrackResult={activeMotionState.lastTrackResult}
+              externalStabilizationResult={activeMotionState.lastStabilizationResult}
+              availableTargetClips={availableTargetClips}
+              onAnalyzeRealMotionTrack={
+                studio.analyzeClipMotionTrack ? handleAnalyzeRealMotionTrack : undefined
+              }
+              onAnalyzeRealStabilization={
+                studio.analyzeClipStabilization ? handleAnalyzeRealStabilization : undefined
+              }
+              analyzing={analyzingMotion}
               stabilization={activeMotionState.stabilization}
               onStabilizationChange={(config, result) =>
                 clipMotionTrackingActions.setClipStabilization(

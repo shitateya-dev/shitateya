@@ -14,6 +14,13 @@ import {
   setDialogDirInMap,
 } from "../features/topbar/projectHubModel";
 import {
+  buildSampleCameraShakePath,
+  buildSampleTrackingSequence,
+  computeStabilizationPath,
+  normalizeStabilizationConfig,
+  trackRegionAcrossFrames,
+} from "../features/tracking/motionTrackingMath";
+import {
   type AddClipEffectInput_Deserialize,
   type AddClipInput_Deserialize,
   type AddLayerInput_Deserialize,
@@ -25,6 +32,8 @@ import {
   type AddTrackInput,
   type AgentBridgeStatusDto_Serialize,
   type AgentSyncEventDto,
+  type AnalyzeClipMotionTrackInput_Deserialize,
+  type AnalyzeClipStabilizationInput_Deserialize,
   type AppendMediaClipsInput_Deserialize,
   type AppInfoDto,
   type ApplyAdjustmentInput,
@@ -33,6 +42,7 @@ import {
   type CancelPreviewCacheInput,
   type ClipAdvancedColorSpecDto_Serialize,
   type ClipKeyerSpecDto,
+  type ClipMotionTrackingSpecDto_Serialize,
   type ClipPlacementModeDto,
   type CreateProjectInput,
   commands,
@@ -78,6 +88,7 @@ import {
   type SetClipAudioMixInput,
   type SetClipBlendModeInput,
   type SetClipKeyerInput_Deserialize,
+  type SetClipMotionTrackingInput_Deserialize,
   type SetDefaultKaraokeSubtitleInput_Deserialize,
   type SetDefaultProjectsDirInput,
   type SetDialogDirInput,
@@ -150,6 +161,15 @@ export interface ExtendedStudioClient extends StudioClient {
     input: SetClipAdvancedColorInput_Deserialize,
   ) => Promise<TimelineSnapshotDto_Serialize>;
   setClipKeyer?: (input: SetClipKeyerInput_Deserialize) => Promise<TimelineSnapshotDto_Serialize>;
+  setClipMotionTracking?: (
+    input: SetClipMotionTrackingInput_Deserialize,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
+  analyzeClipStabilization?: (
+    input: AnalyzeClipStabilizationInput_Deserialize,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
+  analyzeClipMotionTrack?: (
+    input: AnalyzeClipMotionTrackInput_Deserialize,
+  ) => Promise<TimelineSnapshotDto_Serialize>;
   upsertCustomLut?: (input: UpsertCustomLutInput) => Promise<TimelineSnapshotDto_Serialize>;
   deleteCustomLut?: (input: DeleteCustomLutInput) => Promise<TimelineSnapshotDto_Serialize>;
   setSubtitleKaraoke?: (
@@ -1864,6 +1884,9 @@ export function createBrowserStudioClient(options?: {
           ? (deepClone(input.clip.advancedColor) as unknown as ClipAdvancedColorSpecDto_Serialize)
           : undefined,
         keyer: input.clip.keyer ? (deepClone(input.clip.keyer) as ClipKeyerSpecDto) : undefined,
+        motionTracking: input.clip.motionTracking
+          ? (deepClone(input.clip.motionTracking) as unknown as ClipMotionTrackingSpecDto_Serialize)
+          : undefined,
         audioDsp: input.clip.audioDsp
           ? {
               ...input.clip.audioDsp,
@@ -2213,6 +2236,155 @@ export function createBrowserStudioClient(options?: {
       } else {
         delete targetClip.keyer;
       }
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
+    async setClipMotionTracking(
+      input: SetClipMotionTrackingInput_Deserialize,
+    ): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      let targetClip: TimelineClipDto_Serialize | undefined;
+      for (const track of tl.tracks) {
+        const found = track.clips.find((clip) => clip.id === input.clipId);
+        if (found) {
+          targetClip = found;
+          break;
+        }
+      }
+      if (!targetClip) {
+        throw new Error(`Clip not found: ${input.clipId}`);
+      }
+      if (input.motionTracking) {
+        targetClip.motionTracking = deepClone(
+          input.motionTracking,
+        ) as unknown as ClipMotionTrackingSpecDto_Serialize;
+      } else {
+        delete targetClip.motionTracking;
+      }
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
+    async analyzeClipStabilization(
+      input: AnalyzeClipStabilizationInput_Deserialize,
+    ): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      let targetClip: TimelineClipDto_Serialize | undefined;
+      for (const track of tl.tracks) {
+        const found = track.clips.find((clip) => clip.id === input.clipId);
+        if (found) {
+          targetClip = found;
+          break;
+        }
+      }
+      if (!targetClip) {
+        throw new Error(`Clip not found: ${input.clipId}`);
+      }
+      const samples = buildSampleCameraShakePath(
+        Math.max(12, Math.round((targetClip.durationMs / 1000) * Math.min(30, tl.fps || 30))),
+        Math.min(30, tl.fps || 30),
+      );
+      const cfg = normalizeStabilizationConfig({
+        enabled: true,
+        mode: input.mode ?? "perspective",
+        smoothingKernel: input.smoothingKernel ?? "gaussian",
+        strength: input.strength ?? 65,
+        cameraLock: input.cameraLock ?? false,
+        autoCrop: input.autoCrop ?? true,
+        maxZoom: input.maxZoom ?? 1.25,
+        frameWidth: tl.width || 1920,
+        frameHeight: tl.height || 1080,
+      });
+      const result = computeStabilizationPath(samples, cfg);
+      const prev = targetClip.motionTracking ?? {};
+      targetClip.motionTracking = {
+        ...prev,
+        stabilization: {
+          enabled: true,
+          mode: cfg.mode,
+          smoothingKernel: cfg.smoothingKernel,
+          strength: cfg.strength,
+          cameraLock: cfg.cameraLock,
+          autoCrop: cfg.autoCrop,
+          maxZoom: cfg.maxZoom,
+          refWidth: cfg.frameWidth,
+          refHeight: cfg.frameHeight,
+          samples: samples.map((s) => ({
+            frameIndex: s.frameIndex,
+            timeMs: s.timeMs,
+            x: s.x,
+            y: s.y,
+            rotationDeg: s.rotationDeg ?? 0,
+          })),
+          appliedZoom: result.appliedZoom,
+          requiredZoom: result.requiredZoom,
+          bypassed: false,
+        },
+      };
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
+    async analyzeClipMotionTrack(
+      input: AnalyzeClipMotionTrackInput_Deserialize,
+    ): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      let targetClip: TimelineClipDto_Serialize | undefined;
+      for (const track of tl.tracks) {
+        const found = track.clips.find((clip) => clip.id === input.clipId);
+        if (found) {
+          targetClip = found;
+          break;
+        }
+      }
+      if (!targetClip) {
+        throw new Error(`Clip not found: ${input.clipId}`);
+      }
+      const sampleSeq = buildSampleTrackingSequence();
+      const tracked = trackRegionAcrossFrames(sampleSeq.frames, sampleSeq.initialRegion, {
+        searchRadius: input.searchRadius ?? 18,
+      });
+      const sx = (input.refWidth || tl.width || 1920) / Math.max(1, tracked.frameWidth);
+      const sy = (input.refHeight || tl.height || 1080) / Math.max(1, tracked.frameHeight);
+      const prev = targetClip.motionTracking ?? {};
+      const att = input.attachment;
+      targetClip.motionTracking = {
+        ...prev,
+        motionTrack: {
+          enabled: true,
+          region: deepClone(input.region),
+          refWidth: input.refWidth || tl.width || 1920,
+          refHeight: input.refHeight || tl.height || 1080,
+          points: tracked.points.map((pt) => ({
+            frameIndex: pt.frameIndex,
+            timeMs: pt.timeMs,
+            x: Number((pt.x * sx).toFixed(3)),
+            y: Number((pt.y * sy).toFixed(3)),
+            centerX: Number((pt.centerX * sx).toFixed(3)),
+            centerY: Number((pt.centerY * sy).toFixed(3)),
+            dx: Number((pt.dx * sx).toFixed(3)),
+            dy: Number((pt.dy * sy).toFixed(3)),
+            confidence: pt.confidence,
+            lost: pt.lost,
+          })),
+          attachment: {
+            targetKind: att?.targetKind ?? "mosaic_blur",
+            targetClipId: att?.targetClipId ?? undefined,
+            offsetX: att?.offsetX ?? 0,
+            offsetY: att?.offsetY ?? 0,
+            scaleMultiplier: att?.scaleMultiplier ?? 1.15,
+            blurRadiusPx: att?.blurRadiusPx ?? 14,
+            mosaicBlockPx: att?.mosaicBlockPx ?? 12,
+            lockX: att?.lockX ?? false,
+            lockY: att?.lockY ?? false,
+          },
+          bypassed: false,
+        },
+      };
       tl.revision += 1;
       return deepClone(tl);
     },
@@ -2943,6 +3115,13 @@ export function createTauriStudioClient(
           keyer: existingClip.keyer,
         });
       }
+      if (existingClip.motionTracking) {
+        nextTimeline = await tauriCommands.setClipMotionTracking({
+          projectId: input.projectId,
+          clipId: existingClip.id,
+          motionTracking: existingClip.motionTracking,
+        });
+      }
       return nextTimeline;
     },
     addTimelineClip: (input) => tauriCommands.addTimelineClip(input),
@@ -2957,6 +3136,9 @@ export function createTauriStudioClient(
     setClipBlendMode: (input) => tauriCommands.setClipBlendMode(input),
     setClipAdvancedColor: (input) => tauriCommands.setClipAdvancedColor(input),
     setClipKeyer: (input) => tauriCommands.setClipKeyer(input),
+    setClipMotionTracking: (input) => tauriCommands.setClipMotionTracking(input),
+    analyzeClipStabilization: (input) => tauriCommands.analyzeClipStabilization(input),
+    analyzeClipMotionTrack: (input) => tauriCommands.analyzeClipMotionTrack(input),
     upsertCustomLut: (input) => tauriCommands.upsertCustomLut(input),
     deleteCustomLut: (input) => tauriCommands.deleteCustomLut(input),
     setSubtitleKaraoke: (input) => tauriCommands.setSubtitleKaraoke(input),

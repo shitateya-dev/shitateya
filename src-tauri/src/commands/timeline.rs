@@ -6,19 +6,22 @@ use shitateya_core::features::timeline::application::flows::TrackStatePatch;
 use shitateya_core::features::timeline::domain::{
     AdjustmentClip, AudioCompressorSpec, AudioEchoSpec, AudioEqSpec, AudioMixPreset,
     AudioNoiseReductionSpec, AudioPanKeyframe, AudioReverbSpec, AudioSplitEdit,
-    AudioVolumeInterpolation, AudioVolumeKeyframe, BeatDetectionOptions, ClipAdvancedColorSpec,
-    ClipAudioDspSpec, ClipColorAdjustment, ClipKeyerSpec, ClipLutSpec, ClipPlacementMode,
+    AudioVolumeInterpolation, AudioVolumeKeyframe, BeatDetectionOptions, CameraMotionSampleSpec,
+    ClipAdvancedColorSpec, ClipAudioDspSpec, ClipColorAdjustment, ClipKeyerSpec, ClipLutSpec,
+    ClipMotionTrackSpec, ClipMotionTrackingSpec, ClipPlacementMode, ClipStabilizationSpec,
     ClipTransform, ColorCurvePoint, ColorCurvesSpec, ColorNodeGraphSpec, ColorNodeKind,
     ColorNodeTopology, ColorPipelineNode, CustomLutEntry, DuckingRule, EasingKind, EffectKind,
     EffectSpec, ExportQuality, FilmGrainSize, FilmLookSpec, HslQualifierGrade, HslQualifierSpec,
     HumRemovalMode, KaraokeMode, KaraokeSubtitleSpec, KeyerMode, KeyframePatch, KeyframeProperty,
-    KeyframeSpec, LoudnessPreset, LumaKeyMode, Model3dClipSpec, PowerWindowGrade, PowerWindowShape,
+    KeyframeSpec, LoudnessPreset, LumaKeyMode, Model3dClipSpec, MotionTrackAnalysisOptions,
+    MotionTrackAttachmentSpec, MotionTrackPinSpec, PowerWindowGrade, PowerWindowShape,
     PowerWindowSpec, PreviewCachePlan, PreviewCacheSegmentState, PreviewCacheSegmentStatus,
-    SerialCustomGradeDelta, SpeedRampSegment, SpeedRampSpec, StyledTransitionSpec,
-    SubtitleAnimation, SubtitleCue, SubtitlePosition, SubtitleStyle, TimelineBlendMode,
-    TimelineClip, TimelineMarker, TimelineMarkerKind, TimelineSequence, TimelineTrack, TrackKind,
-    TransitionKind, TransitionSpec, TransitionStyle, VideoEncodingSettings, VideoExportSpec,
-    VoiceCleanupSpec,
+    SerialCustomGradeDelta, SpeedRampSegment, SpeedRampSpec, StabilizationAnalysisOptions,
+    StabilizationMode, StabilizationSmoothingKernel, StyledTransitionSpec, SubtitleAnimation,
+    SubtitleCue, SubtitlePosition, SubtitleStyle, TimelineBlendMode, TimelineClip, TimelineMarker,
+    TimelineMarkerKind, TimelineSequence, TimelineTrack, TrackKind, TrackPointSpec,
+    TrackingFollowTargetKind, TrackingRegionSpec, TransitionKind, TransitionSpec, TransitionStyle,
+    VideoEncodingSettings, VideoExportSpec, VoiceCleanupSpec,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -26,11 +29,13 @@ use crate::commands::photo::MEDIA_PROTOCOL_SCHEME;
 use crate::commands::{run_blocking, AppState};
 use crate::contracts::{
     AddClipEffectInput, AddClipInput, AddTimelineMarkerInput, AddTrackInput, AdjustmentClipDto,
-    AppError, AppendMediaClipsInput, AudioCompressorSpecDto, AudioEchoSpecDto, AudioEqSpecDto,
-    AudioMixPresetDto, AudioNoiseReductionSpecDto, AudioPanKeyframeDto, AudioReverbSpecDto,
-    AudioSplitEditDto, AudioVolumeInterpolationDto, AudioVolumeKeyframeDto,
+    AnalyzeClipMotionTrackInput, AnalyzeClipStabilizationInput, AppError, AppendMediaClipsInput,
+    AudioCompressorSpecDto, AudioEchoSpecDto, AudioEqSpecDto, AudioMixPresetDto,
+    AudioNoiseReductionSpecDto, AudioPanKeyframeDto, AudioReverbSpecDto, AudioSplitEditDto,
+    AudioVolumeInterpolationDto, AudioVolumeKeyframeDto, CameraMotionSampleSpecDto,
     CancelPreviewCacheInput, ClipAdvancedColorSpecDto, ClipAudioDspSpecDto, ClipColorAdjustmentDto,
-    ClipKeyerSpecDto, ClipLutSpecDto, ClipPlacementModeDto, ClipTransformDto, ColorCurvePointDto,
+    ClipKeyerSpecDto, ClipLutSpecDto, ClipMotionTrackSpecDto, ClipMotionTrackingSpecDto,
+    ClipPlacementModeDto, ClipStabilizationSpecDto, ClipTransformDto, ColorCurvePointDto,
     ColorCurvesSpecDto, ColorNodeGraphSpecDto, ColorNodeKindDto, ColorNodeTopologyDto,
     ColorPipelineNodeDto, CustomLutEntryDto, DeleteCustomLutInput, DetectAudioBeatsInput,
     DetectAudioBeatsResultDto, DuckingRuleDto, EasingKindDto, EffectKindDto, EffectSpecDto,
@@ -39,25 +44,27 @@ use crate::contracts::{
     HumRemovalModeDto, ImportSubtitlesSrtInput, InspectPreviewCacheInput, KaraokeModeDto,
     KaraokeSubtitleSpecDto, KeyerModeDto, KeyframePropertyDto, KeyframeSpecDto, LumaKeyModeDto,
     Model3dCameraKeyframeDto, Model3dClipSpecDto, Model3dTransformKeyframeDto,
-    MoveTimelineClipInput, PowerWindowGradeDto, PowerWindowShapeDto, PowerWindowSpecDto,
-    PreparePreviewCacheInput, PreviewCachePlanDto, PreviewCacheSegmentStateDto,
-    PreviewCacheSegmentStatusDto, RemoveAdjustmentClipInput, RemoveAudioSplitEditInput,
-    RemoveClipEffectInput, RemoveClipKeyframeInput, RemoveClipSpeedRampInput,
-    RemoveStyledTransitionInput, RemoveSubtitleCueInput, RemoveTimelineClipInput,
-    RemoveTimelineMarkerInput, RenderTimelineFrameInput, SerialCustomGradeDeltaDto,
-    SetAudioMixPresetInput, SetAudioSplitEditInput, SetClipAdvancedColorInput,
-    SetClipAudioMixInput, SetClipBlendModeInput, SetClipKeyerInput, SetClipSpeedRampInput,
+    MotionTrackAttachmentSpecDto, MotionTrackPinSpecDto, MoveTimelineClipInput,
+    PowerWindowGradeDto, PowerWindowShapeDto, PowerWindowSpecDto, PreparePreviewCacheInput,
+    PreviewCachePlanDto, PreviewCacheSegmentStateDto, PreviewCacheSegmentStatusDto,
+    RemoveAdjustmentClipInput, RemoveAudioSplitEditInput, RemoveClipEffectInput,
+    RemoveClipKeyframeInput, RemoveClipSpeedRampInput, RemoveStyledTransitionInput,
+    RemoveSubtitleCueInput, RemoveTimelineClipInput, RemoveTimelineMarkerInput,
+    RenderTimelineFrameInput, SerialCustomGradeDeltaDto, SetAudioMixPresetInput,
+    SetAudioSplitEditInput, SetClipAdvancedColorInput, SetClipAudioMixInput, SetClipBlendModeInput,
+    SetClipKeyerInput, SetClipMotionTrackingInput, SetClipSpeedRampInput,
     SetDefaultKaraokeSubtitleInput, SetStyledTransitionInput, SetSubtitleKaraokeInput,
     SetTrackAudioMixInput, SetTrackStateInput, SetTrackVoiceCleanupInput, SetTransitionInput,
     SnapToNearestMarkerInput, SnapToNearestMarkerResultDto, SpeedRampSegmentDto, SpeedRampSpecDto,
-    SplitTimelineClipInput, SplitTimelineClipResultDto, StyledTransitionSpecDto,
-    SubtitleAnimationDto, SubtitleCueDto, SubtitlePositionDto, SubtitleStyleDto,
-    TimelineBlendModeDto, TimelineClipDto, TimelineFrameMetaDto, TimelineMarkerDto,
-    TimelineMarkerKindDto, TimelineSnapshotDto, TimelineTrackDto, TrackKindDto, TransitionKindDto,
-    TransitionSpecDto, TransitionStyleDto, TrimTimelineClipInput, UpdateClipAdjustmentInput,
-    UpdateClipKeyframeInput, UpdateClipTransformInput, UpsertAdjustmentClipInput,
-    UpsertClipKeyframeInput, UpsertCustomLutInput, UpsertDuckingRuleInput, UpsertSubtitleCueInput,
-    VoiceCleanupSpecDto,
+    SplitTimelineClipInput, SplitTimelineClipResultDto, StabilizationModeDto,
+    StabilizationSmoothingKernelDto, StyledTransitionSpecDto, SubtitleAnimationDto, SubtitleCueDto,
+    SubtitlePositionDto, SubtitleStyleDto, TimelineBlendModeDto, TimelineClipDto,
+    TimelineFrameMetaDto, TimelineMarkerDto, TimelineMarkerKindDto, TimelineSnapshotDto,
+    TimelineTrackDto, TrackKindDto, TrackPointSpecDto, TrackingFollowTargetKindDto,
+    TrackingRegionSpecDto, TransitionKindDto, TransitionSpecDto, TransitionStyleDto,
+    TrimTimelineClipInput, UpdateClipAdjustmentInput, UpdateClipKeyframeInput,
+    UpdateClipTransformInput, UpsertAdjustmentClipInput, UpsertClipKeyframeInput,
+    UpsertCustomLutInput, UpsertDuckingRuleInput, UpsertSubtitleCueInput, VoiceCleanupSpecDto,
 };
 
 #[tauri::command]
@@ -432,6 +439,78 @@ pub fn set_clip_keyer(
         "gui",
     )?;
     Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_clip_motion_tracking(
+    state: State<'_, AppState>,
+    input: SetClipMotionTrackingInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.set_clip_motion_tracking(
+        &input.project_id,
+        &input.clip_id,
+        input.motion_tracking.map(from_clip_motion_tracking_dto),
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn analyze_clip_stabilization(
+    state: State<'_, AppState>,
+    input: AnalyzeClipStabilizationInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let core = Arc::clone(&state.core);
+    run_blocking(move || {
+        let defaults = StabilizationAnalysisOptions::default();
+        let options = StabilizationAnalysisOptions {
+            mode: input
+                .mode
+                .map(from_stabilization_mode_dto)
+                .unwrap_or(defaults.mode),
+            smoothing_kernel: input
+                .smoothing_kernel
+                .map(from_stabilization_kernel_dto)
+                .unwrap_or(defaults.smoothing_kernel),
+            strength: input.strength.unwrap_or(defaults.strength),
+            camera_lock: input.camera_lock.unwrap_or(defaults.camera_lock),
+            auto_crop: input.auto_crop.unwrap_or(defaults.auto_crop),
+            max_zoom: input.max_zoom.unwrap_or(defaults.max_zoom),
+        };
+        let (seq, _) =
+            core.analyze_clip_stabilization(&input.project_id, &input.clip_id, &options, "gui")?;
+        Ok(to_timeline_snapshot_dto(seq))
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn analyze_clip_motion_track(
+    state: State<'_, AppState>,
+    input: AnalyzeClipMotionTrackInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let core = Arc::clone(&state.core);
+    run_blocking(move || {
+        let options = MotionTrackAnalysisOptions {
+            region: TrackingRegionSpec {
+                x: input.region.x,
+                y: input.region.y,
+                width: input.region.width,
+                height: input.region.height,
+            },
+            ref_width: input.ref_width,
+            ref_height: input.ref_height,
+            search_radius: input.search_radius.unwrap_or(24),
+            attachment: input.attachment.map(from_motion_track_attachment_dto),
+        };
+        let (seq, _) =
+            core.analyze_clip_motion_track(&input.project_id, &input.clip_id, &options, "gui")?;
+        Ok(to_timeline_snapshot_dto(seq))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1917,6 +1996,231 @@ fn to_clip_keyer_dto(spec: &ClipKeyerSpec) -> ClipKeyerSpecDto {
     }
 }
 
+fn from_stabilization_mode_dto(dto: StabilizationModeDto) -> StabilizationMode {
+    match dto {
+        StabilizationModeDto::Perspective => StabilizationMode::Perspective,
+        StabilizationModeDto::Translation => StabilizationMode::Translation,
+        StabilizationModeDto::CameraLock => StabilizationMode::CameraLock,
+    }
+}
+
+fn to_stabilization_mode_dto(mode: StabilizationMode) -> StabilizationModeDto {
+    match mode {
+        StabilizationMode::Perspective => StabilizationModeDto::Perspective,
+        StabilizationMode::Translation => StabilizationModeDto::Translation,
+        StabilizationMode::CameraLock => StabilizationModeDto::CameraLock,
+    }
+}
+
+fn from_stabilization_kernel_dto(
+    dto: StabilizationSmoothingKernelDto,
+) -> StabilizationSmoothingKernel {
+    match dto {
+        StabilizationSmoothingKernelDto::Gaussian => StabilizationSmoothingKernel::Gaussian,
+        StabilizationSmoothingKernelDto::MovingAverage => {
+            StabilizationSmoothingKernel::MovingAverage
+        }
+    }
+}
+
+fn to_stabilization_kernel_dto(
+    kernel: StabilizationSmoothingKernel,
+) -> StabilizationSmoothingKernelDto {
+    match kernel {
+        StabilizationSmoothingKernel::Gaussian => StabilizationSmoothingKernelDto::Gaussian,
+        StabilizationSmoothingKernel::MovingAverage => {
+            StabilizationSmoothingKernelDto::MovingAverage
+        }
+    }
+}
+
+fn from_tracking_follow_target_kind_dto(
+    dto: TrackingFollowTargetKindDto,
+) -> TrackingFollowTargetKind {
+    match dto {
+        TrackingFollowTargetKindDto::Caption => TrackingFollowTargetKind::Caption,
+        TrackingFollowTargetKindDto::MosaicBlur => TrackingFollowTargetKind::MosaicBlur,
+        TrackingFollowTargetKindDto::StickerImage => TrackingFollowTargetKind::StickerImage,
+    }
+}
+
+fn to_tracking_follow_target_kind_dto(
+    kind: TrackingFollowTargetKind,
+) -> TrackingFollowTargetKindDto {
+    match kind {
+        TrackingFollowTargetKind::Caption => TrackingFollowTargetKindDto::Caption,
+        TrackingFollowTargetKind::MosaicBlur => TrackingFollowTargetKindDto::MosaicBlur,
+        TrackingFollowTargetKind::StickerImage => TrackingFollowTargetKindDto::StickerImage,
+    }
+}
+
+fn from_motion_track_attachment_dto(
+    dto: MotionTrackAttachmentSpecDto,
+) -> MotionTrackAttachmentSpec {
+    MotionTrackAttachmentSpec {
+        target_kind: from_tracking_follow_target_kind_dto(dto.target_kind),
+        target_clip_id: dto.target_clip_id,
+        offset_x: dto.offset_x,
+        offset_y: dto.offset_y,
+        scale_multiplier: dto.scale_multiplier,
+        blur_radius_px: dto.blur_radius_px,
+        mosaic_block_px: dto.mosaic_block_px,
+        lock_x: dto.lock_x,
+        lock_y: dto.lock_y,
+    }
+}
+
+fn to_motion_track_attachment_dto(
+    spec: &MotionTrackAttachmentSpec,
+) -> MotionTrackAttachmentSpecDto {
+    MotionTrackAttachmentSpecDto {
+        target_kind: to_tracking_follow_target_kind_dto(spec.target_kind),
+        target_clip_id: spec.target_clip_id.clone(),
+        offset_x: spec.offset_x,
+        offset_y: spec.offset_y,
+        scale_multiplier: spec.scale_multiplier,
+        blur_radius_px: spec.blur_radius_px,
+        mosaic_block_px: spec.mosaic_block_px,
+        lock_x: spec.lock_x,
+        lock_y: spec.lock_y,
+    }
+}
+
+fn from_clip_motion_tracking_dto(dto: ClipMotionTrackingSpecDto) -> ClipMotionTrackingSpec {
+    ClipMotionTrackingSpec {
+        stabilization: dto.stabilization.map(|s| ClipStabilizationSpec {
+            enabled: s.enabled,
+            mode: from_stabilization_mode_dto(s.mode),
+            smoothing_kernel: from_stabilization_kernel_dto(s.smoothing_kernel),
+            strength: s.strength,
+            camera_lock: s.camera_lock,
+            auto_crop: s.auto_crop,
+            max_zoom: s.max_zoom,
+            ref_width: s.ref_width,
+            ref_height: s.ref_height,
+            samples: s
+                .samples
+                .into_iter()
+                .map(|sample| CameraMotionSampleSpec {
+                    frame_index: sample.frame_index,
+                    time_ms: sample.time_ms,
+                    x: sample.x,
+                    y: sample.y,
+                    rotation_deg: sample.rotation_deg,
+                })
+                .collect(),
+            applied_zoom: s.applied_zoom,
+            required_zoom: s.required_zoom,
+            bypassed: s.bypassed,
+        }),
+        motion_track: dto.motion_track.map(|t| ClipMotionTrackSpec {
+            enabled: t.enabled,
+            region: TrackingRegionSpec {
+                x: t.region.x,
+                y: t.region.y,
+                width: t.region.width,
+                height: t.region.height,
+            },
+            ref_width: t.ref_width,
+            ref_height: t.ref_height,
+            points: t
+                .points
+                .into_iter()
+                .map(|pt| TrackPointSpec {
+                    frame_index: pt.frame_index,
+                    time_ms: pt.time_ms,
+                    x: pt.x,
+                    y: pt.y,
+                    center_x: pt.center_x,
+                    center_y: pt.center_y,
+                    dx: pt.dx,
+                    dy: pt.dy,
+                    confidence: pt.confidence,
+                    lost: pt.lost,
+                })
+                .collect(),
+            attachment: from_motion_track_attachment_dto(t.attachment),
+            bypassed: t.bypassed,
+        }),
+        pin: dto.pin.map(|p| MotionTrackPinSpec {
+            source_clip_id: p.source_clip_id,
+            offset_x: p.offset_x,
+            offset_y: p.offset_y,
+            lock_x: p.lock_x,
+            lock_y: p.lock_y,
+        }),
+    }
+}
+
+fn to_clip_motion_tracking_dto(spec: &ClipMotionTrackingSpec) -> ClipMotionTrackingSpecDto {
+    ClipMotionTrackingSpecDto {
+        stabilization: spec
+            .stabilization
+            .as_ref()
+            .map(|s| ClipStabilizationSpecDto {
+                enabled: s.enabled,
+                mode: to_stabilization_mode_dto(s.mode),
+                smoothing_kernel: to_stabilization_kernel_dto(s.smoothing_kernel),
+                strength: s.strength,
+                camera_lock: s.camera_lock,
+                auto_crop: s.auto_crop,
+                max_zoom: s.max_zoom,
+                ref_width: s.ref_width,
+                ref_height: s.ref_height,
+                samples: s
+                    .samples
+                    .iter()
+                    .map(|sample| CameraMotionSampleSpecDto {
+                        frame_index: sample.frame_index,
+                        time_ms: sample.time_ms,
+                        x: sample.x,
+                        y: sample.y,
+                        rotation_deg: sample.rotation_deg,
+                    })
+                    .collect(),
+                applied_zoom: s.applied_zoom,
+                required_zoom: s.required_zoom,
+                bypassed: s.bypassed,
+            }),
+        motion_track: spec.motion_track.as_ref().map(|t| ClipMotionTrackSpecDto {
+            enabled: t.enabled,
+            region: TrackingRegionSpecDto {
+                x: t.region.x,
+                y: t.region.y,
+                width: t.region.width,
+                height: t.region.height,
+            },
+            ref_width: t.ref_width,
+            ref_height: t.ref_height,
+            points: t
+                .points
+                .iter()
+                .map(|pt| TrackPointSpecDto {
+                    frame_index: pt.frame_index,
+                    time_ms: pt.time_ms,
+                    x: pt.x,
+                    y: pt.y,
+                    center_x: pt.center_x,
+                    center_y: pt.center_y,
+                    dx: pt.dx,
+                    dy: pt.dy,
+                    confidence: pt.confidence,
+                    lost: pt.lost,
+                })
+                .collect(),
+            attachment: to_motion_track_attachment_dto(&t.attachment),
+            bypassed: t.bypassed,
+        }),
+        pin: spec.pin.as_ref().map(|p| MotionTrackPinSpecDto {
+            source_clip_id: p.source_clip_id.clone(),
+            offset_x: p.offset_x,
+            offset_y: p.offset_y,
+            lock_x: p.lock_x,
+            lock_y: p.lock_y,
+        }),
+    }
+}
+
 fn to_clip_dto(
     clip: TimelineClip,
     blend_modes: &BTreeMap<String, TimelineBlendMode>,
@@ -1924,6 +2228,7 @@ fn to_clip_dto(
     model3d_map: &BTreeMap<String, Model3dClipSpec>,
     advanced_color_map: &BTreeMap<String, ClipAdvancedColorSpec>,
     keyers_map: &BTreeMap<String, ClipKeyerSpec>,
+    motion_tracking_map: &BTreeMap<String, ClipMotionTrackingSpec>,
 ) -> TimelineClipDto {
     let blend_mode = blend_modes.get(&clip.id).copied().unwrap_or_default();
     let audio_dsp = audio_dsp_map
@@ -1939,6 +2244,10 @@ fn to_clip_dto(
         .get(&clip.id)
         .filter(|spec| !spec.is_default())
         .map(to_clip_keyer_dto);
+    let motion_tracking = motion_tracking_map
+        .get(&clip.id)
+        .filter(|spec| !spec.is_empty())
+        .map(to_clip_motion_tracking_dto);
     TimelineClipDto {
         id: clip.id,
         name: clip.name,
@@ -1961,6 +2270,7 @@ fn to_clip_dto(
         model3d,
         advanced_color,
         keyer,
+        motion_tracking,
     }
 }
 
@@ -1995,6 +2305,7 @@ fn to_track_dto(
     model3d_map: &BTreeMap<String, Model3dClipSpec>,
     advanced_color_map: &BTreeMap<String, ClipAdvancedColorSpec>,
     keyers_map: &BTreeMap<String, ClipKeyerSpec>,
+    motion_tracking_map: &BTreeMap<String, ClipMotionTrackingSpec>,
 ) -> TimelineTrackDto {
     TimelineTrackDto {
         id: track.id,
@@ -2017,6 +2328,7 @@ fn to_track_dto(
                     model3d_map,
                     advanced_color_map,
                     keyers_map,
+                    motion_tracking_map,
                 )
             })
             .collect(),
@@ -2283,6 +2595,7 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
     let model3d_map = seq.clip_model3d;
     let advanced_color_map = seq.clip_advanced_color;
     let keyers_map = seq.clip_keyers;
+    let motion_tracking_map = seq.clip_motion_tracking;
     let custom_luts: Vec<CustomLutEntryDto> = seq
         .custom_luts
         .into_values()
@@ -2317,6 +2630,7 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
                     &model3d_map,
                     &advanced_color_map,
                     &keyers_map,
+                    &motion_tracking_map,
                 )
             })
             .collect(),

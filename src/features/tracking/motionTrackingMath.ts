@@ -86,6 +86,8 @@ export interface TrackRegionResult {
 
 export interface TrackingFollowAttachment {
   readonly targetKind: TrackingFollowTargetKind;
+  /** Optional pinned overlay clip ID when targetKind is "sticker_image" or "caption" */
+  readonly targetClipId?: string | null;
   /** Horizontal offset from tracked region center in pixels */
   readonly offsetX: number;
   /** Vertical offset from tracked region center in pixels */
@@ -334,6 +336,7 @@ export function normalizeFollowAttachment(
   const base = createDefaultFollowAttachment(targetKind);
   return {
     targetKind,
+    targetClipId: partial?.targetClipId ?? null,
     offsetX: clamp(partial?.offsetX ?? base.offsetX, -2000, 2000),
     offsetY: clamp(partial?.offsetY ?? base.offsetY, -2000, 2000),
     scaleMultiplier: clamp(partial?.scaleMultiplier ?? base.scaleMultiplier, 0.2, 4.0),

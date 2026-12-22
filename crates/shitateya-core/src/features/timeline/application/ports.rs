@@ -1,9 +1,11 @@
 use std::sync::Arc;
 
 use crate::features::timeline::domain::{
-    AudioClipPlan, BeatDetectionOptions, DecodedClipAudio, DetectedBeats, Model3dClipSpec,
-    RenderedTimelineFrame, ResolvedVideoEncoding, TimelineError, TimelineFrameSpec,
-    TimelineRenderPlan, TimelineSequence, VideoExportOutcome, VideoExportProgress,
+    AudioClipPlan, BeatDetectionOptions, ClipMotionTrackSpec, ClipStabilizationSpec,
+    DecodedClipAudio, DetectedBeats, Model3dClipSpec, MotionTrackAnalysisOptions,
+    RenderedTimelineFrame, ResolvedVideoEncoding, StabilizationAnalysisOptions, TimelineError,
+    TimelineFrameSpec, TimelineRenderPlan, TimelineSequence, VideoExportOutcome,
+    VideoExportProgress,
 };
 
 pub trait TimelineRepositoryPort: Send + Sync {
@@ -100,6 +102,29 @@ pub trait BeatDetectionPort: Send + Sync {
         audio_path: &str,
         options: &BeatDetectionOptions,
     ) -> Result<DetectedBeats, TimelineError>;
+}
+
+pub trait MotionAnalyzerPort: Send + Sync {
+    #[allow(clippy::too_many_arguments)]
+    fn analyze_clip_stabilization(
+        &self,
+        source_path: &str,
+        source_in_ms: u32,
+        duration_ms: u32,
+        fps: u32,
+        ref_width: u32,
+        ref_height: u32,
+        options: &StabilizationAnalysisOptions,
+    ) -> Result<ClipStabilizationSpec, TimelineError>;
+
+    fn analyze_clip_motion_track(
+        &self,
+        source_path: &str,
+        source_in_ms: u32,
+        duration_ms: u32,
+        fps: u32,
+        options: &MotionTrackAnalysisOptions,
+    ) -> Result<ClipMotionTrackSpec, TimelineError>;
 }
 
 /// Decodes one `AudioClipPlan` into 48 kHz stereo interleaved `f32` PCM

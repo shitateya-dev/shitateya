@@ -17,7 +17,8 @@ use image::RgbaImage;
 
 use crate::features::timeline::application::ports::TimelineModel3dRendererPort;
 use crate::features::timeline::domain::{
-    apply_clip_color_pipeline_rgba, apply_clip_keyer_rgba, resolve_smooth_zoom_transform,
+    apply_clip_color_pipeline_rgba, apply_clip_keyer_rgba, apply_tracked_mosaic_blur_rgba,
+    evaluate_stabilization_transform, evaluate_track_pin_offset, resolve_smooth_zoom_transform,
     smooth_zoom_frame_count, ClipAdvancedColorSpec, ClipTransform, CustomLutEntry, Model3dClipSpec,
     SmoothZoomMapping, TimelineError, TimelineRenderPlan, VideoLayerPlan,
 };
@@ -1316,6 +1317,28 @@ fn create_fifo(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(unix)]
+fn resolve_layer_transform_with_motion(layer: &VideoLayerPlan, local_ms: f64) -> ClipTransform {
+    let mut tr = resolve_smooth_zoom_transform(&layer.keyframes, &layer.transform, local_ms);
+    if let Some(ref stab) = layer.stabilization {
+        if stab.is_active() {
+            tr = evaluate_stabilization_transform(&tr, stab, local_ms);
+        }
+    }
+    if let Some(ref pin_data) = layer.resolved_track_pin {
+        let timeline_time_ms = f64::from(layer.start_ms) + local_ms;
+        let (dx_norm, dy_norm) = evaluate_track_pin_offset(
+            &pin_data.source_track,
+            &pin_data.pin,
+            timeline_time_ms,
+            pin_data.source_clip_start_ms,
+        );
+        tr.pan_x = (tr.pan_x + dx_norm).clamp(-2.0, 2.0);
+        tr.pan_y = (tr.pan_y + dy_norm).clamp(-2.0, 2.0);
+    }
+    tr
+}
+
+#[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 fn feed_layer_to_fifo(
     ffmpeg_path: &Path,
@@ -1333,11 +1356,13 @@ fn feed_layer_to_fifo(
     let mut out_buf = vec![0u8; out_frame_bytes];
     let mut scratch = SmoothZoomScratch::default();
     let apply_keyer = layer.has_active_keyer();
-    let apply_adv_color = layer.has_advanced_color_grade() || apply_keyer;
+    let has_tracked_mosaic = layer.has_active_mosaic_blur();
+    let apply_adv_color = layer.has_advanced_color_grade() || apply_keyer || has_tracked_mosaic;
     let has_animated_grain = layer
         .advanced_color
         .as_ref()
         .is_some_and(ClipAdvancedColorSpec::has_animated_grain);
+    let per_frame_still_post = (apply_adv_color && has_animated_grain) || has_tracked_mosaic;
     let start_frame_seed = ((f64::from(layer.start_ms) * f64::from(fps.max(1))) / 1_000.0 - 1e-4)
         .ceil()
         .max(0.0) as i32;
@@ -1417,13 +1442,13 @@ fn feed_layer_to_fifo(
             }
 
             let local_ms = f64::from(frame_idx) * 1_000.0 / f64::from(fps.max(1));
-            let tr = resolve_smooth_zoom_transform(&layer.keyframes, &layer.transform, local_ms);
+            let tr = resolve_layer_transform_with_motion(layer, local_ms);
             let frame_seed = start_frame_seed.saturating_add(frame_idx as i32);
 
             if let Some((ref img, opaque)) = still_img {
                 let transform_changed = last_still_tr.as_ref() != Some(&tr);
                 if transform_changed {
-                    let target_buf: &mut [u8] = if apply_adv_color && has_animated_grain {
+                    let target_buf: &mut [u8] = if per_frame_still_post {
                         if still_base_buf.len() != out_frame_bytes {
                             still_base_buf.resize(out_frame_bytes, 0);
                         }
@@ -1475,7 +1500,7 @@ fn feed_layer_to_fifo(
                             apply_clip_keyer_rgba(target_buf, canvas_w, canvas_h, keyer);
                         }
                     }
-                    if apply_adv_color && !has_animated_grain {
+                    if apply_adv_color && !per_frame_still_post {
                         apply_clip_color_pipeline_rgba(
                             &mut out_buf,
                             canvas_w,
@@ -1489,18 +1514,31 @@ fn feed_layer_to_fifo(
                     }
                     last_still_tr = Some(tr);
                 }
-                if apply_adv_color && has_animated_grain {
+                if per_frame_still_post {
                     out_buf.copy_from_slice(&still_base_buf);
-                    apply_clip_color_pipeline_rgba(
-                        &mut out_buf,
-                        canvas_w,
-                        canvas_h,
-                        &layer.adjustment,
-                        layer.advanced_color.as_ref(),
-                        custom_luts,
-                        frame_seed,
-                        false,
-                    );
+                    if apply_adv_color {
+                        apply_clip_color_pipeline_rgba(
+                            &mut out_buf,
+                            canvas_w,
+                            canvas_h,
+                            &layer.adjustment,
+                            layer.advanced_color.as_ref(),
+                            custom_luts,
+                            frame_seed,
+                            false,
+                        );
+                    }
+                    if let Some(ref track) = layer.motion_track {
+                        if track.is_mosaic_blur_active() {
+                            apply_tracked_mosaic_blur_rgba(
+                                &mut out_buf,
+                                canvas_w,
+                                canvas_h,
+                                track,
+                                local_ms,
+                            );
+                        }
+                    }
                 }
             } else if let Some((ref mut child, src_w, src_h, ref mut raw_buf)) = video_decoder {
                 let stdout = child
@@ -1574,6 +1612,17 @@ fn feed_layer_to_fifo(
                         false,
                     );
                 }
+                if let Some(ref track) = layer.motion_track {
+                    if track.is_mosaic_blur_active() {
+                        apply_tracked_mosaic_blur_rgba(
+                            &mut out_buf,
+                            canvas_w,
+                            canvas_h,
+                            track,
+                            local_ms,
+                        );
+                    }
+                }
             }
 
             if let Err(err) = writer.write_all(&out_buf) {
@@ -1609,7 +1658,7 @@ impl Model3dFramePose {
     fn evaluate(layer: &VideoLayerPlan, spec: &Model3dClipSpec, local_ms: f64) -> Self {
         let tr3d = spec.evaluate_transform_at_ms(local_ms);
         let cam3d = spec.evaluate_camera_at_ms(local_ms);
-        let clip_tr = resolve_smooth_zoom_transform(&layer.keyframes, &layer.transform, local_ms);
+        let clip_tr = resolve_layer_transform_with_motion(layer, local_ms);
         Self {
             position: tr3d.position,
             rotation_deg: tr3d.rotation_deg,

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::advanced_color::{ClipAdvancedColorSpec, CustomLutEntry};
 use super::keying::ClipKeyerSpec;
+use super::motion_tracking::{ClipMotionTrackSpec, ClipStabilizationSpec, ResolvedTrackPin};
 use super::smooth_zoom::is_smooth_zoom_eligible;
 use super::subtitles::{SubtitleCue, SubtitleMotionPlan};
 use super::transitions::{
@@ -64,6 +65,12 @@ pub struct VideoLayerPlan {
     pub advanced_color: Option<ClipAdvancedColorSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyer: Option<ClipKeyerSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stabilization: Option<ClipStabilizationSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_track: Option<ClipMotionTrackSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_track_pin: Option<ResolvedTrackPin>,
 }
 
 impl VideoLayerPlan {
@@ -83,6 +90,22 @@ impl VideoLayerPlan {
     /// このレイヤーがクロマキー／ルマキー透過処理の対象かを返す。
     pub fn has_active_keyer(&self) -> bool {
         self.keyer.as_ref().is_some_and(ClipKeyerSpec::is_active)
+    }
+
+    /// このレイヤーが追従モザイク・ぼかしの対象かを返す。
+    pub fn has_active_mosaic_blur(&self) -> bool {
+        self.motion_track
+            .as_ref()
+            .is_some_and(ClipMotionTrackSpec::is_mosaic_blur_active)
+    }
+
+    /// このレイヤーが手ブレ補正・追従モザイク・追従ピン留めの対象かを返す。
+    pub fn has_motion_tracking_or_stabilization(&self) -> bool {
+        self.stabilization
+            .as_ref()
+            .is_some_and(ClipStabilizationSpec::is_active)
+            || self.has_active_mosaic_blur()
+            || self.resolved_track_pin.is_some()
     }
 
     /// このレイヤーが単一パス・サブピクセル Lanczos3 ズームの対象かを返す。
@@ -509,7 +532,8 @@ impl TimelineRenderPlan {
                 (layer.uses_smooth_zoom()
                     || layer.is_model3d()
                     || layer.has_advanced_color_grade()
-                    || layer.has_active_keyer())
+                    || layer.has_active_keyer()
+                    || layer.has_motion_tracking_or_stabilization())
                 .then_some(idx)
             })
             .collect()
@@ -847,6 +871,17 @@ pub(crate) fn collect_video_layers(
             model3d,
             advanced_color: sequence.clip_advanced_color(&clip.id).cloned(),
             keyer: sequence.clip_keyer(&clip.id).cloned(),
+            stabilization: sequence
+                .clip_motion_tracking(&clip.id)
+                .and_then(|mt| mt.stabilization.as_ref())
+                .filter(|stab| stab.is_active())
+                .cloned(),
+            motion_track: sequence
+                .clip_motion_tracking(&clip.id)
+                .and_then(|mt| mt.motion_track.as_ref())
+                .filter(|tr| tr.is_mosaic_blur_active())
+                .cloned(),
+            resolved_track_pin: sequence.resolve_track_pin_for_clip(&clip.id),
         });
     }
 
@@ -1508,7 +1543,9 @@ fn build_filter_graph(
             // already baked primary + advanced color grading (`apply_clip_color_pipeline_rgba`)
             // so primary color adjustments are never double-applied and keyed alpha is preserved.
             let skip_ffmpeg_primary_color = is_smooth_zoom_stream
-                && (layer.has_advanced_color_grade() || layer.has_active_keyer());
+                && (layer.has_advanced_color_grade()
+                    || layer.has_active_keyer()
+                    || layer.has_active_mosaic_blur());
             if !skip_ffmpeg_primary_color {
                 if let Some(eq_filter) = build_eq_filter(&layer.adjustment) {
                     chain.push(',');
@@ -2076,7 +2113,10 @@ fn build_filter_graph(
 }
 
 fn is_guaranteed_full_canvas_opaque(layer: &VideoLayerPlan, canvas_w: u32, canvas_h: u32) -> bool {
-    if layer.is_model3d() || layer.has_active_keyer() {
+    if layer.is_model3d()
+        || layer.has_active_keyer()
+        || layer.has_motion_tracking_or_stabilization()
+    {
         return false;
     }
     if layer.blend_mode != TimelineBlendMode::Normal {

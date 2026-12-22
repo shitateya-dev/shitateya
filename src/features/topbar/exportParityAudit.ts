@@ -76,6 +76,11 @@ import {
   resolveClipPowerWindow,
   useProEditsState,
 } from "../timeline/proEditsStore";
+import {
+  type ClipMotionTrackingStoreSnapshot,
+  getClipMotionTrackingStoreSnapshot,
+  useClipMotionTrackingStore,
+} from "../tracking/clipMotionTrackingStore";
 
 export type ExportAuditedEffectId =
   | "film_look"
@@ -93,7 +98,8 @@ export type ExportAuditedEffectId =
   | "subtitles_standard"
   | "clip_audio_dsp_reverb_echo_pan_pitch"
   | "scene_composition_presets"
-  | "chroma_luma_key";
+  | "chroma_luma_key"
+  | "motion_tracking_stabilization";
 
 export interface EffectExportCapability {
   readonly id: ExportAuditedEffectId;
@@ -212,6 +218,12 @@ export const EFFECT_EXPORT_BACKEND_SUPPORT: Readonly<
     backendExportSupported: true,
     detailJa: BACKEND_SUPPORTED_DETAIL_JA,
   }),
+  motion_tracking_stabilization: Object.freeze({
+    id: "motion_tracking_stabilization",
+    labelJa: "手ブレ補正 / 被写体追従（モザイク・ピン留め）",
+    backendExportSupported: true,
+    detailJa: BACKEND_SUPPORTED_DETAIL_JA,
+  }),
 });
 
 export const EFFECT_EXPORT_AUDIT_ORDER: readonly ExportAuditedEffectId[] = Object.freeze([
@@ -223,6 +235,7 @@ export const EFFECT_EXPORT_AUDIT_ORDER: readonly ExportAuditedEffectId[] = Objec
   "cube_lut_powergrade",
   "color_curves",
   "chroma_luma_key",
+  "motion_tracking_stabilization",
   "voice_cleanup",
   "basic_color",
   "vignette_effects",
@@ -243,6 +256,7 @@ export interface ExportParityAuditSnapshots {
   readonly voiceCleanupState?: VoiceCleanupStoreState;
   readonly scenePresetsState?: ScenePresetsStoreState;
   readonly clipKeyerSnapshot?: ClipKeyerStoreSnapshot;
+  readonly clipMotionTrackingSnapshot?: ClipMotionTrackingStoreSnapshot;
 }
 
 export interface ExportParityAuditInput extends ExportParityAuditSnapshots {
@@ -338,6 +352,7 @@ export function auditExportEffectParity(input: ExportParityAuditInput): ExportPa
     clip_audio_dsp_reverb_echo_pan_pitch: 0,
     scene_composition_presets: 0,
     chroma_luma_key: 0,
+    motion_tracking_stabilization: 0,
   };
 
   const timeline = input.timeline ?? null;
@@ -446,6 +461,25 @@ export function auditExportEffectParity(input: ExportParityAuditInput): ExportPa
       clip.effects.some((effect) => effect.kind === "chroma_key" && effect.enabled);
     if (hasKeyer) {
       counts.chroma_luma_key += 1;
+    }
+
+    const storeMotion = input.clipMotionTrackingSnapshot?.byClipId[clip.id];
+    const hasStoreMotion = Boolean(
+      (storeMotion?.stabilizationApplied && storeMotion.stabilization.enabled) ||
+        (storeMotion?.lastTrackResult && storeMotion.lastTrackResult.points.length > 0) ||
+        storeMotion?.pin,
+    );
+    const hasPersistedMotion = Boolean(
+      (clip.motionTracking?.stabilization?.enabled &&
+        !clip.motionTracking.stabilization.bypassed &&
+        clip.motionTracking.stabilization.samples.length > 0) ||
+        (clip.motionTracking?.motionTrack?.enabled &&
+          !clip.motionTracking.motionTrack.bypassed &&
+          clip.motionTracking.motionTrack.points.length > 0) ||
+        clip.motionTracking?.pin,
+    );
+    if (hasStoreMotion || hasPersistedMotion) {
+      counts.motion_tracking_stabilization += 1;
     }
 
     if (clip.transitionIn != null || input.proEditsState?.styledTransitions[clip.id]) {
@@ -633,6 +667,7 @@ export function captureCurrentEffectStoreSnapshots(): ExportParityAuditSnapshots
     voiceCleanupState: getVoiceCleanupStoreState(),
     scenePresetsState: getScenePresetsState(),
     clipKeyerSnapshot: getClipKeyerStoreSnapshot(),
+    clipMotionTrackingSnapshot: getClipMotionTrackingStoreSnapshot(),
   };
 }
 
@@ -654,6 +689,7 @@ export function useExportParityAudit(
   const voiceCleanupState = useVoiceCleanupStore();
   const scenePresetsState = useScenePresetsState();
   const clipKeyerSnapshot = useClipKeyerStore();
+  const clipMotionTrackingSnapshot = useClipMotionTrackingStore();
 
   return useMemo(
     () =>
@@ -670,10 +706,12 @@ export function useExportParityAudit(
         voiceCleanupState,
         scenePresetsState,
         clipKeyerSnapshot,
+        clipMotionTrackingSnapshot,
       }),
     [
       clipKeyerSnapshot,
       clipLutState,
+      clipMotionTrackingSnapshot,
       colorCurvesSnapshot,
       colorNodeGraphSnapshot,
       filmLookSnapshot,
