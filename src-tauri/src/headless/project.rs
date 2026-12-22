@@ -36,6 +36,7 @@ pub(super) fn try_execute_stateless(
     arguments: &Value,
 ) -> Option<Result<Value, AgentBridgeError>> {
     Some(match tool_name {
+        "create_project" => executor.tool_create_project(args),
         "get_editing_recipes" => executor.tool_get_editing_recipes(args),
         "batch_edit" => executor.tool_batch_edit(arguments),
         _ => return None,
@@ -49,7 +50,6 @@ pub(super) fn try_execute(
     args: &Map<String, Value>,
 ) -> Option<Result<Value, AgentBridgeError>> {
     Some(match tool_name {
-        "create_project" => executor.tool_create_project(project_path, args),
         "inspect_project" => executor.tool_inspect_project(project_path),
         "preflight_project" => executor.tool_preflight_project(project_path),
         "add_media_assets" => executor.tool_add_media_assets(project_path, args),
@@ -67,11 +67,8 @@ pub(super) fn try_execute(
 }
 
 impl ShitateyaMcpExecutor<'_> {
-    fn tool_create_project(
-        &self,
-        project_path: &str,
-        args: &Map<String, Value>,
-    ) -> Result<Value, AgentBridgeError> {
+    fn tool_create_project(&self, args: &Map<String, Value>) -> Result<Value, AgentBridgeError> {
+        let requested_path = opt_str(args, "project_path")?;
         let name = opt_str(args, "name")?
             .unwrap_or("Untitled Project")
             .to_string();
@@ -92,12 +89,16 @@ impl ShitateyaMcpExecutor<'_> {
             Some("px"),
         )?;
         validate_f64_range("fps", f64::from(canvas.fps), 1.0, 240.0, Some("fps"))?;
+        let resolved_path = self
+            .app
+            .resolve_new_project_save_path(requested_path, &name)
+            .map_err(|err| AgentBridgeError::InvalidRequest(err.to_string()))?;
         let created = self
             .app
             .create_project(name, canvas, &self.source)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
         let (snapshot, timeline, saved_path) =
-            self.persist_session(project_path, &created.document.id)?;
+            self.persist_session(&resolved_path, &created.document.id)?;
         Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
     }
 
@@ -318,7 +319,7 @@ impl ShitateyaMcpExecutor<'_> {
         }
 
         let snapshots = if validated.stop_on_error {
-            capture_batch_project_snapshots(&validated)?
+            capture_batch_project_snapshots(self.app, &validated)?
         } else {
             Vec::new()
         };
@@ -496,6 +497,7 @@ struct BatchProjectSnapshot {
 }
 
 fn capture_batch_project_snapshots(
+    app: &shitateya_core::app::ShitateyaApp,
     validated: &shitateya_core::features::agent_bridge::domain::ValidatedBatchPlan,
 ) -> Result<Vec<BatchProjectSnapshot>, AgentBridgeError> {
     let mut alias_groups: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -516,7 +518,26 @@ fn capture_batch_project_snapshots(
     }
     for step in &validated.steps {
         if let Some(step_path) = step.arguments.get("project_path").and_then(Value::as_str) {
+            if step.tool == "create_project" {
+                let name = step
+                    .arguments
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Untitled Project");
+                if let Ok(resolved) = app.resolve_new_project_save_path(Some(step_path), name) {
+                    record(&resolved);
+                }
+            }
             record(step_path);
+        } else if step.tool == "create_project" {
+            let name = step
+                .arguments
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("Untitled Project");
+            if let Ok(resolved) = app.resolve_new_project_save_path(None, name) {
+                record(&resolved);
+            }
         }
     }
 

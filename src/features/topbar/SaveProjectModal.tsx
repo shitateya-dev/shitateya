@@ -1,0 +1,305 @@
+import { FolderOpen, HardDrive, Save, Settings2, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ensureShtExtension } from "../../app/studioTypes";
+import type { StudioStateController } from "../../app/useStudioState";
+import type { ProjectHubSnapshotDto_Serialize } from "../../generated/bindings";
+import {
+  DEFAULT_BROWSER_PROJECTS_DIR,
+  joinPathWithFilename,
+  sanitizeProjectFileStem,
+} from "./projectHubModel";
+
+export interface SaveProjectModalProps {
+  open: boolean;
+  studio: StudioStateController;
+  snapshot?: ProjectHubSnapshotDto_Serialize | null;
+  onClose: () => void;
+  onSaveToDefaultDir?: (fileName: string) => void | Promise<void>;
+  onSaveOneOff?: (suggestedFileName: string) => void | Promise<void>;
+  onChangeDefaultDir?: (dir: string) => void | Promise<void>;
+  onPickDirectoryPath?: (options: {
+    title: string;
+    defaultPath?: string;
+  }) => Promise<string | null>;
+}
+
+export function SaveProjectModal({
+  open,
+  studio,
+  snapshot,
+  onClose,
+  onSaveToDefaultDir,
+  onSaveOneOff,
+  onChangeDefaultDir,
+  onPickDirectoryPath,
+}: SaveProjectModalProps) {
+  const defaultDir =
+    snapshot?.defaultProjectsDir ??
+    studio.projectHub?.defaultProjectsDir ??
+    DEFAULT_BROWSER_PROJECTS_DIR;
+  const isCustomDefault =
+    snapshot?.defaultProjectsDirIsCustom ?? studio.projectHub?.defaultProjectsDirIsCustom ?? false;
+
+  const [fileNameDraft, setFileNameDraft] = useState("");
+  const [editingDefaultDir, setEditingDefaultDir] = useState(false);
+  const [defaultDirDraft, setDefaultDirDraft] = useState(defaultDir);
+  const [busy, setBusy] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const baseName = studio.project?.name?.trim() || "Untitled Project";
+    setFileNameDraft(`${sanitizeProjectFileStem(baseName)}.sht`);
+    setDefaultDirDraft(defaultDir);
+    setEditingDefaultDir(false);
+    setErrorText(null);
+  }, [open, studio.project?.name, defaultDir]);
+
+  if (!open) return null;
+
+  const normalizedFileName = ensureShtExtension(
+    fileNameDraft.trim() || `${sanitizeProjectFileStem(studio.project?.name ?? "project")}.sht`,
+  );
+  const fullPreviewPath = joinPathWithFilename(defaultDir, normalizedFileName);
+
+  const handleSaveDefault = async () => {
+    setBusy(true);
+    setErrorText(null);
+    try {
+      if (onSaveToDefaultDir) {
+        await onSaveToDefaultDir(normalizedFileName);
+      } else if (studio.saveProjectToDefaultFolder) {
+        await studio.saveProjectToDefaultFolder(normalizedFileName);
+      }
+      onClose();
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveOneOff = async () => {
+    setBusy(true);
+    setErrorText(null);
+    try {
+      if (onSaveOneOff) {
+        await onSaveOneOff(normalizedFileName);
+      } else if (studio.saveProjectAsOneOff) {
+        await studio.saveProjectAsOneOff(normalizedFileName);
+      } else {
+        await studio.saveProjectAs();
+      }
+      onClose();
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClickChangeDefault = async () => {
+    setErrorText(null);
+    const picker = onPickDirectoryPath ?? studio.pickProjectDirectory;
+    if (studio.clientMode === "tauri" && picker) {
+      const picked = await picker({
+        title: "作品の既定の保存先フォルダを選択",
+        defaultPath: defaultDir,
+      });
+      if (!picked) return;
+      await applyDefaultDir(picked);
+      return;
+    }
+    setDefaultDirDraft(defaultDir);
+    setEditingDefaultDir((prev) => !prev);
+  };
+
+  const applyDefaultDir = async (nextDir: string) => {
+    const trimmed = nextDir.trim();
+    if (!trimmed) {
+      setErrorText("既定の保存先フォルダを入力してください。");
+      return;
+    }
+    setBusy(true);
+    setErrorText(null);
+    try {
+      if (onChangeDefaultDir) {
+        await onChangeDefaultDir(trimmed);
+      } else {
+        await studio.setDefaultProjectsDir?.(trimmed);
+      }
+      setEditingDefaultDir(false);
+    } catch (err) {
+      setErrorText(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      data-testid="save-project-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="プロジェクトを保存"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px]"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) {
+          onClose();
+        }
+      }}
+    >
+      <div
+        data-testid="save-project-modal"
+        className="w-[min(560px,calc(100vw-32px))] overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)] shadow-2xl"
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-4 py-2.5">
+          <div className="flex items-center gap-2">
+            <Save className="h-4 w-4 text-[var(--accent-focus)]" strokeWidth={1.7} />
+            <h2 className="text-[13px] font-semibold">新しい作品を保存</h2>
+          </div>
+          <button
+            type="button"
+            data-testid="save-project-modal-close"
+            aria-label="保存ダイアログを閉じる"
+            onClick={onClose}
+            className="flex h-[24px] w-[24px] items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="space-y-3.5 p-4">
+          {/* File Name */}
+          <div>
+            <label
+              htmlFor="save-project-filename-input"
+              className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]"
+            >
+              ファイル名 (.sht)
+            </label>
+            <input
+              id="save-project-filename-input"
+              data-testid="save-project-filename-input"
+              type="text"
+              value={fileNameDraft}
+              onChange={(e) => setFileNameDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void handleSaveDefault();
+                }
+              }}
+              className="h-[30px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+          </div>
+
+          {/* Default Save Folder */}
+          <div className="rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <HardDrive className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
+                <span className="text-[11px] font-semibold text-[var(--text-primary)]">
+                  既定の保存先
+                </span>
+                <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-muted)]">
+                  {isCustomDefault ? "カスタム" : "標準"}
+                </span>
+              </div>
+              <button
+                type="button"
+                data-testid="save-project-change-default-btn"
+                disabled={busy}
+                onClick={() => void handleClickChangeDefault()}
+                className="flex h-[24px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+              >
+                <Settings2 className="h-3 w-3 text-[var(--text-secondary)]" />
+                <span>変更</span>
+              </button>
+            </div>
+
+            <div
+              data-testid="save-project-default-dir"
+              title={defaultDir}
+              className="mt-1.5 truncate rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-[11px] text-[var(--text-secondary)]"
+            >
+              {defaultDir}
+            </div>
+
+            {editingDefaultDir && (
+              <div className="mt-2 flex items-center gap-1.5">
+                <input
+                  data-testid="save-project-default-dir-input"
+                  type="text"
+                  value={defaultDirDraft}
+                  onChange={(e) => setDefaultDirDraft(e.target.value)}
+                  className="h-[26px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 font-mono text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  data-testid="save-project-default-dir-apply-btn"
+                  disabled={busy}
+                  onClick={() => void applyDefaultDir(defaultDirDraft)}
+                  className="h-[26px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-white"
+                >
+                  適用
+                </button>
+              </div>
+            )}
+
+            <div className="mt-2 text-[10px] text-[var(--text-muted)]">
+              保存フルパス:{" "}
+              <span
+                data-testid="save-project-full-preview"
+                className="font-mono text-[var(--text-secondary)]"
+              >
+                {fullPreviewPath}
+              </span>
+            </div>
+          </div>
+
+          {errorText && (
+            <div
+              role="alert"
+              className="rounded-[3px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 px-2.5 py-1.5 text-[11px] text-[#fca5a5]"
+            >
+              {errorText}
+            </div>
+          )}
+
+          {/* Actions */}
+          <div className="flex flex-col gap-2 pt-1">
+            <button
+              type="button"
+              data-testid="save-project-default-btn"
+              disabled={busy}
+              onClick={() => void handleSaveDefault()}
+              className="flex h-[32px] w-full items-center justify-center gap-1.5 rounded-[4px] bg-[var(--accent-focus)] px-3 text-[12px] font-semibold text-white hover:brightness-110 disabled:opacity-45"
+            >
+              <Save className="h-3.5 w-3.5" />
+              <span>既定の保存先に保存</span>
+            </button>
+
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                data-testid="save-project-oneoff-btn"
+                disabled={busy}
+                onClick={() => void handleSaveOneOff()}
+                className="flex h-[28px] items-center gap-1.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 text-[11px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+              >
+                <FolderOpen className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                <span>今回だけ別の場所に保存...</span>
+              </button>
+              <span className="text-[10px] text-[var(--text-muted)]">
+                既定の保存先は変更されません
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -380,6 +380,17 @@ export function TopBar({
                 </button>
                 <button
                   type="button"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    void studio.saveProjectAs();
+                  }}
+                  className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Save className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                  名前を付けて保存...
+                </button>
+                <button
+                  type="button"
                   onClick={handleTriggerAddImage}
                   className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                 >

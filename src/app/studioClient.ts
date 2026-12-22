@@ -3,11 +3,23 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 import { resolveVisibleVisualClipsAt } from "../features/timeline/playbackEngine";
 import { buildLocalPreviewCachePlan } from "../features/timeline/previewCacheStore";
 import {
+  buildDemoProjectHubSnapshot,
+  DEFAULT_BROWSER_PROJECTS_DIR,
+  extractParentDirectory,
+  getDialogDirFromMap,
+  hasDirectoryComponent,
+  inferFolderLabelFromPath,
+  joinPathWithFilename,
+  sanitizeProjectFileStem,
+  setDialogDirInMap,
+} from "../features/topbar/projectHubModel";
+import {
   type AddClipEffectInput_Deserialize,
   type AddClipInput_Deserialize,
   type AddLayerInput_Deserialize,
   type AddMediaAssetsInput,
   type AddMediaAssetsResultDto_Serialize,
+  type AddRegisteredProjectFolderInput_Deserialize,
   type AddShapeLayerInput_Deserialize,
   type AddTextLayerInput_Deserialize,
   type AddTrackInput,
@@ -24,6 +36,9 @@ import {
   type CreateProjectInput,
   commands,
   type DeleteCustomLutInput,
+  type DialogDirsDto_Serialize,
+  type DialogKindDto,
+  type DiscoveredProjectFileDto_Serialize,
   type ExportImageInput_Deserialize,
   type ExportImageResultDto,
   type ExportProgressEventDto_Serialize,
@@ -32,6 +47,7 @@ import {
   type ExportSubtitlesSrtInput_Deserialize,
   type ExportVideoInput_Deserialize,
   type ExportVideoResultDto,
+  type GetDialogDirInput,
   type ImportPsdInput,
   type ImportSubtitlesSrtInput,
   type InspectPreviewCacheInput_Deserialize,
@@ -43,20 +59,26 @@ import {
   type OpenProjectInput,
   type PreparePreviewCacheInput_Deserialize,
   type PreviewCachePlanDto_Serialize,
+  type ProjectHubSnapshotDto_Serialize,
   type ProjectSnapshotDto_Serialize,
+  type RecordRecentProjectInput,
   type RemoveClipEffectInput,
   type RemoveClipKeyframeInput,
   type RemoveMediaAssetInput,
+  type RemoveRegisteredProjectFolderInput,
   type RemoveSubtitleCueInput,
   type RemoveTimelineClipInput,
   type RenderTimelineFrameInput_Deserialize,
   type ReorderLayersInput,
+  type ResolveNewProjectSavePathInput_Deserialize,
   type SaveProjectInput,
   type SetAudioMixPresetInput,
   type SetClipAdvancedColorInput_Deserialize,
   type SetClipAudioMixInput,
   type SetClipBlendModeInput,
   type SetDefaultKaraokeSubtitleInput_Deserialize,
+  type SetDefaultProjectsDirInput,
+  type SetDialogDirInput,
   type SetSubtitleKaraokeInput_Deserialize,
   type SetTrackAudioMixInput,
   type SetTrackStateInput_Deserialize,
@@ -134,6 +156,25 @@ export interface ExtendedStudioClient extends StudioClient {
   updateClipKeyframe?: (
     input: UpdateClipKeyframeInput_Deserialize,
   ) => Promise<TimelineSnapshotDto_Serialize>;
+  getProjectHub?: () => Promise<ProjectHubSnapshotDto_Serialize>;
+  setDefaultProjectsDir?: (
+    input: SetDefaultProjectsDirInput,
+  ) => Promise<ProjectHubSnapshotDto_Serialize>;
+  addRegisteredProjectFolder?: (
+    input: AddRegisteredProjectFolderInput_Deserialize,
+  ) => Promise<ProjectHubSnapshotDto_Serialize>;
+  removeRegisteredProjectFolder?: (
+    input: RemoveRegisteredProjectFolderInput,
+  ) => Promise<ProjectHubSnapshotDto_Serialize>;
+  recordRecentProject?: (
+    input: RecordRecentProjectInput,
+  ) => Promise<ProjectHubSnapshotDto_Serialize>;
+  getDialogDir?: (input: GetDialogDirInput) => Promise<string | null>;
+  setDialogDir?: (input: SetDialogDirInput) => Promise<DialogDirsDto_Serialize>;
+  resolveNewProjectSavePath?: (
+    input: ResolveNewProjectSavePathInput_Deserialize,
+  ) => Promise<string>;
+  pickDirectoryPath?: (options: { title: string; defaultPath?: string }) => Promise<string | null>;
   inspectPreviewCache?: (
     input: InspectPreviewCacheInput_Deserialize,
   ) => Promise<PreviewCachePlanDto_Serialize>;
@@ -568,6 +609,7 @@ export function subscribeActiveStudioSessionChange(listener: () => void): () => 
 export function createBrowserStudioClient(options?: {
   launchProjectPath?: string | null;
   autoRegisterSession?: boolean;
+  initialProjectHub?: ProjectHubSnapshotDto_Serialize;
 }): ExtendedStudioClient {
   const projects = new Map<string, BrowserProjectRecord>();
   const savedBundles = new Map<string, string>();
@@ -583,7 +625,125 @@ export function createBrowserStudioClient(options?: {
   let layerCounter = 1;
   let assetCounter = 1;
   let clipCounter = 1;
+  let folderCounter = 1;
   let bridgeRef: ActiveStudioSessionBridge | null = null;
+
+  const isDemoProjectHubMode =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("demo") === "project-hub";
+
+  const hubState: ProjectHubSnapshotDto_Serialize = options?.initialProjectHub
+    ? deepClone(options.initialProjectHub)
+    : isDemoProjectHubMode
+      ? buildDemoProjectHubSnapshot()
+      : {
+          defaultProjectsDir: DEFAULT_BROWSER_PROJECTS_DIR,
+          defaultProjectsDirIsCustom: false,
+          registeredFolders: [],
+          recentProjects: [],
+          lastOpenedProjectPath: null,
+          dialogDirs: {
+            projectOpen: null,
+            projectSave: null,
+            mediaImport: null,
+            exportOutput: null,
+          },
+          projects: [],
+        };
+
+  const upsertBrowserHubProject = (
+    filePath: string,
+    title: string,
+    meta?: {
+      width?: number;
+      height?: number;
+      fps?: number;
+      layerCount?: number;
+      clipCount?: number;
+    },
+    markRecent = true,
+  ) => {
+    const cleanPath = filePath.trim();
+    if (!cleanPath) return;
+    const fileName = cleanPath.split(/[\\/]/).pop() || cleanPath;
+    const now = nowIso();
+    const nowSecs = Math.floor(Date.now() / 1000);
+
+    const matchedFolder = hubState.registeredFolders.find(
+      (folder) => cleanPath === folder.path || cleanPath.startsWith(`${folder.path}/`),
+    );
+    const inDefaultDir =
+      cleanPath === hubState.defaultProjectsDir ||
+      cleanPath.startsWith(`${hubState.defaultProjectsDir}/`);
+
+    const sourceKind = matchedFolder
+      ? "registered_folder"
+      : inDefaultDir
+        ? "default_folder"
+        : "recent";
+    const sourceFolderId = matchedFolder ? matchedFolder.id : null;
+    const sourceFolderLabel = matchedFolder
+      ? matchedFolder.label
+      : inDefaultDir
+        ? "既定の保存先"
+        : "最近開いた作品";
+    const sourceFolderPath = matchedFolder
+      ? matchedFolder.path
+      : inDefaultDir
+        ? hubState.defaultProjectsDir
+        : "";
+    const relativePath =
+      sourceFolderPath && cleanPath.startsWith(`${sourceFolderPath}/`)
+        ? cleanPath.slice(sourceFolderPath.length + 1)
+        : fileName;
+    const relParent = relativePath.includes("/")
+      ? relativePath.slice(0, relativePath.lastIndexOf("/"))
+      : "";
+    const parentDisplayPath = relParent
+      ? `${sourceFolderLabel} / ${relParent}`
+      : sourceFolderPath
+        ? sourceFolderLabel
+        : (extractParentDirectory(cleanPath) ?? "最近開いた作品");
+
+    if (markRecent) {
+      hubState.recentProjects = [
+        { path: cleanPath, title, lastOpenedAt: now },
+        ...hubState.recentProjects.filter((entry) => entry.path !== cleanPath),
+      ].slice(0, 30);
+      hubState.lastOpenedProjectPath = cleanPath;
+    }
+
+    const existing = hubState.projects.find((item) => item.canonicalPath === cleanPath);
+    const updatedItem: DiscoveredProjectFileDto_Serialize = {
+      path: cleanPath,
+      canonicalPath: cleanPath,
+      fileName,
+      title: title || existing?.title || fileName.replace(/\.sht$/i, ""),
+      width: meta?.width ?? existing?.width ?? 1920,
+      height: meta?.height ?? existing?.height ?? 1080,
+      fps: meta?.fps ?? existing?.fps ?? 30,
+      layerCount: meta?.layerCount ?? existing?.layerCount ?? 0,
+      clipCount: meta?.clipCount ?? existing?.clipCount ?? 0,
+      modifiedAt: now,
+      modifiedUnixSecs: nowSecs,
+      sourceKind,
+      sourceFolderId,
+      sourceFolderLabel,
+      sourceFolderPath,
+      relativePath,
+      parentDisplayPath,
+      isRecent: markRecent || Boolean(existing?.isRecent),
+      isLastOpened: markRecent,
+      lastOpenedAt: markRecent ? now : (existing?.lastOpenedAt ?? null),
+    };
+
+    hubState.projects = [
+      updatedItem,
+      ...hubState.projects
+        .filter((item) => item.canonicalPath !== cleanPath)
+        .map((item) => (markRecent ? { ...item, isLastOpened: false } : item)),
+    ];
+  };
 
   const notifySessionChanged = () => {
     for (const listener of sessionListeners) {
@@ -734,17 +894,50 @@ export function createBrowserStudioClient(options?: {
           undoStack: [],
           redoStack: [],
         });
+        const clipCount = restoredTimeline.tracks.reduce((sum, t) => sum + t.clips.length, 0);
+        upsertBrowserHubProject(
+          input.path,
+          restoredSnapshot.name,
+          {
+            width: restoredSnapshot.canvas.width,
+            height: restoredSnapshot.canvas.height,
+            fps: restoredSnapshot.canvas.fps,
+            layerCount: restoredSnapshot.layers.length,
+            clipCount,
+          },
+          true,
+        );
         return deepClone(restoredSnapshot);
       }
 
+      const existingHubEntry = hubState.projects.find((item) => item.path === input.path);
       const fileName = input.path.split(/[\\/]/).pop() || "Opened Project";
-      return createCleanRecord(
+      const created = createCleanRecord(
         {
-          name: fileName.replace(/\.(sht|shitateya(\.json)?|json)$/i, ""),
-          canvas: { width: 1920, height: 1080, fps: 30, backgroundHex: "#141518" },
+          name:
+            existingHubEntry?.title || fileName.replace(/\.(sht|shitateya(\.json)?|json)$/i, ""),
+          canvas: {
+            width: existingHubEntry?.width ?? 1920,
+            height: existingHubEntry?.height ?? 1080,
+            fps: existingHubEntry?.fps ?? 30,
+            backgroundHex: "#141518",
+          },
         },
         input.path,
       );
+      upsertBrowserHubProject(
+        input.path,
+        created.name,
+        {
+          width: created.canvas.width,
+          height: created.canvas.height,
+          fps: created.canvas.fps,
+          layerCount: existingHubEntry?.layerCount ?? created.layers.length,
+          clipCount: existingHubEntry?.clipCount ?? 0,
+        },
+        true,
+      );
+      return created;
     },
 
     async saveProject(input: SaveProjectInput): Promise<ProjectSnapshotDto_Serialize> {
@@ -765,7 +958,105 @@ export function createBrowserStudioClient(options?: {
       };
       savedBundles.set(targetPath, JSON.stringify(bundle));
       savedBundles.set(input.path, JSON.stringify(bundle));
+      const clipCount = record.timeline.tracks.reduce((sum, t) => sum + t.clips.length, 0);
+      upsertBrowserHubProject(
+        targetPath,
+        record.snapshot.name,
+        {
+          width: record.snapshot.canvas.width,
+          height: record.snapshot.canvas.height,
+          fps: record.snapshot.canvas.fps,
+          layerCount: record.snapshot.layers.length,
+          clipCount,
+        },
+        true,
+      );
       return updated;
+    },
+
+    async getProjectHub(): Promise<ProjectHubSnapshotDto_Serialize> {
+      return deepClone(hubState);
+    },
+
+    async setDefaultProjectsDir(
+      input: SetDefaultProjectsDirInput,
+    ): Promise<ProjectHubSnapshotDto_Serialize> {
+      const trimmed = input.dir.trim();
+      if (!trimmed) {
+        throw new Error("既定の保存先フォルダを指定してください");
+      }
+      hubState.defaultProjectsDir = trimmed;
+      hubState.defaultProjectsDirIsCustom = true;
+      return deepClone(hubState);
+    },
+
+    async addRegisteredProjectFolder(
+      input: AddRegisteredProjectFolderInput_Deserialize,
+    ): Promise<ProjectHubSnapshotDto_Serialize> {
+      const trimmed = input.path.trim();
+      if (!trimmed) {
+        throw new Error("案件フォルダのパスを指定してください");
+      }
+      const label = inferFolderLabelFromPath(trimmed, input.label);
+      const existing = hubState.registeredFolders.find((item) => item.path === trimmed);
+      if (existing) {
+        existing.label = label;
+      } else {
+        hubState.registeredFolders.push({
+          id: `folder_${String(folderCounter++).padStart(4, "0")}`,
+          label,
+          path: trimmed,
+          addedAt: nowIso(),
+        });
+      }
+      return deepClone(hubState);
+    },
+
+    async removeRegisteredProjectFolder(
+      input: RemoveRegisteredProjectFolderInput,
+    ): Promise<ProjectHubSnapshotDto_Serialize> {
+      const target = input.folderIdOrPath.trim();
+      const removed = hubState.registeredFolders.find(
+        (item) => item.id === target || item.path === target,
+      );
+      hubState.registeredFolders = hubState.registeredFolders.filter(
+        (item) => item.id !== target && item.path !== target,
+      );
+      if (removed) {
+        hubState.projects = hubState.projects.filter(
+          (item) => item.sourceFolderId !== removed.id || item.isRecent,
+        );
+      }
+      return deepClone(hubState);
+    },
+
+    async recordRecentProject(
+      input: RecordRecentProjectInput,
+    ): Promise<ProjectHubSnapshotDto_Serialize> {
+      upsertBrowserHubProject(input.path, input.title, undefined, true);
+      return deepClone(hubState);
+    },
+
+    async getDialogDir(input: GetDialogDirInput): Promise<string | null> {
+      return getDialogDirFromMap(hubState.dialogDirs, input.kind);
+    },
+
+    async setDialogDir(input: SetDialogDirInput): Promise<DialogDirsDto_Serialize> {
+      hubState.dialogDirs = setDialogDirInMap(hubState.dialogDirs, input.kind, input.dir);
+      return deepClone(hubState.dialogDirs);
+    },
+
+    async resolveNewProjectSavePath(
+      input: ResolveNewProjectSavePathInput_Deserialize,
+    ): Promise<string> {
+      const requested = input.requestedPath?.trim();
+      if (requested && hasDirectoryComponent(requested)) {
+        return ensureShtExtension(requested);
+      }
+      const fileName = requested
+        ? ensureShtExtension(requested)
+        : `${sanitizeProjectFileStem(input.projectName)}.sht`;
+      return joinPathWithFilename(hubState.defaultProjectsDir, fileName);
     },
 
     async setWorkspace(input: SetWorkspaceInput): Promise<ProjectSnapshotDto_Serialize> {
@@ -2337,11 +2628,22 @@ export function createBrowserStudioClient(options?: {
     },
 
     async pickFilePath(options): Promise<string | null> {
-      return options.defaultName ?? null;
+      const picked = options.defaultName ?? null;
+      if (picked && options.dialogKind) {
+        const parent = extractParentDirectory(picked);
+        if (parent) {
+          hubState.dialogDirs = setDialogDirInMap(hubState.dialogDirs, options.dialogKind, parent);
+        }
+      }
+      return picked;
     },
 
     async pickMultipleFilePaths(): Promise<string[]> {
       return [];
+    },
+
+    async pickDirectoryPath(options): Promise<string | null> {
+      return options.defaultPath ?? null;
     },
   };
 
@@ -2443,6 +2745,14 @@ export function createTauriStudioClient(
     getProject: async (projectId) => trackProject(await tauriCommands.getProject(projectId)),
     openProject: async (input) => trackProject(await tauriCommands.openProject(input)),
     saveProject: (input) => tauriCommands.saveProject(input),
+    getProjectHub: () => tauriCommands.getProjectHub(),
+    setDefaultProjectsDir: (input) => tauriCommands.setDefaultProjectsDir(input),
+    addRegisteredProjectFolder: (input) => tauriCommands.addRegisteredProjectFolder(input),
+    removeRegisteredProjectFolder: (input) => tauriCommands.removeRegisteredProjectFolder(input),
+    recordRecentProject: (input) => tauriCommands.recordRecentProject(input),
+    getDialogDir: (input) => tauriCommands.getDialogDir(input),
+    setDialogDir: (input) => tauriCommands.setDialogDir(input),
+    resolveNewProjectSavePath: (input) => tauriCommands.resolveNewProjectSavePath(input),
     setWorkspace: (input) => tauriCommands.setWorkspace(input),
     updateProjectSettings: (input) => tauriCommands.updateProjectSettings(input),
     addMediaAssets: async (input) => {
@@ -2606,32 +2916,93 @@ export function createTauriStudioClient(
     },
 
     async pickFilePath(options) {
+      const kind: DialogKindDto | undefined = options.dialogKind;
+      let rememberedDir: string | null = null;
+      if (kind) {
+        rememberedDir = await tauriCommands.getDialogDir({ kind }).catch(() => null);
+      }
+
       if (options.save) {
+        let defaultPath = options.defaultName;
+        if (defaultPath && !hasDirectoryComponent(defaultPath) && rememberedDir) {
+          defaultPath = joinPathWithFilename(rememberedDir, defaultPath);
+        } else if (!defaultPath && rememberedDir) {
+          defaultPath = rememberedDir;
+        }
         const picked = await saveDialog({
           title: options.title,
-          defaultPath: options.defaultName,
+          defaultPath,
           filters: options.filters,
         });
-        return typeof picked === "string" ? picked : null;
+        if (typeof picked === "string") {
+          if (kind) {
+            const parent = extractParentDirectory(picked);
+            if (parent) {
+              await tauriCommands.setDialogDir({ kind, dir: parent }).catch(() => {});
+            }
+          }
+          return picked;
+        }
+        return null;
+      }
+
+      let defaultPath: string | undefined;
+      if (options.defaultName && hasDirectoryComponent(options.defaultName)) {
+        defaultPath = options.defaultName;
+      } else if (rememberedDir) {
+        defaultPath = rememberedDir;
       }
       const picked = await openDialog({
         title: options.title,
         multiple: false,
+        defaultPath,
         filters: options.filters,
       });
-      return typeof picked === "string" ? picked : null;
+      if (typeof picked === "string") {
+        if (kind) {
+          const parent = extractParentDirectory(picked);
+          if (parent) {
+            await tauriCommands.setDialogDir({ kind, dir: parent }).catch(() => {});
+          }
+        }
+        return picked;
+      }
+      return null;
     },
 
     async pickMultipleFilePaths(options) {
+      const kind: DialogKindDto | undefined = options.dialogKind;
+      const rememberedDir = kind
+        ? await tauriCommands.getDialogDir({ kind }).catch(() => null)
+        : null;
       const picked = await openDialog({
         title: options.title,
         multiple: true,
+        defaultPath: rememberedDir ?? undefined,
         filters: options.filters,
       });
-      if (Array.isArray(picked)) {
-        return picked.filter((entry): entry is string => typeof entry === "string");
+      const files = Array.isArray(picked)
+        ? picked.filter((entry): entry is string => typeof entry === "string")
+        : typeof picked === "string"
+          ? [picked]
+          : [];
+      if (kind && files.length > 0) {
+        const parent = extractParentDirectory(files[0]);
+        if (parent) {
+          await tauriCommands.setDialogDir({ kind, dir: parent }).catch(() => {});
+        }
       }
-      return typeof picked === "string" ? [picked] : [];
+      return files;
+    },
+
+    async pickDirectoryPath(options) {
+      const picked = await openDialog({
+        title: options.title,
+        directory: true,
+        multiple: false,
+        defaultPath: options.defaultPath,
+      });
+      return typeof picked === "string" ? picked : null;
     },
   };
 
