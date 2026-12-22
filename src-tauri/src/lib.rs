@@ -81,14 +81,14 @@ use crate::commands::timeline::{
     remove_timeline_clip, remove_timeline_marker, remove_trim_path, render_timeline_frame,
     set_audio_mix_preset, set_audio_split_edit, set_clip_advanced_color, set_clip_anchor,
     set_clip_audio_mix, set_clip_blend_mode, set_clip_keyer, set_clip_motion_tracking,
-    set_clip_parent, set_clip_scene_settings, set_clip_speed_ramp, set_clip_transition,
-    set_compound_instance_metadata, set_default_karaoke_subtitle, set_styled_transition,
-    set_subtitle_karaoke, set_track_audio_mix, set_track_state, set_track_voice_cleanup,
-    snap_to_nearest_marker, split_timeline_clip, trim_timeline_clip, unlink_compound_clip_instance,
-    update_clip_adjustment, update_clip_keyframe, update_clip_transform,
-    update_compound_nested_clip, upsert_adjustment_clip, upsert_clip_keyframe,
-    upsert_compound_nested_subtitle_cue, upsert_custom_lut, upsert_ducking_rule,
-    upsert_subtitle_cue, upsert_trim_path,
+    set_clip_parent, set_clip_scene_settings, set_clip_speed_ramp, set_clip_track_matte,
+    set_clip_transition, set_compound_instance_metadata, set_default_karaoke_subtitle,
+    set_styled_transition, set_subtitle_karaoke, set_track_audio_mix, set_track_state,
+    set_track_voice_cleanup, snap_to_nearest_marker, split_timeline_clip, trim_timeline_clip,
+    unlink_compound_clip_instance, update_clip_adjustment, update_clip_keyframe,
+    update_clip_transform, update_compound_nested_clip, upsert_adjustment_clip,
+    upsert_clip_keyframe, upsert_compound_nested_subtitle_cue, upsert_custom_lut,
+    upsert_ducking_rule, upsert_subtitle_cue, upsert_trim_path,
 };
 use crate::commands::AppState;
 use crate::contracts::{AgentSyncEventDto, ExportProgressEventDto};
@@ -505,6 +505,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             set_clip_parent,
             set_clip_advanced_color,
             set_clip_keyer,
+            set_clip_track_matte,
             set_clip_motion_tracking,
             analyze_clip_stabilization,
             analyze_clip_motion_track,
@@ -1402,6 +1403,7 @@ mod tests {
                             track_voice_cleanup: None,
                             compound_definitions: None,
                             compound_instance_metadata: None,
+                            clip_track_mattes: None,
                             revision: seq.revision,
                         },
                     };

@@ -15,13 +15,14 @@ use std::thread::{self, JoinHandle};
 
 use image::{imageops, RgbaImage};
 
+use super::track_matte_renderer::{apply_track_matte_rgba, ExportTrackMatteEvaluator};
 use crate::features::timeline::application::ports::TimelineModel3dRendererPort;
 use crate::features::timeline::domain::{
     apply_clip_color_pipeline_rgba, apply_clip_keyer_rgba, apply_tracked_mosaic_blur_rgba,
     evaluate_stabilization_transform, evaluate_track_pin_offset, evaluate_world_transform_at_ms,
     resolve_smooth_zoom_transform_with_fps, smooth_zoom_frame_count, ClipAdvancedColorSpec,
     ClipTransform, CustomLutEntry, Model3dClipSpec, SmoothZoomMapping, TimelineError,
-    TimelineRenderPlan, VideoLayerPlan,
+    TimelineRenderPlan, TimelineSequence, VideoLayerPlan,
 };
 
 const LANCZOS_RADIUS: f64 = 3.0;
@@ -1155,6 +1156,7 @@ pub(crate) struct SmoothZoomExportSession {
     canvas_h: u32,
     fps: u32,
     custom_luts: Arc<BTreeMap<String, CustomLutEntry>>,
+    track_matte_sources: Arc<BTreeMap<String, VideoLayerPlan>>,
     model3d_renderer: Option<Arc<dyn TimelineModel3dRendererPort>>,
     cancel: Arc<AtomicBool>,
     handles: Vec<JoinHandle<Result<(), String>>>,
@@ -1199,6 +1201,7 @@ impl SmoothZoomExportSession {
             canvas_h: plan.height,
             fps: plan.fps,
             custom_luts: Arc::new(plan.custom_luts.clone()),
+            track_matte_sources: Arc::new(plan.track_matte_source_layers.clone()),
             model3d_renderer,
             cancel: Arc::new(AtomicBool::new(false)),
             handles: Vec::new(),
@@ -1222,6 +1225,7 @@ impl SmoothZoomExportSession {
             let canvas_h = self.canvas_h;
             let fps = self.fps;
             let custom_luts = Arc::clone(&self.custom_luts);
+            let track_matte_sources = Arc::clone(&self.track_matte_sources);
             let model3d_renderer = self.model3d_renderer.clone();
             let cancel = Arc::clone(&self.cancel);
 
@@ -1234,6 +1238,7 @@ impl SmoothZoomExportSession {
                     canvas_h,
                     fps,
                     &custom_luts,
+                    &track_matte_sources,
                     model3d_renderer.as_deref(),
                     &cancel,
                 )
@@ -1318,6 +1323,17 @@ fn create_fifo(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(unix)]
+pub(crate) fn resolve_layer_transform_with_motion_pub(
+    layer: &VideoLayerPlan,
+    local_ms: f64,
+    canvas_w: u32,
+    canvas_h: u32,
+    fps: u32,
+) -> ClipTransform {
+    resolve_layer_transform_with_motion(layer, local_ms, canvas_w, canvas_h, fps)
+}
+
+#[cfg(unix)]
 fn resolve_layer_transform_with_motion(
     layer: &VideoLayerPlan,
     local_ms: f64,
@@ -1370,6 +1386,7 @@ fn feed_layer_to_fifo(
     canvas_h: u32,
     fps: u32,
     custom_luts: &BTreeMap<String, CustomLutEntry>,
+    track_matte_sources: &BTreeMap<String, VideoLayerPlan>,
     model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
@@ -1383,6 +1400,7 @@ fn feed_layer_to_fifo(
     let apply_keyer = layer.has_active_keyer();
     let has_tracked_mosaic = layer.has_active_mosaic_blur();
     let has_keyframed_blur = layer.has_keyframed_blur();
+    let has_track_matte = layer.has_active_track_matte();
     let apply_adv_color =
         layer.has_advanced_color_grade() || apply_keyer || has_tracked_mosaic || has_keyframed_blur;
     let has_animated_grain = layer
@@ -1390,8 +1408,30 @@ fn feed_layer_to_fifo(
         .as_ref()
         .is_some_and(ClipAdvancedColorSpec::has_animated_grain);
     let per_frame_still_color_or_mosaic =
-        (apply_adv_color && has_animated_grain) || has_tracked_mosaic;
+        (apply_adv_color && has_animated_grain) || has_tracked_mosaic || has_track_matte;
     let per_frame_still_post = per_frame_still_color_or_mosaic || has_keyframed_blur;
+    let mut matte_evaluator = if let Some(ref matte_spec) = layer.track_matte {
+        if matte_spec.is_active() {
+            let matte_layer = track_matte_sources
+                .get(matte_spec.matte_clip_id.trim())
+                .cloned();
+            Some(ExportTrackMatteEvaluator::prepare(
+                ffmpeg_path,
+                matte_spec.clone(),
+                matte_layer,
+                canvas_w,
+                canvas_h,
+                fps,
+            )?)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let layer_start_frame = layer
+        .start_frame
+        .unwrap_or_else(|| TimelineSequence::frame_index_for_time_ms(layer.start_ms, fps));
     let start_frame_seed = layer
         .start_frame
         .map(|sf| sf.min(i32::MAX as u64) as i32)
@@ -1695,6 +1735,29 @@ fn feed_layer_to_fifo(
                         );
                     }
                 }
+            }
+
+            if let Some(ref mut evaluator) = matte_evaluator {
+                let timeline_frame_idx = layer_start_frame.saturating_add(u64::from(frame_idx));
+                let timeline_ms = f64::from(layer.start_ms) + local_ms;
+                let spec_copy = evaluator.spec().clone();
+                let matte_rgba = evaluator.evaluate_at(
+                    timeline_frame_idx,
+                    timeline_ms,
+                    canvas_w,
+                    canvas_h,
+                    fps,
+                    custom_luts,
+                    model3d_renderer,
+                )?;
+                apply_track_matte_rgba(
+                    &mut out_buf,
+                    matte_rgba,
+                    canvas_w,
+                    canvas_h,
+                    &spec_copy,
+                    1.0,
+                );
             }
 
             if let Err(err) = writer.write_all(&out_buf) {
@@ -2172,6 +2235,30 @@ fn write_model3d_rendered_run(
         }
     }
     Ok(())
+}
+
+#[cfg(unix)]
+pub(crate) fn cleanup_video_decoder(decoder: Option<(Child, u32, u32, Vec<u8>)>) {
+    cleanup_decoder(decoder);
+}
+
+#[cfg(unix)]
+pub(crate) fn probe_video_dimensions_for_matte(
+    ffmpeg_path: &Path,
+    source_path: &str,
+    source_in_ms: u32,
+) -> Result<(u32, u32), String> {
+    probe_decoded_video_dimensions(ffmpeg_path, source_path, source_in_ms)
+}
+
+#[cfg(unix)]
+pub(crate) fn spawn_video_decoder_for_matte(
+    ffmpeg_path: &Path,
+    layer: &VideoLayerPlan,
+    fps: u32,
+    frame_count: u32,
+) -> Result<Child, String> {
+    spawn_video_frame_decoder(ffmpeg_path, layer, fps, frame_count)
 }
 
 #[cfg(unix)]
