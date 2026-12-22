@@ -54,6 +54,14 @@ import {
   type ThreeWayColorWheels,
   ZERO_THREE_WAY_WHEELS,
 } from "./colorWheelsModel";
+import { FilmLookPanel } from "./FilmLookPanel";
+import {
+  type FilmLookPresetId,
+  type FilmLookSpec,
+  getFilmLookSummaryBadge,
+  isFilmLookDefault,
+} from "./filmLookEngine";
+import { filmLookActions, resolveClipFilmLook, useFilmLookStore } from "./filmLookStore";
 import { HslQualifierPanel } from "./HslQualifierPanel";
 import {
   type HslQualifierConfig,
@@ -116,6 +124,7 @@ export interface ColorWheelsPanelProps {
   initialPowerWindowOpen?: boolean;
   initialHslQualifierOpen?: boolean;
   initialNodeGraphOpen?: boolean;
+  initialFilmLookOpen?: boolean;
   clipLutGrading?: LutGradingState;
   customLuts?: readonly ParsedLut[];
   clipColorMatch?: ColorMatchWipeState;
@@ -391,6 +400,7 @@ export function ColorWheelsPanel({
   initialPowerWindowOpen,
   initialHslQualifierOpen,
   initialNodeGraphOpen,
+  initialFilmLookOpen,
   clipLutGrading: controlledClipLutGrading,
   customLuts: controlledCustomLuts,
   clipColorMatch: controlledClipColorMatch,
@@ -413,6 +423,7 @@ export function ColorWheelsPanel({
   const [powerWindowOpen, setPowerWindowOpen] = useState(initialPowerWindowOpen ?? false);
   const [hslQualifierOpen, setHslQualifierOpen] = useState(initialHslQualifierOpen ?? false);
   const [nodeGraphOpen, setNodeGraphOpen] = useState(initialNodeGraphOpen ?? false);
+  const [filmLookOpen, setFilmLookOpen] = useState(initialFilmLookOpen ?? false);
   const [powerGradesFeedback, setPowerGradesFeedback] = useState<string | null>(null);
   const [powerGradesImportError, setPowerGradesImportError] = useState<string | null>(null);
   const clipLutStore = useClipLutStore();
@@ -420,6 +431,7 @@ export function ColorWheelsPanel({
   const powerGradesStore = usePowerGradesStore();
   const proEditsState = useProEditsState();
   const colorNodeGraphStore = useColorNodeGraphStore();
+  const filmLookStore = useFilmLookStore();
   const projectScopeId = studio.project?.id ?? "default";
   const pasteMaskHasAny = hasAnyGradePasteMaskSelected(powerGradesStore.pasteMask);
   const pasteMaskSummary = formatUnifiedMaskSummary(powerGradesStore.pasteMask);
@@ -504,6 +516,15 @@ export function ColorWheelsPanel({
   );
   const clipHslQualifierBadgeLabel = clipHslQualifierActive
     ? `色相 ${Math.round(normalizeHueDeg(activeClipHslQualifier.hueCenterDeg))}°${activeClipHslQualifier.invert ? "・反転" : ""}`
+    : null;
+  const activeClipFilmLook: FilmLookSpec = useMemo(
+    () => resolveClipFilmLook(filmLookStore, projectScopeId, selectedClip?.id),
+    [filmLookStore, projectScopeId, selectedClip?.id],
+  );
+  const clipFilmLookActive = Boolean(selectedClip && activeClipFilmLook.enabled);
+  const clipFilmLookModified = Boolean(selectedClip && !isFilmLookDefault(activeClipFilmLook));
+  const clipFilmLookBadgeLabel = clipFilmLookActive
+    ? getFilmLookSummaryBadge(activeClipFilmLook)
     : null;
   const scopeTargetLabel = selectedClip
     ? selectedClip.name.length > 20
@@ -665,6 +686,27 @@ export function ColorWheelsPanel({
     proEditsStoreActions.resetHslQualifier(selectedClip.id);
   };
 
+  const handleFilmLookChange = (nextSpec: FilmLookSpec) => {
+    if (!selectedClip) return;
+    filmLookActions.setClipFilmLook(projectScopeId, selectedClip.id, nextSpec);
+    if (nextSpec.enabled && activeClipNodeSummary.lutBypassed) {
+      colorNodeGraphActions.setNodeBypassByKind(projectScopeId, selectedClip.id, "lut_film", false);
+    }
+  };
+
+  const handleApplyFilmLookPreset = (presetId: FilmLookPresetId) => {
+    if (!selectedClip) return;
+    filmLookActions.applyPreset(projectScopeId, selectedClip.id, presetId);
+    if (activeClipNodeSummary.lutBypassed) {
+      colorNodeGraphActions.setNodeBypassByKind(projectScopeId, selectedClip.id, "lut_film", false);
+    }
+  };
+
+  const handleResetFilmLook = () => {
+    if (!selectedClip) return;
+    filmLookActions.resetClipFilmLook(projectScopeId, selectedClip.id);
+  };
+
   const handleSelectColorNode = (nodeId: string) => {
     if (!selectedClip) return;
     colorNodeGraphActions.selectNode(projectScopeId, selectedClip.id, nodeId);
@@ -719,6 +761,7 @@ export function ColorWheelsPanel({
       handleResetPowerWindow();
     } else if (targetNode.kind === "lut_film") {
       handleResetClipLut();
+      handleResetFilmLook();
     }
   };
 
@@ -807,6 +850,7 @@ export function ColorWheelsPanel({
     handleResetClipColorMatch();
     handleResetPowerWindow();
     handleResetHslQualifier();
+    handleResetFilmLook();
     colorNodeGraphActions.resetClipGraph(projectScopeId, selectedClip.id);
     void studio.updateSelectedClipAdjustment({ ...ZERO_CLIP_ADJUSTMENT });
     setStatusNote({ clipId: selectedClip.id, text: "色調をリセットしました" });
@@ -1039,8 +1083,8 @@ export function ColorWheelsPanel({
     primaryModified: isModified,
     hslEnabled: clipHslQualifierActive,
     powerWindowEnabled: clipPowerWindowActive,
-    lutActive: clipLutModified,
-    lutTitle: activeClipLut?.title ?? null,
+    lutActive: clipLutModified || clipFilmLookActive,
+    lutTitle: activeClipLut?.title ?? clipFilmLookBadgeLabel ?? null,
   };
   const nodeGraphBadgeLabel =
     activeClipNodeGraph.topology === "parallel"
@@ -1074,6 +1118,7 @@ export function ColorWheelsPanel({
                 !clipColorMatchModified &&
                 !clipPowerWindowModified &&
                 !clipHslQualifierModified &&
+                !clipFilmLookModified &&
                 !clipNodeGraphModified)
             }
             onClick={handleResetAll}
@@ -1401,6 +1446,61 @@ export function ColorWheelsPanel({
             onChange={handleHslQualifierChange}
             onApplyPreset={handleApplyHslQualifierPreset}
             onReset={handleResetHslQualifier}
+          />
+        </div>
+      </details>
+
+      {/* Collapsible Per-Clip Film Look & Halation Section (Default-Collapsed <details> Accordion) */}
+      <details
+        data-testid="timeline-film-look-section"
+        open={filmLookOpen}
+        onToggle={(e) => setFilmLookOpen(e.currentTarget.open)}
+        className="overflow-hidden rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50"
+      >
+        <summary
+          data-testid="timeline-film-look-summary"
+          className="flex h-[28px] cursor-pointer list-none items-center justify-between gap-1 bg-[var(--bg-surface)] px-2 select-none [&::-webkit-details-marker]:hidden"
+        >
+          <span className="flex min-w-0 items-center gap-1 text-[10px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+            {filmLookOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="whitespace-nowrap">フィルムルック・ハレーション</span>
+            {clipFilmLookBadgeLabel && (
+              <span
+                data-testid="timeline-film-look-badge"
+                className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 text-[9px] text-[var(--text-muted)]"
+              >
+                {clipFilmLookBadgeLabel}
+              </span>
+            )}
+            {clipFilmLookActive && (
+              <span
+                aria-hidden="true"
+                data-testid="timeline-film-look-active-dot"
+                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
+          </span>
+          <span className="shrink-0 whitespace-nowrap text-[9px] text-[var(--text-muted)]">
+            {clipFilmLookActive
+              ? activeClipNodeSummary.lutBypassed
+                ? "バイパス"
+                : "有効"
+              : "無効"}
+          </span>
+        </summary>
+
+        <div className="border-t border-[var(--border-subtle)] p-1.5">
+          <FilmLookPanel
+            spec={activeClipFilmLook}
+            disabled={!selectedClip}
+            nodeBypassed={activeClipNodeSummary.lutBypassed}
+            onChange={handleFilmLookChange}
+            onApplyPreset={handleApplyFilmLookPreset}
+            onReset={handleResetFilmLook}
           />
         </div>
       </details>
