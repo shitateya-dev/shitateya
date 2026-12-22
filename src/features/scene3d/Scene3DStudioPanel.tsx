@@ -17,6 +17,8 @@ import {
   Grid3x3,
   Image as ImageIcon,
   Layers,
+  LayoutGrid,
+  Library,
   Lightbulb,
   Loader2,
   Lock,
@@ -53,7 +55,17 @@ import {
   runScene3DFramePngExportWorkflow,
   runScene3DMeshInspectWorkflow,
 } from "../audio/audio3dIpcBridge";
+import { assetLibraryActions } from "../library/assetLibraryStore";
 import { getRecoveryState } from "../recovery/recoveryStore";
+import {
+  buildAssetLibraryHandoffFromScene3D,
+  computeMeshDiagnostics,
+  getLookDevShadingModeSpec,
+  LOOK_DEV_SHADING_MODES,
+  renderFourViewContactSheet,
+  resolvePrimaryScene3DObject,
+  type Scene3DAssetLibraryHandoff,
+} from "./lookDevEngine";
 import {
   getScene3DBackdropPreset,
   normalizeText3DExtrusionStyle,
@@ -140,6 +152,8 @@ export interface Scene3DStudioPanelProps {
   onCaptureCompositeFrame?: (dataUrl: string) => void;
   /** 3D ビューポートの透過合成スナップショットをタイムライン / 素材一覧へ直接追加するフック */
   onSendToTimeline?: (dataUrl: string) => void;
+  /** 選択中の 3D モデルを共有素材ライブラリー登録フォームへワンクリック引き継ぎするフック */
+  onSaveModelToAssetLibrary?: (payload: Scene3DAssetLibraryHandoff) => void;
   /** バックエンド書き出し・検査ブリッジ（未指定時は自動判定） */
   ipcBridge?: Audio3dIpcBridge;
   /** 「詳細書き出し・連携」ポップオーバーの初期開閉状態（既定: 折りたたみ） */
@@ -304,6 +318,7 @@ export function Scene3DStudioPanel({
   className = "",
   onCaptureCompositeFrame,
   onSendToTimeline,
+  onSaveModelToAssetLibrary,
   ipcBridge,
   initialExportDrawerOpen = false,
   defaultMeshInspectPath = "",
@@ -322,6 +337,13 @@ export function Scene3DStudioPanel({
   const [ipcBusyAction, setIpcBusyAction] = useState<"inspect" | "png" | "mp4" | null>(null);
   const [ipcResultSummary, setIpcResultSummary] = useState<string | null>(null);
   const [ipcError, setIpcError] = useState<string | null>(null);
+  const [lastFourViewSheet, setLastFourViewSheet] = useState<{
+    dataUrl: string;
+    fileName: string;
+    width: number;
+    height: number;
+    shadingLabel: string;
+  } | null>(null);
   const [renderStats, setRenderStats] = useState<Scene3DRenderStats>({
     totalTriangles: 0,
     drawnTriangles: 0,
@@ -359,6 +381,18 @@ export function Scene3DStudioPanel({
   const selectedObject = useMemo(
     () => scene.objects.find((obj) => obj.id === scene.selectedObjectId) ?? null,
     [scene.objects, scene.selectedObjectId],
+  );
+  const primaryInspectObject = useMemo(() => resolvePrimaryScene3DObject(scene), [scene]);
+  const meshDiagnostics = useMemo(
+    () =>
+      primaryInspectObject
+        ? computeMeshDiagnostics(primaryInspectObject.mesh, primaryInspectObject.transform.scale)
+        : computeMeshDiagnostics({ name: "空シーン", vertices: [], triangles: [] }),
+    [primaryInspectObject],
+  );
+  const activeShadingSpec = useMemo(
+    () => getLookDevShadingModeSpec(scene.shadingMode),
+    [scene.shadingMode],
   );
   const activeLightingRig = useMemo(
     () => getStudioLightingRig(scene.lightingRigId),
@@ -498,6 +532,7 @@ export function Scene3DStudioPanel({
       showGrid: scene.showGrid,
       showGizmo: scene.showGizmo,
       showWireframeOverlay: scene.showWireframe,
+      shadingMode: scene.shadingMode,
       background: {
         mode: scene.backgroundMode,
         imageSource: bgImage,
@@ -512,6 +547,7 @@ export function Scene3DStudioPanel({
     scene.showGrid,
     scene.showGizmo,
     scene.showWireframe,
+    scene.shadingMode,
     scene.backgroundMode,
     bgImage,
   ]);
@@ -630,6 +666,7 @@ export function Scene3DStudioPanel({
               latestScene.environment.backdropId === "transparent" ? false : latestScene.showGrid,
             showGizmo: false,
             showWireframeOverlay: latestScene.showWireframe,
+            shadingMode: latestScene.shadingMode,
             background: {
               mode: latestScene.backgroundMode,
               imageSource: bgImage,
@@ -666,6 +703,61 @@ export function Scene3DStudioPanel({
     if (dataUrl) {
       onSendToTimeline(dataUrl);
     }
+  };
+
+  const handleExportFourViewContactSheet = () => {
+    setIpcError(null);
+    const latestScene = getScene3DState();
+    const sheetW = Math.max(1280, activeExportResolution.width);
+    const sheetH = Math.max(720, activeExportResolution.height);
+    const result = renderFourViewContactSheet(latestScene, sheetW, sheetH, {
+      shadingMode: latestScene.shadingMode,
+      targetObjectId: latestScene.selectedObjectId,
+    });
+    const shadingSpec = getLookDevShadingModeSpec(result.shadingMode);
+
+    if (result.dataUrl) {
+      setLastFourViewSheet({
+        dataUrl: result.dataUrl,
+        fileName: result.fileName,
+        width: result.width,
+        height: result.height,
+        shadingLabel: shadingSpec.label,
+      });
+      if (typeof document !== "undefined") {
+        try {
+          const anchor = document.createElement("a");
+          anchor.href = result.dataUrl;
+          anchor.download = result.fileName;
+          anchor.rel = "noopener";
+          document.body.appendChild(anchor);
+          anchor.click();
+          document.body.removeChild(anchor);
+        } catch {
+          // ブラウザ制限時はプレビューカードのダウンロードリンクから保存可能
+        }
+      }
+    }
+    setIpcResultSummary(
+      `4面図 PNG 書き出し完了: ${result.fileName}（${result.width}×${result.height} · ${shadingSpec.label}）`,
+    );
+  };
+
+  const handleSaveModelToLibrary = () => {
+    const payload = buildAssetLibraryHandoffFromScene3D(getScene3DState());
+    if (onSaveModelToAssetLibrary) {
+      onSaveModelToAssetLibrary(payload);
+      return;
+    }
+    assetLibraryActions.openRegisterFormWithPrefill({
+      kind: payload.kind,
+      title: payload.title,
+      sourcePath: payload.sourcePath,
+      tagsText: payload.tagsText,
+      styleSummary: payload.styleSummary,
+      qualityNotes: payload.qualityNotes,
+      rating: payload.diagnostics.degenerateTriangleCount === 0 ? 5 : 4,
+    });
   };
 
   const handleInspectMeshFile = async () => {
@@ -930,10 +1022,10 @@ export function Scene3DStudioPanel({
                 setCameraPreset(preset);
                 scene3dActions.applyCameraPreset(preset);
               }}
-              className="rounded-[2px] bg-transparent px-1 py-0.5 text-[10px] text-[var(--text-primary)] outline-none"
+              className="rounded-[2px] border border-transparent bg-[var(--select-bg)] px-1 py-0.5 text-[10px] text-[var(--select-fg)] outline-none"
             >
               {cameraPresets.map((preset) => (
-                <option key={preset.id} value={preset.id} className="bg-[var(--bg-panel)]">
+                <option key={preset.id} value={preset.id}>
                   視点: {preset.label}
                 </option>
               ))}
@@ -996,11 +1088,13 @@ export function Scene3DStudioPanel({
             <button
               type="button"
               onClick={() =>
-                scene3dActions.setViewportFlags({ showWireframe: !scene.showWireframe })
+                scene3dActions.setShadingMode(
+                  scene.shadingMode === "wireframe" ? "pbr" : "wireframe",
+                )
               }
-              title="ワイヤーフレーム表示切替"
+              title="ワイヤーフレーム重ね表示の切替"
               className={`whitespace-nowrap rounded-[2px] px-1 py-0.5 text-[10px] ${
-                scene.showWireframe
+                scene.shadingMode === "wireframe"
                   ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
@@ -1570,7 +1664,8 @@ export function Scene3DStudioPanel({
               <span>画角 {evaluatedFrame.camera.fovDeg.toFixed(0)}°</span>
             </div>
             <div className="text-[9px] text-[var(--text-muted)]">
-              照明: {scene.useCustomLighting ? "カスタム" : activeLightingRig.shortLabel} | 軌道:{" "}
+              表示: {activeShadingSpec.label} | 照明:{" "}
+              {scene.useCustomLighting ? "カスタム" : activeLightingRig.shortLabel} | 軌道:{" "}
               {activeMotionPreset.label} | 描画ポリゴン: {renderStats.drawnTriangles} /{" "}
               {renderStats.totalTriangles}
             </div>
@@ -1615,7 +1710,198 @@ export function Scene3DStudioPanel({
             })}
           </div>
 
-          <div className="flex-1 space-y-3 overflow-y-auto p-2.5">
+          <div className="flex-1 space-y-2.5 overflow-y-auto p-2.5">
+            {/* Look-Dev 検品（シェーディング4種・造形診断・4面図PNG書き出し・共有ライブラリー登録） */}
+            <section
+              data-testid="scene3d-lookdev-panel"
+              aria-label="ルックデブ検品と書き出し"
+              className="space-y-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 p-2"
+            >
+              <div className="flex items-center justify-between gap-1">
+                <span className="flex items-center gap-1 text-[10px] font-semibold text-[var(--text-primary)]">
+                  <ScanSearch className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+                  <span>ルックデブ検品</span>
+                </span>
+                <span
+                  data-testid="scene3d-mesh-health-badge"
+                  className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-semibold ${
+                    meshDiagnostics.health === "ok"
+                      ? "border-[#2a5c42] bg-[#142920] text-[#7ee3b0]"
+                      : "border-[#7a5a22] bg-[#362811] text-[#fbbf24]"
+                  }`}
+                >
+                  {meshDiagnostics.degenerateTriangleCount > 0
+                    ? `縮退面 ${meshDiagnostics.degenerateTriangleCount}件`
+                    : meshDiagnostics.health === "ok"
+                      ? "造形良好"
+                      : "要確認"}
+                </span>
+              </div>
+
+              {/* 4モード シェーディング切替 */}
+              <fieldset
+                data-testid="scene3d-shading-mode-selector"
+                aria-label="表示シェーディングモード"
+                className="m-0 grid grid-cols-4 gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
+              >
+                {LOOK_DEV_SHADING_MODES.map((spec) => {
+                  const active = scene.shadingMode === spec.id;
+                  return (
+                    <button
+                      key={spec.id}
+                      type="button"
+                      data-scene3d-shading-mode={spec.id}
+                      data-testid={`scene3d-shading-${spec.id}`}
+                      aria-pressed={active}
+                      title={spec.description}
+                      onClick={() => scene3dActions.setShadingMode(spec.id)}
+                      className={`truncate rounded-[2px] px-1 py-1 text-[9.5px] font-medium transition-colors ${
+                        active
+                          ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {spec.shortLabel}
+                    </button>
+                  );
+                })}
+              </fieldset>
+
+              {scene.shadingMode === "normals" && (
+                <div
+                  data-testid="scene3d-normals-legend"
+                  className="rounded-[2px] border border-[#3e3152] bg-[#1a1524] px-1.5 py-1 text-[9px] text-[#d5c6f7]"
+                >
+                  RGB色＝表面の法線向き · <span className="font-semibold text-[#ff5c7c]">鮮赤</span>
+                  ＝裏返り面警告
+                </div>
+              )}
+
+              {/* メッシュ造形診断カード */}
+              <div
+                data-testid="scene3d-mesh-diagnostics"
+                className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90 p-1.5"
+              >
+                <div className="flex items-center justify-between gap-1 text-[9.5px]">
+                  <span className="truncate font-medium text-[var(--text-secondary)]">
+                    対象: {primaryInspectObject?.name ?? "なし"}
+                  </span>
+                  <span className="shrink-0 font-mono text-[9px] text-[var(--text-muted)]">
+                    法線{meshDiagnostics.hasNormals ? "○" : "—"} / UV
+                    {meshDiagnostics.hasUvs ? "○" : "—"}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1 text-[9.5px]">
+                  <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1">
+                    <div className="text-[8.5px] text-[var(--text-muted)]">頂点数 / 三角形</div>
+                    <div
+                      data-testid="scene3d-diag-polycount"
+                      className="font-mono font-semibold tabular-nums text-[var(--text-primary)]"
+                    >
+                      {meshDiagnostics.vertexCount.toLocaleString("ja-JP")} /{" "}
+                      {meshDiagnostics.triangleCount.toLocaleString("ja-JP")}
+                    </div>
+                  </div>
+                  <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1">
+                    <div className="text-[8.5px] text-[var(--text-muted)]">寸法比 (W:H:D)</div>
+                    <div
+                      data-testid="scene3d-diag-aspect"
+                      className="truncate font-mono font-semibold tabular-nums text-[var(--text-primary)]"
+                    >
+                      {meshDiagnostics.aspectRatioLabel}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1 text-[9.5px]">
+                  <span className="text-[var(--text-muted)]">境界 W×H×D</span>
+                  <span
+                    data-testid="scene3d-diag-dimensions"
+                    className="font-mono tabular-nums text-[var(--text-primary)]"
+                  >
+                    {meshDiagnostics.width.toFixed(2)} × {meshDiagnostics.height.toFixed(2)} ×{" "}
+                    {meshDiagnostics.depth.toFixed(2)}
+                  </span>
+                </div>
+                <div
+                  data-testid="scene3d-diag-winding"
+                  className={`flex items-center justify-between gap-1 text-[9px] ${
+                    meshDiagnostics.health === "ok" ? "text-[#7ee3b0]" : "text-[#fbbf24]"
+                  }`}
+                >
+                  <span className="truncate">{meshDiagnostics.windingSummaryJa}</span>
+                  {meshDiagnostics.degenerateTriangleCount > 0 && (
+                    <span
+                      data-testid="scene3d-diag-degenerate-warning"
+                      className="shrink-0 rounded-[2px] bg-[#45231b] px-1 py-0.5 font-mono text-[8.5px] text-[#fca5a5]"
+                    >
+                      縮退 {meshDiagnostics.degenerateTriangleCount}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* 4面図 PNG 書き出し ＆ 共有ライブラリーへ 1-Click 登録 */}
+              <div className="grid grid-cols-1 gap-1">
+                <button
+                  type="button"
+                  data-testid="scene3d-export-4view-btn"
+                  onClick={handleExportFourViewContactSheet}
+                  title="正面・右側面・上面・斜め確認の4視点を1枚のスタジオPNGシートとして書き出し"
+                  className="flex h-[26px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] border border-[#2f4d78] bg-[#1c2b42] px-2 text-[10px] font-medium text-[#9ec8ff] hover:bg-[#243857]"
+                >
+                  <LayoutGrid className="h-3 w-3 shrink-0" />
+                  <span>4面図 PNG 書き出し</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="scene3d-save-to-library-btn"
+                  onClick={handleSaveModelToLibrary}
+                  title="現在選択中の3Dモデルと造形診断メモを共有素材ライブラリー登録フォームへ引き継ぐ"
+                  className="flex h-[26px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] border border-[#2f5746] bg-[#182e24] px-2 text-[10px] font-medium text-[#86e3b3] hover:bg-[#213e31]"
+                >
+                  <Library className="h-3 w-3 shrink-0" />
+                  <span>共有ライブラリーへ登録</span>
+                </button>
+              </div>
+
+              {lastFourViewSheet && (
+                <div
+                  data-testid="scene3d-fourview-preview-card"
+                  className="space-y-1 rounded-[2px] border border-[#2f4d78] bg-[#131a26] p-1.5"
+                >
+                  <div className="flex items-center justify-between gap-1 text-[9px] text-[#9ec8ff]">
+                    <span className="truncate font-medium">
+                      4面図生成済 ({lastFourViewSheet.shadingLabel})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setLastFourViewSheet(null)}
+                      aria-label="4面図プレビューを閉じる"
+                      className="rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:text-white"
+                    >
+                      <X className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                  <img
+                    src={lastFourViewSheet.dataUrl}
+                    alt={lastFourViewSheet.fileName}
+                    data-testid="scene3d-fourview-preview-img"
+                    className="aspect-video w-full rounded-[2px] border border-[var(--border-subtle)] bg-[#0e1015] object-contain"
+                  />
+                  <div className="flex items-center justify-between gap-1 text-[8.5px] text-[var(--text-secondary)]">
+                    <span className="truncate font-mono">{lastFourViewSheet.fileName}</span>
+                    <a
+                      href={lastFourViewSheet.dataUrl}
+                      download={lastFourViewSheet.fileName}
+                      className="shrink-0 font-medium text-[#8bc2ff] hover:underline"
+                    >
+                      再保存
+                    </a>
+                  </div>
+                </div>
+              )}
+            </section>
+
             {/* 環境背景・接地影・立体厚み（既定折りたたみで主要操作をすっきり維持） */}
             <details
               data-testid="scene3d-environment-details"
