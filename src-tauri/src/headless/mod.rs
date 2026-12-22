@@ -9,6 +9,7 @@ mod args;
 mod audio;
 mod bible;
 mod cli;
+mod compositing;
 mod library;
 mod photo;
 mod presets;
@@ -424,6 +425,9 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
             return result;
         }
         if let Some(result) = bible::try_execute(self, tool_name, project_path, args) {
+            return result;
+        }
+        if let Some(result) = compositing::try_execute(self, tool_name, project_path, args) {
             return result;
         }
 

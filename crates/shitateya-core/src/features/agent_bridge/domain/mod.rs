@@ -2042,6 +2042,121 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                 }
             }),
         ),
+        tool(
+            "get_compositing_state",
+            "Inspect R5 compositing settings persisted on a project sequence: 2.5D depth camera, per-clip depth planes, clip track mattes, and deterministic particle layers.",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" }
+                }
+            }),
+        ),
+        tool(
+            "set_depth_camera",
+            "Configure, partially update, or clear the sequence-wide 2.5D depth camera, depth of field, camera keyframes, and focus keyframes (Issue #496).",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "clear": { "type": "boolean", "default": false, "description": "When true, removes the depth camera from the sequence (cannot be combined with other fields)" },
+                    "enabled": { "type": "boolean", "description": "Enable or disable the 2.5D depth camera" },
+                    "camera_position": { "type": "array", "items": { "type": "number" }, "description": "Camera position [x, y, z]" },
+                    "camera_target": { "type": "array", "items": { "type": "number" }, "description": "Camera look-at target [x, y, z]" },
+                    "camera_fov_y_deg": { "type": "number", "description": "Vertical FOV in degrees (1.0..=175.0)" },
+                    "camera_roll_deg": { "type": "number", "description": "Camera roll in degrees (finite)" },
+                    "dof_enabled": { "type": "boolean", "description": "Enable or disable depth of field blur" },
+                    "dof_focus_distance": { "type": "number", "description": "Manual focus distance (0.1..=500.0)" },
+                    "dof_focus_range": { "type": "number", "description": "In-focus depth range (0.05..=200.0)" },
+                    "dof_blur_radius": { "type": "number", "description": "Maximum DoF blur radius in px (0.0..=24.0)" },
+                    "dof_focus_mode": { "type": "string", "enum": ["manual", "follow_target", "follow_clip"], "description": "Auto-focus mode (overridden when focus_keyframes is non-empty)" },
+                    "dof_focus_target_clip_id": { "type": "string", "description": "Video clip ID for follow_clip auto-focus (pass null to clear)" },
+                    "camera_keyframes": { "type": "array", "items": { "type": "object" }, "description": "Unique-time camera keyframes [{time_ms, position, target, fov_y_deg, roll_deg, easing, bezier}] (pass [] to clear)" },
+                    "focus_keyframes": { "type": "array", "items": { "type": "object" }, "description": "Unique-time focus keyframes [{time_ms, focus_distance, focus_range, blur_radius, focus_target_clip_id, easing, bezier}] (pass [] to clear)" }
+                }
+            }),
+        ),
+        tool(
+            "set_clip_depth_plane",
+            "Configure, partially update, or clear the 2.5D depth plane transform (depth_z, offset, scale, tilt, auto_scale_for_depth) on a video clip (Issue #496).",
+            json!({
+                "type": "object",
+                "required": ["project_path", "clip_id"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "clip_id": { "type": "string", "description": "Target video clip ID" },
+                    "clear": { "type": "boolean", "default": false, "description": "When true, removes the depth plane from this clip (cannot be combined with other fields)" },
+                    "enabled": { "type": "boolean", "description": "Enable or disable this clip depth plane" },
+                    "depth_z": { "type": "number", "description": "Depth coordinate (-50.0..=50.0; positive is closer foreground)" },
+                    "offset_x": { "type": "number", "description": "World horizontal offset (-20.0..=20.0)" },
+                    "offset_y": { "type": "number", "description": "World vertical offset (-20.0..=20.0)" },
+                    "scale": { "type": "number", "description": "Plane scale multiplier (0.05..=20.0)" },
+                    "rotation_x_deg": { "type": "number", "description": "X tilt angle in degrees (-89.0..=89.0)" },
+                    "rotation_y_deg": { "type": "number", "description": "Y tilt angle in degrees (-89.0..=89.0)" },
+                    "rotation_z_deg": { "type": "number", "description": "Z roll angle in degrees (-360.0..=360.0)" },
+                    "auto_scale_for_depth": { "type": "boolean", "description": "Auto-compensate apparent scale at the reference camera position" }
+                }
+            }),
+        ),
+        tool(
+            "set_clip_track_matte",
+            "Configure, partially update, or clear alpha/luma track matte masking on a video clip using another video clip as the matte source (Issue #497).",
+            json!({
+                "type": "object",
+                "required": ["project_path", "clip_id"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "clip_id": { "type": "string", "description": "Target video clip ID to be masked" },
+                    "clear": { "type": "boolean", "default": false, "description": "When true, removes the track matte from this clip (cannot be combined with other fields)" },
+                    "matte_clip_id": { "type": "string", "description": "Source video clip ID providing the matte shape (required on create)" },
+                    "mode": { "type": "string", "enum": ["alpha", "alpha_inverted", "luma", "luma_inverted"], "default": "alpha", "description": "Alpha or luminance matte mode (normal or inverted)" },
+                    "hide_matte_source": { "type": "boolean", "default": true, "description": "Hide the matte source clip itself from final output" },
+                    "feather_px": { "type": "number", "default": 0.0, "description": "Matte edge feather radius in px (0.0..=40.0)" },
+                    "enabled": { "type": "boolean", "default": true, "description": "Enable or temporarily bypass the track matte while preserving settings" }
+                }
+            }),
+        ),
+        tool(
+            "upsert_particle_layer",
+            "Create or partially update a deterministic Rain or Confetti particle layer with depth ordering, seed, density, wind, and per-interval density overrides (Issue #499).",
+            json!({
+                "type": "object",
+                "required": ["project_path", "id"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "id": { "type": "string", "description": "Particle layer ID (explicit ID participates in deterministic seed hashing)" },
+                    "name": { "type": "string", "description": "Display name (required when creating a new layer)" },
+                    "enabled": { "type": "boolean", "default": true, "description": "Enable or disable the particle layer" },
+                    "kind": { "type": "string", "enum": ["rain", "confetti"], "default": "rain", "description": "Particle kind (rain or confetti)" },
+                    "depth": { "type": "string", "enum": ["behind", "front"], "default": "front", "description": "Composite behind foreground tracks or in front of all video tracks" },
+                    "start_ms": { "type": "integer", "description": "Layer start time in ms (required on create)" },
+                    "duration_ms": { "type": "integer", "description": "Layer duration in ms, >= 1 (required on create)" },
+                    "seed": { "type": "integer", "default": 42, "description": "Deterministic random seed (u32)" },
+                    "density": { "type": "integer", "default": 60, "description": "Base simultaneous particle count (0..=2000)" },
+                    "angle_deg": { "type": "number", "default": 12.0, "description": "Fall angle in degrees (-75.0..=75.0)" },
+                    "wind_speed": { "type": "number", "default": 0.0, "description": "Horizontal wind speed (-2.0..=2.0)" },
+                    "size_px": { "type": "number", "default": 12.0, "description": "Particle size in px (1.0..=120.0)" },
+                    "speed": { "type": "number", "default": 1.15, "description": "Fall speed multiplier (0.05..=6.0)" },
+                    "opacity": { "type": "number", "default": 0.85, "description": "Particle opacity (0.0..=1.0)" },
+                    "color_hex": { "type": "string", "default": "#bfe8ff", "description": "Particle hex color (#RGB/#RRGGBB/#RRGGBBAA; confetti uses its built-in palette for rendering)" },
+                    "density_overrides": { "type": "array", "items": { "type": "object" }, "description": "Interval density overrides [{id, start_ms, end_ms, density}] (pass [] to clear)" }
+                }
+            }),
+        ),
+        tool(
+            "remove_particle_layer",
+            "Remove a deterministic particle layer from the project timeline by particle_layer_id (Issue #499).",
+            json!({
+                "type": "object",
+                "required": ["project_path", "particle_layer_id"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "particle_layer_id": { "type": "string", "description": "ID of the particle layer to remove" }
+                }
+            }),
+        ),
     ]
 }
 
