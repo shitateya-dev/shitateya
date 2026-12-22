@@ -378,8 +378,8 @@ export function ColorNodeGraphPanel({
                 width={layout.mixerNode.width}
                 height={layout.mixerNode.height}
                 rx="6"
-                fill="#1d1812"
-                stroke="#f59e0b"
+                fill="var(--tone-amber-bg)"
+                stroke="var(--tone-amber-border)"
                 strokeWidth="1.5"
               />
               {/* Dual input + single output socket dots */}
@@ -395,7 +395,7 @@ export function ColorNodeGraphPanel({
                 x={layout.mixerNode.cx}
                 y={layout.mixerNode.cy - 2}
                 textAnchor="middle"
-                fill="#fbbf24"
+                fill="var(--tone-amber-fg)"
                 fontSize="10"
                 fontWeight="700"
               >
@@ -405,7 +405,7 @@ export function ColorNodeGraphPanel({
                 x={layout.mixerNode.cx}
                 y={layout.mixerNode.cy + 10}
                 textAnchor="middle"
-                fill="#d97706"
+                fill="var(--tone-amber-fg)"
                 fontSize="7.5"
                 fontWeight="600"
               >
@@ -483,7 +483,6 @@ export function ColorNodeGraphPanel({
                   stroke={borderStroke}
                   strokeWidth={isSelected ? 1.6 : 1.1}
                   strokeDasharray={card.node.bypassed ? "3 2" : undefined}
-                  opacity={card.node.bypassed ? 0.65 : 1}
                 />
 
                 {/* Input / Output Socket Dots */}
@@ -504,7 +503,7 @@ export function ColorNodeGraphPanel({
                 <text
                   x={card.x + 6}
                   y={card.y + 12}
-                  fill={card.node.bypassed ? "var(--text-muted)" : "var(--text-secondary)"}
+                  fill={card.node.bypassed ? "var(--text-secondary)" : "var(--text-secondary)"}
                   fontSize="8.5"
                   fontFamily="monospace"
                   fontWeight="700"
@@ -518,7 +517,7 @@ export function ColorNodeGraphPanel({
                   x={card.cx}
                   y={card.y + 26}
                   textAnchor="middle"
-                  fill={card.node.bypassed ? "var(--text-muted)" : "var(--text-primary)"}
+                  fill={card.node.bypassed ? "var(--text-secondary)" : "var(--text-primary)"}
                   fontSize={card.shortLabel.length >= 6 ? "8.6" : "9.5"}
                   fontWeight="600"
                 >
@@ -529,18 +528,20 @@ export function ColorNodeGraphPanel({
                 {card.node.bypassed ? (
                   <>
                     <rect
-                      x={card.x + 8}
-                      y={card.y + card.height - 11}
-                      width={card.width - 16}
-                      height="8"
+                      x={card.x + 6}
+                      y={card.y + card.height - 12}
+                      width={card.width - 12}
+                      height="9"
                       rx="2"
-                      fill="#1e293b"
+                      fill="var(--tone-amber-bg)"
+                      stroke="var(--tone-amber-border)"
+                      strokeWidth="0.6"
                     />
                     <text
                       x={card.cx}
-                      y={card.y + card.height - 4.5}
+                      y={card.y + card.height - 5}
                       textAnchor="middle"
-                      fill="#94a3b8"
+                      fill="var(--tone-amber-fg)"
                       fontSize="6.8"
                       fontWeight="600"
                     >
@@ -579,10 +580,10 @@ export function ColorNodeGraphPanel({
             </div>
             <span
               data-testid="color-node-selected-status"
-              className={`shrink-0 whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[9px] font-medium ${
+              className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium ${
                 selectedNode.bypassed
-                  ? "bg-amber-500/20 text-amber-200"
-                  : "bg-emerald-500/20 text-emerald-300"
+                  ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                  : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
               }`}
             >
               {selectedNode.bypassed ? "バイパス中" : "有効"}
@@ -604,7 +605,7 @@ export function ColorNodeGraphPanel({
               title="選択中のノードの有効・バイパス（一時無効）を切り替えます"
               className={`flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[9px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
                 selectedNode.bypassed
-                  ? "border-amber-400/70 bg-amber-500/20 text-amber-200"
+                  ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                   : "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
               }`}
             >
@@ -632,7 +633,7 @@ export function ColorNodeGraphPanel({
               title="LUT・出力の前に追加シリアル補正ノードを1段追加します"
               className="flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40"
             >
-              <Plus className="h-2.5 w-2.5 shrink-0 text-emerald-400" />
+              <Plus className="h-2.5 w-2.5 shrink-0 text-[var(--status-ok)]" />
               <span>直列ノード追加</span>
             </button>
 
@@ -646,7 +647,7 @@ export function ColorNodeGraphPanel({
                   ? "選択中の追加シリアルノードを削除します"
                   : "基本ノードは削除できません（バイパス切替で一時無効にできます）"
               }
-              className="flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9px] font-medium text-[var(--text-secondary)] transition-colors hover:border-rose-400/70 hover:text-rose-200 disabled:cursor-not-allowed disabled:opacity-35"
+              className="flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--btn-danger-border)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:opacity-35"
             >
               <Trash2 className="h-2.5 w-2.5 shrink-0" />
               <span>削除</span>
@@ -739,10 +740,10 @@ export function ColorNodeGraphPanel({
               >
                 <span className="whitespace-nowrap">{template.label}</span>
                 <span
-                  className={`shrink-0 whitespace-nowrap rounded-[2px] px-1 py-0.2 text-[8.5px] ${
+                  className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1 py-0.2 text-[8.5px] font-medium ${
                     template.topology === "parallel"
-                      ? "bg-amber-500/20 text-amber-200"
-                      : "bg-[var(--bg-canvas)] text-[var(--text-muted)]"
+                      ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
                   }`}
                 >
                   {template.topology === "parallel" ? "並列" : "直列"}

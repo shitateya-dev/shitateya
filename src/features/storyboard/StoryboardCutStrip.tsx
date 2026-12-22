@@ -173,8 +173,8 @@ export function StoryboardCutStrip({
                       data-testid={`cut-card-version-${cut.cutCode}`}
                       className={`shrink-0 rounded-[2px] px-1 py-0 text-[9px] font-semibold ${
                         cut.approvedVersionId === activeVer.versionId
-                          ? "bg-[var(--status-ok)]/20 text-[var(--status-ok)]"
-                          : "bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                          ? "bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                          : "bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                       }`}
                     >
                       {activeVer.versionLabel}
@@ -343,8 +343,8 @@ export function StoryboardCutStrip({
                       }}
                       className={`inline-flex max-w-[116px] shrink-0 items-center gap-0.5 truncate rounded-[2px] border px-1 py-0.5 text-[9px] font-semibold transition-colors ${
                         impactedScriptCutIds?.has(cut.cutId)
-                          ? "border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 text-[var(--status-danger)] hover:bg-[var(--status-danger)]/25"
-                          : "border-[var(--accent-focus)]/45 bg-[var(--accent-tint)] text-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+                          ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)]"
+                          : "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)] hover:bg-[var(--bg-hover)]"
                       }`}
                     >
                       <BookOpen className="h-2.5 w-2.5 shrink-0" />

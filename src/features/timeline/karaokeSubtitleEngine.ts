@@ -169,7 +169,7 @@ export const KARAOKE_STYLE_PRESETS: readonly SubtitleBroadcastStylePreset[] = [
     boxBorderColor: "#ff5c39",
     boxBorderRadiusPx: 6,
     activeHighlightColor: "#ffe436",
-    activePillColor: "#e12d39",
+    activePillColor: "#b91c1c",
     activePillOpacity: 0.92,
     activeScale: 1.08,
     activeGlowColor: "#ff8c24",

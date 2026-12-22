@@ -18,18 +18,35 @@ export interface ParticleStoreSnapshot {
   particleLayers: ParticleLayerSpec[];
   selectedId: string | null;
   canUndo: boolean;
+  lastError: string | null;
+}
+
+interface HistoryEntry {
+  opId: number;
+  layers: ParticleLayerSpec[];
+}
+
+interface ActiveGesture {
+  key: string;
+  opId: number | null;
+  hasRecorded: boolean;
 }
 
 let state: ParticleStoreSnapshot = {
   particleLayers: [],
   selectedId: null,
   canUndo: false,
+  lastError: null,
 };
 
 let currentProjectId: string | null = null;
-let historyPast: ParticleLayerSpec[][] = [];
+let historyPast: HistoryEntry[] = [];
 let ipcBridge: ParticleIpcBridge | null = null;
 let idCounter = 1;
+let nextOpId = 1;
+let mutationSeq = 0;
+let lastErrorMutationId = 0;
+let activeGesture: ActiveGesture | null = null;
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -180,11 +197,150 @@ export function createPresetParticleLayer(
   };
 }
 
-function pushUndoSnapshot(): void {
-  historyPast.push(cloneLayers(state.particleLayers));
+function layersEqual(a: ParticleLayerSpec[], b: ParticleLayerSpec[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const la = a[i];
+    const lb = b[i];
+    if (
+      la.id !== lb.id ||
+      la.name !== lb.name ||
+      la.enabled !== lb.enabled ||
+      la.kind !== lb.kind ||
+      la.depth !== lb.depth ||
+      la.startMs !== lb.startMs ||
+      la.durationMs !== lb.durationMs ||
+      la.seed !== lb.seed ||
+      la.density !== lb.density ||
+      la.angleDeg !== lb.angleDeg ||
+      la.windSpeed !== lb.windSpeed ||
+      la.sizePx !== lb.sizePx ||
+      la.speed !== lb.speed ||
+      la.opacity !== lb.opacity ||
+      la.colorHex !== lb.colorHex ||
+      la.densityOverrides.length !== lb.densityOverrides.length
+    ) {
+      return false;
+    }
+    for (let j = 0; j < la.densityOverrides.length; j += 1) {
+      const oa = la.densityOverrides[j];
+      const ob = lb.densityOverrides[j];
+      if (
+        oa.id !== ob.id ||
+        oa.startMs !== ob.startMs ||
+        oa.endMs !== ob.endMs ||
+        oa.density !== ob.density
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function pushUndoSnapshot(
+  opId: number,
+  snapshotLayers: ParticleLayerSpec[] = state.particleLayers,
+): void {
+  historyPast.push({ opId, layers: cloneLayers(snapshotLayers) });
   if (historyPast.length > 50) {
     historyPast.shift();
   }
+}
+
+function removeHistoryEntryByOpId(opId: number): void {
+  const idx = historyPast.findIndex((entry) => entry.opId === opId);
+  if (idx >= 0) {
+    historyPast.splice(idx, 1);
+  }
+}
+
+function recordSaveError(message: string, errorMutationId: number): void {
+  lastErrorMutationId = Math.max(lastErrorMutationId, errorMutationId);
+  state = { ...state, lastError: message };
+  emit();
+}
+
+function clearErrorIfLatestSuccess(callMutationId: number): void {
+  if (state.lastError !== null && callMutationId >= lastErrorMutationId) {
+    state = { ...state, lastError: null };
+    emit();
+  }
+}
+
+function handleMutationIpcResult(
+  promise: Promise<boolean | undefined> | undefined,
+  params: {
+    callMutationId: number;
+    callProjectId: string | null;
+    prevSnapshot: ParticleLayerSpec[];
+    prevSelected: string | null;
+    pushedOpId: number | null;
+    errorMessage: string;
+  },
+): void {
+  if (!promise) return;
+  const { callMutationId, callProjectId, prevSnapshot, prevSelected, pushedOpId, errorMessage } =
+    params;
+  const onFailure = () => {
+    if (currentProjectId !== callProjectId) return;
+    if (callMutationId === mutationSeq) {
+      if (pushedOpId !== null) {
+        removeHistoryEntryByOpId(pushedOpId);
+      }
+      // If this rolled back the first change of an active gesture, reopen it so subsequent edits re-record cleanly.
+      if (activeGesture && pushedOpId !== null && activeGesture.opId === pushedOpId) {
+        activeGesture = { key: activeGesture.key, opId: null, hasRecorded: false };
+      }
+      lastErrorMutationId = Math.max(lastErrorMutationId, callMutationId);
+      state = {
+        particleLayers: prevSnapshot,
+        selectedId: prevSelected,
+        canUndo: historyPast.length > 0,
+        lastError: errorMessage,
+      };
+      emit();
+    } else if (callMutationId > 0) {
+      // A newer mutation or undo already superseded this call; keep newer state and history intact.
+      recordSaveError(errorMessage, callMutationId);
+    }
+  };
+  void promise.then(
+    (ok) => {
+      if (currentProjectId !== callProjectId) return;
+      if (ok === false) {
+        onFailure();
+      } else {
+        clearErrorIfLatestSuccess(callMutationId);
+      }
+    },
+    () => {
+      onFailure();
+    },
+  );
+}
+
+function handleProjectScopedIpcFailure(
+  promise: Promise<boolean | undefined> | undefined,
+  callProjectId: string | null,
+  callMutationId: number,
+  errorMessage: string,
+): void {
+  if (!promise) return;
+  void promise.then(
+    (ok) => {
+      if (currentProjectId !== callProjectId) return;
+      if (ok === false) {
+        recordSaveError(errorMessage, callMutationId);
+      } else {
+        clearErrorIfLatestSuccess(callMutationId);
+      }
+    },
+    () => {
+      if (currentProjectId !== callProjectId) return;
+      recordSaveError(errorMessage, callMutationId);
+    },
+  );
 }
 
 export function getParticleStoreState(): ParticleStoreSnapshot {
@@ -212,7 +368,16 @@ export const particleStoreActions = {
   reset(): void {
     currentProjectId = null;
     historyPast = [];
-    state = { particleLayers: [], selectedId: null, canUndo: false };
+    activeGesture = null;
+    mutationSeq += 1;
+    lastErrorMutationId = mutationSeq;
+    state = { particleLayers: [], selectedId: null, canUndo: false, lastError: null };
+    emit();
+  },
+
+  clearLastError(): void {
+    if (state.lastError === null) return;
+    state = { ...state, lastError: null };
     emit();
   },
 
@@ -221,6 +386,10 @@ export const particleStoreActions = {
     if (normalizedProjectId !== currentProjectId) {
       currentProjectId = normalizedProjectId;
       historyPast = [];
+      activeGesture = null;
+      mutationSeq += 1;
+      lastErrorMutationId = mutationSeq;
+      state = { ...state, lastError: null };
     }
     const nextList = dtos.map(particleLayerDtoToSpec);
     const nextSelected =
@@ -231,6 +400,7 @@ export const particleStoreActions = {
       particleLayers: nextList,
       selectedId: nextSelected,
       canUndo: historyPast.length > 0,
+      lastError: state.lastError,
     };
     emit();
   },
@@ -247,9 +417,13 @@ export const particleStoreActions = {
     startMs: number,
     durationMs = 3000,
   ): ParticleLayerSpec {
+    activeGesture = null;
     const prevSnapshot = cloneLayers(state.particleLayers);
     const prevSelected = state.selectedId;
-    pushUndoSnapshot();
+    const opId = nextOpId++;
+    const callMutationId = ++mutationSeq;
+    const callProjectId = currentProjectId;
+    pushUndoSnapshot(opId);
     const spec = normalizeLayer(
       createPresetParticleLayer(kind, depth, startMs, durationMs, state.particleLayers.length + 1),
     );
@@ -260,38 +434,39 @@ export const particleStoreActions = {
       particleLayers: nextList,
       selectedId: spec.id,
       canUndo: historyPast.length > 0,
+      lastError: state.lastError,
     };
     emit();
-    const promise = ipcBridge?.upsertParticleLayer?.(spec);
-    if (promise) {
-      void promise.then((ok) => {
-        if (ok === false) {
-          historyPast.pop();
-          state = {
-            particleLayers: prevSnapshot,
-            selectedId: prevSelected,
-            canUndo: historyPast.length > 0,
-          };
-          emit();
-        }
-      });
-    }
+    handleMutationIpcResult(ipcBridge?.upsertParticleLayer?.(spec), {
+      callMutationId,
+      callProjectId,
+      prevSnapshot,
+      prevSelected,
+      pushedOpId: opId,
+      errorMessage: "パーティクル層の追加を保存できませんでした。",
+    });
     return spec;
   },
 
-  beginHistoryGesture(): void {
-    pushUndoSnapshot();
-    state = { ...state, canUndo: historyPast.length > 0 };
-    emit();
+  beginHistoryGesture(gestureKey = "__legacy__"): void {
+    if (activeGesture && activeGesture.key === gestureKey) return;
+    // Do not push an empty snapshot yet; record lazily on the first normalized value change.
+    activeGesture = { key: gestureKey, opId: null, hasRecorded: false };
   },
 
-  upsertLayer(spec: ParticleLayerSpec, options?: { recordHistory?: boolean }): void {
-    const recordHistory = options?.recordHistory ?? true;
+  endHistoryGesture(gestureKey?: string): void {
+    if (!activeGesture) return;
+    if (gestureKey !== undefined && activeGesture.key !== gestureKey) return;
+    activeGesture = null;
+  },
+
+  upsertLayer(
+    spec: ParticleLayerSpec,
+    options?: { recordHistory?: boolean; gestureKey?: string },
+  ): void {
+    const gestureKey = options?.gestureKey;
     const prevSnapshot = cloneLayers(state.particleLayers);
     const prevSelected = state.selectedId;
-    if (recordHistory) {
-      pushUndoSnapshot();
-    }
     const normalized = normalizeLayer(spec);
     const exists = state.particleLayers.some((p) => p.id === normalized.id);
     const nextList = (
@@ -299,32 +474,67 @@ export const particleStoreActions = {
         ? state.particleLayers.map((p) => (p.id === normalized.id ? normalized : p))
         : [...state.particleLayers, normalized]
     ).sort((a, b) => a.startMs - b.startMs || a.id.localeCompare(b.id));
+
+    // Skip history push and IPC write when the normalized state did not actually change.
+    if (layersEqual(state.particleLayers, nextList)) {
+      if (state.selectedId !== normalized.id) {
+        state = { ...state, selectedId: normalized.id };
+        emit();
+      }
+      return;
+    }
+
+    let pushedOpId: number | null = null;
+    if (gestureKey) {
+      if (!activeGesture || activeGesture.key !== gestureKey) {
+        activeGesture = { key: gestureKey, opId: null, hasRecorded: false };
+      }
+      if (!activeGesture.hasRecorded) {
+        const opId = nextOpId++;
+        pushUndoSnapshot(opId, prevSnapshot);
+        activeGesture.opId = opId;
+        activeGesture.hasRecorded = true;
+        pushedOpId = opId;
+      }
+    } else if (options?.recordHistory === false && activeGesture) {
+      // Legacy compatibility: beginHistoryGesture() followed by updateLayer(..., { recordHistory: false })
+      if (!activeGesture.hasRecorded) {
+        const opId = nextOpId++;
+        pushUndoSnapshot(opId, prevSnapshot);
+        activeGesture.opId = opId;
+        activeGesture.hasRecorded = true;
+        pushedOpId = opId;
+      }
+    } else if (options?.recordHistory ?? true) {
+      activeGesture = null;
+      const opId = nextOpId++;
+      pushUndoSnapshot(opId, prevSnapshot);
+      pushedOpId = opId;
+    }
+
+    const callMutationId = ++mutationSeq;
+    const callProjectId = currentProjectId;
     state = {
       particleLayers: nextList,
       selectedId: normalized.id,
       canUndo: historyPast.length > 0,
+      lastError: state.lastError,
     };
     emit();
-    const promise = ipcBridge?.upsertParticleLayer?.(normalized);
-    if (promise) {
-      void promise.then((ok) => {
-        if (ok === false) {
-          if (recordHistory) historyPast.pop();
-          state = {
-            particleLayers: prevSnapshot,
-            selectedId: prevSelected,
-            canUndo: historyPast.length > 0,
-          };
-          emit();
-        }
-      });
-    }
+    handleMutationIpcResult(ipcBridge?.upsertParticleLayer?.(normalized), {
+      callMutationId,
+      callProjectId,
+      prevSnapshot,
+      prevSelected,
+      pushedOpId,
+      errorMessage: "パーティクル設定の変更を保存できませんでした。",
+    });
   },
 
   updateLayer(
     id: string,
     updater: (prev: ParticleLayerSpec) => ParticleLayerSpec,
-    options?: { recordHistory?: boolean },
+    options?: { recordHistory?: boolean; gestureKey?: string },
   ): void {
     const current = state.particleLayers.find((p) => p.id === id);
     if (!current) return;
@@ -333,30 +543,29 @@ export const particleStoreActions = {
 
   removeLayer(id: string): void {
     if (!state.particleLayers.some((p) => p.id === id)) return;
+    activeGesture = null;
     const prevSnapshot = cloneLayers(state.particleLayers);
     const prevSelected = state.selectedId;
-    pushUndoSnapshot();
+    const opId = nextOpId++;
+    const callMutationId = ++mutationSeq;
+    const callProjectId = currentProjectId;
+    pushUndoSnapshot(opId);
     const nextList = state.particleLayers.filter((p) => p.id !== id);
     state = {
       particleLayers: nextList,
       selectedId: state.selectedId === id ? (nextList[0]?.id ?? null) : state.selectedId,
       canUndo: historyPast.length > 0,
+      lastError: state.lastError,
     };
     emit();
-    const promise = ipcBridge?.removeParticleLayer?.(id);
-    if (promise) {
-      void promise.then((ok) => {
-        if (ok === false) {
-          historyPast.pop();
-          state = {
-            particleLayers: prevSnapshot,
-            selectedId: prevSelected,
-            canUndo: historyPast.length > 0,
-          };
-          emit();
-        }
-      });
-    }
+    handleMutationIpcResult(ipcBridge?.removeParticleLayer?.(id), {
+      callMutationId,
+      callProjectId,
+      prevSnapshot,
+      prevSelected,
+      pushedOpId: opId,
+      errorMessage: "パーティクル層の削除を保存できませんでした。",
+    });
   },
 
   addDensityOverride(layerId: string): void {
@@ -423,8 +632,12 @@ export const particleStoreActions = {
   },
 
   undo(): boolean {
-    const prevList = historyPast.pop();
-    if (!prevList) return false;
+    activeGesture = null;
+    const entry = historyPast.pop();
+    if (!entry) return false;
+    const prevList = entry.layers;
+    const callMutationId = ++mutationSeq;
+    const callProjectId = currentProjectId;
     const currentIds = new Set(state.particleLayers.map((p) => p.id));
     const prevIds = new Set(prevList.map((p) => p.id));
     const nextSelected =
@@ -435,16 +648,27 @@ export const particleStoreActions = {
       particleLayers: cloneLayers(prevList),
       selectedId: nextSelected,
       canUndo: historyPast.length > 0,
+      lastError: state.lastError,
     };
     emit();
     if (ipcBridge) {
       for (const removedId of currentIds) {
         if (!prevIds.has(removedId)) {
-          void ipcBridge.removeParticleLayer?.(removedId);
+          handleProjectScopedIpcFailure(
+            ipcBridge.removeParticleLayer?.(removedId),
+            callProjectId,
+            callMutationId,
+            "元に戻す操作の同期に失敗しました。",
+          );
         }
       }
       for (const layer of prevList) {
-        void ipcBridge.upsertParticleLayer?.(layer);
+        handleProjectScopedIpcFailure(
+          ipcBridge.upsertParticleLayer?.(layer),
+          callProjectId,
+          callMutationId,
+          "元に戻す操作の同期に失敗しました。",
+        );
       }
     }
     return true;
