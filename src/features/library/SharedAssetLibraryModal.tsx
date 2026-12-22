@@ -35,7 +35,11 @@ import {
   formatGeometryBounds,
   inferAssetKindFromPath,
 } from "./assetLibraryClient";
-import { assetLibraryActions, useAssetLibraryState } from "./assetLibraryStore";
+import {
+  type AssetLibraryRegisterPrefill,
+  assetLibraryActions,
+  useAssetLibraryState,
+} from "./assetLibraryStore";
 
 export interface SharedAssetLibraryModalProps {
   open: boolean;
@@ -101,6 +105,24 @@ function createEmptyRegisterDraft(): RegisterDraft {
     language: "python",
     prompt: "",
     script: "",
+  };
+}
+
+function mergeRegisterPrefill(prefill: AssetLibraryRegisterPrefill | null): RegisterDraft {
+  const base = createEmptyRegisterDraft();
+  if (!prefill) return base;
+  return {
+    ...base,
+    sourcePath: prefill.sourcePath,
+    title: prefill.title,
+    kind: prefill.kind,
+    rating: prefill.rating ?? base.rating,
+    tagsText: prefill.tagsText ?? base.tagsText,
+    styleSummary: prefill.styleSummary ?? base.styleSummary,
+    qualityNotes: prefill.qualityNotes ?? base.qualityNotes,
+    language: prefill.language ?? base.language,
+    prompt: prefill.prompt ?? base.prompt,
+    script: prefill.script ?? base.script,
   };
 }
 
@@ -185,9 +207,20 @@ export function SharedAssetLibraryModal({ open, studio, onClose }: SharedAssetLi
   const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [copiedMode, setCopiedMode] = useState<"handoff" | "script" | null>(null);
-  const [registerDraft, setRegisterDraft] = useState<RegisterDraft>(createEmptyRegisterDraft);
+  const [registerDraft, setRegisterDraft] = useState<RegisterDraft>(() =>
+    mergeRegisterPrefill(state.pendingRegisterPrefill),
+  );
   const [fallbackThumbIds, setFallbackThumbIds] = useState<Record<string, true>>({});
   const inspectorScrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open || !state.pendingRegisterPrefill) return;
+    setEditing(false);
+    setEditDraft(null);
+    setConfirmDeleteId(null);
+    setRegisterDraft(mergeRegisterPrefill(state.pendingRegisterPrefill));
+    assetLibraryActions.clearPendingRegisterPrefill();
+  }, [open, state.pendingRegisterPrefill]);
 
   useEffect(() => {
     if (!open) return;

@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type {
   AssetLibraryEntryDto_Serialize,
+  AssetLibraryKindDto,
   SaveAssetToLibraryRequestDto_Deserialize,
   UpdateAssetLibraryEntryRequestDto_Deserialize,
 } from "../../generated/bindings";
@@ -17,6 +18,19 @@ export interface AssetLibraryStatusBanner {
   message: string;
 }
 
+export interface AssetLibraryRegisterPrefill {
+  sourcePath: string;
+  title: string;
+  kind: AssetLibraryKindDto;
+  rating?: number;
+  tagsText?: string;
+  styleSummary?: string;
+  qualityNotes?: string;
+  language?: string;
+  prompt?: string;
+  script?: string;
+}
+
 export interface AssetLibraryStoreState {
   clientMode: "tauri" | "browser";
   entries: AssetLibraryEntryDto_Serialize[];
@@ -31,6 +45,7 @@ export interface AssetLibraryStoreState {
   error: string | null;
   statusBanner: AssetLibraryStatusBanner | null;
   registerFormOpen: boolean;
+  pendingRegisterPrefill: AssetLibraryRegisterPrefill | null;
   initialized: boolean;
 }
 
@@ -61,6 +76,7 @@ function createInitialState(mode: "tauri" | "browser"): AssetLibraryStoreState {
     error: null,
     statusBanner: null,
     registerFormOpen: false,
+    pendingRegisterPrefill: null,
     initialized: false,
   };
 }
@@ -205,8 +221,24 @@ export const assetLibraryActions = {
     setState((prev) => ({
       ...prev,
       registerFormOpen: open,
+      pendingRegisterPrefill: open ? prev.pendingRegisterPrefill : null,
       error: null,
     }));
+  },
+
+  openRegisterFormWithPrefill(prefill: AssetLibraryRegisterPrefill): void {
+    setState((prev) => ({
+      ...prev,
+      registerFormOpen: true,
+      pendingRegisterPrefill: { ...prefill },
+      error: null,
+    }));
+  },
+
+  clearPendingRegisterPrefill(): void {
+    setState((prev) =>
+      prev.pendingRegisterPrefill === null ? prev : { ...prev, pendingRegisterPrefill: null },
+    );
   },
 
   setStatusBanner(statusBanner: AssetLibraryStatusBanner | null): void {

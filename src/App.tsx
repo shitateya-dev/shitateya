@@ -75,6 +75,7 @@ import type { CompareSlotId } from "./features/history/snapshotCompareStore";
 import { PhotoInspector } from "./features/inspector/PhotoInspector";
 import { RgbHistogram } from "./features/inspector/RgbHistogram";
 import { LayersPanel } from "./features/layers/LayersPanel";
+import { assetLibraryActions } from "./features/library/assetLibraryStore";
 import { SharedAssetLibraryModal } from "./features/library/SharedAssetLibraryModal";
 import { dispatchClosePhotoPopovers } from "./features/photo/AlignDistributePopover";
 import type { LayerStylePresetId } from "./features/photo/layerStylesEngine";
@@ -109,6 +110,7 @@ import {
   useRecoveryState,
 } from "./features/recovery/recoveryStore";
 import { StudioOverlays } from "./features/recovery/StudioOverlays";
+import type { Scene3DAssetLibraryHandoff } from "./features/scene3d/lookDevEngine";
 import { Scene3DStudioPanel } from "./features/scene3d/Scene3DStudioPanel";
 import type { Material3D, Transform3D } from "./features/scene3d/scene3dMath";
 import {
@@ -2882,6 +2884,18 @@ export function App({
               backgroundImageUrl={scene3dBackgroundUrl}
               onCaptureCompositeFrame={handleCapture3DCompositeFrame}
               onSendToTimeline={handleSend3DCompositeToTimeline}
+              onSaveModelToAssetLibrary={(payload: Scene3DAssetLibraryHandoff) => {
+                assetLibraryActions.openRegisterFormWithPrefill({
+                  kind: payload.kind,
+                  title: payload.title,
+                  sourcePath: payload.sourcePath,
+                  tagsText: payload.tagsText,
+                  styleSummary: payload.styleSummary,
+                  qualityNotes: payload.qualityNotes,
+                  rating: payload.diagnostics.degenerateTriangleCount === 0 ? 5 : 4,
+                });
+                setAssetLibraryOpen(true);
+              }}
               className="min-h-0 flex-1 rounded-none border-0"
             />
             {captured3DFrames.length > 0 && (

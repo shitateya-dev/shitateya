@@ -20,6 +20,7 @@ export {
   inferAssetKindFromPath,
 } from "./assetLibraryClient";
 export {
+  type AssetLibraryRegisterPrefill,
   type AssetLibraryStatusBanner,
   type AssetLibraryStoreState,
   assetLibraryActions,
