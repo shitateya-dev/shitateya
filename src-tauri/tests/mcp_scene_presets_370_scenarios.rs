@@ -107,10 +107,14 @@ fn scenario_mcp_five_scene_preset_tools_end_to_end() {
     let app = ShitateyaApp::with_preset_dir(&presets_dir);
     let mcp = McpClient::new(&app);
 
-    // 1. Verify tools/list exposes exact 98 synced MCP tools including the 5 new Issue #370 tools
+    // 1. Verify tools/list exposes exact 103 synced MCP tools (including #510 bible sync) including the 5 new Issue #370 tools
     let listed = mcp.raw("tools/list", json!({}));
     let tools = listed["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 98, "expected exact 98 synced MCP tools");
+    assert_eq!(
+        tools.len(),
+        103,
+        "expected exact 103 synced MCP tools (including #510 bible sync)"
+    );
     for expected in [
         "list_scene_composition_presets",
         "save_scene_composition_preset",
