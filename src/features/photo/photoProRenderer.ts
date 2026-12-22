@@ -129,6 +129,13 @@ import {
   type SelectionRegion,
 } from "./selectionGeometry";
 import {
+  applySemanticPaintToImageData,
+  hasActiveSemanticPaintForLayer,
+  type SemanticPaintLayerMap,
+  type SemanticPaintProjectState,
+} from "./semanticPaintEngine";
+import { getSemanticPaintState, resolveProjectSemanticPaint } from "./semanticPaintStore";
+import {
   applySmartFilterStack,
   hasActiveSmartFilters,
   type SmartFilterStack,
@@ -169,6 +176,7 @@ export interface PhotoProRenderOptions {
   layerDodgeBurn?: Readonly<Record<string, LayerDodgeBurnState>> | null;
   activeDodgeBurnStroke?: DodgeBurnStroke | null;
   layerDetailDehaze?: Readonly<Record<string, PhotoDetailDehazeSpec>> | null;
+  semanticPaint?: SemanticPaintProjectState | null;
   lensPerspective?: LensPerspectiveConfig | null;
   cropStraighten?: CropStraightenConfig | null;
   canvasExtensionFill?: CanvasExtensionFillConfig | null;
@@ -1664,6 +1672,22 @@ function resolveFallbackLayerDetailDehazeToApply(
   return specs;
 }
 
+function resolveFallbackLayerSemanticPaintToApply(
+  project: ProjectSnapshotDto_Serialize,
+  semanticPaint: SemanticPaintProjectState | null,
+): SemanticPaintLayerMap[] {
+  if (!semanticPaint) return [];
+  const visibleLayers = project.layers.filter((layer) => layer.visible);
+  const active: SemanticPaintLayerMap[] = [];
+  for (const layer of visibleLayers) {
+    const layerMap = semanticPaint.layers[layer.id];
+    if (layerMap && hasActiveSemanticPaintForLayer(layerMap)) {
+      active.push(layerMap);
+    }
+  }
+  return active;
+}
+
 function createSolidRgbaBuffer(width: number, height: number, hex: string): Uint8ClampedArray {
   const [r, g, b] = hexToRgba(hex || "#141518");
   const out = new Uint8ClampedArray(width * height * 4);
@@ -1801,6 +1825,10 @@ export function renderPhotoProToCanvas(
     options.layerDetailDehaze !== undefined
       ? (options.layerDetailDehaze ?? {})
       : resolveProjectPhotoDetailDehazeMap(getPhotoDetailDehazeState(), project.id);
+  const effectiveSemanticPaint: SemanticPaintProjectState | null =
+    options.semanticPaint !== undefined
+      ? options.semanticPaint
+      : resolveProjectSemanticPaint(getSemanticPaintState(), project.id);
   const effectiveMagicWand: MagicWandConfig | null =
     options.magicWand !== undefined
       ? options.magicWand
@@ -1934,6 +1962,18 @@ export function renderPhotoProToCanvas(
         );
         for (const detailSpec of fallbackLayerDetailDehaze) {
           applyPhotoDetailDehazeToImageData(imageData, detailSpec);
+        }
+        if (effectiveSemanticPaint) {
+          const fallbackSemanticLayers = resolveFallbackLayerSemanticPaintToApply(
+            project,
+            effectiveSemanticPaint,
+          );
+          for (const layerMap of fallbackSemanticLayers) {
+            applySemanticPaintToImageData(imageData, effectiveSemanticPaint.palette, layerMap, {
+              preserveLineArt: effectiveSemanticPaint.preserveLineArt,
+              lineThreshold: effectiveSemanticPaint.lineThreshold,
+            });
+          }
         }
         if (hasMagicWand && effectiveMagicWand) {
           applyMagicWandToImageData(imageData, effectiveMagicWand);
@@ -2080,6 +2120,7 @@ export function renderPhotoProToCanvas(
   let appliedPerLayerRetouchHealOffscreen = false;
   let appliedPerLayerDodgeBurnOffscreen = false;
   let appliedPerLayerDetailDehazeOffscreen = false;
+  let appliedPerLayerSemanticPaintOffscreen = false;
   let appliedMagicWandOffscreen = false;
   for (const layer of project.layers) {
     if (!layer.visible) continue;
@@ -2131,6 +2172,14 @@ export function renderPhotoProToCanvas(
     const layerHasActiveDetailDehaze = Boolean(
       detailDehazeSpec && hasActivePhotoDetailDehaze(detailDehazeSpec),
     );
+    const semanticPaintLayerMap = !options.bypassAdjustment
+      ? effectiveSemanticPaint?.layers[layer.id]
+      : undefined;
+    const layerHasActiveSemanticPaint = Boolean(
+      effectiveSemanticPaint &&
+        semanticPaintLayerMap &&
+        hasActiveSemanticPaintForLayer(semanticPaintLayerMap),
+    );
     const layerHasActiveGradientPattern = Boolean(
       gradPatConfig && hasActiveGradientPattern(gradPatConfig),
     );
@@ -2148,7 +2197,8 @@ export function renderPhotoProToCanvas(
       layerHasActiveGradientPattern ||
       layerHasActiveRetouchHeal ||
       layerHasActiveDodgeBurn ||
-      layerHasActiveDetailDehaze
+      layerHasActiveDetailDehaze ||
+      layerHasActiveSemanticPaint
     ) {
       const offscreen = createOffscreenStyleCanvas(w, h, options.createOffscreenCanvas);
       if (offscreen) {
@@ -2165,6 +2215,17 @@ export function renderPhotoProToCanvas(
         );
         try {
           const layerImageData = offscreen.ctx.getImageData(0, 0, w, h);
+          if (layerHasActiveSemanticPaint && effectiveSemanticPaint && semanticPaintLayerMap) {
+            applySemanticPaintToImageData(
+              layerImageData,
+              effectiveSemanticPaint.palette,
+              semanticPaintLayerMap,
+              {
+                preserveLineArt: effectiveSemanticPaint.preserveLineArt,
+                lineThreshold: effectiveSemanticPaint.lineThreshold,
+              },
+            );
+          }
           if (layerHasActiveRetouchHeal) {
             applyRetouchStrokesToImageData(layerImageData, layerRetouchStrokes);
           }
@@ -2262,6 +2323,17 @@ export function renderPhotoProToCanvas(
           if (layerHasActiveBlendIf) {
             appliedPerLayerBlendIfOffscreen = true;
           }
+          if (layerHasActiveSemanticPaint && effectiveSemanticPaint && semanticPaintLayerMap) {
+            applySemanticPaintToImageData(
+              layerImageData,
+              effectiveSemanticPaint.palette,
+              semanticPaintLayerMap,
+              {
+                preserveLineArt: effectiveSemanticPaint.preserveLineArt,
+                lineThreshold: effectiveSemanticPaint.lineThreshold,
+              },
+            );
+          }
           if (layerHasActiveRetouchHeal) {
             appliedPerLayerRetouchHealOffscreen = true;
           }
@@ -2270,6 +2342,9 @@ export function renderPhotoProToCanvas(
           }
           if (layerHasActiveDetailDehaze) {
             appliedPerLayerDetailDehazeOffscreen = true;
+          }
+          if (layerHasActiveSemanticPaint) {
+            appliedPerLayerSemanticPaintOffscreen = true;
           }
           continue;
         } catch {
@@ -2326,6 +2401,22 @@ export function renderPhotoProToCanvas(
     );
     if (fallbackDodgeBurnStrokes.length > 0) {
       applyDodgeBurnStrokesToImageData(imageData, fallbackDodgeBurnStrokes);
+    }
+  }
+  if (
+    !options.bypassAdjustment &&
+    !appliedPerLayerSemanticPaintOffscreen &&
+    effectiveSemanticPaint
+  ) {
+    const fallbackSemanticLayers = resolveFallbackLayerSemanticPaintToApply(
+      project,
+      effectiveSemanticPaint,
+    );
+    for (const layerMap of fallbackSemanticLayers) {
+      applySemanticPaintToImageData(imageData, effectiveSemanticPaint.palette, layerMap, {
+        preserveLineArt: effectiveSemanticPaint.preserveLineArt,
+        lineThreshold: effectiveSemanticPaint.lineThreshold,
+      });
     }
   }
   if (!options.bypassAdjustment && !appliedPerLayerDetailDehazeOffscreen) {
