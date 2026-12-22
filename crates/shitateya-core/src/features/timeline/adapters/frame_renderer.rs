@@ -18,9 +18,9 @@ use crate::features::timeline::application::ports::{
 };
 use crate::features::timeline::domain::{
     angled_wipe_mask_alpha, dip_to_color_channel, fit_target_box, is_model3d_path, slide_in_x_px,
-    ActiveFrameLayer, ClipColorAdjustment, ClipFitMode, ClipTransform, EffectKind, Model3dClipSpec,
-    PreviewTransitionMode, RenderedTimelineFrame, SmoothZoomMapping, SubtitleMotionPlan,
-    TimelineBlendMode, TimelineError, TimelineFrameSpec,
+    ActiveFrameLayer, ClipColorAdjustment, ClipFitMode, ClipTransform, EffectKind, EffectSpec,
+    Model3dClipSpec, PreviewTransitionMode, RenderedTimelineFrame, SmoothZoomMapping,
+    SubtitleMotionPlan, TimelineBlendMode, TimelineError, TimelineFrameSpec,
 };
 use crate::media_binaries::{resolve_media_binary, MediaBinary};
 
@@ -372,21 +372,35 @@ fn render_standalone_layer_onto_canvas(
         let Some((raw_img, is_opaque)) = load_layer_frame_shared(layer) else {
             return false;
         };
-        let mapping = SmoothZoomMapping::compute(
-            raw_img.width(),
-            raw_img.height(),
-            canvas_w,
-            canvas_h,
-            layer.fit_mode,
-            &layer.transform,
-        );
-        let mut processed = if is_opaque {
-            render_smooth_zoom_opaque_frame(&raw_img, &mapping)
+        let has_frame_effects = has_box_frame_effects(&layer.effects);
+        let mut processed = if has_frame_effects {
+            render_box_framed_layer_onto_full_canvas(
+                &raw_img,
+                &layer.transform,
+                layer.fit_mode,
+                &layer.effects,
+                canvas_w,
+                canvas_h,
+                scale,
+            )
         } else {
-            render_smooth_zoom_frame(&raw_img, &mapping)
+            let mapping = SmoothZoomMapping::compute(
+                raw_img.width(),
+                raw_img.height(),
+                canvas_w,
+                canvas_h,
+                layer.fit_mode,
+                &layer.transform,
+            );
+            if is_opaque {
+                render_smooth_zoom_opaque_frame(&raw_img, &mapping)
+            } else {
+                render_smooth_zoom_frame(&raw_img, &mapping)
+            }
         };
         apply_color_adjustment(&mut processed, &layer.adjustment);
-        processed = apply_visual_effects(processed, layer, scale);
+        processed =
+            apply_visual_effects_with_filter(processed, &layer.effects, scale, !has_frame_effects);
         if let Some(effect) = styled_effect {
             processed = apply_styled_transition(processed, effect, canvas_w, canvas_h, scale);
         }
@@ -482,21 +496,35 @@ fn render_layer_onto_transparent_canvas(
     }
     if layer.smooth_zoom {
         let (raw_img, is_opaque) = load_layer_frame_shared(layer)?;
-        let mapping = SmoothZoomMapping::compute(
-            raw_img.width(),
-            raw_img.height(),
-            canvas_w,
-            canvas_h,
-            layer.fit_mode,
-            &layer.transform,
-        );
-        let mut processed = if is_opaque {
-            render_smooth_zoom_opaque_frame(&raw_img, &mapping)
+        let has_frame_effects = has_box_frame_effects(&layer.effects);
+        let mut processed = if has_frame_effects {
+            render_box_framed_layer_onto_full_canvas(
+                &raw_img,
+                &layer.transform,
+                layer.fit_mode,
+                &layer.effects,
+                canvas_w,
+                canvas_h,
+                scale,
+            )
         } else {
-            render_smooth_zoom_frame(&raw_img, &mapping)
+            let mapping = SmoothZoomMapping::compute(
+                raw_img.width(),
+                raw_img.height(),
+                canvas_w,
+                canvas_h,
+                layer.fit_mode,
+                &layer.transform,
+            );
+            if is_opaque {
+                render_smooth_zoom_opaque_frame(&raw_img, &mapping)
+            } else {
+                render_smooth_zoom_frame(&raw_img, &mapping)
+            }
         };
         apply_color_adjustment(&mut processed, &layer.adjustment);
-        processed = apply_visual_effects(processed, layer, scale);
+        processed =
+            apply_visual_effects_with_filter(processed, &layer.effects, scale, !has_frame_effects);
         if scaled_extra_blur > 0.05 {
             processed = imageops::blur(&processed, (scaled_extra_blur as f32).clamp(0.1, 30.0));
         }
@@ -807,20 +835,100 @@ fn load_layer_frame(layer: &ActiveFrameLayer) -> Option<RgbaImage> {
     None
 }
 
+pub(super) fn has_box_frame_effects(effects: &[EffectSpec]) -> bool {
+    effects
+        .iter()
+        .any(|eff| eff.enabled && matches!(eff.kind, EffectKind::Border | EffectKind::DropShadow))
+}
+
+/// Renders a rotated / zoom-animated clip with box-frame effects (`Border`, `DropShadow`)
+/// onto a full-canvas transparent RGBA buffer so preview stills and FFmpeg smooth-zoom exports
+/// execute the exact same frame-then-rotate pipeline with zero corner gaps and pixel parity.
+pub(super) fn render_box_framed_layer_onto_full_canvas(
+    src: &RgbaImage,
+    transform: &ClipTransform,
+    fit_mode: ClipFitMode,
+    effects: &[EffectSpec],
+    canvas_w: u32,
+    canvas_h: u32,
+    preview_scale: f64,
+) -> RgbaImage {
+    let mut card =
+        apply_crop_and_scale_for_transform(src.clone(), transform, fit_mode, canvas_w, canvas_h);
+    card = apply_box_frame_effects_only(card, effects, preview_scale);
+    let mut canvas = RgbaImage::from_pixel(canvas_w, canvas_h, Rgba([0, 0, 0, 0]));
+    composite_transformed_card(
+        &mut canvas,
+        &card,
+        transform,
+        1.0,
+        None,
+        TimelineBlendMode::Normal,
+    );
+    canvas
+}
+
 fn apply_crop_and_scale(
     src: RgbaImage,
     layer: &ActiveFrameLayer,
     canvas_w: u32,
     canvas_h: u32,
 ) -> RgbaImage {
-    let (sw, sh) = src.dimensions();
-    let tr = &layer.transform;
+    apply_crop_and_scale_for_transform(src, &layer.transform, layer.fit_mode, canvas_w, canvas_h)
+}
 
-    let cropped = if tr.crop_x > 1e-4
-        || tr.crop_y > 1e-4
-        || tr.crop_width < 0.999_9
-        || tr.crop_height < 0.999_9
-    {
+fn apply_crop_and_scale_for_transform(
+    src: RgbaImage,
+    tr: &ClipTransform,
+    fit_mode: ClipFitMode,
+    canvas_w: u32,
+    canvas_h: u32,
+) -> RgbaImage {
+    let (sw, sh) = src.dimensions();
+    let has_crop =
+        tr.crop_x > 1e-4 || tr.crop_y > 1e-4 || tr.crop_width < 0.999_9 || tr.crop_height < 0.999_9;
+
+    // Cover + slot crop fits the full source image via Cover directly into the canvas-relative
+    // slot frame `(target_box_w * crop_width, target_box_h * crop_height)` so mixed portrait and
+    // landscape media always fill multi-row / split-frame slots uniformly without collapsing.
+    if fit_mode == ClipFitMode::Cover && has_crop {
+        let (base_box_w, base_box_h) =
+            fit_target_box(fit_mode, canvas_w, canvas_h, tr.zoom, tr.rotation_deg);
+        let slot_box_w = (base_box_w * tr.crop_width.clamp(0.01, 1.0)).max(2.0);
+        let slot_box_h = (base_box_h * tr.crop_height.clamp(0.01, 1.0)).max(2.0);
+        let scale_x = slot_box_w / f64::from(sw.max(1));
+        let scale_y = slot_box_h / f64::from(sh.max(1));
+        let max_dim = f64::from(canvas_w.max(canvas_h).saturating_mul(4));
+        let max_scale = (max_dim / f64::from(sw.max(1))).min(max_dim / f64::from(sh.max(1)));
+        let scale = scale_x.max(scale_y).clamp(0.01, max_scale.min(8.0));
+        let dst_w = (f64::from(sw) * scale).ceil().max(1.0) as u32;
+        let dst_h = (f64::from(sh) * scale).ceil().max(1.0) as u32;
+        let resized = if dst_w == sw && dst_h == sh {
+            src
+        } else {
+            imageops::resize(&src, dst_w, dst_h, FilterType::Triangle)
+        };
+        let crop_w = (slot_box_w.round().max(1.0) as u32).min(resized.width());
+        let crop_h = (slot_box_h.round().max(1.0) as u32).min(resized.height());
+        let focal_x = if tr.crop_width < 0.999_9 {
+            (tr.crop_x / (1.0 - tr.crop_width)).clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        let focal_y = if tr.crop_height < 0.999_9 {
+            (tr.crop_y / (1.0 - tr.crop_height)).clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        let crop_x = ((f64::from(resized.width().saturating_sub(crop_w)) * focal_x).floor() as u32)
+            .min(resized.width().saturating_sub(crop_w));
+        let crop_y = ((f64::from(resized.height().saturating_sub(crop_h)) * focal_y).floor()
+            as u32)
+            .min(resized.height().saturating_sub(crop_h));
+        return imageops::crop_imm(&resized, crop_x, crop_y, crop_w, crop_h).to_image();
+    }
+
+    let cropped = if has_crop {
         let cx = ((f64::from(sw) * tr.crop_x).round() as u32).min(sw.saturating_sub(1));
         let cy = ((f64::from(sh) * tr.crop_y).round() as u32).min(sh.saturating_sub(1));
         let cw = ((f64::from(sw) * tr.crop_width).round().max(1.0) as u32).min(sw - cx);
@@ -832,11 +940,11 @@ fn apply_crop_and_scale(
 
     let (cw, ch) = cropped.dimensions();
     let (target_box_w, target_box_h) =
-        fit_target_box(layer.fit_mode, canvas_w, canvas_h, tr.zoom, tr.rotation_deg);
+        fit_target_box(fit_mode, canvas_w, canvas_h, tr.zoom, tr.rotation_deg);
     let scale_x = target_box_w / f64::from(cw.max(1));
     let scale_y = target_box_h / f64::from(ch.max(1));
 
-    match layer.fit_mode {
+    match fit_mode {
         ClipFitMode::Cover => {
             let max_dim = f64::from(canvas_w.max(canvas_h).saturating_mul(4));
             let max_scale = (max_dim / f64::from(cw.max(1))).min(max_dim / f64::from(ch.max(1)));
@@ -922,12 +1030,80 @@ fn apply_color_adjustment(img: &mut RgbaImage, adj: &ClipColorAdjustment) {
     }
 }
 
-fn apply_visual_effects(
+fn apply_visual_effects(img: RgbaImage, layer: &ActiveFrameLayer, preview_scale: f64) -> RgbaImage {
+    apply_visual_effects_with_filter(img, &layer.effects, preview_scale, true)
+}
+
+fn apply_box_frame_effects_only(
     mut img: RgbaImage,
-    layer: &ActiveFrameLayer,
+    effects: &[EffectSpec],
     preview_scale: f64,
 ) -> RgbaImage {
-    for effect in &layer.effects {
+    for effect in effects {
+        if !effect.enabled {
+            continue;
+        }
+        match effect.kind {
+            EffectKind::Border if effect.intensity >= 1.0 => {
+                let full_px = (effect.intensity.round() as u32).min(64);
+                let px = (f64::from(full_px) * preview_scale).round() as u32;
+                if px > 0 {
+                    let color = effect
+                        .color_hex
+                        .as_deref()
+                        .and_then(parse_hex_rgba)
+                        .unwrap_or(Rgba([255, 255, 255, 255]));
+                    let mut framed =
+                        RgbaImage::from_pixel(img.width() + px * 2, img.height() + px * 2, color);
+                    imageops::overlay(&mut framed, &img, i64::from(px), i64::from(px));
+                    img = framed;
+                }
+            }
+            EffectKind::DropShadow if effect.intensity > 0.01 => {
+                let full_offset = effect
+                    .secondary
+                    .unwrap_or(6.0)
+                    .abs()
+                    .clamp(2.0, 32.0)
+                    .round();
+                let offset = (full_offset * preview_scale).round() as u32;
+                if offset > 0 {
+                    let base = effect
+                        .color_hex
+                        .as_deref()
+                        .and_then(parse_hex_rgba)
+                        .unwrap_or(Rgba([0, 0, 0, 255]));
+                    let shadow_alpha = (effect.intensity.clamp(0.0, 1.0) * 200.0).round() as u8;
+                    let shadow_px = Rgba([base[0], base[1], base[2], shadow_alpha]);
+                    let mut shadowed = RgbaImage::from_pixel(
+                        img.width() + offset,
+                        img.height() + offset,
+                        Rgba([0, 0, 0, 0]),
+                    );
+                    for y in 0..img.height() {
+                        for x in 0..img.width() {
+                            if img.get_pixel(x, y)[3] > 16 {
+                                shadowed.put_pixel(x + offset, y + offset, shadow_px);
+                            }
+                        }
+                    }
+                    imageops::overlay(&mut shadowed, &img, 0, 0);
+                    img = shadowed;
+                }
+            }
+            _ => {}
+        }
+    }
+    img
+}
+
+fn apply_visual_effects_with_filter(
+    mut img: RgbaImage,
+    effects: &[EffectSpec],
+    preview_scale: f64,
+    include_box_frame_effects: bool,
+) -> RgbaImage {
+    for effect in effects {
         match effect.kind {
             EffectKind::GaussianBlur if effect.intensity > 0.05 => {
                 let sigma = effect.intensity * preview_scale;
@@ -935,7 +1111,7 @@ fn apply_visual_effects(
                     img = imageops::blur(&img, (sigma as f32).clamp(0.1, 30.0));
                 }
             }
-            EffectKind::Border if effect.intensity >= 1.0 => {
+            EffectKind::Border if include_box_frame_effects && effect.intensity >= 1.0 => {
                 let full_px = (effect.intensity.round() as u32).min(64);
                 let px = (f64::from(full_px) * preview_scale).round() as u32;
                 if px > 0 {
@@ -1004,7 +1180,7 @@ fn apply_visual_effects(
                     }
                 }
             }
-            EffectKind::DropShadow if effect.intensity > 0.01 => {
+            EffectKind::DropShadow if include_box_frame_effects && effect.intensity > 0.01 => {
                 let full_offset = effect
                     .secondary
                     .unwrap_or(6.0)
@@ -1103,6 +1279,24 @@ fn composite_layer_with_opacity(
     slide_progress: Option<f64>,
     blend_mode: TimelineBlendMode,
 ) {
+    composite_transformed_card(
+        canvas,
+        src,
+        &layer.transform,
+        raw_opacity,
+        slide_progress,
+        blend_mode,
+    );
+}
+
+fn composite_transformed_card(
+    canvas: &mut RgbaImage,
+    src: &RgbaImage,
+    transform: &ClipTransform,
+    raw_opacity: f64,
+    slide_progress: Option<f64>,
+    blend_mode: TimelineBlendMode,
+) {
     let (cw, ch) = canvas.dimensions();
     let (sw, sh) = src.dimensions();
     let opacity = raw_opacity.clamp(0.0, 1.0);
@@ -1110,14 +1304,14 @@ fn composite_layer_with_opacity(
         return;
     }
 
-    let mut center_x = f64::from(cw) * 0.5 + layer.transform.pan_x * f64::from(cw);
-    let center_y = f64::from(ch) * 0.5 + layer.transform.pan_y * f64::from(ch);
+    let mut center_x = f64::from(cw) * 0.5 + transform.pan_x * f64::from(cw);
+    let center_y = f64::from(ch) * 0.5 + transform.pan_y * f64::from(ch);
     if let Some(progress) = slide_progress {
         let base_x = center_x - f64::from(sw) * 0.5;
         let slide_x = slide_in_x_px(f64::from(cw), base_x, progress);
         center_x += slide_x - base_x;
     }
-    let rot_rad = layer.transform.rotation_deg.to_radians();
+    let rot_rad = transform.rotation_deg.to_radians();
 
     if rot_rad.abs() < 1e-3 {
         let origin_x = (center_x - f64::from(sw) * 0.5).round() as i64;
@@ -1141,27 +1335,80 @@ fn composite_layer_with_opacity(
             }
         }
     } else {
-        // Inverse-mapped rotation around clip center
+        // Inverse-mapped premultiplied-bilinear rotation around clip center so tilted edges
+        // (especially crisp borders) stay anti-aliased and match FFmpeg export parity.
         let cos_r = rot_rad.cos();
         let sin_r = rot_rad.sin();
         let half_sw = f64::from(sw) * 0.5;
         let half_sh = f64::from(sh) * 0.5;
-        let bound_r = (half_sw * half_sw + half_sh * half_sh).sqrt();
+        let bound_r = (half_sw * half_sw + half_sh * half_sh).sqrt() + 1.0;
         let min_x = ((center_x - bound_r).floor() as i64).clamp(0, i64::from(cw)) as u32;
         let max_x = ((center_x + bound_r).ceil() as i64).clamp(0, i64::from(cw)) as u32;
         let min_y = ((center_y - bound_r).floor() as i64).clamp(0, i64::from(ch)) as u32;
         let max_y = ((center_y + bound_r).ceil() as i64).clamp(0, i64::from(ch)) as u32;
 
+        let sample_rgba = |ix: i64, iy: i64| -> [f64; 4] {
+            if ix >= 0 && ix < i64::from(sw) && iy >= 0 && iy < i64::from(sh) {
+                let p = src.get_pixel(ix as u32, iy as u32);
+                [
+                    f64::from(p[0]),
+                    f64::from(p[1]),
+                    f64::from(p[2]),
+                    f64::from(p[3]),
+                ]
+            } else {
+                [0.0, 0.0, 0.0, 0.0]
+            }
+        };
+
         for dy in min_y..max_y {
             let rel_y = f64::from(dy) + 0.5 - center_y;
             for dx in min_x..max_x {
                 let rel_x = f64::from(dx) + 0.5 - center_x;
-                let src_x = rel_x * cos_r + rel_y * sin_r + half_sw;
-                let src_y = -rel_x * sin_r + rel_y * cos_r + half_sh;
-                if src_x >= 0.0 && src_x < f64::from(sw) && src_y >= 0.0 && src_y < f64::from(sh) {
-                    let px = *src.get_pixel(src_x as u32, src_y as u32);
-                    blend_pixel(canvas.get_pixel_mut(dx, dy), px, opacity, blend_mode);
+                let src_x = rel_x * cos_r + rel_y * sin_r + half_sw - 0.5;
+                let src_y = -rel_x * sin_r + rel_y * cos_r + half_sh - 0.5;
+                if src_x <= -1.0
+                    || src_x >= f64::from(sw)
+                    || src_y <= -1.0
+                    || src_y >= f64::from(sh)
+                {
+                    continue;
                 }
+                let x0 = src_x.floor() as i64;
+                let y0 = src_y.floor() as i64;
+                let fx = src_x - (x0 as f64);
+                let fy = src_y - (y0 as f64);
+                let c00 = sample_rgba(x0, y0);
+                let c10 = sample_rgba(x0 + 1, y0);
+                let c01 = sample_rgba(x0, y0 + 1);
+                let c11 = sample_rgba(x0 + 1, y0 + 1);
+                let w00 = (1.0 - fx) * (1.0 - fy);
+                let w10 = fx * (1.0 - fy);
+                let w01 = (1.0 - fx) * fy;
+                let w11 = fx * fy;
+                let a = c00[3] * w00 + c10[3] * w10 + c01[3] * w01 + c11[3] * w11;
+                if a <= 0.5 {
+                    continue;
+                }
+                let pm_r = c00[0] * c00[3] * w00
+                    + c10[0] * c10[3] * w10
+                    + c01[0] * c01[3] * w01
+                    + c11[0] * c11[3] * w11;
+                let pm_g = c00[1] * c00[3] * w00
+                    + c10[1] * c10[3] * w10
+                    + c01[1] * c01[3] * w01
+                    + c11[1] * c11[3] * w11;
+                let pm_b = c00[2] * c00[3] * w00
+                    + c10[2] * c10[3] * w10
+                    + c01[2] * c01[3] * w01
+                    + c11[2] * c11[3] * w11;
+                let px = Rgba([
+                    (pm_r / a).round().clamp(0.0, 255.0) as u8,
+                    (pm_g / a).round().clamp(0.0, 255.0) as u8,
+                    (pm_b / a).round().clamp(0.0, 255.0) as u8,
+                    a.round().clamp(0.0, 255.0) as u8,
+                ]);
+                blend_pixel(canvas.get_pixel_mut(dx, dy), px, opacity, blend_mode);
             }
         }
     }

@@ -142,10 +142,14 @@ fn draw_film_strip_frame(
                 fill_rect_over(canvas, 0, bottom_y, w, rail_h, accent_color);
             }
 
-            // Evenly spaced rounded-rectangle 35mm sprocket holes along top & bottom bars
+            // Evenly spaced rounded-rectangle 35mm sprocket holes along top & bottom bars.
+            // Constrain height relative to pitch-derived width (and vice versa) so perforations
+            // stay crisply proportioned on both 16:9 landscape and 9:16 portrait canvases.
             let pitch = f64::from(w) / f64::from(holes);
-            let hole_w = (pitch * 0.46).clamp(3.0, pitch * 0.80);
-            let hole_h = (f64::from(bar_h) * 0.48).clamp(3.0, f64::from(bar_h) * 0.82);
+            let raw_w = (pitch * 0.46).clamp(3.0, pitch * 0.80);
+            let raw_h = (f64::from(bar_h) * 0.48).clamp(3.0, f64::from(bar_h) * 0.82);
+            let hole_w = raw_w.min(raw_h * 1.50).clamp(3.0, pitch * 0.80);
+            let hole_h = raw_h.min(hole_w * 0.95).clamp(3.0, f64::from(bar_h) * 0.82);
             let corner_r = (hole_w.min(hole_h) * 0.22).max(1.0);
             let top_center_y = f64::from(bar_h) * 0.48;
             let bottom_center_y = f64::from(bottom_y) + f64::from(bar_h) * 0.52;
@@ -193,8 +197,10 @@ fn draw_film_strip_frame(
             }
 
             let pitch = f64::from(h) / f64::from(holes);
-            let hole_h = (pitch * 0.46).clamp(3.0, pitch * 0.80);
-            let hole_w = (f64::from(bar_w) * 0.48).clamp(3.0, f64::from(bar_w) * 0.82);
+            let raw_h = (pitch * 0.46).clamp(3.0, pitch * 0.80);
+            let raw_w = (f64::from(bar_w) * 0.48).clamp(3.0, f64::from(bar_w) * 0.82);
+            let hole_h = raw_h.min(raw_w * 1.50).clamp(3.0, pitch * 0.80);
+            let hole_w = raw_w.min(hole_h * 0.95).clamp(3.0, f64::from(bar_w) * 0.82);
             let corner_r = (hole_w.min(hole_h) * 0.22).max(1.0);
             let left_center_x = f64::from(bar_w) * 0.48;
             let right_center_x = f64::from(right_x) + f64::from(bar_w) * 0.52;

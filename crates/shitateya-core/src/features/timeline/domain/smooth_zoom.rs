@@ -5,9 +5,9 @@
 //! プレビューと書き出しの構図・外枠を一致させる。
 
 use super::{
-    fit_target_box, ClipFitMode, ClipTransform, EasingKind, EffectKind, EffectSpec,
-    KeyframeProperty, KeyframeSpec, SpeedRampSpec, StyledTransitionSpec, TransitionKind,
-    TransitionSpec, TransitionStyle,
+    fit_target_box, ClipFitMode, ClipTransform, EasingKind, EffectSpec, KeyframeProperty,
+    KeyframeSpec, SpeedRampSpec, StyledTransitionSpec, TransitionKind, TransitionSpec,
+    TransitionStyle,
 };
 
 /// クリップが単一パス・サブピクセル補間（ズームおよび回転の統一レンダラ）の対象かを判定する。
@@ -19,12 +19,11 @@ use super::{
 /// 対象外:
 /// - 回転なし・ズームアニメーションなしの静的クリップ（従来の経路を保ち、変更前後で画素不変にする）
 /// - クロップのアニメーション併用（動的アルファマスクを FFmpeg 側で扱うため）
-/// - 枠線／ドロップシャドウ（クリップ外枠基準の装飾を保つため）
 /// - スピードランプ・スライド・回転／ホイップ系スタイル遷移
 pub fn is_smooth_zoom_eligible(
     keyframes: &[KeyframeSpec],
     transform: &ClipTransform,
-    effects: &[EffectSpec],
+    _effects: &[EffectSpec],
     transition_in: Option<&TransitionSpec>,
     styled_transition_in: Option<&StyledTransitionSpec>,
     speed_ramp: Option<&SpeedRampSpec>,
@@ -49,13 +48,6 @@ pub fn is_smooth_zoom_eligible(
     .into_iter()
     .any(|prop| count_property_keyframes(keyframes, prop) >= 2);
     if animated_crop {
-        return false;
-    }
-
-    let has_box_frame_effect = effects
-        .iter()
-        .any(|eff| eff.enabled && matches!(eff.kind, EffectKind::Border | EffectKind::DropShadow));
-    if has_box_frame_effect {
         return false;
     }
 
@@ -231,11 +223,12 @@ impl SmoothZoomMapping {
         fit_mode: ClipFitMode,
         transform: &ClipTransform,
     ) -> Self {
-        let (src_crop_x, src_crop_y, src_crop_w, src_crop_h) = if transform.crop_x > 1e-4
+        let has_crop = transform.crop_x > 1e-4
             || transform.crop_y > 1e-4
             || transform.crop_width < 0.999_9
-            || transform.crop_height < 0.999_9
-        {
+            || transform.crop_height < 0.999_9;
+        let is_cover_slot_crop = fit_mode == ClipFitMode::Cover && has_crop;
+        let (src_crop_x, src_crop_y, src_crop_w, src_crop_h) = if has_crop && !is_cover_slot_crop {
             let cx =
                 ((f64::from(src_w) * transform.crop_x).round() as u32).min(src_w.saturating_sub(1));
             let cy =
@@ -264,23 +257,37 @@ impl SmoothZoomMapping {
         } else {
             (1.0, 0.0)
         };
+        let slot_w_ratio = if is_cover_slot_crop {
+            transform.crop_width.clamp(0.01, 1.0)
+        } else {
+            1.0
+        };
+        let slot_h_ratio = if is_cover_slot_crop {
+            transform.crop_height.clamp(0.01, 1.0)
+        } else {
+            1.0
+        };
 
         let (scale, half_w, half_h) = if !is_rotated {
-            let scale_x = cw / sw;
-            let scale_y = ch / sh;
-            let base_scale = match fit_mode {
+            let target_w = cw * zoom * slot_w_ratio;
+            let target_h = ch * zoom * slot_h_ratio;
+            let scale_x = target_w / sw;
+            let scale_y = target_h / sh;
+            let scale = match fit_mode {
                 ClipFitMode::Cover => scale_x.max(scale_y),
                 ClipFitMode::Contain => scale_x.min(scale_y),
-            };
-            let scale = (base_scale * zoom).clamp(1e-4, 64.0);
+            }
+            .clamp(1e-4, 64.0);
             let (hw, hh) = match fit_mode {
-                ClipFitMode::Cover => (cw * zoom * 0.5, ch * zoom * 0.5),
+                ClipFitMode::Cover => (target_w * 0.5, target_h * 0.5),
                 ClipFitMode::Contain => (sw * scale * 0.5, sh * scale * 0.5),
             };
             (scale, hw, hh)
         } else {
-            let (target_box_w, target_box_h) =
+            let (base_box_w, base_box_h) =
                 fit_target_box(fit_mode, canvas_w, canvas_h, zoom, rotation_deg);
+            let target_box_w = base_box_w * slot_w_ratio;
+            let target_box_h = base_box_h * slot_h_ratio;
             let scale_x = target_box_w / sw;
             let scale_y = target_box_h / sh;
             let scale = match fit_mode {

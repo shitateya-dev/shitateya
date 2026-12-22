@@ -654,7 +654,7 @@ pub(crate) fn collect_video_layers(
             &clip.transform,
             &active_effects,
         );
-        let (box_w, box_h, rotated_cover) = cover_rotation_target_box(
+        let (mut box_w, mut box_h, rotated_cover) = cover_rotation_target_box(
             fit_mode,
             out_width,
             out_height,
@@ -662,11 +662,42 @@ pub(crate) fn collect_video_layers(
             &rot_kfs,
             clip.transform.rotation_deg,
         );
+        let crop_x_kfs = sorted_keyframes(&clip.keyframes, KeyframeProperty::CropX);
+        let crop_y_kfs = sorted_keyframes(&clip.keyframes, KeyframeProperty::CropY);
+        let crop_w_kfs = sorted_keyframes(&clip.keyframes, KeyframeProperty::CropWidth);
+        let crop_h_kfs = sorted_keyframes(&clip.keyframes, KeyframeProperty::CropHeight);
+        let crop_animated = crop_x_kfs.len() >= 2
+            || crop_y_kfs.len() >= 2
+            || crop_w_kfs.len() >= 2
+            || crop_h_kfs.len() >= 2;
+        if fit_mode == ClipFitMode::Cover && !crop_animated {
+            let eff_cw = crop_w_kfs
+                .first()
+                .map_or(clip.transform.crop_width, |k| k.value)
+                .clamp(0.01, 1.0);
+            let eff_ch = crop_h_kfs
+                .first()
+                .map_or(clip.transform.crop_height, |k| k.value)
+                .clamp(0.01, 1.0);
+            if eff_cw < 0.999_9 || eff_ch < 0.999_9 {
+                box_w = (box_w * eff_cw).max(2.0);
+                box_h = (box_h * eff_ch).max(2.0);
+            }
+        }
         let (scaled_width, scaled_height) = if rotated_cover {
             let max_dim = f64::from(out_width.max(out_height).saturating_mul(4));
             (
                 ceil_even_px((box_w + 2.0).clamp(16.0, max_dim)),
                 ceil_even_px((box_h + 2.0).clamp(16.0, max_dim)),
+            )
+        } else if fit_mode == ClipFitMode::Contain {
+            (
+                box_w
+                    .round()
+                    .clamp(16.0, f64::from(out_width.saturating_mul(4))) as u32,
+                box_h
+                    .round()
+                    .clamp(16.0, f64::from(out_height.saturating_mul(4))) as u32,
             )
         } else {
             (
@@ -1083,6 +1114,20 @@ fn build_filter_graph(
             && (crop_size_animated
                 || (crop_x_kfs.len() >= 2 && crop_w >= 0.999_9)
                 || (crop_y_kfs.len() >= 2 && crop_h >= 0.999_9));
+        let is_static_cover_slot_crop = layer.fit_mode == ClipFitMode::Cover
+            && !needs_alpha_crop_mask
+            && !crop_pos_animated
+            && (crop_x > 1e-4 || crop_y > 1e-4 || crop_w < 0.999_9 || crop_h < 0.999_9);
+        let cover_focal_x = if crop_w < 0.999_9 {
+            (crop_x / (1.0 - crop_w)).clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        let cover_focal_y = if crop_h < 0.999_9 {
+            (crop_y / (1.0 - crop_h)).clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
 
         let mut chain = if is_smooth_zoom_stream {
             // サブピクセル Lanczos3 供給器が既に fps・クロップ・ズーム・パン・回転をフルキャンバス RGBA へ焼き込み済み
@@ -1107,7 +1152,7 @@ fn build_filter_graph(
                 format!("[{input_idx}:v]fps={fps},setpts=(PTS-STARTPTS),trim=duration={dur_sec:.3}")
             };
 
-            if !needs_alpha_crop_mask {
+            if !needs_alpha_crop_mask && !is_static_cover_slot_crop {
                 if crop_pos_animated {
                     let x_expr = if crop_x_kfs.len() >= 2 {
                         let expr = build_keyframe_expr(&crop_x_kfs, "t");
@@ -1140,7 +1185,7 @@ fn build_filter_graph(
                     .fold(f64::INFINITY, f64::min)
                     .max(0.1);
                 let rot_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::Rotation);
-                let (zp_box_w, zp_box_h, rotated_cover) = cover_rotation_target_box(
+                let (mut zp_box_w, mut zp_box_h, rotated_cover) = cover_rotation_target_box(
                     layer.fit_mode,
                     width,
                     height,
@@ -1148,6 +1193,10 @@ fn build_filter_graph(
                     &rot_kfs,
                     layer.transform.rotation_deg,
                 );
+                if is_static_cover_slot_crop {
+                    zp_box_w = (zp_box_w * crop_w.clamp(0.01, 1.0)).max(2.0);
+                    zp_box_h = (zp_box_h * crop_h.clamp(0.01, 1.0)).max(2.0);
+                }
                 let (zp_w, zp_h) = if rotated_cover {
                     let max_dim = f64::from(width.max(height).saturating_mul(4));
                     (
@@ -1172,6 +1221,9 @@ fn build_filter_graph(
                     .collect();
                 let zoom_expr = build_keyframe_expr(&scaled_kfs, &format!("(on/{fps})"));
                 let pre_scale = match layer.fit_mode {
+                    ClipFitMode::Cover if is_static_cover_slot_crop => format!(
+                        "scale={zp_w}:{zp_h}:force_original_aspect_ratio=increase,crop=min(iw\\,{zp_w}):min(ih\\,{zp_h}):trunc((iw-ow)*{cover_focal_x:.6}):trunc((ih-oh)*{cover_focal_y:.6})"
+                    ),
                     ClipFitMode::Cover => format!(
                         "scale={zp_w}:{zp_h}:force_original_aspect_ratio=increase,crop=min(iw\\,{zp_w}):min(ih\\,{zp_h})"
                     ),
@@ -1184,6 +1236,13 @@ fn build_filter_graph(
                 ));
             } else {
                 match layer.fit_mode {
+                    ClipFitMode::Cover if is_static_cover_slot_crop => {
+                        prefix.push_str(&format!(
+                            ",scale={w}:{h}:force_original_aspect_ratio=increase,crop=min(iw\\,{w}):min(ih\\,{h}):trunc((iw-ow)*{cover_focal_x:.6}):trunc((ih-oh)*{cover_focal_y:.6})",
+                            w = layer.scaled_width,
+                            h = layer.scaled_height
+                        ));
+                    }
                     ClipFitMode::Cover => {
                         prefix.push_str(&format!(
                             ",scale={w}:{h}:force_original_aspect_ratio=increase,crop=min(iw\\,{w}):min(ih\\,{h})",
@@ -1192,11 +1251,21 @@ fn build_filter_graph(
                         ));
                     }
                     ClipFitMode::Contain => {
-                        prefix.push_str(&format!(
-                            ",scale={w}:{h}:force_original_aspect_ratio=decrease",
-                            w = layer.scaled_width,
-                            h = layer.scaled_height
-                        ));
+                        if !layer.scaled_width.is_multiple_of(2)
+                            || !layer.scaled_height.is_multiple_of(2)
+                        {
+                            prefix.push_str(&format!(
+                                ",format=rgba,scale={w}:{h}:force_original_aspect_ratio=decrease",
+                                w = layer.scaled_width,
+                                h = layer.scaled_height
+                            ));
+                        } else {
+                            prefix.push_str(&format!(
+                                ",scale={w}:{h}:force_original_aspect_ratio=decrease",
+                                w = layer.scaled_width,
+                                h = layer.scaled_height
+                            ));
+                        }
                     }
                 }
             }
@@ -1249,40 +1318,8 @@ fn build_filter_graph(
             chain = format!("[{merged_lbl}]null");
         }
 
-        // Rotation (animated or static; smooth_zoom streams already include rotation)
-        if !is_smooth_zoom_stream {
-            let rot_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::Rotation);
-            if rot_kfs.len() >= 2 {
-                let rad_kfs: Vec<KeyframeSpec> = rot_kfs
-                    .iter()
-                    .map(|kf| KeyframeSpec {
-                        id: kf.id.clone(),
-                        property: kf.property,
-                        time_ms: kf.time_ms,
-                        value: kf.value.to_radians(),
-                        easing: kf.easing,
-                    })
-                    .collect();
-                let rot_expr = build_keyframe_expr(&rad_kfs, "t");
-                chain.push_str(&format!(
-                    ",rotate='{rot_expr}':ow='ceil(hypot(iw,ih)/2)*2':oh='ceil(hypot(iw,ih)/2)*2':c=none"
-                ));
-            } else {
-                let deg = rot_kfs
-                    .first()
-                    .map_or(layer.transform.rotation_deg, |k| k.value);
-                if deg.abs() > 0.05 {
-                    // Grow the output to the rotated bounding box so a rotated clip keeps its
-                    // corners (and a cover-fit clip still reaches every canvas edge).
-                    let rad = deg.to_radians();
-                    chain.push_str(&format!(
-                        ",rotate={rad:.5}:ow=rotw({rad:.5}):oh=roth({rad:.5}):c=none"
-                    ));
-                }
-            }
-        }
-
-        // Effect stack (in user-defined order)
+        // Effect stack (in user-defined order) applied BEFORE rotation so frame effects
+        // (`Border`, `DropShadow`, etc.) rotate rigidly with the clip, matching `frame_renderer`.
         let mut current_clip_stream = format!("vc_pre_{idx}");
         let mut glow_counter = 0usize;
         for effect in &layer.effects {
@@ -1290,7 +1327,7 @@ fn build_filter_graph(
                 EffectKind::GaussianBlur if effect.intensity > 0.01 => {
                     chain.push_str(&format!(",gblur=sigma={:.2}", effect.intensity));
                 }
-                EffectKind::Border if effect.intensity >= 1.0 => {
+                EffectKind::Border if effect.intensity >= 1.0 && !is_smooth_zoom_stream => {
                     let px = effect.intensity.round() as u32;
                     let hex = normalize_hex_arg(effect.color_hex.as_deref(), "#ffffff");
                     chain.push_str(&format!(
@@ -1298,7 +1335,7 @@ fn build_filter_graph(
                         double = px * 2
                     ));
                 }
-                EffectKind::DropShadow if effect.intensity > 0.01 => {
+                EffectKind::DropShadow if effect.intensity > 0.01 && !is_smooth_zoom_stream => {
                     let offset = effect
                         .secondary
                         .unwrap_or(8.0)
@@ -1349,6 +1386,41 @@ fn build_filter_graph(
             }
         }
         let _ = current_clip_stream;
+
+        // Rotation (animated or static; smooth_zoom streams already include rotation).
+        // Add a 1px transparent pad before `rotate` so FFmpeg's bilinear sampler anti-aliases
+        // all 4 edges smoothly against alpha=0 instead of duplicating opaque edge pixels outward.
+        if !is_smooth_zoom_stream {
+            let rot_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::Rotation);
+            if rot_kfs.len() >= 2 {
+                let rad_kfs: Vec<KeyframeSpec> = rot_kfs
+                    .iter()
+                    .map(|kf| KeyframeSpec {
+                        id: kf.id.clone(),
+                        property: kf.property,
+                        time_ms: kf.time_ms,
+                        value: kf.value.to_radians(),
+                        easing: kf.easing,
+                    })
+                    .collect();
+                let rot_expr = build_keyframe_expr(&rad_kfs, "t");
+                chain.push_str(&format!(
+                    ",format=rgba,pad=w=iw+2:h=ih+2:x=1:y=1:color=black@0,rotate='{rot_expr}':ow='ceil(hypot(iw,ih)/2)*2':oh='ceil(hypot(iw,ih)/2)*2':c=none"
+                ));
+            } else {
+                let deg = rot_kfs
+                    .first()
+                    .map_or(layer.transform.rotation_deg, |k| k.value);
+                if deg.abs() > 0.05 {
+                    // Grow the output to an even rotated bounding box so a rotated clip keeps its
+                    // corners and centers cleanly on the integer overlay grid without 0.5px drift.
+                    let rad = deg.to_radians();
+                    chain.push_str(&format!(
+                        ",format=rgba,pad=w=iw+2:h=ih+2:x=1:y=1:color=black@0,rotate={rad:.5}:ow='ceil(rotw({rad:.5})/2)*2':oh='ceil(roth({rad:.5})/2)*2':c=none"
+                    ));
+                }
+            }
+        }
 
         let opacity_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::Opacity);
         if opacity_kfs.len() >= 2 {

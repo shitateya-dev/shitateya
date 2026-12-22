@@ -19,7 +19,7 @@ use crate::features::presets::adapters::render_scene_overlays_png;
 use crate::features::presets::domain::{
     CubicBezierCurve, PresetColorTemplate, PresetEffectTemplate, PresetError,
     PresetKeyframeTemplate, PresetMaskShape, PresetMaskTemplate, PresetSubtitleTemplate,
-    PresetTransitionStyleKey, SceneCompositionPreset, SceneSlotSpec,
+    PresetTransitionStyleKey, SceneCompositionPreset, SceneOverlaySpec, SceneSlotSpec,
 };
 use crate::features::project::application::ports::IdGeneratorPort;
 use crate::features::project::domain::{MediaAssetKind, ProjectError};
@@ -118,6 +118,7 @@ impl ShitateyaApp {
         let scene_duration_ms = end_ms - start_ms;
 
         let mut slots = Vec::new();
+        let mut captured_overlays: Vec<SceneOverlaySpec> = Vec::new();
         let mut video_z: u32 = 0;
 
         for track in &sequence.tracks {
@@ -135,11 +136,37 @@ impl ShitateyaApp {
                 continue;
             }
 
+            let mut track_emitted_slot = false;
             for clip in overlapping {
+                // Recognize procedural scene-overlay clips (e.g. 35mm film strip, cinema letterbox,
+                // split dividers) and restore them into `preset.overlays` instead of capturing
+                // the generated PNG as a regular user media slot.
+                if let Some(raw_overlays) = sequence.clip_scene_overlays(&clip.id) {
+                    for raw in raw_overlays {
+                        if let Ok(spec) = serde_json::from_value::<SceneOverlaySpec>(raw.clone()) {
+                            if !captured_overlays.contains(&spec) {
+                                captured_overlays.push(spec);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if is_legacy_generated_overlay_clip(clip) {
+                    continue;
+                }
+
                 let clipped_start = clip.start_ms.max(start_ms);
                 let clipped_end = clip.end_ms().min(end_ms);
                 let start_offset_ms = clipped_start.saturating_sub(start_ms);
                 let slot_duration_ms = clipped_end.saturating_sub(clipped_start).max(1);
+                let local_start_ms = clipped_start.saturating_sub(clip.start_ms);
+                let local_end_ms = clipped_end.saturating_sub(clip.start_ms);
+                let is_trimmed = local_start_ms > 0 || local_end_ms < clip.duration_ms;
+                let base_transform = if is_trimmed {
+                    clip.evaluate_transform_at(local_start_ms)
+                } else {
+                    clip.transform.clone()
+                };
                 let slot_index = slots.len() + 1;
 
                 let is_3d =
@@ -157,18 +184,18 @@ impl ShitateyaApp {
                     ClipFitMode::Contain => "contain".to_string(),
                 });
 
-                let crop = if clip.transform.crop_x > 1e-4
-                    || clip.transform.crop_y > 1e-4
-                    || clip.transform.crop_width < 0.999_9
-                    || clip.transform.crop_height < 0.999_9
+                let crop = if base_transform.crop_x > 1e-4
+                    || base_transform.crop_y > 1e-4
+                    || base_transform.crop_width < 0.999_9
+                    || base_transform.crop_height < 0.999_9
                 {
                     Some(PresetMaskTemplate {
                         shape: PresetMaskShape::Rectangle,
                         aspect_ratio: None,
-                        x: clip.transform.crop_x,
-                        y: clip.transform.crop_y,
-                        width: clip.transform.crop_width,
-                        height: clip.transform.crop_height,
+                        x: base_transform.crop_x,
+                        y: base_transform.crop_y,
+                        width: base_transform.crop_width,
+                        height: base_transform.crop_height,
                         corner_radius: 0.0,
                         feather: 0.0,
                         gradient_angle_deg: 0.0,
@@ -184,17 +211,13 @@ impl ShitateyaApp {
                     other => Some(timeline_blend_mode_key(other).to_string()),
                 };
 
-                let clip_span_f = f64::from(clip.duration_ms.max(1));
-                let keyframes: Vec<PresetKeyframeTemplate> = clip
-                    .keyframes
-                    .iter()
-                    .map(|kf| PresetKeyframeTemplate {
-                        property: keyframe_property_key(kf.property).to_string(),
-                        normalized_time: (f64::from(kf.time_ms) / clip_span_f).clamp(0.0, 1.0),
-                        value: kf.value,
-                        curve: Some(easing_to_bezier(kf.easing)),
-                    })
-                    .collect();
+                let keyframes = capture_clip_keyframes(
+                    clip,
+                    local_start_ms,
+                    local_end_ms,
+                    slot_duration_ms,
+                    is_trimmed,
+                );
 
                 let color_grade = if is_color_adjustment_neutral(&clip.adjustment) {
                     None
@@ -243,20 +266,23 @@ impl ShitateyaApp {
                     fit_mode,
                     crop,
                     blend_mode,
-                    pos_x: clip.transform.pan_x,
-                    pos_y: clip.transform.pan_y,
-                    scale: clip.transform.zoom,
-                    rotation: clip.transform.rotation_deg,
-                    opacity: clip.transform.opacity,
+                    pos_x: base_transform.pan_x,
+                    pos_y: base_transform.pan_y,
+                    scale: base_transform.zoom,
+                    rotation: base_transform.rotation_deg,
+                    opacity: base_transform.opacity,
                     keyframes,
                     color_grade,
                     effects,
                     transition_in,
                     transition_duration_ms,
                 });
+                track_emitted_slot = true;
             }
 
-            video_z += 1;
+            if track_emitted_slot {
+                video_z += 1;
+            }
         }
 
         if slots.is_empty() {
@@ -298,7 +324,7 @@ impl ShitateyaApp {
             tags,
             default_duration_ms: scene_duration_ms,
             slots,
-            overlays: Vec::new(),
+            overlays: captured_overlays,
             scene_color_grade,
             subtitle_default,
         };
@@ -336,6 +362,12 @@ impl ShitateyaApp {
             resolve_slot_media_list(&snapshot.document.media_pool, media_asset_ids)?;
 
         let scene_duration_ms = duration_ms.unwrap_or(preset.default_duration_ms).max(1);
+        let scale_timing = preset.needs_proportional_time_scaling(scene_duration_ms);
+        let time_scale = if scale_timing {
+            f64::from(scene_duration_ms) / f64::from(preset.default_duration_ms.max(1))
+        } else {
+            1.0
+        };
         let before = self.timeline_flows().get_timeline(project_id)?;
         let mut sequence = before.clone();
 
@@ -369,8 +401,12 @@ impl ShitateyaApp {
                         .find(|t| t.id == candidate_id)
                         .is_some_and(|track| {
                             slots_at_z.iter().any(|slot| {
-                                let start = insert_at_ms.saturating_add(slot.start_offset_ms);
-                                let dur = slot.resolved_duration_ms(scene_duration_ms);
+                                let (resolved_offset, dur) = slot.resolve_timing(
+                                    preset.default_duration_ms,
+                                    scene_duration_ms,
+                                    scale_timing,
+                                );
+                                let start = insert_at_ms.saturating_add(resolved_offset);
                                 track.has_overlap(start, dur, None)
                             })
                         });
@@ -399,8 +435,9 @@ impl ShitateyaApp {
                 .get(&slot.z_order)
                 .expect("z_order mapped to track");
             let clip_id = self.id_gen.next_id("scene_clip");
-            let clip_start_ms = insert_at_ms.saturating_add(slot.start_offset_ms);
-            let clip_duration_ms = slot.resolved_duration_ms(scene_duration_ms);
+            let (resolved_offset_ms, clip_duration_ms) =
+                slot.resolve_timing(preset.default_duration_ms, scene_duration_ms, scale_timing);
+            let clip_start_ms = insert_at_ms.saturating_add(resolved_offset_ms);
 
             let (crop_x, crop_y, crop_width, crop_height, crop_fit_cover) = match &slot.crop {
                 Some(mask) => (
@@ -451,11 +488,16 @@ impl ShitateyaApp {
             let keyframes = build_slot_keyframes(&clip_id, &slot.keyframes, clip_duration_ms)?;
             let effects = build_slot_effects(&clip_id, &slot.effects)?;
 
-            let (transition_in, styled_transition) = build_slot_transition(
-                &clip_id,
-                slot.transition_in.as_deref(),
-                slot.transition_duration_ms,
-            )?;
+            let effective_tr_dur = slot.transition_duration_ms.map(|d| {
+                let scaled = if scale_timing {
+                    (f64::from(d) * time_scale).round() as u32
+                } else {
+                    d
+                };
+                scaled.clamp(1, clip_duration_ms)
+            });
+            let (transition_in, styled_transition) =
+                build_slot_transition(&clip_id, slot.transition_in.as_deref(), effective_tr_dur)?;
 
             let clip = TimelineClip {
                 id: clip_id.clone(),
@@ -536,6 +578,12 @@ impl ShitateyaApp {
                 fit_mode: Some(ClipFitMode::Contain),
             };
             sequence.place_clip(&overlay_track_id, overlay_clip, ClipPlacementMode::Exact)?;
+            let overlay_meta: Vec<serde_json::Value> = preset
+                .overlays
+                .iter()
+                .filter_map(|spec| serde_json::to_value(spec).ok())
+                .collect();
+            sequence.set_clip_scene_overlays(overlay_clip_id.clone(), overlay_meta);
             created_clip_ids.push(overlay_clip_id);
             Some(overlay_path)
         } else {
@@ -784,30 +832,202 @@ fn sanitize_file_token(raw: &str) -> String {
     }
 }
 
+fn is_legacy_generated_overlay_clip(clip: &TimelineClip) -> bool {
+    clip.id.starts_with("scene_overlay")
+        || clip.source_path.contains("generated_overlays")
+        || clip.source_path.contains("shitateya_generated_overlays")
+}
+
+/// Captures keyframes for a slot from `[local_start_ms, local_end_ms]` of `clip`, clipping and
+/// re-normalizing timestamps relative to `[0..slot_duration_ms]` when the clip is partially
+/// trimmed so already-finished animations never replay from the start.
+fn capture_clip_keyframes(
+    clip: &TimelineClip,
+    local_start_ms: u32,
+    local_end_ms: u32,
+    slot_duration_ms: u32,
+    is_trimmed: bool,
+) -> Vec<PresetKeyframeTemplate> {
+    if clip.keyframes.is_empty() {
+        return Vec::new();
+    }
+    if !is_trimmed {
+        let clip_span_f = f64::from(clip.duration_ms.max(1));
+        return clip
+            .keyframes
+            .iter()
+            .map(|kf| PresetKeyframeTemplate {
+                property: keyframe_property_key(kf.property).to_string(),
+                normalized_time: (f64::from(kf.time_ms) / clip_span_f).clamp(0.0, 1.0),
+                value: kf.value,
+                curve: Some(easing_to_bezier(kf.easing)),
+            })
+            .collect();
+    }
+
+    let mut properties: Vec<KeyframeProperty> = Vec::new();
+    for kf in &clip.keyframes {
+        if !properties.contains(&kf.property) {
+            properties.push(kf.property);
+        }
+    }
+
+    let span_f = f64::from(slot_duration_ms.max(1));
+    let mut captured = Vec::new();
+
+    for prop in properties {
+        let mut points: Vec<&KeyframeSpec> = clip
+            .keyframes
+            .iter()
+            .filter(|kf| kf.property == prop)
+            .collect();
+        points.sort_by_key(|kf| kf.time_ms);
+
+        let Some(start_val) = clip.evaluate_property(prop, local_start_ms) else {
+            continue;
+        };
+        let Some(end_val) = clip.evaluate_property(prop, local_end_ms) else {
+            continue;
+        };
+
+        let inside: Vec<&KeyframeSpec> = points
+            .iter()
+            .copied()
+            .filter(|kf| kf.time_ms >= local_start_ms && kf.time_ms <= local_end_ms)
+            .collect();
+
+        let mut segment_points: Vec<(u32, f64, EasingKind)> = Vec::new();
+        let has_exact_start = inside.iter().any(|kf| kf.time_ms == local_start_ms);
+        if !has_exact_start {
+            let start_easing = points
+                .iter()
+                .rev()
+                .find(|kf| kf.time_ms < local_start_ms)
+                .map_or(EasingKind::Linear, |kf| kf.easing);
+            segment_points.push((0, start_val, start_easing));
+        }
+
+        for kf in &inside {
+            let rel_t = kf.time_ms.saturating_sub(local_start_ms);
+            if let Some(existing) = segment_points.iter_mut().find(|(t, _, _)| *t == rel_t) {
+                existing.1 = kf.value;
+                existing.2 = kf.easing;
+            } else {
+                segment_points.push((rel_t, kf.value, kf.easing));
+            }
+        }
+
+        let has_exact_end = inside.iter().any(|kf| kf.time_ms == local_end_ms);
+        if !has_exact_end {
+            let last_val = segment_points.last().map_or(start_val, |(_, val, _)| *val);
+            if (end_val - last_val).abs() > 1e-6 {
+                let end_easing = segment_points
+                    .last()
+                    .map_or(EasingKind::Linear, |(_, _, e)| *e);
+                segment_points.push((slot_duration_ms, end_val, end_easing));
+            }
+        }
+
+        // If the property stayed constant throughout the trimmed window (e.g. an entrance
+        // animation already completed before `local_start_ms`), omit redundant keyframes—its
+        // settled value is already stored in the slot's base transform.
+        let min_val = segment_points
+            .iter()
+            .map(|(_, v, _)| *v)
+            .fold(f64::INFINITY, f64::min);
+        let max_val = segment_points
+            .iter()
+            .map(|(_, v, _)| *v)
+            .fold(f64::NEG_INFINITY, f64::max);
+        if (max_val - min_val).abs() <= 1e-6 {
+            continue;
+        }
+
+        let prop_key = keyframe_property_key(prop);
+        for (rel_t, value, easing) in segment_points {
+            captured.push(PresetKeyframeTemplate {
+                property: prop_key.to_string(),
+                normalized_time: (f64::from(rel_t) / span_f).clamp(0.0, 1.0),
+                value,
+                curve: Some(easing_to_bezier(easing)),
+            });
+        }
+    }
+
+    captured
+}
+
+struct SlotKeyframePoint {
+    normalized_time: f64,
+    time_ms: u32,
+    value: f64,
+    easing: EasingKind,
+}
+
 fn build_slot_keyframes(
     clip_id: &str,
     templates: &[PresetKeyframeTemplate],
     clip_duration_ms: u32,
 ) -> Result<Vec<KeyframeSpec>, CoreError> {
-    let mut specs = Vec::with_capacity(templates.len());
-    for (idx, kf) in templates.iter().enumerate() {
+    // Group by property in first-seen order, sort by normalized_time, and deduplicate any
+    // colliding integer `time_ms` (keeping the latest value) so ultra-short scaled clips
+    // never receive duplicate timestamps on the same property.
+    let mut property_order: Vec<KeyframeProperty> = Vec::new();
+    let mut per_property: Vec<(KeyframeProperty, Vec<SlotKeyframePoint>)> = Vec::new();
+
+    for kf in templates {
         let property = parse_keyframe_property(&kf.property).ok_or_else(|| {
             CoreError::Preset(PresetError::InvalidSpec(format!(
                 "Unsupported keyframe property '{}' in scene slot",
                 kf.property
             )))
         })?;
-        let time_ms = (kf.normalized_time * f64::from(clip_duration_ms)).round() as u32;
+        let time_ms = ((kf.normalized_time * f64::from(clip_duration_ms)).round() as u32)
+            .min(clip_duration_ms);
         let easing = kf.curve.map_or(EasingKind::EaseOut, bezier_to_easing);
-        let spec = KeyframeSpec {
-            id: format!("{clip_id}_kf_{idx}"),
-            property,
+        let point = SlotKeyframePoint {
+            normalized_time: kf.normalized_time,
             time_ms,
             value: kf.value,
             easing,
         };
-        spec.validate()?;
-        specs.push(spec);
+        if let Some(pos) = property_order.iter().position(|p| *p == property) {
+            per_property[pos].1.push(point);
+        } else {
+            property_order.push(property);
+            per_property.push((property, vec![point]));
+        }
+    }
+
+    let mut specs = Vec::with_capacity(templates.len());
+    for (property, mut items) in per_property {
+        items.sort_by(|a, b| {
+            a.normalized_time
+                .partial_cmp(&b.normalized_time)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.time_ms.cmp(&b.time_ms))
+        });
+        let mut deduped: Vec<(u32, f64, EasingKind)> = Vec::with_capacity(items.len());
+        for pt in items {
+            if let Some(last) = deduped.last_mut().filter(|(t, _, _)| *t == pt.time_ms) {
+                last.1 = pt.value;
+                last.2 = pt.easing;
+            } else {
+                deduped.push((pt.time_ms, pt.value, pt.easing));
+            }
+        }
+        for (time_ms, value, easing) in deduped {
+            let idx = specs.len();
+            let spec = KeyframeSpec {
+                id: format!("{clip_id}_kf_{idx}"),
+                property,
+                time_ms,
+                value,
+                easing,
+            };
+            spec.validate()?;
+            specs.push(spec);
+        }
     }
     Ok(specs)
 }

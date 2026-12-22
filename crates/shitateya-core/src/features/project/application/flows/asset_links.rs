@@ -117,7 +117,9 @@ impl<'a> AssetLinkFlows<'a> {
         missing
     }
 
-    /// プロジェクトの外にある素材を `<プロジェクト名>_assets/` へ複写し、付け替え表を返す。
+    /// プロジェクトが使う素材を `<プロジェクト名>_assets/` へ複写し、付け替え表を返す
+    /// （既に `<プロジェクト名>_assets/` 内にある素材はそのまま残し、同フォルダ外の
+    /// `assets/generated_overlays/` 等も含めて可搬パッケージへ確実にまとめる）。
     /// 複写に 1 つでも失敗したら付け替え表を返さない（参照先は書き換えない）。
     pub fn collect_assets(
         &self,
@@ -139,7 +141,7 @@ impl<'a> AssetLinkFlows<'a> {
         let mut taken_targets = BTreeSet::new();
         for reference in references {
             let source = self.files.absolute_path(&reference.path)?;
-            if portable_reference(&source, &folder.dir) != source {
+            if portable_reference(&source, &assets_dir) != source {
                 report.already_inside_count += 1;
                 continue;
             }

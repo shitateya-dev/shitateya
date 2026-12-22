@@ -320,6 +320,38 @@ impl SceneSlotSpec {
             .unwrap_or_else(|| scene_duration_ms.saturating_sub(self.start_offset_ms))
             .max(1)
     }
+
+    /// Resolves `(start_offset_ms, duration_ms)` within `[0, scene_duration_ms]`, optionally
+    /// proportionally scaling offsets and explicit durations from `default_duration_ms`.
+    pub fn resolve_timing(
+        &self,
+        default_duration_ms: u32,
+        scene_duration_ms: u32,
+        scale_timing: bool,
+    ) -> (u32, u32) {
+        let clamped_scene = scene_duration_ms.max(1);
+        let max_offset = clamped_scene.saturating_sub(1);
+        if scale_timing {
+            let scale = f64::from(clamped_scene) / f64::from(default_duration_ms.max(1));
+            let start_offset =
+                ((f64::from(self.start_offset_ms) * scale).round() as u32).min(max_offset);
+            let remaining = clamped_scene.saturating_sub(start_offset).max(1);
+            let duration = match self.duration_ms {
+                Some(explicit) => {
+                    ((f64::from(explicit) * scale).round() as u32).clamp(1, remaining)
+                }
+                None => remaining,
+            };
+            (start_offset, duration)
+        } else {
+            let start_offset = self.start_offset_ms.min(max_offset);
+            let remaining = clamped_scene.saturating_sub(start_offset).max(1);
+            let duration = self
+                .duration_ms
+                .map_or(remaining, |explicit| explicit.clamp(1, remaining));
+            (start_offset, duration)
+        }
+    }
 }
 
 /// General, composable N-slot scene composition preset (DaVinci Resolve Video Collage /
@@ -383,6 +415,26 @@ impl SceneCompositionPreset {
             sub.validate()?;
         }
         Ok(())
+    }
+
+    /// Returns `true` when instantiating this preset at `scene_duration_ms` would push any
+    /// unscaled slot start/end past `scene_duration_ms` or squeeze a slot below a sensible
+    /// minimum duration, requiring proportional timing compression from `default_duration_ms`.
+    pub fn needs_proportional_time_scaling(&self, scene_duration_ms: u32) -> bool {
+        let clamped_scene = scene_duration_ms.max(1);
+        if clamped_scene >= self.default_duration_ms {
+            return false;
+        }
+        let min_comfortable_ms = clamped_scene.min(100);
+        self.slots.iter().any(|slot| {
+            if slot.start_offset_ms >= clamped_scene {
+                return true;
+            }
+            let unscaled_dur = slot.resolved_duration_ms(clamped_scene);
+            let unscaled_end = slot.start_offset_ms.saturating_add(unscaled_dur);
+            unscaled_end > clamped_scene
+                || clamped_scene.saturating_sub(slot.start_offset_ms) < min_comfortable_ms
+        })
     }
 }
 
@@ -448,8 +500,8 @@ fn staggered_3row_gallery_preset() -> SceneCompositionPreset {
         z_order,
         start_offset_ms,
         duration_ms: None,
-        fit_mode: Some("contain".to_string()),
-        crop: Some(rect_crop(0.0, 0.3444, 1.0, 0.3112, false)),
+        fit_mode: Some("cover".to_string()),
+        crop: Some(rect_crop(0.0, 0.3444, 1.0, 0.3112, true)),
         blend_mode: None,
         pos_x: 0.0,
         pos_y,
@@ -529,8 +581,8 @@ fn filmstrip_2up_vertical_preset() -> SceneCompositionPreset {
                 z_order: 0,
                 start_offset_ms: 0,
                 duration_ms: None,
-                fit_mode: Some("contain".to_string()),
-                crop: Some(rect_crop(0.0, 0.31, 1.0, 0.38, false)),
+                fit_mode: Some("cover".to_string()),
+                crop: Some(rect_crop(0.0, 0.31, 1.0, 0.38, true)),
                 blend_mode: None,
                 pos_x: 0.0,
                 pos_y: -0.19,
@@ -550,8 +602,8 @@ fn filmstrip_2up_vertical_preset() -> SceneCompositionPreset {
                 z_order: 1,
                 start_offset_ms: 0,
                 duration_ms: None,
-                fit_mode: Some("contain".to_string()),
-                crop: Some(rect_crop(0.0, 0.31, 1.0, 0.38, false)),
+                fit_mode: Some("cover".to_string()),
+                crop: Some(rect_crop(0.0, 0.31, 1.0, 0.38, true)),
                 blend_mode: None,
                 pos_x: 0.0,
                 pos_y: 0.19,
