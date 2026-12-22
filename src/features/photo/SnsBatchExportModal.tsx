@@ -10,6 +10,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import { renderPhotoProToCanvas } from "./photoProRenderer";
 import {
@@ -478,18 +479,28 @@ export function SnsBatchExportModal({
     setPreviewSource(captured);
   }, [open, sourceBufferOverride, studio, proState]);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     if (!open) return;
+    const unregisterEscape = registerModalEscapeHandler(() => {
+      onCloseRef.current();
+    });
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
+        event.stopImmediatePropagation();
         event.stopPropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [open, onClose]);
+    window.addEventListener("keydown", handleKeyDown, { capture: true });
+    return () => {
+      unregisterEscape();
+      window.removeEventListener("keydown", handleKeyDown, { capture: true });
+    };
+  }, [open]);
 
   const enabledVariants = useMemo(() => variants.filter((variant) => variant.enabled), [variants]);
 
