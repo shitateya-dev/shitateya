@@ -194,6 +194,7 @@ describe("キーフレームグラフエディタ＆直接編集 UI 利用者シ
       "滑らかS字",
       "キレのある跳ね",
       "行き過ぎて戻る",
+      "停止（ホールド）",
     ]);
 
     const linearAt25 = evaluateCubicBezierHandles(getSplinePresetById("linear").handles, 0.25);
