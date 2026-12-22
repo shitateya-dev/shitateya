@@ -311,7 +311,11 @@ impl Mesh3D {
         }
         let vcount = self.vertices.len();
         for (idx, v) in self.vertices.iter().enumerate() {
-            if !v.position.is_finite() || !v.normal.is_finite() || !v.color.is_finite() {
+            if !v.position.is_finite()
+                || !v.normal.is_finite()
+                || !v.uv.is_finite()
+                || !v.color.is_finite()
+            {
                 return Err(Scene3DError::InvalidConfig(format!(
                     "mesh '{}' vertex #{idx} contains non-finite coordinates",
                     self.name

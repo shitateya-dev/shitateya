@@ -523,6 +523,24 @@ fn render_objects_into_rgba(
         let model_mat = obj.transform.to_matrix();
         let mvp = view_proj.mul_mat4(model_mat);
         let normal_mat = model_mat.normal_matrix_3x3();
+        let mc0 = Vec3::new(
+            model_mat.cols[0][0],
+            model_mat.cols[0][1],
+            model_mat.cols[0][2],
+        );
+        let mc1 = Vec3::new(
+            model_mat.cols[1][0],
+            model_mat.cols[1][1],
+            model_mat.cols[1][2],
+        );
+        let mc2 = Vec3::new(
+            model_mat.cols[2][0],
+            model_mat.cols[2][1],
+            model_mat.cols[2][2],
+        );
+        // Negative-determinant transforms reverse triangle winding while `normal_matrix_3x3`
+        // keeps outward normals correct; swap winding before clipping/culling/shading.
+        let flip_winding = mc0.dot(mc1.cross(mc2)) < 0.0;
         let apply_vertex_color = obj.use_mesh_materials && obj.mesh.has_vertex_colors;
 
         scratch.transformed_verts.clear();
@@ -609,8 +627,17 @@ fn render_objects_into_rgba(
 
         for (tri_idx, tri) in tris.iter().enumerate() {
             let c0 = scratch.transformed_verts[tri[0] as usize];
-            let c1 = scratch.transformed_verts[tri[1] as usize];
-            let c2 = scratch.transformed_verts[tri[2] as usize];
+            let (c1, c2) = if flip_winding {
+                (
+                    scratch.transformed_verts[tri[2] as usize],
+                    scratch.transformed_verts[tri[1] as usize],
+                )
+            } else {
+                (
+                    scratch.transformed_verts[tri[1] as usize],
+                    scratch.transformed_verts[tri[2] as usize],
+                )
+            };
 
             if (c0.clip.z < 0.0 || c0.clip.w <= 1e-5)
                 && (c1.clip.z < 0.0 || c1.clip.w <= 1e-5)
@@ -1469,7 +1496,13 @@ fn resolve_opaque_strip_direct_to_rgba8(
                         let t2 = &opaque_tris[id01 as usize];
                         let t3 = &opaque_tris[id11 as usize];
                         if !t0.has_per_pixel_albedo
+                            && !t1.has_per_pixel_albedo
+                            && !t2.has_per_pixel_albedo
+                            && !t3.has_per_pixel_albedo
                             && !t0.has_any_texture
+                            && !t1.has_any_texture
+                            && !t2.has_any_texture
+                            && !t3.has_any_texture
                             && t0.base_albedo == t1.base_albedo
                             && t0.base_albedo == t2.base_albedo
                             && t0.base_albedo == t3.base_albedo
@@ -1479,6 +1512,9 @@ fn resolve_opaque_strip_direct_to_rgba8(
                             && t0.roughness == t1.roughness
                             && t0.roughness == t2.roughness
                             && t0.roughness == t3.roughness
+                            && t0.resolved.emissive_linear == t1.resolved.emissive_linear
+                            && t0.resolved.emissive_linear == t2.resolved.emissive_linear
+                            && t0.resolved.emissive_linear == t3.resolved.emissive_linear
                             && t0.is_backface == t1.is_backface
                             && t0.is_backface == t2.is_backface
                             && t0.is_backface == t3.is_backface
