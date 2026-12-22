@@ -353,28 +353,45 @@ fn build_pan_automation_filters(curve: &AutomationCurve) -> Vec<String> {
     ]
 }
 
-/// Builds a clamped piecewise-linear FFmpeg expression over timestamp variable `t` (seconds).
+/// Builds a clamped piecewise-linear FFmpeg expression over timestamp variable `t` (seconds)
+/// using a balanced binary decision tree so nesting depth stays `O(log N)` even for 100+ keyframes.
 fn build_piecewise_linear_expr(points: &[(f64, f64)]) -> String {
     debug_assert!(!points.is_empty());
     if points.len() == 1 {
         return format!("{:.6}", points[0].1);
     }
 
-    let last = points[points.len() - 1];
-    let mut expr = format!("{:.6}", last.1);
-
-    for seg in points.windows(2).rev() {
-        let (t0, v0) = seg[0];
-        let (t1, v1) = seg[1];
+    let seg_expr = |idx: usize| -> String {
+        let (t0, v0) = points[idx];
+        let (t1, v1) = points[idx + 1];
         let dt = (t1 - t0).max(1e-6);
         let dv = v1 - v0;
-        let segment_expr = if dv.abs() <= 1e-9 {
+        if dv.abs() <= 1e-9 {
             format!("{v0:.6}")
         } else {
             format!("({v0:.6}+({dv:.6})*(t-{t0:.4})/{dt:.4})")
-        };
-        expr = format!("if(lt(t,{t1:.4}),{segment_expr},{expr})");
+        }
+    };
+
+    fn build_balanced_tree(
+        points: &[(f64, f64)],
+        lo: usize,
+        hi: usize,
+        seg_expr: &dyn Fn(usize) -> String,
+    ) -> String {
+        if lo == hi {
+            return seg_expr(lo);
+        }
+        let mid = lo + (hi - lo) / 2;
+        let split_t = points[mid + 1].0;
+        let left = build_balanced_tree(points, lo, mid, seg_expr);
+        let right = build_balanced_tree(points, mid + 1, hi, seg_expr);
+        format!("if(lt(t,{split_t:.4}),{left},{right})")
     }
+
+    let last = points[points.len() - 1];
+    let body = build_balanced_tree(points, 0, points.len() - 2, &seg_expr);
+    let mut expr = format!("if(lt(t,{:.4}),{body},{:.6})", last.0, last.1);
 
     let (t_first, v_first) = points[0];
     if t_first > 1e-6 {
