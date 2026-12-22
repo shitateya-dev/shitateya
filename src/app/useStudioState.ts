@@ -2057,6 +2057,11 @@ export interface StudioStateController {
     },
   ) => Promise<void>;
   splitTimelineClip: (trackId: string, clipId: string, splitAtMs: number) => Promise<void>;
+  splitTimelineClipWithId?: (
+    trackId: string,
+    clipId: string,
+    splitAtMs: number,
+  ) => Promise<string | null>;
   splitClipAtPlayhead: () => Promise<void>;
   removeTimelineClip: (trackId: string, clipId: string) => Promise<void>;
   removeSelectedTimelineClip: () => Promise<void>;
@@ -4491,9 +4496,9 @@ export function useStudioState(
     [client, project, runAction],
   );
 
-  const splitTimelineClip = useCallback(
-    async (trackId: string, clipId: string, splitAtMs: number) => {
-      if (!project) return;
+  const splitTimelineClipWithId = useCallback(
+    async (trackId: string, clipId: string, splitAtMs: number): Promise<string | null> => {
+      if (!project) return null;
       const result = await runAction(
         () =>
           client.splitTimelineClip({
@@ -4509,9 +4514,18 @@ export function useStudioState(
         setSelectedTrackId(trackId);
         setSelectedClipId(result.rightClipId);
         setIsDirty(true);
+        return result.rightClipId;
       }
+      return null;
     },
     [client, project, runAction],
+  );
+
+  const splitTimelineClip = useCallback(
+    async (trackId: string, clipId: string, splitAtMs: number) => {
+      await splitTimelineClipWithId(trackId, clipId, splitAtMs);
+    },
+    [splitTimelineClipWithId],
   );
 
   const splitClipAtPlayhead = useCallback(async () => {
@@ -6159,6 +6173,7 @@ export function useStudioState(
     moveTimelineClip,
     trimTimelineClip,
     splitTimelineClip,
+    splitTimelineClipWithId,
     splitClipAtPlayhead,
     removeTimelineClip,
     removeSelectedTimelineClip,
