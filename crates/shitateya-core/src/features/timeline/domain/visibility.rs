@@ -115,14 +115,44 @@ pub fn collect_renderable_visual_clips(
     clips
 }
 
+/// クリップが指定コマ番号 `frame_index`（および対応時刻 `time_ms`）で表示区間内かを判定する唯一の正本。
+///
+/// - 映像のコマ指定（`start_frame` / `duration_frames`）を持つクリップは、
+///   純粋な整数フレーム半開区間 `[start_frame, start_frame + duration_frames)` で判定する。
+/// - コマ指定を持たない旧形式のクリップは、従来どおりミリ秒半開区間 `[start_ms, end_ms)` で判定する。
+pub fn clip_is_active_at_frame(
+    clip: &TimelineClip,
+    frame_index: u64,
+    time_ms: u32,
+    fps: u32,
+) -> bool {
+    if let Some((start_frame, end_frame)) = clip.effective_frame_range(fps) {
+        frame_index >= start_frame && frame_index < end_frame
+    } else {
+        time_ms >= clip.start_ms && time_ms < clip.end_ms()
+    }
+}
+
 /// タイムライン時刻 `time_ms` に画面へ映るすべての映像クリップを、
 /// 奥→手前の正規合成順で解決する唯一の正本。
 ///
-/// - 表示範囲は半開区間 `[start_ms, end_ms)`。
+/// - コマ指定を持つ映像クリップは整数フレーム半開区間 `[start_frame, start_frame + duration_frames)` で判定する。
+/// - 旧形式（時刻ミリ秒指定のみ）の映像クリップは半開区間 `[start_ms, end_ms)` で判定する。
 /// - 同一トラック上で重なり遷移が進行中の区間では、前クリップを直前に挿入し
 ///   `[前クリップ, 次クリップ]` の順で返す。
 pub fn resolve_visible_visual_clips_at(
     sequence: &TimelineSequence,
+    time_ms: u32,
+) -> Vec<VisibleVisualClipRef<'_>> {
+    let frame_index = TimelineSequence::frame_index_for_time_ms(time_ms, sequence.fps);
+    resolve_visible_visual_clips_at_frame(sequence, frame_index, time_ms)
+}
+
+/// 指定コマ番号 `frame_index`（0 始まり）と対応時刻 `time_ms` に画面へ映るすべての映像クリップを、
+/// 奥→手前の正規合成順で解決する唯一の正本。
+pub fn resolve_visible_visual_clips_at_frame(
+    sequence: &TimelineSequence,
+    frame_index: u64,
     time_ms: u32,
 ) -> Vec<VisibleVisualClipRef<'_>> {
     let renderable = collect_renderable_visual_clips(sequence);
@@ -153,7 +183,7 @@ pub fn resolve_visible_visual_clips_at(
             continue;
         }
 
-        if time_ms < clip.start_ms || time_ms >= clip.end_ms() {
+        if !clip_is_active_at_frame(clip, frame_index, time_ms, sequence.fps) {
             continue;
         }
 

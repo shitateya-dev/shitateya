@@ -149,6 +149,9 @@ fn make_clip(id: &str, name: &str, path: &Path, start_ms: u32, duration_ms: u32)
         fade_out_ms: 0,
         muted: true,
         fit_mode: None,
+        start_frame: None,
+        duration_frames: None,
+        source_in_frame: None,
     }
 }
 
@@ -873,6 +876,9 @@ fn scenario_issue_338_multi_material_glb_preserves_distinct_colors_in_photo_and_
             fade_out_ms: 0,
             muted: true,
             fit_mode: None,
+            start_frame: None,
+            duration_frames: None,
+            source_in_frame: None,
         },
         ClipPlacementMode::Exact,
         tl_spec,

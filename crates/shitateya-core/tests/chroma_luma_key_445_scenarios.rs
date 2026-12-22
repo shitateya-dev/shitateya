@@ -189,6 +189,9 @@ fn make_clip(id: &str, name: &str, path: &Path, duration_ms: u32) -> TimelineCli
         fade_out_ms: 0,
         muted: true,
         fit_mode: None,
+        start_frame: None,
+        duration_frames: None,
+        source_in_frame: None,
     }
 }
 

@@ -242,6 +242,7 @@ impl RealTimelineFrameRenderer {
             project_id: spec.project_id.clone(),
             revision: spec.revision,
             time_ms: spec.time_ms,
+            frame_index: spec.frame_index,
             width: spec.width,
             height: spec.height,
             mime_type: "image/png".to_string(),

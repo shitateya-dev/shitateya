@@ -148,6 +148,9 @@ pub struct ClipTrimPatch {
     pub start_ms: Option<u32>,
     pub duration_ms: Option<u32>,
     pub source_in_ms: Option<u32>,
+    pub start_frame: Option<u64>,
+    pub duration_frames: Option<u64>,
+    pub source_in_frame: Option<u64>,
 }
 
 #[derive(Debug, Error)]
@@ -1557,13 +1560,36 @@ impl ShitateyaApp {
         target_start_ms: u32,
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
+        self.move_timeline_clip_with_frame(
+            project_id,
+            from_track_id,
+            clip_id,
+            to_track_id,
+            target_start_ms,
+            None,
+            source,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn move_timeline_clip_with_frame(
+        &self,
+        project_id: &str,
+        from_track_id: &str,
+        clip_id: &str,
+        to_track_id: &str,
+        target_start_ms: u32,
+        target_start_frame: Option<u64>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
         self.record_timeline_edit(project_id, source, "Timeline clip moved", || {
-            Ok(self.timeline_flows().move_clip(
+            Ok(self.timeline_flows().move_clip_with_frame(
                 project_id,
                 from_track_id,
                 clip_id,
                 to_track_id,
                 target_start_ms,
+                target_start_frame,
             )?)
         })
     }
@@ -1577,13 +1603,16 @@ impl ShitateyaApp {
         source: &str,
     ) -> Result<TimelineSequence, CoreError> {
         self.record_timeline_edit(project_id, source, "Timeline clip trimmed", || {
-            Ok(self.timeline_flows().trim_clip(
+            Ok(self.timeline_flows().trim_clip_with_frames(
                 project_id,
                 track_id,
                 clip_id,
                 patch.start_ms,
                 patch.duration_ms,
                 patch.source_in_ms,
+                patch.start_frame,
+                patch.duration_frames,
+                patch.source_in_frame,
             )?)
         })
     }
@@ -2100,6 +2129,21 @@ impl ShitateyaApp {
         Ok(self
             .timeline_flows()
             .render_timeline_frame(project_id, time_ms, max_width, bg_hex)?)
+    }
+
+    pub fn render_timeline_frame_at_index(
+        &self,
+        project_id: &str,
+        frame_index: u64,
+        max_width: Option<u32>,
+    ) -> Result<RenderedTimelineFrame, CoreError> {
+        let bg_hex = self.project_background_hex(project_id);
+        Ok(self.timeline_flows().render_timeline_frame_at_index(
+            project_id,
+            frame_index,
+            max_width,
+            bg_hex,
+        )?)
     }
 
     pub fn render_timeline_frame_variant(

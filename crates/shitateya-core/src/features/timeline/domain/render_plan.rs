@@ -71,9 +71,30 @@ pub struct VideoLayerPlan {
     pub motion_track: Option<ClipMotionTrackSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_track_pin: Option<ResolvedTrackPin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_frame: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_frames: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_in_frame: Option<u64>,
 }
 
 impl VideoLayerPlan {
+    /// Returns the half-open integer frame range `[start_frame, end_frame)` when this layer
+    /// carries frame-accurate timing, or `None` for legacy millisecond-based layers.
+    pub fn effective_frame_range(&self, fps: u32) -> Option<(u64, u64)> {
+        if self.start_frame.is_none() && self.duration_frames.is_none() {
+            return None;
+        }
+        let sf = self
+            .start_frame
+            .unwrap_or_else(|| TimelineSequence::frame_index_for_time_ms(self.start_ms, fps));
+        let df = self
+            .duration_frames
+            .unwrap_or_else(|| TimelineSequence::frame_count_for_duration_ms(self.duration_ms, fps))
+            .max(1);
+        Some((sf, sf.saturating_add(df)))
+    }
     /// このレイヤーが 3D モデル（`.glb`/`.obj`）のソフトウェアレンダリング対象かを返す。
     pub fn is_model3d(&self) -> bool {
         self.model3d.is_some() || is_model3d_path(&self.source_path)
@@ -370,7 +391,7 @@ impl TimelineRenderPlan {
             .filter(|t| is_visual_track_renderable(t))
             .map(|t| t.id.clone())
             .collect();
-        let video_layers = collect_video_layers(sequence, spec.width, spec.height);
+        let video_layers = collect_video_layers(sequence, spec.width, spec.height, spec.fps);
         let audio_tracks =
             collect_audio_tracks(sequence, &audible_track_ids, &active_rules, spec.mix_preset);
         let master_voice_cleanup = sequence.track_voice_cleanup("master").cloned();
@@ -550,6 +571,17 @@ impl TimelineRenderPlan {
 
     /// 書き出し計画において、時刻 `time_ms` に映像合成へ参加するクリップ ID を奥→手前順で返す。
     pub fn visible_video_clip_ids_at(&self, time_ms: u32) -> Vec<&str> {
+        let frame_index = TimelineSequence::frame_index_for_time_ms(time_ms, self.fps);
+        self.visible_video_clip_ids_at_frame_and_ms(frame_index, time_ms)
+    }
+
+    /// 書き出し計画において、整数コマ番号 `frame_index` に映像合成へ参加するクリップ ID を奥→手前順で返す。
+    pub fn visible_video_clip_ids_at_frame(&self, frame_index: u64) -> Vec<&str> {
+        let time_ms = TimelineSequence::time_ms_for_frame_index(frame_index, self.fps);
+        self.visible_video_clip_ids_at_frame_and_ms(frame_index, time_ms)
+    }
+
+    fn visible_video_clip_ids_at_frame_and_ms(&self, frame_index: u64, time_ms: u32) -> Vec<&str> {
         let transition_inputs: Vec<TrackClipTransitionInput<'_>> = self
             .video_layers
             .iter()
@@ -572,7 +604,17 @@ impl TimelineRenderPlan {
                 });
                 let visible_end_ms =
                     visual_clip_visible_end_ms(layer.start_ms, layer.duration_ms, outgoing_pair);
-                time_ms >= layer.start_ms && time_ms < visible_end_ms
+                if let Some((sf, base_ef)) = layer.effective_frame_range(self.fps) {
+                    let visible_ef = if outgoing_pair.is_some() {
+                        base_ef
+                            .max(clip_output_frame_span(layer.start_ms, visible_end_ms, self.fps).1)
+                    } else {
+                        base_ef
+                    };
+                    frame_index >= sf && frame_index < visible_ef
+                } else {
+                    time_ms >= layer.start_ms && time_ms < visible_end_ms
+                }
             })
             .map(|layer| layer.clip_id.as_str())
             .collect()
@@ -756,6 +798,7 @@ pub(crate) fn collect_video_layers(
     sequence: &TimelineSequence,
     out_width: u32,
     out_height: u32,
+    export_fps: u32,
 ) -> Vec<VideoLayerPlan> {
     let mut layers = Vec::new();
 
@@ -882,6 +925,21 @@ pub(crate) fn collect_video_layers(
                 .filter(|tr| tr.is_mosaic_blur_active())
                 .cloned(),
             resolved_track_pin: sequence.resolve_track_pin_for_clip(&clip.id),
+            start_frame: if export_fps == sequence.fps {
+                clip.start_frame
+            } else {
+                None
+            },
+            duration_frames: if export_fps == sequence.fps {
+                clip.duration_frames
+            } else {
+                None
+            },
+            source_in_frame: if export_fps == sequence.fps {
+                clip.source_in_frame
+            } else {
+                None
+            },
         });
     }
 
@@ -1107,6 +1165,23 @@ fn collect_ducking_windows_for_track(
 /// Uses `fps={fps}:start_time=0:round=up:eof_action=pass` so both CFR and smartphone
 /// VFR streams (`29.964 fps` / `30000/1001`) pick the exact same source frame (last
 /// decoded frame with `PTS <= t`) as `RealTimelineFrameRenderer` preview stills.
+pub(crate) fn build_video_cfr_retime_filter_frames(
+    fps: u32,
+    speed: f64,
+    frame_count: u64,
+) -> String {
+    let end_frame = frame_count.max(1);
+    if (speed - 1.0).abs() > 1e-3 {
+        format!(
+            "settb=1/1000000,setpts=PTS/{speed:.4},fps={fps}:start_time=0:round=up:eof_action=pass,setpts=(PTS-STARTPTS),trim=start_frame=0:end_frame={end_frame}"
+        )
+    } else {
+        format!(
+            "fps={fps}:start_time=0:round=up:eof_action=pass,setpts=(PTS-STARTPTS),trim=start_frame=0:end_frame={end_frame}"
+        )
+    }
+}
+
 pub(crate) fn build_video_cfr_retime_filter(fps: u32, speed: f64, duration_ms: u32) -> String {
     let dur_sec = f64::from(duration_ms) / 1_000.0;
     if (speed - 1.0).abs() > 1e-3 {
@@ -1209,7 +1284,17 @@ fn build_filter_graph(
     master_voice_cleanup: Option<&VoiceCleanupSpec>,
     smooth_zoom_layers: &[usize],
 ) -> BuiltFilterGraph {
-    let total_sec = f64::from(total_duration_ms.max(1_000)) / 1_000.0;
+    let max_layer_end_frame = video_layers
+        .iter()
+        .filter_map(|layer| layer.effective_frame_range(fps).map(|(_, ef)| ef))
+        .max()
+        .unwrap_or(0);
+    let min_sec_for_frames = if max_layer_end_frame > 0 {
+        (max_layer_end_frame as f64 + 0.5) / f64::from(fps.max(1))
+    } else {
+        0.0
+    };
+    let total_sec = (f64::from(total_duration_ms.max(1_000)) / 1_000.0).max(min_sec_for_frames);
     let bg_color = normalize_canvas_background_ffmpeg_color(background_hex);
     let mut inputs = Vec::new();
     let mut video_filters = Vec::new();
@@ -1298,28 +1383,65 @@ fn build_filter_graph(
             layer_cursor += 1;
 
             let input_idx = inputs.len();
-            let start_sec = f64::from(layer.start_ms) / 1_000.0;
             let outgoing_pair = same_track_pairs.iter().find(|pair| {
                 pair.track_id == layer.track_id && pair.outgoing_clip_id == layer.clip_id
             });
             let outgoing_hold_ms = outgoing_pair.map_or(0, |pair| pair.outgoing_hold_ms);
             let visible_end_ms =
                 visual_clip_visible_end_ms(layer.start_ms, layer.duration_ms, outgoing_pair);
-            let visible_end_sec = f64::from(visible_end_ms) / 1_000.0;
-            let (start_frame, end_frame) =
-                clip_output_frame_span(layer.start_ms, visible_end_ms, fps);
-            let base_end_frame = clip_output_frame_span(
-                layer.start_ms,
-                layer.start_ms.saturating_add(layer.duration_ms),
-                fps,
-            )
-            .1;
-            let needed_clip_frames = base_end_frame.saturating_sub(start_frame).max(1);
-            let _ = end_frame;
-            let effective_clip_dur_ms = layer
-                .duration_ms
-                .max(((needed_clip_frames as f64 / f64::from(fps.max(1))) * 1_000.0).ceil() as u32);
-            let dur_sec = f64::from(effective_clip_dur_ms) / 1_000.0;
+            let exact_frame_range = layer.effective_frame_range(fps);
+            let (
+                start_sec,
+                start_frame,
+                needed_clip_frames,
+                effective_clip_dur_ms,
+                dur_sec,
+                overlay_enable_expr,
+            ) = if let Some((sf, base_ef)) = exact_frame_range {
+                let visible_ef = if outgoing_hold_ms > 0 {
+                    base_ef.max(clip_output_frame_span(layer.start_ms, visible_end_ms, fps).1)
+                } else {
+                    base_ef
+                };
+                let needed_frames = base_ef.saturating_sub(sf).max(1);
+                let fps_f = f64::from(fps.max(1));
+                let exact_start_sec = (sf as f64) / fps_f;
+                let exact_dur_sec = (needed_frames as f64) / fps_f;
+                let eff_dur_ms = layer
+                    .duration_ms
+                    .max((exact_dur_sec * 1_000.0).ceil() as u32);
+                (
+                    exact_start_sec,
+                    sf,
+                    needed_frames,
+                    eff_dur_ms,
+                    exact_dur_sec,
+                    format!("gte(n,{sf})*lt(n,{visible_ef})"),
+                )
+            } else {
+                let s_sec = f64::from(layer.start_ms) / 1_000.0;
+                let v_end_sec = f64::from(visible_end_ms) / 1_000.0;
+                let (sf, _) = clip_output_frame_span(layer.start_ms, visible_end_ms, fps);
+                let base_ef = clip_output_frame_span(
+                    layer.start_ms,
+                    layer.start_ms.saturating_add(layer.duration_ms),
+                    fps,
+                )
+                .1;
+                let needed_frames = base_ef.saturating_sub(sf).max(1);
+                let eff_dur_ms = layer
+                    .duration_ms
+                    .max(((needed_frames as f64 / f64::from(fps.max(1))) * 1_000.0).ceil() as u32);
+                let d_sec = f64::from(eff_dur_ms) / 1_000.0;
+                (
+                    s_sec,
+                    sf,
+                    needed_frames,
+                    eff_dur_ms,
+                    d_sec,
+                    format!("gte(t,{s_sec:.3})*lt(t,{v_end_sec:.3})"),
+                )
+            };
 
             let source_duration_ms = if layer.is_still_image {
                 effective_clip_dur_ms.saturating_add(100)
@@ -1404,12 +1526,25 @@ fn build_filter_graph(
                             layer.speed,
                             ramp,
                         )
+                    } else if exact_frame_range.is_some() {
+                        format!(
+                            "[{input_idx}:v]{}",
+                            build_video_cfr_retime_filter_frames(
+                                fps,
+                                layer.speed,
+                                needed_clip_frames
+                            )
+                        )
                     } else {
                         format!(
                             "[{input_idx}:v]{}",
                             build_video_cfr_retime_filter(fps, layer.speed, effective_clip_dur_ms)
                         )
                     }
+                } else if exact_frame_range.is_some() {
+                    format!(
+                        "[{input_idx}:v]fps={fps},setpts=(PTS-STARTPTS),trim=start_frame=0:end_frame={needed_clip_frames}"
+                    )
                 } else {
                     format!(
                         "[{input_idx}:v]fps={fps},setpts=(PTS-STARTPTS),trim=duration={dur_sec:.3}"
@@ -1861,7 +1996,7 @@ fn build_filter_graph(
                     "color=c=black@0:s={width}x{height}:r={fps}:d={total_sec:.3},format=rgba[{canvas_zero_lbl}]"
                 ));
                 video_filters.push(format!(
-                    "[{canvas_zero_lbl}][{clip_label}]overlay=x='{x_expr}':y='{y_expr}':format=rgb:enable='gte(t,{start_sec:.3})*lt(t,{visible_end_sec:.3})':eof_action=repeat:shortest=0,format=rgba[{top_full_lbl}]"
+                    "[{canvas_zero_lbl}][{clip_label}]overlay=x='{x_expr}':y='{y_expr}':format=rgb:enable='{overlay_enable_expr}':eof_action=repeat:shortest=0,format=rgba[{top_full_lbl}]"
                 ));
                 video_filters.push(format!(
                     "[{top_full_lbl}]split[{top_rgb_in_lbl}][{top_a_in_lbl}]"
@@ -1878,11 +2013,11 @@ fn build_filter_graph(
                     "[{blended_rgba_lbl}][{top_a_lbl}]alphamerge[{blended_masked_lbl}]"
                 ));
                 video_filters.push(format!(
-                    "[{base_orig_lbl}][{blended_masked_lbl}]overlay=x=0:y=0:format=rgb:enable='gte(t,{start_sec:.3})*lt(t,{visible_end_sec:.3})':eof_action=repeat:shortest=0[{next_label}]"
+                    "[{base_orig_lbl}][{blended_masked_lbl}]overlay=x=0:y=0:format=rgb:enable='{overlay_enable_expr}':eof_action=repeat:shortest=0[{next_label}]"
                 ));
             } else {
                 video_filters.push(format!(
-                    "[{target_canvas_label}][{clip_label}]overlay=x='{x_expr}':y='{y_expr}':format=rgb:enable='gte(t,{start_sec:.3})*lt(t,{visible_end_sec:.3})':eof_action=repeat:shortest=0[{next_label}]"
+                    "[{target_canvas_label}][{clip_label}]overlay=x='{x_expr}':y='{y_expr}':format=rgb:enable='{overlay_enable_expr}':eof_action=repeat:shortest=0[{next_label}]"
                 ));
             }
             target_canvas_label = next_label;
