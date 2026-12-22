@@ -2,8 +2,8 @@
 
 use crate::features::render::domain::blend_modes::blend_linear_rgb;
 use crate::features::render::domain::brush::{
-    apply_brush_stroke, apply_brush_strokes, apply_brush_strokes_in_selection, BrushStrokeSpec,
-    BrushTarget,
+    apply_brush_strokes, apply_brush_strokes_in_selection, apply_mask_stroke_to_mask_canvas,
+    BrushStrokeSpec, BrushTarget, LayerBrushSession,
 };
 use crate::features::render::domain::color_space::{
     linear_luminance, linear_to_srgb, parse_hex_rgba, LinearRgba,
@@ -18,9 +18,11 @@ use crate::features::render::domain::levels_hsl::{apply_hsl_to_canvas, apply_lev
 use crate::features::render::domain::presets::ColorGradePreset;
 use crate::features::render::domain::selection::{
     apply_adjustment_in_selection, apply_tone_curve_in_selection, apply_with_selection,
-    SelectionSpec,
+    build_selection_mask, SelectionSpec,
 };
-use crate::features::render::domain::transform::{transform_layer_to_canvas, LayerTransformSpec};
+use crate::features::render::domain::transform::{
+    sample_bilinear_premultiplied, transform_layer_to_canvas, LayerTransformSpec,
+};
 use crate::features::render::domain::vector_layer::{
     paint_text_layer, render_shape_layer, TextCoverageMask, VectorContentSpec, VectorLayerSpec,
     VectorPlacement,
@@ -292,12 +294,22 @@ impl LinearCanvas {
         let offset_x = (target_width - dst_w) / 2;
         let offset_y = (target_height - dst_h) / 2;
 
+        let max_x = (self.width - 1) as f32;
+        let max_y = (self.height - 1) as f32;
         for y in 0..dst_h {
-            let src_y = ((y as f32 + 0.5) * (self.height as f32 / dst_h as f32)) - 0.5;
+            let src_y =
+                (((y as f32 + 0.5) * (self.height as f32 / dst_h as f32)) - 0.5).clamp(0.0, max_y);
             let dst_row = ((offset_y + y) as usize) * (target_width as usize);
             for x in 0..dst_w {
-                let src_x = ((x as f32 + 0.5) * (self.width as f32 / dst_w as f32)) - 0.5;
-                pixels[dst_row + (offset_x + x) as usize] = self.sample_bilinear(src_x, src_y);
+                let src_x = (((x as f32 + 0.5) * (self.width as f32 / dst_w as f32)) - 0.5)
+                    .clamp(0.0, max_x);
+                pixels[dst_row + (offset_x + x) as usize] = sample_bilinear_premultiplied(
+                    &self.pixels,
+                    self.width,
+                    self.height,
+                    src_x,
+                    src_y,
+                );
             }
         }
 
@@ -492,29 +504,6 @@ impl LinearCanvas {
         })
     }
 
-    fn sample_bilinear(&self, x: f32, y: f32) -> LinearRgba {
-        let max_x = (self.width - 1) as f32;
-        let max_y = (self.height - 1) as f32;
-        let cx = x.clamp(0.0, max_x);
-        let cy = y.clamp(0.0, max_y);
-
-        let x0 = cx.floor() as u32;
-        let y0 = cy.floor() as u32;
-        let x1 = (x0 + 1).min(self.width - 1);
-        let y1 = (y0 + 1).min(self.height - 1);
-        let tx = cx - x0 as f32;
-        let ty = cy - y0 as f32;
-
-        let p00 = self.pixel_at(x0, y0);
-        let p10 = self.pixel_at(x1, y0);
-        let p01 = self.pixel_at(x0, y1);
-        let p11 = self.pixel_at(x1, y1);
-
-        let top = lerp_rgba(p00, p10, tx);
-        let bottom = lerp_rgba(p01, p11, tx);
-        lerp_rgba(top, bottom, ty)
-    }
-
     #[inline]
     fn pixel_at(&self, x: u32, y: u32) -> LinearRgba {
         self.pixels[(y as usize) * (self.width as usize) + (x as usize)]
@@ -532,49 +521,43 @@ impl LinearCanvas {
             let ym = y.saturating_sub(1);
             let yp = (y + 1).min(h - 1);
             for x in 0..w {
+                let c11 = source[y * w + x];
+                if c11.a <= 1e-6 {
+                    continue;
+                }
                 let xm = x.saturating_sub(1);
                 let xp = (x + 1).min(w - 1);
 
-                let c00 = source[ym * w + xm];
-                let c10 = source[ym * w + x];
-                let c20 = source[ym * w + xp];
-                let c01 = source[y * w + xm];
-                let c11 = source[y * w + x];
-                let c21 = source[y * w + xp];
-                let c02 = source[yp * w + xm];
-                let c12 = source[yp * w + x];
-                let c22 = source[yp * w + xp];
-
-                let blur_r = (c00.r
-                    + 2.0 * c10.r
-                    + c20.r
-                    + 2.0 * c01.r
-                    + 4.0 * c11.r
-                    + 2.0 * c21.r
-                    + c02.r
-                    + 2.0 * c12.r
-                    + c22.r)
-                    / 16.0;
-                let blur_g = (c00.g
-                    + 2.0 * c10.g
-                    + c20.g
-                    + 2.0 * c01.g
-                    + 4.0 * c11.g
-                    + 2.0 * c21.g
-                    + c02.g
-                    + 2.0 * c12.g
-                    + c22.g)
-                    / 16.0;
-                let blur_b = (c00.b
-                    + 2.0 * c10.b
-                    + c20.b
-                    + 2.0 * c01.b
-                    + 4.0 * c11.b
-                    + 2.0 * c21.b
-                    + c02.b
-                    + 2.0 * c12.b
-                    + c22.b)
-                    / 16.0;
+                // Alpha-weighted 3x3 Gaussian blur so transparent/semi-transparent neighbors
+                // never inject halos or leak hidden RGB into visible edges.
+                let neighbors = [
+                    (source[ym * w + xm], 1.0_f32),
+                    (source[ym * w + x], 2.0_f32),
+                    (source[ym * w + xp], 1.0_f32),
+                    (source[y * w + xm], 2.0_f32),
+                    (c11, 4.0_f32),
+                    (source[y * w + xp], 2.0_f32),
+                    (source[yp * w + xm], 1.0_f32),
+                    (source[yp * w + x], 2.0_f32),
+                    (source[yp * w + xp], 1.0_f32),
+                ];
+                let mut sum_r = 0.0_f32;
+                let mut sum_g = 0.0_f32;
+                let mut sum_b = 0.0_f32;
+                let mut sum_a = 0.0_f32;
+                for (px, weight) in neighbors {
+                    let wa = weight * px.a.clamp(0.0, 1.0);
+                    sum_r += px.r * wa;
+                    sum_g += px.g * wa;
+                    sum_b += px.b * wa;
+                    sum_a += wa;
+                }
+                if sum_a <= 1e-6 {
+                    continue;
+                }
+                let blur_r = sum_r / sum_a;
+                let blur_g = sum_g / sum_a;
+                let blur_b = sum_b / sum_a;
 
                 let dst = &mut self.pixels[y * w + x];
                 dst.r = (c11.r + amount * (c11.r - blur_r)).max(0.0);
@@ -591,11 +574,14 @@ impl LinearCanvas {
             let ny = ((y as f32 + 0.5) / h) * 2.0 - 1.0;
             let row = (y as usize) * (self.width as usize);
             for x in 0..self.width {
+                let px = &mut self.pixels[row + x as usize];
+                if px.a <= 0.0 {
+                    continue;
+                }
                 let nx = ((x as f32 + 0.5) / w) * 2.0 - 1.0;
                 let radius_sq = (nx * nx + ny * ny) * 0.5;
                 let falloff = smoothstep(0.20, 1.0, radius_sq);
                 let gain = (vignette * 2.0 * falloff).exp2();
-                let px = &mut self.pixels[row + x as usize];
                 px.r = (px.r * gain).max(0.0);
                 px.g = (px.g * gain).max(0.0);
                 px.b = (px.b * gain).max(0.0);
@@ -760,14 +746,32 @@ pub(crate) fn render_retouch_layer(
         _ => place_raster_content(canvas_width, canvas_height, spec, source, index)?,
     };
 
-    if !spec.brush_strokes.is_empty() {
-        layer_canvas
-            .apply_brush_strokes_in_selection(&spec.brush_strokes, spec.selection.as_ref())?;
+    let has_brush_effects = base
+        .effects
+        .iter()
+        .any(|fx| matches!(fx, LayerEffectSpec::BrushStroke(_)));
+    let mut brush_session = if !spec.brush_strokes.is_empty() || has_brush_effects {
+        Some(LayerBrushSession::new(
+            layer_canvas.width(),
+            layer_canvas.height(),
+            spec.selection.as_ref(),
+        )?)
+    } else {
+        None
+    };
+
+    if let Some(ref mut session) = brush_session {
+        for stroke in &spec.brush_strokes {
+            session.apply_stroke(&mut layer_canvas, stroke)?;
+        }
     }
 
     for effect in &base.effects {
         match effect {
             LayerEffectSpec::GaussianBlur { radius } => {
+                if let Some(ref mut session) = brush_session {
+                    session.flush_mask_phase();
+                }
                 layer_canvas.apply_gaussian_blur(*radius)?;
             }
             LayerEffectSpec::DropShadow {
@@ -777,6 +781,9 @@ pub(crate) fn render_retouch_layer(
                 color_hex,
                 opacity,
             } => {
+                if let Some(ref mut session) = brush_session {
+                    session.flush_mask_phase();
+                }
                 layer_canvas.apply_drop_shadow(
                     *offset_x,
                     *offset_y,
@@ -790,9 +797,15 @@ pub(crate) fn render_retouch_layer(
                 color_hex,
                 opacity,
             } => {
+                if let Some(ref mut session) = brush_session {
+                    session.flush_mask_phase();
+                }
                 layer_canvas.apply_stroke_border(*width_px, color_hex, *opacity)?;
             }
             LayerEffectSpec::RoundedMask { radius_px } => {
+                if let Some(ref mut session) = brush_session {
+                    session.flush_mask_phase();
+                }
                 apply_rounded_mask_in_transform(
                     &mut layer_canvas,
                     src_w,
@@ -802,13 +815,18 @@ pub(crate) fn render_retouch_layer(
                 )?;
             }
             LayerEffectSpec::AlphaMask(mask) => {
+                if let Some(ref mut session) = brush_session {
+                    session.flush_mask_phase();
+                }
                 layer_canvas.apply_alpha_mask(mask)?;
             }
             LayerEffectSpec::ToneCurve(curve) => {
                 layer_canvas.apply_tone_curve(curve)?;
             }
             LayerEffectSpec::BrushStroke(stroke) => {
-                apply_brush_stroke(&mut layer_canvas, stroke)?;
+                if let Some(ref mut session) = brush_session {
+                    session.apply_stroke(&mut layer_canvas, stroke)?;
+                }
             }
         }
     }
@@ -938,6 +956,11 @@ pub(crate) fn render_adjustment_layer(
         spec.selection.as_ref(),
     )?;
 
+    let selection_mask = match spec.selection.as_ref() {
+        Some(sel) => Some(build_selection_mask(below.width(), below.height(), sel)?),
+        None => None,
+    };
+
     let mut mask: Option<LinearCanvas> = None;
     let mask_strokes: Vec<BrushStrokeSpec> = spec
         .brush_strokes
@@ -956,17 +979,29 @@ pub(crate) fn render_adjustment_layer(
             below.height(),
             LinearRgba::new(1.0, 1.0, 1.0, 1.0),
         )?;
-        mask_canvas.apply_brush_strokes_in_selection(&mask_strokes, spec.selection.as_ref())?;
+        for stroke in &mask_strokes {
+            apply_mask_stroke_to_mask_canvas(&mut mask_canvas, stroke, selection_mask.as_ref())?;
+        }
         mask = Some(mask_canvas);
     }
 
     for effect in &base.effects {
         match effect {
             LayerEffectSpec::GaussianBlur { radius } => {
-                adjusted.apply_gaussian_blur(*radius)?;
+                if let Some(sel) = spec.selection.as_ref() {
+                    apply_with_selection(&mut adjusted, sel, |working| {
+                        working.apply_gaussian_blur(*radius)
+                    })?;
+                } else {
+                    adjusted.apply_gaussian_blur(*radius)?;
+                }
             }
             LayerEffectSpec::ToneCurve(curve) => {
-                adjusted.apply_tone_curve(curve)?;
+                if let Some(sel) = spec.selection.as_ref() {
+                    apply_tone_curve_in_selection(&mut adjusted, curve, sel)?;
+                } else {
+                    adjusted.apply_tone_curve(curve)?;
+                }
             }
             LayerEffectSpec::AlphaMask(alpha_mask) => {
                 let mask_canvas = match mask.as_mut() {
@@ -1019,7 +1054,7 @@ pub(crate) fn render_adjustment_layer(
                         mask.as_mut().expect("mask canvas just initialized")
                     }
                 };
-                apply_brush_stroke(mask_canvas, stroke)?;
+                apply_mask_stroke_to_mask_canvas(mask_canvas, stroke, selection_mask.as_ref())?;
             }
             LayerEffectSpec::DropShadow { .. }
             | LayerEffectSpec::StrokeBorder { .. }
@@ -1041,17 +1076,6 @@ fn composite_blended_channel(
 ) -> f32 {
     let mixed_src = (1.0 - da) * src + da * blended;
     ((sa * mixed_src + da * (1.0 - sa) * dst) / out_a).max(0.0)
-}
-
-#[inline]
-fn lerp_rgba(a: LinearRgba, b: LinearRgba, t: f32) -> LinearRgba {
-    let inv = 1.0 - t;
-    LinearRgba {
-        r: a.r * inv + b.r * t,
-        g: a.g * inv + b.g * t,
-        b: a.b * inv + b.b * t,
-        a: a.a * inv + b.a * t,
-    }
 }
 
 #[inline]

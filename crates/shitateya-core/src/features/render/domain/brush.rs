@@ -163,19 +163,77 @@ pub(crate) fn apply_brush_strokes_with_mask(
     }
 
     let pixel_count = (w as usize) * (h as usize);
-    let mut mask_coverage = vec![1.0_f32; pixel_count];
-    let mut has_mask_edits = false;
-    let mut stroke_buffer = vec![0.0_f32; pixel_count];
-
+    let mut session = LayerBrushSession::from_selection_mask(selection_mask.cloned(), pixel_count);
     for stroke in strokes {
+        session.apply_stroke(canvas, stroke)?;
+    }
+    Ok(())
+}
+
+/// Stateful non-destructive brush & mask session shared across `spec.brush_strokes` and
+/// consecutive `LayerEffectSpec::BrushStroke` entries on a single layer canvas so `MaskReveal`
+/// can restore areas hidden by an earlier `MaskHide` while respecting `spec.selection` and
+/// preserving originally transparent pixels (`a == 0`).
+pub(crate) struct LayerBrushSession {
+    selection_mask: Option<SelectionMask>,
+    unmasked_alpha: Option<Vec<f32>>,
+    mask_coverage: Option<Vec<f32>>,
+    stroke_buffer: Vec<f32>,
+}
+
+impl LayerBrushSession {
+    pub(crate) fn new(
+        width: u32,
+        height: u32,
+        selection: Option<&SelectionSpec>,
+    ) -> Result<Self, RenderError> {
+        let selection_mask = match selection {
+            Some(spec) => Some(build_selection_mask(width, height, spec)?),
+            None => None,
+        };
+        Ok(Self::from_selection_mask(
+            selection_mask,
+            (width as usize) * (height as usize),
+        ))
+    }
+
+    fn from_selection_mask(selection_mask: Option<SelectionMask>, pixel_count: usize) -> Self {
+        Self {
+            selection_mask,
+            unmasked_alpha: None,
+            mask_coverage: None,
+            stroke_buffer: vec![0.0_f32; pixel_count],
+        }
+    }
+
+    /// Commits the current mask phase into `layer_canvas.a` (already written live) and resets
+    /// tracking before a rasterizing/alpha-modifying effect (`DropShadow`, `GaussianBlur`,
+    /// `StrokeBorder`, `RoundedMask`, `AlphaMask`).
+    pub(crate) fn flush_mask_phase(&mut self) {
+        self.unmasked_alpha = None;
+        self.mask_coverage = None;
+    }
+
+    pub(crate) fn apply_stroke(
+        &mut self,
+        canvas: &mut LinearCanvas,
+        stroke: &BrushStrokeSpec,
+    ) -> Result<(), RenderError> {
+        stroke.validate()?;
         if stroke.points.is_empty() || stroke.opacity <= 1e-6 {
-            continue;
+            return Ok(());
         }
 
-        stroke_buffer.fill(0.0);
-        rasterize_stroke_envelope(stroke, w, h, &mut stroke_buffer);
+        let w = canvas.width();
+        let h = canvas.height();
+        let pixel_count = (w as usize) * (h as usize);
+        if self.stroke_buffer.len() != pixel_count {
+            self.stroke_buffer.resize(pixel_count, 0.0);
+        }
+        self.stroke_buffer.fill(0.0);
+        rasterize_stroke_envelope(stroke, w, h, &mut self.stroke_buffer);
 
-        let sel_values = selection_mask.map(SelectionMask::values);
+        let sel_values = self.selection_mask.as_ref().map(SelectionMask::values);
         let stroke_opacity = stroke.opacity.clamp(0.0, 1.0);
 
         match stroke.target {
@@ -183,11 +241,11 @@ pub(crate) fn apply_brush_strokes_with_mask(
                 let paint_color = parse_hex_rgba(&stroke.color_hex);
                 let paint_alpha_scale = stroke_opacity * paint_color.a.clamp(0.0, 1.0);
                 if paint_alpha_scale <= 1e-6 {
-                    continue;
+                    return Ok(());
                 }
                 let pixels = canvas.pixels_mut();
                 for i in 0..pixel_count {
-                    let env = stroke_buffer[i];
+                    let env = self.stroke_buffer[i];
                     if env <= 1e-6 {
                         continue;
                     }
@@ -208,43 +266,116 @@ pub(crate) fn apply_brush_strokes_with_mask(
                         let out_b = (paint_color.b * sa + dst.b * da * inv_sa) / out_a;
                         pixels[i] = LinearRgba::new(out_r, out_g, out_b, out_a);
                     }
+                    if let (Some(ref mut unmasked), Some(ref mut cov)) =
+                        (&mut self.unmasked_alpha, &mut self.mask_coverage)
+                    {
+                        unmasked[i] = (sa + unmasked[i] * (1.0 - sa)).clamp(0.0, 1.0);
+                        if unmasked[i] > 1e-6 && cov[i] < 1.0 {
+                            cov[i] = (pixels[i].a / unmasked[i]).clamp(0.0, 1.0);
+                        }
+                    }
                 }
             }
             BrushTarget::MaskHide => {
-                has_mask_edits = true;
+                let (unmasked, cov) = ensure_mask_buffers(
+                    canvas,
+                    &mut self.unmasked_alpha,
+                    &mut self.mask_coverage,
+                    pixel_count,
+                );
+                let pixels = canvas.pixels_mut();
                 for i in 0..pixel_count {
-                    let env = stroke_buffer[i];
+                    let env = self.stroke_buffer[i];
                     if env <= 1e-6 {
                         continue;
                     }
                     let sel = sel_values.map_or(1.0, |vals| vals[i]);
                     let strength = (env * stroke_opacity * sel).clamp(0.0, 1.0);
-                    mask_coverage[i] = (mask_coverage[i] * (1.0 - strength)).clamp(0.0, 1.0);
+                    if strength <= 1e-6 {
+                        continue;
+                    }
+                    cov[i] = (cov[i] * (1.0 - strength)).clamp(0.0, 1.0);
+                    pixels[i].a = (unmasked[i] * cov[i]).clamp(0.0, 1.0);
                 }
             }
             BrushTarget::MaskReveal => {
-                has_mask_edits = true;
+                let (unmasked, cov) = ensure_mask_buffers(
+                    canvas,
+                    &mut self.unmasked_alpha,
+                    &mut self.mask_coverage,
+                    pixel_count,
+                );
+                let pixels = canvas.pixels_mut();
                 for i in 0..pixel_count {
-                    let env = stroke_buffer[i];
+                    let env = self.stroke_buffer[i];
                     if env <= 1e-6 {
                         continue;
                     }
                     let sel = sel_values.map_or(1.0, |vals| vals[i]);
                     let strength = (env * stroke_opacity * sel).clamp(0.0, 1.0);
-                    mask_coverage[i] =
-                        (mask_coverage[i] + (1.0 - mask_coverage[i]) * strength).clamp(0.0, 1.0);
+                    if strength <= 1e-6 {
+                        continue;
+                    }
+                    cov[i] = (cov[i] + (1.0 - cov[i]) * strength).clamp(0.0, 1.0);
+                    pixels[i].a = (unmasked[i] * cov[i]).clamp(0.0, 1.0);
                 }
             }
         }
-    }
 
-    if has_mask_edits {
-        let pixels = canvas.pixels_mut();
-        for (px, &m) in pixels.iter_mut().zip(mask_coverage.iter()) {
-            px.a = (px.a * m).clamp(0.0, 1.0);
+        Ok(())
+    }
+}
+
+fn ensure_mask_buffers<'a>(
+    canvas: &LinearCanvas,
+    unmasked_alpha: &'a mut Option<Vec<f32>>,
+    mask_coverage: &'a mut Option<Vec<f32>>,
+    pixel_count: usize,
+) -> (&'a mut Vec<f32>, &'a mut Vec<f32>) {
+    let unmasked =
+        unmasked_alpha.get_or_insert_with(|| canvas.pixels().iter().map(|px| px.a).collect());
+    let cov = mask_coverage.get_or_insert_with(|| vec![1.0_f32; pixel_count]);
+    (unmasked, cov)
+}
+
+/// Applies a single `MaskHide` or `MaskReveal` stroke directly onto an adjustment layer's mask
+/// canvas so `MaskReveal` can restore regions hidden by earlier `MaskHide` strokes or `AlphaMask`
+/// while strictly honoring an optional feathered `SelectionMask`.
+pub(crate) fn apply_mask_stroke_to_mask_canvas(
+    mask_canvas: &mut LinearCanvas,
+    stroke: &BrushStrokeSpec,
+    selection_mask: Option<&SelectionMask>,
+) -> Result<(), RenderError> {
+    stroke.validate()?;
+    if stroke.points.is_empty() || stroke.opacity <= 1e-6 {
+        return Ok(());
+    }
+    let w = mask_canvas.width();
+    let h = mask_canvas.height();
+    let pixel_count = (w as usize) * (h as usize);
+    let mut stroke_buffer = vec![0.0_f32; pixel_count];
+    rasterize_stroke_envelope(stroke, w, h, &mut stroke_buffer);
+
+    let sel_values = selection_mask.map(SelectionMask::values);
+    let stroke_opacity = stroke.opacity.clamp(0.0, 1.0);
+    let pixels = mask_canvas.pixels_mut();
+    for i in 0..pixel_count {
+        let env = stroke_buffer[i];
+        if env <= 1e-6 {
+            continue;
         }
+        let sel = sel_values.map_or(1.0, |vals| vals[i]);
+        let strength = (env * stroke_opacity * sel).clamp(0.0, 1.0);
+        if strength <= 1e-6 {
+            continue;
+        }
+        let a = pixels[i].a.clamp(0.0, 1.0);
+        pixels[i].a = match stroke.target {
+            BrushTarget::MaskHide => (a * (1.0 - strength)).clamp(0.0, 1.0),
+            BrushTarget::MaskReveal => (a + (1.0 - a) * strength).clamp(0.0, 1.0),
+            BrushTarget::Paint => a,
+        };
     }
-
     Ok(())
 }
 
