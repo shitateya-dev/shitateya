@@ -35,6 +35,17 @@ import {
 } from "../photo/photoErrorDiagnostics";
 import { getPhotoProState, photoProActions, usePhotoProState } from "../photo/photoProStore";
 import {
+  DELIVER_SOCIAL_PRESETS,
+  type DeliverComplianceCheck,
+  type DeliverComplianceStatus,
+  type DeliverSocialPresetId,
+  estimateExportFileSize,
+  evaluateDeliverCompliance,
+  getDeliverSocialPreset,
+  mapLegacySnsToDeliverPreset,
+  resolveDeliverPresetForCanvas,
+} from "./deliverPresetsEngine";
+import {
   type AudioSampleRateHz,
   type ComplianceStatus,
   EXPORT_QUALITY_PRESETS,
@@ -45,7 +56,6 @@ import {
   getSnsDeliveryPreset,
   LOUDNESS_TARGET_OPTIONS,
   type LoudnessTargetId,
-  SNS_DELIVERY_PRESETS,
   type SnsDeliveryPresetId,
   type VideoExportFormat,
 } from "./exportEstimator";
@@ -80,6 +90,7 @@ export interface ExportModalProps {
   initialPhotoFormat?: PhotoExportFormatOption;
   initialTarget?: ExportModalTab;
   initialSnsPresetId?: SnsDeliveryPresetId | null;
+  initialDeliverPresetId?: DeliverSocialPresetId | null;
   initialQualityPreset?: ExportQualityPresetId;
   initialVideoFormat?: VideoExportFormat;
   initialRangeMode?: ExportRangeMode;
@@ -115,6 +126,27 @@ const VIDEO_RESOLUTION_OPTIONS: readonly ResolutionOption[] = [
     height: preset.height,
     aspectPresetId: preset.id,
   })),
+  {
+    id: "instagram_4_5",
+    label: "4:5 Instagram フィード (1080×1350)",
+    width: 1080,
+    height: 1350,
+    aspectPresetId: "vertical_9_16",
+  },
+  {
+    id: "hd_720p",
+    label: "16:9 HD 720p 軽量 (1280×720)",
+    width: 1280,
+    height: 720,
+    aspectPresetId: "landscape_16_9",
+  },
+  {
+    id: "vertical_720p",
+    label: "9:16 縦型 720p 軽量 (720×1280)",
+    width: 720,
+    height: 1280,
+    aspectPresetId: "vertical_9_16",
+  },
 ];
 
 const PHOTO_SCALE_OPTIONS = [100, 75, 50, 200] as const;
@@ -238,11 +270,26 @@ function ComplianceIcon({ status }: { status: ComplianceStatus }) {
   }
 }
 
+function deliverComplianceBadgeStyle(status: DeliverComplianceStatus): string {
+  return status === "ok"
+    ? "border-[var(--status-ok)]/40 bg-[var(--status-ok)]/10 text-[var(--status-ok)]"
+    : "border-[var(--status-warn)]/50 bg-[var(--status-warn)]/15 text-[var(--status-warn)]";
+}
+
+function DeliverComplianceIcon({ status }: { status: DeliverComplianceStatus }) {
+  return status === "ok" ? (
+    <CheckCircle2 className="h-3 w-3 shrink-0" />
+  ) : (
+    <AlertTriangle className="h-3 w-3 shrink-0" />
+  );
+}
+
 export function ExportModal({
   studio,
   initialPhotoFormat = "png",
   initialTarget,
   initialSnsPresetId = null,
+  initialDeliverPresetId = null,
   initialQualityPreset = "sns_standard",
   initialVideoFormat = "mp4_h264",
   initialRangeMode,
@@ -256,6 +303,18 @@ export function ExportModal({
 }: ExportModalProps) {
   const proState = usePhotoProState();
   const queueJobs = useRenderQueueJobs();
+  const projectVideoWidth = studio.timeline?.width ?? studio.project?.canvas.width ?? 1920;
+  const projectVideoHeight = studio.timeline?.height ?? studio.project?.canvas.height ?? 1080;
+  const projectVideoFps = studio.timeline?.fps ?? studio.project?.canvas.fps ?? 30;
+  const resolvedInitialDeliverId =
+    initialDeliverPresetId ?? mapLegacySnsToDeliverPreset(initialSnsPresetId);
+  const initialDeliverSpec = resolvedInitialDeliverId
+    ? resolveDeliverPresetForCanvas(resolvedInitialDeliverId, {
+        width: projectVideoWidth,
+        height: projectVideoHeight,
+        fps: projectVideoFps,
+      })
+    : null;
   const initialSnsSpec = initialSnsPresetId ? getSnsDeliveryPreset(initialSnsPresetId) : null;
   const hasInitialIo =
     ioRangeMs != null &&
@@ -272,14 +331,15 @@ export function ExportModal({
     getExportQualityPreset(initialQualityPreset).defaultImageQuality,
   );
 
+  const [activeDeliverPresetId, setActiveDeliverPresetId] = useState<DeliverSocialPresetId | null>(
+    resolvedInitialDeliverId,
+  );
   const [activeSnsPresetId, setActiveSnsPresetId] = useState<SnsDeliveryPresetId | null>(
-    initialSnsPresetId,
+    initialSnsPresetId ?? initialDeliverSpec?.preset.legacySnsPresetId ?? null,
   );
   const [videoFormat, setVideoFormat] = useState<VideoExportFormat>(
-    initialSnsSpec?.format ?? initialVideoFormat,
+    initialDeliverSpec?.format ?? initialSnsSpec?.format ?? initialVideoFormat,
   );
-  const projectVideoWidth = studio.timeline?.width ?? studio.project?.canvas.width ?? 1920;
-  const projectVideoHeight = studio.timeline?.height ?? studio.project?.canvas.height ?? 1080;
 
   const resolutionOptions = useMemo<readonly ResolutionOption[]>(() => {
     const matchesPreset = VIDEO_RESOLUTION_OPTIONS.some(
@@ -308,18 +368,23 @@ export function ExportModal({
   };
 
   const [videoResolutionId, setVideoResolutionId] = useState<string>(() => {
+    if (initialDeliverSpec) {
+      return initialDeliverSpec.resolutionOptionId;
+    }
     if (initialSnsSpec) {
       return initialSnsSpec.width === 3840 ? "uhd_4k" : initialSnsSpec.aspectPresetId;
     }
     return resolveProjectResolutionId();
   });
   const [videoFps, setVideoFps] = useState<number>(
-    initialSnsSpec?.fps ?? studio.timeline?.fps ?? 30,
+    initialDeliverSpec?.fps ?? initialSnsSpec?.fps ?? projectVideoFps,
   );
   const [qualityPreset, setQualityPreset] = useState<ExportQualityPresetId>(
-    initialSnsSpec?.qualityPreset ?? initialQualityPreset,
+    initialDeliverSpec?.qualityPreset ?? initialSnsSpec?.qualityPreset ?? initialQualityPreset,
   );
-  const [customBitrateKbps, setCustomBitrateKbps] = useState<number | null>(null);
+  const [customBitrateKbps, setCustomBitrateKbps] = useState<number | null>(
+    initialDeliverSpec?.targetVideoBitrateKbps ?? null,
+  );
   const [rangeMode, setRangeMode] = useState<ExportRangeMode>(
     initialRangeMode ?? (hasInitialIo ? "io_range" : "full"),
   );
@@ -331,10 +396,10 @@ export function ExportModal({
     return Math.max(0, (studio.timeline?.totalDurationMs ?? 0) / 1000);
   });
   const [loudnessTarget, setLoudnessTarget] = useState<LoudnessTargetId>(
-    initialSnsSpec?.loudnessTarget ?? initialLoudnessTarget,
+    initialDeliverSpec?.loudnessTarget ?? initialSnsSpec?.loudnessTarget ?? initialLoudnessTarget,
   );
   const [audioSampleRateHz, setAudioSampleRateHz] = useState<AudioSampleRateHz>(
-    initialSnsSpec?.audioSampleRateHz ?? 48000,
+    initialDeliverSpec?.audioSampleRateHz ?? initialSnsSpec?.audioSampleRateHz ?? 48000,
   );
   const [mixPreset, setMixPreset] = useState<AudioMixPresetDto>(
     studio.timeline?.activeMixPreset ?? "full_mix",
@@ -354,7 +419,7 @@ export function ExportModal({
   useEffect(() => {
     if (!studio.exportModalOpen) return;
     setTarget(initialTarget ?? (studio.workspace === "timeline" ? "video" : "photo"));
-    if (!initialSnsPresetId) {
+    if (!initialSnsPresetId && !initialDeliverPresetId) {
       const exactMatch = VIDEO_RESOLUTION_OPTIONS.find(
         (item) => item.width === projectVideoWidth && item.height === projectVideoHeight,
       );
@@ -376,6 +441,7 @@ export function ExportModal({
       setOutPointSec(Math.max(0, studio.timeline.totalDurationMs / 1000));
     }
   }, [
+    initialDeliverPresetId,
     initialSnsPresetId,
     initialTarget,
     ioRangeMs?.inPointMs,
@@ -434,6 +500,80 @@ export function ExportModal({
   const outputPhotoHeight = Math.max(1, Math.round((basePhotoHeight * photoScalePercent) / 100));
 
   const timelineTotalMs = studio.timeline?.totalDurationMs ?? 0;
+
+  const activeDeliverPreset = useMemo(
+    () => (activeDeliverPresetId ? getDeliverSocialPreset(activeDeliverPresetId) : null),
+    [activeDeliverPresetId],
+  );
+
+  const complianceTargetPreset = useMemo(
+    () =>
+      activeDeliverPreset ??
+      getDeliverSocialPreset(
+        projectVideoHeight > projectVideoWidth ? "shorts_tiktok_reels" : "youtube_1080p",
+      ),
+    [activeDeliverPreset, projectVideoHeight, projectVideoWidth],
+  );
+
+  const deliverEstimate = useMemo(
+    () =>
+      estimateExportFileSize({
+        width: selectedResolution.width,
+        height: selectedResolution.height,
+        fps: videoFps,
+        format: videoFormat,
+        qualityPreset,
+        targetVideoBitrateKbps: customBitrateKbps,
+        audioBitrateKbps:
+          activeDeliverPreset?.audioBitrateKbps ?? (qualityPreset === "master" ? 320 : 192),
+        includeAudio: true,
+        totalDurationMs: timelineTotalMs,
+        rangeMode,
+        inPointMs: Math.round(inPointSec * 1000),
+        outPointMs: Math.round(outPointSec * 1000),
+      }),
+    [
+      activeDeliverPreset?.audioBitrateKbps,
+      customBitrateKbps,
+      inPointSec,
+      outPointSec,
+      qualityPreset,
+      rangeMode,
+      selectedResolution.height,
+      selectedResolution.width,
+      timelineTotalMs,
+      videoFormat,
+      videoFps,
+    ],
+  );
+
+  const deliverCompliance = useMemo(
+    () =>
+      evaluateDeliverCompliance(
+        complianceTargetPreset,
+        {
+          width: projectVideoWidth,
+          height: projectVideoHeight,
+          fps: projectVideoFps,
+        },
+        Math.round(deliverEstimate.effectiveDurationSec * 1000),
+        loudnessTarget,
+        {
+          width: selectedResolution.width,
+          height: selectedResolution.height,
+        },
+      ),
+    [
+      complianceTargetPreset,
+      deliverEstimate.effectiveDurationSec,
+      loudnessTarget,
+      projectVideoFps,
+      projectVideoHeight,
+      projectVideoWidth,
+      selectedResolution.height,
+      selectedResolution.width,
+    ],
+  );
 
   const estimate = useMemo(() => {
     if (target === "photo") {
@@ -525,9 +665,11 @@ export function ExportModal({
           : safeBase;
     const staged = createCustomRenderJob({
       projectId: studio.project.id,
-      label: activeSnsPresetId
-        ? `${getSnsDeliveryPreset(activeSnsPresetId).shortLabel} (${videoFps}fps)`
-        : `${selectedResolution.label.split(" ")[0]} ${videoFormat === "webm_vp9" ? "WebM" : "MP4"} (${videoFps}fps)`,
+      label: activeDeliverPreset
+        ? `${activeDeliverPreset.shortLabel} (${videoFps}fps)`
+        : activeSnsPresetId
+          ? `${getSnsDeliveryPreset(activeSnsPresetId).shortLabel} (${videoFps}fps)`
+          : `${selectedResolution.label.split(" ")[0]} ${videoFormat === "webm_vp9" ? "WebM" : "MP4"} (${videoFps}fps)`,
       format: videoFormat,
       outputName: outputNameWithMix,
       width: selectedResolution.width,
@@ -535,8 +677,8 @@ export function ExportModal({
       fps: videoFps,
       qualityPreset,
       loudnessLufs: loudnessTargetToLufs(loudnessTarget),
-      durationMs: Math.round(estimate.effectiveDurationSec * 1000),
-      estimatedBytes: estimate.estimatedBytes,
+      durationMs: Math.round(deliverEstimate.effectiveDurationSec * 1000),
+      estimatedBytes: deliverEstimate.estimatedBytes,
       aspectPresetId: selectedResolution.aspectPresetId,
       mixPreset,
       includeSubtitles,
@@ -584,8 +726,31 @@ export function ExportModal({
     void handleRunRenderQueue(requeued);
   };
 
+  const handleApplyDeliverPreset = (presetId: DeliverSocialPresetId) => {
+    const resolved = resolveDeliverPresetForCanvas(presetId, {
+      width: projectVideoWidth,
+      height: projectVideoHeight,
+      fps: projectVideoFps,
+    });
+    setActiveDeliverPresetId(presetId);
+    setActiveSnsPresetId(resolved.preset.legacySnsPresetId ?? null);
+    setVideoFormat(resolved.format);
+    setVideoResolutionId(resolved.resolutionOptionId);
+    setVideoFps(resolved.fps);
+    setQualityPreset(resolved.qualityPreset);
+    setLoudnessTarget(resolved.loudnessTarget);
+    setAudioSampleRateHz(resolved.audioSampleRateHz);
+    setCustomBitrateKbps(resolved.targetVideoBitrateKbps);
+  };
+
   const handleApplySnsPreset = (presetId: SnsDeliveryPresetId) => {
+    const mapped = mapLegacySnsToDeliverPreset(presetId);
+    if (mapped) {
+      handleApplyDeliverPreset(mapped);
+      return;
+    }
     const spec = getSnsDeliveryPreset(presetId);
+    setActiveDeliverPresetId(null);
     setActiveSnsPresetId(presetId);
     setVideoFormat(spec.format);
     setVideoResolutionId(spec.width === 3840 ? "uhd_4k" : spec.aspectPresetId);
@@ -596,10 +761,40 @@ export function ExportModal({
     setCustomBitrateKbps(null);
   };
 
+  const handleApplyComplianceAction = (check: DeliverComplianceCheck) => {
+    const action = check.suggestedAction;
+    if (!action) return;
+    switch (action.type) {
+      case "open_project_settings":
+        if (onOpenProjectSettings) {
+          onOpenProjectSettings();
+        } else {
+          setVideoResolutionId(resolveProjectResolutionId());
+        }
+        break;
+      case "match_canvas_resolution":
+        setVideoResolutionId(resolveProjectResolutionId());
+        break;
+      case "apply_loudness":
+        if (action.targetLoudness) {
+          setLoudnessTarget(action.targetLoudness);
+        }
+        break;
+      case "trim_to_limit":
+        if (action.targetMaxDurationMs && action.targetMaxDurationMs > 0) {
+          setRangeMode("io_range");
+          setInPointSec(0);
+          setOutPointSec(Math.round((action.targetMaxDurationMs / 1000) * 10) / 10);
+        }
+        break;
+    }
+  };
+
   const handleSelectQualityPreset = (nextPreset: ExportQualityPresetId) => {
     setQualityPreset(nextPreset);
     setPhotoQuality(getExportQualityPreset(nextPreset).defaultImageQuality);
     setCustomBitrateKbps(null);
+    setActiveDeliverPresetId(null);
     setActiveSnsPresetId(null);
   };
 
@@ -735,7 +930,7 @@ export function ExportModal({
     >
       <div
         data-testid="export-modal-dialog"
-        className="flex max-h-[85vh] w-full max-w-[560px] flex-col overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] shadow-2xl"
+        className="flex max-h-[85vh] w-full max-w-[604px] flex-col overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] shadow-2xl"
       >
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-default)] px-3.5 py-2.5">
@@ -777,21 +972,21 @@ export function ExportModal({
               data-export-tab="photo"
               aria-pressed={target === "photo"}
               onClick={() => setTarget("photo")}
-              className={`flex items-center justify-center gap-1.5 rounded-[2px] py-1.5 text-[11px] font-medium ${
+              className={`flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] py-1.5 text-[11px] font-medium ${
                 target === "photo"
                   ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
               }`}
             >
               <ImageIcon className="h-3.5 w-3.5 shrink-0" />
-              <span>静止画 (Photo)</span>
+              <span>静止画</span>
             </button>
             <button
               type="button"
               data-export-tab="video"
               aria-pressed={target === "video"}
               onClick={() => setTarget("video")}
-              className={`flex items-center justify-center gap-1.5 rounded-[2px] py-1.5 text-[11px] font-medium ${
+              className={`flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] py-1.5 text-[11px] font-medium ${
                 target === "video"
                   ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -806,7 +1001,7 @@ export function ExportModal({
               data-testid="export-tab-queue"
               aria-pressed={target === "queue"}
               onClick={() => setTarget("queue")}
-              className={`flex items-center justify-center gap-1.5 rounded-[2px] py-1.5 text-[11px] font-medium ${
+              className={`flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] py-1.5 text-[11px] font-medium ${
                 target === "queue"
                   ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -944,33 +1139,135 @@ export function ExportModal({
             </div>
           ) : (
             <div className="space-y-3 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2.5">
-              {/* One-click SNS delivery presets */}
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
-                  <Sparkles className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
-                  <span>SNS 配信プリセット（ワンクリック適用）</span>
+              {/* One-click Deliver social presets */}
+              <div className="space-y-1.5" data-testid="deliver-presets-strip">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
+                    <span className="whitespace-nowrap">配信プリセット（ワンクリック適用）</span>
+                  </div>
+                  <button
+                    type="button"
+                    data-sns-preset="youtube_4k"
+                    aria-pressed={activeSnsPresetId === "youtube_4k"}
+                    onClick={() => handleApplySnsPreset("youtube_4k")}
+                    className={`shrink-0 whitespace-nowrap rounded-[3px] border px-2 py-0.5 text-[10px] font-medium ${
+                      activeSnsPresetId === "youtube_4k"
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    YouTube 4K
+                  </button>
                 </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {SNS_DELIVERY_PRESETS.map((preset) => (
+                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                  {DELIVER_SOCIAL_PRESETS.map((preset) => (
                     <button
                       key={preset.id}
                       type="button"
-                      data-sns-preset={preset.id}
-                      aria-pressed={activeSnsPresetId === preset.id}
-                      onClick={() => handleApplySnsPreset(preset.id)}
-                      className={`flex flex-col items-start rounded-[3px] border px-2 py-1.5 text-left ${
-                        activeSnsPresetId === preset.id
+                      data-deliver-social-preset={preset.id}
+                      {...(preset.legacySnsPresetId
+                        ? { "data-sns-preset": preset.legacySnsPresetId }
+                        : {})}
+                      aria-pressed={activeDeliverPresetId === preset.id}
+                      title={preset.description}
+                      onClick={() => handleApplyDeliverPreset(preset.id)}
+                      className={`flex min-w-0 flex-col items-start gap-0.5 overflow-hidden whitespace-nowrap rounded-[3px] border px-2 py-1.5 text-left ${
+                        activeDeliverPresetId === preset.id
                           ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                           : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                       }`}
                     >
-                      <span className="text-[11px] font-medium">{preset.shortLabel}</span>
-                      <span className="text-[10px] text-[var(--text-muted)]">
-                        {preset.description}
+                      <span className="w-full truncate whitespace-nowrap text-[11px] font-medium">
+                        {preset.shortLabel}
+                      </span>
+                      <span className="w-full truncate whitespace-nowrap text-[10px] tabular-nums text-[var(--text-muted)]">
+                        {preset.badge}
                       </span>
                     </button>
                   ))}
                 </div>
+              </div>
+
+              {/* Pre-flight platform compliance checklist */}
+              <div
+                data-testid="deliver-compliance-checklist"
+                data-compliance-overall={deliverCompliance.overallStatus}
+                className="space-y-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-[10px] font-medium text-[var(--text-secondary)]">
+                    事前適合チェック：{deliverCompliance.presetLabel}
+                  </span>
+                  <span
+                    data-testid="deliver-compliance-summary-badge"
+                    className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium ${deliverComplianceBadgeStyle(deliverCompliance.overallStatus)}`}
+                  >
+                    <DeliverComplianceIcon status={deliverCompliance.overallStatus} />
+                    <span>
+                      {deliverCompliance.overallStatus === "ok"
+                        ? "適合"
+                        : `要確認 ${deliverCompliance.warningCount}件`}
+                    </span>
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {deliverCompliance.checks.map((check) => (
+                    <span
+                      key={check.id}
+                      data-deliver-check={check.id}
+                      data-deliver-check-status={check.status}
+                      title={check.message}
+                      className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] ${deliverComplianceBadgeStyle(check.status)}`}
+                    >
+                      <DeliverComplianceIcon status={check.status} />
+                      <span>
+                        {check.label}：{check.status === "ok" ? "適合" : "要確認"}
+                      </span>
+                    </span>
+                  ))}
+                </div>
+                {deliverCompliance.warningCount === 0 ? (
+                  <p className="m-0 text-[10px] text-[var(--status-ok)]">
+                    縦横比・尺上限・音量基準・解像度のすべてが配信推奨条件に適合しています。
+                  </p>
+                ) : (
+                  <div className="space-y-1 pt-0.5">
+                    {deliverCompliance.checks
+                      .filter((check) => check.status === "warn")
+                      .map((check) => (
+                        <div
+                          key={check.id}
+                          data-deliver-warning={check.id}
+                          className="flex items-center justify-between gap-2 rounded-[2px] border border-[var(--status-warn)]/35 bg-[var(--status-warn)]/10 px-2 py-1 text-[10px] text-[var(--text-primary)]"
+                        >
+                          <span className="min-w-0 leading-snug">{check.message}</span>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {check.id === "aspect" && onOpenProjectSettings && (
+                              <button
+                                type="button"
+                                data-testid="deliver-keep-canvas-aspect-btn"
+                                onClick={() => setVideoResolutionId(resolveProjectResolutionId())}
+                                className="whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                              >
+                                作品比率を維持
+                              </button>
+                            )}
+                            {check.suggestedAction && (
+                              <button
+                                type="button"
+                                data-testid={`deliver-fix-${check.id}-btn`}
+                                onClick={() => handleApplyComplianceAction(check)}
+                                className="whitespace-nowrap rounded-[2px] border border-[var(--status-warn)]/60 bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-warn)] hover:bg-[var(--status-warn)]/20"
+                              >
+                                {check.suggestedAction.label}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                )}
               </div>
 
               {/* Format & Resolution */}
@@ -990,6 +1287,7 @@ export function ExportModal({
                         data-video-format={fmt.id}
                         onClick={() => {
                           setVideoFormat(fmt.id);
+                          setActiveDeliverPresetId(null);
                           setActiveSnsPresetId(null);
                         }}
                         className={`rounded-[3px] border py-1 text-[10px] font-medium ${
@@ -1011,6 +1309,7 @@ export function ExportModal({
                     value={videoResolutionId}
                     onChange={(e) => {
                       setVideoResolutionId(e.target.value);
+                      setActiveDeliverPresetId(null);
                       setActiveSnsPresetId(null);
                     }}
                     className="w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
@@ -1033,6 +1332,7 @@ export function ExportModal({
                     value={videoFps}
                     onChange={(e) => {
                       setVideoFps(Number(e.target.value));
+                      setActiveDeliverPresetId(null);
                       setActiveSnsPresetId(null);
                     }}
                     className="w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)] tabular-nums outline-none"
@@ -1433,26 +1733,47 @@ export function ExportModal({
           ) : (
             <>
               <div className="flex items-baseline justify-between gap-2">
-                <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                <span className="whitespace-nowrap text-[11px] font-medium text-[var(--text-secondary)]">
                   推定ファイル容量
                 </span>
-                <div className="flex items-baseline gap-2 tabular-nums">
+                <div className="flex flex-wrap items-baseline justify-end gap-x-2 gap-y-0.5 tabular-nums">
                   <span
                     data-testid="export-estimated-size"
-                    className="text-[13px] font-semibold text-[var(--text-primary)]"
+                    className="whitespace-nowrap text-[13px] font-semibold text-[var(--text-primary)]"
                   >
-                    {estimate.formattedSize}
+                    {target === "video"
+                      ? `約 ${deliverEstimate.formattedSize}`
+                      : estimate.formattedSize}
                   </span>
-                  {estimate.isVideo && (
-                    <span className="text-[10px] text-[var(--text-muted)]">
-                      合計 {formatMbps(estimate.totalBitrateKbps)} ·{" "}
-                      {estimate.effectiveDurationSec.toFixed(1)}秒
+                  {target === "video" && (
+                    <span
+                      data-testid="export-estimated-bitrate"
+                      className="whitespace-nowrap text-[10px] text-[var(--text-muted)]"
+                    >
+                      映像 {deliverEstimate.videoMbps.toFixed(1)} Mbps / 音声{" "}
+                      {deliverEstimate.audioKbps} kbps ·{" "}
+                      {deliverEstimate.effectiveDurationSec.toFixed(1)}秒
                     </span>
                   )}
                 </div>
               </div>
 
-              <div className="flex flex-wrap gap-1">
+              <div className="flex flex-wrap items-center gap-1">
+                {target === "video" && (
+                  <span
+                    data-testid="export-summary-compliance-pill"
+                    data-compliance-status={deliverCompliance.overallStatus}
+                    className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium ${deliverComplianceBadgeStyle(deliverCompliance.overallStatus)}`}
+                  >
+                    <DeliverComplianceIcon status={deliverCompliance.overallStatus} />
+                    <span>
+                      {complianceTargetPreset.shortLabel}：
+                      {deliverCompliance.overallStatus === "ok"
+                        ? "適合"
+                        : `要確認 ${deliverCompliance.warningCount}件`}
+                    </span>
+                  </span>
+                )}
                 {(target === "video"
                   ? estimate.platformChecks
                   : estimate.platformChecks.filter((c) => c.platformId === "x_post")
@@ -1462,7 +1783,7 @@ export function ExportModal({
                     data-compliance-platform={check.platformId}
                     data-compliance-status={check.status}
                     title={check.reason}
-                    className={`inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] ${complianceBadgeStyle(check.status)}`}
+                    className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] ${complianceBadgeStyle(check.status)}`}
                   >
                     <ComplianceIcon status={check.status} />
                     <span>{check.label}</span>
@@ -1543,7 +1864,7 @@ export function ExportModal({
                 data-testid="export-add-to-queue-btn"
                 disabled={isExportRunning}
                 onClick={handleAddCurrentSettingsToQueue}
-                className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)]/70 hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)]/70 hover:bg-[var(--bg-hover)] disabled:opacity-50"
               >
                 <Plus className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
                 <span>キューへ追加</span>
@@ -1552,7 +1873,7 @@ export function ExportModal({
                 <button
                   type="button"
                   onClick={() => studio.setExportModalOpen(false)}
-                  className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  className="whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 >
                   キャンセル
                 </button>
@@ -1560,7 +1881,7 @@ export function ExportModal({
                   type="button"
                   disabled={isExportRunning}
                   onClick={() => void handleRunExport()}
-                  className="rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[#111318] hover:brightness-110 disabled:opacity-50"
+                  className="whitespace-nowrap rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[#111318] hover:brightness-110 disabled:opacity-50"
                 >
                   {primaryActionLabel}
                 </button>
