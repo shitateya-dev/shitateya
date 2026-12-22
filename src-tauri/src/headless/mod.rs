@@ -1,0 +1,413 @@
+//! Headless entrypoints invoked from `main.rs` before Tauri/WebView initialization,
+//! plus shared `.sht` project-bundle persistence used by MCP, CLI, and GUI live sync.
+//!
+//! MCP tool handlers are vertically sliced by studio/domain (`project`, `photo`,
+//! `timeline`, `audio`, `subtitles`, `presets`) so concurrent changes in separate
+//! studios stay isolated within their own submodule.
+
+mod args;
+mod audio;
+mod cli;
+mod photo;
+mod presets;
+mod project;
+mod subtitles;
+mod timeline;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::{self, BufRead, Write};
+use std::sync::Mutex;
+use std::time::UNIX_EPOCH;
+
+use serde_json::Value;
+use shitateya_core::app::{CoreError, ShitateyaApp};
+use shitateya_core::features::agent_bridge::application::flows::McpDispatchFlow;
+use shitateya_core::features::agent_bridge::application::ports::McpToolExecutorPort;
+use shitateya_core::features::agent_bridge::domain::{
+    format_missing_id_hint, AgentBridgeError, FileFingerprint,
+};
+use shitateya_core::features::project::application::flows::ProjectSnapshot;
+use shitateya_core::features::project::domain::ProjectError;
+use shitateya_core::features::timeline::domain::{TimelineError, TimelineSequence};
+
+pub use cli::run_cli;
+
+pub fn version_line() -> String {
+    format!("shitateya {}", env!("CARGO_PKG_VERSION"))
+}
+
+pub fn usage_text() -> &'static str {
+    "Shitateya — Non-destructive photo, composite & timeline video studio\n\
+\n\
+Usage:\n\
+  shitateya [project.sht]                          Launch desktop GUI (optionally opening a .sht file)\n\
+  shitateya --version | -V                         Print version and exit\n\
+  shitateya --help | -h                            Show this help message\n\
+  shitateya cli <subcommand> [args...]             Run headless CLI against shitateya-core\n\
+  shitateya mcp                                    Run headless stdio MCP server (JSON-RPC 2.0)\n\
+\n\
+CLI subcommands:\n\
+  shitateya cli info                               Print engine capabilities as JSON\n\
+  shitateya cli tools                              List available MCP tool descriptors as JSON\n\
+  shitateya cli init <project.sht> [options]       Create a non-destructive .sht project file\n\
+  shitateya cli inspect <project.sht>              Inspect canvas, media pool, layers, and timeline\n\
+  shitateya cli apply <project.sht> <op> [json]    Execute an edit operation and persist .sht\n\
+  shitateya cli render-frame <project.sht> <ms> <out.png>  Render timeline preview frame PNG\n\
+  shitateya cli export-image <project.sht> <out>   Export rendered still image (png/jpeg/webp)\n\
+  shitateya cli export-psd <project.sht> <out.psd> Export Photoshop multi-layer .psd document\n\
+  shitateya cli export-video <project.sht> <out>   Export timeline video via FFmpeg (mp4)\n"
+}
+
+/// Reads the file mtime + size fingerprint used to detect external changes.
+pub fn read_file_fingerprint(path: &str) -> Result<Option<FileFingerprint>, String> {
+    let metadata = match fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("Failed to stat '{path}': {err}")),
+    };
+    let modified_unix_nanos = metadata
+        .modified()
+        .ok()
+        .and_then(|ts| ts.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |dur| dur.as_nanos());
+    Ok(Some(FileFingerprint {
+        modified_unix_nanos,
+        size_bytes: metadata.len(),
+    }))
+}
+
+/// Loads a `.sht` (or legacy `.json`) project bundle including Photo, MediaPool,
+/// and Timeline into `app`.
+pub fn load_project_bundle(
+    app: &ShitateyaApp,
+    project_path: &str,
+    source: &str,
+) -> Result<(ProjectSnapshot, TimelineSequence), String> {
+    let snapshot = app
+        .open_project_from_path(project_path, source)
+        .map_err(|err| err.to_string())?;
+    let timeline = app
+        .get_timeline(&snapshot.document.id)
+        .map_err(|err| err.to_string())?;
+    Ok((snapshot, timeline))
+}
+
+/// Persists Photo, MediaPool, and Timeline atomically into a single `.sht` file.
+pub fn save_project_bundle(
+    app: &ShitateyaApp,
+    project_id: &str,
+    project_path: &str,
+) -> Result<(ProjectSnapshot, TimelineSequence), String> {
+    let snapshot = app
+        .save_project_to_path(project_id, project_path)
+        .map_err(|err| err.to_string())?;
+    let timeline = app
+        .get_timeline(project_id)
+        .map_err(|err| err.to_string())?;
+    Ok((snapshot, timeline))
+}
+
+struct LoadedSession {
+    project_id: String,
+    fingerprint: Option<FileFingerprint>,
+}
+
+/// Session-aware MCP tool executor backed by `ShitateyaApp` and atomic `.sht` files.
+pub struct ShitateyaMcpExecutor<'a> {
+    app: &'a ShitateyaApp,
+    source: String,
+    sessions: Mutex<HashMap<String, LoadedSession>>,
+}
+
+impl<'a> ShitateyaMcpExecutor<'a> {
+    pub fn new(app: &'a ShitateyaApp, source: impl Into<String>) -> Self {
+        Self {
+            app,
+            source: source.into(),
+            sessions: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn ensure_loaded(&self, project_path: &str) -> Result<String, AgentBridgeError> {
+        let current_fp =
+            read_file_fingerprint(project_path).map_err(AgentBridgeError::SyncFailure)?;
+        {
+            let guard = self.sessions.lock().map_err(|_| {
+                AgentBridgeError::SyncFailure("MCP session lock poisoned".to_string())
+            })?;
+            if let Some(session) = guard.get(project_path) {
+                if session.fingerprint == current_fp {
+                    return Ok(session.project_id.clone());
+                }
+            }
+        }
+
+        let (snapshot, _) = load_project_bundle(self.app, project_path, &self.source)
+            .map_err(AgentBridgeError::SyncFailure)?;
+        let project_id = snapshot.document.id.clone();
+
+        let mut guard = self
+            .sessions
+            .lock()
+            .map_err(|_| AgentBridgeError::SyncFailure("MCP session lock poisoned".to_string()))?;
+        guard.insert(
+            project_path.to_string(),
+            LoadedSession {
+                project_id: project_id.clone(),
+                fingerprint: current_fp,
+            },
+        );
+        Ok(project_id)
+    }
+
+    fn persist_session(
+        &self,
+        project_path: &str,
+        project_id: &str,
+    ) -> Result<(ProjectSnapshot, TimelineSequence, String), AgentBridgeError> {
+        let (snapshot, timeline) = save_project_bundle(self.app, project_id, project_path)
+            .map_err(AgentBridgeError::SyncFailure)?;
+        let saved_path = snapshot
+            .file_path
+            .clone()
+            .unwrap_or_else(|| project_path.to_string());
+        let fp = read_file_fingerprint(&saved_path).map_err(AgentBridgeError::SyncFailure)?;
+
+        let mut guard = self
+            .sessions
+            .lock()
+            .map_err(|_| AgentBridgeError::SyncFailure("MCP session lock poisoned".to_string()))?;
+        guard.insert(
+            saved_path.clone(),
+            LoadedSession {
+                project_id: project_id.to_string(),
+                fingerprint: fp.clone(),
+            },
+        );
+        if saved_path != project_path {
+            guard.insert(
+                project_path.to_string(),
+                LoadedSession {
+                    project_id: project_id.to_string(),
+                    fingerprint: fp,
+                },
+            );
+        }
+        Ok((snapshot, timeline, saved_path))
+    }
+
+    fn map_core_error(&self, project_id: &str, err: CoreError) -> AgentBridgeError {
+        match err {
+            CoreError::Timeline(TimelineError::TrackNotFound(missing_id)) => {
+                let track_ids: Vec<String> = self
+                    .app
+                    .get_timeline(project_id)
+                    .map(|seq| seq.tracks.into_iter().map(|t| t.id).collect())
+                    .unwrap_or_default();
+                AgentBridgeError::InvalidRequest(format_missing_id_hint(
+                    "トラック",
+                    &missing_id,
+                    &track_ids,
+                    3,
+                ))
+            }
+            CoreError::Timeline(TimelineError::ClipNotFound(missing_id)) => {
+                let clip_ids: Vec<String> = self
+                    .app
+                    .get_timeline(project_id)
+                    .map(|seq| {
+                        seq.tracks
+                            .into_iter()
+                            .flat_map(|t| t.clips.into_iter().map(|c| c.id))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                AgentBridgeError::InvalidRequest(format_missing_id_hint(
+                    "クリップ",
+                    &missing_id,
+                    &clip_ids,
+                    3,
+                ))
+            }
+            CoreError::Project(ProjectError::LayerNotFound(missing_id)) => {
+                let layer_ids: Vec<String> = self
+                    .app
+                    .get_project(project_id)
+                    .map(|snap| snap.document.layers.into_iter().map(|l| l.id).collect())
+                    .unwrap_or_default();
+                AgentBridgeError::InvalidRequest(format_missing_id_hint(
+                    "レイヤー",
+                    &missing_id,
+                    &layer_ids,
+                    3,
+                ))
+            }
+            CoreError::Project(ProjectError::MediaAssetNotFound(missing_id)) => {
+                let asset_ids: Vec<String> = self
+                    .app
+                    .get_project(project_id)
+                    .map(|snap| snap.document.media_pool.into_iter().map(|a| a.id).collect())
+                    .unwrap_or_default();
+                AgentBridgeError::InvalidRequest(format_missing_id_hint(
+                    "メディア素材",
+                    &missing_id,
+                    &asset_ids,
+                    3,
+                ))
+            }
+            CoreError::Timeline(TimelineError::KeyframeNotFound(missing_id)) => {
+                let kf_ids: Vec<String> = self
+                    .app
+                    .get_timeline(project_id)
+                    .map(|seq| {
+                        seq.tracks
+                            .into_iter()
+                            .flat_map(|t| t.clips.into_iter())
+                            .flat_map(|c| c.keyframes.into_iter().map(|k| k.id))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                AgentBridgeError::InvalidRequest(format_missing_id_hint(
+                    "キーフレーム",
+                    &missing_id,
+                    &kf_ids,
+                    3,
+                ))
+            }
+            CoreError::Timeline(TimelineError::EffectNotFound(missing_id)) => {
+                let effect_ids: Vec<String> = self
+                    .app
+                    .get_timeline(project_id)
+                    .map(|seq| {
+                        seq.tracks
+                            .into_iter()
+                            .flat_map(|t| t.clips.into_iter())
+                            .flat_map(|c| c.effects.into_iter().map(|e| e.id))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                AgentBridgeError::InvalidRequest(format_missing_id_hint(
+                    "エフェクト",
+                    &missing_id,
+                    &effect_ids,
+                    3,
+                ))
+            }
+            CoreError::Timeline(TimelineError::SubtitleCueNotFound(missing_id)) => {
+                let cue_ids: Vec<String> = self
+                    .app
+                    .get_timeline(project_id)
+                    .map(|seq| {
+                        seq.tracks
+                            .into_iter()
+                            .flat_map(|t| t.subtitle_cues.into_iter().map(|c| c.id))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                AgentBridgeError::InvalidRequest(format_missing_id_hint(
+                    "字幕キュー",
+                    &missing_id,
+                    &cue_ids,
+                    3,
+                ))
+            }
+            other => AgentBridgeError::SyncFailure(other.to_string()),
+        }
+    }
+}
+
+impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
+    fn execute_batch_edit(&self, arguments: &Value) -> Option<Result<Value, AgentBridgeError>> {
+        Some(self.tool_batch_edit(arguments))
+    }
+
+    fn execute_tool(&self, tool_name: &str, arguments: &Value) -> Result<Value, AgentBridgeError> {
+        let args = arguments.as_object().ok_or_else(|| {
+            AgentBridgeError::InvalidRequest("Tool arguments must be a JSON object".to_string())
+        })?;
+        args::validate_known_tool_arguments(tool_name, args)?;
+
+        if let Some(result) = project::try_execute_stateless(self, tool_name, args, arguments) {
+            return result;
+        }
+        if let Some(result) = presets::try_execute_stateless(self, tool_name, args) {
+            return result;
+        }
+
+        let project_path = args::required_str(args, "project_path")?;
+
+        if let Some(result) = project::try_execute(self, tool_name, project_path, args) {
+            return result;
+        }
+        if let Some(result) = photo::try_execute(self, tool_name, project_path, args) {
+            return result;
+        }
+        if let Some(result) = timeline::try_execute(self, tool_name, project_path, args) {
+            return result;
+        }
+        if let Some(result) = audio::try_execute(self, tool_name, project_path, args) {
+            return result;
+        }
+        if let Some(result) = subtitles::try_execute(self, tool_name, project_path, args) {
+            return result;
+        }
+        if let Some(result) = presets::try_execute(self, tool_name, project_path, args) {
+            return result;
+        }
+
+        Err(AgentBridgeError::InvalidRequest(format!(
+            "Unsupported tool: {tool_name}"
+        )))
+    }
+}
+
+/// Stateful MCP JSON-RPC 2.0 session keeping Undo/Redo history across calls.
+pub struct McpSession<'a> {
+    executor: ShitateyaMcpExecutor<'a>,
+}
+
+impl<'a> McpSession<'a> {
+    pub fn new(app: &'a ShitateyaApp) -> Self {
+        Self {
+            executor: ShitateyaMcpExecutor::new(app, "agent:mcp"),
+        }
+    }
+
+    pub fn handle_line(&self, raw: &str) -> Option<Value> {
+        let flow = McpDispatchFlow::new("shitateya", env!("CARGO_PKG_VERSION"), &self.executor);
+        flow.handle_json_line(raw)
+    }
+}
+
+pub fn run_mcp() -> i32 {
+    let app = ShitateyaApp::new();
+    let session = McpSession::new(&app);
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+
+    for line in stdin.lock().lines() {
+        let Ok(raw) = line else {
+            break;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(response) = session.handle_line(trimmed) {
+            if writeln!(stdout, "{response}").is_err() || stdout.flush().is_err() {
+                return 1;
+            }
+        }
+    }
+    0
+}
+
+/// Single-line stateless convenience entry retained for compatibility.
+pub fn handle_mcp_json_line(app: &ShitateyaApp, raw: &str) -> Value {
+    let session = McpSession::new(app);
+    session.handle_line(raw).unwrap_or(Value::Null)
+}

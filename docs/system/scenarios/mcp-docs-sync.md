@@ -22,6 +22,6 @@
 
 ## 外部から観測できる完了条件
 
-- `docs/agent-guide.md` の道具一覧に載っている道具の数と名前が、実装（`default_mcp_tools()` と `src-tauri/src/headless.rs` の実行分岐）と 100% 一致している。
+- `docs/agent-guide.md` の道具一覧に載っている道具の数と名前が、実装（`default_mcp_tools()` と `src-tauri/src/headless/` の実行分岐）と 100% 一致している。
 - `pnpm test`（`src/scenarios/mcp-docs-sync.test.ts`）と `python3 scripts/arch-check.py` の両方で、道具の増減時に案内書が追随していないと差分付きで失敗する。
 - `docs/agent-guide.md` だけを読んだ利用者が、動画の音だけを消す手順と映像ごと隠す手順の違いを見分けられる。

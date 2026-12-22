@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -136,20 +136,69 @@ function extractDefaultMcpTools(domainSource: string): string[] {
   return [...body.matchAll(/\btool\(\s*"([a-z0-9_]+)"/g)].map((match) => match[1]);
 }
 
-function extractHeadlessDispatchTools(headlessSource: string): string[] {
-  const cleaned = stripRustCommentsOnly(headlessSource);
+function extractHeadlessDispatchTools(headlessDir: string): string[] {
+  const modPath = path.join(headlessDir, "mod.rs");
+  const cleaned = stripRustCommentsOnly(readFileSync(modPath, "utf-8"));
   const sig =
     /fn execute_tool\(&self,\s*tool_name:\s*&str,\s*arguments:\s*&Value\)\s*->\s*Result<Value,\s*AgentBridgeError>\s*\{/.exec(
       cleaned,
     );
   if (!sig) {
-    throw new Error("execute_tool() not found in src-tauri/src/headless.rs");
+    throw new Error("execute_tool() not found in src-tauri/src/headless/mod.rs");
   }
   const body = extractBraceBlock(cleaned, sig.index + sig[0].length - 1);
   if (!body) {
     throw new Error("Failed to parse execute_tool() body");
   }
-  return [...body.matchAll(/"([a-z0-9_]+)"\s*=>/g)].map((match) => match[1]);
+
+  const tools = [...body.matchAll(/"([a-z0-9_]+)"\s*=>/g)].map((match) => match[1]);
+  const seenTargets = new Set<string>();
+
+  for (const call of body.matchAll(/\b([a-z0-9_]+)::(try_execute(?:_stateless)?)\s*\(/g)) {
+    const [, moduleName, fnName] = call;
+    const key = `${moduleName}::${fnName}`;
+    if (seenTargets.has(key)) {
+      continue;
+    }
+    seenTargets.add(key);
+
+    const subPath = path.join(headlessDir, `${moduleName}.rs`);
+    const subCleaned = stripRustCommentsOnly(readFileSync(subPath, "utf-8"));
+    const subSig = new RegExp(
+      `fn\\s+${fnName}\\s*\\([^)]*\\)\\s*->\\s*Option<Result<Value,\\s*AgentBridgeError>>\\s*\\{`,
+    ).exec(subCleaned);
+    if (!subSig) {
+      throw new Error(`${fnName}() not found in src-tauri/src/headless/${moduleName}.rs`);
+    }
+    const subBody = extractBraceBlock(subCleaned, subSig.index + subSig[0].length - 1);
+    if (!subBody) {
+      throw new Error(`Failed to parse ${fnName}() body in ${moduleName}.rs`);
+    }
+    for (const match of subBody.matchAll(/"([a-z0-9_]+)"\s*=>/g)) {
+      tools.push(match[1]);
+    }
+  }
+
+  // Guard against orphaned try_execute* dispatchers in headless/ that mod.rs forgot to wire
+  for (const entry of readdirSync(headlessDir)) {
+    if (!entry.endsWith(".rs") || entry === "mod.rs" || entry === "tests.rs") {
+      continue;
+    }
+    const moduleName = entry.slice(0, -3);
+    const subCleaned = stripRustCommentsOnly(readFileSync(path.join(headlessDir, entry), "utf-8"));
+    for (const def of subCleaned.matchAll(
+      /fn\s+(try_execute(?:_stateless)?)\s*\([^)]*\)\s*->\s*Option<Result<Value,\s*AgentBridgeError>>\s*\{/g,
+    )) {
+      const key = `${moduleName}::${def[1]}`;
+      if (!seenTargets.has(key)) {
+        throw new Error(
+          `Unwired headless dispatcher ${key}() in src-tauri/src/headless/${entry} is not called from execute_tool()`,
+        );
+      }
+    }
+  }
+
+  return tools;
 }
 
 interface ParsedGuideTools {
@@ -222,7 +271,7 @@ function evaluateMcpDocsSync(
   }
   const dispDups = findDuplicates(dispatchedTools);
   if (dispDups.length > 0) {
-    errors.push(`headless.rs execute_tool() に重複があります: ${dispDups.join(", ")}`);
+    errors.push(`headless execute_tool() に重複があります: ${dispDups.join(", ")}`);
   }
 
   const regSet = new Set(registeredTools);
@@ -231,12 +280,12 @@ function evaluateMcpDocsSync(
   const extraInHeadless = [...dispSet].filter((t) => !regSet.has(t)).sort();
   if (missingInHeadless.length > 0) {
     errors.push(
-      `default_mcp_tools() にあるが headless.rs に未実装の道具: ${missingInHeadless.join(", ")}`,
+      `default_mcp_tools() にあるが headless ディスパッチャに未実装の道具: ${missingInHeadless.join(", ")}`,
     );
   }
   if (extraInHeadless.length > 0) {
     errors.push(
-      `headless.rs にあるが default_mcp_tools() に未登録の道具: ${extraInHeadless.join(", ")}`,
+      `headless ディスパッチャにあるが default_mcp_tools() に未登録の道具: ${extraInHeadless.join(", ")}`,
     );
   }
 
@@ -279,13 +328,13 @@ describe("AI エージェント導入案内書と MCP 道具一覧の自動同�
     path.join(REPO_ROOT, "crates/shitateya-core/src/features/agent_bridge/domain/mod.rs"),
     "utf-8",
   );
-  const headlessSource = readFileSync(path.join(REPO_ROOT, "src-tauri/src/headless.rs"), "utf-8");
+  const headlessDir = path.join(REPO_ROOT, "src-tauri/src/headless");
   const guideMarkdown = readFileSync(path.join(REPO_ROOT, "docs/agent-guide.md"), "utf-8");
   const readmeMarkdown = readFileSync(path.join(REPO_ROOT, "README.md"), "utf-8");
 
-  it("案内書（docs/agent-guide.md と README.md）の道具一覧・総数が実装（tools/list と headless.rs）と 100% 一致する", () => {
+  it("案内書（docs/agent-guide.md と README.md）の道具一覧・総数が実装（tools/list と headless/）と 100% 一致する", () => {
     const registeredTools = extractDefaultMcpTools(domainSource);
-    const dispatchedTools = extractHeadlessDispatchTools(headlessSource);
+    const dispatchedTools = extractHeadlessDispatchTools(headlessDir);
     const guide = extractAgentGuideTools(guideMarkdown);
     const readmeMatch = /shitateya mcp[^\n]*全 (\d+) ツール対応/.exec(readmeMarkdown);
     const readmeCount = readmeMatch ? Number.parseInt(readmeMatch[1], 10) : null;
@@ -302,7 +351,7 @@ describe("AI エージェント導入案内書と MCP 道具一覧の自動同�
 
   it("道具が追加・削除されたのに案内書が追随していない場合、差分付きの失敗メッセージで検知できる", () => {
     const registeredTools = extractDefaultMcpTools(domainSource);
-    const dispatchedTools = extractHeadlessDispatchTools(headlessSource);
+    const dispatchedTools = extractHeadlessDispatchTools(headlessDir);
     const guide = extractAgentGuideTools(guideMarkdown);
 
     // 新しい道具が追加されたのに案内書を更新し忘れたケース

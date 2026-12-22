@@ -11,7 +11,7 @@ flowchart TD
     User["利用者 (GUI)"] --> WebView["Frontend (React 19 + TS + Tailwind v4)"]
     Agent["AI エージェント / 端末利用者"] --> Headless["1バイナリ起動分岐 (src-tauri/src/main.rs)"]
     Headless -->|"GUI 通常起動"| TauriHost["Tauri v2 Host (src-tauri)"]
-    Headless -->|"--version / cli / mcp"| HeadlessEntry["Headless Runner (src-tauri/src/headless.rs)"]
+    Headless -->|"--version / cli / mcp"| HeadlessEntry["Headless Runner (src-tauri/src/headless/)"]
 
     WebView -->|"型安全 JSON IPC (bindings.ts)"| Contracts["IPC 契約正本 (src-tauri/src/contracts/)"]
     WebView -->|"生バイナリ画像 (shitateya-media://)"| MediaProto["Custom Media Protocol"]
@@ -111,6 +111,20 @@ crates/shitateya-core/src/
 | `--help` / `-h` | `headless::print_help()` | 利用可能な起動入口とコマンドヘルプ表示 |
 
 ヘッドレス経路では GUI 依存（ディスプレイサーバー・WebKitGTK）を一切初期化せず、`shitateya-core` の Composition Root（`ShitateyaApp`）を直接呼び出す。
+
+ヘッドレス実装（`src-tauri/src/headless/`）は業務単位のサブモジュールへ縦割り分割し、異なるスタジオの MCP 道具追加・修正が衝突しない構成とする。
+
+| モジュール | 責務 |
+| :--- | :--- |
+| `headless/mod.rs` | 公開入口（`version_line` / `usage_text` / `McpSession` / `run_mcp` / `.sht` バンドル読み書き）と `execute_tool` のドメイン別ディスパッチ |
+| `headless/args.rs` | JSON 引数の厳密な型検査・スキーマ検証・共通レスポンス整形 |
+| `headless/cli.rs` | `shitateya cli <subcommand>` の引数解析と実行 |
+| `headless/project.rs` | プロジェクト管理・メディア素材・素材つなぎ直し・書き出し・プリフライト・レシピ・Undo/Redo・`batch_edit` |
+| `headless/photo.rs` | 写真スタジオ（レイヤー・文字・図形・変形・エフェクト・色調・カーブ・カラーホイール・選択・ブラシ・クロップ・PSD 読込） |
+| `headless/timeline.rs` | 動画タイムライン（トラック・クリップ・配置・分割/トリム・変形・色調・合成・キーフレーム・エフェクト・トランジション・スピードランプ・調整クリップ・マーカー・フィットモード・フレーム描画） |
+| `headless/audio.rs` | 音声ミックス・DSP・ダッキング・L/J スプリット編集・ビート検出 |
+| `headless/subtitles.rs` | 字幕キュー編集・スタイル・SRT 入出力 |
+| `headless/presets.rs` | プリセット・カスタムマクロ・JSON 入出力・クリップへのプリセット適用 |
 
 ---
 

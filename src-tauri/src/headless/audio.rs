@@ -1,0 +1,600 @@
+//! Audio mixing, DSP, ducking, L/J split edits, and beat detection MCP tools.
+
+use serde_json::{json, Map, Value};
+use shitateya_core::features::agent_bridge::domain::{format_missing_id_hint, AgentBridgeError};
+use shitateya_core::features::timeline::domain::{
+    AudioSplitEdit, AudioVolumeInterpolation, AudioVolumeKeyframe, BeatDetectionOptions,
+    DuckingRule, MAX_AUDIO_GAIN_DB, MAX_AUDIO_PAN, MAX_COMPRESSOR_ATTACK_MS,
+    MAX_COMPRESSOR_MAKEUP_DB, MAX_COMPRESSOR_RATIO, MAX_COMPRESSOR_RELEASE_MS,
+    MAX_COMPRESSOR_THRESHOLD_DB, MAX_EQ_BAND_GAIN_DB, MAX_EQ_LOW_CUT_HZ,
+    MAX_NOISE_REDUCTION_FLOOR_DB, MAX_VOLUME_KEYFRAME_DB, MIN_AUDIO_GAIN_DB, MIN_AUDIO_PAN,
+    MIN_COMPRESSOR_ATTACK_MS, MIN_COMPRESSOR_MAKEUP_DB, MIN_COMPRESSOR_RATIO,
+    MIN_COMPRESSOR_RELEASE_MS, MIN_COMPRESSOR_THRESHOLD_DB, MIN_EQ_BAND_GAIN_DB, MIN_EQ_LOW_CUT_HZ,
+    MIN_NOISE_REDUCTION_FLOOR_DB, MIN_VOLUME_KEYFRAME_DB,
+};
+
+use super::args::{
+    opt_array, opt_bool, opt_f64, opt_object, opt_str, opt_u32, parse_mix_preset,
+    project_bundle_response, required_f64, required_str, required_u32, validate_f64_range,
+    validate_object_keys,
+};
+use super::ShitateyaMcpExecutor;
+
+pub(super) fn try_execute(
+    executor: &ShitateyaMcpExecutor<'_>,
+    tool_name: &str,
+    project_path: &str,
+    args: &Map<String, Value>,
+) -> Option<Result<Value, AgentBridgeError>> {
+    Some(match tool_name {
+        "set_track_audio_mix" => executor.tool_set_track_audio_mix(project_path, args),
+        "set_clip_audio_mix" => executor.tool_set_clip_audio_mix(project_path, args),
+        "upsert_ducking_rule" => executor.tool_upsert_ducking_rule(project_path, args),
+        "set_audio_mix_preset" => executor.tool_set_audio_mix_preset(project_path, args),
+        "set_audio_split_edit" => executor.tool_set_audio_split_edit(project_path, args),
+        "remove_audio_split_edit" => executor.tool_remove_audio_split_edit(project_path, args),
+        "detect_audio_beats_to_markers" => {
+            executor.tool_detect_audio_beats_to_markers(project_path, args)
+        }
+        _ => return None,
+    })
+}
+
+impl ShitateyaMcpExecutor<'_> {
+    fn tool_set_track_audio_mix(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let project_id = self.ensure_loaded(project_path)?;
+        let track_id = required_str(args, "track_id")?;
+        let current_seq = self
+            .app
+            .get_timeline(&project_id)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let existing_track = current_seq
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or_else(|| {
+                let track_ids: Vec<&str> =
+                    current_seq.tracks.iter().map(|t| t.id.as_str()).collect();
+                AgentBridgeError::InvalidRequest(format_missing_id_hint(
+                    "トラック",
+                    track_id,
+                    &track_ids,
+                    3,
+                ))
+            })?;
+        let gain_db_opt = opt_f64(args, "gain_db")?;
+        let pan_opt = opt_f64(args, "pan")?;
+        let gain_db = gain_db_opt.unwrap_or(existing_track.gain_db);
+        let pan = pan_opt.unwrap_or(existing_track.pan);
+        validate_f64_range(
+            "gain_db",
+            gain_db,
+            MIN_AUDIO_GAIN_DB,
+            MAX_AUDIO_GAIN_DB,
+            Some("dB"),
+        )?;
+        validate_f64_range("pan", pan, MIN_AUDIO_PAN, MAX_AUDIO_PAN, None)?;
+
+        self.app
+            .set_track_audio_mix(&project_id, track_id, gain_db, pan, &self.source)
+            .map_err(|err| self.map_core_error(&project_id, err))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_set_clip_audio_mix(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let clip_id = required_str(args, "clip_id")?;
+        let audio_gain_db_opt = opt_f64(args, "audio_gain_db")?;
+        let fade_in_ms_opt = opt_u32(args, "fade_in_ms")?;
+        let fade_out_ms_opt = opt_u32(args, "fade_out_ms")?;
+        let muted = opt_bool(args, "muted")?;
+        let volume_keyframes_opt = opt_array(args, "volume_keyframes")?;
+        let eq_opt = opt_object(args, "eq")?;
+        let compressor_opt = opt_object(args, "compressor")?;
+        let noise_reduction_opt = opt_object(args, "noise_reduction")?;
+        let crossfade_in_ms_opt = opt_u32(args, "crossfade_in_ms")?;
+        let crossfade_out_ms_opt = opt_u32(args, "crossfade_out_ms")?;
+        let crossfade_ms_opt = opt_u32(args, "crossfade_ms")?;
+
+        if let Some(gain) = audio_gain_db_opt {
+            validate_f64_range(
+                "audio_gain_db",
+                gain,
+                MIN_AUDIO_GAIN_DB,
+                MAX_AUDIO_GAIN_DB,
+                Some("dB"),
+            )?;
+        }
+
+        let project_id = self.ensure_loaded(project_path)?;
+        let current_seq = self
+            .app
+            .get_timeline(&project_id)
+            .map_err(|err| self.map_core_error(&project_id, err))?;
+        let existing_clip = current_seq
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .find(|c| c.id == clip_id)
+            .ok_or_else(|| {
+                let clip_ids: Vec<&str> = current_seq
+                    .tracks
+                    .iter()
+                    .flat_map(|t| t.clips.iter().map(|c| c.id.as_str()))
+                    .collect();
+                AgentBridgeError::InvalidRequest(format_missing_id_hint(
+                    "クリップ",
+                    clip_id,
+                    &clip_ids,
+                    3,
+                ))
+            })?;
+        let audio_gain_db = audio_gain_db_opt.unwrap_or(existing_clip.audio_gain_db);
+        validate_f64_range(
+            "audio_gain_db",
+            audio_gain_db,
+            MIN_AUDIO_GAIN_DB,
+            MAX_AUDIO_GAIN_DB,
+            Some("dB"),
+        )?;
+        let fade_in_ms = fade_in_ms_opt.unwrap_or(existing_clip.fade_in_ms);
+        let fade_out_ms = fade_out_ms_opt.unwrap_or(existing_clip.fade_out_ms);
+
+        let changes_dsp = [
+            "volume_keyframes",
+            "eq",
+            "compressor",
+            "noise_reduction",
+            "crossfade_in_ms",
+            "crossfade_out_ms",
+            "crossfade_ms",
+        ]
+        .iter()
+        .any(|key| args.contains_key(*key));
+
+        let dsp_patch = if changes_dsp {
+            let mut dsp = current_seq.clip_audio_dsp(clip_id);
+
+            if let Some(raw_kfs) = volume_keyframes_opt {
+                let mut parsed_kfs = Vec::with_capacity(raw_kfs.len());
+                for (idx, item) in raw_kfs.iter().enumerate() {
+                    let obj = item.as_object().ok_or_else(|| {
+                        AgentBridgeError::InvalidRequest(format!(
+                            "parameter 'volume_keyframes[{idx}]' must be an object"
+                        ))
+                    })?;
+                    validate_object_keys(
+                        &format!("parameter 'volume_keyframes[{idx}]'"),
+                        obj,
+                        &["gain_db", "interpolation", "time_ms"],
+                    )?;
+                    let time_ms = required_u32(obj, "time_ms")?;
+                    let gain_db = required_f64(obj, "gain_db")?;
+                    validate_f64_range(
+                        &format!("volume_keyframes[{idx}].gain_db"),
+                        gain_db,
+                        MIN_VOLUME_KEYFRAME_DB,
+                        MAX_VOLUME_KEYFRAME_DB,
+                        Some("dB"),
+                    )?;
+                    let interpolation = match opt_str(obj, "interpolation")? {
+                        Some(raw) => AudioVolumeInterpolation::parse_key(raw)
+                            .map_err(|err| AgentBridgeError::InvalidRequest(err.to_string()))?,
+                        None => AudioVolumeInterpolation::Linear,
+                    };
+                    parsed_kfs.push(AudioVolumeKeyframe {
+                        time_ms,
+                        gain_db,
+                        interpolation,
+                    });
+                }
+                dsp.volume_keyframes = parsed_kfs;
+            }
+
+            if let Some(obj) = eq_opt {
+                validate_object_keys(
+                    "parameter 'eq'",
+                    obj,
+                    &[
+                        "enabled",
+                        "high_gain_db",
+                        "low_cut_hz",
+                        "low_gain_db",
+                        "mid_gain_db",
+                    ],
+                )?;
+                let mut touched_band = false;
+                if let Some(low_cut_val) = obj.get("low_cut_hz") {
+                    if low_cut_val.is_null() {
+                        dsp.eq.low_cut_hz = None;
+                    } else if let Some(hz) = low_cut_val.as_f64() {
+                        validate_f64_range(
+                            "eq.low_cut_hz",
+                            hz,
+                            MIN_EQ_LOW_CUT_HZ,
+                            MAX_EQ_LOW_CUT_HZ,
+                            Some("Hz"),
+                        )?;
+                        dsp.eq.low_cut_hz = Some(hz);
+                        touched_band = true;
+                    } else {
+                        return Err(AgentBridgeError::InvalidRequest(
+                            "parameter 'eq.low_cut_hz' must be a number or null".to_string(),
+                        ));
+                    }
+                }
+                if let Some(v) = opt_f64(obj, "low_gain_db")? {
+                    validate_f64_range(
+                        "eq.low_gain_db",
+                        v,
+                        MIN_EQ_BAND_GAIN_DB,
+                        MAX_EQ_BAND_GAIN_DB,
+                        Some("dB"),
+                    )?;
+                    dsp.eq.low_gain_db = v;
+                    touched_band = true;
+                }
+                if let Some(v) = opt_f64(obj, "mid_gain_db")? {
+                    validate_f64_range(
+                        "eq.mid_gain_db",
+                        v,
+                        MIN_EQ_BAND_GAIN_DB,
+                        MAX_EQ_BAND_GAIN_DB,
+                        Some("dB"),
+                    )?;
+                    dsp.eq.mid_gain_db = v;
+                    touched_band = true;
+                }
+                if let Some(v) = opt_f64(obj, "high_gain_db")? {
+                    validate_f64_range(
+                        "eq.high_gain_db",
+                        v,
+                        MIN_EQ_BAND_GAIN_DB,
+                        MAX_EQ_BAND_GAIN_DB,
+                        Some("dB"),
+                    )?;
+                    dsp.eq.high_gain_db = v;
+                    touched_band = true;
+                }
+                if let Some(enabled) = opt_bool(obj, "enabled")? {
+                    dsp.eq.enabled = enabled;
+                } else if touched_band {
+                    dsp.eq.enabled = true;
+                }
+            }
+
+            if let Some(obj) = compressor_opt {
+                validate_object_keys(
+                    "parameter 'compressor'",
+                    obj,
+                    &[
+                        "attack_ms",
+                        "enabled",
+                        "makeup_gain_db",
+                        "ratio",
+                        "release_ms",
+                        "threshold_db",
+                    ],
+                )?;
+                let mut touched = false;
+                if let Some(v) = opt_f64(obj, "threshold_db")? {
+                    validate_f64_range(
+                        "compressor.threshold_db",
+                        v,
+                        MIN_COMPRESSOR_THRESHOLD_DB,
+                        MAX_COMPRESSOR_THRESHOLD_DB,
+                        Some("dB"),
+                    )?;
+                    dsp.compressor.threshold_db = v;
+                    touched = true;
+                }
+                if let Some(v) = opt_f64(obj, "ratio")? {
+                    validate_f64_range(
+                        "compressor.ratio",
+                        v,
+                        MIN_COMPRESSOR_RATIO,
+                        MAX_COMPRESSOR_RATIO,
+                        None,
+                    )?;
+                    dsp.compressor.ratio = v;
+                    touched = true;
+                }
+                if let Some(v) = opt_f64(obj, "attack_ms")? {
+                    validate_f64_range(
+                        "compressor.attack_ms",
+                        v,
+                        MIN_COMPRESSOR_ATTACK_MS,
+                        MAX_COMPRESSOR_ATTACK_MS,
+                        Some("ms"),
+                    )?;
+                    dsp.compressor.attack_ms = v;
+                    touched = true;
+                }
+                if let Some(v) = opt_f64(obj, "release_ms")? {
+                    validate_f64_range(
+                        "compressor.release_ms",
+                        v,
+                        MIN_COMPRESSOR_RELEASE_MS,
+                        MAX_COMPRESSOR_RELEASE_MS,
+                        Some("ms"),
+                    )?;
+                    dsp.compressor.release_ms = v;
+                    touched = true;
+                }
+                if let Some(v) = opt_f64(obj, "makeup_gain_db")? {
+                    validate_f64_range(
+                        "compressor.makeup_gain_db",
+                        v,
+                        MIN_COMPRESSOR_MAKEUP_DB,
+                        MAX_COMPRESSOR_MAKEUP_DB,
+                        Some("dB"),
+                    )?;
+                    dsp.compressor.makeup_gain_db = v;
+                    touched = true;
+                }
+                if let Some(enabled) = opt_bool(obj, "enabled")? {
+                    dsp.compressor.enabled = enabled;
+                } else if touched {
+                    dsp.compressor.enabled = true;
+                }
+            }
+
+            if let Some(obj) = noise_reduction_opt {
+                validate_object_keys(
+                    "parameter 'noise_reduction'",
+                    obj,
+                    &["enabled", "floor_db", "strength"],
+                )?;
+                let mut touched = false;
+                if let Some(v) = opt_f64(obj, "strength")? {
+                    validate_f64_range("noise_reduction.strength", v, 0.0, 1.0, None)?;
+                    dsp.noise_reduction.strength = v;
+                    touched = true;
+                }
+                if let Some(v) = opt_f64(obj, "floor_db")? {
+                    validate_f64_range(
+                        "noise_reduction.floor_db",
+                        v,
+                        MIN_NOISE_REDUCTION_FLOOR_DB,
+                        MAX_NOISE_REDUCTION_FLOOR_DB,
+                        Some("dB"),
+                    )?;
+                    dsp.noise_reduction.floor_db = v;
+                    touched = true;
+                }
+                if let Some(enabled) = opt_bool(obj, "enabled")? {
+                    dsp.noise_reduction.enabled = enabled;
+                } else if touched {
+                    dsp.noise_reduction.enabled = true;
+                }
+            }
+
+            if let Some(in_ms) = crossfade_in_ms_opt {
+                dsp.crossfade_in_ms = in_ms;
+            } else if let Some(xfade_ms) = crossfade_ms_opt {
+                dsp.crossfade_in_ms = xfade_ms;
+            }
+            if let Some(out_ms) = crossfade_out_ms_opt {
+                dsp.crossfade_out_ms = out_ms;
+            }
+
+            Some(dsp)
+        } else {
+            None
+        };
+
+        let changes_mix = ["audio_gain_db", "fade_in_ms", "fade_out_ms"]
+            .iter()
+            .any(|key| args.contains_key(*key));
+
+        // A call that only flips `muted` must not record an unchanged gain/fade revision.
+        if changes_mix || changes_dsp || muted.is_none() {
+            self.app
+                .set_clip_audio_mix_with_dsp(
+                    &project_id,
+                    clip_id,
+                    audio_gain_db,
+                    fade_in_ms,
+                    fade_out_ms,
+                    dsp_patch,
+                    &self.source,
+                )
+                .map_err(|err| self.map_core_error(&project_id, err))?;
+        }
+        if let Some(muted) = muted {
+            self.app
+                .set_clip_muted(&project_id, clip_id, muted, &self.source)
+                .map_err(|err| self.map_core_error(&project_id, err))?;
+        }
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_upsert_ducking_rule(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let nested_rule = opt_object(args, "rule")?;
+        if let Some(obj) = nested_rule {
+            validate_object_keys(
+                "parameter 'rule'",
+                obj,
+                &[
+                    "attack_ms",
+                    "attenuation_db",
+                    "enabled",
+                    "id",
+                    "release_ms",
+                    "target_track_id",
+                    "trigger_track_id",
+                ],
+            )?;
+        }
+        let source_map = nested_rule.unwrap_or(args);
+        let attenuation_db = required_f64(source_map, "attenuation_db")?;
+        validate_f64_range("attenuation_db", attenuation_db, -48.0, -1.0, Some("dB"))?;
+        let rule = DuckingRule {
+            id: required_str(source_map, "id")?.to_string(),
+            trigger_track_id: required_str(source_map, "trigger_track_id")?.to_string(),
+            target_track_id: required_str(source_map, "target_track_id")?.to_string(),
+            attenuation_db,
+            attack_ms: opt_u32(source_map, "attack_ms")?.unwrap_or(80),
+            release_ms: opt_u32(source_map, "release_ms")?.unwrap_or(350),
+            enabled: opt_bool(source_map, "enabled")?.unwrap_or(true),
+        };
+        let project_id = self.ensure_loaded(project_path)?;
+
+        self.app
+            .upsert_ducking_rule(&project_id, rule, &self.source)
+            .map_err(|err| self.map_core_error(&project_id, err))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_set_audio_mix_preset(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let preset = parse_mix_preset(required_str(args, "preset")?)?;
+        let project_id = self.ensure_loaded(project_path)?;
+
+        self.app
+            .set_audio_mix_preset(&project_id, preset, &self.source)
+            .map_err(|err| self.map_core_error(&project_id, err))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_set_audio_split_edit(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let nested_edit = opt_object(args, "edit")?;
+        if let Some(obj) = nested_edit {
+            validate_object_keys(
+                "parameter 'edit'",
+                obj,
+                &[
+                    "audio_gain_db",
+                    "audio_lead_in_ms",
+                    "audio_source_path",
+                    "audio_trail_out_ms",
+                    "clip_id",
+                    "detached",
+                    "detached_duration_ms",
+                    "detached_start_ms",
+                    "fade_in_ms",
+                    "fade_out_ms",
+                    "muted",
+                ],
+            )?;
+        }
+        let src = nested_edit.unwrap_or(args);
+        let audio_gain_db = opt_f64(src, "audio_gain_db")?.unwrap_or(0.0);
+        validate_f64_range(
+            "audio_gain_db",
+            audio_gain_db,
+            MIN_AUDIO_GAIN_DB,
+            MAX_AUDIO_GAIN_DB,
+            Some("dB"),
+        )?;
+        let edit = AudioSplitEdit {
+            clip_id: required_str(src, "clip_id")?.to_string(),
+            audio_lead_in_ms: opt_u32(src, "audio_lead_in_ms")?.unwrap_or(0),
+            audio_trail_out_ms: opt_u32(src, "audio_trail_out_ms")?.unwrap_or(0),
+            detached: opt_bool(src, "detached")?.unwrap_or(false),
+            detached_start_ms: opt_u32(src, "detached_start_ms")?,
+            detached_duration_ms: opt_u32(src, "detached_duration_ms")?,
+            audio_source_path: opt_str(src, "audio_source_path")?.map(str::to_string),
+            audio_gain_db,
+            fade_in_ms: opt_u32(src, "fade_in_ms")?.unwrap_or(0),
+            fade_out_ms: opt_u32(src, "fade_out_ms")?.unwrap_or(0),
+            muted: opt_bool(src, "muted")?.unwrap_or(false),
+        };
+        let project_id = self.ensure_loaded(project_path)?;
+        self.app
+            .set_audio_split_edit(&project_id, edit, &self.source)
+            .map_err(|err| self.map_core_error(&project_id, err))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_remove_audio_split_edit(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let clip_id = required_str(args, "clip_id")?;
+        let project_id = self.ensure_loaded(project_path)?;
+        self.app
+            .remove_audio_split_edit(&project_id, clip_id, &self.source)
+            .map_err(|err| self.map_core_error(&project_id, err))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_detect_audio_beats_to_markers(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let source_path = match opt_str(args, "source_path")? {
+            Some(s) => s,
+            None => opt_str(args, "audio_path")?.ok_or_else(|| {
+                AgentBridgeError::InvalidRequest(
+                    "Missing required string argument 'source_path'".to_string(),
+                )
+            })?,
+        };
+        if source_path.trim().is_empty() {
+            return Err(AgentBridgeError::InvalidRequest(
+                "parameter 'source_path' must be a non-empty string".to_string(),
+            ));
+        }
+        let defaults = BeatDetectionOptions::default();
+        let timeline_offset_ms =
+            opt_u32(args, "timeline_offset_ms")?.unwrap_or(defaults.timeline_offset_ms);
+        let options = BeatDetectionOptions {
+            timeline_offset_ms,
+            source_in_ms: opt_u32(args, "source_in_ms")?.unwrap_or(defaults.source_in_ms),
+            max_duration_ms: opt_u32(args, "max_duration_ms")?.or(defaults.max_duration_ms),
+            min_beat_interval_ms: opt_u32(args, "min_beat_interval_ms")?
+                .unwrap_or(defaults.min_beat_interval_ms),
+            sensitivity: opt_f64(args, "sensitivity")?.unwrap_or(defaults.sensitivity),
+            marker_color_hex: opt_str(args, "marker_color_hex")?
+                .map(str::to_string)
+                .unwrap_or(defaults.marker_color_hex),
+            replace_existing_beats: opt_bool(args, "replace_existing_beats")?
+                .unwrap_or(defaults.replace_existing_beats),
+        };
+        let project_id = self.ensure_loaded(project_path)?;
+        let (_, detected) = self
+            .app
+            .detect_audio_beats_to_markers(&project_id, source_path, &options, &self.source)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let shifted_beats: Vec<u32> = detected
+            .beat_times_ms
+            .iter()
+            .map(|&t| t.saturating_add(timeline_offset_ms))
+            .collect();
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        let mut resp = project_bundle_response(&saved_path, &snapshot, &timeline);
+        if let Value::Object(ref mut map) = resp {
+            map.insert("estimated_bpm".to_string(), json!(detected.estimated_bpm));
+            map.insert("beat_times_ms".to_string(), json!(shifted_beats));
+            map.insert("detected_beats".to_string(), json!(detected));
+        }
+        Ok(resp)
+    }
+}
