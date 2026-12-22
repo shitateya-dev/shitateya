@@ -163,7 +163,7 @@ export function WorldBibleSidebar({
                 }`}
               >
                 <span>{tab.label}</span>
-                <span className="tabular-nums text-[9.5px] opacity-75">{tab.count}</span>
+                <span className="tabular-nums text-[10px]">{tab.count}</span>
               </button>
             );
           })}
@@ -221,7 +221,7 @@ export function WorldBibleSidebar({
             }`}
           >
             <span>全種類</span>
-            <span className="tabular-nums opacity-75">{kindCounts.all}</span>
+            <span className="tabular-nums">{kindCounts.all}</span>
           </button>
           {WORLD_BIBLE_KIND_ORDER.map((kind) => {
             const meta = WORLD_BIBLE_KIND_META[kind];
@@ -243,7 +243,7 @@ export function WorldBibleSidebar({
               >
                 <WorldBibleKindIcon kind={kind} className="h-3 w-3 shrink-0" />
                 <span>{meta.shortLabelJa}</span>
-                {count > 0 && <span className="tabular-nums opacity-75">{count}</span>}
+                {count > 0 && <span className="tabular-nums">{count}</span>}
               </button>
             );
           })}
@@ -258,15 +258,15 @@ export function WorldBibleSidebar({
             onClick={onToggleOnlyMissing}
             className={`flex w-full items-center justify-between rounded-[4px] border px-2 py-1 text-[10.5px] font-medium transition-colors ${
               onlyWithMissingSamples
-                ? "border-amber-500 bg-amber-500/20 text-[var(--badge-warn-fg)]"
-                : "border-amber-500/45 bg-amber-500/10 text-[var(--badge-warn-fg)] hover:bg-amber-500/18"
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                : "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)] hover:bg-[var(--tone-amber-bg-hover)]"
             }`}
           >
             <span className="flex items-center gap-1.5">
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
               <span>見本未検出のある設定のみ表示</span>
             </span>
-            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold tabular-nums">
+            <span className="rounded bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] font-bold tabular-nums">
               {missingEntryCount} 件
             </span>
           </button>
@@ -311,7 +311,7 @@ export function WorldBibleSidebar({
                 type="button"
                 data-testid="world-bible-empty-add-btn"
                 onClick={() => onCreateEntry(quickCreateKind)}
-                className="flex h-[26px] items-center gap-1 rounded-[4px] bg-[var(--accent-focus)] px-2.5 text-[10.5px] font-semibold text-white hover:opacity-90"
+                className="border border-transparent flex h-[26px] items-center gap-1 rounded-[4px] bg-[var(--accent-focus)] px-2.5 text-[10.5px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
               >
                 <Plus className="h-3 w-3" />
                 <span>新しい設定を追加</span>
@@ -353,23 +353,23 @@ export function WorldBibleSidebar({
                 <div className="mb-1 flex flex-wrap items-center justify-between gap-1">
                   <div className="flex flex-wrap items-center gap-1">
                     <span
-                      className={`inline-flex items-center gap-1 rounded-[3px] border px-1.5 py-0.5 text-[9.5px] font-semibold ${kindMeta.badgeClass}`}
+                      className={`inline-flex items-center gap-1 rounded-[3px] border px-1.5 py-0.5 text-[10px] font-semibold ${kindMeta.badgeClass}`}
                     >
                       <WorldBibleKindIcon kind={entry.kind} className="h-2.5 w-2.5" />
                       <span>{kindMeta.shortLabelJa}</span>
                     </span>
-                    <span className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)]">
+                    <span className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
                       {getWorldBibleScopeLabel(entry.scope)}
                     </span>
                     {versionBadge && (
-                      <span className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-[var(--text-primary)]">
+                      <span className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--text-primary)]">
                         {versionBadge.latestLabel}
                       </span>
                     )}
                     {isDuplicate && (
                       <span
                         data-testid={`world-bible-duplicate-badge-${entry.entryId}`}
-                        className="rounded-[3px] border border-amber-500/50 bg-amber-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--badge-warn-fg)]"
+                        className="rounded-[3px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--tone-amber-fg)]"
                       >
                         同名あり
                       </span>
@@ -384,7 +384,7 @@ export function WorldBibleSidebar({
                 {entry.disambiguationTag && (
                   <div
                     data-testid={`world-bible-disambig-${entry.entryId}`}
-                    className="mt-0.5 truncate text-[10.5px] font-medium text-[var(--accent-focus)]"
+                    className="mt-0.5 truncate text-[10.5px] font-medium text-[var(--tone-blue-fg)]"
                   >
                     区別: {entry.disambiguationTag}
                   </div>
@@ -409,7 +409,7 @@ export function WorldBibleSidebar({
                   {missingCount > 0 && (
                     <span
                       data-testid={`world-bible-missing-badge-${entry.entryId}`}
-                      className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--badge-warn-fg)]"
+                      className="inline-flex items-center gap-1 rounded bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--tone-amber-fg)]"
                     >
                       <AlertTriangle className="h-2.5 w-2.5" />
                       <span>未検出 {missingCount}</span>
@@ -428,7 +428,7 @@ export function WorldBibleSidebar({
           type="button"
           data-testid="world-bible-add-entry-btn"
           onClick={() => onCreateEntry(quickCreateKind)}
-          className="flex h-[30px] w-full items-center justify-center gap-1.5 rounded-[4px] bg-[var(--accent-focus)] px-3 text-[11.5px] font-semibold text-white transition-opacity hover:opacity-90"
+          className="border border-transparent flex h-[30px] w-full items-center justify-center gap-1.5 rounded-[4px] bg-[var(--accent-focus)] px-3 text-[11.5px] font-semibold text-[var(--accent-on-solid)] transition-opacity enabled:hover:brightness-110"
         >
           <Plus className="h-3.5 w-3.5" strokeWidth={2.2} />
           <span>

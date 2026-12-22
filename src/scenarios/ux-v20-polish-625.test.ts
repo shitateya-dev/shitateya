@@ -265,7 +265,7 @@ describe("Issue #625: 自動編集履歴・設定小窓・演出/色調パネル
     const shortcutsBlock = overlaysSrc.slice(
       overlaysSrc.indexOf('data-testid="shortcuts-help-modal"'),
     );
-    const shortcutsHeader = shortcutsBlock.slice(0, shortcutsBlock.indexOf("onMouseDown") + 220);
+    const shortcutsHeader = shortcutsBlock.slice(0, shortcutsBlock.indexOf("onMouseDown") + 520);
     expect(shortcutsHeader).toMatch(/event\.target === event\.currentTarget/);
     expect(shortcutsHeader).toContain("setShortcutsModalOpen(false)");
 

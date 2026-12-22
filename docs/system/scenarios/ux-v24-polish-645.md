@@ -65,8 +65,8 @@
   6. 共有素材ライブラリーと整列・ガイド小窓の極小文字・強調文字・危険文字・無効ボタン・祖先 `opacity-*`（`SharedAssetLibraryModal.tsx` 等）を明暗両テーマで確認する。
 - 期待する観測結果：
   - `enabled:border-transparent` を全対象ファイルから撤去し、ベースの `border border-transparent`（無効時は `disabled:border-[var(--select-border-disabled)]`）で枠線幅を常時予約して、状態切替やホバーでレイアウトがずれないこと。また `disabled:bg-[var(--select-bg-disabled)]` を持つ要素（閉じるボタン等を含む）にもベース `border border-transparent` と `disabled:border-[var(--select-border-disabled)]` を揃えること。さらに `hover:brightness-*` は必ず `enabled:hover:brightness-*` に限定すること。
-  - 共有素材・サイズ変更・まとめて書き出し・作品設定・ショートカット一覧の背景閉じは、`backdropMouseDownRef` を用いた `onMouseDown`＋`onClick` ガード（`event.button === 0 && event.target === event.currentTarget`、条件不一致時は必ず `backdropMouseDownRef.current = false` へ戻す）で、通常左クリックで背景を押して離したときだけ閉じること。
-  - 処理中フラグ（`busy` / `mutating` / `exporting`）が押下時点または解放時点で立っている間は背景クリックで閉じないこと（`onClick` 側でも再判定する）。
+  - 共有素材・サイズ変更・まとめて書き出し・作品設定・ショートカット一覧の背景閉じは、`backdropMouseDownRef` を用いた `onMouseDown`＋`onMouseUp` ガード（`event.button === 0 && event.target === event.currentTarget`、条件不一致時は必ず `backdropMouseDownRef.current = false` へ戻す）で、通常左クリックで背景を押して離したときだけ閉じること。
+  - 処理中フラグ（`busy` / `mutating` / `exporting`）が押下時点または解放時点で立っている間は背景クリックで閉じないこと（`onMouseUp` 側でも再判定する）。
   - `unsaved-guard-modal` は背景クリックで閉じず、明示ボタンまたは既存のグローバル `Esc` 経路でのみキャンセルできること。
   - 整列・ガイド小窓は `isComposing: true`・`keyCode === 229`・`defaultPrevented` の `Esc` および他モーダル表示中の `Esc` では閉じず、通常時の `Esc` でのみ閉じること。
   - 小窓内の通常 UI 文字が `10px` 以上、危険表示・強調表示・無効状態が明暗両テーマで `4.5:1` 以上であること。

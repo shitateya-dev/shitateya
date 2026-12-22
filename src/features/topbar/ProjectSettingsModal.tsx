@@ -238,6 +238,7 @@ export function ProjectSettingsModal({
     () => resolvedWidth / Math.max(1, resolvedHeight),
   );
   const [busy, setBusy] = useState(false);
+  const backdropMouseDownRef = useRef(false);
 
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -369,7 +370,18 @@ export function ProjectSettingsModal({
       aria-label="プロジェクト設定"
       data-testid="project-settings-modal"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) {
+        backdropMouseDownRef.current =
+          event.button === 0 && event.target === event.currentTarget && !busy;
+      }}
+      onMouseUp={(event) => {
+        const startedOnBackdrop = backdropMouseDownRef.current;
+        backdropMouseDownRef.current = false;
+        if (
+          startedOnBackdrop &&
+          event.button === 0 &&
+          event.target === event.currentTarget &&
+          !busy
+        ) {
           onClose();
         }
       }}
@@ -391,7 +403,7 @@ export function ProjectSettingsModal({
               if (!busy) onClose();
             }}
             aria-label="閉じる"
-            className="flex h-6 w-6 items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            className="flex h-6 w-6 items-center justify-center rounded-[3px] border border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <X className="h-4 w-4" />
           </button>
@@ -628,7 +640,7 @@ export function ProjectSettingsModal({
             type="button"
             disabled={busy}
             onClick={() => void handleApply()}
-            className="rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            className="rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             {busy ? "適用中..." : "設定を適用"}
           </button>

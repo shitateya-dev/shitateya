@@ -193,6 +193,7 @@ export function CanvasSizeModal({
   const [fillMode, setFillMode] = useState<CanvasExtensionFillMode>(defaultFillMode);
   const [fillHex, setFillHex] = useState<string>(defaultFillHex);
   const [busy, setBusy] = useState<boolean>(false);
+  const backdropMouseDownRef = useRef(false);
   const [customPresets, setCustomPresets] = useState<CustomCanvasSizePreset[]>(() =>
     loadCustomCanvasPresets(),
   );
@@ -431,21 +432,22 @@ export function CanvasSizeModal({
       aria-label="キャンバスサイズ・余白変更"
       data-testid="canvas-size-modal"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) {
+        backdropMouseDownRef.current =
+          event.button === 0 && event.target === event.currentTarget && !busy;
+      }}
+      onMouseUp={(event) => {
+        const startedOnBackdrop = backdropMouseDownRef.current;
+        backdropMouseDownRef.current = false;
+        if (
+          startedOnBackdrop &&
+          event.button === 0 &&
+          event.target === event.currentTarget &&
+          !busy
+        ) {
           onClose();
         }
       }}
     >
-      <button
-        type="button"
-        aria-label="背景をクリックして閉じる"
-        tabIndex={-1}
-        disabled={busy}
-        onClick={() => {
-          if (!busy) onClose();
-        }}
-        className="fixed inset-0 cursor-default border-0 bg-transparent p-0"
-      />
       <div className="relative z-10 flex max-h-[calc(100vh-24px)] w-full max-w-[640px] flex-col rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] shadow-2xl">
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-default)] px-3.5 py-2">
@@ -464,7 +466,7 @@ export function CanvasSizeModal({
               if (!busy) onClose();
             }}
             aria-label="閉じる"
-            className="flex h-6 w-6 items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            className="flex h-6 w-6 items-center justify-center rounded-[3px] border border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <X className="h-4 w-4" />
           </button>
@@ -599,7 +601,7 @@ export function CanvasSizeModal({
                         data-testid={`canvas-size-custom-delete-${preset.id}`}
                         aria-label={`${preset.label} を削除`}
                         onClick={() => handleDeleteCustomPreset(preset.id)}
-                        className="flex h-full items-center border-l border-[var(--border-subtle)] px-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)]"
+                        className="flex h-full items-center border-l border-[var(--border-subtle)] px-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)]"
                       >
                         <Trash2 className="h-2.5 w-2.5" />
                       </button>
@@ -1028,7 +1030,7 @@ export function CanvasSizeModal({
               data-testid="canvas-size-apply-button"
               disabled={busy}
               onClick={() => void handleApply()}
-              className="whitespace-nowrap rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className="whitespace-nowrap rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               {busy ? "適用中..." : "サイズを適用"}
             </button>

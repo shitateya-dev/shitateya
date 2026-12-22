@@ -259,9 +259,7 @@ export function ChromaKeyPanel({
     <section
       data-testid="chroma-key-panel"
       aria-label="クロマキー・ルマキー設定パネル"
-      className={`flex flex-col gap-2.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5 text-[var(--text-primary)] ${
-        disabled ? "opacity-60" : ""
-      } ${className}`}
+      className={`flex flex-col gap-2.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5 text-[var(--text-primary)] ${className}`}
     >
       {/* Header */}
       <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2">
@@ -283,7 +281,7 @@ export function ChromaKeyPanel({
             aria-pressed={config.enabled}
             onClick={() => updateConfig({ enabled: !config.enabled }, true)}
             title={config.enabled ? "キーイング有効（クリックでバイパス）" : "バイパス中"}
-            className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+            className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               config.enabled
                 ? "border-[var(--status-ok)] bg-[rgba(63,185,122,0.14)] text-[var(--status-ok)]"
                 : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
@@ -300,7 +298,7 @@ export function ChromaKeyPanel({
             onClick={handleReset}
             title="キー設定を初期値へ戻す"
             aria-label="キー設定をリセット"
-            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <RotateCcw className="h-3 w-3" strokeWidth={1.75} />
           </button>
@@ -404,10 +402,10 @@ export function ChromaKeyPanel({
                   aria-pressed={selected}
                   title={opt.description}
                   onClick={() => updateConfig({ viewMode: opt.id }, true)}
-                  className={`whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                  className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                     selected
-                      ? "bg-[var(--accent-focus)] text-white"
-                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      ? "border-transparent bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
+                      : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   }`}
                 >
                   {opt.label}
@@ -438,13 +436,13 @@ export function ChromaKeyPanel({
           />
           <span
             data-testid="keyer-preview-before-badge"
-            className="pointer-events-none absolute top-1 left-1 whitespace-nowrap rounded-[2px] bg-black/65 px-1 py-0.5 text-[9px] font-medium text-white/90"
+            className="pointer-events-none absolute top-1 left-1 whitespace-nowrap rounded-[2px] border border-[var(--canvas-hud-border)] bg-[var(--canvas-hud-bg)] px-1 py-0.5 text-[10px] font-medium text-[var(--canvas-hud-fg)]"
           >
             適用前
           </span>
           <span
             data-testid="keyer-preview-after-badge"
-            className="pointer-events-none absolute top-1 right-1 whitespace-nowrap rounded-[2px] bg-black/65 px-1 py-0.5 text-[9px] font-medium text-white/90"
+            className="pointer-events-none absolute top-1 right-1 whitespace-nowrap rounded-[2px] border border-[var(--canvas-hud-border)] bg-[var(--canvas-hud-bg)] px-1 py-0.5 text-[10px] font-medium text-[var(--canvas-hud-fg)]"
           >
             適用後（{VIEW_MODE_OPTIONS.find((v) => v.id === config.viewMode)?.label}）
           </span>
@@ -545,7 +543,7 @@ export function ChromaKeyPanel({
                   onClick={() => setEyedropperActive((prev) => !prev)}
                   className={`flex h-5 w-5 items-center justify-center rounded-[2px] border transition-colors ${
                     eyedropperActive
-                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
                       : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -742,9 +740,9 @@ export function ChromaKeyPanel({
             data-testid="keyer-invert-toggle"
             aria-pressed={config.invertMatte}
             onClick={() => updateConfig({ invertMatte: !config.invertMatte }, true)}
-            className={`shrink-0 whitespace-nowrap rounded-[2px] border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+            className={`shrink-0 whitespace-nowrap rounded-[2px] border px-2 py-0.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               config.invertMatte
-                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -763,26 +761,26 @@ export function ChromaKeyPanel({
             <Eye className="h-3 w-3 shrink-0" strokeWidth={1.75} />
             マット診断
           </span>
-          <span className="whitespace-nowrap text-[9px] text-[var(--text-muted)]">
+          <span className="whitespace-nowrap text-[10px] text-[var(--text-muted)]">
             {!config.enabled ? "バイパス中" : config.mode === "chroma" ? "クロマキー" : "ルマキー"}
           </span>
         </div>
 
         <div className="grid grid-cols-3 gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1 text-center tabular-nums">
           <div className="flex flex-col">
-            <span className="whitespace-nowrap text-[9px] text-[var(--text-muted)]">透過</span>
+            <span className="whitespace-nowrap text-[10px] text-[var(--text-muted)]">透過</span>
             <span className="text-[10px] font-medium text-[var(--text-primary)]">
               {formatPercent(previewResult.stats.transparentRatio)}
             </span>
           </div>
           <div className="flex flex-col">
-            <span className="whitespace-nowrap text-[9px] text-[var(--text-muted)]">境界</span>
+            <span className="whitespace-nowrap text-[10px] text-[var(--text-muted)]">境界</span>
             <span className="text-[10px] font-medium text-[var(--text-primary)]">
               {formatPercent(previewResult.stats.partialRatio)}
             </span>
           </div>
           <div className="flex flex-col">
-            <span className="whitespace-nowrap text-[9px] text-[var(--text-muted)]">不透明</span>
+            <span className="whitespace-nowrap text-[10px] text-[var(--text-muted)]">不透明</span>
             <span className="text-[10px] font-medium text-[var(--text-primary)]">
               {formatPercent(previewResult.stats.opaqueRatio)}
             </span>
@@ -791,7 +789,7 @@ export function ChromaKeyPanel({
 
         <div className="flex h-1.5 w-full overflow-hidden rounded-[1px] bg-[var(--bg-surface)]">
           <span
-            className="bg-[#181b20]"
+            className="bg-[var(--meter-well-bg)]"
             style={{ width: `${previewResult.stats.transparentRatio * 100}%` }}
           />
           <span
@@ -799,14 +797,14 @@ export function ChromaKeyPanel({
             style={{ width: `${previewResult.stats.partialRatio * 100}%` }}
           />
           <span
-            className="bg-[#e6e8ec]"
+            className="bg-[var(--canvas-hud-fg)]"
             style={{ width: `${previewResult.stats.opaqueRatio * 100}%` }}
           />
         </div>
 
         <p
           data-testid="keyer-status-summary"
-          className="m-0 border-t border-[var(--border-subtle)] pt-1 text-[9px] leading-snug text-[var(--text-secondary)]"
+          className="m-0 border-t border-[var(--border-subtle)] pt-1 text-[10px] leading-snug text-[var(--text-secondary)]"
         >
           {statusSummary}
         </p>

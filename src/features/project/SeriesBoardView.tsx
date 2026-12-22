@@ -166,7 +166,7 @@ export function SeriesBoardView({
               {ctx?.sharedScopeId && (
                 <span
                   title={`共有範囲: ${series.title} のみ`}
-                  className="inline-flex items-center gap-0.5 rounded-[2px] border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[9px] text-[var(--badge-main-fg)]"
+                  className="inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[10px] text-[var(--badge-main-fg)]"
                 >
                   <ShieldCheck className="h-2.5 w-2.5" />
                   共有範囲内
@@ -177,9 +177,9 @@ export function SeriesBoardView({
             <div className="mt-1 flex flex-wrap items-center gap-2.5 text-[10px] text-[var(--text-muted)]">
               <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
                 {item.sourceKind === "registered_folder" ? (
-                  <FolderGit2 className="h-3 w-3 text-emerald-500" />
+                  <FolderGit2 className="h-3 w-3 text-[var(--badge-main-fg)]" />
                 ) : (
-                  <HardDrive className="h-3 w-3 text-sky-500" />
+                  <HardDrive className="h-3 w-3 text-[var(--badge-folder-def-fg)]" />
                 )}
                 <span className="font-mono">{item.parentDisplayPath}</span>
               </span>
@@ -218,7 +218,7 @@ export function SeriesBoardView({
               data-testid="series-work-open-btn"
               disabled={busy}
               onClick={() => void onOpenProject(item.path)}
-              className="h-[26px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-45"
+              className="border border-transparent h-[26px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               この話を開く
             </button>
@@ -252,7 +252,7 @@ export function SeriesBoardView({
                 data-testid="series-work-assignment-save-btn"
                 disabled={busy}
                 onClick={() => void applyInlineAssignment(item.path)}
-                className="h-[24px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
+                className="border border-transparent h-[24px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
               >
                 所属を反映
               </button>
@@ -290,7 +290,7 @@ export function SeriesBoardView({
                   data-testid="series-rename-confirm-btn"
                   disabled={busy || !seriesTitleDraft.trim()}
                   onClick={() => void handleConfirmSeriesRename()}
-                  className="flex h-[26px] items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)]"
+                  className="border border-transparent flex h-[26px] items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)]"
                 >
                   <Check className="h-3 w-3" />
                   保存
@@ -334,7 +334,7 @@ export function SeriesBoardView({
             data-testid="series-add-episode-btn"
             disabled={busy}
             onClick={() => setAddingEpisode((prev) => !prev)}
-            className="flex h-[26px] shrink-0 items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-45"
+            className="border border-transparent flex h-[26px] shrink-0 items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>話を追加</span>
@@ -342,7 +342,7 @@ export function SeriesBoardView({
         </div>
 
         <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[10px] text-[var(--text-secondary)]">
-          <span className="inline-flex items-center gap-1 rounded-[2px] border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[var(--badge-main-fg)]">
+          <span className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[var(--badge-main-fg)]">
             <ShieldCheck className="h-3 w-3" />
             共有範囲: 「{series.title}」のみ（別シリーズ・単発案件とは厳格に分離）
           </span>
@@ -375,7 +375,7 @@ export function SeriesBoardView({
               data-testid="series-new-episode-confirm-btn"
               disabled={busy || !newEpisodeTitle.trim()}
               onClick={() => void handleConfirmAddEpisode()}
-              className="h-[26px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] disabled:opacity-45"
+              className="border border-transparent h-[26px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               追加
             </button>
@@ -411,7 +411,7 @@ export function SeriesBoardView({
                   <div className="flex min-w-0 flex-1 items-center gap-2">
                     <span
                       data-testid="series-episode-number-badge"
-                      className="shrink-0 rounded-[3px] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--accent-on-solid)]"
+                      className="border border-transparent shrink-0 rounded-[3px] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--accent-on-solid)]"
                     >
                       第{ep.episodeNumber}話
                     </span>
@@ -436,7 +436,7 @@ export function SeriesBoardView({
                           data-testid={`series-episode-rename-confirm-${ep.id}`}
                           disabled={busy || !episodeTitleDraft.trim()}
                           onClick={() => void handleConfirmEpisodeRename(ep.id)}
-                          className="h-[24px] rounded-[3px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)]"
+                          className="border border-transparent h-[24px] rounded-[3px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)]"
                         >
                           保存
                         </button>
@@ -471,7 +471,7 @@ export function SeriesBoardView({
                         disabled={busy || idx === 0}
                         onClick={() => void handleMoveEpisode(idx, -1)}
                         title="話順を1つ前へ移動（各話の中身は入れ替わりません）"
-                        className="flex h-[22px] w-[22px] items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                        className="flex h-[22px] w-[22px] items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
                         <ArrowUp className="h-3 w-3" />
                       </button>
@@ -481,7 +481,7 @@ export function SeriesBoardView({
                         disabled={busy || idx === board.episodeBuckets.length - 1}
                         onClick={() => void handleMoveEpisode(idx, 1)}
                         title="話順を1つ後へ移動（各話の中身は入れ替わりません）"
-                        className="flex h-[22px] w-[22px] items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                        className="flex h-[22px] w-[22px] items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
                         <ArrowDown className="h-3 w-3" />
                       </button>

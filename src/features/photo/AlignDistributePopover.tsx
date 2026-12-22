@@ -246,9 +246,10 @@ export function AlignDistributePopover({
       }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setOpen(false);
-      }
+      if (event.key !== "Escape") return;
+      if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      setOpen(false);
     };
     const handleClosePopovers = () => {
       setOpen(false);
@@ -289,12 +290,12 @@ export function AlignDistributePopover({
         {activeGuideCount > 0 && (
           <span
             data-testid="photo-guides-count-badge"
-            className="rounded-[2px] bg-[var(--accent-tint)] px-1 text-[9px] font-semibold text-[var(--accent-focus)] tabular-nums"
+            className="rounded-[2px] bg-[var(--accent-tint)] px-1 text-[10px] font-semibold text-[var(--tone-blue-fg)] tabular-nums"
           >
             {activeGuideCount}
           </span>
         )}
-        <ChevronDown className="h-2.5 w-2.5 opacity-75" />
+        <ChevronDown className="h-2.5 w-2.5" />
       </button>
 
       {open && (
@@ -310,7 +311,7 @@ export function AlignDistributePopover({
               <span className="text-[10px] font-semibold text-[var(--text-secondary)]">
                 レイヤー整列
               </span>
-              <span className="text-[9px] text-[var(--text-muted)]">
+              <span className="text-[10px] text-[var(--text-muted)]">
                 {selectedLayer ? selectedLayer.name : "レイヤー未選択"}
               </span>
             </div>
@@ -333,7 +334,7 @@ export function AlignDistributePopover({
                       onSetLayerTransform,
                     });
                   }}
-                  className="flex h-[24px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+                  className="flex h-[24px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   {renderAlignmentIcon(opt.id)}
                   <span>{opt.label}</span>
@@ -350,7 +351,7 @@ export function AlignDistributePopover({
               <span className="text-[10px] font-semibold text-[var(--text-secondary)]">
                 等間隔配置
               </span>
-              <span className="text-[9px] text-[var(--text-muted)] tabular-nums">
+              <span className="text-[10px] text-[var(--text-muted)] tabular-nums">
                 対象 {distributableLayers.length}枚
               </span>
             </div>
@@ -376,7 +377,7 @@ export function AlignDistributePopover({
                       { onSetLayerTransform },
                     );
                   }}
-                  className="flex h-[24px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+                  className="flex h-[24px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   {opt.id === "horizontal" ? (
                     <AlignHorizontalSpaceAround className="h-3 w-3" strokeWidth={1.7} />
@@ -397,7 +398,7 @@ export function AlignDistributePopover({
               <span className="text-[10px] font-semibold text-[var(--text-secondary)]">
                 ガイド線・吸着
               </span>
-              <span className="text-[9px] text-[var(--text-muted)] tabular-nums">
+              <span className="text-[10px] text-[var(--text-muted)] tabular-nums">
                 {activeGuideCount}本
               </span>
             </div>
@@ -489,7 +490,7 @@ export function AlignDistributePopover({
                       type="button"
                       aria-label={`${formatGuideLabel(guide)} を削除`}
                       onClick={() => photoGuidesStoreActions.removeGuide(projectId, guide.id)}
-                      className="flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:text-[var(--status-danger)]"
+                      className="flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:text-[var(--btn-danger-fg)]"
                     >
                       <X className="h-2.5 w-2.5" />
                     </button>
@@ -503,7 +504,7 @@ export function AlignDistributePopover({
               data-testid="guides-clear-all-btn"
               disabled={activeGuideCount === 0}
               onClick={() => photoGuidesStoreActions.clearGuides(projectId)}
-              className="flex h-[22px] w-full items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)] disabled:cursor-not-allowed disabled:opacity-40"
+              className="flex h-[22px] w-full items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Trash2 className="h-2.5 w-2.5" />
               <span>全ガイド消去</span>

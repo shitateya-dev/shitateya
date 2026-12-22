@@ -10,7 +10,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { StudioStateController } from "../../app/useStudioState";
 import {
   formatDraftClockLabel,
@@ -30,7 +30,7 @@ export interface StudioOverlaysProps {
 function ToastIcon({ severity }: { severity: StudioToast["severity"] }) {
   switch (severity) {
     case "error":
-      return <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-danger)]" />;
+      return <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--btn-danger-fg)]" />;
     case "warning":
       return <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-warn)]" />;
     case "success":
@@ -43,7 +43,7 @@ function ToastIcon({ severity }: { severity: StudioToast["severity"] }) {
 function toastBorderClass(severity: StudioToast["severity"]): string {
   switch (severity) {
     case "error":
-      return "border-[var(--status-danger)]/80 bg-[var(--toast-error-bg)]";
+      return "border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)]";
     case "warning":
       return "border-[var(--status-warn)]/80 bg-[var(--toast-warn-bg)]";
     case "success":
@@ -57,6 +57,7 @@ export function StudioOverlays({ studio }: StudioOverlaysProps) {
   const recovery = useRecoveryState();
   const [shortcutFilter, setShortcutFilter] = useState<"all" | StudioShortcutGroup["id"]>("all");
   const [shortcutQuery, setShortcutQuery] = useState("");
+  const shortcutsBackdropMouseDownRef = useRef(false);
 
   // Auto-dismiss non-persistent toasts based on autoDismissMs
   useEffect(() => {
@@ -134,7 +135,7 @@ export function StudioOverlays({ studio }: StudioOverlaysProps) {
                 if (!recovery.pendingRecoveryDraft) return;
                 void restoreDraftIntoStudio(recovery.pendingRecoveryDraft, studio).catch(() => {});
               }}
-              className="flex h-[28px] items-center gap-1.5 rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className="flex h-[28px] items-center gap-1.5 rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               <span>{recovery.restoringDraft ? "復元中..." : "前回の作業を復元"}</span>
@@ -217,7 +218,7 @@ export function StudioOverlays({ studio }: StudioOverlaysProps) {
                 disabled={recovery.guardBusy}
                 onClick={() => recoveryStoreActions.cancelUnsavedGuard()}
                 aria-label="キャンセルして閉じる"
-                className="flex h-6 w-6 items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="flex h-6 w-6 items-center justify-center rounded-[3px] border border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -257,7 +258,7 @@ export function StudioOverlays({ studio }: StudioOverlaysProps) {
                 data-testid="unsaved-guard-save-btn"
                 disabled={recovery.guardBusy}
                 onClick={() => void recoveryStoreActions.confirmSaveAndContinue()}
-                className="flex h-[28px] items-center gap-1.5 rounded-[3px] border enabled:border-transparent bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="flex h-[28px] items-center gap-1.5 rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Save className="h-3.5 w-3.5" />
                 <span>{recovery.guardBusy ? "保存中..." : "保存して続行"}</span>
@@ -276,7 +277,13 @@ export function StudioOverlays({ studio }: StudioOverlaysProps) {
           aria-label="キーボードショートカット一覧"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) {
+            shortcutsBackdropMouseDownRef.current =
+              event.button === 0 && event.target === event.currentTarget;
+          }}
+          onMouseUp={(event) => {
+            const startedOnBackdrop = shortcutsBackdropMouseDownRef.current;
+            shortcutsBackdropMouseDownRef.current = false;
+            if (startedOnBackdrop && event.button === 0 && event.target === event.currentTarget) {
               recoveryStoreActions.setShortcutsModalOpen(false);
             }
           }}

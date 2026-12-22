@@ -194,7 +194,7 @@ function TextLayerEditorSection({
             }
           }}
           placeholder="見出しや本文を入力（改行可）"
-          className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[11px] leading-snug text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-50"
+          className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[11px] leading-snug text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         />
         {textIsEmpty && (
           <p data-testid="text-editor-empty-hint" className="text-[10px] text-[var(--status-warn)]">
@@ -212,7 +212,7 @@ function TextLayerEditorSection({
           disabled={disabled}
           value={state.fontFamily}
           onChange={(e) => onChange({ fontFamily: e.target.value })}
-          className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-50"
+          className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           {!hasPresetFont && <option value={state.fontFamily}>{state.fontFamily}</option>}
           {TEXT_FONT_FAMILY_PRESETS.map((preset) => (
@@ -242,7 +242,7 @@ function TextLayerEditorSection({
                 const v = Number.parseFloat(e.target.value);
                 if (Number.isFinite(v)) onChange({ fontSize: v });
               }}
-              className="w-12 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:opacity-50"
+              className="border border-transparent w-12 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
             <span className="text-[10px] text-[var(--text-muted)]">px</span>
           </span>
@@ -261,7 +261,7 @@ function TextLayerEditorSection({
               disabled={disabled}
               value={state.colorHex}
               onChange={(e) => onChange({ colorHex: e.target.value })}
-              className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:opacity-50"
+              className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
           </span>
         </label>
@@ -278,7 +278,7 @@ function TextLayerEditorSection({
             aria-pressed={state.bold}
             title="太字"
             onClick={() => onChange({ bold: !state.bold })}
-            className={`flex h-[24px] w-[26px] items-center justify-center rounded-[2px] border disabled:opacity-45 ${
+            className={`flex h-[24px] w-[26px] items-center justify-center rounded-[2px] border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               state.bold
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -294,7 +294,7 @@ function TextLayerEditorSection({
             aria-pressed={state.italic}
             title="斜体"
             onClick={() => onChange({ italic: !state.italic })}
-            className={`flex h-[24px] w-[26px] items-center justify-center rounded-[2px] border disabled:opacity-45 ${
+            className={`flex h-[24px] w-[26px] items-center justify-center rounded-[2px] border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               state.italic
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -310,7 +310,7 @@ function TextLayerEditorSection({
             aria-pressed={state.vertical}
             title={state.vertical ? "縦書き ON" : "横書き（クリックで縦書き）"}
             onClick={() => onChange({ vertical: !state.vertical })}
-            className={`flex h-[24px] items-center justify-center rounded-[2px] border px-1.5 text-[10px] font-medium disabled:opacity-45 ${
+            className={`flex h-[24px] items-center justify-center rounded-[2px] border px-1.5 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               state.vertical
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -331,7 +331,7 @@ function TextLayerEditorSection({
               aria-pressed={state.align === opt.id}
               title={opt.label}
               onClick={() => onChange({ align: opt.id })}
-              className={`flex h-[20px] shrink-0 items-center gap-0.5 rounded-[2px] px-1 text-[9px] font-medium disabled:opacity-45 ${
+              className={`flex h-[20px] shrink-0 items-center gap-0.5 rounded-[2px] border border-transparent px-1 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 state.align === opt.id
                   ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -387,7 +387,7 @@ function TextLayerEditorSection({
                 outlineWidth: !state.outlineEnabled ? Math.max(2, state.outlineWidth) : 0,
               })
             }
-            className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium disabled:opacity-45 ${
+            className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               state.outlineEnabled
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
@@ -406,7 +406,7 @@ function TextLayerEditorSection({
               disabled={disabled || !state.outlineEnabled}
               value={state.outlineColorHex}
               onChange={(e) => onChange({ outlineColorHex: e.target.value })}
-              className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:opacity-45"
+              className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
           </label>
         </div>
@@ -445,7 +445,7 @@ function TextLayerEditorSection({
                 },
               })
             }
-            className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium disabled:opacity-45 ${
+            className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               state.dropShadow.enabled
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
@@ -468,7 +468,7 @@ function TextLayerEditorSection({
                   dropShadow: { ...state.dropShadow, colorHex: e.target.value },
                 })
               }
-              className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:opacity-45"
+              className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
           </label>
         </div>
@@ -488,7 +488,7 @@ function TextLayerEditorSection({
                   onChange({ dropShadow: { ...state.dropShadow, offsetX: v } });
                 }
               }}
-              className="w-12 bg-transparent text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none disabled:opacity-45"
+              className="border border-transparent w-12 bg-transparent text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
           </label>
           <label className="flex items-center justify-between rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5">
@@ -505,7 +505,7 @@ function TextLayerEditorSection({
                   onChange({ dropShadow: { ...state.dropShadow, offsetY: v } });
                 }
               }}
-              className="w-12 bg-transparent text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none disabled:opacity-45"
+              className="border border-transparent w-12 bg-transparent text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
           </label>
         </div>
@@ -623,7 +623,7 @@ function ShapeLayerEditorSection({
           <Shapes className="h-3 w-3 text-[var(--accent-focus)]" />
           <span>図形プロパティ</span>
         </span>
-        <span className="font-mono text-[9px] text-[var(--text-muted)] tabular-nums">
+        <span className="font-mono text-[10px] text-[var(--text-muted)] tabular-nums">
           {canvasSize.width}×{canvasSize.height}px
         </span>
       </div>
@@ -638,7 +638,7 @@ function ShapeLayerEditorSection({
             data-testid={`shape-editor-kind-${opt.id}`}
             aria-pressed={state.kind === opt.id}
             onClick={() => handleKindChange(opt.id)}
-            className={`flex h-[22px] shrink-0 items-center justify-center rounded-[2px] border px-1.5 text-[10px] font-medium disabled:opacity-45 ${
+            className={`flex h-[22px] shrink-0 items-center justify-center rounded-[2px] border px-1.5 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               state.kind === opt.id
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -664,9 +664,9 @@ function ShapeLayerEditorSection({
                 const v = Number.parseFloat(e.target.value);
                 if (Number.isFinite(v)) onChange({ x: v });
               }}
-              className="w-14 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:opacity-50"
+              className="border border-transparent w-14 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
-            <span className="text-[9px] text-[var(--text-muted)]">px</span>
+            <span className="text-[10px] text-[var(--text-muted)]">px</span>
           </span>
         </label>
         <label className="flex items-center justify-between rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px]">
@@ -682,9 +682,9 @@ function ShapeLayerEditorSection({
                 const v = Number.parseFloat(e.target.value);
                 if (Number.isFinite(v)) onChange({ y: v });
               }}
-              className="w-14 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:opacity-50"
+              className="border border-transparent w-14 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
-            <span className="text-[9px] text-[var(--text-muted)]">px</span>
+            <span className="text-[10px] text-[var(--text-muted)]">px</span>
           </span>
         </label>
       </div>
@@ -702,7 +702,7 @@ function ShapeLayerEditorSection({
             disabled={disabled}
             value={Math.round(state.width)}
             onChange={(e) => handleWidthChange(Number.parseFloat(e.target.value))}
-            className="w-12 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:opacity-50"
+            className="border border-transparent w-12 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           />
         </label>
         <button
@@ -713,7 +713,7 @@ function ShapeLayerEditorSection({
           aria-pressed={aspectLocked}
           title={aspectLocked ? "縦横比ロック中" : "縦横比の独立指定"}
           onClick={onToggleAspectLock}
-          className={`flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border disabled:opacity-45 ${
+          className={`flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             aspectLocked
               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
               : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
@@ -732,7 +732,7 @@ function ShapeLayerEditorSection({
             disabled={disabled}
             value={Math.round(state.height)}
             onChange={(e) => handleHeightChange(Number.parseFloat(e.target.value))}
-            className="w-12 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:opacity-50"
+            className="border border-transparent w-12 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           />
         </label>
       </div>
@@ -767,7 +767,7 @@ function ShapeLayerEditorSection({
             data-testid="shape-editor-fill-toggle"
             aria-pressed={!isLine && state.fillEnabled}
             onClick={() => onChange({ fillEnabled: !state.fillEnabled })}
-            className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium disabled:opacity-45 ${
+            className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               !isLine && state.fillEnabled
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
@@ -786,7 +786,7 @@ function ShapeLayerEditorSection({
               disabled={disabled || isLine || !state.fillEnabled}
               value={state.fillHex}
               onChange={(e) => onChange({ fillHex: e.target.value, fillEnabled: true })}
-              className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:opacity-45"
+              className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
           </label>
         </div>
@@ -804,7 +804,7 @@ function ShapeLayerEditorSection({
                 strokeWidth: !state.strokeEnabled ? Math.max(2, state.strokeWidth) : 0,
               })
             }
-            className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium disabled:opacity-45 ${
+            className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               state.strokeEnabled
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
@@ -823,7 +823,7 @@ function ShapeLayerEditorSection({
               disabled={disabled || !state.strokeEnabled}
               value={state.strokeHex}
               onChange={(e) => onChange({ strokeHex: e.target.value, strokeEnabled: true })}
-              className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:opacity-45"
+              className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
           </label>
         </div>
@@ -1159,7 +1159,7 @@ export function LayerTransformEffectsPanel({
                 const v = Number.parseFloat(e.target.value);
                 if (Number.isFinite(v)) commitTransform({ offsetX: v });
               }}
-              className="w-16 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:opacity-50"
+              className="border border-transparent w-16 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
           </label>
           <label className="flex items-center justify-between rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px]">
@@ -1173,7 +1173,7 @@ export function LayerTransformEffectsPanel({
                 const v = Number.parseFloat(e.target.value);
                 if (Number.isFinite(v)) commitTransform({ offsetY: v });
               }}
-              className="w-16 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:opacity-50"
+              className="border border-transparent w-16 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
           </label>
         </div>
@@ -1195,7 +1195,7 @@ export function LayerTransformEffectsPanel({
                 const s = Math.max(0.05, Math.min(5, pct / 100));
                 commitTransform(lockAspect ? { scaleX: s, scaleY: s } : { scaleX: s });
               }}
-              className="w-12 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:opacity-50"
+              className="border border-transparent w-12 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
           </label>
           <button
@@ -1227,7 +1227,7 @@ export function LayerTransformEffectsPanel({
                 const s = Math.max(0.05, Math.min(5, pct / 100));
                 commitTransform(lockAspect ? { scaleX: s, scaleY: s } : { scaleY: s });
               }}
-              className="w-12 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:opacity-50"
+              className="border border-transparent w-12 bg-transparent text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
           </label>
         </div>
@@ -1254,7 +1254,7 @@ export function LayerTransformEffectsPanel({
             disabled={disabled}
             aria-pressed={transform.flipX}
             onClick={() => commitTransform({ flipX: !transform.flipX })}
-            className={`flex h-[24px] items-center justify-center gap-1 rounded-[2px] border text-[10px] font-medium disabled:opacity-45 ${
+            className={`flex h-[24px] items-center justify-center gap-1 rounded-[2px] border text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               transform.flipX
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1268,7 +1268,7 @@ export function LayerTransformEffectsPanel({
             disabled={disabled}
             aria-pressed={transform.flipY}
             onClick={() => commitTransform({ flipY: !transform.flipY })}
-            className={`flex h-[24px] items-center justify-center gap-1 rounded-[2px] border text-[10px] font-medium disabled:opacity-45 ${
+            className={`flex h-[24px] items-center justify-center gap-1 rounded-[2px] border text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               transform.flipY
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1297,7 +1297,7 @@ export function LayerTransformEffectsPanel({
               disabled={disabled}
               data-add-layer-effect={item.type}
               onClick={() => handleAddEffect(item.type)}
-              className="flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
+              className="flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Plus className="h-2.5 w-2.5" />
               <span>{item.label}</span>
@@ -1328,7 +1328,7 @@ export function LayerTransformEffectsPanel({
                         aria-label={`${effectLabel(fx)} の有効切替`}
                         aria-pressed={entry.enabled}
                         onClick={() => handleUpdateEffect({ ...entry, enabled: !entry.enabled })}
-                        className="flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                        className="border border-transparent flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
                         {entry.enabled ? (
                           <Eye className="h-3 w-3" />
@@ -1349,7 +1349,7 @@ export function LayerTransformEffectsPanel({
                       disabled={disabled}
                       aria-label={`${effectLabel(fx)} を削除`}
                       onClick={() => handleRemoveEffect(entry.id)}
-                      className="flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)] disabled:opacity-35"
+                      className="border border-transparent flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
