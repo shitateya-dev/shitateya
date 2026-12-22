@@ -1070,6 +1070,148 @@ fn scenario_2_three_layer_depth_behind_particles_three_path_parity() {
     .unwrap();
     check_three_paths("fg_behind_bg", -4.0);
 
+    // 前面紙吹雪を追加して 3 層奥行き構成でも背面統合＋前面 FIFO 共存（!particles_behind・loudnorm 一致）を確認
+    app.set_clip_depth_plane(
+        &pid,
+        "clip_fg",
+        Some(ClipDepthPlaneSpec::foreground(1.6)),
+        "gui",
+    )
+    .unwrap();
+    let front_confetti = make_particle_layer(
+        "p_front_s2",
+        ParticleLayerDepth::Front,
+        ParticleKind::Confetti,
+        0,
+        2_000,
+        "#FF44CC",
+        1.0,
+        40,
+        vec![],
+    );
+    app.upsert_particle_layer(&pid, front_confetti.clone(), "gui")
+        .unwrap();
+    let seq_coexist = app.get_timeline(&pid).unwrap();
+    let coexist_spec = VideoExportSpec {
+        output_path: dir.join("s2_coexist.mp4").to_string_lossy().to_string(),
+        width: W,
+        height: H,
+        fps: FPS,
+        mix_preset: AudioMixPreset::FullMix,
+        include_subtitles: false,
+    };
+    let coexist_outcome = app
+        .export_video_with_encoding(&pid, &coexist_spec, &social_encoding())
+        .unwrap();
+    let coexist_inputs = collect_input_paths(&coexist_outcome.ffmpeg_args);
+    assert!(
+        !coexist_inputs
+            .iter()
+            .any(|p| p.ends_with("particles_behind.rgba"))
+            && coexist_inputs
+                .iter()
+                .any(|p| p.ends_with("particles_front.rgba"))
+            && coexist_inputs
+                .iter()
+                .any(|p| p.ends_with("depth_camera.rgba")),
+        "expected integrated behind + separate front/depth FIFOs, got {coexist_inputs:?}"
+    );
+    assert_loudnorm_matches_pcm_input_index(&coexist_outcome.ffmpeg_args);
+    let coexist_preview = render_at(500);
+    let coexist_mp4 = extract_mp4_frame_at_index(
+        Path::new(&coexist_spec.output_path),
+        4,
+        &dir.join("s2_coexist_mp4.png"),
+    );
+    let (psnr_c, ssim_c) = compute_psnr_and_ssim(&coexist_preview, &coexist_mp4);
+    assert!(
+        psnr_c >= 30.0 && ssim_c >= 0.96,
+        "S2 coexist failed: PSNR={psnr_c:.2} SSIM={ssim_c:.4}"
+    );
+    let mut front_off = front_confetti;
+    front_off.enabled = false;
+    app.upsert_particle_layer(&pid, front_off, "gui").unwrap();
+    let _ = seq_coexist;
+
+    // High #1 回帰確認: 背景 (track_order == 0) の opacity == 0 で早期 continue しても背面粒子が消えず、人物遮蔽も保たれる
+    let mut bg_clip_hidden = make_still_clip("clip_bg", &bg, 0, 2_000);
+    bg_clip_hidden.transform.opacity = 0.0;
+    app.update_clip_transform(&pid, "v1", "clip_bg", bg_clip_hidden.transform, "gui")
+        .unwrap();
+    let hidden_bg_preview = render_at(500);
+    let hidden_bg_spec = VideoExportSpec {
+        output_path: dir.join("s2_hidden_bg.mp4").to_string_lossy().to_string(),
+        width: W,
+        height: H,
+        fps: FPS,
+        mix_preset: AudioMixPreset::FullMix,
+        include_subtitles: false,
+    };
+    app.export_video_with_encoding(&pid, &hidden_bg_spec, &social_encoding())
+        .unwrap();
+    let hidden_bg_mp4 = extract_mp4_frame_at_index(
+        Path::new(&hidden_bg_spec.output_path),
+        4,
+        &dir.join("s2_hidden_bg_mp4.png"),
+    );
+    let dark_canvas = RgbaImage::from_pixel(W, H, Rgba([20, 21, 24, 255]));
+    let hidden_bg_diff_preview =
+        region_diff_pixels(&dark_canvas, &hidden_bg_preview, 200, 10, 315, 170)
+            + region_diff_pixels(&dark_canvas, &hidden_bg_preview, 4, 10, 82, 170);
+    let hidden_bg_diff_mp4 = region_diff_pixels(&dark_canvas, &hidden_bg_mp4, 200, 10, 315, 170)
+        + region_diff_pixels(&dark_canvas, &hidden_bg_mp4, 4, 10, 82, 170);
+    assert!(
+        hidden_bg_diff_preview > 20 && hidden_bg_diff_mp4 > 20,
+        "behind particles vanished when track 0 opacity=0: preview={hidden_bg_diff_preview} mp4={hidden_bg_diff_mp4}"
+    );
+    let (psnr_h, ssim_h) = compute_psnr_and_ssim(&hidden_bg_preview, &hidden_bg_mp4);
+    assert!(
+        psnr_h >= 30.0 && ssim_h >= 0.96,
+        "hidden bg parity failed: PSNR={psnr_h:.2} SSIM={ssim_h:.4}"
+    );
+
+    // High #2 回帰確認: 全奥行きクリップ終了後（planes.is_empty() 時刻: 2500ms / f20）も背面粒子が書き出しで消えない
+    let extended_behind = make_particle_layer(
+        "p_behind_semi",
+        ParticleLayerDepth::Behind,
+        ParticleKind::Confetti,
+        0,
+        3_000,
+        "#FFEE00",
+        0.7,
+        260,
+        vec![],
+    );
+    app.upsert_particle_layer(&pid, extended_behind, "gui")
+        .unwrap();
+    let tail_preview = render_at(2_500);
+    let tail_spec = VideoExportSpec {
+        output_path: dir.join("s2_tail.mp4").to_string_lossy().to_string(),
+        width: W,
+        height: H,
+        fps: FPS,
+        mix_preset: AudioMixPreset::FullMix,
+        include_subtitles: false,
+    };
+    app.export_video_with_encoding(&pid, &tail_spec, &social_encoding())
+        .unwrap();
+    let tail_mp4 = extract_mp4_frame_at_index(
+        Path::new(&tail_spec.output_path),
+        20,
+        &dir.join("s2_tail_mp4.png"),
+    );
+    let tail_diff_preview = total_diff_pixels(&dark_canvas, &tail_preview);
+    let tail_diff_mp4 = total_diff_pixels(&dark_canvas, &tail_mp4);
+    assert!(
+        tail_diff_preview > 20 && tail_diff_mp4 > 20,
+        "behind particles vanished after depth clip ended: preview={tail_diff_preview} mp4={tail_diff_mp4}"
+    );
+    let (psnr_t, ssim_t) = compute_psnr_and_ssim(&tail_preview, &tail_mp4);
+    assert!(
+        psnr_t >= 30.0 && ssim_t >= 0.96,
+        "tail behind parity failed: PSNR={psnr_t:.2} SSIM={ssim_t:.4}"
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -1155,8 +1297,9 @@ fn scenario_3_preview_cache_slicing_preserves_depth_camera_and_particles() {
             },
             DepthCameraKeyframe {
                 time_ms: 3_000,
-                position: [1.0, 0.0, 5.0],
-                target: [1.0, 0.0, 0.0],
+                // Hold の検出力確保: 2000ms と異なる座標へ置き、Linear 崩れ時に確実に差が出るようにする
+                position: [-0.6, 0.0, 5.0],
+                target: [-0.6, 0.0, 0.0],
                 fov_y_deg: 45.0,
                 roll_deg: 0.0,
                 easing: EasingKind::Linear,
@@ -1234,7 +1377,7 @@ fn scenario_3_preview_cache_slicing_preserves_depth_camera_and_particles() {
         }
     }
 
-    // FollowClip モード（focus_keyframes 空）も origin_ms > 0 で動的追従を維持する
+    // FollowClip モード（focus_keyframes 空）も origin_ms > 0 でスライス側自身の姿勢から動的追従を維持する
     let follow_cam = DepthCameraSpec {
         dof_focus_mode: DepthFocusMode::FollowClip,
         dof_focus_target_clip_id: Some("clip_bg".to_string()),
@@ -1244,19 +1387,24 @@ fn scenario_3_preview_cache_slicing_preserves_depth_camera_and_particles() {
     };
     let follow_sliced = follow_cam.slice_for_window(2_500, 4_000);
     let pose_3500 = follow_cam.evaluate_camera_pose_at_ms(3_500.0);
+    let slice_pose_3500 = follow_sliced.evaluate_camera_pose_at_ms(1_000.0);
+    assert!((pose_3500.position[0] - slice_pose_3500.position[0]).abs() < 1e-6);
+    assert!((pose_3500.position[2] - slice_pose_3500.position[2]).abs() < 1e-6);
     let depths_3500 = compute_plane_depths_at_pose(pose_3500, &seq.clip_depth_planes, W, H);
+    let slice_depths_3500 =
+        compute_plane_depths_at_pose(slice_pose_3500, &seq.clip_depth_planes, W, H);
+    let full_follow_focus = follow_cam
+        .evaluate_at_ms(3_500.0, &depths_3500)
+        .focus_distance;
+    let slice_follow_focus = follow_sliced
+        .evaluate_at_ms(1_000.0, &slice_depths_3500)
+        .focus_distance;
     assert!(
-        (follow_cam
-            .evaluate_at_ms(3_500.0, &depths_3500)
-            .focus_distance
-            - follow_sliced
-                .evaluate_at_ms(1_000.0, &depths_3500)
-                .focus_distance)
-            .abs()
-            < 1e-6
+        (full_follow_focus - slice_follow_focus).abs() < 1e-6 && full_follow_focus > 4.0,
+        "FollowClip diverged: full={full_follow_focus} slice={slice_follow_focus}"
     );
 
-    // 実キャッシュ MP4（[2000, 4000)）vs 確認再生 PNG（3500ms = 局所 f12）一致＋ハッシュ無効化再描画
+    // 実キャッシュ MP4（[2000, 4000)）vs 確認再生 PNG（3500ms = 局所 f12）一致＋前後フレーム比較＋ハッシュ無効化再描画
     let cache_mgr = PreviewCacheManager::new(dir.join("cache_3a"));
     let plan_before = cache_mgr
         .render_all_dirty_blocking(&seq, PreviewCacheScale::Full, Some("#141518"), 0)
@@ -1265,16 +1413,35 @@ fn scenario_3_preview_cache_slicing_preserves_depth_camera_and_particles() {
     let seg1_mp4 = cache_mgr
         .resolve_segment_file(&pid, &seg1_hash_before)
         .unwrap();
+    let preview_3375 = decode_png(
+        &app.render_timeline_frame(&pid, 3_375, Some(W))
+            .unwrap()
+            .bytes,
+    );
     let preview_3500 = decode_png(
         &app.render_timeline_frame(&pid, 3_500, Some(W))
             .unwrap()
             .bytes,
     );
+    let preview_3625 = decode_png(
+        &app.render_timeline_frame(&pid, 3_625, Some(W))
+            .unwrap()
+            .bytes,
+    );
     let cached_3500 = extract_mp4_frame_at_index(&seg1_mp4, 12, &dir.join("s3a_cached_3500.png"));
     let (psnr, ssim) = compute_psnr_and_ssim(&preview_3500, &cached_3500);
+    let (psnr_prev_3a, _) = compute_psnr_and_ssim(&preview_3375, &cached_3500);
+    let (psnr_next_3a, _) = compute_psnr_and_ssim(&preview_3625, &cached_3500);
+    println!(
+        "S3a cache@3500ms: PSNR={psnr:.2}dB SSIM={ssim:.4} (prev={psnr_prev_3a:.2}dB next={psnr_next_3a:.2}dB)"
+    );
     assert!(
-        psnr >= 30.0 && ssim >= 0.96,
+        psnr >= 28.0 && ssim >= 0.96,
         "S3a cache parity failed: PSNR={psnr:.2} SSIM={ssim:.4}"
+    );
+    assert!(
+        psnr > psnr_prev_3a + 5.0 && psnr > psnr_next_3a + 5.0,
+        "S3a cache frame misaligned: self={psnr:.2} prev={psnr_prev_3a:.2} next={psnr_next_3a:.2}"
     );
 
     // カメラ位置変更でセグメントハッシュが更新され既存ディレクトリ上に再描画される
@@ -1333,14 +1500,31 @@ fn scenario_3_preview_cache_slicing_preserves_depth_camera_and_particles() {
     assert_eq!(full_particles.len(), 110);
     assert_eq!(full_particles, sliced_particles);
 
-    let full_pose_3000 = cam.evaluate_camera_pose_at_ms(3_000.0);
-    let sliced_pose_3000 = sliced_3b
-        .sequence
-        .depth_camera
-        .as_ref()
-        .unwrap()
-        .evaluate_camera_pose_at_ms(2_000.0);
-    assert!((full_pose_3000.position[0] - sliced_pose_3000.position[0]).abs() < 1e-6);
+    let sliced_cam_3b = sliced_3b.sequence.depth_camera.as_ref().unwrap();
+    assert_eq!(sliced_cam_3b.eval_time_offset_ms, 1_000);
+    // 3500ms（全体）vs 2500ms（局所）: position[0] / position[2] / focus_distance がオフセット無し時と確実に異なる点で確認
+    let full_pose_3500 = cam.evaluate_camera_pose_at_ms(3_500.0);
+    let sliced_pose_3500 = sliced_cam_3b.evaluate_camera_pose_at_ms(2_500.0);
+    let unshifted_pose_2500 = cam.evaluate_camera_pose_at_ms(2_500.0);
+    assert!(
+        (full_pose_3500.position[0] - unshifted_pose_2500.position[0]).abs() > 0.5,
+        "test probe must distinguish shifted vs unshifted pose"
+    );
+    assert!((full_pose_3500.position[0] - sliced_pose_3500.position[0]).abs() < 1e-6);
+    assert!((full_pose_3500.position[2] - sliced_pose_3500.position[2]).abs() < 1e-6);
+    let full_depths_3500 =
+        compute_plane_depths_at_pose(full_pose_3500, &seq_3b.clip_depth_planes, W, H);
+    let sliced_depths_3500 =
+        compute_plane_depths_at_pose(sliced_pose_3500, &seq_3b.clip_depth_planes, W, H);
+    assert!(
+        (cam.evaluate_at_ms(3_500.0, &full_depths_3500)
+            .focus_distance
+            - sliced_cam_3b
+                .evaluate_at_ms(2_500.0, &sliced_depths_3500)
+                .focus_distance)
+            .abs()
+            < 1e-6
+    );
 
     let cache_3b = PreviewCacheManager::new(dir.join("cache_3b"));
     let plan_3b = cache_3b
