@@ -2148,6 +2148,17 @@ export interface StudioStateController {
   ) => Promise<void>;
   setSelectedClipTransition: (transition: TransitionSpecDto | null) => Promise<void>;
   setClipBlendMode?: (clipId: string, blendMode: TimelineBlendModeDto) => Promise<void>;
+  setClipAnchor?: (
+    clipId: string,
+    anchorX: number,
+    anchorY: number,
+    options?: { readonly preserveVisualPosition?: boolean; readonly atTimeMs?: number },
+  ) => Promise<string | null>;
+  setClipParent?: (
+    clipId: string,
+    parentClipId: string | null,
+    options?: { readonly preserveVisualPose?: boolean; readonly atTimeMs?: number },
+  ) => Promise<string | null>;
   syncClipAdvancedColor?: (clipId: string) => Promise<void>;
   setClipKeyer?: (clipId: string, config: KeyerConfig | null, bypassed?: boolean) => Promise<void>;
   setClipMotionTracking?: (
@@ -5004,6 +5015,72 @@ export function useStudioState(
     [client, project, runAction],
   );
 
+  const setClipAnchor = useCallback(
+    async (
+      clipId: string,
+      anchorX: number,
+      anchorY: number,
+      options?: { readonly preserveVisualPosition?: boolean; readonly atTimeMs?: number },
+    ): Promise<string | null> => {
+      if (!project) return "プロジェクトが開かれていません";
+      const fn = (client as ExtendedStudioClient).setClipAnchor;
+      if (!fn) return null;
+      try {
+        const updated = await fn({
+          projectId: project.id,
+          clipId,
+          anchorX,
+          anchorY,
+          preserveVisualPosition: options?.preserveVisualPosition ?? false,
+          atTimeMs: options?.atTimeMs ?? playheadMs,
+        });
+        setTimeline(updated);
+        setProject((prev) => (prev ? { ...prev, canUndo: true, canRedo: false } : prev));
+        setIsDirty(true);
+        setStatusMessage(`支点を変更 (${anchorX.toFixed(2)}, ${anchorY.toFixed(2)})`);
+        return null;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setLastError(msg);
+        return msg;
+      }
+    },
+    [client, playheadMs, project],
+  );
+
+  const setClipParent = useCallback(
+    async (
+      clipId: string,
+      parentClipId: string | null,
+      options?: { readonly preserveVisualPose?: boolean; readonly atTimeMs?: number },
+    ): Promise<string | null> => {
+      if (!project) return "プロジェクトが開かれていません";
+      const fn = (client as ExtendedStudioClient).setClipParent;
+      if (!fn) return null;
+      try {
+        const updated = await fn({
+          projectId: project.id,
+          clipId,
+          parentClipId,
+          preserveVisualPose: options?.preserveVisualPose ?? true,
+          atTimeMs: options?.atTimeMs ?? playheadMs,
+        });
+        setTimeline(updated);
+        setProject((prev) => (prev ? { ...prev, canUndo: true, canRedo: false } : prev));
+        setIsDirty(true);
+        setStatusMessage(
+          parentClipId ? "親子連動を設定しました" : "親子連動を解除しました（姿勢保持）",
+        );
+        return null;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setLastError(msg);
+        return msg;
+      }
+    },
+    [client, playheadMs, project],
+  );
+
   const syncClipAdvancedColor = useCallback(
     async (clipId: string) => {
       if (!project) return;
@@ -6100,6 +6177,8 @@ export function useStudioState(
     batchUpdateClipAdjustments,
     setSelectedClipTransition,
     setClipBlendMode,
+    setClipAnchor,
+    setClipParent,
     syncClipAdvancedColor,
     setClipKeyer,
     setClipMotionTracking,

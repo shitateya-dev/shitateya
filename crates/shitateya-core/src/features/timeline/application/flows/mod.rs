@@ -153,6 +153,7 @@ impl<'a> TimelineFlows<'a> {
             spec.validate()?;
         }
         sequence.validate_compound_clips()?;
+        sequence.validate_transform_hierarchy()?;
         self.repository.save(sequence.clone())?;
         Ok(sequence)
     }
@@ -306,6 +307,53 @@ impl<'a> TimelineFlows<'a> {
     ) -> Result<TimelineSequence, TimelineError> {
         self.mutate_timeline(project_id, |sequence| {
             sequence.set_clip_blend_mode(clip_id, blend_mode)
+        })
+    }
+
+    /// Sets the anchor point (pivot) of one video clip.
+    pub fn set_clip_anchor(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        anchor_x: f64,
+        anchor_y: f64,
+        preserve_visual_position: bool,
+        at_time_ms: Option<u32>,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.set_clip_anchor(
+                clip_id,
+                anchor_x,
+                anchor_y,
+                preserve_visual_position,
+                at_time_ms,
+            )
+        })
+    }
+
+    /// Assigns or clears the parent clip of one video clip, rejecting cycles with a Japanese reason.
+    pub fn set_clip_parent(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        parent_clip_id: Option<String>,
+        preserve_visual_pose: bool,
+        at_time_ms: u32,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.set_clip_parent(clip_id, parent_clip_id, preserve_visual_pose, at_time_ms)
+        })
+    }
+
+    /// Detaches a clip from its parent while preserving its exact on-screen pose at `at_time_ms`.
+    pub fn unparent_clip_preserving_pose(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        at_time_ms: u32,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.unparent_clip_preserving_pose(clip_id, at_time_ms)
         })
     }
 

@@ -933,6 +933,15 @@ pub struct TimelineClipDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub scene_setting_refs: Option<ClipSceneSettingRefsDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub anchor_x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub anchor_y: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub parent_clip_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
@@ -1283,6 +1292,37 @@ pub struct SetClipBlendModeInput {
     pub project_id: String,
     pub clip_id: String,
     pub blend_mode: TimelineBlendModeDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetClipAnchorInput {
+    pub project_id: String,
+    pub clip_id: String,
+    pub anchor_x: f64,
+    pub anchor_y: f64,
+    #[serde(default)]
+    #[specta(optional)]
+    pub preserve_visual_position: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub at_time_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetClipParentInput {
+    pub project_id: String,
+    pub clip_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub parent_clip_id: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub preserve_visual_pose: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub at_time_ms: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
