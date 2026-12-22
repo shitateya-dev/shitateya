@@ -228,7 +228,7 @@ export function BibleSyncPanel({
 
       {/* メイン 2 カラム（幅 1366px 以上でも横はみ出し 0px） */}
       <div className="grid min-w-0 grid-cols-1 gap-3 xl:grid-cols-2">
-        {/* セクション 1: 場面の有効設定・採用版（CLI / MCP と同一） */}
+        {/* セクション 1: 場面の有効設定・採用版（外部連携ツールと同一結果） */}
         <section
           aria-label="有効な設定と採用版"
           className="flex min-w-0 flex-col gap-2 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-3"
@@ -310,7 +310,7 @@ export function BibleSyncPanel({
           )}
         </section>
 
-        {/* セクション 3: 外部送信の範囲選択（既定オフ・送信前プレビュー） */}
+        {/* セクション 2: 外部送信の範囲選択（既定オフ・送信前プレビュー） */}
         <section
           aria-label="外部送信の範囲選択"
           className="flex min-w-0 flex-col gap-2 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-3"
@@ -425,7 +425,7 @@ export function BibleSyncPanel({
         </section>
       </div>
 
-      {/* セクション 2: 変更提案キュー（差分確認・採用・却下・取り消し・競合再確認） */}
+      {/* セクション 3: 変更提案キュー（差分確認・採用・却下・取り消し・競合再確認） */}
       <section
         aria-label="変更提案キュー"
         className="flex min-w-0 flex-col gap-2.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-3"

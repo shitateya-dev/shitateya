@@ -74,6 +74,29 @@ function bootstrapXdtsState(
   return loadXdtsSession(storage);
 }
 
+export function parseStrictXdtsFrameInput(
+  rawInput: string,
+  duration: number,
+):
+  | { readonly ok: true; readonly frame: number }
+  | { readonly ok: false; readonly message: string } {
+  const trimmed = rawInput.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return {
+      ok: false,
+      message: `1〜${duration} の範囲の半角整数でコマ番号を入力してください`,
+    };
+  }
+  const frame = Number(trimmed);
+  if (!Number.isSafeInteger(frame) || frame < 1 || frame > duration) {
+    return {
+      ok: false,
+      message: `コマは 1〜${duration} の範囲で指定してください`,
+    };
+  }
+  return { ok: true, frame };
+}
+
 function frameLabel(frame: number): string {
   return String(frame + 1);
 }
@@ -99,6 +122,8 @@ export function XdtsTimesheetStudioModal({
   const [moveInput, setMoveInput] = useState("");
   const [notice, setNotice] = useState<Notice | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const tableIndex = 0;
 
   const loadText = (text: string) => {
@@ -120,8 +145,8 @@ export function XdtsTimesheetStudioModal({
 
   useEffect(() => {
     if (!open) return;
-    return registerModalEscapeHandler(onClose);
-  }, [open, onClose]);
+    return registerModalEscapeHandler(() => onCloseRef.current());
+  }, [open]);
 
   useEffect(() => {
     if (!open || original) return;
@@ -262,15 +287,12 @@ export function XdtsTimesheetStudioModal({
   };
 
   const handleMoveInputSubmit = () => {
-    const trimmed = moveInput.trim();
-    if (!/^\d+$/.test(trimmed)) {
-      setNotice({
-        tone: "warn",
-        message: `1〜${table?.duration ?? 1} の範囲の半角整数でコマ番号を入力してください`,
-      });
+    const parsed = parseStrictXdtsFrameInput(moveInput, table?.duration ?? 1);
+    if (!parsed.ok) {
+      setNotice({ tone: "warn", message: parsed.message });
       return;
     }
-    applyMove(Number(trimmed));
+    applyMove(parsed.frame);
   };
 
   const handleResetEdits = () => {
@@ -813,7 +835,7 @@ export function XdtsTimesheetStudioModal({
                     data-testid="xdts-undo-last-btn"
                     disabled={edits.length === 0}
                     onClick={handleUndoLastEdit}
-                    className="inline-flex h-[28px] flex-1 items-center justify-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--bg-active)] disabled:text-[var(--text-muted)] disabled:opacity-100"
+                    className="inline-flex h-[28px] flex-1 items-center justify-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--bg-active)] disabled:text-[var(--text-secondary)] disabled:opacity-100"
                   >
                     <RotateCcw className="h-3 w-3" />
                     <span>直前を戻す</span>
@@ -823,7 +845,7 @@ export function XdtsTimesheetStudioModal({
                     data-testid="xdts-reset-edits-btn"
                     disabled={edits.length === 0}
                     onClick={handleResetEdits}
-                    className="inline-flex h-[28px] flex-1 items-center justify-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--bg-active)] disabled:text-[var(--text-muted)] disabled:opacity-100"
+                    className="inline-flex h-[28px] flex-1 items-center justify-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--bg-active)] disabled:text-[var(--text-secondary)] disabled:opacity-100"
                   >
                     <RotateCcw className="h-3 w-3" />
                     <span>すべて取り消す</span>

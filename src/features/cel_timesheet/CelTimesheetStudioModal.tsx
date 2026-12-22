@@ -1,5 +1,5 @@
 import { ArrowLeft, ArrowRight, Film, Layers, RefreshCw, RotateCcw, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import {
   celTimesheetActions,
@@ -19,11 +19,13 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
   const sheet = useCelTimesheetState();
   const [mouthDraft, setMouthDraft] = useState("口A（修正版・笑顔）");
   const [feedback, setFeedback] = useState<string | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
-    return registerModalEscapeHandler(onClose);
-  }, [open, onClose]);
+    return registerModalEscapeHandler(() => onCloseRef.current());
+  }, [open]);
 
   if (!open) return null;
 

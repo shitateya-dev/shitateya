@@ -1,5 +1,5 @@
 import { AlertTriangle, CheckCircle2, FolderArchive, Link2, Settings2, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import {
   type PortableMissingAssetItem,
@@ -23,11 +23,13 @@ export function PortableAssetsModal({ open, onClose }: PortableAssetsModalProps)
   const assets = usePortableAssetsState();
   const [draftTargetByKey, setDraftTargetByKey] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<string | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
-    return registerModalEscapeHandler(onClose);
-  }, [open, onClose]);
+    return registerModalEscapeHandler(() => onCloseRef.current());
+  }, [open]);
 
   if (!open) return null;
 

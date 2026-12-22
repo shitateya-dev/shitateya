@@ -53,6 +53,11 @@ export interface StudioShortcutOptions {
   onCloseModal?: () => boolean;
 }
 
+function isSelectTarget(target: EventTarget | null): boolean {
+  if (typeof HTMLElement === "undefined" || !(target instanceof HTMLElement)) return false;
+  return target.tagName === "SELECT";
+}
+
 function isEditableTarget(target: EventTarget | null): boolean {
   if (typeof HTMLElement === "undefined" || !(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
@@ -109,6 +114,9 @@ export function handleStudioPriorityShortcutKeyDown(
   const recovery = getRecoveryState();
 
   if (event.key === "Escape") {
+    if (isSelectTarget(event.target)) {
+      return false;
+    }
     if (isEditableTarget(event.target) && !hasActiveModalEscapeHandler()) {
       return false;
     }
@@ -179,7 +187,7 @@ export function handleStudioShortcutKeyDown(
   studio: StudioStateController,
   options?: StudioShortcutOptions,
 ): boolean {
-  if (event.defaultPrevented) return false;
+  if (event.defaultPrevented || event.isComposing) return false;
   if (isEditableTarget(event.target)) return false;
 
   if (handleStudioPriorityShortcutKeyDown(event, studio, options)) {

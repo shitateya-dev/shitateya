@@ -609,7 +609,7 @@ export function SharedAssetReplacePanel({
                       data-testid="asset-replace-revert-btn"
                       disabled={h.reverted || !isLatestActive}
                       onClick={() => void handleRevertHistory(h.id)}
-                      className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--bg-active)] disabled:text-[var(--text-muted)] disabled:opacity-100"
+                      className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--bg-active)] disabled:text-[var(--text-secondary)] disabled:opacity-100"
                     >
                       <RotateCcw className="h-2.5 w-2.5" />
                       <span>元に戻す</span>
