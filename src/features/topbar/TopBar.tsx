@@ -1,5 +1,6 @@
 import {
   AudioWaveform,
+  BookOpen,
   Box,
   ChevronDown,
   CircleHelp,
@@ -37,7 +38,7 @@ import type { AudioSampleRateHz } from "./exportEstimator";
 import type { ProjectColorSpace } from "./ProjectSettingsModal";
 import { ShitateyaMark } from "./ShitateyaMark";
 
-export type ProStudioMode = "photo" | "timeline" | "audio" | "scene3d" | "storyboard";
+export type ProStudioMode = "photo" | "timeline" | "audio" | "scene3d" | "storyboard" | "bible";
 
 export interface TopBarProjectSettingsSummary {
   width: number;
@@ -676,6 +677,23 @@ export function TopBar({
           >
             <Clapperboard className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
             <span>絵コンテ</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-testid="workspace-tab-bible"
+            data-tauri-drag-region="false"
+            aria-selected={resolvedStudioMode === "bible"}
+            onClick={() => handleSelectStudioMode("bible")}
+            title="設定資料（人物・衣装・場所・商品・ブランドの決まりと見本） (Alt+6)"
+            className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] font-medium transition-colors xl:gap-1.5 xl:px-2 ${
+              resolvedStudioMode === "bible"
+                ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <BookOpen className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+            <span>設定資料</span>
           </button>
         </div>
 

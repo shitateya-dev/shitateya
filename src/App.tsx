@@ -58,6 +58,13 @@ import {
   type LoudnessAnalysisResult,
   type LoudnessStandardId,
 } from "./features/audio/loudnessMasteringEngine";
+import {
+  isEntryVisibleInContext,
+  useWorldBibleState,
+  type WorldBibleContext,
+  WorldBibleWorkspace,
+  worldBibleActions,
+} from "./features/bible";
 import { type HistoryApplyReason, HistoryPanel } from "./features/history/HistoryPanel";
 import {
   computeUndoStackSummary,
@@ -564,6 +571,7 @@ function readInitialStudioModeFromQuery(fallback: ProStudioMode): ProStudioMode 
   if (raw === "audio" || raw === "fairlight") return "audio";
   if (raw === "3d" || raw === "scene3d" || raw === "fusion") return "scene3d";
   if (raw === "storyboard" || raw === "animatic") return "storyboard";
+  if (raw === "bible" || raw === "world_bible" || raw === "world-bible") return "bible";
   if (raw === "timeline" || raw === "video") return "timeline";
   if (raw === "photo") return "photo";
   return fallback;
@@ -928,7 +936,9 @@ export async function applyTimelineHistorySnapshot(
 }
 
 function toHistoryWorkspaceKind(mode: ProStudioMode): HistoryWorkspaceKind {
-  return mode === "storyboard" ? "timeline" : mode;
+  if (mode === "storyboard") return "timeline";
+  if (mode === "bible") return "photo";
+  return mode;
 }
 
 const selectPhotoHistogramDiagnostic = (s: PhotoProState) => s.histogramDiagnostic;
@@ -968,7 +978,28 @@ export function App({
   const timelineEditing = useTimelineEditingSession();
   const playbackMixerState = useAudioMixerState();
   const storyboardState = useStoryboardState();
+  const worldBibleState = useWorldBibleState();
   const activeProjectId = studio.project?.id ?? null;
+  const activeWorldBibleContext: WorldBibleContext = useMemo(
+    () => ({
+      projectId: studio.project?.id ?? null,
+      projectTitle: studio.project?.name ?? null,
+      seriesId: studio.project?.productionContext?.seriesId ?? null,
+      seriesTitle: studio.project?.productionContext?.seriesTitle ?? null,
+      sharedScopeId: studio.project?.productionContext?.sharedScopeId,
+    }),
+    [
+      studio.project?.id,
+      studio.project?.name,
+      studio.project?.productionContext?.seriesId,
+      studio.project?.productionContext?.seriesTitle,
+      studio.project?.productionContext?.sharedScopeId,
+    ],
+  );
+  useEffect(() => {
+    if (!activeWorldBibleContext.projectId) return;
+    worldBibleActions.syncContext(activeWorldBibleContext);
+  }, [activeWorldBibleContext]);
   const fairlightSession = useFairlightStudioSession(activeProjectId);
 
   const [compactPhotoTab, setCompactPhotoTab] = useState<"adjust" | "layers">("adjust");
@@ -2023,6 +2054,9 @@ export function App({
     if (activeStudioMode === "storyboard" && storyboardActions.undo()) {
       return;
     }
+    if (activeStudioMode === "bible" && worldBibleActions.undo()) {
+      return;
+    }
     if (historyStore.canUndo()) {
       const restored = historyStore.undo();
       if (restored) {
@@ -2037,6 +2071,9 @@ export function App({
 
   const handleUnifiedRedo = useCallback(() => {
     if (activeStudioMode === "storyboard" && storyboardActions.redo()) {
+      return;
+    }
+    if (activeStudioMode === "bible" && worldBibleActions.redo()) {
       return;
     }
     if (historyStore.canRedo()) {
@@ -2532,9 +2569,11 @@ export function App({
           ? "3D 画面: 閲覧・調整専用（適用は Photo / Timeline 画面）"
           : activeStudioMode === "storyboard"
             ? "絵コンテ画面: タイムライン反映後に本編へ適用"
-            : studio.selectedClipId
-              ? "適用先: Timeline 選択クリップ / 字幕 / 音響"
-              : "適用先: Timeline 先頭クリップ / 字幕 / 音響";
+            : activeStudioMode === "bible"
+              ? "設定資料画面: 作品・シリーズの決まりと見本を整理"
+              : studio.selectedClipId
+                ? "適用先: Timeline 選択クリップ / 字幕 / 音響"
+                : "適用先: Timeline 先頭クリップ / 字幕 / 音響";
 
   const effectiveWidth = hasCustomProjectSettings
     ? projectSettings.width
@@ -2681,6 +2720,30 @@ export function App({
     [storyboardState.session.cuts],
   );
 
+  const visibleWorldBibleCount = useMemo(
+    () =>
+      worldBibleState.entries.filter((entry) =>
+        isEntryVisibleInContext(entry, activeWorldBibleContext),
+      ).length,
+    [activeWorldBibleContext, worldBibleState.entries],
+  );
+
+  const handleOpenAssetLibraryFromBible = useCallback((assetId?: string | null) => {
+    if (assetId) {
+      assetLibraryActions.selectEntry(assetId);
+    }
+    setAssetLibraryOpen(true);
+  }, []);
+
+  const handleOpenBibleEntryFromLibrary = useCallback(
+    (entryId: string) => {
+      worldBibleActions.selectEntry(entryId);
+      setAssetLibraryOpen(false);
+      handleSelectStudioMode("bible");
+    },
+    [handleSelectStudioMode],
+  );
+
   const shortcutPlatform = isMacShortcutPlatform() ? "mac" : "win";
 
   return (
@@ -2706,12 +2769,16 @@ export function App({
         historyCanUndo={
           activeStudioMode === "storyboard"
             ? storyboardState.session.past.length > 0 || historySummary.canUndo
-            : historySummary.canUndo
+            : activeStudioMode === "bible"
+              ? worldBibleState.past.length > 0 || historySummary.canUndo
+              : historySummary.canUndo
         }
         historyCanRedo={
           activeStudioMode === "storyboard"
             ? storyboardState.session.future.length > 0 || historySummary.canRedo
-            : historySummary.canRedo
+            : activeStudioMode === "bible"
+              ? worldBibleState.future.length > 0 || historySummary.canRedo
+              : historySummary.canRedo
         }
         onHistoryUndo={handleUnifiedUndo}
         onHistoryRedo={handleUnifiedRedo}
@@ -2944,6 +3011,11 @@ export function App({
             onSyncToTimeline={handleSyncStoryboardToTimeline}
             onOpenTimelineWorkspace={() => handleSelectStudioMode("timeline")}
           />
+        ) : activeStudioMode === "bible" ? (
+          <WorldBibleWorkspace
+            context={activeWorldBibleContext}
+            onOpenAssetLibrary={handleOpenAssetLibraryFromBible}
+          />
         ) : (
           <div
             data-testid="scene3d-studio-workspace"
@@ -3068,7 +3140,13 @@ export function App({
               </div>
             </div>
             <PresetsStudioPanel
-              activeStudioMode={activeStudioMode === "storyboard" ? "timeline" : activeStudioMode}
+              activeStudioMode={
+                activeStudioMode === "storyboard"
+                  ? "timeline"
+                  : activeStudioMode === "bible"
+                    ? "photo"
+                    : activeStudioMode
+              }
               onApplyPreset={(preset) => void studio.applyCreativePreset?.(preset)}
               onExecuteActionStep={handleExecuteActionMacroStep}
               className="min-h-0 flex-1 rounded-none border-0"
@@ -3164,6 +3242,18 @@ export function App({
                 出力基準: {effectiveWidth}×{effectiveHeight} · {effectiveFps}fps
               </span>
             </>
+          ) : activeStudioMode === "bible" ? (
+            <>
+              <span className="shrink-0">設定資料 / ワールドバイブル</span>
+              <span className="shrink-0 text-[var(--text-muted)]">|</span>
+              <span className="shrink-0">表示中の設定 {visibleWorldBibleCount} 件</span>
+              <span className="shrink-0 text-[var(--text-muted)]">|</span>
+              <span className="shrink-0">
+                {activeWorldBibleContext.seriesId
+                  ? `シリーズ: ${activeWorldBibleContext.seriesTitle || activeWorldBibleContext.seriesId}`
+                  : "単発作品スコープ"}
+              </span>
+            </>
           ) : activeStudioMode === "scene3d" ? (
             <>
               <span className="shrink-0">3Dスタジオ</span>
@@ -3255,6 +3345,7 @@ export function App({
         open={assetLibraryOpen}
         studio={studio}
         onClose={() => setAssetLibraryOpen(false)}
+        onOpenBibleEntry={handleOpenBibleEntryFromLibrary}
       />
       <OpenProjectModal
         open={Boolean(studio.openProjectModalOpen)}
