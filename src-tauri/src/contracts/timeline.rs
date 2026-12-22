@@ -784,6 +784,15 @@ pub struct TimelineClipDto {
     pub start_ms: u32,
     pub duration_ms: u32,
     pub source_in_ms: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub start_frame: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub duration_frames: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub source_in_frame: Option<u32>,
     pub transform: ClipTransformDto,
     pub adjustment: ClipColorAdjustmentDto,
     pub transition_in: Option<TransitionSpecDto>,
@@ -1038,6 +1047,9 @@ pub struct MoveTimelineClipInput {
     pub clip_id: String,
     pub to_track_id: String,
     pub target_start_ms: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub target_start_frame: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -1049,6 +1061,15 @@ pub struct TrimTimelineClipInput {
     pub start_ms: Option<u32>,
     pub duration_ms: Option<u32>,
     pub source_in_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub start_frame: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub duration_frames: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub source_in_frame: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -1217,6 +1238,9 @@ pub struct RenderTimelineFrameInput {
     pub project_id: String,
     pub time_ms: u32,
     pub max_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub frame_index: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -1225,6 +1249,9 @@ pub struct TimelineFrameMetaDto {
     pub project_id: String,
     pub revision: u32,
     pub time_ms: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub frame_index: Option<u32>,
     pub width: u32,
     pub height: u32,
     pub mime_type: String,

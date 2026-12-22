@@ -630,12 +630,17 @@ pub fn run_with_launch_path(launch_project_path: Option<String>) {
                                     .unwrap_or_else(|_| Response::new(Vec::new()));
                             }
                         } else if segments.len() >= 2 && segments[0] == "timeline-frame" {
+                            let frame_index = parse_query_u64(query.as_deref(), "frameIndex");
                             let time_ms = parse_query_u32(query.as_deref(), "timeMs").unwrap_or(0);
                             let max_width =
                                 parse_query_u32(query.as_deref(), "maxWidth").or(Some(960));
-                            if let Ok(frame) =
-                                core.render_timeline_frame(segments[1], time_ms, max_width)
-                            {
+                            let rendered = match frame_index {
+                                Some(idx) => {
+                                    core.render_timeline_frame_at_index(segments[1], idx, max_width)
+                                }
+                                None => core.render_timeline_frame(segments[1], time_ms, max_width),
+                            };
+                            if let Ok(frame) = rendered {
                                 return Response::builder()
                                     .status(StatusCode::OK)
                                     .header(CONTENT_TYPE, frame.mime_type)

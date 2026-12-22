@@ -50,7 +50,7 @@ const CLI_SUBCOMMANDS: &[CliSubcommandSpec] = &[
     },
     CliSubcommandSpec {
         name: "render-frame",
-        usage: "Usage: shitateya cli render-frame <project.sht> <time_ms> <output.png> [--max-width <px>]",
+        usage: "Usage: shitateya cli render-frame <project.sht> <time_ms> <output.png> [--max-width <px>] [--frame <index>]",
         positional_args: &[(0, "<project.sht>"), (2, "<output.png>")],
     },
     CliSubcommandSpec {
@@ -392,6 +392,14 @@ fn run_cli_render_frame(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) ->
                 payload.insert("max_width".to_string(), json!(v));
             } else {
                 eprintln!("Error: invalid --max-width value");
+                return 2;
+            }
+            idx += 2;
+        } else if args[idx] == "--frame" && idx + 1 < args.len() {
+            if let Ok(v) = args[idx + 1].parse::<u64>() {
+                payload.insert("frame_index".to_string(), json!(v));
+            } else {
+                eprintln!("Error: invalid --frame value");
                 return 2;
             }
             idx += 2;

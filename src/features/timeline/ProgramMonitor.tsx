@@ -24,7 +24,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { applyColorGradeToImageData, renderTimelineFrameToCanvas } from "../../app/canvasRenderer";
 import { PROJECT_ASPECT_PRESETS, type ProjectAspectPresetId } from "../../app/studioTypes";
-import { audioMixPresetLabel, formatTimecode } from "../../app/timecode";
+import { audioMixPresetLabel, formatTimecode, frameIndexForTimeMs } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
   ClipColorAdjustmentDto,
@@ -1672,6 +1672,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           projectId: project.id,
           revision: timeline.revision,
           timeMs: debouncedTimeMs,
+          frameIndex: frameIndexForTimeMs(debouncedTimeMs, timeline.fps),
           maxWidth: maxFrameWidth,
         })
       : null;
@@ -1682,6 +1683,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           projectId: project.id,
           revision: timeline.revision,
           timeMs: debouncedTimeMs,
+          frameIndex: frameIndexForTimeMs(debouncedTimeMs, timeline.fps),
           maxWidth: maxFrameWidth,
         })}${frameRetryNonce > 0 ? `&retry=${frameRetryNonce}` : ""}`
       : null;
@@ -1849,12 +1851,14 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
         projectId: project.id,
         revision: timeline.revision,
         timeMs: lookTimeMs,
+        frameIndex: frameIndexForTimeMs(lookTimeMs, timeline.fps),
         maxWidth: maxFrameWidth,
       });
       const lookUri = buildTimelineFrameUri({
         projectId: project.id,
         revision: timeline.revision,
         timeMs: lookTimeMs,
+        frameIndex: frameIndexForTimeMs(lookTimeMs, timeline.fps),
         maxWidth: maxFrameWidth,
       });
       requestPreload(lookKey, lookUri, lookTimeMs, timeline.revision, false);
@@ -2578,6 +2582,13 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
         />
         <span className="whitespace-nowrap font-semibold text-[var(--text-primary)]">
           {formatTimecode(studio.playheadMs, timeline.fps)}
+        </span>
+        <span
+          data-testid="program-monitor-frame-badge"
+          title={`現在位置のコマ番号（0始まり / ${timeline.fps}fps）`}
+          className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px] font-medium whitespace-nowrap text-[var(--text-secondary)] tabular-nums"
+        >
+          {frameIndexForTimeMs(studio.playheadMs, timeline.fps)} コマ
         </span>
         {!isDualCompact && (
           <>

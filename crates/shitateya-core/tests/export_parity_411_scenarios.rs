@@ -299,6 +299,9 @@ fn setup_project_with_plate(
         fade_out_ms: 0,
         muted: true,
         fit_mode: None,
+        start_frame: None,
+        duration_frames: None,
+        source_in_frame: None,
     };
     app.add_timeline_clip(&project_id, "v1", clip, ClipPlacementMode::Exact, "test")
         .expect("add video clip");

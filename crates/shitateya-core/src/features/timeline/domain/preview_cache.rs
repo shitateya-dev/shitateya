@@ -479,6 +479,20 @@ pub fn slice_sequence_for_preview_segment(
                 }
                 sliced_clip.start_ms = seg_start_ms;
                 sliced_clip.duration_ms = target_dur_ms;
+                if sliced_clip.has_frame_timing() {
+                    let seg_sf =
+                        TimelineSequence::frame_index_for_time_ms(seg_start_ms, sequence.fps);
+                    let orig_end_f = sliced_clip
+                        .effective_frame_range(sequence.fps)
+                        .map_or(seg_sf + 1, |(_, ef)| ef);
+                    let rem_frames = orig_end_f.saturating_sub(seg_sf).max(1);
+                    let target_frames =
+                        TimelineSequence::frame_count_for_duration_ms(target_dur_ms, sequence.fps)
+                            .min(rem_frames)
+                            .max(1);
+                    sliced_clip.start_frame = Some(seg_sf);
+                    sliced_clip.duration_frames = Some(target_frames);
+                }
                 sliced_clip.transition_in = None;
                 dropped_styled_transitions.insert(sliced_clip.id.clone());
             }
@@ -500,6 +514,12 @@ pub fn slice_sequence_for_preview_segment(
                     sliced_model3d = Some(resample_model3d_spec(spec3d, 0, target_dur_ms));
                 }
                 sliced_clip.duration_ms = target_dur_ms;
+                if sliced_clip.has_frame_timing() {
+                    let target_frames =
+                        TimelineSequence::frame_count_for_duration_ms(target_dur_ms, sequence.fps)
+                            .max(1);
+                    sliced_clip.duration_frames = Some(target_frames);
+                }
             }
         }
 
@@ -515,6 +535,7 @@ pub fn slice_sequence_for_preview_segment(
     let local_range_start_ms = seg_start_ms.saturating_sub(origin_ms);
     let local_range_end_ms = clamped_end.saturating_sub(origin_ms);
 
+    let origin_frames = TimelineSequence::frame_index_for_time_ms(origin_ms, sequence.fps);
     // 4. Rebuild tracks (ONLY Video & Subtitle tracks -> video-only MP4, no audio decoding!).
     let mut sliced_tracks: Vec<TimelineTrack> = Vec::new();
     for track in &sequence.tracks {
@@ -528,6 +549,9 @@ pub fn slice_sequence_for_preview_segment(
                     .filter_map(|clip| {
                         let mut c = prepared_clips.get(&clip.id)?.clone();
                         c.start_ms = c.start_ms.saturating_sub(origin_ms);
+                        if let Some(sf) = c.start_frame {
+                            c.start_frame = Some(sf.saturating_sub(origin_frames));
+                        }
                         Some(c)
                     })
                     .collect();
@@ -930,6 +954,9 @@ fn compute_segment_content_hash(
         hasher.update_u32(clip.start_ms);
         hasher.update_u32(clip.duration_ms);
         hasher.update_u32(clip.source_in_ms);
+        hasher.update_json(&clip.start_frame);
+        hasher.update_json(&clip.duration_frames);
+        hasher.update_json(&clip.source_in_frame);
         hasher.update_json(&clip.transform);
         hasher.update_json(&clip.adjustment);
         hasher.update_json(&clip.transition_in);

@@ -291,6 +291,9 @@ impl ShitateyaMcpExecutor<'_> {
             fade_out_ms: 0,
             muted: true,
             fit_mode: None,
+            start_frame: None,
+            duration_frames: None,
+            source_in_frame: None,
         };
 
         self.app

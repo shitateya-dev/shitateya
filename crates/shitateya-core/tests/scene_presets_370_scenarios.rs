@@ -680,6 +680,9 @@ fn scenario_4_roundtrip_timeline_capture_swap_media_reapply() {
         fade_out_ms: 0,
         muted: false,
         fit_mode: Some(ClipFitMode::Cover),
+        start_frame: None,
+        duration_frames: None,
+        source_in_frame: None,
     };
     let clip_pip = TimelineClip {
         id: "clip_a_pip".to_string(),
@@ -736,6 +739,9 @@ fn scenario_4_roundtrip_timeline_capture_swap_media_reapply() {
         fade_out_ms: 0,
         muted: false,
         fit_mode: Some(ClipFitMode::Cover),
+        start_frame: None,
+        duration_frames: None,
+        source_in_frame: None,
     };
     app.add_timeline_clip(&proj_a, "v1", clip_bg, ClipPlacementMode::Exact, "test")
         .expect("add bg clip");

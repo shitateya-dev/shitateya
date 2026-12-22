@@ -540,6 +540,9 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "start_ms": { "type": "integer", "default": 0 },
                     "duration_ms": { "type": "integer" },
                     "source_in_ms": { "type": "integer", "default": 0 },
+                    "start_frame": { "type": "integer", "description": "Optional 0-based start frame index for frame-accurate video clips" },
+                    "duration_frames": { "type": "integer", "description": "Optional positive frame count for frame-accurate video clips" },
+                    "source_in_frame": { "type": "integer", "description": "Optional 0-based source-in frame index for frame-accurate video clips" },
                     "volume_db": { "type": "number", "default": 0.0 },
                     "muted": { "type": "boolean", "default": false, "description": "Silence only this clip's sound; the picture stays visible" },
                     "transform": { "type": "object" },
@@ -577,7 +580,8 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "from_track_id": { "type": "string" },
                     "clip_id": { "type": "string" },
                     "to_track_id": { "type": "string" },
-                    "target_start_ms": { "type": "integer" }
+                    "target_start_ms": { "type": "integer" },
+                    "target_start_frame": { "type": "integer", "description": "Optional 0-based target start frame index for frame-accurate video clips" }
                 }
             }),
         ),
@@ -593,7 +597,10 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "clip_id": { "type": "string" },
                     "start_ms": { "type": "integer" },
                     "duration_ms": { "type": "integer" },
-                    "source_in_ms": { "type": "integer" }
+                    "source_in_ms": { "type": "integer" },
+                    "start_frame": { "type": "integer" },
+                    "duration_frames": { "type": "integer" },
+                    "source_in_frame": { "type": "integer" }
                 }
             }),
         ),
@@ -882,6 +889,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                 "properties": {
                     "project_path": { "type": "string" },
                     "time_ms": { "type": "integer" },
+                    "frame_index": { "type": "integer", "description": "Optional 0-based frame index for exact frame rendering" },
                     "output_path": { "type": "string" },
                     "max_width": { "type": "integer" }
                 }
