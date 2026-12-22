@@ -442,4 +442,72 @@ describe("Issue #125 利用者シナリオ: 日本語 3D 立体文字・初期�
     assertToggleExpandedState(allOpenHtml, "photo-scopes-toggle", true);
     expect(allOpenHtml).toContain("標準表示");
   });
+
+  it("シナリオ 4 (Issue #472): 3D スタジオ右インスペクタが役割別 4 タブ（オブジェクト/カメラ/照明/検品）へ分離され、検品欄や背景欄が他タブの中身を押し出さない", () => {
+    const objectHtml = renderToStaticMarkup(
+      createElement(Scene3DStudioPanel, { initialInspectorTab: "object" }),
+    );
+    const cameraHtml = renderToStaticMarkup(
+      createElement(Scene3DStudioPanel, { initialInspectorTab: "camera" }),
+    );
+    const lightingHtml = renderToStaticMarkup(
+      createElement(Scene3DStudioPanel, { initialInspectorTab: "lighting" }),
+    );
+    const inspectHtml = renderToStaticMarkup(
+      createElement(Scene3DStudioPanel, { initialInspectorTab: "inspect" }),
+    );
+
+    // 1. 4 タブすべてが 1 行タブリストとして描画される
+    expect(objectHtml).toContain('data-testid="scene3d-inspector-tabs"');
+    expect(objectHtml).toContain('data-testid="scene3d-inspector-tab-object"');
+    expect(objectHtml).toContain('data-testid="scene3d-inspector-tab-camera"');
+    expect(objectHtml).toContain('data-testid="scene3d-inspector-tab-lighting"');
+    expect(objectHtml).toContain('data-testid="scene3d-inspector-tab-inspect"');
+
+    // 2. オブジェクトタブ：検品欄や環境背景欄が上部を占拠せず、オブジェクト設定と立体厚みが直接表示される
+    expect(objectHtml).toContain('data-active-tab="object"');
+    expect(objectHtml).toContain("3D 空間変形");
+    expect(objectHtml).toContain('data-testid="scene3d-material-preset-pills"');
+    expect(objectHtml).toContain('data-testid="scene3d-text-extrusion-controls"');
+    expect(objectHtml).not.toContain('data-testid="scene3d-lookdev-panel"');
+    expect(objectHtml).not.toContain('data-testid="scene3d-environment-details"');
+
+    // 3. カメラタブ：最上部からカメラ制御・被写界深度・マルチカメラカット割りが並び、検品欄や背景欄が混入しない
+    expect(cameraHtml).toContain('data-active-tab="camera"');
+    expect(cameraHtml).toContain('data-testid="scene3d-camera-controls-card"');
+    expect(cameraHtml).toContain('data-testid="scene3d-dof-card"');
+    expect(cameraHtml).toContain('data-testid="scene3d-camcut-card"');
+    expect(cameraHtml).not.toContain('data-testid="scene3d-lookdev-panel"');
+    expect(cameraHtml).not.toContain('data-testid="scene3d-environment-details"');
+    expect(cameraHtml.indexOf('data-testid="scene3d-camera-controls-card"')).toBeLessThan(
+      cameraHtml.indexOf('data-testid="scene3d-dof-card"'),
+    );
+    expect(cameraHtml.indexOf('data-testid="scene3d-dof-card"')).toBeLessThan(
+      cameraHtml.indexOf('data-testid="scene3d-camcut-card"'),
+    );
+
+    // 4. 照明タブ：検品欄が混入せず、主要3カード（照明プリセット・HDRI映り込み・接地影）が環境背景折りたたみより必ず先頭に配置される
+    expect(lightingHtml).toContain('data-active-tab="lighting"');
+    expect(lightingHtml).toContain('data-testid="scene3d-lighting-preset-card"');
+    expect(lightingHtml).toContain('data-testid="scene3d-studio-env-card"');
+    expect(lightingHtml).toContain('data-testid="scene3d-lighting-ground-shadow-card"');
+    expect(lightingHtml).toContain('data-testid="scene3d-environment-details"');
+    expect(lightingHtml).not.toContain('data-testid="scene3d-lookdev-panel"');
+    const presetIdx = lightingHtml.indexOf('data-testid="scene3d-lighting-preset-card"');
+    const envHdriIdx = lightingHtml.indexOf('data-testid="scene3d-studio-env-card"');
+    const shadowIdx = lightingHtml.indexOf('data-testid="scene3d-lighting-ground-shadow-card"');
+    const backdropIdx = lightingHtml.indexOf('data-testid="scene3d-environment-details"');
+    expect(presetIdx).toBeLessThan(envHdriIdx);
+    expect(envHdriIdx).toBeLessThan(shadowIdx);
+    expect(shadowIdx).toBeLessThan(backdropIdx);
+
+    // 5. 検品タブ：ルックデブ検品・シェーディング4種・メッシュ診断・4面図書き出し・共有ライブラリー登録が独立表示される
+    expect(inspectHtml).toContain('data-active-tab="inspect"');
+    expect(inspectHtml).toContain('data-testid="scene3d-lookdev-panel"');
+    expect(inspectHtml).toContain('data-testid="scene3d-mesh-diagnostics"');
+    expect(inspectHtml).toContain('data-testid="scene3d-export-4view-btn"');
+    expect(inspectHtml).toContain('data-testid="scene3d-save-to-library-btn"');
+    expect(inspectHtml).not.toContain('data-testid="scene3d-camera-controls-card"');
+    expect(inspectHtml).not.toContain('data-testid="scene3d-studio-env-card"');
+  });
 });
