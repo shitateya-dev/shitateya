@@ -125,6 +125,10 @@ fn assert_japanese_error_no_english_leak(err: &str, context: &str) {
         "ParticleLayer not found",
         "Depth plane applies to video track clips only",
         "Unsupported tool",
+        "Sync channel failure",
+        "Invalid timeline specification",
+        "parameter '",
+        "CubicBezier",
     ] {
         assert!(
             !err.contains(forbidden),
@@ -413,6 +417,15 @@ fn scenario_1_depth_camera_mcp_cli_preview_mp4_reload_undo_and_clear() {
             "offset_x": 0.12
         }),
     );
+    // CLI 経路での set_clip_depth_plane 部分更新確認
+    let (code, _, stderr) = run_cli(&[
+        "cli",
+        "apply",
+        &project_path,
+        "set_clip_depth_plane",
+        r#"{"clip_id":"clip_bg","offset_y":0.04}"#,
+    ]);
+    assert_eq!(code, 0, "cli set_clip_depth_plane failed: {stderr}");
     let state_planes = mcp.call_ok(
         "get_compositing_state",
         json!({ "project_path": project_path }),
@@ -425,6 +438,10 @@ fn scenario_1_depth_camera_mcp_cli_preview_mp4_reload_undo_and_clear() {
     assert_eq!(
         state_planes["clip_depth_planes"]["clip_bg"]["offset_x"],
         0.12
+    );
+    assert_eq!(
+        state_planes["clip_depth_planes"]["clip_bg"]["offset_y"],
+        0.04
     );
     assert_eq!(state_planes["has_active_depth_camera"], false);
 
@@ -472,6 +489,39 @@ fn scenario_1_depth_camera_mcp_cli_preview_mp4_reload_undo_and_clear() {
     assert_eq!(
         cli_state["depth_camera"]["dof_focus_target_clip_id"],
         "clip_fg"
+    );
+
+    // follow_clip（focus_keyframes なし）が実際に描画に反映されること & auto_scale_for_depth 切替で投影が変わること
+    let follow_png = render_png(&mcp, &project_path, &dir.path("dc_follow.png"), 1000);
+    assert!(
+        mean_rgb_diff(&baseline, &follow_png) > 2.0,
+        "follow_clip 有効時に基準フレームと異なる描画になること"
+    );
+    mcp.call_ok(
+        "set_clip_depth_plane",
+        json!({
+            "project_path": project_path,
+            "clip_id": "clip_fg",
+            "auto_scale_for_depth": true
+        }),
+    );
+    let autoscale_true_png = render_png(
+        &mcp,
+        &project_path,
+        &dir.path("dc_autoscale_true.png"),
+        1000,
+    );
+    assert!(
+        mean_rgb_diff(&follow_png, &autoscale_true_png) > 1.0,
+        "auto_scale_for_depth の false/true 切替で前景投影サイズが変わること"
+    );
+    mcp.call_ok(
+        "set_clip_depth_plane",
+        json!({
+            "project_path": project_path,
+            "clip_id": "clip_fg",
+            "auto_scale_for_depth": false
+        }),
     );
 
     // 4. 明示 null で dof_focus_target_clip_id を消去 & キーフレーム設定（開始/中間/終了でオフアクシス移動）
@@ -543,8 +593,22 @@ fn scenario_1_depth_camera_mcp_cli_preview_mp4_reload_undo_and_clear() {
         "2.5D カメラ適用前後で変化すること"
     );
     assert!(
+        mean_rgb_diff(&f0, &f1000) > 2.0,
+        "カメラキーフレーム移動で 0ms/1000ms が変化すること"
+    );
+    assert!(
+        mean_rgb_diff(&f1000, &f1800) > 2.0,
+        "カメラキーフレーム移動で 1000ms/1800ms が変化すること"
+    );
+    assert!(
         mean_rgb_diff(&f0, &f1800) > 5.0,
         "カメラキーフレーム移動で開始/終了フレームが変化すること"
+    );
+    // 前後遮蔽確認: 中央前景（橙）が手前で背景（青）に隠れないこと
+    let fg_center = mean_rgb_in_rect(&f1000, 70, 35, 90, 55);
+    assert!(
+        fg_center[0] > 170.0 && fg_center[0] > fg_center[2],
+        "2.5D 中央前景クリップが背景の手前に描画されること: {fg_center:?}"
     );
 
     if FfmpegVideoExporter::is_ffmpeg_available() {
@@ -717,6 +781,24 @@ fn scenario_2_track_matte_alpha_luma_feather_hide_source_guards_and_clear() {
         right[0] < 50.0 && right[1] < 60.0,
         "alpha 右側は抜けて暗い背景であること: {right:?}"
     );
+    if FfmpegVideoExporter::is_ffmpeg_available() {
+        let mp4_alpha = dir.path("tm_alpha.mp4");
+        mcp.call_ok(
+            "export_video",
+            json!({
+                "project_path": project_path,
+                "output_path": mp4_alpha.to_string_lossy(),
+                "width": 160,
+                "height": 90,
+                "fps": 10
+            }),
+        );
+        let mp4_frame = extract_mp4_frame_at_sec(&mp4_alpha, 0.5);
+        assert!(
+            mean_rgb_diff(&alpha_png, &mp4_frame) < 6.0,
+            "alpha PNG↔MP4 が一致すること"
+        );
+    }
 
     // 2. hide_matte_source: false → マット源の緑が見えること
     mcp.call_ok(
@@ -758,6 +840,11 @@ fn scenario_2_track_matte_alpha_luma_feather_hide_source_guards_and_clear() {
     assert_eq!(
         disabled_state["clip_track_mattes"]["clip_bg"]["enabled"],
         false
+    );
+    let disabled_png = render_png(&mcp, &project_path, &dir.path("tm_disabled.png"), 500);
+    assert!(
+        mean_rgb_diff(&disabled_png, &unmatted_png) < 0.01,
+        "enabled=false で型抜きが一時解除され基準フレームに戻ること"
     );
 
     // 4. alpha_inverted へ部分更新（feather_px と matte_clip_id が保持されること）
@@ -830,6 +917,30 @@ fn scenario_2_track_matte_alpha_luma_feather_hide_source_guards_and_clear() {
         }),
     );
     let luma_sharp = render_png(&mcp, &project_path, &dir.path("tm_luma_sharp.png"), 500);
+    let luma_left = mean_rgb_in_rect(&luma_sharp, 10, 20, 60, 70);
+    let luma_right = mean_rgb_in_rect(&luma_sharp, 100, 20, 150, 70);
+    assert!(
+        luma_left[0] > 180.0 && luma_right[0] < 60.0,
+        "luma（非反転）は明るい左側が赤・暗い右側が抜けになること: left={luma_left:?}, right={luma_right:?}"
+    );
+    if FfmpegVideoExporter::is_ffmpeg_available() {
+        let mp4_luma_sharp = dir.path("tm_luma_sharp.mp4");
+        mcp.call_ok(
+            "export_video",
+            json!({
+                "project_path": project_path,
+                "output_path": mp4_luma_sharp.to_string_lossy(),
+                "width": 160,
+                "height": 90,
+                "fps": 10
+            }),
+        );
+        let mp4_frame = extract_mp4_frame_at_sec(&mp4_luma_sharp, 0.5);
+        assert!(
+            mean_rgb_diff(&luma_sharp, &mp4_frame) < 6.0,
+            "luma PNG↔MP4 が一致すること"
+        );
+    }
     mcp.call_ok(
         "set_clip_track_matte",
         json!({
@@ -928,7 +1039,23 @@ fn scenario_2_track_matte_alpha_luma_feather_hide_source_guards_and_clear() {
     ] {
         let err = mcp.call_err("set_clip_track_matte", args);
         assert_japanese_error_no_english_leak(&err, label);
+        if label == "missing_matte" {
+            assert!(
+                err.contains("clip_fg"),
+                "missing_matte に候補 ID を含むこと: {err}"
+            );
+        }
     }
+    // CLI 経路でのトラックマット異常拒否（非ゼロ終了・日本語エラー・英語原文なし）
+    let (code, _, stderr) = run_cli(&[
+        "cli",
+        "apply",
+        &project_path,
+        "set_clip_track_matte",
+        r#"{"clip_id":"clip_bg","matte_clip_id":"clip_bg"}"#,
+    ]);
+    assert_ne!(code, 0, "CLI self-ref track matte must fail");
+    assert_japanese_error_no_english_leak(&stderr, "cli self-ref track matte");
     assert_eq!(fs::read(&project_path).expect("sht unchanged"), before_errs);
 
     // 7. 解除前の基準復帰比較用に v2 / v3 の一時表示設定を alpha フェーズ状態へ戻す
@@ -1040,6 +1167,16 @@ fn scenario_3_particles_determinism_overrides_depth_occlusion_cli_undo_and_remov
         "同一 id + seed で画素完全一致すること"
     );
 
+    // 別 ShitateyaApp インスタンスで .sht 再読込後も同一時刻 PNG が完全一致すること
+    let reload_app = ShitateyaApp::with_in_memory_presets();
+    let reload_mcp = McpClient::new(&reload_app);
+    let reload_800 = render_png(&reload_mcp, &proj_a, &dir.path("pt_reload_800.png"), 800);
+    assert_eq!(
+        front_a_800.as_raw(),
+        reload_800.as_raw(),
+        ".sht 再読込後も粒子画素が完全一致すること"
+    );
+
     // 2. density_overrides の区間外 (200ms / 1600ms) vs 区間内 (800ms)
     let base_200 = render_png(&mcp_a, &proj_a, &dir.path("pt_rain_200.png"), 200);
     let base_1600 = render_png(&mcp_a, &proj_a, &dir.path("pt_rain_1600.png"), 1600);
@@ -1086,6 +1223,14 @@ fn scenario_3_particles_determinism_overrides_depth_occlusion_cli_undo_and_remov
         );
         let mp4_frame = extract_mp4_frame_at_sec(&mp4_rain, 0.8);
         assert!(mean_rgb_diff(&behind_800, &mp4_frame) < 8.0);
+        // MP4 上でも背景領域には粒が残り、前景中央は粒で大きく上書きされないこと
+        let mp4_bg_diff = region_changed_pixels(&baseline, &mp4_frame, 0, 0, 48, 90, 20);
+        let mp4_fg_diff = region_changed_pixels(&baseline, &mp4_frame, 56, 25, 104, 65, 25);
+        assert!(
+            mp4_bg_diff > 10,
+            "MP4 behind で背景領域に粒が描画されること (got {mp4_bg_diff})"
+        );
+        assert!(mp4_fg_diff < mp4_bg_diff, "MP4 behind で前景中央より背景領域に多く粒が見えること (fg={mp4_fg_diff}, bg={mp4_bg_diff})");
     }
 
     // 4. CLI 部分更新で kind: confetti へ切替 → 省略した全 14 項目が保持されること
@@ -1138,9 +1283,14 @@ fn scenario_3_particles_determinism_overrides_depth_occlusion_cli_undo_and_remov
         let diff_07 = mean_rgb_diff(&confetti_800, &extract_mp4_frame_at_sec(&mp4_confetti, 0.7));
         let diff_08 = mean_rgb_diff(&confetti_800, &mp4_frame);
         let diff_09 = mean_rgb_diff(&confetti_800, &extract_mp4_frame_at_sec(&mp4_confetti, 0.9));
+        let mp4_vs_base = mean_rgb_diff(&baseline, &mp4_frame);
         assert!(
-            diff_08 < 12.0,
-            "confetti PNG↔MP4 diff too large: 0.7s={diff_07:.2}, 0.8s={diff_08:.2}, 0.9s={diff_09:.2}"
+            mp4_vs_base > 2.0,
+            "confetti MP4 フレームに実際に粒子が描画されていること (diff={mp4_vs_base:.2})"
+        );
+        assert!(
+            diff_08 < 12.0 && diff_08 < diff_07 && diff_08 < diff_09,
+            "confetti PNG↔MP4 が同一時刻 0.8s で最良一致すること: 0.7s={diff_07:.2}, 0.8s={diff_08:.2}, 0.9s={diff_09:.2}"
         );
     }
 
@@ -1211,6 +1361,13 @@ fn scenario_3_particles_determinism_overrides_depth_occlusion_cli_undo_and_remov
     );
     let restored = render_png(&mcp_a, &proj_a, &dir.path("pt_restored.png"), 800);
     assert!(mean_rgb_diff(&baseline, &restored) < 0.01);
+
+    // 全削除後の再削除は日本語エラー（候補なし）で拒否されること
+    let empty_rm_err = mcp_a.call_err(
+        "remove_particle_layer",
+        json!({ "project_path": proj_a, "particle_layer_id": "p_rain_1" }),
+    );
+    assert_japanese_error_no_english_leak(&empty_rm_err, "remove_particle_layer after empty");
 }
 
 #[test]
@@ -1492,12 +1649,82 @@ fn scenario_4_semantic_validation_rejects_bad_inputs_in_japanese_without_mutatio
             "remove_particle_layer",
             json!({ "project_path": project_path, "particle_layer_id": "no_layer" }),
         ),
+        // ネスト項目の型違い・bezier y 範囲外・存在しない focus_target_clip_id・空 override id・未存在 clear
+        (
+            "dc_bezier_y_over",
+            "set_depth_camera",
+            json!({ "project_path": project_path, "camera_keyframes": [{ "time_ms": 0, "easing": "cubic_bezier", "bezier": [0.2, 5.0, 0.8, 1.0] }] }),
+        ),
+        (
+            "dc_bezier_y_under",
+            "set_depth_camera",
+            json!({ "project_path": project_path, "camera_keyframes": [{ "time_ms": 0, "easing": "cubic_bezier", "bezier": [0.2, -3.0, 0.8, 1.0] }] }),
+        ),
+        (
+            "dc_nested_time_neg",
+            "set_depth_camera",
+            json!({ "project_path": project_path, "camera_keyframes": [{ "time_ms": -1 }] }),
+        ),
+        (
+            "dc_nested_fov_str",
+            "set_depth_camera",
+            json!({ "project_path": project_path, "camera_keyframes": [{ "time_ms": 0, "fov_y_deg": "wide" }] }),
+        ),
+        (
+            "dc_nested_pos_num",
+            "set_depth_camera",
+            json!({ "project_path": project_path, "camera_keyframes": [{ "time_ms": 0, "position": 1 }] }),
+        ),
+        (
+            "dc_nested_bezier_str",
+            "set_depth_camera",
+            json!({ "project_path": project_path, "camera_keyframes": [{ "time_ms": 0, "easing": "cubic_bezier", "bezier": "ease" }] }),
+        ),
+        (
+            "dc_fkf_missing_clip",
+            "set_depth_camera",
+            json!({ "project_path": project_path, "focus_keyframes": [{ "time_ms": 0, "focus_target_clip_id": "no_such_clip" }] }),
+        ),
+        (
+            "pt_ov_density_neg",
+            "upsert_particle_layer",
+            json!({ "project_path": project_path, "id": "p1", "name": "雨", "start_ms": 0, "duration_ms": 1000, "density_overrides": [{ "id": "o1", "start_ms": 0, "end_ms": 500, "density": -1 }] }),
+        ),
+        (
+            "pt_ov_empty_id",
+            "upsert_particle_layer",
+            json!({ "project_path": project_path, "id": "p1", "name": "雨", "start_ms": 0, "duration_ms": 1000, "density_overrides": [{ "id": "  ", "start_ms": 0, "end_ms": 500, "density": 100 }] }),
+        ),
+        (
+            "dp_missing_clear",
+            "set_clip_depth_plane",
+            json!({ "project_path": project_path, "clip_id": "no_clip", "clear": true }),
+        ),
+        (
+            "tm_missing_clear",
+            "set_clip_track_matte",
+            json!({ "project_path": project_path, "clip_id": "no_clip", "clear": true }),
+        ),
     ];
 
     for (label, tool, args) in invalid_cases {
         let err = mcp.call_err(tool, args);
         assert_japanese_error_no_english_leak(&err, label);
     }
+
+    // 未設定の既存シーケンス・クリップに対する clear: true は完全な無変更（idempotent）であること
+    mcp.call_ok(
+        "set_depth_camera",
+        json!({ "project_path": project_path, "clear": true }),
+    );
+    mcp.call_ok(
+        "set_clip_depth_plane",
+        json!({ "project_path": project_path, "clip_id": "clip_bg", "clear": true }),
+    );
+    mcp.call_ok(
+        "set_clip_track_matte",
+        json!({ "project_path": project_path, "clip_id": "clip_bg", "clear": true }),
+    );
 
     // CLI 経由の異常拒否（非ゼロ終了・日本語エラー・.sht 不変）
     let (code, _out, stderr) = run_cli(&[
@@ -1517,4 +1744,25 @@ fn scenario_4_semantic_validation_rejects_bad_inputs_in_japanese_without_mutatio
     let after_state = mcp.call_ok("inspect_project", json!({ "project_path": project_path }));
     assert_eq!(after_state, before_state);
     assert_eq!(after_state["can_undo"], before_state["can_undo"]);
+
+    // {"easing": null, "bezier": [...]} が黙って捨てられず cubic_bezier として解釈されること
+    mcp.call_ok(
+        "set_depth_camera",
+        json!({
+            "project_path": project_path,
+            "camera_keyframes": [
+                { "time_ms": 0, "easing": null, "bezier": [0.2, 0.0, 0.8, 1.0] }
+            ]
+        }),
+    );
+    let bez_state = mcp.call_ok(
+        "get_compositing_state",
+        json!({ "project_path": project_path }),
+    );
+    assert!(
+        bez_state["depth_camera"]["camera_keyframes"][0]["easing"]
+            .get("cubic_bezier")
+            .is_some(),
+        "easing: null + bezier が cubic_bezier として保存されること"
+    );
 }

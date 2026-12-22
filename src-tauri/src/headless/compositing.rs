@@ -11,16 +11,20 @@ use shitateya_core::features::agent_bridge::domain::{
     format_missing_id_hint, suggest_candidates, AgentBridgeError,
 };
 use shitateya_core::features::timeline::domain::{
-    DepthCameraKeyframe, DepthCameraSpec, DepthFocusKeyframe, DepthFocusMode, EasingKind,
-    ParticleDensityOverride, ParticleKind, ParticleLayer, ParticleLayerDepth, TimelineSequence,
-    TrackKind, TrackMatteMode, MAX_BLUR_RADIUS, MAX_DEPTH_Z, MAX_FOCUS_DISTANCE, MAX_FOCUS_RANGE,
-    MAX_FOV_Y_DEG, MAX_PARTICLE_ANGLE_DEG, MAX_PARTICLE_DENSITY, MAX_PARTICLE_SIZE_PX,
-    MAX_PARTICLE_SPEED, MAX_PARTICLE_WIND_SPEED, MAX_PLANE_OFFSET, MAX_PLANE_ROLL_DEG,
-    MAX_PLANE_SCALE, MAX_PLANE_TILT_DEG, MAX_TRACK_MATTE_FEATHER_PX, MIN_BLUR_RADIUS, MIN_DEPTH_Z,
+    validate_sequence_track_matte, DepthCameraKeyframe, DepthCameraSpec, DepthFocusKeyframe,
+    DepthFocusMode, EasingKind, ParticleDensityOverride, ParticleKind, ParticleLayer,
+    ParticleLayerDepth, TimelineError, TimelineSequence, TrackKind, TrackMatteMode,
+    MAX_BLUR_RADIUS, MAX_DEPTH_Z, MAX_FOCUS_DISTANCE, MAX_FOCUS_RANGE, MAX_FOV_Y_DEG,
+    MAX_PARTICLE_ANGLE_DEG, MAX_PARTICLE_DENSITY, MAX_PARTICLE_SIZE_PX, MAX_PARTICLE_SPEED,
+    MAX_PARTICLE_WIND_SPEED, MAX_PLANE_OFFSET, MAX_PLANE_ROLL_DEG, MAX_PLANE_SCALE,
+    MAX_PLANE_TILT_DEG, MAX_TRACK_MATTE_FEATHER_PX, MIN_BLUR_RADIUS, MIN_DEPTH_Z,
     MIN_FOCUS_DISTANCE, MIN_FOCUS_RANGE, MIN_FOV_Y_DEG, MIN_PARTICLE_ANGLE_DEG,
     MIN_PARTICLE_SIZE_PX, MIN_PARTICLE_SPEED, MIN_PARTICLE_WIND_SPEED, MIN_PLANE_OFFSET,
     MIN_PLANE_ROLL_DEG, MIN_PLANE_SCALE, MIN_PLANE_TILT_DEG,
 };
+
+const MIN_CUBIC_BEZIER_Y: f64 = -2.5;
+const MAX_CUBIC_BEZIER_Y: f64 = 3.5;
 
 use super::args::{
     opt_array, opt_bool, opt_f64, opt_str, opt_u32, project_bundle_response, required_str,
@@ -89,6 +93,13 @@ impl ShitateyaMcpExecutor<'_> {
         let clear = opt_bool(args, "clear")?.unwrap_or(false);
         if clear {
             reject_conflicting_clear_args(args, &["project_path", "clear"], "set_depth_camera")?;
+            if timeline.depth_camera.is_none() {
+                let snapshot = self
+                    .app
+                    .get_project(&project_id)
+                    .map_err(|err| self.map_core_error(&project_id, err))?;
+                return Ok(project_bundle_response(project_path, &snapshot, &timeline));
+            }
             self.app
                 .set_depth_camera(&project_id, None, &self.source)
                 .map_err(|err| self.map_core_error(&project_id, err))?;
@@ -211,6 +222,13 @@ impl ShitateyaMcpExecutor<'_> {
                 &["project_path", "clip_id", "clear"],
                 "set_clip_depth_plane",
             )?;
+            if timeline.clip_depth_plane(clip_id).is_none() {
+                let snapshot = self
+                    .app
+                    .get_project(&project_id)
+                    .map_err(|err| self.map_core_error(&project_id, err))?;
+                return Ok(project_bundle_response(project_path, &snapshot, &timeline));
+            }
             self.app
                 .set_clip_depth_plane(&project_id, clip_id, None, &self.source)
                 .map_err(|err| self.map_core_error(&project_id, err))?;
@@ -304,6 +322,13 @@ impl ShitateyaMcpExecutor<'_> {
                 &["project_path", "clip_id", "clear"],
                 "set_clip_track_matte",
             )?;
+            if timeline.clip_track_matte(clip_id).is_none() {
+                let snapshot = self
+                    .app
+                    .get_project(&project_id)
+                    .map_err(|err| self.map_core_error(&project_id, err))?;
+                return Ok(project_bundle_response(project_path, &snapshot, &timeline));
+            }
             self.app
                 .set_clip_track_matte(&project_id, clip_id, None, &self.source)
                 .map_err(|err| self.map_core_error(&project_id, err))?;
@@ -351,6 +376,22 @@ impl ShitateyaMcpExecutor<'_> {
         if let Some(enabled) = opt_bool(args, "enabled")? {
             spec.enabled = enabled;
         }
+
+        ensure_video_clip_ja(
+            &timeline,
+            spec.matte_clip_id.trim(),
+            "matte_clip_id",
+            "トラックマットの型",
+        )?;
+        validate_sequence_track_matte(&timeline, clip_id, &spec).map_err(|err| match err {
+            TimelineError::InvalidSpec(msg) => AgentBridgeError::InvalidRequest(msg),
+            TimelineError::ClipNotFound(missing) => AgentBridgeError::InvalidRequest(format!(
+                "クリップ '{missing}' がタイムラインに見つかりません"
+            )),
+            other => {
+                AgentBridgeError::InvalidRequest(format!("トラックマット設定が無効です: {other}"))
+            }
+        })?;
 
         self.app
             .set_clip_track_matte(&project_id, clip_id, Some(spec), &self.source)
@@ -633,16 +674,68 @@ fn parse_nullable_video_clip_id(
     }
 }
 
-fn parse_opt_vec3(
+fn opt_u32_ja(
+    map: &Map<String, Value>,
+    key: &str,
+    context: &str,
+) -> Result<Option<u32>, AgentBridgeError> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(val) => match val.as_u64() {
+            Some(n) => u32::try_from(n).map(Some).map_err(|_| {
+                AgentBridgeError::InvalidRequest(format!(
+                    "{context} の '{key}' は 0〜{} の整数で指定してください（受け取った値: {n}）",
+                    u32::MAX
+                ))
+            }),
+            None => Err(AgentBridgeError::InvalidRequest(format!(
+                "{context} の '{key}' は 0 以上の整数で指定してください（受け取った値: {val}）"
+            ))),
+        },
+    }
+}
+
+fn opt_f64_ja(
+    map: &Map<String, Value>,
+    key: &str,
+    context: &str,
+) -> Result<Option<f64>, AgentBridgeError> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(val) => match val.as_f64().filter(|n| n.is_finite()) {
+            Some(n) => Ok(Some(n)),
+            None => Err(AgentBridgeError::InvalidRequest(format!(
+                "{context} の '{key}' は有限の数値で指定してください（受け取った値: {val}）"
+            ))),
+        },
+    }
+}
+
+fn opt_array_ja<'a>(
+    map: &'a Map<String, Value>,
+    key: &str,
+    context: &str,
+) -> Result<Option<&'a Vec<Value>>, AgentBridgeError> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(arr)) => Ok(Some(arr)),
+        Some(other) => Err(AgentBridgeError::InvalidRequest(format!(
+            "{context} の '{key}' は配列で指定してください（受け取った値: {other}）"
+        ))),
+    }
+}
+
+fn parse_opt_vec3_ja(
     args: &Map<String, Value>,
     key: &str,
+    context: &str,
 ) -> Result<Option<[f64; 3]>, AgentBridgeError> {
-    let Some(arr) = opt_array(args, key)? else {
+    let Some(arr) = opt_array_ja(args, key, context)? else {
         return Ok(None);
     };
     if arr.len() != 3 {
         return Err(AgentBridgeError::InvalidRequest(format!(
-            "'{key}' は [x, y, z] の 3 要素配列で指定してください（受け取った要素数: {}）",
+            "{context} の '{key}' は [x, y, z] の 3 要素配列で指定してください（受け取った要素数: {}）",
             arr.len()
         )));
     }
@@ -650,12 +743,19 @@ fn parse_opt_vec3(
     for (idx, item) in arr.iter().enumerate() {
         let Some(num) = item.as_f64().filter(|n| n.is_finite()) else {
             return Err(AgentBridgeError::InvalidRequest(format!(
-                "'{key}[{idx}]' は有限の数値で指定してください（受け取った値: {item}）"
+                "{context} の '{key}[{idx}]' は有限の数値で指定してください（受け取った値: {item}）"
             )));
         };
         out[idx] = num;
     }
     Ok(Some(out))
+}
+
+fn parse_opt_vec3(
+    args: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<[f64; 3]>, AgentBridgeError> {
+    parse_opt_vec3_ja(args, key, "指定項目")
 }
 
 fn validate_camera_separation_ja(
@@ -732,12 +832,15 @@ fn parse_easing_ja(
     context: &str,
 ) -> Result<EasingKind, AgentBridgeError> {
     let Some(val) = map.get("easing") else {
-        if map.contains_key("bezier") {
+        if map.contains_key("bezier") && !matches!(map.get("bezier"), Some(Value::Null)) {
             return parse_bezier_field_ja(map, context);
         }
         return Ok(EasingKind::Linear);
     };
     if val.is_null() {
+        if map.contains_key("bezier") && !matches!(map.get("bezier"), Some(Value::Null)) {
+            return parse_bezier_field_ja(map, context);
+        }
         return Ok(EasingKind::Linear);
     }
     let Some(raw) = val.as_str() else {
@@ -771,7 +874,7 @@ fn parse_bezier_field_ja(
     map: &Map<String, Value>,
     context: &str,
 ) -> Result<EasingKind, AgentBridgeError> {
-    let Some(arr) = opt_array(map, "bezier")? else {
+    let Some(arr) = opt_array_ja(map, "bezier", context)? else {
         return Err(AgentBridgeError::InvalidRequest(format!(
             "{context} で easing='cubic_bezier' のときは 'bezier' に [x1, y1, x2, y2] を指定してください"
         )));
@@ -791,7 +894,21 @@ fn parse_bezier_field_ja(
         pts[idx] = v;
     }
     check_range_ja(&format!("{context}.bezier[0]"), pts[0], 0.0, 1.0, "")?;
+    check_range_ja(
+        &format!("{context}.bezier[1]"),
+        pts[1],
+        MIN_CUBIC_BEZIER_Y,
+        MAX_CUBIC_BEZIER_Y,
+        "",
+    )?;
     check_range_ja(&format!("{context}.bezier[2]"), pts[2], 0.0, 1.0, "")?;
+    check_range_ja(
+        &format!("{context}.bezier[3]"),
+        pts[3],
+        MIN_CUBIC_BEZIER_Y,
+        MAX_CUBIC_BEZIER_Y,
+        "",
+    )?;
     Ok(EasingKind::CubicBezier {
         x1: pts[0],
         y1: pts[1],
@@ -845,7 +962,7 @@ fn parse_camera_keyframes(values: &[Value]) -> Result<Vec<DepthCameraKeyframe>, 
                 "bezier",
             ],
         )?;
-        let time_ms = opt_u32(obj, "time_ms")?.ok_or_else(|| {
+        let time_ms = opt_u32_ja(obj, "time_ms", &ctx)?.ok_or_else(|| {
             AgentBridgeError::InvalidRequest(format!("{ctx} には 'time_ms' が必須です"))
         })?;
         if !seen_times.insert(time_ms) {
@@ -853,15 +970,15 @@ fn parse_camera_keyframes(values: &[Value]) -> Result<Vec<DepthCameraKeyframe>, 
                 "camera_keyframes の時刻 {time_ms}ms が重複しています（各キーフレームの時刻は一意にしてください）"
             )));
         }
-        let position = parse_opt_vec3(obj, "position")?.unwrap_or([0.0, 0.0, 5.0]);
-        let target = parse_opt_vec3(obj, "target")?.unwrap_or([0.0, 0.0, 0.0]);
+        let position = parse_opt_vec3_ja(obj, "position", &ctx)?.unwrap_or([0.0, 0.0, 5.0]);
+        let target = parse_opt_vec3_ja(obj, "target", &ctx)?.unwrap_or([0.0, 0.0, 0.0]);
         validate_camera_separation_ja(
             position,
             target,
             &format!("{ctx}.position"),
             &format!("{ctx}.target"),
         )?;
-        let fov_y_deg = opt_f64(obj, "fov_y_deg")?.unwrap_or(45.0);
+        let fov_y_deg = opt_f64_ja(obj, "fov_y_deg", &ctx)?.unwrap_or(45.0);
         check_range_ja(
             &format!("{ctx}.fov_y_deg"),
             fov_y_deg,
@@ -869,7 +986,7 @@ fn parse_camera_keyframes(values: &[Value]) -> Result<Vec<DepthCameraKeyframe>, 
             MAX_FOV_Y_DEG,
             "度",
         )?;
-        let roll_deg = opt_f64(obj, "roll_deg")?.unwrap_or(0.0);
+        let roll_deg = opt_f64_ja(obj, "roll_deg", &ctx)?.unwrap_or(0.0);
         let easing = parse_easing_ja(obj, &ctx)?;
         out.push(DepthCameraKeyframe {
             time_ms,
@@ -907,7 +1024,7 @@ fn parse_focus_keyframes(
                 "bezier",
             ],
         )?;
-        let time_ms = opt_u32(obj, "time_ms")?.ok_or_else(|| {
+        let time_ms = opt_u32_ja(obj, "time_ms", &ctx)?.ok_or_else(|| {
             AgentBridgeError::InvalidRequest(format!("{ctx} には 'time_ms' が必須です"))
         })?;
         if !seen_times.insert(time_ms) {
@@ -915,7 +1032,7 @@ fn parse_focus_keyframes(
                 "focus_keyframes の時刻 {time_ms}ms が重複しています（各キーフレームの時刻は一意にしてください）"
             )));
         }
-        let focus_distance = opt_f64(obj, "focus_distance")?.unwrap_or(5.0);
+        let focus_distance = opt_f64_ja(obj, "focus_distance", &ctx)?.unwrap_or(5.0);
         check_range_ja(
             &format!("{ctx}.focus_distance"),
             focus_distance,
@@ -923,7 +1040,7 @@ fn parse_focus_keyframes(
             MAX_FOCUS_DISTANCE,
             "",
         )?;
-        let focus_range = opt_f64(obj, "focus_range")?.unwrap_or(1.0);
+        let focus_range = opt_f64_ja(obj, "focus_range", &ctx)?.unwrap_or(1.0);
         check_range_ja(
             &format!("{ctx}.focus_range"),
             focus_range,
@@ -931,7 +1048,7 @@ fn parse_focus_keyframes(
             MAX_FOCUS_RANGE,
             "",
         )?;
-        let blur_radius = opt_f64(obj, "blur_radius")?.unwrap_or(6.0);
+        let blur_radius = opt_f64_ja(obj, "blur_radius", &ctx)?.unwrap_or(6.0);
         check_range_ja(
             &format!("{ctx}.blur_radius"),
             blur_radius,
@@ -984,13 +1101,13 @@ fn parse_density_overrides(
         })?;
         validate_object_keys_ja(&ctx, obj, &["id", "start_ms", "end_ms", "density"])?;
         let id = required_non_empty_ja(obj, "id")?.to_string();
-        let start_ms = opt_u32(obj, "start_ms")?.ok_or_else(|| {
+        let start_ms = opt_u32_ja(obj, "start_ms", &ctx)?.ok_or_else(|| {
             AgentBridgeError::InvalidRequest(format!("{ctx} には 'start_ms' が必須です"))
         })?;
-        let end_ms = opt_u32(obj, "end_ms")?.ok_or_else(|| {
+        let end_ms = opt_u32_ja(obj, "end_ms", &ctx)?.ok_or_else(|| {
             AgentBridgeError::InvalidRequest(format!("{ctx} には 'end_ms' が必須です"))
         })?;
-        let density = opt_u32(obj, "density")?.ok_or_else(|| {
+        let density = opt_u32_ja(obj, "density", &ctx)?.ok_or_else(|| {
             AgentBridgeError::InvalidRequest(format!("{ctx} には 'density' が必須です"))
         })?;
         if end_ms <= start_ms {
