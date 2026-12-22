@@ -1659,6 +1659,7 @@ impl TimelineSequence {
             clip_transform_hierarchy: self.clip_transform_hierarchy.clone(),
             clip_scene_settings: self.clip_scene_settings.clone(),
             clip_image_sequences: self.clip_image_sequences.clone(),
+            cel_timesheet: self.cel_timesheet.clone(),
             custom_luts: self.custom_luts.clone(),
             default_karaoke_subtitle: self.default_karaoke_subtitle.clone(),
             track_voice_cleanup: self.track_voice_cleanup.clone(),

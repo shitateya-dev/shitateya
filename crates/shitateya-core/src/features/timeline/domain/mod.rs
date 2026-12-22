@@ -2,6 +2,7 @@ pub mod advanced_color;
 pub mod aspect_reframe;
 pub mod audio_dsp;
 pub mod audio_mix;
+pub mod cel_timesheet;
 pub mod color_pipeline;
 pub mod compound;
 pub mod cube_lut;
@@ -1470,6 +1471,9 @@ pub struct TimelineSequence {
     /// Per-clip transparent PNG image sequence specifications persisted inside `.sht`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub clip_image_sequences: BTreeMap<String, ImageSequenceClipSpec>,
+    /// Optional cel timesheet for 24fps animation layers (Issue #490).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cel_timesheet: Option<cel_timesheet::CelTimesheetSpec>,
     /// Project-embedded custom `.cube` LUT library persisted inside `.sht`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_luts: BTreeMap<String, CustomLutEntry>,
@@ -1524,6 +1528,7 @@ impl TimelineSequence {
             clip_transform_hierarchy: BTreeMap::new(),
             clip_scene_settings: BTreeMap::new(),
             clip_image_sequences: BTreeMap::new(),
+            cel_timesheet: None,
             custom_luts: BTreeMap::new(),
             default_karaoke_subtitle: None,
             track_voice_cleanup: BTreeMap::new(),

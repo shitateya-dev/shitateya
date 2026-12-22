@@ -1,6 +1,7 @@
 mod adjustment_clip_renderer;
 mod audio_decoder;
 mod beat_detector;
+mod cel_timesheet_renderer;
 mod depth_camera_renderer;
 mod export_finishing;
 mod ffmpeg_exporter;
@@ -27,6 +28,9 @@ use crate::features::timeline::domain::{
 
 pub use audio_decoder::FfmpegAudioClipDecoder;
 pub use beat_detector::BeatDetectionAdapter;
+pub use cel_timesheet_renderer::{
+    composite_cel_timesheet_frame_rgba, export_cel_timesheet_mp4_with_speed,
+};
 pub use ffmpeg_exporter::FfmpegVideoExporter;
 pub use frame_rate_probe::FfprobeFrameRateProbe;
 pub use frame_renderer::{Model3dAwareTimelineFrameRenderer, RealTimelineFrameRenderer};

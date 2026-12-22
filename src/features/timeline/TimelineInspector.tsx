@@ -45,6 +45,7 @@ import type {
   KeyframePropertyDto,
   TimelineBlendModeDto,
 } from "../../generated/bindings";
+import { CelTimesheetStudioModal } from "../cel_timesheet/CelTimesheetStudioModal";
 import { ClipAttributesTagsPanel } from "./ClipAttributesTagsPanel";
 import { ColorWheelsPanel } from "./ColorWheelsPanel";
 import { getClipColorTagMeta } from "./clipAttributesTagsEngine";
@@ -180,6 +181,7 @@ export function TimelineInspector({
     return getCompoundUsageSummary(activeCompoundContext.sequence, targetId, fallbackEpisodeLabel);
   }, [activeCompoundContext, currentCompound?.id, fallbackEpisodeLabel, selectedCompoundId]);
   const [nestedSourceDraft, setNestedSourceDraft] = useState(() => selectedClip?.sourcePath ?? "");
+  const [celSheetOpen, setCelSheetOpen] = useState(false);
   const [nestedNameDraft, setNestedNameDraft] = useState(() => selectedClip?.name ?? "");
   const [compoundCycleError, setCompoundCycleError] = useState<string | null>(null);
   useEffect(() => {
@@ -551,14 +553,26 @@ export function TimelineInspector({
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={() => studio.setExportModalOpen(true)}
-            className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
-          >
-            <Download className="h-3 w-3 shrink-0" />
-            <span>MP4 書き出し</span>
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              data-testid="inspector-cel-sheet-btn"
+              onClick={() => setCelSheetOpen(true)}
+              title="セル・タイムシートを開く"
+              className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+            >
+              <Layers className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+              <span>セルシート</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => studio.setExportModalOpen(true)}
+              className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
+            >
+              <Download className="h-3 w-3 shrink-0" />
+              <span>MP4 書き出し</span>
+            </button>
+          </div>
         </div>
 
         {audioMixOpen && (
@@ -1978,6 +1992,7 @@ export function TimelineInspector({
           </>
         )}
       </div>
+      <CelTimesheetStudioModal open={celSheetOpen} onClose={() => setCelSheetOpen(false)} />
     </aside>
   );
 }
