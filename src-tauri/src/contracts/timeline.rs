@@ -1210,6 +1210,65 @@ pub struct TimelineFrameMetaDto {
     pub active_clip_ids: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoAspectReframeModeDto {
+    CoverCrop,
+    BlurFill,
+    ContainLetterbox,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoVariantTargetSpecDto {
+    pub id: String,
+    pub label: String,
+    pub width: u32,
+    pub height: u32,
+    pub reframe_mode: VideoAspectReframeModeDto,
+    pub output_suffix: String,
+    pub subtitle_safe_reflow: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportTimelineVideoVariantsInput {
+    pub project_id: String,
+    pub output_dir: String,
+    pub base_name: String,
+    pub fps: u32,
+    pub mix_preset: AudioMixPresetDto,
+    pub include_subtitles: bool,
+    pub variants: Vec<VideoVariantTargetSpecDto>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub range_start_ms: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub range_end_ms: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub quality_preset: Option<String>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub video_bitrate_kbps: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub loudness_target_lufs: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportedVideoVariantResultDto {
+    pub variant_id: String,
+    pub label: String,
+    pub width: u32,
+    pub height: u32,
+    pub output_path: String,
+    pub duration_ms: u32,
+    pub file_size_bytes: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportVideoInput {
@@ -1235,6 +1294,12 @@ pub struct ExportVideoInput {
     #[serde(default)]
     #[specta(optional)]
     pub loudness_target_lufs: Option<f64>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub reframe_mode: Option<VideoAspectReframeModeDto>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub subtitle_safe_reflow: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::features::timeline::application::ports::{
@@ -6,18 +7,19 @@ use crate::features::timeline::application::ports::{
     TimelineFrameRendererPort, TimelineRepositoryPort, VideoExporterPort,
 };
 use crate::features::timeline::domain::{
-    export_cues_to_srt, import_cues_from_srt, is_subtitle_track_renderable, mix_audio_window,
-    AdjustmentClip, AudioMixPlan, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions,
-    ClipAdvancedColorSpec, ClipAudioDspSpec, ClipColorAdjustment, ClipFitMode, ClipKeyerSpec,
-    ClipMotionTrackSpec, ClipMotionTrackingSpec, ClipPlacementMode, ClipPresetPatch,
-    ClipStabilizationSpec, ClipTransform, CustomLutEntry, DecodedClipAudio, DetectedBeats,
-    DuckingRule, EffectSpec, FrameRateMode, KaraokeSubtitleSpec, KeyframePatch, KeyframeSpec,
+    build_reframed_sequence_for_variant, build_variant_output_filename, export_cues_to_srt,
+    import_cues_from_srt, is_subtitle_track_renderable, mix_audio_window, AdjustmentClip,
+    AudioMixPlan, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipAdvancedColorSpec,
+    ClipAudioDspSpec, ClipColorAdjustment, ClipFitMode, ClipKeyerSpec, ClipMotionTrackSpec,
+    ClipMotionTrackingSpec, ClipPlacementMode, ClipPresetPatch, ClipStabilizationSpec,
+    ClipTransform, CustomLutEntry, DecodedClipAudio, DetectedBeats, DuckingRule, EffectSpec,
+    ExportedVideoVariantResult, FrameRateMode, KaraokeSubtitleSpec, KeyframePatch, KeyframeSpec,
     Model3dClipMotionPatch, Model3dClipSpec, MotionTrackAnalysisOptions, RenderedAudioChunk,
     RenderedTimelineFrame, SpeedRampSpec, StabilizationAnalysisOptions, StyledTransitionSpec,
     SubtitleCue, SubtitleStyle, TimelineBlendMode, TimelineClip, TimelineError, TimelineMarker,
     TimelineMarkerKind, TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind,
     TransitionSpec, VideoEncodingSettings, VideoExportOutcome, VideoExportProgress,
-    VideoExportSpec, MAX_PREVIEW_CHUNK_FRAMES,
+    VideoExportSpec, VideoVariantTargetSpec, MAX_PREVIEW_CHUNK_FRAMES,
 };
 
 #[derive(Debug, Clone)]
@@ -840,6 +842,23 @@ impl<'a> TimelineFlows<'a> {
         self.frame_renderer.render_frame(&spec)
     }
 
+    /// Renders a single non-destructively reframed preview frame for `target` without
+    /// modifying the stored project timeline.
+    pub fn render_timeline_frame_variant(
+        &self,
+        project_id: &str,
+        time_ms: u32,
+        max_width: Option<u32>,
+        background_hex: String,
+        target: &VideoVariantTargetSpec,
+    ) -> Result<RenderedTimelineFrame, TimelineError> {
+        target.validate()?;
+        let sequence = self.repository.load(project_id)?;
+        let reframed = build_reframed_sequence_for_variant(&sequence, target);
+        let spec = reframed.build_frame_spec(time_ms, max_width, background_hex);
+        self.frame_renderer.render_frame(&spec)
+    }
+
     /// Builds the pure `AudioMixPlan` shared by preview playback and video export.
     /// Defaults to `sequence.active_mix_preset` when `mix_preset` is `None`.
     pub fn build_audio_mix_plan(
@@ -970,6 +989,145 @@ impl<'a> TimelineFlows<'a> {
         spec.validate()?;
         settings.validate()?;
         let sequence = self.repository.load(project_id)?;
+        self.export_sequence_with_encoding_and_progress(
+            &sequence,
+            spec,
+            settings,
+            background_hex,
+            on_progress,
+        )
+    }
+
+    /// 非破壊リフレームを適用した単一ターゲット（任意縦横比・収め方・字幕安全圏調整）を書き出す。
+    pub fn export_video_reframed_with_encoding_and_progress(
+        &self,
+        project_id: &str,
+        spec: &VideoExportSpec,
+        target: &VideoVariantTargetSpec,
+        settings: &VideoEncodingSettings,
+        background_hex: Option<&str>,
+        on_progress: &mut (dyn FnMut(VideoExportProgress) + Send),
+    ) -> Result<VideoExportOutcome, TimelineError> {
+        spec.validate()?;
+        target.validate()?;
+        settings.validate()?;
+        let sequence = self.repository.load(project_id)?;
+        let reframed = build_reframed_sequence_for_variant(&sequence, target);
+        let reframed_spec = VideoExportSpec {
+            width: reframed.width,
+            height: reframed.height,
+            ..spec.clone()
+        };
+        self.export_sequence_with_encoding_and_progress(
+            &reframed,
+            &reframed_spec,
+            settings,
+            background_hex,
+            on_progress,
+        )
+    }
+
+    /// 元のタイムラインを一切変更せず、複数の縦横比ターゲット（16:9 / 9:16 / 1:1 / 4:5 等）へ
+    /// 非破壊リフレームしながら MP4 を一括書き出しする。
+    #[allow(clippy::too_many_arguments)]
+    pub fn export_video_variants_with_progress(
+        &self,
+        project_id: &str,
+        output_dir: &str,
+        base_name: &str,
+        fps: u32,
+        mix_preset: AudioMixPreset,
+        include_subtitles: bool,
+        variants: &[VideoVariantTargetSpec],
+        settings: &VideoEncodingSettings,
+        background_hex: Option<&str>,
+        on_progress: &mut (dyn FnMut(VideoExportProgress) + Send),
+    ) -> Result<Vec<ExportedVideoVariantResult>, TimelineError> {
+        if output_dir.trim().is_empty() {
+            return Err(TimelineError::InvalidSpec(
+                "Output directory for multi-aspect export must not be empty".to_string(),
+            ));
+        }
+        if variants.is_empty() {
+            return Err(TimelineError::InvalidSpec(
+                "At least one aspect variant must be selected for multi-aspect export".to_string(),
+            ));
+        }
+        if fps == 0 {
+            return Err(TimelineError::InvalidSpec(
+                "Video export FPS must be positive".to_string(),
+            ));
+        }
+        settings.validate()?;
+        for variant in variants {
+            variant.validate()?;
+        }
+
+        // Read-only load: the stored sequence is never mutated or saved back.
+        let source_sequence = self.repository.load(project_id)?;
+        let total = variants.len();
+        let mut results = Vec::with_capacity(total);
+
+        for (index, variant) in variants.iter().enumerate() {
+            let reframed = build_reframed_sequence_for_variant(&source_sequence, variant);
+            let filename = build_variant_output_filename(base_name, &variant.output_suffix);
+            let output_path = Path::new(output_dir.trim())
+                .join(filename)
+                .to_string_lossy()
+                .to_string();
+
+            let spec = VideoExportSpec {
+                output_path,
+                width: reframed.width,
+                height: reframed.height,
+                fps,
+                mix_preset,
+                include_subtitles,
+            };
+
+            let label = variant.label.clone();
+            let mut variant_progress = |p: VideoExportProgress| {
+                let scaled = ((index * 100) + usize::from(p.percent)) / total.max(1);
+                let overall_percent = u8::try_from(scaled.min(100)).unwrap_or(100);
+                on_progress(VideoExportProgress {
+                    percent: overall_percent,
+                    stage: format!("[{}/{}] {} — {}", index + 1, total, label, p.stage),
+                    eta_seconds: p.eta_seconds,
+                    out_time_ms: p.out_time_ms,
+                    total_duration_ms: p.total_duration_ms,
+                });
+            };
+
+            let outcome = self.export_sequence_with_encoding_and_progress(
+                &reframed,
+                &spec,
+                settings,
+                background_hex,
+                &mut variant_progress,
+            )?;
+
+            results.push(ExportedVideoVariantResult {
+                variant_id: variant.id.clone(),
+                label: variant.label.clone(),
+                width: reframed.width,
+                height: reframed.height,
+                output_path: outcome.output_path,
+                duration_ms: outcome.duration_ms,
+                file_size_bytes: outcome.file_size_bytes,
+            });
+        }
+
+        Ok(results)
+    }
+
+    fn export_sequence_with_encoding_and_progress(
+        &self,
+        sequence: &TimelineSequence,
+        spec: &VideoExportSpec,
+        settings: &VideoEncodingSettings,
+        background_hex: Option<&str>,
+        on_progress: &mut (dyn FnMut(VideoExportProgress) + Send),
+    ) -> Result<VideoExportOutcome, TimelineError> {
         let mut plan = sequence.build_render_plan_in_range(
             spec,
             settings.range_start_ms,

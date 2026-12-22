@@ -91,10 +91,11 @@ use crate::features::timeline::application::flows::{
 use crate::features::timeline::domain::{
     AdjustmentClip, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipAudioDspSpec,
     ClipColorAdjustment, ClipFitMode, ClipPlacementMode, ClipTransform, DetectedBeats, DuckingRule,
-    EffectSpec, KeyframeSpec, Model3dClipMotionPatch, Model3dClipSpec, RenderedAudioChunk,
-    RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue, TimelineClip,
-    TimelineError, TimelineMarker, TimelineSequence, TrackKind, TransitionSpec,
+    EffectSpec, ExportedVideoVariantResult, KeyframeSpec, Model3dClipMotionPatch, Model3dClipSpec,
+    RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue,
+    TimelineClip, TimelineError, TimelineMarker, TimelineSequence, TrackKind, TransitionSpec,
     VideoEncodingSettings, VideoExportOutcome, VideoExportProgress, VideoExportSpec,
+    VideoVariantTargetSpec,
 };
 use crate::shared::font_catalog::FontResolution;
 
@@ -2099,6 +2100,19 @@ impl ShitateyaApp {
             .render_timeline_frame(project_id, time_ms, max_width, bg_hex)?)
     }
 
+    pub fn render_timeline_frame_variant(
+        &self,
+        project_id: &str,
+        time_ms: u32,
+        max_width: Option<u32>,
+        target: &VideoVariantTargetSpec,
+    ) -> Result<RenderedTimelineFrame, CoreError> {
+        let bg_hex = self.project_background_hex(project_id);
+        Ok(self
+            .timeline_flows()
+            .render_timeline_frame_variant(project_id, time_ms, max_width, bg_hex, target)?)
+    }
+
     /// Renders a 48 kHz stereo `f32` PCM preview chunk through the unified audio
     /// engine (same math and cached clip decoding as video export; missing or
     /// audio-less files play as silence so remaining tracks stay audible).
@@ -2207,6 +2221,85 @@ impl ShitateyaApp {
                 Some(&bg_hex),
                 on_progress,
             )?)
+    }
+
+    /// 非破壊リフレーム設定を適用して単一 MP4 動画を書き出す。
+    pub fn export_video_reframed_with_encoding_and_progress(
+        &self,
+        project_id: &str,
+        spec: &VideoExportSpec,
+        target: &VideoVariantTargetSpec,
+        settings: &VideoEncodingSettings,
+        on_progress: &mut (dyn FnMut(VideoExportProgress) + Send),
+    ) -> Result<VideoExportOutcome, CoreError> {
+        let bg_hex = self.project_background_hex(project_id);
+        Ok(self
+            .timeline_flows()
+            .export_video_reframed_with_encoding_and_progress(
+                project_id,
+                spec,
+                target,
+                settings,
+                Some(&bg_hex),
+                on_progress,
+            )?)
+    }
+
+    /// 元のタイムラインを一切変更せず、複数縦横比ターゲット（16:9 / 9:16 / 1:1 / 4:5 等）へ
+    /// 非破壊リフレームしながら MP4 動画を一括書き出しする。
+    #[allow(clippy::too_many_arguments)]
+    pub fn export_timeline_video_variants(
+        &self,
+        project_id: &str,
+        output_dir: &str,
+        base_name: &str,
+        fps: u32,
+        mix_preset: AudioMixPreset,
+        include_subtitles: bool,
+        variants: &[VideoVariantTargetSpec],
+        settings: &VideoEncodingSettings,
+    ) -> Result<Vec<ExportedVideoVariantResult>, CoreError> {
+        let mut noop = |_progress: VideoExportProgress| {};
+        self.export_timeline_video_variants_with_progress(
+            project_id,
+            output_dir,
+            base_name,
+            fps,
+            mix_preset,
+            include_subtitles,
+            variants,
+            settings,
+            &mut noop,
+        )
+    }
+
+    /// 進捗コールバック付きで複数縦横比ターゲットの MP4 動画を一括書き出しする。
+    #[allow(clippy::too_many_arguments)]
+    pub fn export_timeline_video_variants_with_progress(
+        &self,
+        project_id: &str,
+        output_dir: &str,
+        base_name: &str,
+        fps: u32,
+        mix_preset: AudioMixPreset,
+        include_subtitles: bool,
+        variants: &[VideoVariantTargetSpec],
+        settings: &VideoEncodingSettings,
+        on_progress: &mut (dyn FnMut(VideoExportProgress) + Send),
+    ) -> Result<Vec<ExportedVideoVariantResult>, CoreError> {
+        let bg_hex = self.project_background_hex(project_id);
+        Ok(self.timeline_flows().export_video_variants_with_progress(
+            project_id,
+            output_dir,
+            base_name,
+            fps,
+            mix_preset,
+            include_subtitles,
+            variants,
+            settings,
+            Some(&bg_hex),
+            on_progress,
+        )?)
     }
 
     pub fn upsert_adjustment_clip(

@@ -1,4 +1,5 @@
 pub mod advanced_color;
+pub mod aspect_reframe;
 pub mod audio_dsp;
 pub mod audio_mix;
 pub mod color_pipeline;
@@ -26,6 +27,13 @@ pub use advanced_color::{
     ColorNodeTopology, ColorPipelineNode, CustomLutEntry, FilmGrainSize, FilmLookSpec,
     HslQualifierGrade, HslQualifierSpec, PowerWindowGrade, PowerWindowShape, PowerWindowSpec,
     SerialCustomGradeDelta, MAX_COLOR_PIPELINE_NODES,
+};
+pub use aspect_reframe::{
+    build_reframed_sequence_for_variant, build_variant_output_filename,
+    normalize_even_video_dimension, sanitize_variant_filename_component,
+    ExportedVideoVariantResult, VideoAspectReframeMode, VideoVariantTargetSpec,
+    BLUR_FILL_EXPOSURE_DELTA, BLUR_FILL_OVERSCAN_ZOOM, BLUR_FILL_SIGMA, BLUR_FILL_TRACK_ID,
+    SUBTITLE_SAFE_WIDTH_RATIO,
 };
 pub use color_pipeline::{
     apply_base_color_adjustment_rgba, apply_clip_color_pipeline_rgba, apply_color_curves_rgba,
@@ -3187,4 +3195,7 @@ pub struct VideoExportOutcome {
     /// 実際に使った画質・フレームレート・色の記録・音の処理（計画だけで実行しなかった場合は `None`）。
     #[serde(default)]
     pub encoding: Option<AppliedVideoEncoding>,
+    /// 書き出された動画ファイルのサイズ（バイト数）。
+    #[serde(default)]
+    pub file_size_bytes: u64,
 }
