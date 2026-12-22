@@ -95,6 +95,7 @@ import {
   setClipAudioFade,
   useAudioMixerState,
 } from "./playbackEngine";
+import { formatPreviewCacheStatusLabel, usePreviewCachePlan } from "./previewCacheStore";
 import {
   type AdjustmentClipSpec,
   collectTimelineSnapPoints,
@@ -802,6 +803,7 @@ export function MultiTrackTimeline({
     y: number;
   } | null>(null);
   const mixerState = useAudioMixerState();
+  const previewCachePlan = usePreviewCachePlan(studio.project?.id ?? null);
   const proEdits = useProEditsState();
   const clipAttrsTagsSnapshot = useClipAttributesTagsStore();
   const projectClipAttrsTags = resolveProjectClipAttributesTags(
@@ -3004,6 +3006,12 @@ export function MultiTrackTimeline({
   for (let sec = 0; sec <= Math.ceil(totalMs / 1000) + 1; sec += rulerStepSec) {
     rulerTicks.push(sec * 1000);
   }
+  const previewCacheSummaryLabel = formatPreviewCacheStatusLabel(previewCachePlan);
+  const isPreviewCacheComplete = Boolean(
+    previewCachePlan &&
+      previewCachePlan.totalCount > 0 &&
+      previewCachePlan.readyCount >= previewCachePlan.totalCount,
+  );
 
   const hasAnyContent =
     proEdits.adjustmentClips.length > 0 ||
@@ -3713,9 +3721,23 @@ export function MultiTrackTimeline({
               className={`${headerWidthClass} shrink-0 border-r border-[var(--border-default)] bg-[var(--bg-panel)]`}
             >
               {/* Ruler Header Corner */}
-              <div className="flex h-[22px] items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-muted)]">
-                <span>トラック</span>
-                <span className="tabular-nums">{timeline.fps}fps</span>
+              <div className="flex h-[22px] items-center justify-between gap-1 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-muted)]">
+                <span className="truncate">トラック</span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {previewCachePlan && previewCachePlan.totalCount > 0 && (
+                    <span
+                      data-testid="ruler-smart-cache-summary"
+                      data-cache-complete={isPreviewCacheComplete ? "true" : "false"}
+                      title={previewCacheSummaryLabel}
+                      className={`tabular-nums text-[9px] font-medium ${
+                        isPreviewCacheComplete ? "text-[#38bdf8]" : "text-[#f59e0b]"
+                      }`}
+                    >
+                      {previewCachePlan.readyCount}/{previewCachePlan.totalCount}
+                    </span>
+                  )}
+                  <span className="tabular-nums">{timeline.fps}fps</span>
+                </div>
               </div>
 
               {/* Dedicated Adjustment Clip Header Row (Top of Video Tracks) */}
@@ -3846,6 +3868,42 @@ export function MultiTrackTimeline({
                   tabIndex={0}
                   className="relative h-[22px] cursor-ew-resize border-b border-[var(--border-default)] bg-[var(--bg-surface)]"
                 >
+                  {/* DaVinci-Style Smart Render Cache Red-to-Blue Strip (3px along top of ruler) */}
+                  {previewCachePlan && previewCachePlan.segments.length > 0 && (
+                    <div
+                      data-testid="timeline-smart-cache-bar"
+                      data-ready-count={String(previewCachePlan.readyCount)}
+                      data-total-count={String(previewCachePlan.totalCount)}
+                      title={previewCacheSummaryLabel}
+                      className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[3px]"
+                    >
+                      {previewCachePlan.segments.map((seg) => {
+                        const segWidthPx = Math.max(2, msToPx(seg.endMs - seg.startMs));
+                        const colorClass =
+                          seg.state === "ready"
+                            ? "bg-[#38bdf8]"
+                            : seg.state === "rendering"
+                              ? "animate-pulse bg-[#f59e0b]"
+                              : seg.state === "error"
+                                ? "bg-[#ef4444]"
+                                : "bg-[#d97706]";
+                        return (
+                          <span
+                            key={`cache-seg-${seg.index}`}
+                            data-testid={`timeline-cache-segment-${seg.index}`}
+                            data-cache-state={seg.state}
+                            data-cache-hash={seg.hash}
+                            style={{
+                              left: `${msToPx(seg.startMs)}px`,
+                              width: `${segWidthPx}px`,
+                            }}
+                            className={`absolute top-0 h-[3px] border-r border-[#0c0d10]/60 transition-colors duration-200 ${colorClass}`}
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
+
                   {rulerTicks.map((tickMs) => (
                     <div
                       key={tickMs}

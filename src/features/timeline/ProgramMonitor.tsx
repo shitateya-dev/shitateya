@@ -125,6 +125,14 @@ import {
   useLiveEngineAudioMeter,
 } from "./playbackEngine";
 import { applyPowerWindowGradeToRgba, type PowerWindowConfig } from "./powerWindowEngine";
+import {
+  computeVideoSyncCorrection,
+  type DualBufferSlot,
+  formatPreviewCacheStatusLabel,
+  planDualBufferSegmentPlayback,
+  previewCacheStoreActions,
+  usePreviewCachePlan,
+} from "./previewCacheStore";
 import { useProEditsState } from "./proEditsStore";
 import {
   computeProxyCanvasSize,
@@ -659,6 +667,12 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const fpsTelemetryRef = useRef<PlaybackFpsTelemetry>(new PlaybackFpsTelemetry());
   const cacheFeedbackTimerRef = useRef<number | null>(null);
   const audioEngineRef = useRef<TimelineWebAudioEngine | null>(null);
+  const videoSlotARef = useRef<HTMLVideoElement | null>(null);
+  const videoSlotBRef = useRef<HTMLVideoElement | null>(null);
+  const activeVideoSlotRef = useRef<DualBufferSlot>("a");
+  const videoSlotHashesRef = useRef<{ a: string | null; b: string | null }>({ a: null, b: null });
+  const [activeVideoSlot, setActiveVideoSlot] = useState<DualBufferSlot>("a");
+  const [segmentVideoActive, setSegmentVideoActive] = useState(false);
 
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
     width: 569,
@@ -702,6 +716,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const project = studio.project;
   const timeline = studio.timeline;
   const projectId = project?.id ?? null;
+  const previewCachePlan = usePreviewCachePlan(projectId);
 
   const multicamSourceAssets = useMemo(
     () => collectMulticamSourceAssets(studio.mediaAssets, timeline),
@@ -895,6 +910,12 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     setFrameImgError(false);
     setFrameRetryNonce((prev) => prev + 1);
     setCacheClearFeedback(true);
+    void studio.cancelPreviewCache?.().then(() => {
+      if (projectId) {
+        previewCacheStoreActions.clearProject(projectId);
+        void studio.preparePreviewCache?.(proxyMode, playheadRef.current);
+      }
+    });
     if (typeof window !== "undefined") {
       if (cacheFeedbackTimerRef.current !== null) {
         window.clearTimeout(cacheFeedbackTimerRef.current);
@@ -904,7 +925,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
         cacheFeedbackTimerRef.current = null;
       }, 1800);
     }
-  }, [timeline?.fps]);
+  }, [projectId, proxyMode, studio, timeline?.fps]);
 
   const commitShuttleState = useCallback(
     (next: PlaybackShuttleState) => {
@@ -1201,7 +1222,134 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     return () => observer.disconnect();
   }, [hasTimeline, isMulticamMode, isSourceOnlyMode]);
 
-  // Throttle Tauri timeline-frame requests during continuous scrubbing & shuttle playback
+  const timelineRevision = timeline?.revision ?? 0;
+  const timelineTotalDurationMs = timeline?.totalDurationMs ?? 0;
+
+  // Auto-prepare & poll DaVinci-style Smart Render Cache whenever project, revision, or scale changes
+  useEffect(() => {
+    if (!projectId || timelineTotalDurationMs <= 0 || timelineRevision < 0) return;
+    if (!studio.preparePreviewCache || !studio.inspectPreviewCache) return;
+
+    let cancelled = false;
+    let pollTimer: number | null = null;
+
+    const schedulePoll = () => {
+      if (cancelled || typeof window === "undefined") return;
+      pollTimer = window.setTimeout(async () => {
+        if (cancelled) return;
+        const latest = await studio.inspectPreviewCache?.(proxyMode);
+        if (cancelled || !latest) return;
+        if (latest.readyCount < latest.totalCount) {
+          schedulePoll();
+        }
+      }, 350);
+    };
+
+    void studio.preparePreviewCache(proxyMode, playheadRef.current).then((plan) => {
+      if (cancelled || !plan) return;
+      if (plan.readyCount < plan.totalCount) {
+        schedulePoll();
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      if (pollTimer !== null && typeof window !== "undefined") {
+        window.clearTimeout(pollTimer);
+      }
+    };
+  }, [
+    projectId,
+    proxyMode,
+    studio.inspectPreviewCache,
+    studio.preparePreviewCache,
+    timelineRevision,
+    timelineTotalDurationMs,
+  ]);
+
+  // Dual-buffered A/B <video> segment playback + continuous A-V sync (drift <= 0.06s < 0.1s)
+  const dualBufferPlan = useMemo(
+    () =>
+      planDualBufferSegmentPlayback({
+        plan: previewCachePlan,
+        playheadMs: studio.playheadMs,
+        isPlaying: effectiveIsPlaying,
+        rate: effectiveRate,
+        currentActiveSlot: activeVideoSlotRef.current,
+        currentSlotHash: videoSlotHashesRef.current[activeVideoSlotRef.current],
+        preloadSlotHash: videoSlotHashesRef.current[activeVideoSlotRef.current === "a" ? "b" : "a"],
+      }),
+    [effectiveIsPlaying, effectiveRate, previewCachePlan, studio.playheadMs],
+  );
+
+  useEffect(() => {
+    const useVideo = studio.clientMode === "tauri" && dualBufferPlan.shouldUseVideoPlayback;
+    setSegmentVideoActive(useVideo);
+
+    const slotA = videoSlotARef.current;
+    const slotB = videoSlotBRef.current;
+    if (!slotA || !slotB) return;
+
+    const activeSeg = dualBufferPlan.activeSegment;
+    const activeMediaUrl = activeSeg?.mediaUrl ?? null;
+    if (!useVideo || !activeSeg || !activeMediaUrl) {
+      if (!slotA.paused) slotA.pause();
+      if (!slotB.paused) slotB.pause();
+      return;
+    }
+
+    if (activeVideoSlotRef.current !== dualBufferPlan.activeSlot) {
+      activeVideoSlotRef.current = dualBufferPlan.activeSlot;
+      setActiveVideoSlot(dualBufferPlan.activeSlot);
+    }
+
+    const activeEl = dualBufferPlan.activeSlot === "a" ? slotA : slotB;
+    const preloadEl = dualBufferPlan.preloadSlot === "a" ? slotA : slotB;
+    const nextSeg = dualBufferPlan.nextSegment;
+
+    // 1. Bind & sync active slot to exact master audio/wall clock (nudge only when drift > 0.06s)
+    const masterPlayheadMs = audioEngineRef.current?.getMasterClockMs?.() ?? studio.playheadMs;
+    const targetLocalSec = Math.max(0, (masterPlayheadMs - activeSeg.startMs) / 1_000);
+
+    if (videoSlotHashesRef.current[dualBufferPlan.activeSlot] !== activeSeg.hash) {
+      videoSlotHashesRef.current[dualBufferPlan.activeSlot] = activeSeg.hash;
+      activeEl.src = activeMediaUrl;
+      activeEl.currentTime = targetLocalSec;
+    } else {
+      const correction = computeVideoSyncCorrection({
+        videoCurrentTimeSec: activeEl.currentTime,
+        targetLocalSec,
+      });
+      if (correction.needsSeek) {
+        activeEl.currentTime = correction.targetSec;
+      }
+    }
+
+    const targetRate = Math.max(0.25, Math.min(4, Math.abs(effectiveRate)));
+    if (Math.abs(activeEl.playbackRate - targetRate) > 0.01) {
+      activeEl.playbackRate = targetRate;
+    }
+    if (activeEl.paused) {
+      void activeEl.play().catch(() => {
+        // Fallback image stays underneath if autoplay is transiently blocked
+      });
+    }
+
+    // 2. Preload k+1 segment on the hidden B/A buffer at currentTime=0 for zero-flash handoff
+    if (!preloadEl.paused) {
+      preloadEl.pause();
+    }
+    if (nextSeg && nextSeg.state === "ready" && nextSeg.mediaUrl) {
+      if (videoSlotHashesRef.current[dualBufferPlan.preloadSlot] !== nextSeg.hash) {
+        videoSlotHashesRef.current[dualBufferPlan.preloadSlot] = nextSeg.hash;
+        preloadEl.src = nextSeg.mediaUrl;
+        preloadEl.currentTime = 0;
+        preloadEl.load();
+      }
+    }
+  }, [dualBufferPlan, effectiveRate, studio.clientMode, studio.playheadMs]);
+
+  // Quantize Tauri still-frame requests at full timeline FPS (no artificial 15fps cap)
   useEffect(() => {
     const fps = timeline?.fps ?? 30;
     const quantized = quantizePreviewFrameTimeMs(
@@ -1210,7 +1358,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       effectiveIsPlaying,
       effectiveRate,
     );
-    const delayMs = computePreviewFrameThrottleMs(effectiveIsPlaying, effectiveRate);
+    const delayMs = computePreviewFrameThrottleMs(effectiveIsPlaying, effectiveRate, fps);
     if (!effectiveIsPlaying) {
       const timer = window.setTimeout(() => {
         setDebouncedTimeMs(quantized);
@@ -2031,6 +2179,13 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     .filter(Boolean)
     .join(" / ");
 
+  const smartCacheStatusLabel = formatPreviewCacheStatusLabel(previewCachePlan);
+  const isSmartCacheReady = Boolean(
+    previewCachePlan &&
+      previewCachePlan.totalCount > 0 &&
+      previewCachePlan.readyCount >= previewCachePlan.totalCount,
+  );
+
   const telemetryToneClass =
     fpsTelemetry.status === "smooth"
       ? "border-[var(--status-ok)]/40 bg-[var(--status-ok)]/15 text-[var(--status-ok)]"
@@ -2095,6 +2250,53 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             className="block h-full w-full object-contain"
             aria-label="タイムラインプログラム映像"
           />
+        )}
+
+        {/* Dual-Buffered A/B Smart Render Cache Video Slots (30fps Seamless Playback) */}
+        <video
+          ref={videoSlotARef}
+          data-testid="monitor-cache-video-a"
+          muted
+          playsInline
+          preload="auto"
+          crossOrigin="anonymous"
+          className={`pointer-events-none absolute inset-0 block h-full w-full object-contain ${
+            segmentVideoActive && activeVideoSlot === "a" ? "z-[2] opacity-100" : "z-[0] opacity-0"
+          }`}
+        />
+        <video
+          ref={videoSlotBRef}
+          data-testid="monitor-cache-video-b"
+          muted
+          playsInline
+          preload="auto"
+          crossOrigin="anonymous"
+          className={`pointer-events-none absolute inset-0 block h-full w-full object-contain ${
+            segmentVideoActive && activeVideoSlot === "b" ? "z-[2] opacity-100" : "z-[0] opacity-0"
+          }`}
+        />
+
+        {/* Non-Blocking Smart Render Cache Status Pill */}
+        {smartCacheStatusLabel && (
+          <div
+            data-testid="monitor-smart-cache-pill"
+            data-cache-ready={isSmartCacheReady ? "true" : "false"}
+            data-cache-ready-count={String(previewCachePlan?.readyCount ?? 0)}
+            data-cache-total-count={String(previewCachePlan?.totalCount ?? 0)}
+            className={`pointer-events-none absolute right-2 top-2 z-10 inline-flex items-center gap-1.5 rounded-[2px] border px-2 py-0.5 font-timecode text-[10px] shadow-sm backdrop-blur-sm ${
+              isSmartCacheReady
+                ? "border-[#38bdf8]/45 bg-[#0c1a24]/85 text-[#7dd3fc]"
+                : "border-[#f59e0b]/55 bg-[#1f1608]/90 text-[#fcd34d]"
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                isSmartCacheReady ? "bg-[#38bdf8]" : "animate-pulse bg-[#f59e0b]"
+              }`}
+            />
+            <span className="whitespace-nowrap">{smartCacheStatusLabel}</span>
+          </div>
         )}
 
         {/* Initial Tauri Frame Loading Overlay */}

@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { resolveVisibleVisualClipsAt } from "../features/timeline/playbackEngine";
+import { buildLocalPreviewCachePlan } from "../features/timeline/previewCacheStore";
 import {
   type AddClipEffectInput_Deserialize,
   type AddClipInput_Deserialize,
@@ -17,6 +18,7 @@ import {
   type ApplyAdjustmentInput,
   type ApplyCropInput_Deserialize,
   type AudioMixPresetDto,
+  type CancelPreviewCacheInput,
   type ClipPlacementModeDto,
   type CreateProjectInput,
   commands,
@@ -30,11 +32,14 @@ import {
   type ExportVideoResultDto,
   type ImportPsdInput,
   type ImportSubtitlesSrtInput,
+  type InspectPreviewCacheInput_Deserialize,
   type LayerDto_Serialize,
   type MediaAssetDto_Serialize,
   type MediaAssetKindDto,
   type MoveTimelineClipInput,
   type OpenProjectInput,
+  type PreparePreviewCacheInput_Deserialize,
+  type PreviewCachePlanDto_Serialize,
   type ProjectSnapshotDto_Serialize,
   type RemoveClipEffectInput,
   type RemoveClipKeyframeInput,
@@ -111,6 +116,13 @@ export interface ExtendedStudioClient extends StudioClient {
   updateClipKeyframe?: (
     input: UpdateClipKeyframeInput_Deserialize,
   ) => Promise<TimelineSnapshotDto_Serialize>;
+  inspectPreviewCache?: (
+    input: InspectPreviewCacheInput_Deserialize,
+  ) => Promise<PreviewCachePlanDto_Serialize>;
+  preparePreviewCache?: (
+    input: PreparePreviewCacheInput_Deserialize,
+  ) => Promise<PreviewCachePlanDto_Serialize>;
+  cancelPreviewCache?: (input: CancelPreviewCacheInput) => Promise<boolean>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -541,6 +553,9 @@ export function createBrowserStudioClient(options?: {
 }): ExtendedStudioClient {
   const projects = new Map<string, BrowserProjectRecord>();
   const savedBundles = new Map<string, string>();
+  const previewReadyHashes = new Map<string, Set<string>>();
+  const previewRenderingHashes = new Map<string, Set<string>>();
+  const previewCacheTimers = new Map<string, ReturnType<typeof setTimeout>[]>();
   const syncEvents: AgentSyncEventDto[] = [];
   const listeners = new Set<(event: AgentSyncEventDto) => void>();
   const sessionListeners = new Set<() => void>();
@@ -2042,6 +2057,114 @@ export function createBrowserStudioClient(options?: {
       };
     },
 
+    async inspectPreviewCache(
+      input: InspectPreviewCacheInput_Deserialize,
+    ): Promise<PreviewCachePlanDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const ready = previewReadyHashes.get(input.projectId) ?? new Set<string>();
+      const rendering = previewRenderingHashes.get(input.projectId) ?? new Set<string>();
+      const plan = buildLocalPreviewCachePlan({
+        timeline: record.timeline,
+        scale: input.previewScale ?? "full",
+        readyHashes: ready,
+        renderingHashes: rendering,
+      });
+      return {
+        ...plan,
+        segments: plan.segments.map((seg) => ({
+          index: seg.index,
+          startMs: seg.startMs,
+          endMs: seg.endMs,
+          hash: seg.hash,
+          state: seg.state,
+          mediaUrl: seg.mediaUrl ?? null,
+        })),
+      };
+    },
+
+    async preparePreviewCache(
+      input: PreparePreviewCacheInput_Deserialize,
+    ): Promise<PreviewCachePlanDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      let ready = previewReadyHashes.get(input.projectId);
+      if (!ready) {
+        ready = new Set<string>();
+        previewReadyHashes.set(input.projectId, ready);
+      }
+      let rendering = previewRenderingHashes.get(input.projectId);
+      if (!rendering) {
+        rendering = new Set<string>();
+        previewRenderingHashes.set(input.projectId, rendering);
+      }
+
+      const prevTimers = previewCacheTimers.get(input.projectId) ?? [];
+      for (const timer of prevTimers) {
+        clearTimeout(timer);
+      }
+      rendering.clear();
+
+      const plan = buildLocalPreviewCachePlan({
+        timeline: record.timeline,
+        scale: input.previewScale ?? "full",
+        readyHashes: ready,
+        renderingHashes: rendering,
+      });
+      const priorityMs = Math.max(0, input.priorityMs ?? 0);
+      const startIdx = Math.max(
+        0,
+        plan.segments.findIndex((s) => priorityMs >= s.startMs && priorityMs < s.endMs),
+      );
+      const dirtyHashes: string[] = [];
+      for (let offset = 0; offset < plan.segments.length; offset += 1) {
+        const seg = plan.segments[(startIdx + offset) % plan.segments.length];
+        if (seg && seg.state !== "ready") {
+          dirtyHashes.push(seg.hash);
+          rendering.add(seg.hash);
+        }
+      }
+
+      const timers: ReturnType<typeof setTimeout>[] = [];
+      dirtyHashes.forEach((hash, idx) => {
+        const timer = setTimeout(
+          () => {
+            rendering?.delete(hash);
+            ready?.add(hash);
+          },
+          Math.min(1_200, 90 + idx * 60),
+        );
+        timers.push(timer);
+      });
+      previewCacheTimers.set(input.projectId, timers);
+
+      const immediate = buildLocalPreviewCachePlan({
+        timeline: record.timeline,
+        scale: input.previewScale ?? "full",
+        readyHashes: ready,
+        renderingHashes: rendering,
+      });
+      return {
+        ...immediate,
+        segments: immediate.segments.map((seg) => ({
+          index: seg.index,
+          startMs: seg.startMs,
+          endMs: seg.endMs,
+          hash: seg.hash,
+          state: seg.state,
+          mediaUrl: seg.mediaUrl ?? null,
+        })),
+      };
+    },
+
+    async cancelPreviewCache(input: CancelPreviewCacheInput): Promise<boolean> {
+      const timers = previewCacheTimers.get(input.projectId) ?? [];
+      for (const timer of timers) {
+        clearTimeout(timer);
+      }
+      previewCacheTimers.delete(input.projectId);
+      previewRenderingHashes.get(input.projectId)?.clear();
+      return timers.length > 0;
+    },
+
     async exportVideo(input: ExportVideoInput_Deserialize): Promise<ExportVideoResultDto> {
       const record = requireRecord(input.projectId);
       const tl = record.timeline;
@@ -2332,6 +2455,9 @@ export function createTauriStudioClient(
     importSubtitlesSrt: (input) => tauriCommands.importSubtitlesSrt(input),
     exportSubtitlesSrt: (input) => tauriCommands.exportSubtitlesSrt(input),
     renderTimelineFrame: (input) => tauriCommands.renderTimelineFrame(input),
+    inspectPreviewCache: (input) => tauriCommands.inspectPreviewCache(input),
+    preparePreviewCache: (input) => tauriCommands.preparePreviewCache(input),
+    cancelPreviewCache: (input) => tauriCommands.cancelPreviewCache(input),
     exportVideo: (input) => tauriCommands.exportVideo(input),
 
     async subscribeExportProgress(handler) {
