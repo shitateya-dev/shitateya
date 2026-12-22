@@ -1,19 +1,289 @@
+import type { ProjectAspectPresetId } from "../../app/studioTypes";
 import type {
   DialogDirsDto_Serialize,
   DialogKindDto,
   DiscoveredProjectFileDto_Serialize,
   ProjectHubSnapshotDto_Serialize,
   RegisteredFolderDto,
+  WorkspaceModeDto,
 } from "../../generated/bindings";
 import { getDeliverableKindLabel, isStandaloneProject } from "../project/seriesProductionModel";
 
 export type ProjectHubFilter =
   | { kind: "all" }
+  | { kind: "pinned" }
   | { kind: "standalone" }
   | { kind: "recent" }
   | { kind: "default" }
   | { kind: "folder"; folderId: string }
   | { kind: "series"; seriesId: string };
+
+export type ProjectHubSortOrder = "modified_desc" | "modified_asc" | "title_asc" | "title_desc";
+
+export const PROJECT_HUB_SORT_OPTIONS: readonly {
+  readonly id: ProjectHubSortOrder;
+  readonly label: string;
+}[] = [
+  { id: "modified_desc", label: "更新日時の新しい順" },
+  { id: "modified_asc", label: "更新日時の古い順" },
+  { id: "title_asc", label: "作品名（昇順）" },
+  { id: "title_desc", label: "作品名（降順）" },
+];
+
+export interface ProjectHubUserMeta {
+  readonly pinnedPaths: readonly string[];
+  readonly tagsByPath: Readonly<Record<string, readonly string[]>>;
+  readonly sortOrder: ProjectHubSortOrder;
+}
+
+export interface ProjectHubStorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+export const PROJECT_HUB_META_STORAGE_KEY = "shitateya:projectHubMeta:v1";
+
+export function createEmptyProjectHubMeta(): ProjectHubUserMeta {
+  return {
+    pinnedPaths: [],
+    tagsByPath: {},
+    sortOrder: "modified_desc",
+  };
+}
+
+function isValidSortOrder(value: unknown): value is ProjectHubSortOrder {
+  return (
+    value === "modified_desc" ||
+    value === "modified_asc" ||
+    value === "title_asc" ||
+    value === "title_desc"
+  );
+}
+
+function resolveHubStorage(storage?: ProjectHubStorageLike | null): ProjectHubStorageLike | null {
+  if (storage !== undefined) return storage;
+  try {
+    if (typeof globalThis !== "undefined" && "localStorage" in globalThis) {
+      return globalThis.localStorage;
+    }
+  } catch {
+    // Ignore storage access errors in restricted environments.
+  }
+  return null;
+}
+
+/**
+ * Loads pinned projects, user tags, and sort order from storage safely.
+ * Corrupt JSON or malformed structures gracefully fall back to defaults.
+ */
+export function loadProjectHubMeta(storage?: ProjectHubStorageLike | null): ProjectHubUserMeta {
+  const target = resolveHubStorage(storage);
+  if (!target) return createEmptyProjectHubMeta();
+  try {
+    const raw = target.getItem(PROJECT_HUB_META_STORAGE_KEY);
+    if (!raw) return createEmptyProjectHubMeta();
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return createEmptyProjectHubMeta();
+    const rec = parsed as Partial<Record<keyof ProjectHubUserMeta, unknown>>;
+    const pinnedPaths = Array.isArray(rec.pinnedPaths)
+      ? Array.from(
+          new Set(
+            rec.pinnedPaths
+              .filter((p): p is string => typeof p === "string")
+              .map((p) => p.trim())
+              .filter(Boolean),
+          ),
+        )
+      : [];
+    const tagsByPath: Record<string, string[]> = {};
+    if (rec.tagsByPath && typeof rec.tagsByPath === "object" && !Array.isArray(rec.tagsByPath)) {
+      for (const [k, v] of Object.entries(rec.tagsByPath as Record<string, unknown>)) {
+        if (!Array.isArray(v)) continue;
+        const cleanTags: string[] = [];
+        const seen = new Set<string>();
+        for (const t of v) {
+          if (typeof t !== "string") continue;
+          const trimmed = t.trim();
+          const key = trimmed.toLowerCase();
+          if (trimmed && !seen.has(key)) {
+            seen.add(key);
+            cleanTags.push(trimmed);
+          }
+        }
+        if (cleanTags.length > 0) {
+          tagsByPath[k] = cleanTags;
+        }
+      }
+    }
+    const sortOrder = isValidSortOrder(rec.sortOrder) ? rec.sortOrder : "modified_desc";
+    return { pinnedPaths, tagsByPath, sortOrder };
+  } catch {
+    return createEmptyProjectHubMeta();
+  }
+}
+
+export function saveProjectHubMeta(
+  meta: ProjectHubUserMeta,
+  storage?: ProjectHubStorageLike | null,
+): void {
+  const target = resolveHubStorage(storage);
+  if (!target) return;
+  try {
+    target.setItem(PROJECT_HUB_META_STORAGE_KEY, JSON.stringify(meta));
+  } catch {
+    // Ignore storage quota errors gracefully.
+  }
+}
+
+export function togglePinnedProjectPath(
+  meta: ProjectHubUserMeta,
+  canonicalPath: string,
+): ProjectHubUserMeta {
+  const trimmed = canonicalPath.trim();
+  if (!trimmed) return meta;
+  const exists = meta.pinnedPaths.includes(trimmed);
+  return {
+    ...meta,
+    pinnedPaths: exists
+      ? meta.pinnedPaths.filter((p) => p !== trimmed)
+      : [trimmed, ...meta.pinnedPaths],
+  };
+}
+
+export function addProjectHubTag(
+  meta: ProjectHubUserMeta,
+  canonicalPath: string,
+  rawTag: string,
+): {
+  readonly meta: ProjectHubUserMeta;
+  readonly added: boolean;
+  readonly rejectedReason: "empty" | "duplicate" | null;
+} {
+  const trimmedTag = rawTag.trim();
+  if (!trimmedTag) {
+    return { meta, added: false, rejectedReason: "empty" };
+  }
+  const existing = meta.tagsByPath[canonicalPath] ?? [];
+  const lower = trimmedTag.toLowerCase();
+  if (existing.some((tag) => tag.trim().toLowerCase() === lower)) {
+    return { meta, added: false, rejectedReason: "duplicate" };
+  }
+  return {
+    meta: {
+      ...meta,
+      tagsByPath: {
+        ...meta.tagsByPath,
+        [canonicalPath]: [...existing, trimmedTag],
+      },
+    },
+    added: true,
+    rejectedReason: null,
+  };
+}
+
+export function removeProjectHubTag(
+  meta: ProjectHubUserMeta,
+  canonicalPath: string,
+  tagToRemove: string,
+): ProjectHubUserMeta {
+  const existing = meta.tagsByPath[canonicalPath];
+  if (!existing) return meta;
+  const targetLower = tagToRemove.trim().toLowerCase();
+  const next = existing.filter((tag) => tag.trim().toLowerCase() !== targetLower);
+  if (next.length === existing.length) return meta;
+  const nextTagsByPath: Record<string, readonly string[]> = { ...meta.tagsByPath };
+  if (next.length === 0) {
+    delete nextTagsByPath[canonicalPath];
+  } else {
+    nextTagsByPath[canonicalPath] = next;
+  }
+  return {
+    ...meta,
+    tagsByPath: nextTagsByPath,
+  };
+}
+
+export type ProjectTemplateTargetView = "timeline" | "photo" | "audio";
+
+export interface ProjectQuickStartTemplate {
+  readonly id: string;
+  readonly label: string;
+  readonly specLabel: string;
+  readonly defaultTitle: string;
+  readonly aspectPresetId: ProjectAspectPresetId;
+  readonly width: number;
+  readonly height: number;
+  readonly fps: number;
+  readonly workspace: WorkspaceModeDto;
+  readonly targetView: ProjectTemplateTargetView;
+}
+
+export const PROJECT_QUICK_START_TEMPLATES: readonly ProjectQuickStartTemplate[] = [
+  {
+    id: "youtube_16_9",
+    label: "YouTube 横型",
+    specLabel: "1920×1080 · 30fps",
+    defaultTitle: "YouTube本編",
+    aspectPresetId: "landscape_16_9",
+    width: 1920,
+    height: 1080,
+    fps: 30,
+    workspace: "timeline",
+    targetView: "timeline",
+  },
+  {
+    id: "shorts_9_16",
+    label: "ショート縦型",
+    specLabel: "1080×1920 · 30fps",
+    defaultTitle: "ショート縦動画",
+    aspectPresetId: "vertical_9_16",
+    width: 1080,
+    height: 1920,
+    fps: 30,
+    workspace: "timeline",
+    targetView: "timeline",
+  },
+  {
+    id: "anime_24fps",
+    label: "アニメ作画",
+    specLabel: "1920×1080 · 24fps",
+    defaultTitle: "アニメカット",
+    aspectPresetId: "landscape_16_9",
+    width: 1920,
+    height: 1080,
+    fps: 24,
+    workspace: "timeline",
+    targetView: "timeline",
+  },
+  {
+    id: "sns_square_1_1",
+    label: "SNS 正方形",
+    specLabel: "1080×1080 · 写真/合成",
+    defaultTitle: "SNS正方形バナー",
+    aspectPresetId: "square_1_1",
+    width: 1080,
+    height: 1080,
+    fps: 30,
+    workspace: "photo",
+    targetView: "photo",
+  },
+  {
+    id: "audio_master_48k",
+    label: "音声仕上げ",
+    specLabel: "48kHz · 音声スタジオ",
+    defaultTitle: "音声マスタリング",
+    aspectPresetId: "landscape_16_9",
+    width: 1920,
+    height: 1080,
+    fps: 30,
+    workspace: "timeline",
+    targetView: "audio",
+  },
+];
+
+export function getProjectQuickStartTemplate(templateId: string): ProjectQuickStartTemplate | null {
+  return PROJECT_QUICK_START_TEMPLATES.find((item) => item.id === templateId) ?? null;
+}
 
 export const DEFAULT_BROWSER_PROJECTS_DIR = "~/Documents/Shitateya/Projects";
 
@@ -53,9 +323,12 @@ export function filterProjectHubEntries(
   projects: readonly DiscoveredProjectFileDto_Serialize[],
   filter: ProjectHubFilter,
   rawQuery: string,
+  meta?: ProjectHubUserMeta,
 ): DiscoveredProjectFileDto_Serialize[] {
   const query = rawQuery.trim().toLowerCase();
+  const pinnedSet = new Set(meta?.pinnedPaths ?? []);
   return projects.filter((item) => {
+    if (filter.kind === "pinned" && !pinnedSet.has(item.canonicalPath)) return false;
     if (filter.kind === "standalone" && !isStandaloneProject(item.productionContext)) return false;
     if (filter.kind === "recent" && !item.isRecent) return false;
     if (filter.kind === "default" && item.sourceKind !== "default_folder") return false;
@@ -68,6 +341,7 @@ export function filterProjectHubEntries(
     const epNumText =
       ctx?.episodeNumber != null ? `第${ctx.episodeNumber}話 ep${ctx.episodeNumber}` : "";
     const deliverableLabel = getDeliverableKindLabel(ctx?.deliverableKind);
+    const userTags = meta?.tagsByPath[item.canonicalPath] ?? [];
     const haystack = [
       item.title,
       item.fileName,
@@ -79,11 +353,97 @@ export function filterProjectHubEntries(
       ctx?.episodeTitle ?? "",
       epNumText,
       deliverableLabel,
+      ...userTags,
     ]
       .join(" ")
       .toLowerCase();
     return haystack.includes(query);
   });
+}
+
+function safeModifiedTimestamp(item: DiscoveredProjectFileDto_Serialize): number {
+  if (typeof item.modifiedUnixSecs === "number" && Number.isFinite(item.modifiedUnixSecs)) {
+    return item.modifiedUnixSecs * 1000;
+  }
+  const parsed = Date.parse(item.modifiedAt);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/**
+ * Sorts project hub entries deterministically while always keeping pinned projects at the top.
+ */
+export function sortProjectHubEntries(
+  projects: readonly DiscoveredProjectFileDto_Serialize[],
+  sortOrder: ProjectHubSortOrder,
+  pinnedPaths: readonly string[] = [],
+): DiscoveredProjectFileDto_Serialize[] {
+  const pinnedSet = new Set(pinnedPaths);
+  return [...projects].sort((a, b) => {
+    const aPinned = pinnedSet.has(a.canonicalPath) ? 0 : 1;
+    const bPinned = pinnedSet.has(b.canonicalPath) ? 0 : 1;
+    if (aPinned !== bPinned) return aPinned - bPinned;
+
+    if (sortOrder === "title_asc" || sortOrder === "title_desc") {
+      const cmp = a.title.localeCompare(b.title, "ja");
+      if (cmp !== 0) return sortOrder === "title_asc" ? cmp : -cmp;
+      return a.canonicalPath.localeCompare(b.canonicalPath, "ja");
+    }
+
+    const diff = safeModifiedTimestamp(a) - safeModifiedTimestamp(b);
+    if (diff !== 0) return sortOrder === "modified_asc" ? diff : -diff;
+    return a.canonicalPath.localeCompare(b.canonicalPath, "ja");
+  });
+}
+
+/**
+ * Creates a non-destructive duplicate entry with a unique Japanese title and file stem
+ * that never collides with existing entries in the hub.
+ */
+export function buildDuplicatedProjectEntry(
+  source: DiscoveredProjectFileDto_Serialize,
+  existingProjects: readonly DiscoveredProjectFileDto_Serialize[],
+  options?: { readonly nowIso?: string },
+): DiscoveredProjectFileDto_Serialize {
+  const existingPathsLower = new Set(existingProjects.map((p) => p.canonicalPath.toLowerCase()));
+  const existingTitlesLower = new Set(existingProjects.map((p) => p.title.trim().toLowerCase()));
+
+  const baseTitle = source.title.trim().replace(/のコピー(?:\s+\d+)?$/, "") || "無題の作品";
+  let dupTitle = `${baseTitle}のコピー`;
+  let titleCounter = 2;
+  while (existingTitlesLower.has(dupTitle.toLowerCase())) {
+    dupTitle = `${baseTitle}のコピー ${titleCounter}`;
+    titleCounter += 1;
+  }
+
+  const baseStem = sanitizeProjectFileStem(source.fileName).replace(/-copy(?:-\d+)?$/i, "");
+  const parentDir = extractParentDirectory(source.path) ?? DEFAULT_BROWSER_PROJECTS_DIR;
+  let dupFileName = `${baseStem}-copy.sht`;
+  let dupPath = joinPathWithFilename(parentDir, dupFileName);
+  let fileCounter = 2;
+  while (existingPathsLower.has(dupPath.toLowerCase())) {
+    dupFileName = `${baseStem}-copy-${fileCounter}.sht`;
+    dupPath = joinPathWithFilename(parentDir, dupFileName);
+    fileCounter += 1;
+  }
+
+  const relParent = extractParentDirectory(source.relativePath);
+  const dupRelativePath = relParent ? joinPathWithFilename(relParent, dupFileName) : dupFileName;
+  const nowIso = options?.nowIso ?? new Date().toISOString();
+  const parsedMs = Date.parse(nowIso);
+
+  return {
+    ...source,
+    title: dupTitle,
+    fileName: dupFileName,
+    path: dupPath,
+    canonicalPath: dupPath,
+    relativePath: dupRelativePath,
+    isLastOpened: false,
+    isRecent: true,
+    lastOpenedAt: nowIso,
+    modifiedAt: nowIso,
+    modifiedUnixSecs: Number.isFinite(parsedMs) ? Math.floor(parsedMs / 1000) : 0,
+  };
 }
 
 export function computeDuplicateFileNames(
@@ -118,8 +478,9 @@ export function formatProjectModifiedLabel(iso: string): string {
 export function countProjectsForFilter(
   projects: readonly DiscoveredProjectFileDto_Serialize[],
   filter: ProjectHubFilter,
+  meta?: ProjectHubUserMeta,
 ): number {
-  return filterProjectHubEntries(projects, filter, "").length;
+  return filterProjectHubEntries(projects, filter, "", meta).length;
 }
 
 export function getDialogDirFromMap(
