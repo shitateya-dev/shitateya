@@ -5,6 +5,7 @@ mod export_finishing;
 mod ffmpeg_exporter;
 mod frame_rate_probe;
 mod frame_renderer;
+mod motion_analyzer;
 mod preview_cache_renderer;
 mod smooth_zoom_renderer;
 mod styled_transition_renderer;
@@ -26,6 +27,7 @@ pub use beat_detector::BeatDetectionAdapter;
 pub use ffmpeg_exporter::FfmpegVideoExporter;
 pub use frame_rate_probe::FfprobeFrameRateProbe;
 pub use frame_renderer::{Model3dAwareTimelineFrameRenderer, RealTimelineFrameRenderer};
+pub use motion_analyzer::FfmpegMotionAnalyzer;
 pub use preview_cache_renderer::{PreviewCacheManager, PreviewCachePruneOutcome};
 pub use subtitle_renderer::{resolve_subtitle_font, resolve_subtitle_font_with_weight};
 

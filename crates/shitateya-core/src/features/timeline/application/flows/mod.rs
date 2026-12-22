@@ -2,21 +2,22 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::features::timeline::application::ports::{
-    AudioClipDecoderPort, BeatDetectionPort, SourceFrameRateProbePort, TimelineFrameRendererPort,
-    TimelineRepositoryPort, VideoExporterPort,
+    AudioClipDecoderPort, BeatDetectionPort, MotionAnalyzerPort, SourceFrameRateProbePort,
+    TimelineFrameRendererPort, TimelineRepositoryPort, VideoExporterPort,
 };
 use crate::features::timeline::domain::{
     export_cues_to_srt, import_cues_from_srt, is_subtitle_track_renderable, mix_audio_window,
     AdjustmentClip, AudioMixPlan, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions,
     ClipAdvancedColorSpec, ClipAudioDspSpec, ClipColorAdjustment, ClipFitMode, ClipKeyerSpec,
-    ClipPlacementMode, ClipPresetPatch, ClipTransform, CustomLutEntry, DecodedClipAudio,
-    DetectedBeats, DuckingRule, EffectSpec, FrameRateMode, KaraokeSubtitleSpec, KeyframePatch,
-    KeyframeSpec, Model3dClipMotionPatch, Model3dClipSpec, RenderedAudioChunk,
-    RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue, SubtitleStyle,
-    TimelineBlendMode, TimelineClip, TimelineError, TimelineMarker, TimelineMarkerKind,
-    TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind, TransitionSpec,
-    VideoEncodingSettings, VideoExportOutcome, VideoExportProgress, VideoExportSpec,
-    MAX_PREVIEW_CHUNK_FRAMES,
+    ClipMotionTrackSpec, ClipMotionTrackingSpec, ClipPlacementMode, ClipPresetPatch,
+    ClipStabilizationSpec, ClipTransform, CustomLutEntry, DecodedClipAudio, DetectedBeats,
+    DuckingRule, EffectSpec, FrameRateMode, KaraokeSubtitleSpec, KeyframePatch, KeyframeSpec,
+    Model3dClipMotionPatch, Model3dClipSpec, MotionTrackAnalysisOptions, RenderedAudioChunk,
+    RenderedTimelineFrame, SpeedRampSpec, StabilizationAnalysisOptions, StyledTransitionSpec,
+    SubtitleCue, SubtitleStyle, TimelineBlendMode, TimelineClip, TimelineError, TimelineMarker,
+    TimelineMarkerKind, TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind,
+    TransitionSpec, VideoEncodingSettings, VideoExportOutcome, VideoExportProgress,
+    VideoExportSpec, MAX_PREVIEW_CHUNK_FRAMES,
 };
 
 #[derive(Debug, Clone)]
@@ -1186,6 +1187,89 @@ impl<'a> TimelineFlows<'a> {
         self.mutate_timeline(project_id, |sequence| {
             sequence.set_clip_keyer(clip_id, spec)
         })
+    }
+
+    pub fn set_clip_motion_tracking(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        spec: Option<ClipMotionTrackingSpec>,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.set_clip_motion_tracking(clip_id, spec)
+        })
+    }
+
+    pub fn analyze_clip_stabilization(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        options: &StabilizationAnalysisOptions,
+        analyzer: &dyn MotionAnalyzerPort,
+    ) -> Result<(TimelineSequence, ClipStabilizationSpec), TimelineError> {
+        options.validate()?;
+        let snapshot = self.repository.load(project_id)?;
+        let (track, clip) = snapshot
+            .find_clip(clip_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+        if track.kind != TrackKind::Video {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Stabilization analysis applies to video track clips only (clip '{clip_id}')"
+            )));
+        }
+        let stab_spec = analyzer.analyze_clip_stabilization(
+            &clip.source_path,
+            clip.source_in_ms,
+            clip.duration_ms,
+            snapshot.fps.max(1),
+            snapshot.width.max(16),
+            snapshot.height.max(16),
+            options,
+        )?;
+        let updated = self.mutate_timeline(project_id, |sequence| {
+            let mut next = sequence
+                .clip_motion_tracking(clip_id)
+                .cloned()
+                .unwrap_or_default();
+            next.stabilization = Some(stab_spec.clone());
+            sequence.set_clip_motion_tracking(clip_id, Some(next))
+        })?;
+        Ok((updated, stab_spec))
+    }
+
+    pub fn analyze_clip_motion_track(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        options: &MotionTrackAnalysisOptions,
+        analyzer: &dyn MotionAnalyzerPort,
+    ) -> Result<(TimelineSequence, ClipMotionTrackSpec), TimelineError> {
+        options.validate()?;
+        let snapshot = self.repository.load(project_id)?;
+        let (track, clip) = snapshot
+            .find_clip(clip_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+        if track.kind != TrackKind::Video {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Motion track analysis applies to video track clips only (clip '{clip_id}')"
+            )));
+        }
+        let track_spec = analyzer.analyze_clip_motion_track(
+            &clip.source_path,
+            clip.source_in_ms,
+            clip.duration_ms,
+            snapshot.fps.max(1),
+            options,
+        )?;
+        let updated = self.mutate_timeline(project_id, |sequence| {
+            let mut next = sequence
+                .clip_motion_tracking(clip_id)
+                .cloned()
+                .unwrap_or_default();
+            next.motion_track = Some(track_spec.clone());
+            sequence.set_clip_motion_tracking(clip_id, Some(next))
+        })?;
+        Ok((updated, track_spec))
     }
 
     pub fn upsert_custom_lut(

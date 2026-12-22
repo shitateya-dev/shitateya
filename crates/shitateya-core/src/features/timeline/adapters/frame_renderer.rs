@@ -19,10 +19,10 @@ use crate::features::timeline::application::ports::{
 };
 use crate::features::timeline::domain::{
     angled_wipe_mask_alpha, apply_clip_color_pipeline_rgba, apply_clip_keyer_rgba_scaled,
-    dip_to_color_channel, film_grain_frame_seed, fit_target_box, is_model3d_path, slide_in_x_px,
-    vignette_angle_for_intensity, ActiveFrameLayer, AdjustmentClip, AdjustmentPlacement,
-    ClipFitMode, ClipKeyerSpec, ClipTransform, CustomLutEntry, EffectKind, EffectSpec,
-    Model3dClipSpec, PreviewTransitionMode, RenderedTimelineFrame, SmoothZoomMapping,
+    apply_tracked_mosaic_blur_rgba, dip_to_color_channel, film_grain_frame_seed, fit_target_box,
+    is_model3d_path, slide_in_x_px, vignette_angle_for_intensity, ActiveFrameLayer, AdjustmentClip,
+    AdjustmentPlacement, ClipFitMode, ClipKeyerSpec, ClipTransform, CustomLutEntry, EffectKind,
+    EffectSpec, Model3dClipSpec, PreviewTransitionMode, RenderedTimelineFrame, SmoothZoomMapping,
     SubtitleMotionPlan, TimelineBlendMode, TimelineError, TimelineFrameSpec,
 };
 use crate::media_binaries::{resolve_media_binary, MediaBinary};
@@ -474,6 +474,7 @@ fn render_standalone_layer_onto_canvas(
         };
         apply_layer_keyer(&mut processed, layer, scale);
         apply_layer_color_pipeline(&mut processed, layer, custom_luts, frame_seed);
+        apply_layer_tracked_mosaic(&mut processed, layer);
         processed = apply_visual_effects(processed, layer, scale);
         if let Some(effect) = styled_effect {
             processed = apply_styled_transition(processed, effect, canvas_w, canvas_h, scale);
@@ -528,6 +529,7 @@ fn render_standalone_layer_onto_canvas(
         };
         apply_layer_keyer(&mut processed, layer, scale);
         apply_layer_color_pipeline(&mut processed, layer, custom_luts, frame_seed);
+        apply_layer_tracked_mosaic(&mut processed, layer);
         processed = apply_visual_effects_with_filter(
             processed,
             &layer.effects,
@@ -560,6 +562,7 @@ fn render_standalone_layer_onto_canvas(
         let mut processed = apply_crop_and_scale(raw_img, layer, canvas_w, canvas_h);
         apply_layer_keyer(&mut processed, layer, scale);
         apply_layer_color_pipeline(&mut processed, layer, custom_luts, frame_seed);
+        apply_layer_tracked_mosaic(&mut processed, layer);
         processed = apply_visual_effects(processed, layer, scale);
         if let Some(effect) = styled_effect {
             processed =
@@ -618,6 +621,7 @@ fn render_layer_onto_transparent_canvas(
         };
         apply_layer_keyer(&mut processed, layer, scale);
         apply_layer_color_pipeline(&mut processed, layer, custom_luts, frame_seed);
+        apply_layer_tracked_mosaic(&mut processed, layer);
         processed = apply_visual_effects(processed, layer, scale);
         if scaled_extra_blur > 0.05 {
             processed = imageops::blur(&processed, (scaled_extra_blur as f32).clamp(0.1, 30.0));
@@ -663,6 +667,7 @@ fn render_layer_onto_transparent_canvas(
         };
         apply_layer_keyer(&mut processed, layer, scale);
         apply_layer_color_pipeline(&mut processed, layer, custom_luts, frame_seed);
+        apply_layer_tracked_mosaic(&mut processed, layer);
         processed = apply_visual_effects_with_filter(
             processed,
             &layer.effects,
@@ -687,6 +692,7 @@ fn render_layer_onto_transparent_canvas(
         let mut processed = apply_crop_and_scale(raw_img, layer, canvas_w, canvas_h);
         apply_layer_keyer(&mut processed, layer, scale);
         apply_layer_color_pipeline(&mut processed, layer, custom_luts, frame_seed);
+        apply_layer_tracked_mosaic(&mut processed, layer);
         processed = apply_visual_effects(processed, layer, scale);
         if scaled_extra_blur > 0.05 {
             processed = imageops::blur(&processed, (scaled_extra_blur as f32).clamp(0.1, 30.0));
@@ -1130,6 +1136,18 @@ fn apply_layer_keyer(img: &mut RgbaImage, layer: &ActiveFrameLayer, preview_scal
         if keyer.is_active() {
             let (w, h) = img.dimensions();
             apply_clip_keyer_rgba_scaled(img.as_mut(), w, h, keyer, preview_scale);
+        }
+    }
+}
+
+fn apply_layer_tracked_mosaic(img: &mut RgbaImage, layer: &ActiveFrameLayer) {
+    if let Some(ref track) = layer.motion_track {
+        if track.is_mosaic_blur_active() {
+            let (w, h) = img.dimensions();
+            let local_ms = layer
+                .local_time_ms_f64
+                .unwrap_or_else(|| f64::from(layer.local_time_ms));
+            apply_tracked_mosaic_blur_rgba(img.as_mut(), w, h, track, local_ms);
         }
     }
 }
