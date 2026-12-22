@@ -18,7 +18,7 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import {
   BONE_COSTUME_ORDER,
@@ -92,7 +92,7 @@ export function BoneDeformArmCanvasSvg({
         <div className="flex items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1 text-[10px] font-semibold text-[var(--text-primary)]">
           <span className="truncate">{labelJa}</span>
           {subLabelJa && (
-            <span className="shrink-0 truncate font-mono text-[9.5px] font-normal text-[var(--text-secondary)]">
+            <span className="shrink-0 truncate font-mono text-[10px] font-normal text-[var(--text-secondary)]">
               {subLabelJa}
             </span>
           )}
@@ -359,13 +359,13 @@ export function BoneDeformArmCanvasSvg({
 
       {/* 下部メトリクス帯 */}
       {!frameless && (
-        <div className="flex flex-wrap items-center justify-between gap-1 border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[9.5px] text-[var(--text-secondary)]">
+        <div className="flex flex-wrap items-center justify-between gap-1 border-t border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] text-[var(--text-secondary)]">
           <span>
             隙間:{" "}
             <strong
               className={
                 geometry.contourGapPx >= 4
-                  ? "font-mono text-[var(--status-danger)]"
+                  ? "font-mono text-[var(--btn-danger-fg)]"
                   : "font-mono text-[var(--status-ok)]"
               }
             >
@@ -389,7 +389,7 @@ export function BoneDeformArmCanvasSvg({
             <strong
               className={
                 geometry.sleeveCrushPercent >= 12
-                  ? "font-mono text-[var(--status-danger)]"
+                  ? "font-mono text-[var(--btn-danger-fg)]"
                   : "font-mono text-[var(--status-ok)]"
               }
             >
@@ -564,13 +564,19 @@ export function BoneDeformEvalStudioModal({
 
   const report = useMemo(() => buildBoneEvaluationReport(projectState), [projectState]);
 
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+  const backdropMouseDownRef = useRef(false);
+
   useEffect(() => {
     if (!open) return;
     return registerModalEscapeHandler(() => {
       boneDeformEvalActions.setPlayingMotionLoop(false);
-      onClose();
+      onCloseRef.current();
     });
-  }, [open, onClose]);
+  }, [open]);
 
   useEffect(() => {
     if (!open || !storeState.playingMotionLoop) return;
@@ -622,6 +628,17 @@ export function BoneDeformEvalStudioModal({
       role="dialog"
       aria-modal="true"
       aria-label="切り絵ボーン・重み付きメッシュ変形 比較評価スタジオ"
+      onMouseDown={(e) => {
+        backdropMouseDownRef.current = e.target === e.currentTarget;
+      }}
+      onMouseUp={(e) => {
+        const shouldClose = backdropMouseDownRef.current && e.target === e.currentTarget;
+        backdropMouseDownRef.current = false;
+        if (shouldClose) {
+          boneDeformEvalActions.setPlayingMotionLoop(false);
+          onCloseRef.current();
+        }
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 backdrop-blur-[1px]"
     >
       <div className="flex max-h-[92vh] w-[96vw] max-w-[1260px] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl">
@@ -1007,7 +1024,7 @@ export function BoneDeformEvalStudioModal({
                       }`}
                     >
                       <span className="font-semibold">{BONE_METHOD_META[method].labelJa}</span>
-                      <span className="font-mono text-[9.5px] tabular-nums">
+                      <span className="font-mono text-[10px] tabular-nums">
                         隙間 {g.contourGapPx}px ／ 伸び {g.unnaturalStretchPercent}% ／ 袖つぶれ{" "}
                         {g.sleeveCrushPercent}%
                       </span>
@@ -1055,7 +1072,7 @@ export function BoneDeformEvalStudioModal({
                 <div className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2">
                   <div className="flex items-center justify-between text-[10.5px] font-semibold text-[var(--text-primary)]">
                     <span>現在の姿勢を採用済みとして保護保存</span>
-                    <span className="font-mono text-[9.5px] text-[var(--text-secondary)]">
+                    <span className="font-mono text-[10px] text-[var(--text-secondary)]">
                       肩 {projectState.liveAngles.shoulderDeg}° / ひじ{" "}
                       {projectState.liveAngles.elbowDeg}° / 手首 {projectState.liveAngles.wristDeg}°
                     </span>
@@ -1092,7 +1109,7 @@ export function BoneDeformEvalStudioModal({
                 <div className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2">
                   <div className="flex items-center justify-between text-[10.5px] font-semibold text-[var(--text-primary)]">
                     <span>採用済み姿勢ライブラリ（不変保護）</span>
-                    <span className="font-mono text-[9.5px] text-[var(--text-secondary)]">
+                    <span className="font-mono text-[10px] text-[var(--text-secondary)]">
                       実再利用 {projectState.actualReuseCount} 回
                     </span>
                   </div>
@@ -1117,7 +1134,7 @@ export function BoneDeformEvalStudioModal({
                               <Lock className="h-3 w-3 shrink-0" />
                               <span className="truncate">{pose.nameJa}</span>
                             </span>
-                            <span className="truncate font-mono text-[9.5px] opacity-85">
+                            <span className="truncate font-mono text-[10px]">
                               肩 {pose.angles.shoulderDeg}° / ひじ {pose.angles.elbowDeg}° / 手首{" "}
                               {pose.angles.wristDeg}°
                             </span>
@@ -1131,7 +1148,7 @@ export function BoneDeformEvalStudioModal({
                                 projectId,
                               )
                             }
-                            className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                            className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                           >
                             保護確認
                           </button>
@@ -1165,7 +1182,7 @@ export function BoneDeformEvalStudioModal({
                             className="flex min-w-0 flex-1 flex-col text-left"
                           >
                             <span className="truncate font-semibold">{scene.titleJa}</span>
-                            <span className="truncate text-[9.5px] opacity-85">
+                            <span className="truncate text-[10px] text-[var(--text-secondary)]">
                               {scene.appliedPoseNameJa
                                 ? `適用中: ${scene.appliedPoseNameJa}${scene.independentlyModified ? "（この場面のみ独立修正済み）" : ""}`
                                 : "未適用"}
@@ -1181,7 +1198,7 @@ export function BoneDeformEvalStudioModal({
                                 projectId,
                               )
                             }
-                            className="shrink-0 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--bg-panel)] px-2 py-0.5 text-[9.5px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                            className="shrink-0 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                           >
                             選択姿勢を適用
                           </button>
@@ -1195,7 +1212,7 @@ export function BoneDeformEvalStudioModal({
                     <div className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-[10px]">
                       <div className="flex items-center justify-between font-semibold text-[var(--text-primary)]">
                         <span>{activeScene.titleJa} の独立修正</span>
-                        <span className="font-mono text-[9.5px] text-[var(--text-secondary)]">
+                        <span className="font-mono text-[10px] text-[var(--text-secondary)]">
                           ひじ {activeScene.angles.elbowDeg}° / 手首 {activeScene.angles.wristDeg}°
                         </span>
                       </div>
@@ -1256,7 +1273,7 @@ export function BoneDeformEvalStudioModal({
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                     <span>元絵・採用済み姿勢の不変保護チェック</span>
                   </div>
-                  <div className="flex flex-wrap justify-between gap-1 font-mono text-[9.5px]">
+                  <div className="flex flex-wrap justify-between gap-1 font-mono text-[10px]">
                     <span>元の絵維持: {report.invariants.baseArtworkMatchPercent}%</span>
                     <span>採用姿勢維持: {report.invariants.savedPosesMatchPercent}%</span>
                     <span>元衣装維持: {report.invariants.baseCostumeMatchPercent}%</span>
@@ -1299,10 +1316,10 @@ export function BoneDeformEvalStudioModal({
                               />
                               <span className="truncate">{def.labelJa}</span>
                             </span>
-                            <span className="truncate text-[9.5px] opacity-85">
+                            <span className="truncate text-[10px] text-[var(--text-secondary)]">
                               {def.materialLabelJa} ／ {def.pivotLabelJa}
                             </span>
-                            <span className="truncate text-[9px] opacity-80">
+                            <span className="truncate text-[10px] text-[var(--text-secondary)]">
                               適用姿勢: {slot.appliedPoseNameJa ?? "基準姿勢"}
                               {slot.trialAdjusted ? "（衣装側で試調整あり）" : ""}
                             </span>
@@ -1318,7 +1335,7 @@ export function BoneDeformEvalStudioModal({
                                   projectId,
                                 )
                               }
-                              className="shrink-0 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--bg-panel)] px-2 py-1 text-[9.5px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                              className="shrink-0 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                             >
                               姿勢を再利用
                             </button>
@@ -1431,7 +1448,7 @@ export function BoneDeformEvalStudioModal({
                       className={
                         report.invariants.costumeMismatchCount === 0
                           ? "font-semibold text-[var(--status-ok)]"
-                          : "font-semibold text-[var(--status-danger)]"
+                          : "font-semibold text-[var(--btn-danger-fg)]"
                       }
                     >
                       {report.invariants.costumeMismatchCount} 件
@@ -1454,7 +1471,7 @@ export function BoneDeformEvalStudioModal({
                       type="button"
                       data-testid="bone-reuse-sync-btn"
                       onClick={() => boneDeformEvalActions.setSimulationReuseCount(null, projectId)}
-                      className={`rounded-[2px] border px-1.5 py-0.5 text-[9.5px] ${
+                      className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] ${
                         projectState.simulationReuseCount === null
                           ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                           : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
@@ -1505,7 +1522,7 @@ export function BoneDeformEvalStudioModal({
                       />
                     </label>
                   </div>
-                  <div className="text-[9.5px] text-[var(--text-secondary)]">
+                  <div className="text-[10px] text-[var(--text-secondary)]">
                     手作業（毎回描き直し）合計:{" "}
                     <strong className="font-mono text-[var(--text-primary)]">
                       {report.manualHandworkTotalMinutes} 分
@@ -1527,12 +1544,12 @@ export function BoneDeformEvalStudioModal({
                           {row.labelJa}
                         </span>
                         <span
-                          className={`rounded-[2px] border px-1.5 py-0.5 text-[9.5px] font-semibold ${verdictToneClass(row.verdict)}`}
+                          className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold ${verdictToneClass(row.verdict)}`}
                         >
                           {row.verdictLabelJa}
                         </span>
                       </div>
-                      <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[9.5px] text-[var(--text-secondary)]">
+                      <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[10px] text-[var(--text-secondary)]">
                         <span>
                           合計:{" "}
                           <strong className="font-mono text-[var(--text-primary)]">
@@ -1578,7 +1595,7 @@ export function BoneDeformEvalStudioModal({
                               projectId,
                             )
                           }
-                          className="shrink-0 rounded-[2px] border border-[var(--border-default)] px-1.5 py-0.5 text-[9.5px]"
+                          className="shrink-0 rounded-[2px] border border-[var(--border-default)] px-1.5 py-0.5 text-[10px]"
                         >
                           {(
                             [
@@ -1592,7 +1609,7 @@ export function BoneDeformEvalStudioModal({
                             </option>
                           ))}
                         </select>
-                        <span className="min-w-0 flex-1 text-[9.5px] leading-snug text-[var(--text-secondary)]">
+                        <span className="min-w-0 flex-1 text-[10px] leading-snug text-[var(--text-secondary)]">
                           {row.reasonJa}
                         </span>
                       </div>
@@ -1611,7 +1628,7 @@ export function BoneDeformEvalStudioModal({
                       type="button"
                       data-testid="bone-copy-report-btn"
                       onClick={handleCopyReport}
-                      className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[9.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                     >
                       <Copy className="h-3 w-3" />
                       <span>{copiedReport ? "コピー済み" : "レポートをコピー"}</span>
@@ -1619,7 +1636,7 @@ export function BoneDeformEvalStudioModal({
                   </div>
                   <pre
                     data-testid="bone-report-markdown"
-                    className="m-0 max-h-[115px] overflow-auto rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[9.5px] leading-relaxed whitespace-pre-wrap text-[var(--text-primary)] select-text"
+                    className="m-0 max-h-[115px] overflow-auto rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[10px] leading-relaxed whitespace-pre-wrap text-[var(--text-primary)] select-text"
                   >
                     {report.formattedMarkdownJa}
                   </pre>

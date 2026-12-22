@@ -192,7 +192,7 @@ export function PowerWindowPanel({
   return (
     <div
       data-testid="power-window-panel"
-      className={`space-y-2 text-[10px] text-[var(--text-primary)] ${disabled ? "opacity-55" : ""}`}
+      className={`space-y-2 text-[10px] text-[var(--text-primary)]`}
     >
       {/* Top Bar: Enable Toggle + Single Reset Button */}
       <div className="flex items-center justify-between gap-1.5">
@@ -214,7 +214,7 @@ export function PowerWindowPanel({
           disabled={disabled || isDefault}
           onClick={onReset}
           title="部分色補正ウィンドウの設定を既定値へ戻す"
-          className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+          className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
         >
           <RotateCcw className="h-2.5 w-2.5 shrink-0" />
           <span>リセット</span>
@@ -226,7 +226,7 @@ export function PowerWindowPanel({
 
       {/* Studio Quick Presets (4 concise untruncated Japanese presets) */}
       <div className="space-y-1">
-        <div className="flex items-center gap-1 text-[9px] text-[var(--text-muted)]">
+        <div className="flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
           <Sparkles className="h-2.5 w-2.5 shrink-0 text-[var(--accent-focus)]" />
           <span>プリセット</span>
         </div>
@@ -239,7 +239,7 @@ export function PowerWindowPanel({
               disabled={disabled}
               onClick={() => handlePresetClick(preset.id)}
               title={preset.description}
-              className="min-h-[24px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1 text-center text-[9.5px] font-medium leading-tight text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+              className="min-h-[24px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1 text-center text-[10px] font-medium leading-tight text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
             >
               {preset.label}
             </button>
@@ -249,7 +249,7 @@ export function PowerWindowPanel({
 
       {/* Shape Selector: 楕円 / 矩形 / 線形 */}
       <div className="space-y-1">
-        <div className="text-[9px] text-[var(--text-muted)]">形状</div>
+        <div className="text-[10px] text-[var(--text-muted)]">形状</div>
         <div data-testid="power-window-shape-selector" className="grid grid-cols-3 gap-1">
           {POWER_WINDOW_SHAPE_OPTIONS.map((option) => {
             const active = config.shape === option.id;
@@ -261,7 +261,7 @@ export function PowerWindowPanel({
                 aria-pressed={active}
                 disabled={disabled}
                 onClick={() => handleSelectShape(option.id)}
-                className={`h-[22px] rounded-[2px] border px-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                className={`h-[22px] rounded-[2px] border px-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] ${
                   active
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -283,7 +283,7 @@ export function PowerWindowPanel({
           disabled={disabled}
           onClick={() => patchConfig({ enabled: true, invert: !config.invert })}
           title="ウィンドウの内側と外側の補正対象を反転します"
-          className={`flex min-h-[24px] items-center justify-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[9.5px] font-medium leading-tight transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+          className={`flex min-h-[24px] items-center justify-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium leading-tight transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] ${
             config.invert
               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
               : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -300,7 +300,7 @@ export function PowerWindowPanel({
           disabled={disabled}
           onClick={() => patchConfig({ enabled: true, showMaskOverlay: !config.showMaskOverlay })}
           title="プレビュー上で有効マスク範囲と境界を強調表示します"
-          className={`flex min-h-[24px] items-center justify-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[9.5px] font-medium leading-tight transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+          className={`flex min-h-[24px] items-center justify-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium leading-tight transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] ${
             config.showMaskOverlay
               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
               : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -313,7 +313,7 @@ export function PowerWindowPanel({
 
       {/* Window Geometry Sliders */}
       <div className="space-y-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 py-1.5">
-        <div className="mb-0.5 text-[9px] text-[var(--text-muted)]">範囲と境界</div>
+        <div className="mb-0.5 text-[10px] text-[var(--text-muted)]">範囲と境界</div>
         <PrecisionSlider
           label="中心 X"
           value={Math.round(config.centerX * 100)}
@@ -391,7 +391,7 @@ export function PowerWindowPanel({
 
       {/* Selective Grade Sliders */}
       <div className="space-y-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 py-1.5">
-        <div className="mb-0.5 text-[9px] text-[var(--text-muted)]">対象範囲の色調補正</div>
+        <div className="mb-0.5 text-[10px] text-[var(--text-muted)]">対象範囲の色調補正</div>
         <PrecisionSlider
           label="露出"
           value={config.grade.exposure}

@@ -44,7 +44,7 @@ function HueSpectrumBar({ config }: { readonly config: HslQualifierConfig }) {
       data-testid="hsl-qualifier-spectrum-bar"
       className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-1.5"
     >
-      <div className="flex items-center justify-between gap-1 text-[9px]">
+      <div className="flex items-center justify-between gap-1 text-[10px]">
         <span className="flex items-center gap-1 text-[var(--text-muted)]">
           <span
             aria-hidden="true"
@@ -188,7 +188,7 @@ export function HslQualifierPanel({
   return (
     <div
       data-testid="hsl-qualifier-panel"
-      className={`space-y-2 text-[10px] text-[var(--text-primary)] ${disabled ? "opacity-55" : ""}`}
+      className={`space-y-2 text-[10px] text-[var(--text-primary)]`}
     >
       {/* Top Bar: Enable Toggle + Single Reset Button */}
       <div className="flex items-center justify-between gap-1.5">
@@ -212,7 +212,7 @@ export function HslQualifierPanel({
           disabled={disabled || isDefault}
           onClick={onReset}
           title="特定色キー色補正の設定を既定値へ戻す"
-          className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+          className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
         >
           <RotateCcw className="h-2.5 w-2.5 shrink-0" />
           <span>リセット</span>
@@ -224,7 +224,7 @@ export function HslQualifierPanel({
 
       {/* 4 Studio Quick Presets (Concise Untruncated Japanese) */}
       <div className="space-y-1">
-        <div className="flex items-center gap-1 text-[9px] text-[var(--text-muted)]">
+        <div className="flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
           <Sparkles className="h-2.5 w-2.5 shrink-0 text-[var(--accent-focus)]" />
           <span>プリセット</span>
         </div>
@@ -237,7 +237,7 @@ export function HslQualifierPanel({
               disabled={disabled}
               onClick={() => handlePresetClick(preset.id)}
               title={preset.description}
-              className="min-h-[24px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1 text-center text-[9.5px] font-medium leading-tight text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+              className="min-h-[24px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1 text-center text-[10px] font-medium leading-tight text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
             >
               {preset.label}
             </button>
@@ -254,7 +254,7 @@ export function HslQualifierPanel({
           disabled={disabled}
           onClick={() => patchConfig({ enabled: true, invert: !config.invert })}
           title="選択した特定色以外を補正対象にします（肌色保護などに有効）"
-          className={`flex min-h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[9.5px] font-medium leading-tight transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+          className={`flex min-h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium leading-tight transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] ${
             config.invert
               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
               : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -271,7 +271,7 @@ export function HslQualifierPanel({
           disabled={disabled}
           onClick={() => patchConfig({ enabled: true, showMatteOverlay: !config.showMatteOverlay })}
           title="抽出された色域をフルカラー、範囲外を無彩色グレーで表示して精度を確認します"
-          className={`flex min-h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[9.5px] font-medium leading-tight transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+          className={`flex min-h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium leading-tight transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] ${
             config.showMatteOverlay
               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
               : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -284,7 +284,7 @@ export function HslQualifierPanel({
 
       {/* Hue Selection Sliders */}
       <div className="space-y-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 py-1.5">
-        <div className="mb-0.5 text-[9px] text-[var(--text-muted)]">色相の抽出範囲</div>
+        <div className="mb-0.5 text-[10px] text-[var(--text-muted)]">色相の抽出範囲</div>
         <PrecisionSlider
           label="色相中心"
           value={Math.round(normalizeHueDeg(config.hueCenterDeg))}
@@ -325,7 +325,7 @@ export function HslQualifierPanel({
 
       {/* Saturation Range Sliders */}
       <div className="space-y-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 py-1.5">
-        <div className="mb-0.5 text-[9px] text-[var(--text-muted)]">彩度範囲</div>
+        <div className="mb-0.5 text-[10px] text-[var(--text-muted)]">彩度範囲</div>
         <PrecisionSlider
           label="下限"
           value={Math.round(config.satMin * 100)}
@@ -366,7 +366,7 @@ export function HslQualifierPanel({
 
       {/* Luminance Range Sliders */}
       <div className="space-y-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 py-1.5">
-        <div className="mb-0.5 text-[9px] text-[var(--text-muted)]">明るさ範囲</div>
+        <div className="mb-0.5 text-[10px] text-[var(--text-muted)]">明るさ範囲</div>
         <PrecisionSlider
           label="下限"
           value={Math.round(config.lumMin * 100)}
@@ -407,7 +407,7 @@ export function HslQualifierPanel({
 
       {/* Selective Color Grade Sliders */}
       <div className="space-y-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 py-1.5">
-        <div className="mb-0.5 text-[9px] text-[var(--text-muted)]">対象色の色調補正</div>
+        <div className="mb-0.5 text-[10px] text-[var(--text-muted)]">対象色の色調補正</div>
         <PrecisionSlider
           label="色相シフト"
           value={Math.round(config.grade.hueShiftDeg)}

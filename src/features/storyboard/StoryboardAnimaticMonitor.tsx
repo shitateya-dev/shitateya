@@ -242,9 +242,9 @@ export function StoryboardAnimaticMonitor({
                   onSelectCut(entry.cut.cutId);
                 }}
                 style={{ width: `${widthPct}%` }}
-                className={`flex h-full min-w-0 items-center justify-center truncate border-r border-[var(--bg-canvas)] px-1 text-[9px] font-semibold transition-colors last:border-r-0 ${
+                className={`flex h-full min-w-0 items-center justify-center truncate border-r border-[var(--bg-canvas)] px-1 text-[10px] font-semibold transition-colors last:border-r-0 ${
                   isCurrent
-                    ? "bg-[var(--accent-focus)] text-white"
+                    ? "bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
                     : entry.cut.useFinalMedia
                       ? "bg-[#234a38] text-[#9de6c0] hover:bg-[#2c5c46]"
                       : entry.cut.storyContext?.isFlashback

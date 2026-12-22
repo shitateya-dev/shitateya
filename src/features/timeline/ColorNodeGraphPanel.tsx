@@ -142,21 +142,21 @@ export function ColorNodeGraphPanel({
   return (
     <div
       data-testid="color-node-graph-panel"
-      className={`space-y-2 text-[10px] text-[var(--text-primary)] ${disabled ? "opacity-55" : ""}`}
+      className={`space-y-2 text-[10px] text-[var(--text-primary)]`}
     >
       {/* Top Status Bar + All-Bypass / Undo / Redo + Serial/Parallel Topology Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-1">
         <div className="flex min-w-0 items-center gap-1">
           <span
             data-testid="color-node-active-summary"
-            className="whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[9px] text-[var(--text-secondary)] tabular-nums"
+            className="whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] tabular-nums"
           >
             有効 {summary.activeCount}/{summary.totalCount}
           </span>
           {summary.allBypassed ? (
             <span
               data-testid="color-node-all-bypass-badge"
-              className="whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 py-0.5 text-[9px] font-semibold text-[var(--tone-amber-fg)]"
+              className="whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 py-0.5 text-[10px] font-semibold text-[var(--tone-amber-fg)]"
             >
               一括バイパス中
             </span>
@@ -164,7 +164,7 @@ export function ColorNodeGraphPanel({
             summary.bypassedCount > 0 && (
               <span
                 data-testid="color-node-bypass-count"
-                className="whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 py-0.5 text-[9px] text-[var(--tone-amber-fg)] tabular-nums"
+                className="whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 py-0.5 text-[10px] text-[var(--tone-amber-fg)] tabular-nums"
               >
                 バイパス {summary.bypassedCount}
               </span>
@@ -181,7 +181,7 @@ export function ColorNodeGraphPanel({
               disabled={disabled}
               onClick={onToggleAllBypass}
               title="全ノード・全色調を一括バイパスして元映像と前後比較 (Shift+D)"
-              className={`flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[9px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+              className={`flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] ${
                 summary.allBypassed
                   ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                   : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
@@ -199,7 +199,7 @@ export function ColorNodeGraphPanel({
               disabled={disabled || !canUndo}
               onClick={onUndo}
               title="カラーノード操作を元に戻す"
-              className="flex h-[20px] w-[20px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+              className="flex h-[20px] w-[20px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
             >
               <Undo2 className="h-2.5 w-2.5" />
             </button>
@@ -212,7 +212,7 @@ export function ColorNodeGraphPanel({
               disabled={disabled || !canRedo}
               onClick={onRedo}
               title="カラーノード操作をやり直す"
-              className="flex h-[20px] w-[20px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+              className="flex h-[20px] w-[20px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
             >
               <Redo2 className="h-2.5 w-2.5" />
             </button>
@@ -231,7 +231,7 @@ export function ColorNodeGraphPanel({
             disabled={disabled}
             onClick={() => onSetTopology("serial")}
             title="全ノードを順番に直列接続します"
-            className={`flex h-[20px] items-center gap-0.5 whitespace-nowrap px-1.5 text-[9px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+            className={`flex h-[20px] items-center gap-0.5 whitespace-nowrap px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] ${
               graph.topology === "serial"
                 ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -247,7 +247,7 @@ export function ColorNodeGraphPanel({
             disabled={disabled}
             onClick={() => onSetTopology("parallel")}
             title="特定色キーと部分補正を並列ミキサーで合成します"
-            className={`flex h-[20px] items-center gap-0.5 whitespace-nowrap border-l border-[var(--border-default)] px-1.5 text-[9px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+            className={`flex h-[20px] items-center gap-0.5 whitespace-nowrap border-l border-[var(--border-default)] px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] ${
               graph.topology === "parallel"
                 ? "bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                 : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -573,14 +573,14 @@ export function ColorNodeGraphPanel({
         >
           <div className="flex items-center justify-between gap-1">
             <div className="min-w-0 truncate text-[10px] font-semibold text-[var(--text-primary)]">
-              <span className="mr-1 font-mono text-[9px] text-[var(--text-muted)]">
+              <span className="mr-1 font-mono text-[10px] text-[var(--text-muted)]">
                 {String(selectedIndex).padStart(2, "0")}
               </span>
               <span>{selectedNode.label}</span>
             </div>
             <span
               data-testid="color-node-selected-status"
-              className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium ${
+              className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium ${
                 selectedNode.bypassed
                   ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                   : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
@@ -590,7 +590,7 @@ export function ColorNodeGraphPanel({
             </span>
           </div>
 
-          <div className="text-[9px] leading-snug text-[var(--text-muted)]">
+          <div className="text-[10px] leading-snug text-[var(--text-muted)]">
             {describeNodeLiveSummary(selectedNode, liveStatus)}
           </div>
 
@@ -603,7 +603,7 @@ export function ColorNodeGraphPanel({
               disabled={disabled}
               onClick={() => onToggleNodeBypass(selectedNode.id)}
               title="選択中のノードの有効・バイパス（一時無効）を切り替えます"
-              className={`flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[9px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+              className={`flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] ${
                 selectedNode.bypassed
                   ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                   : "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
@@ -619,7 +619,7 @@ export function ColorNodeGraphPanel({
               disabled={disabled}
               onClick={() => onResetNode(selectedNode.id)}
               title="選択中のノードだけを初期状態に戻します"
-              className="flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
+              className="flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
             >
               <RotateCcw className="h-2.5 w-2.5 shrink-0" />
               <span>このノードを初期化</span>
@@ -631,7 +631,7 @@ export function ColorNodeGraphPanel({
               disabled={disabled || !canAddMore}
               onClick={onAddSerialNode}
               title="LUT・出力の前に追加シリアル補正ノードを1段追加します"
-              className="flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+              className="flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
             >
               <Plus className="h-2.5 w-2.5 shrink-0 text-[var(--status-ok)]" />
               <span>直列ノード追加</span>
@@ -647,7 +647,7 @@ export function ColorNodeGraphPanel({
                   ? "選択中の追加シリアルノードを削除します"
                   : "基本ノードは削除できません（バイパス切替で一時無効にできます）"
               }
-              className="flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--btn-danger-border)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:opacity-35"
+              className="flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--btn-danger-border)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
             >
               <Trash2 className="h-2.5 w-2.5 shrink-0" />
               <span>削除</span>
@@ -660,7 +660,7 @@ export function ColorNodeGraphPanel({
               data-testid="color-node-serial-sliders"
               className="mt-1 space-y-0.5 border-t border-[var(--border-subtle)] pt-1.5"
             >
-              <div className="text-[9px] text-[var(--text-muted)]">追加シリアル補正の値</div>
+              <div className="text-[10px] text-[var(--text-muted)]">追加シリアル補正の値</div>
               <PrecisionSlider
                 label="露出"
                 value={selectedSerialDelta.exposure}
@@ -716,7 +716,7 @@ export function ColorNodeGraphPanel({
 
       {/* 4 One-Click Curated Node Tree Templates */}
       <div className="space-y-1">
-        <div className="flex items-center gap-1 text-[9px] text-[var(--text-muted)]">
+        <div className="flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
           <Sparkles className="h-2.5 w-2.5 shrink-0 text-[var(--accent-focus)]" />
           <span>定番ノード構成</span>
         </div>
@@ -732,7 +732,7 @@ export function ColorNodeGraphPanel({
                 disabled={disabled}
                 onClick={() => onApplyTemplate(template.id)}
                 title={template.description}
-                className={`flex h-[24px] w-full items-center justify-between gap-1.5 whitespace-nowrap rounded-[2px] border px-2 text-[9.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                className={`flex h-[24px] w-full items-center justify-between gap-1.5 whitespace-nowrap rounded-[2px] border px-2 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] ${
                   isActive
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -740,7 +740,7 @@ export function ColorNodeGraphPanel({
               >
                 <span className="whitespace-nowrap">{template.label}</span>
                 <span
-                  className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1 py-0.2 text-[8.5px] font-medium ${
+                  className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1 py-0.2 text-[10px] font-medium ${
                     template.topology === "parallel"
                       ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                       : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
